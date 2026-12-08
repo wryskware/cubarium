@@ -57,6 +57,7 @@ fn pod_with(count: u32, stores: [f64; 5], ages: &[(u32, f64)], at: [f64; 3]) -> 
         unfed_s: 0.0,
         lay_s: 0.0,
         dose,
+        trip: Default::default(),
     }
 }
 
