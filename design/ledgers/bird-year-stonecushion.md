@@ -47,11 +47,11 @@ Pictures for Wrysk on a copy of save 'World 6 kept' (512 planned; only main-comp
   plume toward camera; wing beat 0.4 s; drawn 23 cm vs 12.5 cm body; sips 0.4-0.7 m from the root beside blocky
   flowers; wall-perched bell turned to the wall?; siphon drawn up when settled. Pigment GAIN not re-budgeted
   for the 12-minute day (see MAIN note).
-- YEAR: REAL LIGHT is the default (Wrysk 12-08, night uncompensated, recorded). Branch real-light tip 3281f8c65+params,
-  main merged; nextest gpu+cubarium running (cargo-slot); indep tests: test-author in worktree real-light-tests
-  (brief /build/scratch/REAL-LIGHT/brief-indep-tests.md). Then merge to main, cargo check --tests, then Neon merges
-  main into hdr-output (both use @group(1) in rcore_post.wgsl; HDR off by default; Godot headless tests not run),
-  then rebuild + install extension. Still to bring: disc look, default strengths of the two cycles, darkest night.
+- YEAR: REAL LIGHT is the default (Wrysk 12-08, night uncompensated, in direction.md). Branch real-light (main merged,
+  params, indep tests merged; lean-ladder tests pinned 7fd317426). Full gpu+app run: 12 fail, 5 pinned; 7 renderer
+  fails with worker REAL-LIGHT-FALLOUT (brief /build/scratch/REAL-LIGHT/brief-test-fallout.md). Then merge to main,
+  cargo check --tests, Neon merges main into hdr-output (both use @group(1) in rcore_post.wgsl), rebuild+install ext.
+  Still to bring: disc look, default strengths of the two cycles, darkest night.
 ## Still to bring (one at a time)
 Clouds after play (shadow darkness, size, storm contrast); darkest night; stonecushion follow-ups; how the time of year is read; season read-out; what life does with the
 year. Then building: the year. SKEWGAZE + RIMLING go to another thread (Wrysk 12-07): not mine; pointers
