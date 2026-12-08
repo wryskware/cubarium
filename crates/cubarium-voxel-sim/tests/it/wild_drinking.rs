@@ -121,14 +121,55 @@ fn sleepers_wait_for_weakness() {
 #[test]
 fn a_cistern_declared_during_a_drink_protects_the_water() {
     let mut sim = arena(1, 12.0);
-    let id = introduce(&mut sim, Founder::Browser, 9, Z);
-    pond(&mut sim, 10, 2, 0.01);
+    let depth = sim.fauna().config().settlement.cistern.depth.max(1);
+    let ground_y = depth + 1;
+    let (width, map_depth) = (sim.world().config().width, sim.world().config().depth);
+    for y in 1..=ground_y {
+        for z in 0..map_depth {
+            for x in 0..width {
+                sim.world_mut().apply(Edit::SetMaterial { x: x.into(), y, z, material: Material::Rock });
+            }
+        }
+    }
+    let origin = [9, ground_y, Z - 1];
+    let inside = cubarium_voxel_colony::blueprints::cistern_inside(
+        &sim.fauna().config().settlement,
+        origin,
+        sim.world().config(),
+    );
+    let water = *inside
+        .iter()
+        .filter(|c| c[1] == ground_y)
+        .min_by_key(|c| (c[2], c[0]))
+        .expect("top course of pit");
+    sim.world_mut().apply(Edit::SetMaterial {
+        x: water[0].into(),
+        y: water[1],
+        z: water[2],
+        material: Material::Air,
+    });
+    let added = sim.world_mut().apply(Edit::AddWater {
+        x: water[0].into(),
+        y: water[1],
+        z: water[2],
+        volume_m3: 0.01,
+    });
+    assert!((added - 0.01).abs() < 1e-12);
+
+    let id = introduce(&mut sim, Founder::Browser, water[0] - 1, water[2]);
     make_thirsty(&mut sim, id, 0.65);
     for _ in 0..20 { sim.step(); }
     let drank = booked(&sim, Founder::Browser);
     assert!(drank > 0.0 && animal(&sim, id).drinking);
-    cubarium_voxel_colony::place_building(sim.fauna_mut(), cubarium_voxel_colony::BuildingKind::Cistern,
-        [9, 0, Z - 1], Vec::new(), 0.0).unwrap();
+
+    let bp = cubarium_voxel_colony::blueprints::plan(
+        sim.fauna().config(),
+        cubarium_voxel_colony::BuildingKind::Cistern,
+        origin,
+        &sim.world().view(),
+    );
+    cubarium_voxel_colony::blueprints::place(sim.fauna_mut(), bp).unwrap();
+    assert!(cubarium_voxel_colony::cistern_cells(sim.fauna(), &sim.world().view()).contains(&water));
     for _ in 0..20 { sim.step(); }
     assert_eq!(booked(&sim, Founder::Browser), drank);
 }
