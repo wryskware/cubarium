@@ -3103,6 +3103,18 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.stats)
     }
 
+    /// PLANT-CAP: grown plant `slot`'s copies in view on the fine pass's last prepared frame (its
+    /// candidate entries a level, before any cap); `None` where it had none or there is no pass.
+    pub fn fine_plant_copies(&self, slot: u32) -> Option<u32> {
+        self.fine.as_ref().and_then(|f| f.plant_copies(slot))
+    }
+
+    /// PLANT-CAP-2, diagnostics: the fine pass's last prepared frame's plant draws, (model,
+    /// level, faces an entry, entries); empty where there is no pass.
+    pub fn fine_plant_draws(&self) -> Vec<(usize, u8, u32, u32)> {
+        self.fine.as_ref().map(|f| f.plant_draws().to_vec()).unwrap_or_default()
+    }
+
     /// RESOLVE-LEVELS: pick fine levels by the render target's pixels (the old pick; a
     /// bench's or test's comparison) or, the default, by the output picture's.
     pub fn set_levels_by_render_px(&mut self, on: bool) {
