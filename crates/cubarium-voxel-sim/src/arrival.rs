@@ -557,13 +557,7 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
     for (f, units) in arriving {
         let births_before = fauna.view().ledger.births;
         let placed = crate::habitat::arrive(world, flora, fauna, f, units);
-        // A nesting lineage arrives as pairs: its bodies female and male in turn, in id order.
-        if f != Founder::Skewgaze && fauna.config().founder(f).nest.is_some() && fauna.config().founder(f).active_hunter().is_none() {
-            let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
-            for (k, id) in ids.into_iter().enumerate() {
-                fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
-            }
-        }
+        pair_nesters(fauna, f, births_before);
         // A group with nowhere to stand has not arrived: it stays pending, ready, and is
         // tried again at the next check.
         if placed == 0 {
@@ -577,4 +571,18 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
         out.arrived.push((f, placed));
     }
     out
+}
+
+/// **An arrival's follow-up**: a nesting lineage (a flower nester, not the skewgaze and not a
+/// hunter) arrives as pairs, its bodies placed since `births_before` (the id allocator before
+/// the arrival) female and male in turn, in id order. Nothing for any other lineage. The
+/// readiness check and a re-founded save ([`crate::refound`]) both call it after
+/// [`crate::habitat::arrive`].
+pub(crate) fn pair_nesters(fauna: &mut Fauna, f: Founder, births_before: u64) {
+    if f != Founder::Skewgaze && fauna.config().founder(f).nest.is_some() && fauna.config().founder(f).active_hunter().is_none() {
+        let ids: Vec<u64> = fauna.view().animals.iter().filter(|a| a.founder == Some(f) && a.id >= births_before).map(|a| a.id).collect();
+        for (k, id) in ids.into_iter().enumerate() {
+            fauna.body_mut(id).nesting.female = Some(k % 2 == 0);
+        }
+    }
 }

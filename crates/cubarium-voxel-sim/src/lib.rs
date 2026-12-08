@@ -114,6 +114,7 @@ mod genome_tests;
 pub mod habitat;
 pub mod params;
 pub mod pyramid;
+pub mod refound;
 #[cfg(test)]
 mod introduce_tests;
 pub mod saved;
@@ -937,43 +938,7 @@ impl Sim {
     /// **[`Sim::land`] with the party's ages** (SUMMON-AGES): every colonist of the landing
     /// arrives as `ages` says ([`cubarium_voxel_fauna::ArrivalAge`]). Between ticks only.
     pub fn land_with(&mut self, at: [f64; 3], n: Option<u32>, ages: cubarium_voxel_fauna::ArrivalAge) -> Result<(Option<u64>, u32), String> {
-        let n = n.unwrap_or_else(|| self.landing_party());
-        let c = self.world().config();
-        if !at.iter().all(|v| v.is_finite())
-            || at[0] < 0.0
-            || at[0] >= f64::from(c.width) * c.voxel_m
-            || at[1] < 0.0
-            || at[1] >= f64::from(c.height) * c.voxel_m
-            || at[2] < 0.0
-            || at[2] >= f64::from(c.depth) * c.voxel_m
-            || n == 0
-            || u64::from(n) > u64::from(c.width) * u64::from(c.depth)
-        {
-            return Err("spawn needs an in-world point and a positive count no larger than the world's column count".into());
-        }
-        let mut first = None;
-        let mut count = 0;
-        for _ in 0..n {
-            match self.spawn_colonist_aged(crate::edit::At::Point { x_m: at[0], y_m: at[1], z_m: at[2], aloft: false }, 0.0, 1.0, 1.0, ages) {
-                Ok(id) => {
-                    first.get_or_insert(id);
-                    count += 1;
-                }
-                Err(e) if count == 0 => return Err(e),
-                Err(_) => break,
-            }
-        }
-        let mut store = cubarium_voxel_colony::state(&self.fauna).stores.0.iter().map(|s| s.id).min();
-        if let Some(id) = first.filter(|_| store.is_none()) {
-            if let Some(a) = self.fauna.view().animals.iter().find(|a| a.id == id).copied() {
-                let (v, cap) = (self.world().config().voxel_m, self.fauna.config().settlement.store_organic);
-                store = Some(cubarium_voxel_colony::place_store(&mut self.fauna, [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
-            }
-        }
-        if let Some(store) = store.filter(|_| count > 0) {
-            self.provision_landing(store, count)?;
-        }
-        Ok((first, count))
+        self.with_layers_mut(|world, flora, fauna| land_layers(world, flora, fauna, at, n, ages))
     }
 
     /// **SUMMON-READY: whether this world is ready for the landing party**
@@ -1837,4 +1802,67 @@ impl cubarium_voxel::memory::HeapBytes for Sim {
             senses.heap_bytes(r, &child(p, "senses"));
         }
     }
+}
+
+/// **A landing on the layers** ([`Sim::land_with`], LANDING-PROVISIONS, SUMMON-AGES): `n`
+/// colonists (none: the landing party knob, `fauna.settlement.landing.party`) round `at`
+/// (metres), each placed as [`crate::edit::Edit::place_animal`] places a colonist (grown, its
+/// reserve and stomach full, at `ages`), with their store and its provisions. The store is
+/// placed at the first colonist when the colony has none (ORDERS-UI-LIVE: without one no drone
+/// can fly an order out); otherwise the meals go into the colony's first store, the drones'
+/// origin. The first colonist's id and how many landed (a valid request can exhaust suitable
+/// places: the actual count). A re-founded save's landing party ([`crate::refound`]) is this
+/// call. Between ticks only.
+pub fn land_layers(
+    world: &cubarium_voxel::World,
+    flora: &mut Flora,
+    fauna: &mut Fauna,
+    at: [f64; 3],
+    n: Option<u32>,
+    ages: cubarium_voxel_fauna::ArrivalAge,
+) -> Result<(Option<u64>, u32), String> {
+    let n = n.unwrap_or(fauna.config().settlement.landing.party);
+    let c = world.config();
+    if !at.iter().all(|v| v.is_finite())
+        || at[0] < 0.0
+        || at[0] >= f64::from(c.width) * c.voxel_m
+        || at[1] < 0.0
+        || at[1] >= f64::from(c.height) * c.voxel_m
+        || at[2] < 0.0
+        || at[2] >= f64::from(c.depth) * c.voxel_m
+        || n == 0
+        || u64::from(n) > u64::from(c.width) * u64::from(c.depth)
+    {
+        return Err("spawn needs an in-world point and a positive count no larger than the world's column count".into());
+    }
+    let mut first = None;
+    let mut count = 0;
+    for _ in 0..n {
+        let spec = cubarium_voxel_fauna::BodySpec { fullness: Some(1.0), stomach: Some(1.0), heading_rad: 0.0, age: ages, ..cubarium_voxel_fauna::BodySpec::default() };
+        let placed = crate::edit::Edit::new(world, flora, fauna)
+            .place_animal(cubarium_voxel_fauna::Founder::Colonist, crate::edit::At::Point { x_m: at[0], y_m: at[1], z_m: at[2], aloft: false }, spec)
+            .and_then(|p| match p {
+                cubarium_voxel_fauna::Placed::Body { id, .. } => Ok(id),
+                other => Err(format!("a colonist placement made {other:?}")),
+            });
+        match placed {
+            Ok(id) => {
+                first.get_or_insert(id);
+                count += 1;
+            }
+            Err(e) if count == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    let mut store = cubarium_voxel_colony::state(fauna).stores.0.iter().map(|s| s.id).min();
+    if let Some(id) = first.filter(|_| store.is_none()) {
+        if let Some(a) = fauna.view().animals.iter().find(|a| a.id == id).copied() {
+            let (v, cap) = (c.voxel_m, fauna.config().settlement.store_organic);
+            store = Some(cubarium_voxel_colony::place_store(fauna, [a.pose.x, a.pose.y_m, a.pose.z], v, cap)?);
+        }
+    }
+    if let Some(store) = store.filter(|_| count > 0) {
+        cubarium_voxel_colony::provision(fauna, store, count, c.day.day_s())?;
+    }
+    Ok((first, count))
 }
