@@ -114,6 +114,35 @@ fn keyed_together(dir: &Path, what: &str) {
 }
 
 #[test]
+fn map_defaults_a_water_bin_keeps_its_timber_water_at_the_new_capacity() {
+    let s = Scratch::new();
+    let dir = s.0.join("wet-timber");
+    let mut config = small(current());
+    config.initial_aquifer_head_m = 0.5;
+    config.materials.timber_wall = cubarium_voxel::MaterialProps {
+        pore_capacity: 0.02,
+        permeability_per_s: 0.001,
+        field_capacity: 0.5,
+        wilting_point: 0.2,
+    };
+    let mut terrain = World::empty(config);
+    terrain.apply(Command::SetMaterial { x: 2, y: 1, z: 2, material: cubarium_voxel::Material::TimberWall });
+    let mut meta = map::MapMeta::new("wet timber", &terrain);
+    meta.water_intent = Some(map::WaterIntent { prepared: true, ..Default::default() });
+    let mut wet = terrain.clone();
+    cubarium_voxel::water::water_table(&mut wet, 1);
+    let held = 0.02 * wet.config().voxel_volume();
+    assert_eq!(wet.view().pore_water_m3(2, 1, 2), held, "fixture: a saturated plank");
+    map::save_map(&dir, &terrain, &meta, None, Some(&wet)).unwrap();
+
+    let (meta, terrain) = map::load_map(&dir).unwrap();
+    let loaded = map::load_water_why(&dir, &meta, &terrain).unwrap().expect("water.bin used");
+    assert_eq!(loaded.config().materials.timber_wall, Config::default().materials.timber_wall);
+    assert!((loaded.view().pore_water_m3(2, 1, 2) - held).abs() < 1e-15);
+    assert!((loaded.view().total_water_m3() - wet.view().total_water_m3()).abs() < 1e-15);
+}
+
+#[test]
 fn map_defaults_a_wet_map_at_a_retired_value_loads_current_with_its_own_water_cell_for_cell() {
     let s = Scratch::new();
     let dir = s.0.join("m");

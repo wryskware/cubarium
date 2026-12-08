@@ -179,6 +179,7 @@ fn a_build_within_reach_is_worked_where_the_colonist_stands() {
         origin: [13, FLOOR, Z],
         cells: vec![SiteCell { cell, material: Material::StoneWall, need: None, stock: None, built: false, wear: 0.0, worn: false }],
         at: [13.5 * V, f64::from(FLOOR + 1) * V, (f64::from(Z) + 0.5) * V],
+        dig: Vec::new(),
     };
     blueprints::place(sim.fauna_mut(), bp).unwrap();
     let (walked, _) = walked_before_work(&mut sim, id, JobKind::Build);

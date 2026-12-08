@@ -24,16 +24,24 @@
 //!   and its waste goes into the soil there (its pit); `latrine.screen_cells` timber cells stack
 //!   one cell behind it (high z) as the rack's do, its interim screen. Its look is Wrysk's.
 //!
-//! - **The cistern** (CISTERN, `fauna.settlement.cistern`): an open-topped stone tank. CISTERN-2:
-//!   a stone floor of `inner_x × inner_z` dressed-stone cells laid on the ground (the first
-//!   course; soil under open water would drink it), walled by one ring of dressed-stone cells
-//!   `depth` courses high, with no roof and no door; each cell costs a stone wall cell's stone
-//!   ([`wall_cost`]). Cells already solid where it falls are left out, as a shelter's are (solid
-//!   ground there is that part of the tank). Its inside ([`cistern_inside`]), `inner_x × inner_z
-//!   × (depth − 1)` cells over the floor, holds the world's own free water ([`crate::cisterns`]), at
-//!   most its volume ([`cistern_capacity_m3`]); it is worked from the ground in front of its
-//!   front (low-z) wall's middle ([`cistern_at`]), where a colonist stands to pour over the rim
-//!   or reach in to drink.
+//! - **The cistern** (CISTERN, `fauna.settlement.cistern`). CISTERN-3 (Wrysk, 2026-12-08: an
+//!   above-ground open tank "seems kindof off"; "cistern is lined"; a plank lid with an open draw
+//!   hatch, "A is fine"): a pit dug into the ground under its floor face, `inner_x × inner_z`
+//!   cells inside and `depth` courses deep ([`cistern_inside`], all below that face), lined with
+//!   the ship's plastic film: its floor (one course under the inside) and its walls (the cells
+//!   beside the inside, course by course; not the corners, which touch no water) are
+//!   `Material::Liner` cells, each laid **in place** over the ground cell there (the Build op
+//!   expects that ground and the liner cell embodies it; `jobs::build::in_place`), or, where the
+//!   ground is open, laid over a cell of supplied spoil. A low kerb of dressed stone, one course
+//!   round the whole footprint at ground level, and a lid of timber planks over the inside on the
+//!   same course, every cell but the **draw hatch** ([`cistern_hatch`]: the front (low-z) row's
+//!   middle cell), finish it. Bedrock or another building's cell where a liner cell falls is left
+//!   out (it is sealed, or not ours); kerb and lid cells already solid likewise. The pit itself is
+//!   no building cell: [`place`] opens Dig orders for it ([`Blueprint::dig`]), and its Build
+//!   orders open once it is dug (`jobs::dig::commit_dig`), so the liner goes onto dug faces. Its
+//!   water is the world's own free water in the inside ([`crate::cisterns`]), at most its volume
+//!   ([`cistern_capacity_m3`]); it is worked from the ground in front of the hatch
+//!   ([`cistern_at`]), where a colonist stands to pour in or draw out through the hatch.
 //!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
@@ -72,6 +80,9 @@ pub struct Blueprint {
     pub cells: Vec<SiteCell>,
     /// Where its store is worked from, metres (a store's footprint centre on the floor).
     pub at: [f64; 3],
+    /// CISTERN-3: the cells to dig before its cells are built (a cistern's pit: its inside's
+    /// cells still solid when it was planned), lowest last. Empty for every other building.
+    pub dig: Vec<Cell>,
 }
 
 /// **What one wall cell of `wall` costs** (WALL-MATERIALS), in its stock's own unit, before a
@@ -151,6 +162,7 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
         ]
     };
     let mut cells: Vec<SiteCell> = Vec::new();
+    let mut dig: Vec<Cell> = Vec::new();
     let at;
     let mut anchor = origin;
     match kind {
@@ -178,34 +190,67 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
         }
         BuildingKind::Cistern => {
             let c = config.settlement.cistern;
-            let (ix, iz) = (c.inner_x.max(1), c.inner_z.max(1));
+            let (ix, iz, deep) = (c.inner_x.max(1), c.inner_z.max(1), c.depth.max(1));
             let (ox, oz) = (ix + 2, iz + 2);
             at = cistern_at(config, origin, v);
-            let stone = WallMaterial::Stone;
-            let mut costs = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
-            // CISTERN-2: the floor (the inside's footprint, the first course) and the ring,
-            // `depth` courses: the water stands `depth - 1` cells deep over the floor.
-            for dy in 1..=c.depth.max(2) {
-                let y = origin[1] + dy;
-                if y >= wc.height {
-                    break;
+            let hatch = cistern_hatch(&config.settlement, origin, wc);
+            let y0 = i64::from(origin[1]);
+            let cell_at = |dx: u32, y: i64, dz: u32| -> Option<Cell> {
+                let z = topo.z(i64::from(origin[2]) + i64::from(dz))?;
+                (y >= 0 && y < i64::from(wc.height)).then(|| [wrap(i64::from(origin[0]) + i64::from(dx)), y as u32, z])
+            };
+            let here = |c: Cell| view.material_at(i64::from(c[0]), c[1], c[2]);
+            // The liner: its floor under the inside, its walls beside it course by course.
+            let spoil = BuildCost { stock: BuildStock::Spoil, qty: 1.0 };
+            let liner = |c: Cell, cells: &mut Vec<SiteCell>| {
+                let m = here(c);
+                if m == Material::Bedrock || m.is_built() {
+                    return;
                 }
-                for dz in 0..oz {
-                    let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { continue };
-                    for dx in 0..ox {
-                        let ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
-                        if !ring && dy != 1 {
-                            continue;
-                        }
-                        let x = wrap(i64::from(origin[0]) + i64::from(dx));
-                        if view.material_at(i64::from(x), y, z).is_solid() {
-                            continue;
-                        }
-                        let cost = BuildCost { stock: stone.stock(), qty: costs.next() };
-                        cells.push(SiteCell::new([x, y, z], stone.material(), need(cost)));
+                // Laid in place over the ground, or over a cell of spoil where it is open.
+                let cost = if m.is_solid() { None } else { need(spoil) };
+                cells.push(SiteCell::new(c, Material::Liner, cost));
+            };
+            for dz in 1..=iz {
+                for dx in 1..=ix {
+                    if let Some(c) = cell_at(dx, y0 - i64::from(deep), dz) {
+                        liner(c, &mut cells);
                     }
                 }
             }
+            for y in (y0 - i64::from(deep) + 1)..=y0 {
+                for dz in 0..oz {
+                    for dx in 0..ox {
+                        let side_x = (dx == 0 || dx == ox - 1) && (1..=iz).contains(&dz);
+                        let side_z = (dz == 0 || dz == oz - 1) && (1..=ix).contains(&dx);
+                        if (side_x || side_z)
+                            && let Some(c) = cell_at(dx, y, dz)
+                        {
+                            liner(c, &mut cells);
+                        }
+                    }
+                }
+            }
+            // The kerb (the footprint's ring) and the lid (the inside but the hatch), one course
+            // on the ground.
+            let stone = WallMaterial::Stone;
+            let timber = WallMaterial::Timber;
+            let mut kerb = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
+            let mut lid = WallCosts { stock: timber.stock(), per_cell: wall_cost(&k, timber, v), sum: 0.0 };
+            for dz in 0..oz {
+                for dx in 0..ox {
+                    let Some(c) = cell_at(dx, y0 + 1, dz) else { continue };
+                    if Some(c) == hatch || here(c).is_solid() {
+                        continue;
+                    }
+                    let ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
+                    let (wall, costs) = if ring { (stone, &mut kerb) } else { (timber, &mut lid) };
+                    let cost = BuildCost { stock: wall.stock(), qty: costs.next() };
+                    cells.push(SiteCell::new(c, wall.material(), need(cost)));
+                }
+            }
+            dig = cistern_inside(&config.settlement, origin, wc).into_iter().filter(|c| { let m = here(*c); m.is_solid() && m != Material::Bedrock }).collect();
+            dig.reverse();
         }
         BuildingKind::Shelter => {
             let s = k.shelter;
@@ -249,7 +294,7 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
     }
     cells.sort_by_key(|c| c.cell);
     cells.dedup_by_key(|c| c.cell);
-    Blueprint { kind, origin: anchor, cells, at }
+    Blueprint { kind, origin: anchor, cells, at, dig }
 }
 
 /// **Place a planned blueprint** for the placeholder colony: the building record (its cells
@@ -281,14 +326,27 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.
     crate::stations::found(&mut state, id, bp.kind, &knobs);
-    if !complete {
-        for _ in 0..crews {
+    let dots = dots.map_or_else(|| knobs.orders.normal_dots(), |n| knobs.orders.dots(n));
+    if !bp.dig.is_empty() {
+        // CISTERN-3: its pit is dug first, its cells built once it is (`open_build`).
+        for k in 0..crews.min(bp.dig.len() as u32) {
+            let cells: Vec<Cell> = bp.dig.iter().copied().enumerate().filter(|(i, _)| *i as u32 % crews == k).map(|(_, c)| c).collect();
             let d = state.ids.take();
-            let dots = dots.map_or_else(|| knobs.orders.normal_dots(), |n| knobs.orders.dots(n));
-            state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, dots, crate::designate::Delivery::Instant));
+            state.designations.push(Designation::new(d, DesignationKind::Dig { cells }, tick, dots, crate::designate::Delivery::Instant));
         }
+    } else if !complete {
+        open_build(&mut state, id, crews, dots, tick);
     }
     Ok(id)
+}
+
+/// **Open building `id`'s Build orders**: `crews` of them at `dots` from `tick` (one colonist
+/// works each).
+pub(crate) fn open_build(state: &mut ColonyState, id: u64, crews: u32, dots: u8, tick: u64) {
+    for _ in 0..crews.max(1) {
+        let d = state.ids.take();
+        state.designations.push(Designation::new(d, DesignationKind::Build { blueprint: id }, tick, dots, crate::designate::Delivery::Instant));
+    }
 }
 
 /// **Cancel blueprint `building`** (§2.6.4): every unbuilt cell's supplied stock set down loose
@@ -298,8 +356,12 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
 /// cells' centres, metres). Between ticks only.
 pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), String> {
     crate::install(fauna).map_err(|e| format!("{e:#}"))?;
+    let k = fauna.config().settlement;
+    let g = crate::geometry(fauna)?;
+    let wrap = cubarium_voxel::Wrap { width: g.width, depth: g.depth, wrap_z: g.wrap_z };
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     let b = state.buildings.get_mut(building).ok_or_else(|| format!("no building {building}"))?;
+    let pit = (b.kind == BuildingKind::Cistern && !b.complete).then_some(b.origin);
     let back = b.take_supplied(voxel_m);
     b.cells.retain(|c| c.built);
     b.complete = true;
@@ -311,7 +373,14 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
         .designations
         .list
         .iter()
-        .filter(|d| matches!(d.kind, DesignationKind::Build { blueprint } if blueprint == building))
+        .filter(|d| match &d.kind {
+            DesignationKind::Build { blueprint } => *blueprint == building,
+            // CISTERN-3: a cistern's pit orders go with it (`place`).
+            DesignationKind::Dig { cells } => {
+                pit.is_some_and(|o| cells.iter().all(|c| in_cistern_footprint(&k, o, wrap, c[0], c[2]) && c[1] <= o[1])) && d.status != crate::designate::Status::Done
+            }
+            _ => false,
+        })
         .map(|d| d.id)
         .collect();
     for d in ds {
@@ -325,21 +394,20 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
     Ok(())
 }
 
-/// **Where a cistern on floor face `origin` is worked from**, metres: on the floor one cell out
-/// from the middle of its front (low-z) wall, where a colonist stands to pour over the rim. One
-/// cell out, so the nearest walking face to it is the ground in front, never the wall's top.
+/// **Where a cistern on floor face `origin` is worked from**, metres: on the ground one cell out
+/// from its front (low-z) kerb, in line with its draw hatch ([`cistern_hatch`]), where a colonist
+/// stands to pour in or lower its vessel through the hatch. One cell out, so the nearest walking
+/// face to it is the ground in front, never the kerb's or the lid's top.
 pub fn cistern_at(config: &FaunaConfig, origin: Cell, voxel_m: f64) -> [f64; 3] {
-    let ox = config.settlement.cistern.inner_x.max(1) + 2;
-    [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
+    let ix = config.settlement.cistern.inner_x.max(1);
+    let hx = f64::from(origin[0]) + f64::from(1 + ix / 2) + 0.5;
+    [hx * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
 }
 
 /// **Where building `b`'s builders are sent** (its Build orders' goal), metres: the face its
 /// record is anchored at (`Building::at`: a shelter's doorstep, a station's standing face, a
-/// footprint's corner), except a cistern's, which is the ground in front of its front wall
-/// ([`cistern_at`]). CISTERN-3: a cistern's anchor is its footprint's low corner, under its own
-/// corner wall; once that wall stood a course or two high, the nearest walking face to it was the
-/// wall's top, which no colonist walks to, so a Build order a builder let go part-way (asleep at
-/// nightfall, the travel watchdog's `NoProgress`) was `Unreachable` to everyone after.
+/// footprint's corner), except a cistern's, which is the ground in front of it ([`cistern_at`]):
+/// its anchor is its footprint's corner, under its own kerb.
 pub fn site_at(config: &FaunaConfig, b: &Building, voxel_m: f64) -> [f64; 3] {
     match b.kind {
         BuildingKind::Cistern => cistern_at(config, b.origin, voxel_m),
@@ -347,34 +415,59 @@ pub fn site_at(config: &FaunaConfig, b: &Building, voxel_m: f64) -> [f64; 3] {
     }
 }
 
-/// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × (depth −
-/// 1)` cells of `voxel_m` edge (CISTERN-2: its floor takes the first of its `depth` courses).
+/// **A cistern's capacity, m³** (CISTERN-3): its inside's volume, `inner_x × inner_z × depth`
+/// cells of `voxel_m` edge.
 pub fn cistern_capacity_m3(k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> f64 {
     let c = k.cistern;
-    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(2) - 1) * voxel_m.powi(3)
+    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(1)) * voxel_m.powi(3)
 }
 
-/// **A cistern's inside** (CISTERN-2): the cells its water stands in, over its floor and inside
-/// its ring, for the cistern on floor face `origin` in a world of `wc` (x wrapped, z on a torus;
-/// rows past the height left out), lowest first (by course, then z, then x).
+/// **A cistern's inside** (CISTERN-3): the cells its water stands in, the pit under its floor
+/// face `origin` (inside its liner walls, over its liner floor: `depth` courses, the top one the
+/// floor face's own course), in a world of `wc` (x wrapped, z on a torus; courses under the
+/// world left out), lowest first (by course, then z, then x).
 pub fn cistern_inside(k: &cubarium_voxel_fauna::SettlementConfig, origin: Cell, wc: &cubarium_voxel::Config) -> Vec<Cell> {
     let c = k.cistern;
     let topo = wc.wrap();
+    let y0 = i64::from(origin[1]);
     let mut out = Vec::new();
-    for dy in 2..=c.depth.max(2) {
-        let y = origin[1] + dy;
-        if y >= wc.height {
-            break;
+    for y in (y0 - i64::from(c.depth.max(1)) + 1)..=y0 {
+        if y < 0 || y >= i64::from(wc.height) {
+            continue;
         }
         for dz in 1..=c.inner_z.max(1) {
             let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { continue };
             for dx in 1..=c.inner_x.max(1) {
                 let x = (i64::from(origin[0]) + i64::from(dx)).rem_euclid(i64::from(wc.width)) as u32;
-                out.push([x, y, z]);
+                out.push([x, y as u32, z]);
             }
         }
     }
     out
+}
+
+/// **A cistern's draw hatch** (CISTERN-3): the one lid cell left open, the front (low-z) row's
+/// middle cell on the lid's course, through which colonists pour and draw and the player sees the
+/// water; `None` when that cell is outside the world.
+pub fn cistern_hatch(k: &cubarium_voxel_fauna::SettlementConfig, origin: Cell, wc: &cubarium_voxel::Config) -> Option<Cell> {
+    let ix = k.cistern.inner_x.max(1);
+    let y = origin[1] + 1;
+    let z = wc.wrap().z(i64::from(origin[2]) + 1)?;
+    (y < wc.height).then(|| [(i64::from(origin[0]) + i64::from(1 + ix / 2)).rem_euclid(i64::from(wc.width)) as u32, y, z])
+}
+
+/// **Whether column `(x, z)` lies in a cistern's footprint** on floor face `origin` (its kerb's
+/// ring and everything inside it, x wrapped, z too on a torus).
+pub fn in_cistern_footprint(k: &cubarium_voxel_fauna::SettlementConfig, origin: Cell, wrap: cubarium_voxel::Wrap, x: u32, z: u32) -> bool {
+    let (ox, oz) = (i64::from(k.cistern.inner_x.max(1) + 2), i64::from(k.cistern.inner_z.max(1) + 2));
+    let dx = (i64::from(x) - i64::from(origin[0])).rem_euclid(i64::from(wrap.width));
+    let dz = if wrap.wrap_z { (i64::from(z) - i64::from(origin[2])).rem_euclid(i64::from(wrap.depth)) } else { i64::from(z) - i64::from(origin[2]) };
+    dx < ox && (0..oz).contains(&dz)
+}
+
+/// **Whether cistern `b`'s pit is dug** in `view`: no cell of its inside is still solid.
+pub fn cistern_dug(k: &cubarium_voxel_fauna::SettlementConfig, b: &Building, view: &VoxelView<'_>) -> bool {
+    cistern_inside(k, b.origin, view.config).into_iter().all(|c| !view.material_at(i64::from(c[0]), c[1], c[2]).is_solid())
 }
 
 /// The m³ of free water in `cells` of `view` (free water is a share of the voxel: × its volume).

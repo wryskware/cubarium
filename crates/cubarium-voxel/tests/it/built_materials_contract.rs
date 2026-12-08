@@ -23,12 +23,12 @@ use cubarium_voxel::{CellEdit, Command, Config, Material, MaterialProps, Materia
 fn class(m: Material) -> u8 {
     match m {
         Material::Air => 0,
-        Material::Bedrock | Material::Rock | Material::Soil | Material::StoneWall | Material::TimberWall | Material::EarthWall | Material::DirtPile => 1,
+        Material::Bedrock | Material::Rock | Material::Soil | Material::StoneWall | Material::TimberWall | Material::EarthWall | Material::DirtPile | Material::Liner => 1,
         Material::Door => 2,
     }
 }
 
-const ALL: [Material; 9] = [
+const ALL: [Material; 10] = [
     Material::Air,
     Material::Bedrock,
     Material::Rock,
@@ -38,6 +38,7 @@ const ALL: [Material; 9] = [
     Material::TimberWall,
     Material::EarthWall,
     Material::DirtPile,
+    Material::Liner,
 ];
 
 fn quiet(width: u32, depth: u32, height: u32, materials: Materials) -> World {

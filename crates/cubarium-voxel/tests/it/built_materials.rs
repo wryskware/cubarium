@@ -37,7 +37,7 @@ fn passage_classes_are_void_solid_and_door() {
         };
         assert_eq!(m.passage(), want, "{m:?}");
         assert_eq!(m.is_solid(), m != Material::Air, "{m:?}: only air is void");
-        assert_eq!(m.is_built(), matches!(m, Material::StoneWall | Material::TimberWall | Material::EarthWall | Material::Door | Material::DirtPile), "{m:?}");
+        assert_eq!(m.is_built(), matches!(m, Material::StoneWall | Material::TimberWall | Material::EarthWall | Material::Door | Material::DirtPile | Material::Liner), "{m:?}");
         assert_eq!(Material::from_name(m.name()), Some(m));
     }
 }

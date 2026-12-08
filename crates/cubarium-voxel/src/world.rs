@@ -2454,6 +2454,10 @@ impl World {
             // WEATHER-TIMING: the dry season's rain multiplier, read afresh at every rain
             // draw (no state built from it), so a save holding the old default 1 follows 0.3.
             "world.climate.dry_season_rain"
+                | "world.materials.timber_wall.pore_capacity"
+                | "world.materials.timber_wall.permeability_per_s"
+                | "world.materials.timber_wall.field_capacity"
+                | "world.materials.timber_wall.wilting_point"
         )
     }
 
@@ -2481,7 +2485,16 @@ impl World {
         let new = registry.get(&config, name)?;
         config.seed = self.config.seed;
         config.noise_seed = self.config.noise_seed;
+        if config.materials.timber_wall != self.config.materials.timber_wall {
+            config.validate().map_err(|e| e.to_string())?;
+            let mut soil = self.soil.clone();
+            soil.retune_timber(&self.config, &config, &self.material).map_err(|e| e.to_string())?;
+            self.soil = soil;
+        }
         self.config = config;
+        if name.starts_with("world.materials.timber_wall.") {
+            self.rebuild_active_sets();
+        }
         self.water_sleep.state.reset();
         Ok((old, new))
     }

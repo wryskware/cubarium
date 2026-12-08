@@ -211,7 +211,7 @@ fn non_food_orders(sim: &mut Sim) -> Vec<u64> {
     let need = Some((blueprints::lot_key(BuildCost { stock: BuildStock::Stone, qty }), qty));
     let wall = SiteCell { cell: [9, TOP + 1, 8], material: Material::StoneWall, need, stock: None, built: false, wear: 0.0, worn: false };
     let origin = [8, TOP, 8];
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin, cells: vec![wall], at: ground(8, 8) };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin, cells: vec![wall], at: ground(8, 8), dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(1), "fixture: the wall supplied");
     let st = colony::state(sim.fauna());

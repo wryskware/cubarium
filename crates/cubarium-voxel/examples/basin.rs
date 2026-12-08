@@ -173,6 +173,7 @@ fn material_rgb(m: Material, pore: f32) -> [u8; 3] {
         Material::StoneWall | Material::TimberWall | Material::EarthWall => [150, 120, 84],
         Material::Door => [92, 60, 40],
         Material::DirtPile => [92, 102, 86],
+        Material::Liner => [34, 38, 51],
     };
     // Wet ground reads darker and cooler.
     let wet = 1.0 - 0.28 * pore as f64;

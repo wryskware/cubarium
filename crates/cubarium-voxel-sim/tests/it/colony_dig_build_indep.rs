@@ -149,7 +149,7 @@ fn stone(qty: f64) -> Option<(LotKey, f64)> {
 fn blueprint(kind: BuildingKind, origin: [u32; 3], cells: &[([u32; 3], Material, f64)]) -> blueprints::Blueprint {
     let mut cells: Vec<SiteCell> = cells.iter().map(|&(cell, material, q)| SiteCell { cell, material, need: stone(q), stock: None, built: false, wear: 0.0, worn: false }).collect();
     cells.sort_by_key(|c| c.cell);
-    blueprints::Blueprint { kind, origin, cells, at: [(f64::from(origin[0]) + 0.5) * V, f64::from(origin[1] + 1) * V, (f64::from(origin[2]) + 0.5) * V] }
+    blueprints::Blueprint { kind, origin, cells, at: [(f64::from(origin[0]) + 0.5) * V, f64::from(origin[1] + 1) * V, (f64::from(origin[2]) + 0.5) * V], dig: Vec::new() }
 }
 
 /// A fresh held stock, granted (booked so the books close).

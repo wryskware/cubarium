@@ -644,8 +644,9 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         }
         // An animal in a cell turning solid: wait, then refuse. (A body standing on a cell dug
         // out from under it falls to the floor below: the animal layer's terrain step.)
-        // CISTERN-5: so too one in a cistern's pit while its walls rise (nobody is walled in).
-        if to.is_solid() && (cx.bodies.occupied(cell, v, wrap, to) || jobs::build::walls_in(cx, &op, to)) {
+        // CISTERN-5: so too one in a cistern's pit while it is made (nobody is walled in), and
+        // CISTERN-3: a dig deepening that pit under a body in it (nobody is trapped).
+        if (to.is_solid() && (cx.bodies.occupied(cell, v, wrap, to) || jobs::build::walls_in(cx, &op, to))) || jobs::build::digs_under(cx, &op) {
             let op = cx.state.ops.0.get_mut(&id).expect("listed");
             let since = *op.deferred_since.get_or_insert(cx.tick);
             if cx.tick.saturating_sub(since) >= retry {

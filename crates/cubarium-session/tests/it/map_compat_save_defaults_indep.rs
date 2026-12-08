@@ -115,15 +115,22 @@ fn map_compat_a_map_naming_a_retired_default_loads_with_the_current_one_and_keep
     assert_eq!(Some(water.tick()), meta.water_bin.as_ref().map(|b| b.tick), "the saved water's own tick");
     assert_eq!(files(Path::new(FIXTURE)), before, "loading rewrote the map's files");
 
-    // Only the moved knobs differ from what the document names: this one, and any other knob the
-    // older fixture names at a default retired since (WEATHER-TIMING retired dry_season_rain 1.0).
+    // Compare the whole config after replacing the retired values this archived fixture names.
     let mut expect = raw_config(Path::new(FIXTURE));
     expect.water_sleep.still_head_cells = current();
     const RAIN: &str = "world.climate.dry_season_rain";
     if is_retired(registry::world(), RAIN, expect.climate.dry_season_rain) {
         expect.climate.dry_season_rain = Config::default().climate.dry_season_rain;
     }
-    assert_eq!(meta.resolved_config, expect, "a knob other than the retired one moved");
+    assert_eq!(expect.materials.timber_wall, cubarium_voxel::MaterialProps {
+        pore_capacity: 0.02,
+        permeability_per_s: 0.001,
+        field_capacity: 0.5,
+        wilting_point: 0.2,
+    }, "fixture: timber names its four retired defaults");
+    expect.materials.timber_wall = Config::default().materials.timber_wall;
+    assert_eq!(meta.resolved_config, expect, "only retired defaults move");
+    assert_eq!(water.config().materials.timber_wall, expect.materials.timber_wall);
 
     // A world saved from it is a save like any other and keeps the current value.
     let reloaded = snapshot::decode(&snapshot::encode(&water)).expect("the saved world loads");

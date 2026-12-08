@@ -107,8 +107,15 @@ pub(crate) fn overlaps(c: Cell, v: f64, wrap: cubarium_voxel::WrapM, (x, y0, z):
 /// its surface within twice that of the cell's bottom, in the body's own walking component, not
 /// the cell itself, not refused by `avoid`; for a fill, with the body standing there clear of
 /// the cell by an arrival's slack. The nearest, ties by the node's key.
+///
+/// CISTERN-3: never a face in an unfinished cistern's footprint (its kerb's ring and inside):
+/// its pit is dug, lined and covered from outside, so nobody goes down into it and is trapped
+/// there (a colonist steps down half a metre but up only a quarter).
 pub(crate) fn stand_for(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand, avoid: &dyn Fn(Site) -> bool) -> Option<Site> {
     let founder = body.founder?;
+    let pits: Vec<Cell> = f.state.buildings.0.iter().filter(|b| b.kind == crate::buildings::BuildingKind::Cistern && !b.complete).map(|b| b.origin).collect();
+    let wrap = f.world.config.wrap();
+    let in_pit = |s: Site| pits.iter().any(|&o| crate::blueprints::in_cistern_footprint(f.knobs, o, wrap, s.x, s.z));
     let epoch = f.routes.epoch(founder)?;
     let g = &epoch.graph;
     let (v, reach) = (f.voxel_m, f.knobs.reach_m);
@@ -120,7 +127,7 @@ pub(crate) fn stand_for(f: &Frozen<'_>, body: &Animal, c: Cell, how: Stand, avoi
     g.nodes_around((p[0], p[2]), reach)
         .filter_map(|i| {
             let face = g.faces[i];
-            if [face.x, face.y, face.z] == c || avoid(face) {
+            if [face.x, face.y, face.z] == c || avoid(face) || in_pit(face) {
                 return None;
             }
             let (nx, nz) = g.centre(i);
@@ -755,16 +762,45 @@ pub(crate) fn commit_dig(cx: &mut CommitCx<'_>, op: &mut Op, w: &Written) -> Amo
         let m = wv.material_at(i64::from(q[0]), q[1], q[2]);
         m.is_solid() && m != Material::Bedrock
     });
+    let mut dots = None;
     for d in cx.state.designations.list.iter_mut() {
         if let DesignationKind::Dig { cells } = &d.kind
             && d.status != Status::Done
             && cells.contains(&c)
-            && !left(cells)
         {
-            d.status = Status::Done;
+            dots = Some(d.priority);
+            if !left(cells) {
+                d.status = Status::Done;
+            }
         }
     }
+    open_cistern_build(cx, c, dots);
     amounts
+}
+
+/// **CISTERN-3: a cistern's pit dug, its Build orders open** (`blueprints::place` opened only its
+/// Dig orders): when dug cell `c` was the last solid cell of an unfinished cistern's inside and
+/// it has no Build order yet, `dig.crews` of them at the dig's `dots`, so its liner goes onto the
+/// dug faces, then its kerb and lid.
+fn open_cistern_build(cx: &mut CommitCx<'_>, c: Cell, dots: Option<u8>) {
+    let k = *cx.knobs();
+    let view = cx.world.view();
+    let ready: Vec<u64> = cx
+        .state
+        .buildings
+        .0
+        .iter()
+        .filter(|b| b.kind == crate::buildings::BuildingKind::Cistern && !b.complete)
+        .filter(|b| crate::blueprints::cistern_inside(&k, b.origin, view.config).contains(&c) && crate::blueprints::cistern_dug(&k, b, &view))
+        .map(|b| b.id)
+        .collect();
+    for id in ready {
+        let open = cx.state.designations.list.iter().any(|d| matches!(d.kind, DesignationKind::Build { blueprint } if blueprint == id) && d.status != Status::Done);
+        if !open {
+            let dots = dots.unwrap_or_else(|| k.orders.normal_dots());
+            crate::blueprints::open_build(cx.state, id, k.dig.crews.max(1), dots, cx.tick);
+        }
+    }
 }
 
 /// **A Dump's credit side**: the generic fill (one cell of the carried stock, its parcels back to

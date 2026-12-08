@@ -20,6 +20,7 @@ mod colony_brush_reason_indep;
 mod colony_c5_tests;
 mod colony_cistern;
 mod colony_cistern_indep;
+mod colony_cistern_pit_indep;
 mod colony_cistern_sizes;
 mod colony_c_tests;
 mod colony_contract;

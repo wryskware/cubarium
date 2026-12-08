@@ -12,6 +12,10 @@
 //!   kills before hunger does under the shipped knobs;
 //! - a save taken mid-fetch and mid-drink loads as it was and carries on with the books closed;
 //! - a tank left part-built when night falls is finished, and nobody is walled inside it.
+//!
+//! CISTERN-3 (Wrysk, 2026-12-08) made the tank a lined pit in the ground under a kerb and a lid
+//! with a draw hatch; the fixtures here follow (deeper ground, the pit dug, a store for the dug
+//! stone and spoil, the shipped 3 x 3 inside for the building cases).
 
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
@@ -25,9 +29,10 @@ use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig, saved};
 
 const V: f64 = 0.25;
 const W: u32 = 48;
-const H: u32 = 10;
+const H: u32 = 12;
 const DEPTH: u32 = 16;
-const TOP: u32 = 2;
+/// The ground's top row: room under it for the pit and its liner floor.
+const TOP: u32 = 5;
 const Z: u32 = 8;
 const POND_X: std::ops::Range<u32> = 30..34;
 const POND_Z: std::ops::Range<u32> = 6..11;
@@ -109,9 +114,12 @@ fn origin(x: u32) -> [u32; 3] {
     [x, TOP, Z - 1]
 }
 
-/// A cistern at column `x`, its cells set into the world as stone, complete.
+/// A cistern at column `x`, its pit dug and its cells set into the world, complete.
 fn built_cistern(sim: &mut Sim, x: u32) -> u64 {
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin(x), &sim.world().view());
+    for c in &bp.dig {
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c[0]), y: c[1], z: c[2], material: Material::Air });
+    }
     for c in &bp.cells {
         sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
     }
@@ -498,15 +506,14 @@ const BW: u32 = 48;
 const BDEPTH: u32 = 24;
 const BX0: u32 = 4;
 const BZ0: u32 = 6;
-/// A 5 x 5 inside four courses deep: its floor's middle is out of reach from outside, so its
-/// builders stand on its laid floor (one of the sizes the owner is choosing between).
-const BINNER: (u32, u32) = (5, 5);
+/// The shipped 3 x 3 inside four courses deep (CISTERN-3).
+const BINNER: (u32, u32) = (3, 3);
 const BCOURSES: u32 = 4;
 
 /// Soil, three colonists east of the tank, the tank's blueprint placed and its stone granted;
 /// thirst off. The sim, the colonists and the blueprint's cells.
-fn tank_site(day: DayClock) -> (Sim, Vec<u64>, Vec<[u32; 3]>) {
-    let mut w = World::empty(VoxelConfig { width: BW, height: 16, depth: BDEPTH, voxel_m: BV, day, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, ..VoxelConfig::default() });
+fn tank_site(day: DayClock) -> (Sim, Vec<u64>, Vec<([u32; 3], Material)>) {
+    let mut w = World::empty(VoxelConfig { width: BW, height: 20, depth: BDEPTH, voxel_m: BV, day, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, ..VoxelConfig::default() });
     for z in 0..BDEPTH {
         for x in 0..BW {
             for y in 1..=TOP {
@@ -521,16 +528,17 @@ fn tank_site(day: DayClock) -> (Sim, Vec<u64>, Vec<[u32; 3]>) {
     k.cistern.depth = BCOURSES;
     k.dig.walls.stone.work_s_per_unit = 2.0;
     let mut sim = sim_of(w, k);
+    colony::place_store(sim.fauna_mut(), [24.5 * BV, f64::from(TOP + 1) * BV, (f64::from(BZ0) + 0.5) * BV], BV, 1000.0).expect("a store");
     let ids: Vec<u64> = [26u32, 29, 32].iter().map(|&x| sim.spawn_colonist(At::Face { x, y: TOP, z: BZ0 + 1 }, 0.0).expect("a colonist")).collect();
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, [BX0, TOP, BZ0], &sim.world().view());
-    let cells: Vec<[u32; 3]> = bp.cells.iter().map(|c| c.cell).collect();
+    let cells: Vec<([u32; 3], Material)> = bp.cells.iter().map(|c| (c.cell, c.material)).collect();
     let id = colony::blueprints::place(sim.fauna_mut(), bp).expect("placed");
     colony::blueprints::grant_supply(sim.fauna_mut(), id).expect("granted");
     (sim, ids, cells)
 }
 
-fn built(sim: &Sim, cells: &[[u32; 3]]) -> usize {
-    cells.iter().filter(|c| sim.world().view().material_at(i64::from(c[0]), c[1], c[2]) == Material::StoneWall).count()
+fn built(sim: &Sim, cells: &[([u32; 3], Material)]) -> usize {
+    cells.iter().filter(|(c, m)| sim.world().view().material_at(i64::from(c[0]), c[1], c[2]) == *m).count()
 }
 
 fn complete(sim: &Sim) -> bool {
@@ -561,12 +569,12 @@ fn a_tank_left_part_built_at_nightfall_is_finished() {
     let n = slept_part_built.expect("night found the tank part-built with a colonist asleep");
     assert!(n < cells.len(), "part-built when they slept: {n} of {}", cells.len());
     assert!(complete(&sim), "it was finished within three days: {} of {} cells", built(&sim, &cells), cells.len());
-    assert_eq!(built(&sim, &cells), cells.len(), "every cell stone");
+    assert_eq!(built(&sim, &cells), cells.len(), "every cell its material");
 }
 
 /// **Nobody is walled inside a finished tank.** No night (so no sleep is involved), the same
 /// site. From the tick the tank is complete and for ten seconds after, no colonist stands inside
-/// its walls (the inside's footprint, strictly).
+/// its walls (the inside's footprint, strictly, under the ground: its lid may be walked on).
 #[test]
 fn nobody_is_walled_inside_a_finished_tank() {
     let (mut sim, ids, cells) = tank_site(day_off(1e6));
@@ -580,7 +588,7 @@ fn nobody_is_walled_inside_a_finished_tank() {
         }
         let Some(d) = done_at else { continue };
         for a in sim.fauna().animals().iter().filter(|a| ids.contains(&a.id)) {
-            let inside = a.pose.x > lo_x && a.pose.x < hi_x && a.pose.z > lo_z && a.pose.z < hi_z;
+            let inside = a.pose.x > lo_x && a.pose.x < hi_x && a.pose.z > lo_z && a.pose.z < hi_z && a.pose.y_m < f64::from(TOP + 1) * BV - 1e-6;
             assert!(!inside, "colonist {} inside the finished tank at ({:.3}, {:.3}, {:.3}) m, {} ticks after it was done", a.id, a.pose.x, a.pose.y_m, a.pose.z, tick - d);
         }
         if tick > d + 10 * TICK_HZ {

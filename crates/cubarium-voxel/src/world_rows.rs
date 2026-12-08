@@ -520,17 +520,30 @@ pub(crate) fn rows() -> Vec<Row> {
     // Colony P1 MAT-BUILT, WALL-MATERIALS: the built materials' water rules (Wrysk's Q3
     // 2026-10-22: timber, stone and earth are all building materials); the door is sealed by
     // default. Not searched: what a wall is made of is his call, not an ecological fit.
+    let unit_range = Range::closed(0.0, 1.0);
+    let timber = |field: &str, unit: &'static str, range: Range, what: &'static str| {
+        p(&format!("materials.timber_wall.{field}"), unit, range, what)
+    };
+    rows.extend([
+        timber("pore_capacity", "fraction of voxel volume", unit_range, "maximum water storage: 1 - 380/1540 = 0.753 by volume, from [Cown (1980), radiata pine sawn timber basic density 380 kg/m³](https://www.scionresearch.com/__data/assets/pdf_file/0006/59208/NZJFS1031980COWN508_520.pdf) and [USDA Wood Handbook ch. 4, cell-wall density 1540 kg/m³](https://research.fs.usda.gov/treesearch/62243)")
+            .prov("derived (sawn radiata pine)").retired(&[0.02]),
+        timber("permeability_per_s", "fraction of pore capacity per s on a 0.25 m cell", nonneg, "[Booker (1990), Table 3](https://www.scionresearch.com/__data/assets/pdf_file/0005/59936/NZJFS202231BOOKER.pdf#page=7): dried and water-resaturated radiata pine sawmill boards (sample 38), radial flow across a flat-sawn face, k = 1.4 × 10⁻¹⁵ m². K = kρg/μ ≈ 1.37 × 10⁻⁸ m/s for water near 20 °C. K / (0.753 × 0.25 m) ≈ 7.3 × 10⁻⁸ per s")
+            .prov("derived (saturated cross-grain flow)").retired(&[0.001]),
+        timber("field_capacity", "fraction of pore capacity", unit_range, "gravity-held storage approximated by [USDA Wood Handbook ch. 4](https://research.fs.usda.gov/treesearch/62243) fiber saturation at 30% water by dry mass. At basic density 380 kg/m³ this is 0.30 × 380/1000 = 0.114 by volume, or 0.114/0.753 of pore capacity")
+            .prov("derived (fiber saturation)").retired(&[0.5]),
+        timber("wilting_point", "fraction of pore capacity", unit_range, "bound moisture reference for seasoned wood, 12% equilibrium moisture by dry mass near 21 °C and 65% relative humidity ([USDA Wood Handbook ch. 4](https://research.fs.usda.gov/treesearch/62243)). On a green-volume basis this is 0.12 × 380/1000 = 0.0456 by volume, or 0.0456/0.753 of pore capacity. Roots cannot draw from built cells")
+            .prov("derived (seasoned moisture reference)").retired(&[0.2]),
+    ]);
     for (mat, prov) in [
         ("stone_wall", "placeholder (rock's crevice numbers: dressed rock)"),
         ("door", "placeholder (interim: a sealed door, no pore space)"),
-        ("timber_wall", "placeholder (interim: rock's crevice numbers)"),
         ("earth_wall", "derived (soil rammed to ~1.9 t/m3: pores 0.25, conductivity a tenth of soil's)"),
         ("dirt_pile", "placeholder (DIRT-PILE: a covered heap, sealed: no pore space, rain runs off)"),
+        ("liner", "placeholder (CISTERN-3: plastic film over a pit's ground, sealed: no pore space, no flow)"),
     ] {
         let m = |field: &str, unit: &'static str, range: Range, what: &'static str| {
             p(&format!("materials.{mat}.{field}"), unit, range, what).prov(prov)
         };
-        let unit_range = Range::closed(0.0, 1.0);
         rows.extend([
             m("pore_capacity", "fraction of voxel volume", unit_range, "the share of a built cell that holds pore water"),
             m("permeability_per_s", "fraction of pore capacity per s on a 0.25 m cell", nonneg, "how much of the pore capacity moves per second (conductivity = this x pore x 0.25 m)"),

@@ -1,9 +1,12 @@
-//! **CISTERN's headless run**: a landing party builds a stone cistern and fills it by fetching
-//! water from a pond, and (CISTERN-2) drinks, the tank's water world water. Measurement, never
-//! gameplay.
+//! **CISTERN's headless run**: a landing party builds a cistern and fills it by fetching water from
+//! a pond, and (CISTERN-2) drinks, the tank's water world water. CISTERN-3: the cistern is a lined
+//! pit under a kerb and a lid with a draw hatch; the party digs the pit (its dug rock and spoil go
+//! to the store and a dirt pile), lines it, kerbs and covers it, then fills it. `dry=1` (CISTERN-3)
+//! drains the pond the tick the pit is full, so from then the pit is the party's only water: the dry
+//! spell. Measurement, never gameplay.
 //!
 //! ```text
-//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [closed=1] [season=wet|dry] [full=1] [pond_depth=2] [out=DIR]
+//! cargo run --release -p cubarium-voxel-sim --example cistern_fill -- [minutes=60] [evap=3e-5] [depth=N] [inner_x=N] [inner_z=N] [closed=1] [season=wet|dry] [full=1] [dry=1] [pond_depth=2] [out=DIR]
 //! ```
 //!
 //! CISTERN-4, the evaporation measurement: `closed=1` runs the world's own evaporation (the
@@ -26,8 +29,9 @@
 //! (the walls, the water, the colonists' jobs, the world's water and the books); a summary at the
 //! end: the trips, the m³ moved, the world's water before and after, and the books' residuals.
 //! `pond_depth=N` digs the pond N cells deep (default 2), so a big tank has water enough to fill
-//! (CISTERN-5). From the tick the tank is complete, the run counts the colonists standing inside
-//! its ring (nobody may be walled in), and the summary reports the most at any tick.
+//! (CISTERN-5). CISTERN-3: every tick the run measures how far below the ground any colonist
+//! stands in the cistern's footprint (in its pit; nobody may be trapped, deeper than its step up)
+//! and the summary reports the deepest.
 //! With `out=DIR` the lines also go to `DIR/report.txt`, and `DIR/DONE` is written at the end.
 
 use std::io::Write as _;
@@ -43,9 +47,9 @@ const V: f64 = 0.125;
 const W: u32 = 96;
 const D: u32 = 48;
 const H: u32 = 20;
-/// The floor face's row: rock below `ROCK`, soil up to `TOP`.
-const ROCK: u32 = 2;
-const TOP: u32 = 5;
+/// The floor face's row: rock below `ROCK`, soil up to `TOP` (CISTERN-3: deep enough for the pit).
+const ROCK: u32 = 4;
+const TOP: u32 = 8;
 
 struct Out(Option<std::fs::File>);
 
@@ -67,6 +71,7 @@ fn main() -> anyhow::Result<()> {
     let mut out_dir: Option<std::path::PathBuf> = None;
     let (mut closed, mut dry, mut full) = (false, false, false);
     let mut pond_depth = 2u32;
+    let mut dry_spell = false;
     for a in std::env::args().skip(1) {
         match a.split_once('=') {
             Some(("minutes", v)) => minutes = v.parse()?,
@@ -83,6 +88,7 @@ fn main() -> anyhow::Result<()> {
             },
             Some(("full", v)) => full = v == "1",
             Some(("pond_depth", v)) => pond_depth = v.parse()?,
+            Some(("dry", v)) => dry_spell = v == "1",
             _ => anyhow::bail!("unknown argument {a}"),
         }
     }
@@ -145,7 +151,11 @@ fn main() -> anyhow::Result<()> {
     let origin = [36, TOP, 26];
     let bp = blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin, &sim.world().view());
     let wall_cells = bp.cells.len();
+    let dug_cells = bp.dig.len();
     let id = if full {
+        for c in &bp.dig {
+            sim.world_mut().apply(Command::SetMaterial { x: i64::from(c[0]), y: c[1], z: c[2], material: Material::Air });
+        }
         for c in &bp.cells {
             sim.world_mut().apply(Command::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
         }
@@ -161,10 +171,12 @@ fn main() -> anyhow::Result<()> {
     };
     let need_day = colony::water_need_m3_per_day(sim.fauna().config(), party);
     let day_s = sim.world().config().day.day_s();
-    let inner = f64::from(k.cistern.inner_x * k.cistern.inner_z) * V * V;
+    // CISTERN-3: the lid covers all but the hatch: one cell of open water.
+    let inner = V * V;
     out.line(&format!(
-        "cistern_fill: world {W}x{H}x{D} at {V} m, day {day_s} s, pond {pond:.4} m3, party {party}, cistern {wall_cells} stone cells, capacity {:.5} m3, load {} m3, fill {} s, drink {} m3/colonist-day (party {need_day:.5} m3/day), thirst drink/weak/lethal {}/{}/{} days, evaporation {evap} m/s: a full tank's surface {:.4} m2 loses {:.5} m3/day",
+        "cistern_fill: world {W}x{H}x{D} at {V} m, day {day_s} s, pond {pond:.4} m3, party {party}, cistern {wall_cells} cells (liner, kerb, lid) and {dug_cells} to dig, capacity {:.5} m3 ({:.1} jugs), load {} m3, fill {} s, drink {} m3/colonist-day (party {need_day:.5} m3/day), thirst drink/weak/lethal {}/{}/{} days, evaporation {evap} m/s: the hatch's open water {:.4} m2 loses {:.5} m3/day",
         blueprints::cistern_capacity_m3(&k, V),
+        blueprints::cistern_capacity_m3(&k, V) / k.cistern.load_m3.max(1e-12),
         k.cistern.load_m3,
         k.cistern.fill_s,
         k.thirst.drink_m3_per_day,
@@ -190,14 +202,18 @@ fn main() -> anyhow::Result<()> {
     // From the first day's end: (the first reading's (s, tank m3), the last's, the scales' sum,
     // their count).
     let mut sky: (Option<(f64, f64)>, Option<(f64, f64)>, f64, u32) = (None, None, 0.0, 0);
-    // CISTERN-5: colonists inside the tank's ring (its inside's footprint, strictly), the most
-    // at any tick from its completion.
-    let ring_inside = |a: &cubarium_voxel_fauna::Animal| {
-        let (x0, z0) = (f64::from(origin[0] + 1) * V, f64::from(origin[2] + 1) * V);
-        let (x1, z1) = (x0 + f64::from(k.cistern.inner_x) * V, z0 + f64::from(k.cistern.inner_z) * V);
-        a.pose.x > x0 && a.pose.x < x1 && a.pose.z > z0 && a.pose.z < z1
+    // CISTERN-3: how far below the ground a colonist stands in the cistern's footprint (its pit),
+    // metres; the deepest at any tick, and the ticks some colonist was in it.
+    let pit_depth = |a: &cubarium_voxel_fauna::Animal| {
+        let (x0, z0) = (f64::from(origin[0]) * V, f64::from(origin[2]) * V);
+        let (x1, z1) = (x0 + f64::from(k.cistern.inner_x + 2) * V, z0 + f64::from(k.cistern.inner_z + 2) * V);
+        let over = a.pose.x > x0 && a.pose.x < x1 && a.pose.z > z0 && a.pose.z < z1;
+        if over { (floor - a.pose.y_m).max(0.0) } else { 0.0 }
     };
-    let mut most_inside = 0usize;
+    let (mut deepest, mut in_pit_ticks) = (0.0f64, 0u64);
+    // The dry spell: (its first tick, the pit then, the drinks then), and when the pit ran dry.
+    let mut dry_from: Option<(u64, f64, u32)> = None;
+    let mut ran_dry: Option<u64> = None;
     for t in 1..=ticks {
         sim.step();
         let w = colony::cisterns(sim.fauna(), &sim.world().view())[0];
@@ -212,16 +228,30 @@ fn main() -> anyhow::Result<()> {
         if w.complete && built_at.is_none() {
             built_at = Some(t);
         }
-        if built_at.is_some() {
-            let n = sim.fauna().animals().iter().filter(|a| a.founder == Some(cubarium_voxel_fauna::Founder::Colonist) && ring_inside(a)).count();
-            most_inside = most_inside.max(n);
-        }
+        let depth_now = sim.fauna().animals().iter().filter(|a| a.founder == Some(cubarium_voxel_fauna::Founder::Colonist)).map(pit_depth).fold(0.0f64, f64::max);
+        deepest = deepest.max(depth_now);
+        in_pit_ticks += u64::from(depth_now > 1e-6);
         if colony::ledger(sim.fauna()).water_to_world_m3 > last_m3 + 1e-15 {
             pours += 1;
         }
         last_m3 = colony::ledger(sim.fauna()).water_to_world_m3;
-        if full_at.is_none() && w.capacity_m3 - w.m3 < k.cistern.load_m3 {
+        if full_at.is_none() && w.complete && w.capacity_m3 - w.m3 < k.cistern.load_m3 {
             full_at = Some(t);
+        }
+        // CISTERN-3: the dry spell: the pond drained once the pit is full, the pit the only water.
+        if dry_spell && dry_from.is_none() && full_at.is_some() {
+            for z in 30..42 {
+                for x in 60..72 {
+                    for y in TOP + 1 - pond_depth..=TOP {
+                        sim.world_mut().apply(Command::RemoveWater { x: i64::from(x), y, z, volume_m3: cell });
+                    }
+                }
+            }
+            dry_from = Some((t, w.m3, drinks));
+            out.line(&format!("cistern_fill: DRY SPELL from min {:.1}: the pond drained, the pit holds {:.5} m3", t as f64 / f64::from(TICK_HZ) / 60.0, w.m3));
+        }
+        if dry_from.is_some() && ran_dry.is_none() && w.m3 < 1e-6 {
+            ran_dry = Some(t);
         }
         if t % (60 * u64::from(TICK_HZ)) == 0 || t == ticks {
             let r = Residuals::of(sim.world(), sim.flora(), sim.fauna());
@@ -302,7 +332,7 @@ fn main() -> anyhow::Result<()> {
     let view = sim.world().view();
     let min = |t: Option<u64>| t.map_or("never".to_string(), |t| format!("{:.1}", t as f64 / f64::from(TICK_HZ) / 60.0));
     out.line(&format!(
-        "cistern_fill: SUMMARY built at min {} full at min {} pours {pours} tank {:.5}/{:.5} m3 drawn {drawn:.5} m3 poured {:.5} m3 drinks {drinks} drunk {:.5} m3 colony holds {held:.5} m3 world water {water0:.5} -> {:.5} m3 (user_in {:+.5} m3, evaporated {:.5} m3, world residual {:.2e}, worst {worst_world:.2e}) worst colony-water residual {worst:.2e} most thirst {most_thirst:.2} days colonists {colonists0} -> {} dead of thirst {dead} most inside the built tank {most_inside} wall {:.0} s",
+        "cistern_fill: SUMMARY built at min {} full at min {} pours {pours} tank {:.5}/{:.5} m3 drawn {drawn:.5} m3 poured {:.5} m3 drinks {drinks} drunk {:.5} m3 colony holds {held:.5} m3 world water {water0:.5} -> {:.5} m3 (user_in {:+.5} m3, evaporated {:.5} m3, world residual {:.2e}, worst {worst_world:.2e}) worst colony-water residual {worst:.2e} most thirst {most_thirst:.2} days colonists {colonists0} -> {} dead of thirst {dead} deepest in the pit {deepest:.3} m ({in_pit_ticks} ticks with a colonist in it) jugs poured {pours} wall {:.0} s",
         min(built_at),
         min(full_at),
         w.m3,
@@ -316,13 +346,26 @@ fn main() -> anyhow::Result<()> {
         colony::colonists(sim.fauna()).len(),
         started.elapsed().as_secs_f64()
     ));
+    if let Some((t0, m0, d0)) = dry_from {
+        let end = ran_dry.unwrap_or(ticks);
+        let days = (end - t0) as f64 / f64::from(TICK_HZ) / day_s;
+        out.line(&format!(
+            "cistern_fill: DRY SPELL SUMMARY from min {:.1}: pit {m0:.5} -> {:.5} m3 over {days:.2} days ({}), drinks from then {}, the party's need {:.3} l a day, the hatch's evaporation {:.3} l a day at {evap} m/s",
+            t0 as f64 / f64::from(TICK_HZ) / 60.0,
+            w.m3,
+            if ran_dry.is_some() { "ran dry" } else { "still holding at the end" },
+            drinks - d0,
+            need_day * 1000.0,
+            evap * inner * day_s * 1000.0,
+        ));
+    }
     if let (Some(a), Some(b)) = (sky.0, sky.1)
         && b.0 > a.0
     {
         let days = (b.0 - a.0) / day_s;
         let mean = sky.2 / f64::from(sky.3.max(1));
         out.line(&format!(
-            "cistern_fill: SKY over {days:.2} days from the first day's end: tank {:.5} -> {:.5} m3, {:+.3} l a day (net of rain and drinking); mean evaporation scale {mean:.3}: the full tank's surface {inner:.4} m2 at {evap} m/s x {mean:.3} loses {:.3} l a day; the party needs {:.3} l a day",
+            "cistern_fill: SKY over {days:.2} days from the first day's end: tank {:.5} -> {:.5} m3, {:+.3} l a day (net of rain and drinking); mean evaporation scale {mean:.3}: the hatch's open water {inner:.4} m2 at {evap} m/s x {mean:.3} loses {:.3} l a day; the party needs {:.3} l a day",
             a.1,
             b.1,
             (b.1 - a.1) / days * 1000.0,
