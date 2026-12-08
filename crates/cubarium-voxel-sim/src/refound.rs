@@ -189,7 +189,7 @@ pub enum ColonyPart {
     /// The save had no colony state and no colonists.
     None,
     /// Read apart and every old animal id released: put back with its colonists on new bodies.
-    Kept(cubarium_voxel_colony::codec::Detached),
+    Kept(colony_reader::Detached),
     /// It could not be read (why): lost, and a save that had colonists gets a landing party.
     Lost(String),
 }
@@ -251,9 +251,25 @@ fn read_colony(fauna_bytes: &[u8], tick: u64) -> ColonyPart {
     let Some((_, bytes)) = exts.iter().find(|(name, _)| name == cubarium_voxel_colony::SAVE_NAME) else {
         return ColonyPart::None;
     };
-    match cubarium_voxel_colony::codec::detach(bytes, tick) {
+    match colony_reader::detach(bytes, tick) {
         Ok(d) => ColonyPart::Kept(d),
         Err(e) => ColonyPart::Lost(format!("{e:#}")),
+    }
+}
+
+/// **The colony reader** (READ-APART: `cubarium_voxel_colony::codec::{Detached, detach,
+/// attach}`). Not yet built on this branch: every colony reads as lost with this reason, so a
+/// save with colonists gets a landing party. Swapped for the codec's own when it lands.
+mod colony_reader {
+    pub const NOT_YET: &str = "colony reader not yet built";
+    pub struct Detached {
+        pub colonists: Vec<cubarium_voxel_colony::codec::BodyRecord>,
+    }
+    pub fn detach(_bytes: &[u8], _tick: u64) -> anyhow::Result<Detached> {
+        anyhow::bail!(NOT_YET)
+    }
+    pub fn attach(_fauna: &mut cubarium_voxel_fauna::Fauna, _detached: Detached, _bodies: &[(u64, Option<u64>)]) -> anyhow::Result<()> {
+        anyhow::bail!(NOT_YET)
     }
 }
 
@@ -311,6 +327,14 @@ pub fn refound(world: &World, flora: &mut Flora, fauna: &mut Fauna, plan: Refoun
     if let Err(e) = crate::saved::install_layers(fauna) {
         eprintln!("cubarium re-founding: the colony layer would not install: {e:#}");
     }
+    // The colony's world geometry, which `Sim::new` gives a layer: its colonist placement and
+    // a landing's store read it before there is a Sim.
+    if fauna.ecs().get_resource::<cubarium_voxel_colony::Geometry>().is_none() {
+        fauna.ecs_mut().insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
+    }
+    // Every lineage's heuristic as its birth factory, as a founding has them before it places
+    // a body (a body introduced with no factory stands without a controller).
+    habitat::install_heuristics(fauna);
     let mut out = Refounded {
         source: plan.source,
         found_schema: plan.found_schema,
@@ -400,7 +424,7 @@ pub fn refound(world: &World, flora: &mut Flora, fauna: &mut Fauna, plan: Refoun
         ColonyPart::None => {}
         ColonyPart::Kept(detached) => {
             out.colonists = place_colonists(world, flora, fauna, &detached);
-            if let Err(e) = cubarium_voxel_colony::codec::attach(fauna, detached, &out.colonists) {
+            if let Err(e) = colony_reader::attach(fauna, detached, &out.colonists) {
                 out.colony_lost = Some(format!("{e:#}"));
                 land_party(world, flora, fauna, &plan.summary, plan.saved_colonists, &mut out);
             }
@@ -419,7 +443,7 @@ fn place_colonists(
     world: &World,
     flora: &mut Flora,
     fauna: &mut Fauna,
-    detached: &cubarium_voxel_colony::codec::Detached,
+    detached: &colony_reader::Detached,
 ) -> Vec<(u64, Option<u64>)> {
     let spec = cubarium_voxel_fauna::BodySpec {
         age: cubarium_voxel_fauna::ArrivalAge::Young,
