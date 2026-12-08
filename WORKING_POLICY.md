@@ -175,7 +175,9 @@ main checkout, worktree sessions included.
 - **Prune on every update.** Delete merged branches, answered questions, finished jobs and superseded facts;
   git keeps them. Delete the ledger (and commit the deletion) when its work is done.
 - **Move durable material out to a document Lore can rank, and leave a one-line pointer behind:**
-  - Wrysk's stated direction goes to `design/direction.md`, in their words, the same day.
+  - Lasting game-design direction from Wrysk goes to `design/direction.md`, in their words, the same day.
+    A one-off answer to a task question ("yes raise it to 65k", "fix X") is ledger state: it leaves with the
+    task. Wrysk, 2026-12-08, on such quotes: "these are all random esotera. idk why they even get recorded".
   - A plan, a design, or a decided item longer than about 3 lines goes to a design doc
     (`design/<topic>-plan-YYYY-MM-DD.md` or the topic's existing doc).
   - A parked or pinned item ("not now", "don't start until I raise it") goes to its own design doc headed
