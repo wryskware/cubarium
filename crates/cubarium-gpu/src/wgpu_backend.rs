@@ -282,8 +282,10 @@ impl Gpu {
     }
 
     pub fn open() -> Result<Self> {
+        // RENDER-FAST: this crate's own tests keep no cache file unless the run names one (the
+        // render check's setup script does: one file per adapter that every test seeds from).
         #[cfg(test)]
-        let directory = None;
+        let directory = std::env::var_os("CUBARIUM_PIPELINE_CACHE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         #[cfg(not(test))]
         let directory = {
             crate::pipeline_cache::init_default_dir();
