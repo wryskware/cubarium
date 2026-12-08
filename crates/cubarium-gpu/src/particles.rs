@@ -111,4 +111,8 @@ pub struct Pod {
     /// In the air (its dots in a ball round `at`) or settled on a host plant (spread over the
     /// host round its landing point).
     pub flying: bool,
+    /// Settled on a plant whose leafy crown the presenter knows: `at` is the crown's middle and
+    /// this its horizontal radius and half its height, voxels; the dots sit on the crown's
+    /// outer leaves. `None`: settled dots in a ball of the look's settled spread round `at`.
+    pub crown: Option<[f32; 2]>,
 }

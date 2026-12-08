@@ -4,6 +4,10 @@
 //! last observed tick and, each frame, puts each pod where it is between its last two motion
 //! steps: the sim moves a flying pod every `fauna.rimling.pod_move_s` (from `prev_pos` to `pos`),
 //! so it is drawn one step behind, sliding from `prev_pos` at the step to `pos` one step later.
+//! A pod settled on a plant stand is drawn on that stand's leafy crown (its foliage layers that
+//! hold leaf: their middle, widest radius and height), so its dots sit on the outer leaves; the
+//! sim's landing point is the crown's middle clamped to the pods' height band, so on a crown
+//! above the band the dots are drawn higher than the pod's own point.
 //!
 //! The swarms are animals, not an effect: the Settings tab's particle level never hides them;
 //! `[particles.rimling] on` does.
@@ -12,6 +16,7 @@ use std::sync::Arc;
 use cubarium_gpu::particles::Pod;
 use cubarium_voxel::TICK_HZ;
 use cubarium_voxel_fauna::FaunaView;
+use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
 /// The swarms' drawing knobs (`[particles.rimling]`). Presentation only. **The rimling's look
@@ -80,7 +85,8 @@ impl RimlingDots {
     }
 }
 
-/// One pod as last observed, world voxels.
+/// One pod as last observed, world voxels; `crown`: settled on a stand, its crown's middle,
+/// radius and half height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Seen {
     id: u64,
@@ -88,6 +94,27 @@ struct Seen {
     prev: [f32; 3],
     count: u32,
     flying: bool,
+    crown: Option<([f32; 3], [f32; 2])>,
+}
+
+/// The leafy crown of the stand a settled pod is on (`state` and `site` its own): the middle of
+/// the foliage layers holding leaf, their widest radius and half their height, voxels.
+fn crown_of(flora: &FloraView<'_>, pod: &cubarium_voxel_fauna::pods::RimlingPod) -> Option<([f32; 3], [f32; 2])> {
+    use cubarium_voxel_fauna::larva::LarvaHost;
+    use cubarium_voxel_fauna::pods::PodState;
+    let PodState::Settled { host: LarvaHost::Stand(id) } = pod.state else { return None };
+    let site = pod.trip.site?;
+    let stand = flora.stands_on(site).iter().find(|s| s.id == id)?;
+    let (mut lo, mut hi, mut r) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+    for l in flora.layers(stand).filter(|l| l.stock > 0.0) {
+        lo = lo.min(l.band_v[0]);
+        hi = hi.max(l.band_v[1]);
+        r = r.max(l.radius_v);
+    }
+    (lo.is_finite() && hi.is_finite() && r > 0.0).then(|| {
+        let at = [site.x as f32 + 0.5, (0.5 * (lo + hi)) as f32, site.z as f32 + 0.5];
+        (at, [r as f32, (0.5 * (hi - lo)).max(0.5) as f32])
+    })
 }
 
 /// The pods of the last observed tick and the clock they move on.
@@ -105,14 +132,14 @@ pub struct PodTrack {
 impl PodTrack {
     /// The pods of `fauna` (a world of `voxel_m` voxels, `dims` wide and deep, wrapping in z
     /// with `wrap_z`), at its tick.
-    pub fn observe(&mut self, fauna: &FaunaView<'_>, voxel_m: f64, dims: [u32; 2], wrap_z: bool) {
+    pub fn observe(&mut self, fauna: &FaunaView<'_>, flora: &FloraView<'_>, voxel_m: f64, dims: [u32; 2], wrap_z: bool) {
         let v = if voxel_m > 0.0 { 1.0 / voxel_m } else { 0.0 };
         let to = |p: [f64; 3]| p.map(|x| (x * v) as f32);
         let pods: Vec<Seen> = fauna
             .pods
             .pods()
             .iter()
-            .map(|p| Seen { id: p.id, pos: to(p.pos), prev: to(p.prev_pos), count: p.count, flying: p.flying() })
+            .map(|p| Seen { id: p.id, pos: to(p.pos), prev: to(p.prev_pos), count: p.count, flying: p.flying(), crown: if p.flying() { None } else { crown_of(flora, p) } })
             .collect();
         if *self.pods != pods {
             self.pods = Arc::new(pods);
@@ -147,6 +174,10 @@ impl PodTrack {
         let wraps = [w > 0.0, false, self.wrap_z && d > 0.0];
         let size = [w, 1.0, d];
         for p in self.pods.iter() {
+            if let Some((at, crown)) = p.crown {
+                out.push(Pod { id: p.id, at, count: p.count, flying: false, crown: Some(crown) });
+                continue;
+            }
             let at: [f32; 3] = std::array::from_fn(|k| {
                 let mut delta = p.pos[k] - p.prev[k];
                 if wraps[k] {
@@ -156,7 +187,7 @@ impl PodTrack {
                 let x = p.prev[k] + s * delta;
                 if wraps[k] { x.rem_euclid(size[k]) } else { x }
             });
-            out.push(Pod { id: p.id, at, count: p.count, flying: p.flying });
+            out.push(Pod { id: p.id, at, count: p.count, flying: p.flying, crown: None });
         }
     }
 
@@ -180,7 +211,7 @@ mod tests {
     #[test]
     fn a_pod_slides_from_its_last_step_to_where_it_is_over_one_step() {
         // Motion steps every 5 ticks (0.25 s at 20 Hz); observed at tick 12, the last step at 10.
-        let t = track(vec![Seen { id: 3, pos: [14.0, 6.0, 20.0], prev: [10.0, 4.0, 20.0], count: 9, flying: true }], 12);
+        let t = track(vec![Seen { id: 3, pos: [14.0, 6.0, 20.0], prev: [10.0, 4.0, 20.0], count: 9, flying: true, crown: None }], 12);
         let mut out = Vec::new();
         for (ticks, want) in [(10.0, [10.0, 4.0]), (12.5, [12.0, 5.0]), (15.0, [14.0, 6.0]), (17.0, [14.0, 6.0])] {
             t.at(ticks / 20.0, &mut out);
@@ -191,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_pod_crossing_the_seam_slides_the_short_way() {
-        let t = track(vec![Seen { id: 1, pos: [1.0, 2.0, 5.0], prev: [99.0, 2.0, 5.0], count: 4, flying: true }], 10);
+        let t = track(vec![Seen { id: 1, pos: [1.0, 2.0, 5.0], prev: [99.0, 2.0, 5.0], count: 4, flying: true, crown: None }], 10);
         let mut out = Vec::new();
         t.at(12.5 / 20.0, &mut out);
         assert!((out[0].at[0] - 0.0).abs() < 1e-4 || (out[0].at[0] - 100.0).abs() < 1e-4, "{:?}", out[0].at);

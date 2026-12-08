@@ -5,9 +5,11 @@
 //!
 //! - **Which dots.** Slot `k` of pod `id` sits at a fixed offset from the pod's centre, a pure
 //!   function of `(id, k)` ([`dot_offset`]): in a ball of [`PodLook::flying_spread_vox`] in the
-//!   air, and settled over its host, a flattened ball of [`PodLook::settled_spread_vox`] round its
-//!   landing point (the crown's middle: dots inside dense foliage are hidden by it, as the
-//!   particles are). A pod draws slots `0..n`, so its dots never reshuffle as its count or the
+//!   air; settled on a plant whose crown the presenter knows ([`Pod::crown`]), on the crown's
+//!   outer leaves (the outer tenth of an ellipsoid of the crown's radius and half height round its
+//!   middle); settled elsewhere (a vine face, a ground-cover patch), in a flattened ball of
+//!   [`PodLook::settled_spread_vox`] round its landing point. A dot behind foliage is hidden by
+//!   it, as the particles are. A pod draws slots `0..n`, so its dots never reshuffle as its count or the
 //!   camera changes, and losing a head that takes `n` down by one removes exactly one dot (the
 //!   last slot).
 //! - **How many** ([`dots_for`]): one a head up to [`PodLook::dots_max`], all of them out to
@@ -73,8 +75,10 @@ fn unit(h: u32) -> f32 {
 }
 
 /// Slot `k` of pod `id`'s offset from its centre, voxels: uniform in the unit ball, scaled by
-/// the flying spread, or by the settled spread across and half of it vertically.
-pub fn dot_offset(id: u64, k: u32, flying: bool, look: &PodLook) -> [f32; 3] {
+/// the flying spread; settled on a known crown (`crown`: radius, half height), in the outer
+/// tenth of that ellipsoid; settled otherwise, by the settled spread across and half of it
+/// vertically.
+pub fn dot_offset(id: u64, k: u32, flying: bool, crown: Option<[f32; 2]>, look: &PodLook) -> [f32; 3] {
     let (lo, hi) = (id as u32 as i32, (id >> 32) as u32 as i32);
     let h = |salt: i32| unit(cell_hash(lo, hi, k as i32, salt));
     // A direction from two uniforms, a radius by the cube root: uniform in the ball.
@@ -85,6 +89,10 @@ pub fn dot_offset(id: u64, k: u32, flying: bool, look: &PodLook) -> [f32; 3] {
     let d = [ring * phi.cos() * r, y * r, ring * phi.sin() * r];
     if flying {
         d.map(|v| v * look.flying_spread_vox)
+    } else if let Some([across, half]) = crown {
+        // On the crown's surface, the outer tenth inward: its outer leaves.
+        let s = 0.9 + 0.1 * h(904);
+        [ring * phi.cos() * s * across, y * s * half, ring * phi.sin() * s * across]
     } else {
         let s = look.settled_spread_vox;
         [d[0] * s, d[1] * 0.5 * s, d[2] * s]
@@ -167,7 +175,11 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
         if p.count == 0 {
             continue;
         }
-        let spread = if p.flying { look.flying_spread_vox } else { look.settled_spread_vox };
+        let spread = match (p.flying, p.crown) {
+            (true, _) => look.flying_spread_vox,
+            (false, Some([across, half])) => across.max(half),
+            (false, None) => look.settled_spread_vox,
+        };
         let r = spread.max(0.0) + look.dot_vox.max(0.0);
         let laps = laps_in_view(view, &pl, dims, wrap_z, p.at, r);
         let Some(near) = laps.iter().map(|&(lx, lz)| dist([p.at[0] + lx as f32 * w, p.at[1], p.at[2] + lz as f32 * d])).min_by(f32::total_cmp) else { continue };
@@ -180,7 +192,7 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
     let mut left = look.budget;
     for (_, p, laps, n) in seen {
         for k in 0..n {
-            let off = dot_offset(p.id, k, p.flying, &look);
+            let off = dot_offset(p.id, k, p.flying, p.crown, &look);
             for &(lx, lz) in &laps {
                 let c = [p.at[0] + off[0] + lx as f32 * w, p.at[1] + off[1], p.at[2] + off[2] + lz as f32 * d];
                 if !sphere_in(&pl, c, look.dot_vox) {
@@ -243,15 +255,19 @@ mod tests {
     #[test]
     fn a_slots_place_depends_on_the_pod_and_the_slot_alone() {
         let l = look();
-        let a = dot_offset(41, 3, true, &l);
-        assert_eq!(a, dot_offset(41, 3, true, &l));
-        assert_ne!(a, dot_offset(42, 3, true, &l));
-        assert_ne!(a, dot_offset(41, 4, true, &l));
+        let a = dot_offset(41, 3, true, None, &l);
+        assert_eq!(a, dot_offset(41, 3, true, None, &l));
+        assert_ne!(a, dot_offset(42, 3, true, None, &l));
+        assert_ne!(a, dot_offset(41, 4, true, None, &l));
         for k in 0..200 {
-            let f = dot_offset(7, k, true, &l);
+            let f = dot_offset(7, k, true, None, &l);
             assert!(f.iter().map(|v| v * v).sum::<f32>().sqrt() <= l.flying_spread_vox + 1e-4);
-            let s = dot_offset(7, k, false, &l);
+            let s = dot_offset(7, k, false, None, &l);
             assert!(s[1].abs() <= 0.5 * l.settled_spread_vox + 1e-4);
+            // On a crown 4 across and 1.5 half high: between 0.9 and 1 of its ellipsoid.
+            let c = dot_offset(7, k, false, Some([4.0, 1.5]), &l);
+            let e = ((c[0] / 4.0).powi(2) + (c[1] / 1.5).powi(2) + (c[2] / 4.0).powi(2)).sqrt();
+            assert!((0.9 - 1e-4..=1.0 + 1e-4).contains(&e), "{c:?}: {e}");
         }
     }
 }

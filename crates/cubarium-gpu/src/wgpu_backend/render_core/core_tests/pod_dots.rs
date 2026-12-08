@@ -39,7 +39,7 @@ fn book(look: PodLook, pods: &[Pod]) -> PodBook {
 
 #[test]
 fn one_head_lost_removes_one_dot_and_the_rest_stay_where_they_were() {
-    let pod = |count| Pod { id: 17, at: [128.0, 8.0, 128.0], count, flying: true };
+    let pod = |count| Pod { id: 17, at: [128.0, 8.0, 128.0], count, flying: true, crown: None };
     let ten = dots(&book(look(1000), &[pod(10)]), 17);
     let nine = dots(&book(look(1000), &[pod(9)]), 17);
     assert_eq!((ten.len(), nine.len()), (10, 9), "a dot a head");
@@ -56,8 +56,8 @@ fn the_swarms_budget_goes_to_the_nearest_pod_first() {
     // focus, the far one well behind it along the view.
     let v = view();
     let back = [v.forward[0] * 40.0, v.forward[1] * 40.0, v.forward[2] * 40.0];
-    let near = Pod { id: 2, at: [128.0, 8.0, 128.0], count: 20, flying: true };
-    let far = Pod { id: 1, at: [128.0 + back[0], 8.0 + back[1], 128.0 + back[2]], count: 20, flying: true };
+    let near = Pod { id: 2, at: [128.0, 8.0, 128.0], count: 20, flying: true, crown: None };
+    let far = Pod { id: 1, at: [128.0 + back[0], 8.0 + back[1], 128.0 + back[2]], count: 20, flying: true, crown: None };
     let b = book(look(25), &[far, near]);
     let mut out = Vec::new();
     let counts = evaluate_pods(&b, &v, RING, false, &mut out);
@@ -70,9 +70,9 @@ fn the_swarms_budget_goes_to_the_nearest_pod_first() {
 fn a_pod_out_of_view_draws_nothing_and_a_settled_one_keeps_to_its_spread() {
     let v = view();
     let behind = [128.0 - v.forward[0] * 90.0, 8.0, 128.0 - v.forward[2] * 90.0];
-    assert!(dots(&book(look(1000), &[Pod { id: 5, at: behind, count: 12, flying: true }]), 5).is_empty());
+    assert!(dots(&book(look(1000), &[Pod { id: 5, at: behind, count: 12, flying: true, crown: None }]), 5).is_empty());
     let at = [128.0, 8.0, 128.0];
-    let settled = dots(&book(look(1000), &[Pod { id: 6, at, count: 30, flying: false }]), 6);
+    let settled = dots(&book(look(1000), &[Pod { id: 6, at, count: 30, flying: false, crown: None }]), 6);
     assert_eq!(settled.len(), 30);
     for d in &settled {
         let o = [d.p.pos[0] - at[0], d.p.pos[1] - at[1], d.p.pos[2] - at[2]];
@@ -83,5 +83,5 @@ fn a_pod_out_of_view_draws_nothing_and_a_settled_one_keeps_to_its_spread() {
 #[test]
 fn off_draws_no_swarm() {
     let off = PodLook { on: false, ..look(1000) };
-    assert!(dots(&book(off, &[Pod { id: 3, at: [128.0, 8.0, 128.0], count: 12, flying: true }]), 3).is_empty());
+    assert!(dots(&book(off, &[Pod { id: 3, at: [128.0, 8.0, 128.0], count: 12, flying: true, crown: None }]), 3).is_empty());
 }

@@ -284,7 +284,7 @@ impl Effects {
         self.offset_ticks = world.tick as i64 - fauna.tick as i64;
         // RS-DRAW: the swarms whatever the particle switches say (they are animals).
         let c = world.config;
-        self.pods.observe(&fauna, c.voxel_m, [c.width, c.depth], c.wrap().wrap_z);
+        self.pods.observe(&fauna, &flora, c.voxel_m, [c.width, c.depth], c.wrap().wrap_z);
         if self.last_tick == Some(fauna.tick) {
             return;
         }
