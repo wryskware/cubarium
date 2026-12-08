@@ -29,8 +29,12 @@ pub struct EditEnvelope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColonyEdit {
-    /// Add portions at a grill or spears at a workbench.
+    /// Set a "make N" order at a grill or workbench (CRAFT-SIM: replacing any order).
     Craft { building: u64, count: u32 },
+    /// CRAFT-SIM: set a "keep N in the store" order at a grill or workbench, replacing any order.
+    CraftKeep { building: u64, count: u32 },
+    /// CRAFT-SIM: clear a grill's or workbench's order (`crate::jobs::craft::cancel`).
+    CraftCancel { building: u64 },
     /// A designation from a drag or a click.
     Designate {
         kind: DesignateKind,
@@ -652,6 +656,77 @@ pub struct ColonyReply {
     /// DIRT-PILE: the covered dirt piles (absent: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub piles: Vec<crate::pile::PileRow>,
+    /// CRAFT-SIM: one row per crafting building, built or not (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crafting: Vec<CraftingRow>,
+}
+
+/// **CRAFT-SIM: one crafting building in `query("colony")`** (the colony window's contract,
+/// `crate::jobs::craft::rows`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CraftingRow {
+    /// The building id.
+    pub id: u64,
+    /// `grill` or `workbench`.
+    pub kind: String,
+    pub built: bool,
+    pub recipes: Vec<RecipeRow>,
+    pub order: Option<CraftOrderRow>,
+    /// The one being made now.
+    pub making: Option<MakingRow>,
+    /// Why its order waits: `no_meat`, `no_wood`, `no_water`, `no_stone`, `nobody_free`,
+    /// `store_full`.
+    pub waiting: Option<String>,
+    /// Items already brought for the current one (`Item::name`).
+    pub inputs_held: Vec<String>,
+}
+
+/// CRAFT-SIM: one recipe: its product's key (`meal`, `spear`), game minutes of a colonist's work
+/// for one, and what one takes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecipeRow {
+    pub key: String,
+    pub work_min: f64,
+    pub takes: Vec<TakeRow>,
+}
+
+/// CRAFT-SIM: what a recipe takes of one item (`Item::name`), in `unit`: `item`, `l`, `cell`,
+/// `sheet` or `piece`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TakeRow {
+    pub item: String,
+    pub amount: f64,
+    pub unit: String,
+}
+
+/// CRAFT-SIM: a building's order: `mode` `make` or `keep`, its N, how many were made since it
+/// was set, and `remaining` (make: still to make; keep: how many short of N the stores are now).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CraftOrderRow {
+    pub recipe: String,
+    pub mode: String,
+    pub count: u32,
+    pub made: u32,
+    pub remaining: u32,
+}
+
+/// CRAFT-SIM: the colonist making one and how far along, `0..1`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MakingRow {
+    pub colonist: u64,
+    pub progress: f64,
+}
+
+/// **CRAFT-SIM: `query("building_at", {cell})`'s reply** when a building's footprint holds the
+/// cell (`crate::jobs::craft::building_at`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildingAtReply {
+    pub id: u64,
+    pub kind: String,
+    /// It takes crafting orders (a grill or workbench).
+    pub crafting: bool,
+    /// It is a store.
+    pub store: bool,
 }
 
 /// **PLAN-LAYER: one plan piece in `query("colony")` and `query("plan")`** (`crate::plan`): its
@@ -907,4 +982,61 @@ pub struct ColonistReply {
     pub dest: Option<String>,
     pub op: Option<u64>,
     pub progress: f64,
+}
+
+/// **CRAFT-SIM: the building at world cell `cell`** (`query("building_at")`, the app's pick
+/// cell as `jobs_at` takes it): a building one of whose cells it is, else one whose footprint
+/// holds it, ties by id. A footprint is its columns (a store's `dig.store_x × store_z`, a
+/// workbench's `bench_x × bench_z`, a grill's 5 × 5 ring, a cistern's kerb, from its origin
+/// corner; any other building's its cells' columns) from the course of its floor face (the
+/// ground a pick on its model lands on) or its lowest cell up to two courses over its floor or
+/// its top cell. A plan piece's building is never one.
+pub fn building_at(state: &crate::ColonyState, config: &cubarium_voxel_fauna::FaunaConfig, wc: &cubarium_voxel::Config, cell: [i64; 3]) -> Option<BuildingAtReply> {
+    if cell[1] < 0 || cell[1] >= i64::from(wc.height) || wc.width == 0 {
+        return None;
+    }
+    let wrap = wc.wrap();
+    let x = cell[0].rem_euclid(i64::from(wc.width));
+    let z = if wrap.wrap_z { cell[2].rem_euclid(i64::from(wc.depth.max(1))) } else { cell[2] };
+    let (y, x, z) = (cell[1], x, z);
+    let k = &config.settlement;
+    let reply = |b: &crate::Building| BuildingAtReply {
+        id: b.id,
+        kind: b.kind.name().into(),
+        crafting: crate::jobs::craft::product(b.kind).is_some(),
+        store: b.store.is_some(),
+    };
+    let candidates = || state.buildings.0.iter().filter(|b| b.kind != BuildingKind::Plan);
+    if (0..i64::from(u32::MAX)).contains(&z) {
+        let c = [x as u32, y as u32, z as u32];
+        if let Some(b) = candidates().find(|b| b.cell(c).is_some()) {
+            return Some(reply(b));
+        }
+    }
+    let box_of = |b: &crate::Building| -> Option<(i64, i64)> {
+        match b.kind {
+            BuildingKind::Store => Some((i64::from(k.dig.store_x.max(1)), i64::from(k.dig.store_z.max(1)))),
+            BuildingKind::Workbench => Some((i64::from(k.dig.bench_x.max(1)), i64::from(k.dig.bench_z.max(1)))),
+            BuildingKind::Grill => Some((5, 5)),
+            BuildingKind::Cistern => Some((i64::from(k.cistern.inner_x.max(1) + 2), i64::from(k.cistern.inner_z.max(1) + 2))),
+            _ => None,
+        }
+    };
+    candidates().find(|b| {
+        let floor = i64::from(b.origin[1]);
+        let low = b.cells.iter().map(|c| i64::from(c.cell[1])).min().unwrap_or(floor).min(floor);
+        let high = b.cells.iter().map(|c| i64::from(c.cell[1])).max().unwrap_or(floor).max(floor + 2);
+        if y < low || y > high {
+            return false;
+        }
+        match box_of(b) {
+            Some((nx, nz)) => {
+                let dx = (x - i64::from(b.origin[0])).rem_euclid(i64::from(wc.width));
+                let dz = if wrap.wrap_z { (z - i64::from(b.origin[2])).rem_euclid(i64::from(wc.depth.max(1))) } else { z - i64::from(b.origin[2]) };
+                dx < nx && (0..nz).contains(&dz)
+            }
+            None => b.cells.iter().any(|c| i64::from(c.cell[0]) == x && i64::from(c.cell[2]) == z),
+        }
+    })
+    .map(reply)
 }

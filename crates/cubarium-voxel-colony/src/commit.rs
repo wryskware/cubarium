@@ -530,6 +530,38 @@ fn supply(cx: &mut CommitCx<'_>, op: &mut Op, blueprint: u64, cell: Cell) -> Out
         return Outcome::Rejected(Reject::TargetGone);
     }
     let Some(held) = op.stock.as_ref() else { return Outcome::Rejected(Reject::WrongStock) };
+    // CRAFT-SIM: a short part's lot goes to the part (`crate::buildings::SitePart`), what it
+    // lacks of it; the rest back to the hands.
+    if let Some(k) = b.parts.iter().position(|p| p.short().is_some_and(|(key, _)| key == held.stock.key())) {
+        if !cx.in_reach(op.colonist, at) {
+            return Outcome::Rejected(Reject::OutOfReach);
+        }
+        let lacking = b.parts[k].short().map_or(0.0, |(_, q)| q);
+        let mut held = op.stock.take().expect("checked");
+        let rest = if held.stock.qty() > lacking + 1e-12 {
+            let part = held.stock.split(lacking).expect("a positive lack");
+            let rest = std::mem::replace(&mut held.stock, part);
+            Some(crate::Held { id: cx.state.ids.take(), stock: rest })
+        } else {
+            None
+        };
+        let p = &mut cx.state.buildings.get_mut(blueprint).expect("checked").parts[k];
+        let id = match p.stock.as_mut() {
+            Some(h) => {
+                h.stock.merge(held.stock).expect("one key");
+                h.id
+            }
+            None => {
+                let id = held.id;
+                p.stock = Some(held);
+                id
+            }
+        };
+        if let Some(rest) = rest {
+            cx.give_back(op.colonist, rest, at);
+        }
+        return Outcome::Committed(Amounts { stock: Some(id), ..Amounts::default() });
+    }
     if c.need.is_some_and(|(key, _)| key != held.stock.key()) || c.stock.as_ref().is_some_and(|h| h.stock.key() != held.stock.key()) {
         return Outcome::Rejected(Reject::WrongStock);
     }

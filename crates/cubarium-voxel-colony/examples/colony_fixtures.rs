@@ -242,6 +242,7 @@ fn main() -> anyhow::Result<()> {
         beacons: Vec::new(),
         plan: Vec::new(),
         piles: Vec::new(),
+        crafting: Vec::new(),
     };
     write(&dir, "reply_colony.json", &colony)?;
     write(&dir, "reply_colonist.json", &ColonistReply { colonist: worker, designation: None, target: Some("item 61".into()), dest: Some("store 12".into()), op: None, progress: 0.0 })?;

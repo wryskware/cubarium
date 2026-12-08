@@ -56,7 +56,7 @@ fn raw_meat_waits_until_hungry_and_yields_half_a_cooked_bite() {
 }
 
 #[test]
-fn counted_orders_survive_save_and_refuse_wrong_stations_or_overflow() {
+fn counted_orders_survive_save_and_refuse_wrong_stations() {
     let (mut sim, _) = scene();
     let place = |sim: &mut Sim, kind| colony::place_building(sim.fauna_mut(), kind, [6, 1, 6], vec![], 0.0).unwrap();
     let rack = place(&mut sim, BuildingKind::HuntersRack);
@@ -65,14 +65,15 @@ fn counted_orders_survive_save_and_refuse_wrong_stations_or_overflow() {
     assert!(craft::order(sim.fauna_mut(), rack, 1).is_err());
     assert!(craft::order(sim.fauna_mut(), grill, 0).is_err());
     craft::order(sim.fauna_mut(), bench, u32::MAX).unwrap();
-    assert!(craft::order(sim.fauna_mut(), bench, 1).is_err());
+    // CRAFT-SIM: an order replaces the last (the colony window's contract): nothing sums.
+    craft::order(sim.fauna_mut(), bench, 1).unwrap();
     craft::order(sim.fauna_mut(), grill, 2).unwrap();
-    craft::order(sim.fauna_mut(), grill, 3).unwrap();
+    craft::order(sim.fauna_mut(), grill, 5).unwrap();
     let s = colony::state(sim.fauna());
     let save = colony::codec::ColonySave::of(&s, vec![]);
     let round: colony::codec::ColonySave = serde_json::from_slice(&serde_json::to_vec(&save).unwrap()).unwrap();
     assert_eq!(round.buildings.get(grill).unwrap().craft.remaining, 5);
-    assert_eq!(round.buildings.get(bench).unwrap().craft.remaining, u32::MAX);
+    assert_eq!(round.buildings.get(bench).unwrap().craft.remaining, 1);
 }
 
 #[test]

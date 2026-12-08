@@ -240,6 +240,21 @@ impl ColonySave {
                     return Err(format!("building {} cell {:?} needs {q}", b.id, c.cell));
                 }
             }
+            // CRAFT-SIM: its parts, each lot once, in key order, holding only their own lot.
+            if b.parts.windows(2).any(|w| w[0].need.0 >= w[1].need.0) {
+                return Err(format!("building {}'s parts are not each once in order", b.id));
+            }
+            for p in &b.parts {
+                if !qty_ok(p.need.1) {
+                    return Err(format!("building {} part {:?} needs {}", b.id, p.need.0, p.need.1));
+                }
+                if let Some(h) = &p.stock {
+                    if h.stock.key() != p.need.0 {
+                        return Err(format!("building {}'s {:?} part holds {:?}", b.id, p.need.0, h.stock.key()));
+                    }
+                    stock(h, format!("building {} part {:?}", b.id, p.need.0), &mut record)?;
+                }
+            }
             if b.complete != b.cells.iter().all(|c| c.built) {
                 return Err(format!("building {} is marked complete {} against its cells", b.id, b.complete));
             }
@@ -498,6 +513,8 @@ impl ColonySave {
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
             piles: crate::pile::Piles { list: self.piles, next_try: self.pile_next_try },
+            // CRAFT-SIM: a diagnostic, not saved; the next assignment pass refreshes it.
+            craft_dry: Default::default(),
         };
         (state, self.bodies)
     }

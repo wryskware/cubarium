@@ -1,5 +1,23 @@
 //! Counted work at a grill or workbench. Ingredients make real trips, and stay at the
 //! station between workers. The last worker carries the product home through ordinary haul.
+//!
+//! **Orders** (CRAFT-SIM; Wrysk, 2026-12-08: one crafting window for every crafting building,
+//! an order either "make N" or "keep N in the store", "both options"). A building holds at most
+//! one order ([`Order`]); setting one replaces the last:
+//! - **make N** ([`order`]): makes N, then stops; the finished order stays shown (made N, none
+//!   remaining) until another replaces it or it is cancelled;
+//! - **keep N** ([`keep`]): makes one whenever the stores (and loose items) hold fewer than N of
+//!   its product ([`stored`]; a product still in a colonist's hands is not counted, so it can
+//!   overshoot by one);
+//! - **cancel** ([`cancel`]): clears the order. The one being made is dropped: the work done on
+//!   it is lost, the ingredients already at the station stay there as its inputs (shown, and
+//!   used by the next order), and an ingredient on its way goes back to a store by ordinary
+//!   haul.
+//!
+//! Work waits ([`waiting`]) while the stores have no room for the product (`store_full`), while
+//! an ingredient is in no store (`no_meat`, `no_wood`, `no_stone`; `no_water` when the last
+//! search of a free colonist found none, [`crate::ColonyState::craft_dry`]), or, everything to
+//! hand, while nobody takes it (`nobody_free`).
 
 use cubarium_voxel::Material;
 use cubarium_voxel_fauna::{Actions, Animal, Fauna, SettlementConfig, TICK_HZ};
@@ -19,15 +37,42 @@ const WOOD: LotKey = LotKey::Bio(BioFood::Wood);
 const MEAT: LotKey = LotKey::Bio(BioFood::Meat);
 const ROCK: LotKey = LotKey::Cells(Material::Rock as u8);
 
+/// **A building's order and its inputs** (module note). A save from before CRAFT-SIM holds only
+/// `remaining` and `inputs`: a make order of `remaining` (none made yet).
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Order {
+    /// A make order's products still to make (0 for a keep order).
     pub remaining: u32,
+    /// The ingredients at the station.
     pub inputs: Vec<Held>,
+    /// CRAFT-SIM: the order's N (0: no order, or an older save's make order: `remaining`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub count: u32,
+    /// CRAFT-SIM: a keep-N order (else make N).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// CRAFT-SIM: products made since the order was set.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub made: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Order {
     pub fn empty(&self) -> bool {
-        self.remaining == 0 && self.inputs.is_empty()
+        self.remaining == 0 && self.inputs.is_empty() && self.count == 0 && !self.keep && self.made == 0
+    }
+
+    /// Whether it holds an order (a finished make order still counts: it is shown).
+    pub fn active(&self) -> bool {
+        self.count > 0 || self.remaining > 0
+    }
+
+    /// The order's N.
+    pub fn n(&self) -> u32 {
+        if self.keep { self.count } else { self.count.max(self.made.saturating_add(self.remaining)) }
     }
 
     fn held(&self, key: LotKey) -> f64 {
@@ -45,18 +90,93 @@ impl Order {
     }
 }
 
+/// **Set a "make N" order** at grill or workbench `building` (module note), replacing any order.
+/// Between ticks only.
 pub fn order(fauna: &mut Fauna, building: u64, count: u32) -> Result<(), String> {
+    set(fauna, building, count, false)
+}
+
+/// **CRAFT-SIM: set a "keep N in the store" order** at grill or workbench `building` (module
+/// note), replacing any order. Between ticks only.
+pub fn keep(fauna: &mut Fauna, building: u64, count: u32) -> Result<(), String> {
+    set(fauna, building, count, true)
+}
+
+fn set(fauna: &mut Fauna, building: u64, count: u32, keep: bool) -> Result<(), String> {
     let mut state = crate::state_mut(fauna)?;
     let b = state.buildings.get_mut(building).ok_or_else(|| format!("no building {building}"))?;
     if !matches!(b.kind, BuildingKind::Grill | BuildingKind::Workbench) || count == 0 {
         return Err("order a positive count at a grill or workbench".into());
     }
-    b.craft.remaining = b.craft.remaining.checked_add(count).ok_or("too many products ordered")?;
+    let inputs = std::mem::take(&mut b.craft.inputs);
+    b.craft = Order { remaining: if keep { 0 } else { count }, inputs, count, keep, made: 0 };
     Ok(())
 }
 
+/// **CRAFT-SIM: cancel building `building`'s order** (module note: the inputs stay at the
+/// station). Refused for a building that is not a grill or workbench, or holds no order.
+/// Between ticks only.
+pub fn cancel(fauna: &mut Fauna, building: u64) -> Result<(), String> {
+    let mut state = crate::state_mut(fauna)?;
+    let b = state.buildings.get_mut(building).ok_or_else(|| format!("no building {building}"))?;
+    if !matches!(b.kind, BuildingKind::Grill | BuildingKind::Workbench) {
+        return Err(format!("building {building} takes no crafting order"));
+    }
+    if !b.craft.active() {
+        return Err(format!("building {building} has no order to cancel"));
+    }
+    let inputs = std::mem::take(&mut b.craft.inputs);
+    b.craft = Order { inputs, ..Order::default() };
+    Ok(())
+}
+
+/// Whether any building may want work (the boundary's gate: a complete building with an order
+/// not done).
 pub(crate) fn ordered(state: &ColonyState) -> bool {
-    state.buildings.0.iter().any(|b| b.complete && b.craft.remaining > 0)
+    state.buildings.0.iter().any(|b| b.complete && (b.craft.remaining > 0 || b.craft.keep))
+}
+
+/// **What a building's order makes**: its product's lot key (none for a kind that crafts nothing).
+pub fn product(kind: BuildingKind) -> Option<LotKey> {
+    match kind {
+        BuildingKind::Grill => Some(LotKey::Meal { cooked: true }),
+        BuildingKind::Workbench => Some(LotKey::Spear),
+        _ => None,
+    }
+}
+
+/// **The stores' (and loose items') count of `key`, in item units** (a keep order's measure).
+pub fn stored(state: &ColonyState, key: LotKey, units: &cubarium_voxel_fauna::ItemUnits) -> f64 {
+    let lots = state.stores.0.iter().filter_map(|s| s.lot(key)).map(|h| h.stock.items(units));
+    let loose = state.items.0.iter().filter(|i| i.stock.stock.key() == key).map(|i| i.stock.stock.items(units));
+    lots.chain(loose).sum()
+}
+
+/// One product's quantity in its store measure, and that measure.
+fn product_room_need(kind: BuildingKind, config: &SettlementConfig) -> (f64, crate::stock::Measure) {
+    match kind {
+        BuildingKind::Grill => (config.units.meal, crate::stock::Measure::Organic),
+        _ => (1.0, crate::stock::Measure::Cells),
+    }
+}
+
+/// Whether some store has room for one more of `b`'s product.
+fn room_for_product(state: &ColonyState, b: &Building, config: &SettlementConfig) -> bool {
+    let (qty, m) = product_room_need(b.kind, config);
+    state.stores.0.iter().any(|s| crate::assign::store_room(state, s.id, None, m) + 1e-12 >= qty)
+}
+
+/// **Whether building `b`'s order wants one made now**: built, and a make order with some still
+/// to make, or a keep order whose product the stores hold fewer than N of.
+pub fn wanted(state: &ColonyState, b: &Building, config: &SettlementConfig) -> bool {
+    if !b.complete || !b.craft.active() {
+        return false;
+    }
+    if b.craft.keep {
+        product(b.kind).is_some_and(|key| stored(state, key, &config.units) + 1e-9 < f64::from(b.craft.count))
+    } else {
+        b.craft.remaining > 0
+    }
 }
 
 fn ingredients(kind: BuildingKind, config: &SettlementConfig) -> Vec<(LotKey, f64)> {
@@ -106,6 +226,7 @@ pub(crate) fn candidates(
     field: &FxHashMap<usize, u32>,
     seat: &Seat,
     food_only: bool,
+    dry: &mut Vec<(u64, bool)>,
 ) -> Vec<(Job, Goal, bool)> {
     let mut jobs = Vec::new();
     let Some(founder) = seat.body.founder else { return jobs };
@@ -127,7 +248,7 @@ pub(crate) fn candidates(
             push(Target::ArmAtStore(s.id), Task::Equip { store: s.id }, store_goal(f, s), true);
         }
     }
-    for b in state.buildings.0.iter().filter(|b| b.complete && b.craft.remaining > 0) {
+    for b in state.buildings.0.iter().filter(|b| wanted(state, b, f.knobs) && room_for_product(state, b, f.knobs)) {
         let food = b.kind == BuildingKind::Grill;
         let target = Target::Workshop(b.id);
         let goal = station_goal(f, b);
@@ -162,6 +283,7 @@ pub(crate) fn candidates(
                         best = Some((steps, WaterAt::Cistern(b.id), site, goal));
                     }
                 }
+                dry.push((b.id, best.is_none()));
                 if let Some((_, from, stand, goal)) = best {
                     push(target, Task::Water { from, stand, qty }, goal, food);
                 }
@@ -220,6 +342,13 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
         } else if !f.state.ops.0.contains_key(&op) {
             out.push(Out::Done);
         }
+        return;
+    }
+    // CRAFT-SIM: an order cancelled (or met) under it ends its work at the station (module note).
+    if let Some(Target::Workshop(id)) = job.target
+        && f.state.buildings.get(id).is_none_or(|b| !b.craft.active() || (!b.craft.keep && b.craft.remaining == 0))
+    {
+        out.push(Out::Done);
         return;
     }
     let Some(goal) = goal(f, me) else {
@@ -288,7 +417,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
 }
 
 fn station<'a>(cx: &'a CommitCx<'_>, op: &Op, id: u64) -> Result<&'a Building, Reject> {
-    let b = cx.state.buildings.get(id).filter(|b| b.complete && b.craft.remaining > 0).ok_or(Reject::TargetGone)?;
+    let b = cx.state.buildings.get(id).filter(|b| b.complete && b.craft.active() && (b.craft.keep || b.craft.remaining > 0)).ok_or(Reject::TargetGone)?;
     if op.colonist.is_none() || cx.state.claims.holder(Target::Workshop(id)) != op.colonist {
         return Err(Reject::Refused);
     }
@@ -355,7 +484,8 @@ pub(crate) fn make(cx: &mut CommitCx<'_>, op: &mut Op, id: u64) -> Outcome {
         }
         _ => return Outcome::Rejected(Reject::Refused),
     };
-    b.craft.remaining -= 1;
+    b.craft.remaining = b.craft.remaining.saturating_sub(1);
+    b.craft.made = b.craft.made.saturating_add(1);
     let id = cx.new_id();
     let owner = cx.give_back(op.colonist, Held { id, stock }, op.at);
     Outcome::Committed(Amounts { stock: Some(owner.id()), ..Amounts::default() })
@@ -407,4 +537,115 @@ pub(crate) fn draw_cistern(cx: &mut CommitCx<'_>, op: &mut Op, id: u64, want: f6
     let id = cx.new_id();
     cx.give_back(Some(by), Held { id, stock: Stock::Water { m3: got } }, op.at);
     Outcome::Committed(Amounts { m3: got, ..Amounts::default() })
+}
+
+// ------------------------------------------------------------------ the colony window's rows
+
+/// One recipe's row: its key, its work, what it takes (`crate::query::RecipeRow`).
+fn recipe(kind: BuildingKind, config: &SettlementConfig) -> Option<crate::query::RecipeRow> {
+    use crate::query::{RecipeRow, TakeRow};
+    let k = config.wood_meat;
+    let u = config.units;
+    let take = |item: crate::Item, amount: f64, unit: &str| TakeRow { item: item.name().into(), amount, unit: unit.into() };
+    let per = |qty: f64, unit: f64| if unit > 0.0 { qty / unit } else { 0.0 };
+    match kind {
+        BuildingKind::Grill => Some(RecipeRow {
+            key: "meal".into(),
+            work_min: k.cook_s / 60.0,
+            takes: vec![
+                take(crate::Item::Meat, per(u.meal, u.meat), "item"),
+                take(crate::Item::Wood, per(k.meal_wood, u.wood), "item"),
+                take(crate::Item::Water, k.meal_water_m3 * 1000.0, "l"),
+            ],
+        }),
+        BuildingKind::Workbench => Some(RecipeRow {
+            key: "spear".into(),
+            work_min: k.spear_s / 60.0,
+            takes: vec![take(crate::Item::Wood, per(k.spear_wood, u.wood), "item"), take(crate::Item::Stone, f64::from(k.spear_stone), "cell")],
+        }),
+        _ => None,
+    }
+}
+
+/// **Why building `b`'s order waits** (module note), `None` when it does not: not built, no
+/// order, its order met, or a colonist at it.
+pub fn waiting(state: &ColonyState, b: &Building, config: &SettlementConfig, world: &cubarium_voxel::VoxelView<'_>) -> Option<&'static str> {
+    if !wanted(state, b, config) || state.claims.holder(Target::Workshop(b.id)).is_some() {
+        return None;
+    }
+    if !room_for_product(state, b, config) {
+        return Some("store_full");
+    }
+    let in_store = |key: LotKey| state.stores.0.iter().any(|s| s.lot(key).is_some_and(|h| h.stock.qty() > 0.0));
+    // Each ingredient the station still lacks, in the recipe's order: the first one to be had
+    // nowhere is why it waits.
+    for (key, qty) in ingredients(b.kind, config) {
+        let left = qty - b.craft.held(key);
+        if left <= 1e-12 * qty {
+            continue;
+        }
+        let why = match key {
+            LotKey::Water => {
+                let want = left.min(super::fetch::load_m3(config));
+                let tank = crate::cisterns_in(state, config, world).iter().any(|t| t.complete && t.m3 + 1e-12 >= want);
+                (!tank && state.craft_dry.contains(&b.id)).then_some("no_water")
+            }
+            k if in_store(k) => None,
+            k if k == MEAT => Some("no_meat"),
+            k if k == WOOD => Some("no_wood"),
+            k if k == ROCK => Some("no_stone"),
+            _ => None,
+        };
+        if why.is_some() {
+            return why;
+        }
+    }
+    Some("nobody_free")
+}
+
+/// **CRAFT-SIM: the colony window's crafting rows** (`query("colony")`'s `crafting`): one per
+/// grill and workbench, built or not, in id order.
+pub fn rows(fauna: &Fauna, world: &cubarium_voxel::VoxelView<'_>) -> Vec<crate::query::CraftingRow> {
+    use crate::query::{CraftOrderRow, CraftingRow, MakingRow};
+    let Some(state) = fauna.ecs().get_resource::<ColonyState>() else { return Vec::new() };
+    let config = &fauna.config().settlement;
+    let jobs: FxHashMap<u64, Job> = crate::codec::body_records(fauna.ecs()).into_iter().map(|r| (r.id, r.job)).collect();
+    let k = config.wood_meat;
+    state
+        .buildings
+        .0
+        .iter()
+        .filter(|b| product(b.kind).is_some())
+        .map(|b| {
+            let recipe = recipe(b.kind, config);
+            let key = recipe.as_ref().map_or_else(String::new, |r| r.key.clone());
+            let order = b.craft.active().then(|| {
+                let remaining = if b.craft.keep {
+                    let have = product(b.kind).map_or(0.0, |p| stored(state, p, &config.units));
+                    (f64::from(b.craft.count) - have).ceil().max(0.0) as u32
+                } else {
+                    b.craft.remaining
+                };
+                CraftOrderRow { recipe: key, mode: if b.craft.keep { "keep" } else { "make" }.into(), count: b.craft.n(), made: b.craft.made, remaining }
+            });
+            let making = state.claims.holder(Target::Workshop(b.id)).map(|colonist| {
+                let duration = if b.kind == BuildingKind::Grill { k.cook_s } else { k.spear_s };
+                let progress = jobs
+                    .get(&colonist)
+                    .filter(|j| j.kind == JobKind::Craft && j.craft == Some(Task::Work) && duration > 0.0)
+                    .map_or(0.0, |j| (j.progress / duration).clamp(0.0, 1.0));
+                MakingRow { colonist, progress }
+            });
+            CraftingRow {
+                id: b.id,
+                kind: b.kind.name().into(),
+                built: b.complete,
+                recipes: recipe.into_iter().collect(),
+                order,
+                making,
+                waiting: waiting(state, b, config, world).map(Into::into),
+                inputs_held: b.craft.inputs.iter().map(|h| h.stock.item().name().to_string()).collect(),
+            }
+        })
+        .collect()
 }

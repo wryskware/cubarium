@@ -430,7 +430,7 @@ fn found(state: &mut ColonyState, knobs: &SettlementConfig, voxel_m: f64, origin
     let pile = Pile { id, colony: PLACEHOLDER_COLONY, building: b, origin, cols, rise: knobs.pile.rise.max(0.0) };
     // The building's origin: the ground cell under the footprint's centre.
     let ground = [origin[0] + cols / 2, origin[1].saturating_sub(1), origin[2] + cols / 2];
-    state.buildings.0.push(Building { id: b, colony: PLACEHOLDER_COLONY, kind: BuildingKind::DirtPile, origin: ground, cells: Vec::new(), complete: true, store: None, craft: Default::default() });
+    state.buildings.0.push(Building { id: b, colony: PLACEHOLDER_COLONY, kind: BuildingKind::DirtPile, origin: ground, cells: Vec::new(), complete: true, store: None, craft: Default::default(), parts: Vec::new() });
     state.buildings.0.sort_by_key(|b| b.id);
     state.piles.list.push(pile);
     state.piles.list.sort_by_key(|p| p.id);
