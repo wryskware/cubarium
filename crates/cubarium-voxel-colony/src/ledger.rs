@@ -109,6 +109,8 @@ pub struct ColonyLedger {
     /// before it reads 0.
     #[serde(default)]
     pub water_drunk_m3: f64,
+    #[serde(default)]
+    pub water_cooked_m3: f64,
 }
 
 impl ColonyLedger {
@@ -163,7 +165,7 @@ impl ColonyLedger {
 
     /// The water the colony should hold, m³.
     pub fn expected_m3(&self) -> f64 {
-        self.water_granted_in_m3 + self.water_from_world_m3 - self.water_to_world_m3
+        self.water_granted_in_m3 + self.water_from_world_m3 - self.water_to_world_m3 - self.water_cooked_m3
     }
 }
 

@@ -200,6 +200,8 @@ fn a_hunt_with_no_store_on_the_hunters_ground_stays_open_until_one_is() {
     let mut world = flat_world();
     walls(&mut world, &[12, 24]);
     let mut sim = sim_with(world, FaunaConfig::default());
+    // Keep the quarry within the hunter's physical ability in this fixture.
+    sim.fauna_mut().config_mut().settlement.wood_meat.strike.power = 0.5;
     let colonist = sim.spawn_colonist(At::Face { x: 6, y: SUPPORT_Y, z: 6 }, std::f64::consts::FRAC_PI_2).expect("a colonist");
     let grazer = match sim.edit(|e| e.place_animal(Founder::Browser, At::Face { x: 9, y: SUPPORT_Y, z: 6 }, BodySpec { fullness: Some(1.0), ..BodySpec::default() })) {
         Ok(Placed::Body { id, .. }) => id,

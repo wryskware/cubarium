@@ -2115,7 +2115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8421 rows)
+**`fauna.*`** (8430 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10133,7 +10133,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.units.wood` | 0.84 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one log |
 | `fauna.settlement.units.stone` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one stone |
 | `fauna.settlement.units.meat` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meat portion |
-| `fauna.settlement.units.meal` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | COLONY P1 display: organic units in one meal |
+| `fauna.settlement.units.meal` | 0.05 | org-units per item | (0, inf) |  | N | placeholder | Organic units of raw meat cooked into one meal, also the displayed portion |
 | `fauna.settlement.units.spoil` | 8.0 | cells per item | (0, inf) |  | N | placeholder | COLONY P1 display: cells in one load of spoil |
 | `fauna.settlement.units.water` | 0.01 | m3 per item | (0, inf) |  | N | placeholder | COLONY P1 display: cubic metres in one water load |
 | `fauna.settlement.gather.fruit_s_per_org` | 500.0 | s per org-unit | [0, inf) |  | N | placeholder | COLONY P1 J-GATHER: work seconds per organic unit of fruit picked off a stand or a vine face |
@@ -10242,7 +10242,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.hunt_give_up_s` | 300.0 | s | (0, inf) |  | N | placeholder | COLONY P1: a hunt runs this long before the hunter gives it up (the designation opens again) |
 | `fauna.settlement.wood_meat.hunt_kin_radius_m` | 10.0 | m | [0, inf) |  | N | placeholder | HUNT-ODDS: a colonist weighing a hunt counts the quarry's kin it senses within this of the quarry in the fight (those that hunt colonists strike at the hunters; 0: the quarry alone) |
 | `fauna.settlement.wood_meat.carcass_search_cells` | 4 | cells | [0, inf) |  | N | placeholder | COLONY P1: cells round the prey's last-seen face searched for its carcass after the kill |
-| `fauna.settlement.wood_meat.strike.power` | 0.5 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
+| `fauna.settlement.wood_meat.meal_wood` | 0.025 | org-units | (0, inf) |  | N | placeholder | Wood burned to cook one portion |
+| `fauna.settlement.wood_meat.meal_water_m3` | 0.0008 | m3 | (0, inf) |  | N | placeholder | Cooking water for one portion, drawn in the ship jug |
+| `fauna.settlement.wood_meat.cook_s` | 12.0 | s | (0, inf) |  | N | placeholder | Work at the grill per meal |
+| `fauna.settlement.wood_meat.raw_fullness` | 0.15 | fraction | [0, 1] |  | N | placeholder | Raw meat accepted at or below this stomach fullness |
+| `fauna.settlement.wood_meat.raw_share` | 0.5 | fraction | [0, 1] |  | N | placeholder | Digestible share of a raw meat portion relative to cooked |
+| `fauna.settlement.wood_meat.spear_wood` | 0.84 | org-units | (0, inf) |  | N | placeholder | Wood in one spear shaft |
+| `fauna.settlement.wood_meat.spear_stone` | 1 | cells | (0, inf) |  | N | placeholder | Rock cells in one spear head |
+| `fauna.settlement.wood_meat.spear_s` | 20.0 | s | (0, inf) |  | N | placeholder | Workbench time per spear |
+| `fauna.settlement.wood_meat.spear_power` | 0.5 | wound per hit | (0, inf) |  | N | placeholder | Power of a hit with a held spear |
+| `fauna.settlement.wood_meat.strike.power` | 0.008 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
 | `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |
 | `fauna.settlement.wood_meat.strike.hand_forward_length_fraction` | 0.5 | x length | [0, inf) |  | N | placeholder | COLONY P1: the colonist's hand, ahead of its centre |

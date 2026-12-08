@@ -8,6 +8,8 @@
 //! `[[grant]]` has `at_min`, `offset_m` and `stock` in CONTRACT's Stock serde format.
 //! `[[blueprint]]` has `at_min`, `kind`, `origin` (absolute cells), `capacity_items`, and
 //! `cells = [{ cell = [x,y,z], material = "Wall", key = { cells = 2 }, qty = N }]`.
+//! Omit blueprint cells to build the normal game template. A counted recipe uses
+//! `[[order]]` with `at_min`, station `origin = [x,y,z]`, `kind = "grill" | "workbench"`, and `count`.
 //! All scenario quantities are explicit inputs; sim costs/units remain the registered
 //! `fauna.settlement.*` knobs. Templates/looks are supplied as data, never chosen here.
 //!
@@ -36,6 +38,8 @@ struct Spec {
     grants: Vec<Grant>,
     #[serde(default, rename = "blueprint")]
     blueprints: Vec<Blueprint>,
+    #[serde(default, rename = "order")]
+    orders: Vec<Order>,
 }
 
 #[derive(Deserialize)]
@@ -91,8 +95,19 @@ struct Blueprint {
     at_min: u64,
     kind: BuildingKind,
     origin: colony::Cell,
+    #[serde(default)]
     capacity_items: f64,
+    #[serde(default)]
     cells: Vec<BlueprintCell>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Order {
+    at_min: u64,
+    kind: BuildingKind,
+    origin: colony::Cell,
+    count: u32,
 }
 
 #[derive(Deserialize)]
@@ -142,12 +157,15 @@ impl Spec {
         }
         let c = sim.world().config();
         let in_world = |p: colony::Cell| p[0] < c.width && p[1] < c.height && p[2] < c.depth;
+        for o in &self.orders {
+            assert!(o.at_min >= s.at_min && in_world(o.origin) && o.count > 0 && matches!(o.kind, BuildingKind::Grill | BuildingKind::Workbench), "invalid station order");
+        }
         for b in &self.blueprints {
             assert!(
                 b.at_min >= s.at_min && in_world(b.origin) && nonnegative(b.capacity_items),
                 "colony blueprint: minute/origin/capacity"
             );
-            assert!(!b.cells.is_empty(), "colony blueprint needs cells; use [store] for a complete dev store");
+
             let mut cells = BTreeSet::new();
             for cell in &b.cells {
                 assert!(
@@ -194,6 +212,7 @@ struct Manager {
     anchor: Option<[f64; 2]>,
     grants_done: Vec<bool>,
     blueprints_done: Vec<bool>,
+    orders_done: Vec<bool>,
 }
 
 impl Manager {
@@ -210,6 +229,7 @@ impl Manager {
         let placed = past(spec.spawn.at_min);
         let anchor = placed.then_some(spec.spawn.center_m);
         let grants_done = spec.grants.iter().map(|g| past(g.at_min)).collect();
+        let orders_done = spec.orders.iter().map(|o| past(o.at_min)).collect();
         let blueprints_done = spec.blueprints.iter().map(|b| past(b.at_min)).collect();
         eprintln!("colony_manager: {path}; tally window begins minute {minute}; past events skipped={loaded}");
         Some(Self {
@@ -218,6 +238,7 @@ impl Manager {
             anchor,
             grants_done,
             blueprints_done,
+            orders_done,
         })
     }
 
@@ -315,6 +336,12 @@ impl Manager {
             if self.blueprints_done[i] || minute < b.at_min {
                 continue;
             }
+            if b.cells.is_empty() {
+                let bp = colony::blueprints::plan(sim.fauna().config(), b.kind, b.origin, &sim.world().view());
+                colony::blueprints::place(sim.fauna_mut(), bp).expect("colony manager template");
+                self.blueprints_done[i] = true;
+                continue;
+            }
             let cells = b
                 .cells
                 .iter()
@@ -341,6 +368,15 @@ impl Manager {
             }
             designate(sim, DesignationKind::Build { blueprint: id });
             self.blueprints_done[i] = true;
+        }
+        for (i, o) in self.spec.orders.iter().enumerate() {
+            if self.orders_done[i] || minute < o.at_min { continue; }
+            let state = sim.fauna().ecs().resource::<colony::ColonyState>();
+            let b = state.buildings.0.iter().find(|b| b.origin == o.origin && b.kind == o.kind)
+                .expect("station order needs its blueprint at its origin");
+            let id = b.id;
+            colony::jobs::craft::order(sim.fauna_mut(), id, o.count).expect("station order");
+            self.orders_done[i] = true;
         }
         match self.spec.rule.kind {
             RuleKind::Greedy => self.greedy(sim),

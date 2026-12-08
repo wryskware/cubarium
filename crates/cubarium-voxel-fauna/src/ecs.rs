@@ -951,6 +951,38 @@ impl ColonyLane<'_, '_> {
         crate::step::swallow_bounded(self.cx, i, food, amount)
     }
 
+    pub fn equip_spear(&mut self, id: u64) {
+        if let Some(i) = self.cx.animals.index_of(id) {
+            self.cx.animals[i].founder_state.spear_equipped = true;
+        }
+    }
+
+    /// The less digestible share of raw meat passes to the bowel with its mass intact.
+    pub fn feed_raw(&mut self, id: u64, amount: crate::Taken) -> crate::Taken {
+        let Some(i) = self.cx.animals.index_of(id) else { return crate::Taken::default() };
+        let a = &self.cx.animals[i];
+        let Some(founder) = a.founder else { return crate::Taken::default() };
+        let k = self.cx.config.settlement.wood_meat;
+        if a.stomach.organic() > self.cx.config.founder(founder).gut.capacity(a.body) * k.raw_fullness {
+            return crate::Taken::default();
+        }
+        let food = crate::Food::Carrion;
+        let took = self.feed(id, food, amount);
+        let a = &mut self.cx.animals[i];
+        let p = &mut a.stomach.pools[food.index()];
+        let waste = 1.0 - k.raw_share;
+        for (pool, bowel, eaten) in [
+            (&mut p.organic, &mut a.bowel.organic, took.organic),
+            (&mut p.mineral, &mut a.bowel.mineral, took.mineral),
+            (&mut p.energy, &mut a.bowel.energy, took.energy),
+        ] {
+            let lost = eaten * waste;
+            *pool -= lost;
+            *bowel += lost;
+        }
+        took
+    }
+
     /// **CISTERN-2: body `id` drinks** at most `m3` m³ ([`crate::thirst`]): what it is short of
     /// water ([`Animal::thirst_m3`]), at most `m3`, comes off its thirst. Returns what it drank
     /// (zero for a body that is not listed, has no thirst, or is not thirsty); the caller leaves

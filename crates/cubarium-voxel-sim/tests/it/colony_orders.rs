@@ -285,6 +285,8 @@ fn hunt_scene() -> (Sim, u64, u64, u64) {
     let day = cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Cycle, length_min: 1e6, start_hour: 12.0, ..Default::default() };
     let world = flat_world_under(32, day);
     let mut config = FaunaConfig { settlement: knobs(), ..FaunaConfig::default() };
+    // Keep the quarry within the hunter's physical ability in this fixture.
+    config.settlement.wood_meat.strike.power = 0.5;
     let vh = &mut config.founders[Founder::Chorister.index()];
     vh.active = cubarium_voxel_fauna::Activity::Nocturnal;
     vh.active_window = cubarium_voxel_fauna::ActiveWindow { before_rise_h: 0.0, after_set_h: 0.0 };

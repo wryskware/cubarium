@@ -48,6 +48,10 @@ pub trait CommitBodies {
     fn at(&self, id: u64) -> Option<[f64; 3]>;
     /// Feed body `id` from colony stock (zero outside the lane).
     fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken;
+    fn equip_spear(&mut self, _id: u64) {}
+    fn feed_raw(&mut self, id: u64, amount: Taken) -> Taken {
+        self.feed(id, cubarium_voxel_fauna::Food::Carrion, amount)
+    }
     /// Body `id`'s body, organic units (FOOD-STAPLE: a gatherer's load is a share of it); `None`
     /// outside the lane, which is where every take commits.
     fn body_organic(&self, _id: u64) -> Option<f64> {
@@ -93,6 +97,9 @@ impl CommitBodies for ColonyLane<'_, '_> {
     fn feed(&mut self, id: u64, food: cubarium_voxel_fauna::Food, amount: Taken) -> Taken {
         ColonyLane::feed(self, id, food, amount)
     }
+
+    fn equip_spear(&mut self, id: u64) { ColonyLane::equip_spear(self, id); }
+    fn feed_raw(&mut self, id: u64, amount: Taken) -> Taken { ColonyLane::feed_raw(self, id, amount) }
 
     fn body_organic(&self, id: u64) -> Option<f64> {
         self.body(id).map(|a| a.body)
@@ -376,6 +383,10 @@ fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Request::Return { .. } => jobs::dig::commit_return(cx, op),
         Request::SetDown => set_down(cx, op),
         Request::StoreIn { store } => store_in(cx, op, store),
+        Request::Equip { store } => jobs::craft::equip(cx, op, store),
+        Request::DrawCistern { building, want } => jobs::craft::draw_cistern(cx, op, building, want),
+        Request::Stage { building } => jobs::craft::stage(cx, op, building),
+        Request::Make { building } => jobs::craft::make(cx, op, building),
         Request::StoreOut { store, key, want } => store_out(cx, op, store, key, want),
         Request::Feed { store, key } => feed(cx, op, store, key),
         Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
@@ -429,7 +440,7 @@ fn store_in(cx: &mut CommitCx<'_>, op: &mut Op, store: u64) -> Outcome {
     Outcome::Committed(Amounts { taken, stock: Some(lot), ..Amounts::default() })
 }
 
-fn store_out(cx: &mut CommitCx<'_>, op: &mut Op, store: u64, key: crate::stock::LotKey, want: f64) -> Outcome {
+pub(crate) fn store_out(cx: &mut CommitCx<'_>, op: &mut Op, store: u64, key: crate::stock::LotKey, want: f64) -> Outcome {
     let Some(s) = cx.state.stores.get(store) else { return Outcome::Rejected(Reject::TargetGone) };
     let at = s.at;
     if s.lot(key).is_none() {
@@ -475,7 +486,7 @@ fn feed(cx: &mut CommitCx<'_>, op: &mut Op, store: u64, key: crate::stock::LotKe
     let mut eaten: Vec<(usize, Taken)> = Vec::new();
     for (i, food, amount) in parts {
         let Some(gut) = food.gut() else { continue };
-        let t = cx.bodies.feed(by, gut, amount);
+        let t = if key == crate::LotKey::Bio(crate::BioFood::Meat) { cx.bodies.feed_raw(by, amount) } else { cx.bodies.feed(by, gut, amount) };
         if t.organic > 0.0 || t.mineral > 0.0 || t.energy > 0.0 {
             took.organic += t.organic;
             took.mineral += t.mineral;

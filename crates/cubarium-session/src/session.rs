@@ -3191,6 +3191,10 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         ColonyEdit::Summon { ages } => sim
             .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
             .map(|(_, first, count)| (first, count, Vec::new())),
+        ColonyEdit::Craft { building, count } => {
+            colony::jobs::craft::order(sim.fauna_mut(), building, count)?;
+            Ok((Some(building), count, Vec::new()))
+        }
         ColonyEdit::Blueprint { kind, at, face, wall, priority } => {
             let bp = colony_blueprint(sim, kind, at, face, wall)?;
             let id = colony::blueprints::place_at_dots(sim.fauna_mut(), bp, priority)?;
@@ -3483,6 +3487,7 @@ fn colony_worker(
             job: job.kind.name().into(),
             phase: job.phase.name().into(),
             blocked: job.blocked.map(|b| b.name().into()),
+            equipped: carry.spear.as_ref().map(|h| colony_stock(h, units)),
             carry: carry.load.as_ref().map(|h| colony_stock(h, units)),
             hunger: needs.hunger,
             rest: needs.rest,
@@ -3496,6 +3501,8 @@ fn colony_worker(
         },
         designation: job.designation,
         target: job.target.map(|t| match t {
+            Target::Workshop(id) => format!("workshop {id}"),
+            Target::ArmAtStore(id) => format!("store {id}"),
             Target::Animal(id) => format!("animal {id}"),
             Target::Plant(id) => format!("plant {id}"),
             Target::Item(id) => format!("item {id}"),

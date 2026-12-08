@@ -78,6 +78,7 @@ fn gain(s: &Stock, a: &Animal, config: &FaunaConfig) -> f64 {
     let y = &config.founder(f).yield_by_food;
     let of = |food: crate::stock::BioFood| food.gut().map_or(0.0, |g| y[g.index()]);
     match s {
+        Stock::Bio { food: crate::BioFood::Meat, .. } => of(crate::BioFood::Meat) * config.settlement.wood_meat.raw_share,
         Stock::Bio { food, .. } => of(*food),
         Stock::Meal { parts, .. } => {
             let total: f64 = parts.iter().filter(|l| l.food.gut().is_some()).map(|l| l.amount.organic.max(0.0)).sum();
@@ -89,10 +90,14 @@ fn gain(s: &Stock, a: &Animal, config: &FaunaConfig) -> f64 {
 
 /// **The store's lot body `a` eats** (FOOD-STAPLE): of the lots a gut takes, the one its gut
 /// gains most from per organic unit ([`gain`]); ties in key order (fruit, meat, meals). The
-/// colonist's gut takes fruit and meat at one yield, so today that is fruit while there is any.
+/// raw meat lot is available only below the raw-food fullness threshold.
 pub fn edible_for(store: &Store, a: &Animal, config: &FaunaConfig) -> Option<LotKey> {
     let mut best: Option<(f64, LotKey)> = None;
     for h in store.lots.iter().filter(|h| edible_stock(&h.stock)) {
+        if h.stock.key() == LotKey::Bio(crate::BioFood::Meat) {
+            let phys = config.founder(a.founder?);
+            if a.stomach.organic() > phys.gut.capacity(a.body) * config.settlement.wood_meat.raw_fullness { continue; }
+        }
         let g = gain(&h.stock, a, config);
         if best.is_none_or(|(b, _)| g > b) {
             best = Some((g, h.stock.key()));
@@ -146,7 +151,7 @@ pub(crate) fn need(
     seat: &Seat,
 ) -> Need {
     if hungry(&seat.body) {
-        let goals = state.stores.0.iter().filter(|s| edible(s).is_some()).map(|s| (s.id, store_goal(f, s)));
+        let goals = state.stores.0.iter().filter(|s| edible_for(s, &seat.body, f.config).is_some()).map(|s| (s.id, store_goal(f, s)));
         return match nearest(f, routes, founder, graph, field, goals) {
             Some(store) => Need::Job(Job { kind: JobKind::Eat, phase: Phase::SeekingFood, dest: Some(Dest::Store(store)), ..Job::default() }),
             None => Need::Body,

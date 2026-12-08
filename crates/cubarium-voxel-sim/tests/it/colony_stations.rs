@@ -183,6 +183,7 @@ fn a_hungry_holder_eats_before_its_post() {
     colony::provision(sim.fauna_mut(), store, 1, DAY_MIN * 60.0).unwrap();
     steps(&mut sim, 2);
     assert_eq!(holder(&sim), Some(me), "fixture: it holds the post");
+    assert!(sim.fauna_mut().set_arrival_stomach(me, 0.0));
     {
         let mut b = sim.fauna_mut().body_mut(me);
         b.reserve = 0.0;
@@ -201,7 +202,7 @@ fn a_hungry_holder_eats_before_its_post() {
 /// 0.25 allowance), so no hunt is made for it. A grazer placed further off is then hunted.
 #[test]
 fn the_holder_never_hunts_a_refused_quarry_and_takes_the_next() {
-    let mut sim = sim_with(|_| {});
+    let mut sim = sim_with(|c| c.settlement.wood_meat.strike.power = 0.5);
     let me = colonist(&mut sim, 8);
     store_and_rack(&mut sim);
     let hound = animal(&mut sim, HOUND, 11);

@@ -29,6 +29,8 @@ pub struct EditEnvelope {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColonyEdit {
+    /// Add portions at a grill or spears at a workbench.
+    Craft { building: u64, count: u32 },
     /// A designation from a drag or a click.
     Designate {
         kind: DesignateKind,
@@ -391,6 +393,8 @@ pub struct ColonistRow {
     /// Why its job stopped, if it did (`Blocked::name`): the **impossible** case.
     pub blocked: Option<String>,
     pub carry: Option<StockRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equipped: Option<StockRow>,
     pub hunger: f64,
     pub rest: f64,
     pub fear: f64,

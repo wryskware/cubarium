@@ -130,6 +130,8 @@ pub struct ColonyMarks {
     pub items: Vec<ItemMark>,
     pub stores: Vec<BuildingMark>,
     pub workbenches: Vec<BuildingMark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grills: Vec<BuildingMark>,
     /// MODELS-WORLD: every store, workbench, hunter's rack, latrine and beacon, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub standing: Vec<StandingMark>,
@@ -151,14 +153,14 @@ impl ColonyMarks {
 
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
-        self.blocked_cells.is_empty() && self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty() && self.standing.is_empty()
+        self.blocked_cells.is_empty() && self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty() && self.grills.is_empty() && self.standing.is_empty()
     }
 
     /// Equal content, whatever the versions.
     pub fn same_content(&self, other: &ColonyMarks) -> bool {
         self.designations == other.designations && self.ghosts == other.ghosts
             && self.blocked_cells == other.blocked_cells && self.pending == other.pending
-            && self.items == other.items && self.stores == other.stores && self.workbenches == other.workbenches
+            && self.items == other.items && self.stores == other.stores && self.workbenches == other.workbenches && self.grills == other.grills
             && self.standing == other.standing
     }
 }
@@ -209,6 +211,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
     let mut ghosts = Vec::new();
     let mut stores = Vec::new();
     let mut workbenches = Vec::new();
+    let mut grills = Vec::new();
     let mut standing = Vec::new();
     for b in &state.buildings.0 {
         let kind = match b.kind {
@@ -217,7 +220,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
             BuildingKind::HuntersRack => Some(StandingKind::HuntersRack),
             BuildingKind::Latrine => Some(StandingKind::Latrine),
             // CISTERN: no model yet; its built stone walls stand in the world as cells.
-            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Cistern => None,
+            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Cistern | BuildingKind::Grill => None,
         };
         if let Some(kind) = kind {
             let cells = b.cells.iter().filter(|c| c.built).map(|c| c.cell).collect();
@@ -238,6 +241,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
         match b.kind {
             BuildingKind::Store => stores.push(mark),
             BuildingKind::Workbench => workbenches.push(mark),
+            BuildingKind::Grill => grills.push(mark),
             // STATIONS-A: the rack's look is Wrysk's; its built block is its stand-in.
             // DIRT-PILE: a pile's cells are in the world (its cover is the renderer's material).
             // LATRINE: its look is Wrysk's too; its built screen is its stand-in.
@@ -275,7 +279,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
             }
         }
     }
-    ColonyMarks { version: 0, plan_version: 0, designations, ghosts, pending, items, stores, workbenches, blocked_cells, standing }
+    ColonyMarks { version: 0, plan_version: 0, designations, ghosts, pending, items, stores, workbenches, grills, blocked_cells, standing }
 }
 
 /// **Publish** after a Commit: the state's marks, a new version only when they changed.
