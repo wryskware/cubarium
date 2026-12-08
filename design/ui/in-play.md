@@ -44,7 +44,6 @@ app's screens is D-0006, in `design/ui/design-language.md`.
 ## Pointers to direction that lives elsewhere
 
 - How the dry season arrives (not announced; rain thins into it, and whether its length is shown once it is
-  plainly under way is not settled): `design/direction.md`, "The dry season is not announced; rain thins into
-  it, on three time scales" (to move to `design/weather-and-year.md`).
+  plainly under way is not settled): `design/weather-and-year.md`, "The dry season's arrival".
 - How far the camera tilts up (to the world's horizon and a little past it, so the sky shows in normal play):
-  `design/direction.md`, "Showing a year pass" (to move to `design/weather-and-year.md`).
+  `design/weather-and-year.md`, "The horizon and how far the world is drawn".

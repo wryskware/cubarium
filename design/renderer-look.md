@@ -160,14 +160,9 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
 - The camera's default, panning, zoom and anchor: `design/ui/in-play.md`, "The camera".
 - How plants and ground cover look: `design/flora.md`.
 - The haze distance fixed at 96 m from the eye on any map and at any voxel size, and nothing drawn beyond a
-  3x3 tile of map copies: `design/direction.md`, "Clouds as real volumes above the world", the bullets "How
-  far past the map anything is drawn" and "View distance is a fixed distance, not a share of the map" (to
-  move to `design/weather-and-year.md`).
+  3x3 tile of map copies: `design/weather-and-year.md`, "The horizon and how far the world is drawn".
 - Sun shadows not capped past the map, and shadows at sunset (no floor on the shadow sun's height; terrain
-  shades at long range at a low sun): `design/direction.md`, "Clouds as real volumes above the world", the
-  bullets "Sun shadows past the map" and "Shadows at sunset" (to move to `design/weather-and-year.md`).
-- The horizon (the land curves away, with haze) and how far the camera tilts up: `design/direction.md`,
-  "Showing a year pass" (to move to `design/weather-and-year.md`).
-- Clouds, the sky and how the year shows: `design/direction.md`, "Clouds as real volumes above the world" and
-  "Showing a year pass" (to move to `design/weather-and-year.md`).
+  shades at long range at a low sun): `design/weather-and-year.md`, "The horizon and how far the world is drawn".
+- The horizon (the land curves away, with haze) and how far the camera tilts up: `design/weather-and-year.md`, "The horizon and how far the world is drawn".
+- Clouds, the sky and how the year shows: `design/weather-and-year.md`, "Clouds" and "The year".
 

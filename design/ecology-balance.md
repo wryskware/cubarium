@@ -160,5 +160,4 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
 - Bellwings are few, like hummingbirds: `design/fauna.md`, "The bellwing".
 - The lanternjaw's place in the web, its lure, and the new bird eating hostless lanternjaw young: `design/fauna.md`,
   "The lanternjaw's place in the web".
-- The Core's dry and wet seasons over the game: `design/direction.md`, "Showing a year pass" (to move to
-  `design/weather-and-year.md`).
+- The Core's dry and wet seasons over the game: `design/weather-and-year.md`, "The Core's dry and wet cycle over the game".

@@ -102,8 +102,7 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
 - Each map is one asteroid of a belt round a red dwarf: `design/direction.md`, Setting, "Asteroid belt round a red
   dwarf" (to move to `design/game-pillars.md`).
 - The torus is meant to stand for the whole planetoid, so why the whole world shares one season and weather at
-  once is unexplained so far: `design/direction.md`, "Showing a year pass", the point on the drift (to move to
-  `design/weather-and-year.md`).
+  once is unexplained so far: `design/weather-and-year.md`, "The Core's dry and wet cycle over the game".
 - The Map Editor (generated terrain stays primary; terrain, then water, then populate; founding checks):
   `design/map-editor-plan-2026-10-24.md`, and `design/direction.md`, Ideas, "Map editor" (to move to
   `design/backlog.md`).
