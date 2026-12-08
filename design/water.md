@@ -80,8 +80,10 @@ this page.
   rise back takes about two game days ("probably A") and "should be driven i
   guess by stream flow"; ideally the rate the lake drains at is left alone in
   both seasons, "but thats not a hard rule if it makes the numbers work out
-  better". How far the lake falls is a leaning (about a metre, "maybe thats
-  too far") and not settled. The plan, a proposal:
+  better". The first dry season's fall is about 0.6 m (chosen from the outline
+  picture, `design/lake-drawdown-outlines-2026-12-08.png`: the lake at 58 % of
+  its area, every reed left on mud); longer dry seasons fall further, toward
+  about a metre. The plan, a proposal:
   `design/lake-drawdown-plan-2026-12-08.md`.
 
 Pointers to direction that lives elsewhere:

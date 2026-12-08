@@ -49,8 +49,9 @@ When the Core restarts, the water rises back through the lake's floor.
    ground at a steady rate, so the lake rises through its floor with no flood down the fall; the spring
    restarts at its ordinary size. Nothing leaves the world.
 2. **The fall grows with the season.** At a steady rate a longer dry season falls further by itself, down to
-   a low-water floor. Suggested: about 0.2 m a game day, so 0.5 m in the first dry season and the floor,
-   near 1 m, by the fifth or sixth. Both numbers are settings.
+   a low-water floor. Wrysk 2026-12-08: about 0.6 m in the first dry season. That is about 0.24 m a game
+   day, which reaches a floor near 1 m when dry seasons are a little over four days long (the fourth or
+   fifth). Both numbers are settings.
 3. **The return runs with the stream, at a fixed speed.** Wrysk 2026-12-08: about two game days, driven by
    the stream's flow; full return early, less later, until the Core is repaired. The stream cannot carry the
    water itself: at 1 L/s it raises the lake under a millimetre a game day, and half a metre in two days
@@ -106,7 +107,6 @@ When the Core restarts, the water rises back through the lake's floor.
 
 ## Choices still open (Wrysk's)
 
-- How far the first dry season falls, and the low-water floor (asked, with the picture).
 - How the reeds live through it: on their rootstock while the table is in reach, from seed alone, or dormant.
 - Whether the falling lake is in the first demo or after it.
 - Standing water going bad as a second gate.
