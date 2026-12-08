@@ -535,6 +535,204 @@ pub(crate) fn forget(state: &mut ColonyState, ids: &[u64], tick: u64) -> u32 {
     theirs.len() as u32
 }
 
+/// **A colony save read and checked** (its head, its decode, [`ColonySave::validate`]): what
+/// [`ColonyCodec::load`] installs and [`detach`] releases. Nothing is written.
+fn read(bytes: &[u8]) -> anyhow::Result<ColonySave> {
+    use cubarium_voxel::statecodec::{Head, head};
+    match head(bytes) {
+        Some(Head::Named(COLONY_SCHEMA)) => {}
+        Some(Head::Named(schema)) => anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world"),
+        Some(Head::Positional(tag)) => anyhow::bail!("{}", cubarium_voxel::statecodec::positional_refusal("colony", tag)),
+        None => anyhow::bail!("not a colony save"),
+    }
+    let save: ColonySave =
+        cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
+    save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
+    Ok(save)
+}
+
+/// **A colony read apart from its animals** ([`detach`]): its state with every animal id it
+/// named released, and each colonist's record by its old animal id (the key a re-founding binds
+/// a new body to), its job idle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detached {
+    state: ColonyState,
+    /// Each colonist's record, in old-id order: its carry, needs, practice, wariness and urge
+    /// as saved, its place when saved, its job idle.
+    pub colonists: Vec<BodyRecord>,
+}
+
+impl Detached {
+    pub fn buildings(&self) -> usize {
+        self.state.buildings.0.len()
+    }
+
+    pub fn stores(&self) -> usize {
+        self.state.stores.0.len()
+    }
+
+    /// The state [`attach`] installs.
+    pub fn state(&self) -> &ColonyState {
+        &self.state
+    }
+}
+
+/// **Read a colony save apart from its animals** (the re-founding, `design/save-refound-plan`):
+/// head, decode and validate as [`ColonyCodec::load`] does, then release every reference to an
+/// animal id, since the layer it is attached to gives its bodies new ids:
+/// - every colonist through [`forget`] (its claims, reservations, shunned targets, held
+///   designations, refusals, interruptions, posts and kits; its pending ops cancelled, their
+///   stocks loose at their sites), and the receipts that name a colonist (no job is left to
+///   read them);
+/// - claims on animals; hunt and butcher designations (their beacon orders with them, and a
+///   beacon's skipped animals); a dev op on a dead body's remains (cancelled as above);
+/// - each station post's history naming a body (its pick, its leaving, its refused and
+///   given-up quarries, its muster and its last party) and its last kill;
+/// - each colonist's job, set idle (its designation, target, op and craft task dropped).
+///
+/// Its carry, needs, practice, wariness and urge stay on its record. `tick` books the
+/// cancellations.
+pub fn detach(bytes: &[u8], tick: u64) -> anyhow::Result<Detached> {
+    let (mut state, mut colonists) = read(bytes)?.into_state();
+    // Rising: the save's colonists are each once in id order (validated).
+    let ids: Vec<u64> = colonists.iter().map(|r| r.id).collect();
+    forget(&mut state, &ids, tick);
+    // Every claim, reservation and shunned target was a colonist's (`ColonySave::of`); the
+    // animal claims named explicitly all the same.
+    state.claims.0.retain(|t, _| !matches!(t, Target::Animal(_)));
+    state.shunned.clear();
+    state.receipts.0.retain(|_, r| r.colonist.is_none());
+    // Hunts and butcherings, and what names them.
+    let dropped: Vec<u64> = state
+        .designations
+        .list
+        .iter()
+        .filter(|d| matches!(d.kind, crate::DesignationKind::Hunt { .. } | crate::DesignationKind::Butcher { .. }))
+        .map(|d| d.id)
+        .collect();
+    for &id in &dropped {
+        state.designations.remove(id);
+    }
+    for b in &mut state.beacons.0 {
+        b.orders.retain(|o| dropped.binary_search(&o.id).is_err());
+        for o in &mut b.orders {
+            o.aims.retain(|a| !matches!(a, crate::beacons::Aim::Animal(_)));
+        }
+        b.skip.retain(|s| !matches!(s.aim, crate::beacons::Aim::Animal(_)));
+    }
+    let remains: Vec<OpId> = state.ops.0.values().filter(|o| matches!(o.request, crate::Request::Butcher { .. })).map(|o| o.id).collect();
+    for id in remains {
+        let Some(mut o) = state.ops.0.remove(&id) else { continue };
+        state.pending.dequeue(id);
+        if let Some(h) = o.stock.take() {
+            state.put_loose(h, o.at);
+        }
+        state.receipts.0.insert(id, Receipt { op: id, colonist: o.colonist, tick, outcome: Outcome::Rejected(Reject::Cancelled) });
+    }
+    for s in &mut state.stations.0 {
+        s.tally.last_kill = None;
+        for p in &mut s.posts {
+            p.pick = None;
+            p.left = None;
+            p.refused.clear();
+            p.muster = None;
+            p.gave_up.clear();
+            p.party = None;
+        }
+    }
+    for r in &mut colonists {
+        r.job = Job { generation: r.job.generation.wrapping_add(1), since: tick, ..Job::default() };
+    }
+    Ok(Detached { state, colonists })
+}
+
+/// What [`attach`] did: records bound to a new body, and stocks set down loose from records
+/// that got none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attached {
+    pub bound: u32,
+    pub set_down: u32,
+}
+
+/// **A detached colony onto a layer's new bodies**: the colony layer installed and its state
+/// put in, each colonist record onto its new body (`(old id, Some(new id))`) with its carry,
+/// needs, practice, wariness and urge and an idle job (a carried spear equips the new body); a
+/// record with `None`, or not listed, has its carry set down loose at its saved place (the
+/// load's orphan rule). Every check before the first write: the layer must have no colony
+/// state and no colonist yet; each old id listed once; each new id a standing founder body,
+/// given to one record.
+pub fn attach(fauna: &mut cubarium_voxel_fauna::Fauna, detached: Detached, bodies: &[(u64, Option<u64>)]) -> anyhow::Result<Attached> {
+    use std::collections::BTreeMap;
+    let mut new_of: BTreeMap<u64, Option<u64>> = BTreeMap::new();
+    let mut taken = std::collections::BTreeSet::new();
+    for &(old, new) in bodies {
+        if new_of.insert(old, new).is_some() {
+            anyhow::bail!("colonist {old} is given two bodies");
+        }
+        if let Some(n) = new
+            && !taken.insert(n)
+        {
+            anyhow::bail!("body {n} is given to two colonists");
+        }
+    }
+    for &n in &taken {
+        match fauna.view().animals.binary_search_by_key(&n, |a| a.id) {
+            Ok(k) if fauna.view().animals[k].founder.is_some() => {}
+            Ok(_) => anyhow::bail!("body {n} is not a founder lineage's body"),
+            Err(_) => anyhow::bail!("no body {n} to attach a colonist to"),
+        }
+    }
+    crate::install(fauna)?;
+    fauna.reconcile();
+    {
+        let world = fauna.ecs_mut();
+        if !world.resource::<ColonyState>().is_empty() {
+            anyhow::bail!("the layer has a colony already");
+        }
+        if world.query::<&Colonist>().iter(world).next().is_some() {
+            anyhow::bail!("the layer has colonists already");
+        }
+    }
+    let Detached { mut state, colonists } = detached;
+    let (mut bound, mut set_down, mut unbound) = (0u32, 0u32, 0u32);
+    let mut place = Vec::new();
+    for r in colonists {
+        match new_of.get(&r.id).copied().flatten() {
+            Some(n) => {
+                place.push((n, r));
+                bound += 1;
+            }
+            None => {
+                unbound += 1;
+                for h in [r.carry.load, r.carry.spear].into_iter().flatten() {
+                    state.put_loose(h, r.at);
+                    set_down += 1;
+                }
+            }
+        }
+    }
+    let armed: Vec<u64> = place.iter().filter(|(_, r)| r.carry.spear.is_some()).map(|(n, _)| *n).collect();
+    {
+        let world = fauna.ecs_mut();
+        let index = world.resource::<IdIndex>();
+        let place = place
+            .into_iter()
+            .map(|(n, r)| index.get(n).map(|e| (e, r)).ok_or_else(|| anyhow::anyhow!("body {n} has no entity")))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        for (e, r) in place {
+            world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice, r.urge));
+        }
+        world.insert_resource(state);
+        let mut pass = world.resource_mut::<ColonyPass>();
+        pass.dropped_on_load += unbound;
+        pass.orphans_on_load += set_down;
+    }
+    for n in armed {
+        fauna.body_mut(n).founder_state.spear_equipped = true;
+    }
+    Ok(Attached { bound, set_down })
+}
+
 /// The animal layer's tick (0 when it has no core yet).
 fn tick_of(world: &EcsWorld) -> u64 {
     world.get_resource::<cubarium_voxel_fauna::FaunaCore>().map_or(0, |c| c.tick())
@@ -558,18 +756,8 @@ impl SaveExt for ColonyCodec {
     }
 
     fn load(&self, world: &mut EcsWorld, bytes: &[u8]) -> anyhow::Result<()> {
-        use cubarium_voxel::statecodec::{Head, head};
-        match head(bytes) {
-            Some(Head::Named(COLONY_SCHEMA)) => {}
-            Some(Head::Named(schema)) => anyhow::bail!("colony save schema {schema} is not {COLONY_SCHEMA}: start a fresh world"),
-            Some(Head::Positional(tag)) => anyhow::bail!("{}", cubarium_voxel::statecodec::positional_refusal("colony", tag)),
-            None => anyhow::bail!("not a colony save"),
-        }
-        let save: ColonySave =
-            cubarium_voxel::statecodec::decode(bytes).map_err(|e| anyhow::anyhow!("the colony save does not read: {e}"))?;
         // Every check before the first write, so a refusal leaves the world as it was.
-        save.validate().map_err(|e| anyhow::anyhow!("invalid colony save — {e}"))?;
-        let (mut state, bodies) = save.into_state();
+        let (mut state, bodies) = read(bytes)?.into_state();
         let mut placed = Vec::with_capacity(bodies.len());
         let mut gone = Vec::new();
         let mut orphans = 0u32;
@@ -660,5 +848,213 @@ impl SaveExt for ColonyCodec {
             world.entity_mut(e).insert((r.colonist, r.job, r.carry, r.needs, r.wary, r.practice, r.urge));
         }
         Ok(())
+    }
+}
+
+/// READ-APART: a colony read apart from a layer whose animals this build cannot read, and
+/// attached to new bodies.
+#[cfg(test)]
+mod read_apart_tests {
+    use super::*;
+    use cubarium_voxel::{Command as WorldCommand, Config, Material, World};
+    use cubarium_voxel_fauna::{BodySpec, Fauna, FaunaConfig, Founder, Placed, Spot};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, Taken};
+
+    use crate::designate::DesignationKind;
+    use crate::ops::Request;
+    use crate::stock::{BioFood, Spear, Stock, StockId};
+
+    const VOXEL_M: f64 = 0.25;
+
+    fn world() -> World {
+        let mut world = World::empty(Config { width: 16, height: 8, depth: 16, voxel_m: VOXEL_M, ..Config::default() });
+        for x in 0..16 {
+            for z in 0..16 {
+                world.apply(WorldCommand::SetMaterial { x, y: 1, z, material: Material::Soil });
+            }
+        }
+        world
+    }
+
+    fn body(fauna: &mut Fauna, world: &World, flora: &Flora, founder: Founder, x: u32, z: u32) -> u64 {
+        match fauna.place_body(world, flora, founder, Spot::Face(Site { x, y: 1, z }), BodySpec::default()).unwrap() {
+            Placed::Body { id, .. } => id,
+            other => panic!("not a body: {other:?}"),
+        }
+    }
+
+    fn meat(organic: f64) -> Stock {
+        Stock::bio(BioFood::Meat, Taken { organic, mineral: 0.01 * organic, energy: 4.0 * organic })
+    }
+
+    struct Old {
+        bytes: Vec<u8>,
+        state: ColonyState,
+        records: Vec<BodyRecord>,
+        colonists: [u64; 3],
+        dig: u64,
+        set_down_op_stock: StockId,
+    }
+
+    /// An old layer: dummy bodies first (so its colonists' ids are not the new layer's), a prey
+    /// body, three colonists; a store with provisions, a loose item, carries (one a spear), an
+    /// open dig, a hunt and a butcher order on the prey, claims, a reservation, a shunned
+    /// target, a colonist's pending op with a stock, a dev op on the prey's remains, a receipt.
+    fn old_layer(world: &World, flora: &Flora) -> Old {
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        fauna.ecs_mut().insert_resource(crate::Geometry::new(world.config()));
+        for x in 0..4 {
+            body(&mut fauna, world, flora, Founder::Colonist, x, 12);
+        }
+        let prey = body(&mut fauna, world, flora, Founder::Browser, 10, 10);
+        let colonists = [2, 4, 6].map(|x| {
+            let id = body(&mut fauna, world, flora, Founder::Colonist, x, 4);
+            crate::make_colonist(&mut fauna, id).unwrap();
+            id
+        });
+        let [a, b, c] = colonists;
+        let store = crate::place_store(&mut fauna, [1.0, 0.5, 1.0], VOXEL_M, 100.0).unwrap();
+        crate::provision(&mut fauna, store, 3, 600.0).unwrap();
+        let item = crate::place_item(&mut fauna, meat(0.2), [2.0, 0.5, 2.0]).unwrap();
+        crate::give_carry(&mut fauna, a, meat(0.1)).unwrap();
+        crate::set_practice(&mut fauna, a, crate::Practice { hunt: 3, butcher: 2 }).unwrap();
+        let dig = crate::offer(&mut fauna, DesignationKind::Dig { cells: vec![[8, 1, 8]] }, None, true).unwrap();
+        let hunt = crate::offer(&mut fauna, DesignationKind::Hunt { animal: prey }, None, true).unwrap();
+        crate::offer(&mut fauna, DesignationKind::Butcher { remains: prey, site: Site { x: 10, y: 1, z: 10 } }, None, true).unwrap();
+        let tick = fauna.tick();
+        let set_down_op_stock;
+        {
+            let ecs = fauna.ecs_mut();
+            let e = ecs.resource::<IdIndex>().get(b).unwrap();
+            {
+                let mut e = ecs.entity_mut(e);
+                e.get_mut::<Carry>().unwrap().spear = None;
+                e.get_mut::<Needs>().unwrap().hunger = 0.25;
+                e.get_mut::<Job>().unwrap().designation = Some(hunt);
+            }
+            let mut state = ecs.resource_mut::<ColonyState>();
+            let spear = state.ids.take();
+            let op = state.ids.take();
+            set_down_op_stock = state.ids.take();
+            let dev = state.ids.take();
+            let read = state.ids.take();
+            state.designations.get_mut(hunt).unwrap().status = Status::Claimed(b);
+            state.claims.0.insert(Target::Animal(prey), b);
+            state.claims.0.insert(Target::Designation(hunt), b);
+            state.claims.0.insert(Target::Item(item), a);
+            state.reservations.0.insert(a, Reservation { qty: 0.1, store: Some(store), room: 0.1, measure: Default::default(), cistern: None });
+            state.shunned.insert((c, Target::Animal(prey)), tick + 100);
+            state.ops.0.insert(op, Op { id: op, colonist: Some(c), generation: 0, request: Request::SetDown, at: [3.0, 0.5, 3.0], stock: Some(Held { id: set_down_op_stock, stock: meat(0.05) }), tick, deferred_since: None });
+            state.ops.0.insert(dev, Op { id: dev, colonist: None, generation: 0, request: Request::Butcher { remains: prey }, at: [2.5, 0.5, 2.5], stock: None, tick, deferred_since: None });
+            state.receipts.0.insert(read, Receipt { op: read, colonist: Some(a), tick, outcome: Outcome::Rejected(Reject::Cancelled) });
+            drop(state);
+            let e = ecs.resource::<IdIndex>().get(b).unwrap();
+            let held = Held { id: spear, stock: Stock::Spears(vec![Spear { wood: Taken { organic: 0.1, mineral: 0.0, energy: 0.4 }, stone: 1, parcels: Vec::new() }]) };
+            ecs.entity_mut(e).get_mut::<Carry>().unwrap().spear = Some(held);
+        }
+        let bytes = fauna.save();
+        // The old layer is a valid save of this build: it reads back with its colony.
+        let mut back = Fauna::load(&bytes).unwrap();
+        crate::install(&mut back).expect("the fixture's colony validates");
+        let state = crate::state(&fauna);
+        let records = body_records(fauna.ecs());
+        assert_eq!(records.iter().map(|r| r.id).collect::<Vec<_>>(), colonists);
+        Old { bytes, state, records, colonists, dig, set_down_op_stock }
+    }
+
+    /// The colony's bytes out of the old layer with its animal schema faked one higher.
+    fn colony_apart(old: &[u8]) -> Vec<u8> {
+        let raw = cubarium_voxel::savefile::decompress(old).unwrap().into_owned();
+        let other = cubarium_voxel::statecodec::retag(&raw, cubarium_voxel_fauna::SCHEMA + 1).unwrap();
+        assert!(Fauna::load(&other).is_err(), "the faked schema does not read");
+        let exts = cubarium_voxel_fauna::exts_apart(&other).unwrap();
+        exts.into_iter().find(|(n, _)| n == SAVE_NAME).expect("the colony's entry").1
+    }
+
+    #[test]
+    fn detach_releases_every_animal_id_and_keeps_the_rest() {
+        let (world, flora) = (world(), Flora::new(FloraConfig::default()));
+        let old = old_layer(&world, &flora);
+        let [a, b, c] = old.colonists;
+        let d = detach(&colony_apart(&old.bytes), 77).unwrap();
+        assert_eq!((d.buildings(), d.stores()), (1, 1));
+        assert_eq!(d.colonists.iter().map(|r| r.id).collect::<Vec<_>>(), old.colonists);
+        for (r, o) in d.colonists.iter().zip(&old.records) {
+            assert_eq!((r.carry.clone(), r.needs, r.practice, r.wary.clone(), r.urge, r.at), (o.carry.clone(), o.needs, o.practice, o.wary.clone(), o.urge, o.at));
+            assert_eq!((r.job.kind, r.job.designation, r.job.op, r.job.target), (crate::JobKind::Idle, None, None, None));
+        }
+        let s = d.state();
+        assert_eq!((s.buildings.clone(), s.stores.clone(), s.ledger, s.ids), (old.state.buildings.clone(), old.state.stores.clone(), old.state.ledger, old.state.ids));
+        assert!(s.claims.0.is_empty() && s.reservations.0.is_empty() && s.shunned.is_empty());
+        let kinds: Vec<_> = s.designations.list.iter().map(|d| (d.id, d.status)).collect();
+        assert_eq!(kinds, vec![(old.dig, Status::Open)], "only the dig is kept");
+        assert!(s.ops.0.is_empty(), "the colonist's op and the dev butcher are cancelled");
+        assert!(s.receipts.0.values().all(|r| r.colonist.is_none()));
+        // The cancelled op's stock lies loose beside the item that was loose.
+        let mut loose: Vec<_> = old.state.items.0.iter().map(|i| i.stock.id).collect();
+        loose.push(old.set_down_op_stock);
+        loose.sort_unstable();
+        assert_eq!(s.items.0.iter().map(|i| i.stock.id).collect::<Vec<_>>(), loose);
+        // No colony record names an old colonist.
+        let names = |id: u64| format!("{s:?}").contains(&format!("Claimed({id})"));
+        assert!(![a, b, c].iter().any(|&id| names(id)));
+    }
+
+    #[test]
+    fn attached_to_new_bodies_the_colony_saves_and_reads_back() {
+        let (world, flora) = (world(), Flora::new(FloraConfig::default()));
+        let old = old_layer(&world, &flora);
+        let [a, b, c] = old.colonists;
+        let d = detach(&colony_apart(&old.bytes), 0).unwrap();
+        let kept = d.state().clone();
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        let x = body(&mut fauna, &world, &flora, Founder::Colonist, 3, 3);
+        let y = body(&mut fauna, &world, &flora, Founder::Colonist, 5, 3);
+        assert!(![a, b, c].contains(&x) && ![a, b, c].contains(&y));
+        let done = attach(&mut fauna, d, &[(a, Some(x)), (b, Some(y)), (c, None)]).unwrap();
+        let c_carry = old.records.iter().find(|r| r.id == c).unwrap().carry.clone();
+        let c_stocks = [&c_carry.load, &c_carry.spear].iter().filter(|h| h.is_some()).count() as u32;
+        assert_eq!(done, Attached { bound: 2, set_down: c_stocks });
+        assert_eq!(crate::colonists(&fauna).iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![x, y]);
+        for (old_id, new_id) in [(a, x), (b, y)] {
+            let o = old.records.iter().find(|r| r.id == old_id).unwrap();
+            let (_, job, carry, needs) = crate::colonist(&fauna, new_id).unwrap();
+            assert_eq!((carry, needs, crate::practice(&fauna, new_id).unwrap()), (o.carry.clone(), o.needs, o.practice));
+            assert_eq!(job.kind, crate::JobKind::Idle);
+        }
+        let view = fauna.view();
+        let equipped = |id: u64| view.animal(id).unwrap().founder_state.spear_equipped;
+        assert!(equipped(y) && !equipped(x), "the spear's carrier is armed");
+        // Saved and read back: the colony's own validation passes, and it holds what it held.
+        let again = fauna.save();
+        let mut back = Fauna::load(&again).unwrap();
+        crate::install(&mut back).expect("the attached colony validates on reload");
+        let s = crate::state(&back);
+        assert_eq!((s.buildings.clone(), s.stores.clone(), s.designations.list.clone()), (kept.buildings.clone(), kept.stores.clone(), kept.designations.list.clone()));
+        let mut want = kept.items.0.iter().map(|i| i.stock.id).collect::<Vec<_>>();
+        want.extend([&c_carry.load, &c_carry.spear].into_iter().flatten().map(|h| h.id));
+        want.sort_unstable();
+        assert_eq!(s.items.0.iter().map(|i| i.stock.id).collect::<Vec<_>>(), want, "c's carry lies loose");
+        assert_eq!(crate::colonists(&back).iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![x, y]);
+    }
+
+    #[test]
+    fn attach_checks_before_it_writes_and_detach_refuses_another_colony_schema() {
+        let (world, flora) = (world(), Flora::new(FloraConfig::default()));
+        let old = old_layer(&world, &flora);
+        let [a, b, _] = old.colonists;
+        let bytes = colony_apart(&old.bytes);
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        let x = body(&mut fauna, &world, &flora, Founder::Colonist, 3, 3);
+        for bad in [vec![(a, Some(x)), (b, Some(x))], vec![(a, Some(x + 100))], vec![(a, Some(x)), (a, None)]] {
+            assert!(attach(&mut fauna, detach(&bytes, 0).unwrap(), &bad).is_err(), "{bad:?}");
+            assert!(crate::colonists(&fauna).is_empty());
+            assert!(fauna.ecs().get_resource::<ColonyState>().is_none_or(ColonyState::is_empty));
+        }
+        attach(&mut fauna, detach(&bytes, 0).unwrap(), &[(a, Some(x))]).unwrap();
+        assert!(attach(&mut fauna, detach(&bytes, 0).unwrap(), &[]).is_err(), "a second colony");
+        let newer = cubarium_voxel::statecodec::retag(&bytes, COLONY_SCHEMA + 1).unwrap();
+        assert!(detach(&newer, 0).is_err());
+        assert!(detach(&bytes[..bytes.len() / 2], 0).is_err(), "damaged");
     }
 }
