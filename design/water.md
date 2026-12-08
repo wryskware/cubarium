@@ -20,20 +20,92 @@ previous water state; plant withdrawals settle after both legs.
   still fall, infiltrate, evaporate and supply plant drinks. The separate
   `MIN_SPREAD_DEPTH_M = 1.25e-7 m` cutoff now governs water over void or water
   that is not full, rather than films resting on a floor.
+  - Direction (thin water): water thinner than its retention depth does not
+    spread, and none of it is deleted. The retention depth is at least 1 mm:
+    "like surface tension would never allow this. 1mm might even be too slim".
+    Thin water fades in by depth when drawn. Creeks are sized for the stream,
+    plus an overflow branch, and Wrysk reviews their look.
 - **Virtual pipes are enabled by default.** They move supported sky-open water
   between columns; covered passages retain the local exchange. `film_hold_m`
   defaults to 0.5 mm above retention, pinning a draining film's pipe face.
+  - Direction: virtual pipes are the chosen flow model. Surface physics has some
+    value, but it is not simulated (no waves); shader effects that make lakes
+    look less like mirrors would be fine. Caves keep the confined rule (the local
+    exchange above). The review behind the choice:
+    `design/7_Research/astra-water-flow-review-2026-10-20.md`.
 - **Sleeping water is enabled by default** (`1482711f`): fall and exchange skip
   resting columns until they wake. `free_flow_deadband` defaults to `1e-4` cells
   of head with sleep either on or off; at 0.125 m voxels this is 12.5 µm.
+  - Direction: sleeping water ships on, by Wrysk's choice, without waiting for a
+    test at scale.
 - **Budget and weather depend on configuration.** Closed-budget worlds recycle
   water through atmosphere, cloud, aquifer and Core stores; open-budget worlds
   book rain and losses externally. Voxel weather uses its own day, climate and
-  rain-event model, rather than the flat-world moisture blobs below.
+  rain-event model, rather than the flat-world moisture blobs below. Wrysk's
+  direction for the cycle is under "The water cycle" below.
 
 Source defaults are in `crates/cubarium-voxel/src/config.rs`; schedule order is
 in `crates/cubarium-voxel-sim/src/lib.rs`. The dated
 [pipes record](water-pipes-2026-10-20.md) describes that implementation in detail.
+
+## The water cycle
+
+Wrysk's direction, moved from `design/direction.md`; a leaning, like the rest of
+this page.
+
+- **Closed cycle.** Evaporation and transpiration feed a lumped atmosphere,
+  showers draw from it, and visible clouds sit on top. A drought lock is a
+  feature: in the game, tech restores the reserves; for the ambient piece, a
+  world that is not viable is rejected, or water is added by hand.
+- **The terrarium's spring.** The terrarium world has a breathing lake. Its
+  spring draws from the aquifer, never from the atmosphere, because that would
+  affect the weather; it rises on high plateaus, so its water runs long courses.
+- **Rain leads, the spring corrects** (a leaning). Rain is meant to drive the
+  streams. The spring and its waterfall stay; their flow comes down somewhat,
+  as a correction, not a redesign: cutting it to a tenth feels like a lot to
+  cut. The exact volumes are later tuning. The large colony maps may want more
+  than one spring, with different or smaller volumes that trickle into a larger
+  river and lake system. Background: `design/backlog.md` §17.
+- **The cloud store.** Clouds rain by their thickness and burn off as the air
+  warms. Transpiration falls as the air saturates.
+- **The dry season** is an option, which a world can have on or off. In it the
+  pump shuts down for maintenance (maybe leaving a trickle), the air runs warmer
+  and the skies are clear: an overcast dry season "will feel weird". Open:
+  whether showers come in the middle to late dry season.
+
+Pointers to direction that lives elsewhere:
+
+- The Core, whose pump is the spring: `design/direction.md`, Setting, "The Core"
+  (to move to `design/game-pillars.md`).
+- How the dry season arrives (not announced; rain thins into it, so the start
+  need not be a switch): `design/direction.md`, "The dry season is not
+  announced; rain thins into it, on three time scales" (to move to
+  `design/weather-and-year.md`).
+- Clouds as stored volumes in a sky layer: `design/direction.md`, "Clouds as
+  real volumes above the world" (to move to `design/weather-and-year.md`).
+
+## How the water is stepped
+
+Wrysk's direction, moved from `design/direction.md`; a leaning, like the rest of
+this page.
+
+- **Fidelity per mode.** Display runs step the water every tick rather than
+  slow its flow. Study runs use the full water too. Fast-forward runs
+  the water coarser.
+- **The GPU steps the water by default** (`[world] water_backend`). If something
+  goes wrong with it, the default can be adjusted then. Why the water moved to
+  the GPU, with the CPU water kept as its fallback: `design/direction.md`,
+  "Full GPU water, 2026-11-02" (to move to `design/sim-speed.md`).
+- **No native 64-bit integers in the water's GPU kernels.** 64-bit maths is done
+  by hand on 32-bit halves, so the water does not rely on any card's or driver's
+  64-bit emulation being right.
+- **The GPU water need not repeat itself**: "gpu water doesnt need to be
+  deterministic as long as its "correct", ie, no clearly incorrect behavior at
+  the larger scale." It is held to being right at scale (water conserved, levels
+  and flows that look and behave right), not to bit-identical runs. Its tests
+  compare it against the physics and the CPU water within a tolerance, never one
+  GPU run against another bit for bit. This was said of the GPU water only, not
+  of the CPU water or the rest of the sim.
 
 ## Legacy flat-world design (September 2026)
 
