@@ -72,6 +72,12 @@ this page.
   pump shuts down for maintenance (maybe leaving a trickle), the air runs warmer
   and the skies are clear: an overcast dry season "will feel weird". Open:
   whether showers come in the middle to late dry season.
+- **The lake's return** (Wrysk 2026-12-08, a direction): after the early dry
+  seasons the lake rises all the way back to its old shore; later, as dry
+  seasons lengthen and wet ones shorten, it comes back a little less each
+  cycle, so the high-water line creeps down until the Core is repaired. How
+  far the lake falls is a leaning (about a metre, "maybe thats too far") and
+  not settled. The plan, a proposal: `design/lake-drawdown-plan-2026-12-08.md`.
 
 Pointers to direction that lives elsewhere:
 
