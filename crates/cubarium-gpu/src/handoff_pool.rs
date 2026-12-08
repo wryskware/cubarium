@@ -41,7 +41,7 @@ use anyhow::{Result, bail};
 
 use crate::Gpu;
 use crate::handoff::{Bell, Deferred, FrameHandoff, HandedCopy, SelfCheck, SlotRing, SlotTicket};
-use crate::handoff_vk::{Exported, GodotDevice, Imported, OurDevice, Probe, same_gpu};
+use crate::handoff_vk::{Exported, GodotDevice, Imported, OurDevice, Probe, SharedFormat, same_gpu};
 
 /// Shared images per generation: two frames in flight on our GPU, the one offered, and the
 /// ones Godot still copies (its frames in flight).
@@ -85,6 +85,7 @@ enum Phase {
 struct Generation {
     id: u64,
     size: (u32, u32),
+    format: SharedFormat,
     phase: Phase,
     ring: Arc<Mutex<SlotRing>>,
     ours: Vec<Exported>,
@@ -109,8 +110,8 @@ pub struct HandoffStats {
 /// What the app is to do now ([`HandoffPool::service`]).
 #[derive(Debug, Default)]
 pub struct Service {
-    /// A generation to wrap and arm: its id, size and Godot-side `VkImage`s, one per slot.
-    pub import: Option<(u64, (u32, u32), Vec<u64>)>,
+    /// A generation to wrap and arm: its id, size, pixel format and Godot-side `VkImage`s, one per slot.
+    pub import: Option<(u64, (u32, u32), SharedFormat, Vec<u64>)>,
     /// Generations whose textures the app frees now (then [`HandoffPool::forget`]s them once
     /// a later frame has finished on its GPU).
     pub retire: Vec<u64>,
@@ -347,7 +348,7 @@ impl HandoffPool {
                 g.phase = Phase::Retired;
                 g.told = true;
             } else {
-                out.import = Some((g.id, g.size, theirs.iter().map(Imported::handle).collect()));
+                out.import = Some((g.id, g.size, g.format, theirs.iter().map(Imported::handle).collect()));
                 g.theirs = theirs;
                 g.phase = Phase::Imported;
             }
@@ -410,12 +411,12 @@ impl HandoffPool {
         inner.generations.retain(|g| g.phase != Phase::Retired || !g.ours.is_empty() || !g.theirs.is_empty());
     }
 
-    /// A new generation of `size` on our device (presenter thread).
-    fn export(&self, inner: &mut Inner, size: (u32, u32)) {
+    /// A new generation of `size` and `format` on our device (presenter thread).
+    fn export(&self, inner: &mut Inner, size: (u32, u32), format: SharedFormat) {
         let Some(ours) = &inner.ours else { return };
         let mut made = Vec::with_capacity(self.slots);
         for _ in 0..self.slots {
-            match ours.export(size) {
+            match ours.export_format(size, format) {
                 Ok(e) => made.push(e),
                 Err(err) => {
                     let mut made = made;
@@ -431,6 +432,7 @@ impl HandoffPool {
         inner.generations.push(Generation {
             id,
             size,
+            format,
             phase: Phase::Exported,
             ring: Arc::new(Mutex::new({
                 let mut ring = SlotRing::new(self.slots);
@@ -488,15 +490,27 @@ impl FrameHandoff for HandoffPool {
                 }
             }
         }
+        let Some(format) = SharedFormat::from_wgpu(frame.format()) else {
+            inner.stats.cpu_frames += 1;
+            return None;
+        };
+        if format.is_hdr()
+            && (!self.godot.probe.importable_hdr || inner.ours.as_ref().is_some_and(|d| !d.probe.exportable_hdr))
+        {
+            inner.stats.cpu_frames += 1;
+            return None;
+        }
         let current = inner.generations.iter().rposition(|g| g.phase != Phase::Retired);
         let fits = current.is_some_and(|i| {
             let g = &inner.generations[i];
-            g.size.0 >= size.0 && g.size.1 >= size.1
+            g.format == format && g.size.0 >= size.0 && g.size.1 >= size.1
         });
         let Some(i) = current.filter(|_| fits) else {
-            // None yet, or this frame outgrew it: a generation big enough for both.
-            let old = current.map_or((0, 0), |i| inner.generations[i].size);
-            self.export(inner, (size.0.max(old.0), size.1.max(old.1)));
+            // None yet, format changed, or this frame outgrew it: a generation for `format`.
+            let old = current
+                .filter(|&i| inner.generations[i].format == format)
+                .map_or((0, 0), |i| inner.generations[i].size);
+            self.export(inner, (size.0.max(old.0), size.1.max(old.1)), format);
             inner.stats.cpu_frames += 1;
             return None;
         };
@@ -574,6 +588,7 @@ mod tests {
         inner.generations.push(Generation {
             id: 1,
             size: (8, 8),
+            format: SharedFormat::Rgba8,
             phase: Phase::Armed,
             ring: ring.clone(),
             ours: Vec::new(),

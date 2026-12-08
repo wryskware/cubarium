@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 pub mod camera;
+pub mod hdr;
 pub mod temporal;
 pub mod image_aa;
 pub mod core_modules;
@@ -249,6 +250,8 @@ pub struct CoreLook {
     /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockDraw`]): Wrysk's cap-grain by
     /// default (ROCK-BLEND); [`rock_look::RockDraw::TODAY`] is the picture before it.
     pub rock: rock_look::RockDraw,
+    /// HDR-OUTPUT: display output format and HDR tone step (off by default: SDR RGBA8 unchanged).
+    pub hdr: hdr::HdrOutput,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,6 +412,7 @@ impl CoreLook {
             figure_sun: FigureSun::March,
             meadow: meadow::MeadowLook::DEFAULT,
             rock: rock_look::RockDraw::DEFAULT,
+            hdr: hdr::HdrOutput::OFF,
         }
     }
 }
@@ -845,9 +849,11 @@ struct Targets {
     /// (the ray primary's group still binds an image; its writes past it are skipped).
     motion: Image,
     motion_on: bool,
+    /// HDR-OUTPUT: `true` when `srgb` holds `Rgba16Float` linear HDR instead of `Rgba8UnormSrgb`.
+    hdr_on: bool,
     srgb: Image,
-    /// IMAGE-AA: `srgb` through a non-sRGB view (the encoded values).
-    srgb_encoded: wgpu::TextureView,
+    /// IMAGE-AA: `srgb` through a non-sRGB view (the encoded values); `None` when `hdr_on`.
+    srgb_encoded: Option<wgpu::TextureView>,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
     resolve_group: [wgpu::BindGroup; 2],
@@ -923,13 +929,15 @@ pub struct RenderCore {
     pick: Pick,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
+    resolve_hdr: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     primary_layout: wgpu::BindGroupLayout,
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    /// REAL-LIGHT: the resolve's tone step's uniform (`rcore_post.wgsl`'s `tone`, group 1).
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1: `tone` + `hdr`, 32 bytes).
     tone_buffer: wgpu::Buffer,
     tone_group: wgpu::BindGroup,
     cam_buffer: wgpu::Buffer,
@@ -1334,6 +1342,7 @@ pub struct CorePipelines {
     pick: wgpu::ComputePipeline,
     flag: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
+    resolve_hdr: wgpu::RenderPipeline,
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     cam_layout: wgpu::BindGroupLayout,
@@ -1341,7 +1350,8 @@ pub struct CorePipelines {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    /// REAL-LIGHT: the resolve's tone step (`rcore_post.wgsl`'s `tone`, group 1).
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1).
     tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
@@ -1500,7 +1510,7 @@ impl CorePipelines {
             (primary, refine, pick, life, mesh)
         });
         let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
-        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, tone_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1513,6 +1523,7 @@ impl CorePipelines {
             pick,
             flag,
             resolve,
+            resolve_hdr,
             level1,
             level2,
             cam_layout,
@@ -1597,7 +1608,8 @@ struct Shared {
     refine_layout: wgpu::BindGroupLayout,
     flag_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    /// REAL-LIGHT: the resolve's tone step (`rcore_post.wgsl`'s `tone`, group 1).
+    /// REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+    /// `resolveTone`, group 1).
     tone_layout: wgpu::BindGroupLayout,
     build1_layout: wgpu::BindGroupLayout,
     build2_layout: wgpu::BindGroupLayout,
@@ -1615,6 +1627,7 @@ struct Rest {
     level1: wgpu::ComputePipeline,
     level2: wgpu::ComputePipeline,
     resolve: wgpu::RenderPipeline,
+    resolve_hdr: wgpu::RenderPipeline,
     fine: fine::FinePipelines,
     temporal: temporal::Pipelines,
     image_aa: image_aa::Pipelines,
@@ -1664,7 +1677,7 @@ impl Shared {
             entry(4, float2d(), CS),
         ]);
         let resolve_layout = layout(gpu, "core resolve", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
-        let tone_layout = layout(gpu, "core tone", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
+        let tone_layout = layout(gpu, "core resolve tone", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
         let build1_layout = layout(gpu, "core bricks 1", &[
             entry(0, uint3d(), CS),
             entry(1, storage(F::R32Uint, V::D3), CS),
@@ -1786,18 +1799,53 @@ impl Shared {
             multiview_mask: None,
             cache: gpu.disk_pipeline_cache(),
         });
+        let resolve_hdr = crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
+            label: Some("core resolve hdr"),
+            layout: Some(&resolve_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.post_module,
+                entry_point: Some("resolve_hdr"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: F::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: gpu.disk_pipeline_cache(),
+        });
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
         let temporal = temporal::Pipelines::build(gpu);
         let image_aa = image_aa::Pipelines::build(gpu);
-        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, fine, temporal, image_aa })
+        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa })
     }
 }
 
-/// REAL-LIGHT: the resolve's tone uniform (`rcore_post.wgsl`'s `tone`): on (1) with the real
-/// light, the curve's start and its desaturation.
+/// REAL-LIGHT: the resolve's tone uniform (`rcore_post.wgsl`'s `resolveTone.tone`): on (1) with
+/// the real light, the curve's start and its desaturation.
 pub fn tone_row(model: crate::weather::LightModel, real: &crate::weather::RealLight) -> [f32; 4] {
     let on = model == crate::weather::LightModel::Real;
     [if on { 1.0 } else { 0.0 }, real.tone_start, real.tone_desaturate, 0.0]
+}
+
+/// REAL-LIGHT + HDR-OUTPUT: the resolve's combined group 1 uniform block (`rcore_post.wgsl`'s
+/// `ResolveTone`): `[tone_row, hdr.uniform_params()]` (32 bytes).
+pub fn resolve_tone_uniform(
+    model: crate::weather::LightModel,
+    real: &crate::weather::RealLight,
+    hdr: hdr::HdrOutput,
+) -> [[f32; 4]; 2] {
+    [tone_row(model, real), hdr.uniform_params()]
 }
 
 /// CORE-3070: naga's SPIR-V for each of the core module's entry points (`primary`, `refine`,
@@ -1881,6 +1929,7 @@ impl RenderCore {
             pick,
             flag,
             resolve,
+            resolve_hdr,
             level1,
             level2,
             cam_layout,
@@ -1931,12 +1980,12 @@ impl RenderCore {
             mapped_at_creation: false,
         });
         let tone_buffer = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("core tone"),
-            size: 16,
+            label: Some("core resolve tone"),
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let tone_group = group(gpu, "core tone", &tone_layout, &[(0, tone_buffer.as_entire_binding())]);
+        let tone_group = group(gpu, "core resolve tone", &tone_layout, &[(0, tone_buffer.as_entire_binding())]);
         let region_buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core brick regions"),
             size: REGION_STRIDE * 2 * MAX_REGIONS as u64,
@@ -1977,6 +2026,7 @@ impl RenderCore {
             pick: Pick::new(gpu, pick, pick_layout),
             flag,
             resolve,
+            resolve_hdr,
             level1,
             level2,
             primary_layout,
@@ -3364,8 +3414,8 @@ impl RenderCore {
     }
 
     /// Whether the targets were made anew.
-    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), output_size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size && t.motion_on == self.motion) {
+    fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), output_size: (u32, u32), hdr_on: bool) -> bool {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.output_size == output_size && t.motion_on == self.motion && t.hdr_on == hdr_on) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -3387,15 +3437,26 @@ impl RenderCore {
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
         // VRAM: the motion at the picture's size only while asked for.
         let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
-        // IMAGE-AA: FXAA writes the encoded picture through a non-sRGB view of it.
-        let srgb_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
-            label: Some("core srgb"),
-            size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba8UnormSrgb,
-            usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[image_aa::ENCODED],
-        });
-        let srgb_encoded = srgb_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
-        let srgb = Image { view: srgb_texture.create_view(&Default::default()), texture: srgb_texture };
+        // HDR-OUTPUT: Rgba16Float linear display output when HDR is on; otherwise Rgba8UnormSrgb
+        // with a non-sRGB view for IMAGE-AA (FXAA/SMAA).
+        let (srgb, srgb_encoded) = if hdr_on {
+            let hdr_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+                label: Some("core hdr"),
+                size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba16Float,
+                usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[],
+            });
+            (Image { view: hdr_texture.create_view(&Default::default()), texture: hdr_texture }, None)
+        } else {
+            let srgb_texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+                label: Some("core srgb"),
+                size: wgpu::Extent3d { width: output_size.0, height: output_size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: d2, format: F::Rgba8UnormSrgb,
+                usage: U::RENDER_ATTACHMENT | U::COPY_SRC, view_formats: &[image_aa::ENCODED],
+            });
+            let encoded = srgb_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(image_aa::ENCODED), ..Default::default() });
+            (Image { view: srgb_texture.create_view(&Default::default()), texture: srgb_texture }, Some(encoded))
+        };
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
@@ -3424,6 +3485,7 @@ impl RenderCore {
             surface,
             motion,
             motion_on: self.motion,
+            hdr_on,
             srgb,
             srgb_encoded,
             ray: None,
@@ -3581,7 +3643,7 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        let rebuilt = self.ensure_targets(gpu, size, output_size);
+        let rebuilt = self.ensure_targets(gpu, size, output_size, look.hdr.enabled);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
             Primary::Ray => None,
@@ -3698,10 +3760,10 @@ impl RenderCore {
         // samples write their own).
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
-        // REAL-LIGHT: the resolve's tone step, on with the real light (today's light keeps the
-        // plain clip to the display's range).
-        let tone = tone_row(renderer.look().light_model, &renderer.params().real);
-        gpu.queue.write_buffer(&self.tone_buffer, 0, bytemuck::cast_slice(&tone));
+        // REAL-LIGHT + HDR-OUTPUT: the resolve's tone and HDR uniform block (`rcore_post.wgsl`'s
+        // `resolveTone`, group 1), shared by both SDR `resolve` and HDR `resolve_hdr`.
+        let resolve_tone = resolve_tone_uniform(renderer.look().light_model, &renderer.params().real, look.hdr);
+        gpu.queue.write_buffer(&self.tone_buffer, 0, bytemuck::cast_slice(&resolve_tone));
         if normal_sky {
             let t = self.targets.as_ref().unwrap();
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
@@ -4112,14 +4174,20 @@ impl RenderCore {
         };
         // IMAGE-AA: with a filter on, the display resolve draws the filter's input and the
         // filter writes the picture (`render_core/image_aa.rs` says why it runs here).
-        let filter = match look.image_aa {
-            image_aa::ImageAa::Off => {
-                self.image_aa = None;
-                None
-            }
-            _ => {
-                let f = self.image_aa.take().filter(|f| f.size == size).unwrap_or_else(|| image_aa::Filter::new(gpu, size));
-                Some(f)
+        // HDR-OUTPUT: 8-bit perceptual image_aa is bypassed while writing linear Rgba16Float.
+        let filter = if look.hdr.enabled {
+            self.image_aa = None;
+            None
+        } else {
+            match look.image_aa {
+                image_aa::ImageAa::Off => {
+                    self.image_aa = None;
+                    None
+                }
+                _ => {
+                    let f = self.image_aa.take().filter(|f| f.size == size).unwrap_or_else(|| image_aa::Filter::new(gpu, size));
+                    Some(f)
+                }
             }
         };
         {
@@ -4139,14 +4207,16 @@ impl RenderCore {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.resolve);
+            pass.set_pipeline(if look.hdr.enabled { &self.resolve_hdr } else { &self.resolve });
             pass.set_bind_group(0, resolve_group, &[]);
             pass.set_bind_group(1, &self.tone_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if let Some(mut f) = filter {
+        if let Some(mut f) = filter
+            && let Some(encoded) = &t.srgb_encoded
+        {
             let surface = t.final_surface(look.water);
-            f.record(gpu, encoder, &self.image_aa_pipes, look.image_aa, &t.srgb.view, &t.srgb_encoded, Some((&surface.view, t.size)), self.counting);
+            f.record(gpu, encoder, &self.image_aa_pipes, look.image_aa, &t.srgb.view, encoded, Some((&surface.view, t.size)), self.counting);
             self.image_aa = Some(f);
         }
         stamp(encoder, 10);

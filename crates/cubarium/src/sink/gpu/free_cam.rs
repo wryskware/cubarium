@@ -1158,7 +1158,7 @@ pub struct ProbeAt {
 /// picture's size, each frame's `M` (what the caller hands over with it), and the GPU
 /// work of the last upload-only walk frame.
 pub struct FreeFlight<M> {
-    ring: Option<(cubarium_gpu::wgpu_backend::ReadbackRing, (u32, u32))>,
+    ring: Option<(cubarium_gpu::wgpu_backend::ReadbackRing, (u32, u32), wgpu::TextureFormat)>,
     /// Each frame's tag, submit time, whether it drew the mesh primary, and its `M`.
     flight: VecDeque<(u64, Instant, bool, M)>,
     next: u64,
@@ -1921,9 +1921,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let at = Instant::now();
         let mut out = FreeSubmit::default();
         let look = super::super::sun_allowed(look);
-        if flight.ring.as_ref().is_some_and(|(_, s)| *s != size) {
-            // A new size: the frames of the old one are dropped (their timings retired).
-            let (mut ring, _) = flight.ring.take().unwrap();
+        let target_format = look.hdr.target_format();
+        if flight.ring.as_ref().is_some_and(|(_, s, f)| *s != size || *f != target_format) {
+            // A new size or SDR/HDR format: the frames of the old one are dropped (their timings retired).
+            let (mut ring, _, _) = flight.ring.take().unwrap();
             let mut core = self.core.as_mut().map(|(c, _)| c);
             let mut old = flight.flight.iter().map(|f| f.2).collect::<VecDeque<_>>();
             ring.drain_rows(&self.gpu, |_, _| {
@@ -1935,11 +1936,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         if flight.ring.is_none() {
             // FREE-CAM-OOM: its buffers made in a fault scope too (a refused one is never mapped).
-            let (ring, fault) = self.gpu.scoped(|| cubarium_gpu::wgpu_backend::ReadbackRing::new(&self.gpu, size, FREE_RING));
+            let (ring, fault) = self.gpu.scoped(|| cubarium_gpu::wgpu_backend::ReadbackRing::new_for_format(&self.gpu, size, FREE_RING, target_format));
             if let Some(fault) = fault {
                 return Ok(self.free_fault(flight, size, fault, at));
             }
-            flight.ring = Some((ring?, size));
+            flight.ring = Some((ring?, size, target_format));
         }
         flight.ring.as_mut().unwrap().0.set_handoff(flight.handoff.clone());
         if !flight.ring.as_ref().unwrap().0.can_submit() {
@@ -2363,7 +2364,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         wait: bool,
         mut done: impl FnMut(M, cubarium_gpu::wgpu_backend::ReadbackRows<'_>, Option<CoreTimes>, f64),
     ) -> Result<usize> {
-        let Some((ring, _)) = flight.ring.as_mut() else { return Ok(0) };
+        let Some((ring, _, _)) = flight.ring.as_mut() else { return Ok(0) };
         let gpu = self.gpu.clone();
         let mut core = self.core.as_mut().map(|(c, _)| c);
         let pending = &mut flight.flight;
@@ -2490,7 +2491,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// submitted yet, or every probe slot in flight).
     pub fn free_probe<M>(&mut self, flight: &mut FreeFlight<M>, p: ProbeAt) -> Result<bool> {
         let Some(tag) = flight.next.checked_sub(1) else { return Ok(false) };
-        if flight.ring.as_ref().is_none_or(|(_, s)| *s != p.size) {
+        if flight.ring.as_ref().is_none_or(|(_, s, _)| *s != p.size) {
             return Ok(false);
         }
         let Some((core, _)) = self.core.as_ref() else { return Ok(false) };

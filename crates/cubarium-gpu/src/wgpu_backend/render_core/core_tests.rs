@@ -25,6 +25,7 @@ mod vine_detail;
 /// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
 mod vine_sides_indep;
 mod image_aa;
+mod hdr;
 mod taa_independent;
 mod plant_face_coverage;
 mod plant_visibility;
