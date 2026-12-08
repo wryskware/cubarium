@@ -263,6 +263,8 @@ pub mod skewgaze;
 #[cfg(test)]
 mod rs_seams_tests;
 #[cfg(test)]
+mod rs_seams_indep_tests;
+#[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
 mod larva_tests;
@@ -9400,6 +9402,11 @@ impl live::Apply<'_> {
             || site.y + 1 >= c.height
             || !view.is_support(i64::from(site.x), site.y, site.z)
         {
+            return false;
+        }
+        // RS-SEAMS: a counted lineage (the rimling) has no body to hatch; its eggs live in the
+        // egg bank, never as a buried clutch, whatever its animal rule says.
+        if self.config.founder(lineage).counted() {
             return false;
         }
         let sc = self.config.founder(lineage).core;

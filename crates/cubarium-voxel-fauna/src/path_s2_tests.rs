@@ -376,7 +376,12 @@ fn lineages_added_one_at_a_time_read_off_the_same_graphs() {
     let world = seam_world();
     let view = world.view();
     let c = climbers();
-    let mut lins: Vec<Lineage> = Founder::ALL.iter().map(|&f| Lineage::of(c.founder(f), V, 0.01, 0.05, f64::INFINITY)).collect();
+    // RS-SEAMS: a counted lineage (the rimling) has no body and never asks for a route graph.
+    let mut lins: Vec<Lineage> = Founder::ALL
+        .iter()
+        .filter(|f| !c.founder(**f).counted())
+        .map(|&f| Lineage::of(c.founder(f), V, 0.01, 0.05, f64::INFINITY))
+        .collect();
     for f in [Founder::Blind, Founder::Lanternjaw, Founder::Seedporter, Founder::Chorister] {
         let phys = c.founder(f);
         lins.push(Lineage::of(phys, V, 0.01, 0.05, phys.wade_depth_m(&phys.adult_body())));

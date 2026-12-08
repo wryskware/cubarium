@@ -82,6 +82,8 @@ fn own_food(config: &FaunaConfig, f: Founder) -> Food {
     match f {
         Founder::Capgnawer => Food::CapTissue,
         Founder::Seedporter => Food::Fruit,
+        // RS-SEAMS: rimlings (taken as larva) are the skewgaze's main food (`gut_mass_gut`).
+        Founder::Skewgaze => Food::Larva,
         _ => config.founder(f).diet.foods().next().expect("a diet"),
     }
 }

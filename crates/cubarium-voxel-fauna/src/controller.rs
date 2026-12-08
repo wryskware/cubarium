@@ -2318,7 +2318,8 @@ mod tests {
             wander_turn_samples_max: 3,
             ..TeacherConfig::default()
         };
-        for founder in Founder::ALL {
+        // RS-SEAMS: a counted lineage (the rimling) has no body and so no live teacher.
+        for founder in Founder::ALL.into_iter().filter(|f| !crate::FounderPhysiology::frozen(*f).counted()) {
             let manifest = founder.manifest();
             let mut v2 = heuristic(founder, cfg);
             let mut v3 = heuristic(founder, cfg);
