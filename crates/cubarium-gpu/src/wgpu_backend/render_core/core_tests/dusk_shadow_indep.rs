@@ -95,6 +95,34 @@ fn shade_lap(cols: &[Column], torus: bool, p: [f32; 2], dir: [f32; 2], tan: f32,
     None
 }
 
+/// The geometric reference itself against cases worked by hand (CPU). A 1-voxel column at
+/// x 30..31 under a 45-degree sun along +x shades the floor half a voxel off (29.5) and not
+/// 1.5 off (28.5); under a 2-degree sun (1 / tan 2 = 28.64) it shades 27.5 off (2.5) and not
+/// 29.5 off (0.5); on the 40-wide ring a 2-voxel column (57.3 long) shades 39.5 from its next
+/// copy (x 70, 30.5 away) and a sun from -x shades 31.5, not 29.5.
+#[test]
+fn the_reference_shade_matches_hand_worked_cases() {
+    let one = [Column { x: 30, z: 5, side: 1, tall: 1 }];
+    let two = [Column { x: 30, z: 5, side: 1, tall: 2 }];
+    let east = [1.0, 0.0];
+    let at = |x: f32| [x, 5.5];
+    let t45 = 45f32.to_radians().tan();
+    let t2 = 2f32.to_radians().tan();
+    assert_eq!(shade_lap(&one, false, at(29.5), east, t45, 0.0, 0.0), Some((0, 0)));
+    assert_eq!(shade_lap(&one, false, at(28.5), east, t45, 0.0, 0.0), None);
+    assert_eq!(shade_lap(&one, false, at(2.5), east, t2, 0.0, 0.0), Some((0, 0)));
+    assert_eq!(shade_lap(&one, false, at(0.5), east, t2, 0.0, 0.0), None);
+    assert_eq!(shade_lap(&two, false, at(39.5), east, t2, 0.0, 0.0), Some((1, 0)));
+    assert_eq!(shade_lap(&one, false, at(31.5), [-1.0, 0.0], t45, 0.0, 0.0), Some((0, 0)));
+    assert_eq!(shade_lap(&one, false, at(29.5), [-1.0, 0.0], t45, 0.0, 0.0), None);
+    // A row off the column's: no shade however low the sun.
+    assert_eq!(shade_lap(&two, false, [20.5, 6.5], east, t2, 0.0, 0.0), None);
+    // The margins: half a voxel off is surely shaded, 27.5 off at 2 degrees is not (2 short).
+    assert!(shade_lap(&one, false, at(29.5), east, t45, -0.4, -2.0).is_none());
+    assert!(shade_lap(&one, false, at(2.5), east, t2, -0.4, -2.0).is_none());
+    assert!(shade_lap(&one, false, at(4.5), east, t2, -0.4, -2.0).is_some());
+}
+
 struct Fixture {
     rig: Rig,
     core: RenderCore,
