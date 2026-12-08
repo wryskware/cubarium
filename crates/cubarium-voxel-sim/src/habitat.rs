@@ -4274,7 +4274,7 @@ mod tests {
         let stock = food.values().map(|f| f.stock).sum::<f64>();
         assert!(stock > 0.0, "the fixture holds edible stock");
         let upkeep = founding_upkeep_per_hour(phys);
-        let mut cfg = *fauna.config();
+        let mut cfg = fauna.config().clone();
         cfg.founding.reference_land_m2 = 0.0;
         cfg.founding.accept_founder_hours = if upkeep > 0.0 { stock / (2.0 * 4.0 * upkeep) } else { 1.0 };
         fauna = Fauna::new(at_founding(cfg));
@@ -6025,7 +6025,8 @@ mod tests {
         let world = plain(24, 6);
         let knob = cubarium_voxel_fauna::FoundingConfig::default().arrival_reserve;
         // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+        // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
             let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
             install_heuristics(&mut fauna);
             let stores = founder_arrival(&fauna.config().founding);
@@ -6052,7 +6053,8 @@ mod tests {
         let world = plain(24, 6);
         for share in [0.0, 0.5, 1.0] {
             // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+            // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
                 let mut config = cubarium_voxel_fauna::FaunaConfig::default();
                 config.founding.arrival_stomach = share;
                 let mut fauna = Fauna::new(config);

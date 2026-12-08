@@ -124,7 +124,7 @@ fn a_founding_by_capacity_places_no_animal_and_leaves_each_lineage_pending() {
     at.founders[Founder::Browser.index()].arrival_group = 0;
     at.founders[Founder::Blind.index()].arrival_group = 0;
     at.founding.arrival.mode = ArrivalMode::AtFounding;
-    let mut by = at;
+    let mut by = at.clone();
     by.founding.arrival.mode = ArrivalMode::ByCapacity;
     let run = |fauna_cfg: FaunaConfig| {
         let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
@@ -224,7 +224,7 @@ fn a_hunters_readiness_counts_only_prey_worth_its_while() {
     for q in [Founder::Browser, Founder::Loftstrider, Founder::Seedporter] {
         assert!(vh.contains(&q), "{q:?} in {vh:?}");
     }
-    let mut off = cfg;
+    let mut off = cfg.clone();
     off.founders[Founder::Chorister.index()].hunter.as_mut().expect("a hunter").prey_min_body_ratio = 0.0;
     assert!(arrival::prey_of(&off, Founder::Chorister).contains(&Founder::Bellwing));
     assert!(arrival::prey_of(&cfg, Founder::Lanternjaw).contains(&Founder::Bellwing));
@@ -305,7 +305,7 @@ fn a_check_brings_in_what_its_supply_carries_and_fill_off_brings_the_floor() {
         let cfg = config(fill);
         let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
         let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
-        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg.clone());
         crate::habitat::seed(&mut world, &mut flora, &mut fauna);
         let r = *fauna.arrivals().of(shredder);
         assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 4, 10), "fixture: {r:?}");
@@ -449,7 +449,7 @@ fn a_hunters_prey_yield_counts_breeding_adults_and_young_add_nothing() {
     assert!(arrival::prey_of(&cfg, Founder::Chorister).contains(&grazer), "fixture: the Veilhound hunts frondgrazers");
     let mut world = crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
     let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
-    let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+    let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg.clone());
     crate::habitat::seed(&mut world, &mut flora, &mut fauna);
     assert_eq!(fauna.arrivals().of(Founder::Chorister).state, ArrivalState::Pending, "fixture");
     // The tree-guard colony is founded per host and is not on the roster, so the world may
@@ -550,7 +550,7 @@ fn the_arriving_group_counts_a_prey_only_inside_its_grown_window() {
         p.pack.as_mut().expect("a pack table").arrival_size = 2;
     }
     let with = |size: f64, factor: f64, group: usize| {
-        let mut cfg = base;
+        let mut cfg = base.clone();
         cfg.founders[vh.index()].pack.as_mut().expect("a pack table").arrival_size = group;
         let g = &mut cfg.founders[grazer.index()];
         g.mass_scale = g.core.body_max / size;
@@ -579,7 +579,7 @@ fn the_arriving_group_counts_a_prey_only_inside_its_grown_window() {
         h.prey_max_ratio = 1.5;
     }
     let lone = |size: f64| {
-        let mut c = cfg;
+        let mut c = cfg.clone();
         let g = &mut c.founders[grazer.index()];
         g.mass_scale = g.core.body_max / size;
         g.adult_size_window_factor = 1.0;
@@ -623,7 +623,7 @@ fn the_pairs_supply_leaves_out_grown_prey_too_big_for_the_pair() {
         let mut world =
             crate::scene::authored(cubarium_voxel::Config { width: 64, height: 24, depth: 6, ..cubarium_voxel::Config::default() });
         let mut flora = cubarium_voxel_flora::Flora::new(Default::default());
-        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg);
+        let mut fauna = cubarium_voxel_fauna::Fauna::new(cfg.clone());
         crate::habitat::seed(&mut world, &mut flora, &mut fauna);
         assert_eq!(fauna.arrivals().of(vh).state, ArrivalState::Pending, "fixture");
         for (founder, xs) in [(grazer, [4i64, 8, 12]), (lj, [40, 44, 48])] {

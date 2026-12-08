@@ -265,6 +265,9 @@ pub struct FaunaModel {
     pub day: DayClock,
     /// The world's climate: its season period is the Cubarium year (LIFE-HISTORY).
     pub climate: cubarium_voxel::weather::Climate,
+    /// The world's seed: the dry seasons' starts are shifted by a draw on it
+    /// ([`cubarium_voxel::weather::Climate::dry_season_cycle`]).
+    pub world_seed: u64,
     pub fits: Fits,
     /// Seconds since the world was founded (tick 0, the clock's `start_hour`).
     pub t_s: f64,
@@ -426,6 +429,7 @@ impl FaunaModel {
             }),
             day: params.world.day.clone(),
             climate: params.world.climate,
+            world_seed: params.world.seed,
             fits,
             t_s: 0.0,
             dt,
@@ -464,7 +468,7 @@ impl FaunaModel {
     /// The Core's dry-season clock state now ([`cubarium_voxel::weather::Climate::dry_season_clock`]).
     pub fn dry_season_clock(&self) -> cubarium_voxel::weather::DrySeasonClock {
         let tick = (self.t_s * f64::from(cubarium_voxel_fauna::TICK_HZ)).round().max(0.0) as u64;
-        self.climate.dry_season_clock(&self.day, tick)
+        self.climate.dry_season_clock(&self.day, self.world_seed, tick)
     }
 
     pub fn phys(&self, f: Founder) -> &FounderPhysiology {

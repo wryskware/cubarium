@@ -9875,11 +9875,14 @@ world.climate.drizzle.width	0.03
 world.climate.dry_gap_max_s	180.0
 world.climate.dry_gap_min_s	60.0
 world.climate.dry_season_every_days	9.5
+world.climate.dry_season_jitter_days	1.0
+world.climate.dry_season_lag_days	1.0
+world.climate.dry_season_lead_days	2.0
 world.climate.dry_season_len_days	2.5
 world.climate.dry_season_len_max_days	6.0
 world.climate.dry_season_len_step_days	0.5
 world.climate.dry_season_phase_days	7.0
-world.climate.dry_season_rain	1.0
+world.climate.dry_season_rain	0.3
 world.climate.dry_season_warm_c	4.0
 world.climate.dry_season_warm_min	6.0
 world.climate.dry_season_wet_min_days	3.0
@@ -9903,6 +9906,7 @@ world.climate.front_window_min	30.0
 world.climate.fronts_per_day	0.1
 world.climate.opening_min_s	60.0
 world.climate.rain_cool_min	20.0
+world.climate.rain_draw_s	10.0
 world.climate.rh_max	1.5
 world.climate.shower.cool_c	1.5
 world.climate.shower.g_aft	4.0
@@ -9923,6 +9927,8 @@ world.climate.swell_fall_s	50.0
 world.climate.swell_rise_s	45.0
 world.climate.temperature_c	26.0
 world.climate.weather_speed	"auto"
+world.climate.wet_trend_days	1.5
+world.climate.wet_trend_sd	0.5
 world.core.dry_pump_share	0.0
 world.core.reservoir_cap_s	21600.0
 world.core.reservoir_set_s	1800.0

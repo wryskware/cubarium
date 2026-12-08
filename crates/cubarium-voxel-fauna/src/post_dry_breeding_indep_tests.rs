@@ -31,6 +31,8 @@ fn climate(bio_year_days: f64) -> Climate {
     c.dry_season_len_days = 2.0;
     c.dry_season_len_step_days = 0.0;
     c.dry_season_wet_step_days = 0.0;
+    // The hand-worked days above: no seeded shift of the starts (WEATHER-TIMING).
+    c.dry_season_jitter_days = 0.0;
     c
 }
 
@@ -41,7 +43,7 @@ fn tick_at(day_n: f64) -> u64 {
 /// The gate at world day `d` with `season` counted, the clock read from `climate` as the world does.
 fn allows(r: &Reproduction, climate: &Climate, d: f64, season: Season) -> bool {
     let t = tick_at(d);
-    r.season_allows_in(climate.year(&day(), t), climate.dry_season_clock(&day(), t), season)
+    r.season_allows_in(climate.year(&day(), t), climate.dry_season_clock(&day(), 0, t), season)
 }
 
 fn post_dry(litters: u32, after_dry_days: f64) -> Reproduction {
@@ -61,7 +63,7 @@ fn the_gate_opens_only_for_the_set_days_after_each_dry_season_ends() {
     let r = post_dry(1, 1.5);
     let c = climate(100.0);
     let none = Season::default();
-    assert_eq!(c.dry_season_clock(&day(), tick_at(2.0)), DrySeasonClock::BeforeFirst, "fixture: before the first");
+    assert_eq!(c.dry_season_clock(&day(), 0, tick_at(2.0)), DrySeasonClock::BeforeFirst, "fixture: before the first");
     for (d, open, why) in [
         (0.05, false, "at founding, before the first dry season"),
         (4.95, false, "just before the first dry season"),
@@ -119,7 +121,7 @@ fn with_dry_seasons_off_the_calendar_window_rules() {
     let r = Reproduction { breeding_phase: 0.5, breeding_window: 0.2, ..post_dry(1, 1.5) };
     let mut c = climate(10.0);
     c.dry_season = false;
-    assert_eq!(c.dry_season_clock(&day(), tick_at(3.0)), DrySeasonClock::Off, "fixture: off");
+    assert_eq!(c.dry_season_clock(&day(), 0, tick_at(3.0)), DrySeasonClock::Off, "fixture: off");
     let none = Season::default();
     assert!(!allows(&r, &c, 3.0, none), "phase 0.3, before the window (would be BeforeFirst with seasons on)");
     assert!(allows(&r, &c, 5.5, none), "phase 0.55, inside the window");

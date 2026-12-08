@@ -52,7 +52,7 @@ fn an_animals_food_classes_are_its_configured_diet() {
         assert_eq!(foods, want, "{}", f.name());
     }
     // Change one lineage's diet and the answer follows, here and in the plants it eats.
-    let mut changed = base;
+    let mut changed = base.clone();
     let f = Founder::Browser;
     let new_diet = if base.founder(f).diet.eats(Food::Fruit) { Diet::of(&[Food::Film]) } else { Diet::of(&[Food::Fruit]) };
     changed.founders[f.index()].diet = new_diet;

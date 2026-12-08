@@ -123,7 +123,7 @@ fn paced_by(end_fraction: f64, pace: f64) -> FaunaConfig {
 /// floor, awake, its stomach empty.
 fn young(c: FaunaConfig, body_fraction: f64) -> (Fauna, u64) {
     let world = clock_off(1202);
-    let mut f = Fauna::new(c);
+    let mut f = Fauna::new(c.clone());
     let floor = c.founder(LJ).core.growth_reserve_floor;
     let id = introduce(&mut f, &world, LJ, StartingStores { body: body_fraction, reserve: floor });
     (f, id)
@@ -166,7 +166,7 @@ fn a_fed_young_grows_at_the_hand_budget_at_every_size() {
     // window ends short of it: past it the floor goes and the brood takes its share).
     let mid = 0.5 * (sc.body_min + end * sc.body_max);
     for body in [mid, end * sc.body_max * 1.001, 0.5 * (end * sc.body_max + sc.birth_body), 0.8 * sc.birth_body] {
-        let (mut f, id) = young(c, body / sc.body_max);
+        let (mut f, id) = young(c.clone(), body / sc.body_max);
         // Warm up: the reserve settles just above the floor at the rate growth needs.
         for _ in 0..20 {
             fill(&mut f, id);
@@ -194,7 +194,7 @@ fn a_fed_young_grows_at_the_hand_budget_at_every_size() {
 /// stomach is kept full for `fed` of every world day and nothing is put in it for the rest
 /// (it digests what it holds). `None` past `limit` ticks.
 fn ticks_to_breed(c: FaunaConfig, fed: f64, limit: u64) -> Option<u64> {
-    let (mut f, id) = young(c, c.parasite_detach_body_fraction);
+    let (mut f, id) = young(c.clone(), c.parasite_detach_body_fraction);
     let sc = c.founder(LJ).core;
     let day = (c.life.ecological_day_s / DT).round() as u64;
     for t in 0..limit {
@@ -243,7 +243,7 @@ fn a_save_without_the_ramp_end_loads_the_default() {
     let default_end = c.hatchling_ramp_end_fraction;
     c.hatchling_ramp_end_fraction = 0.5;
     let world = clock_off(1207);
-    let mut f = Fauna::new(c);
+    let mut f = Fauna::new(c.clone());
     introduce(&mut f, &world, LJ, crate::StartingStores::FULL);
     // A save that carries the key keeps its value.
     let kept = Fauna::load(&f.save()).unwrap();

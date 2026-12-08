@@ -181,7 +181,8 @@ fn startup_prepares_the_present_lineage_set_once() {
         // One absent lineage, one anchored lineage, one duplicate body and one flyer.
         let present: Vec<_> = Founder::ALL
             .into_iter()
-            .filter(|&f| f != Founder::Loftstrider && f != Founder::Colony)
+            // RS-SEAMS: a counted lineage (the rimling) never has a body.
+            .filter(|&f| f != Founder::Loftstrider && f != Founder::Colony && !cubarium_voxel_fauna::FounderPhysiology::frozen(f).counted())
             .collect();
         introduce(&mut f, &w, &present);
         introduce(&mut f, &w, &[Founder::Blind]);

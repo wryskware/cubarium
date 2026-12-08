@@ -40,9 +40,10 @@ fn ground() -> World {
     w
 }
 
-/// The lineages that leave a body (a colony leaves none).
+/// The lineages that leave a body (a colony leaves none; RS-SEAMS: nor does the counted
+/// rimling, which never has one).
 fn lineages() -> impl Iterator<Item = Founder> {
-    Founder::ALL.iter().copied().filter(|&f| f != Founder::Colony)
+    Founder::ALL.iter().copied().filter(|&f| f != Founder::Colony && !cubarium_voxel_fauna::FounderPhysiology::frozen(f).counted())
 }
 
 /// A grown dead body of `lineage` on the low ground at `(16, 2, 24)`, heading 0.7, at decay

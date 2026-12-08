@@ -899,7 +899,7 @@ impl Arena {
             grid,
             world,
             flora,
-            fauna: Fauna::new(layers.fauna),
+            fauna: Fauna::new(layers.fauna.clone()),
             resources: resources.iter().map(|&r| laid(r)).collect(),
             resource_kinds: kinds,
             start,
@@ -923,7 +923,7 @@ impl Arena {
                 .iter()
                 .map(|p| (*p, cubarium_voxel_fauna::StartingStores::HUNGRY)),
         );
-        let (fauna, ids) = populate(&self.world, self.fauna_config, bodies);
+        let (fauna, ids) = populate(&self.world, self.fauna_config.clone(), bodies);
         let mut ids = ids.into_iter();
         self.animal_id = if self.start.is_some() {
             ids.next().flatten()
@@ -2261,7 +2261,7 @@ mod tests {
         flora.decomposition *= 3.0;
         let layers = LayerConfig {
             flora: flora.clone(),
-            fauna,
+            fauna: fauna.clone(),
         };
         let mut a = Arena::build(Founder::Browser, 1, grid, layers.clone());
         assert_eq!(a.flora.config(), &flora);

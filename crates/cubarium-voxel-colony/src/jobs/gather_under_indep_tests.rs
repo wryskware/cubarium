@@ -147,7 +147,7 @@ impl Fixture {
     }
 
     fn plan_step(&mut self, job: Job) -> Vec<Out> {
-        let config = *self.fauna.config();
+        let config = self.fauna.config().clone();
         let state = crate::state(&self.fauna);
         let carry = crate::colonist(&self.fauna, self.colonist).unwrap().2;
         let ecs = self.fauna.ecs_mut();

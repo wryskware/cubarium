@@ -1145,7 +1145,7 @@ mod tests {
     fn a_round_trip_keeps_every_config_value() {
         let mut config = FaunaConfig::default();
         config.hatch_chance_per_dusk = 0.1 + 0.2;
-        let fauna = layer_with(config, vec![animal(0, 0.02)], 1);
+        let fauna = layer_with(config.clone(), vec![animal(0, 0.02)], 1);
         let back = decode(&encode(&fauna)).expect("its own format");
         assert_eq!(back.config(), &config);
     }
@@ -1210,7 +1210,7 @@ mod tests {
             Vec::<String>::new()
         );
         let fauna = layer(vec![animal(0, 0.02)], 1);
-        let config = *fauna.config();
+        let config = fauna.config().clone();
         let doc = edited_doc(&config, |v| {
             pop(v);
             pop(field(v, "teachers"));
@@ -1227,7 +1227,7 @@ mod tests {
             });
         let (with, without) = (with.expect("a hunter lineage"), without.expect("a lineage without one"));
         config.founders[without].hunter = config.founders[with].hunter;
-        let fauna = layer_with(config, vec![animal(0, 0.02)], 1);
+        let fauna = layer_with(config.clone(), vec![animal(0, 0.02)], 1);
         let doc = edited_doc(&config, |v| {
             let ciborium::Value::Array(f) = field(v, "founders") else { panic!("founders") };
             pop(field(&mut f[without], "hunter"));
@@ -1250,7 +1250,7 @@ mod tests {
         }
         let mut config = FaunaConfig::default();
         config.predation.hatch_suppress_m = 3.5;
-        let mut fauna = layer_with(config, vec![animal(0, 0.02)], 1);
+        let mut fauna = layer_with(config.clone(), vec![animal(0, 0.02)], 1);
         for serial in 0..3u64 {
             fauna.clutches.push(crate::Clutch {
                 site: Site { x: 4 + serial as u32, y: 2, z: 5 },
@@ -1287,7 +1287,7 @@ mod tests {
     fn old_lanternjaw_mother_finishes_her_paid_cycle_and_uses_new_defaults() {
         let lj = crate::Founder::Lanternjaw;
         let current = FaunaConfig::default();
-        let mut old = current;
+        let mut old = current.clone();
         let rule = &mut old.founders[lj.index()].core.reproduction;
         rule.birth_interval_s = 7200.0;
         rule.egg_organic = 0.156;
@@ -1297,7 +1297,7 @@ mod tests {
         let mut mother = animal(0, 1.0);
         mother.founder = Some(lj);
         mother.reproduction.refractory_ticks = 37;
-        let fauna = layer_with(old, vec![mother], 1);
+        let fauna = layer_with(old.clone(), vec![mother], 1);
         let doc = edited_doc(&old, |v| {
             let ciborium::Value::Map(entries) = v else { panic!("named config") };
             entries.retain(|(key, _)| !matches!(key.as_text(), Some(

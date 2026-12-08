@@ -609,11 +609,11 @@ fn books_case(ticks: u64) {
             energy: s.energy + t.energy,
         }
     });
-    let l0 = fauna.ledger;
+    let l0 = **fauna.ledger;
     for _ in 0..ticks {
         fauna.step_with(&world, &mut flora, 1);
     }
-    let l = fauna.ledger;
+    let l = **fauna.ledger;
     let held: Taken = fauna.animals().iter().fold(Taken::default(), |s, a| {
         let t = a.stomach.total();
         Taken {
@@ -843,10 +843,10 @@ fn a_two_pool_digestion_by_the_numbers() {
     let cap = fauna.config.founder(f).core.reserve_of(animal(&fauna, id).body);
     set_reserve(&mut fauna, id, (cap - room) / cap);
     let a0 = animal(&fauna, id);
-    let l0 = fauna.ledger;
+    let l0 = **fauna.ledger;
     fauna.step_with(&world, &mut flora, 1);
     let a1 = animal(&fauna, id);
-    let l1 = fauna.ledger;
+    let l1 = **fauna.ledger;
     let (tc, tf) = (0.3 * dc, 0.3 * df);
     // Plus the round-off of a reserve near its cap, which grows with the lineage's mass.
     let close = |got: f64, want: f64, what: &str| {
