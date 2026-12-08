@@ -3656,6 +3656,11 @@ mod move_indep;
 #[cfg(test)]
 mod dirs_indep;
 
+/// FAR-TESTS: the far cover level's weights and cull against their laws (no device).
+#[cfg(test)]
+#[path = "fine_far_indep.rs"]
+mod far_indep;
+
 #[cfg(test)]
 mod tests {
     use super::super::camera::CoreCamera;

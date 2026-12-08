@@ -939,3 +939,9 @@ mod tests;
 #[cfg(test)]
 #[path = "cover_feed_indep_tests.rs"]
 mod indep_tests;
+
+// FAR-TESTS: the one-voxel cover level leaves off as today and stands where the half level does
+// (independent pass).
+#[cfg(test)]
+#[path = "cover_feed_far_indep.rs"]
+mod far_indep;

@@ -3349,6 +3349,9 @@ mod real_light_config_indep_tests;
 /// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
 #[cfg(test)]
 mod night_light_config_independent;
+/// FAR-TESTS: `[render.meadow] cover_far_px` and `[light] fine_sun` through `load_config`.
+#[cfg(test)]
+mod far_looks_config_indep;
 
 #[cfg(test)]
 mod tests {
