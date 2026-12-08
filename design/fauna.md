@@ -133,21 +133,11 @@ are in `design/ecology-balance.md`.
   groups: frondgrazer herds, seedporter tribes, loftstriders. The proposals behind this:
   `/build/scratch/BONDS/proposal-astra.md` and `/build/scratch/BONDS/proposal-fable.md`.
 
-### The Veilhound's first stage
+### The Veilhound
 
-The calls of the first stage's plan (`/build/scratch/BONDS/plan-stage1.md`); the Veilhound's later rules are in
-`design/veilhound.md`.
-
-- **Any two adults may pair**, and the better-fed one carries. Veilhounds have no sexes in this stage; sexes are a
-  separate, later question.
-- **A parent and its own young never pair.**
-- **A widowed breeder has no new litter** until it pairs again: a Veilhound conceives only with a living mate it
-  has been with recently. The litter already born is still raised.
-- **One litter per den.** A second pair settles its own den on unmarked ground, which is how a new pack forms.
-- **No limit on pack size.** No maximum is stored; a pack's size follows from one litter per den, mate choice and
-  food. This replaces the fixed maximum behind the earlier "until a place opens".
-- **Hounds do not eat hounds.** A dead Veilhound is remains for every other eater, and Veilhounds leave it, so
-  killing a neighbour never feeds a pack.
+The first stage of bonded groups was the Veilhound's (plan: `/build/scratch/BONDS/plan-stage1.md`). Its calls
+(any two adults may pair, a widowed breeder waits to pair again, one litter per den, no limit on pack size,
+hounds do not eat hounds) and every later rule of the pack are in `design/veilhound.md`.
 
 ## The bellwing, the pest and the new bird
 

@@ -50,10 +50,13 @@ drive their young out: that is tough parenting, not forgetting.
 - **Littermates keep their memory of each other** (the agent's call).
 - **A relative who comes back can be taken back into its family.** Once it belongs to another pack, meetings
   between the two packs run the full ladder of display, chase and fight, as related wolf packs still fight.
-- **Grown young stay until a place opens.** A grown pup stays with the pack until a place opens, and leaves only
-  if the pack is still full once it is fully grown. A pup with no place living on as a loner and starting a new
-  pack where there is room is wanted too. The 512 map and larger is more than likely room enough for several packs
+- **Grown young that leave live on as loners**, and can form a new pack where there is room; none is removed from
+  the world. The 512 map and larger is more than likely room enough for several packs
   (`design/ecology-balance.md`, "Room for packs").
+- **No limit on pack size.** No maximum is stored; a pack's size follows from one litter per den, mate choice and
+  food. This replaces the fixed maximum behind the older call that grown pups stay until a place opens.
+- **Any two adults may pair**, and the better-fed one carries. Veilhounds have no sexes for now; sexes are a
+  separate, later question.
 - **Parents turn intolerant in lean times.** When food is short, parents stop sharing kills with their grown young
   and warn them off, so the young leave.
 - **Siblings and parent and young never pair**: no pairing at relatedness 0.5 or more, ever. Lesser kin
@@ -61,8 +64,10 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Dens and litters
 
-- **One active den per litter**, as in wolves. A pack with two carrying pairs can have two dens; otherwise the
+- **One active den per litter**, and one litter per den, as in wolves. A pack with two carrying pairs can have two dens; otherwise the
   pack converges on one.
+- **A widowed breeder has no new litter** until it pairs again: a hound conceives only with a living mate it has
+  been with recently. The litter already born is still raised.
 - **A hound moves to its mate's den.** When mates hold two dens, a mate with a den stays against one with none, a
   den with a litter stays, and otherwise the older den wins (as built).
 - **A helper pair ready to breed leaves to found its own den**, rather than waiting until the parents' litter is
@@ -84,6 +89,8 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Hunting and feeding
 
+- **Hounds do not eat hounds.** A dead Veilhound is remains for every other eater, and Veilhounds leave it, so
+  killing a neighbour never feeds a pack.
 - **Hunger, not the reserve, says a hound wants food; the reserve says whether it is worth getting up for.** Gorge
   then rest, as wolves do: a hound with a well-stocked reserve rests even on an empty stomach, and goes looking
   for prey when its reserve has dropped by some share (a knob). Hounds make big kills on hunger (or predicted
@@ -175,14 +182,11 @@ drive their young out: that is tough parenting, not forgetting.
 - The Veilhound's numbers (the solver's meat and Veilhound defaults, room for packs), the doubt about the
   metabolism and reserve model, how the roster arrives, and that numbers track the world with no hard caps:
   `design/ecology-balance.md`. The one-pair arrival above replaces "512 might only want to start with 2 packs".
-- The bonded-groups calls the pack rests on (loners stay and found new packs; fights wound through the normal wound
-  system; pups are not attacked and orphans can be taken in; any two adults may pair, the better-fed one carrying,
-  with no sexes for now; a widowed breeder has no new litter until it pairs again; one litter per den; no limit on
-  pack size; hounds do not eat hounds; a population that cannot breed may die out, a leaning):
-  `design/direction.md`, "Bonded groups review, decision 1: marks and calls carry identity" (to move to
-  `design/fauna.md`). For the Veilhound, that entry's marks carrying the individual are replaced by "Scent marks
-  carry the pack's odour" above, its calls carrying the individual by "A howl is read by the caller's odour", and its "relatedness is a preference" for close kin by "Siblings and parent and
-  young never pair".
+- The bonded-groups calls the pack rests on (fights wound through the normal wound system; pups are not attacked
+  and orphans can be taken in; a population that cannot breed may die out, a leaning): `design/fauna.md`, "Bonded
+  groups and territory". For the Veilhound, the marks carrying the individual there are replaced by "Scent marks
+  carry the pack's odour" above, calls carrying the individual by "A howl is read by the caller's odour", and
+  "relatedness is a preference" for close kin by "Siblings and parent and young never pair".
 - The Veilhound's look and model, and the howl that opens a display at a meeting (howl first, then the display):
   `design/direction.md`, "Veilhound: a little design rework before the high-detail rigged model" (to move to
   `design/art-direction/standing-picks.md`). The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.
