@@ -1125,7 +1125,7 @@ fn run(
         let file = if minute0 == 0 { "reach.tsv".to_string() } else { format!("reach-m{minute0}.tsv") };
         reach_report(&reach, "reach", timing.vitals.as_ref().map(|(d, _)| d.as_str()), &file);
     }
-    print_header();
+    print_header(sim.fauna().config());
     let mut harvester = harvest::Harvester::from_args(&timing.harvest_args, minute0, timing.segment_kind == SegmentKind::Resume);
     if let Some(h) = harvester.as_mut()
         && timing.segment_kind != SegmentKind::Resume
@@ -2374,10 +2374,21 @@ fn overtopped(l: &cubarium_voxel_flora::FloraLedger) -> u64 {
     l.overtopped.iter().sum()
 }
 
+/// Wild lineages with an active water budget (`water_need_m3_per_day > 0`, excluding `Colonist`).
+fn drinking_lineages(cfg: &cubarium_voxel_fauna::FaunaConfig) -> impl Iterator<Item = Founder> + '_ {
+    Founder::ALL
+        .into_iter()
+        .filter(|&f| f != Founder::Colonist && cfg.founder(f).water_need_m3_per_day > 0.0)
+}
+
 /// The CSV header: `sim_min`, then per plant species `stands_<name>`, then per animal
 /// species `animals_<name>` and `body_<name>`, then per founder lineage its count, mean
 /// body, standing eggs and gestating bodies, then the ledger counters, then `litter`.
-fn print_header() {
+fn print_header(fauna_cfg: &cubarium_voxel_fauna::FaunaConfig) {
+    println!("{}", header_line(fauna_cfg));
+}
+
+fn header_line(fauna_cfg: &cubarium_voxel_fauna::FaunaConfig) -> String {
     let mut header = String::from("sim_min");
     for s in Plant::ALL {
         header.push_str(&format!(",stands_{}", s.name()));
@@ -2519,6 +2530,20 @@ fn print_header() {
         header.push_str(&format!(",rimling_caught_{eater},rimling_caught_{eater}_organic"));
     }
     header.push_str(",skewgaze_pairs,skewgaze_grounds,skewgaze_nests,skewgaze_chicks,skewgaze_deliveries,skewgaze_delivered_organic");
+    // THIRST-A (2026-12-08): per wild drinking lineage (`water_need_m3_per_day > 0`), cumulative
+    // water credited from food (m3), water drunk (m3), thirst deaths, mean and maximum shortfall
+    // in days of need over living bodies (empty with none alive), living bodies with the drinking
+    // latch set, and cumulative cured leaf swallowed (dry kg); then world cured share of
+    // springturf (stands and field cover in face-equivalents, empty with no springturf) and
+    // living drinking-lineage bodies within 4 m (3D straight-line, wrap-aware, vertical distance
+    // clamped to the free-water column) of free water at least 5 mm deep.
+    for f in drinking_lineages(fauna_cfg) {
+        let n = f.name();
+        header.push_str(&format!(
+            ",water_from_food_m3_{n},water_drunk_m3_{n},thirst_deaths_{n},thirst_mean_days_{n},thirst_max_days_{n},drinking_{n},cured_leaf_eaten_kg_{n}"
+        ));
+    }
+    header.push_str(",springturf_cured_share,drinkers_near_water_4m");
     // BALANCE (2026-10-12), cumulative: the Veilhounds' tests begun, tests ending in a
     // commitment and hunts given up (the standoffs), and kicks landed by the loftstriders and
     // the kick-backs bites drew.
@@ -2719,7 +2744,89 @@ fn print_header() {
     for p in cubarium_voxel_fauna::pigment::Pigment::ALL {
         header.push_str(&format!(",pigment_{}_bellwing", p.name()));
     }
-    println!("{header}");
+    header
+}
+
+/// THIRST-A: straight-line proximity radius (m) and minimum free-water depth (m, 5 mm) for
+/// `drinkers_near_water_4m`.
+const WATER_NEAR_RADIUS_M: f64 = 4.0;
+const WATER_NEAR_MIN_DEPTH_M: f64 = 0.005;
+
+/// Share of springturf stands and field cover (in face-equivalents) that is cured (`None` if none).
+fn springturf_cured_share(fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<f64> {
+    let mut total = 0.0;
+    let mut cured = 0.0;
+    for st in fv.stands.iter().filter(|st| st.species == Plant::Springturf) {
+        total += 1.0;
+        if st.cured {
+            cured += 1.0;
+        }
+    }
+    let t = fv.field.totals(Plant::Springturf);
+    total += t.faces;
+    cured += t.cured_faces;
+    (total > 0.0).then(|| (cured / total).clamp(0.0, 1.0))
+}
+
+/// Whether `pose` lies within `radius_m` (3D straight-line Euclidean distance, wrap-aware on
+/// `(x, z)`, vertical distance clamped to the free-water column `[floor_m, floor_m + depth_m]`)
+/// of any support face carrying at least `min_depth_m` of free water.
+fn body_near_free_water(
+    view: &cubarium_voxel::VoxelView<'_>,
+    pose: cubarium_voxel_fauna::Pose,
+    radius_m: f64,
+    min_depth_m: f64,
+) -> bool {
+    let c = view.config;
+    let voxel_m = c.voxel_m;
+    if !(voxel_m > 0.0) {
+        return false;
+    }
+    let wrap = c.wrap();
+    let wrap_m = c.wrap_m();
+    let Some((ux, uz)) = wrap.col((pose.x / voxel_m).floor() as i64, (pose.z / voxel_m).floor() as i64) else {
+        return false;
+    };
+    let r = (radius_m / voxel_m).ceil() as u32 + 1;
+    let r2 = radius_m * radius_m;
+    for z in wrap.z_span(uz, r).iter() {
+        let cz = (f64::from(z) + 0.5) * voxel_m;
+        for x in wrap.x_span(ux, r).iter() {
+            let cx = (f64::from(x) + 0.5) * voxel_m;
+            let xz2 = wrap_m.dist2((pose.x, pose.z), (cx, cz));
+            if xz2 > r2 {
+                continue;
+            }
+            for y in view.supports_in_column(i64::from(x), z) {
+                let d = view.water_depth_m(i64::from(x), y, z);
+                if d >= min_depth_m {
+                    let floor_m = f64::from(y + 1) * voxel_m;
+                    let wy = pose.y_m.clamp(floor_m, floor_m + d);
+                    let dy = pose.y_m - wy;
+                    if xz2 + dy * dy <= r2 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn drinkers_near_water(
+    view: &cubarium_voxel::VoxelView<'_>,
+    fauna: &cubarium_voxel_fauna::FaunaView<'_>,
+    radius_m: f64,
+    min_depth_m: f64,
+) -> usize {
+    fauna
+        .animals
+        .iter()
+        .filter(|an| {
+            an.founder.is_some_and(|f| f != Founder::Colonist && fauna.config.founder(f).water_need_m3_per_day > 0.0)
+                && body_near_free_water(view, an.pose, radius_m, min_depth_m)
+        })
+        .count()
 }
 
 /// SEED1-STUCK: how long a body must have pressed a refusing motor and stood still to count
@@ -2736,6 +2843,13 @@ fn print_row(
     minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver,
     lj: &LjChain, laying: cubarium_voxel_fauna::larva::LayingSample,
 ) {
+    println!("{}", row_cells(minute, sim, tick_ms, patch_min, colony_run, lj, laying).join(","));
+}
+
+fn row_cells(
+    minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run: &colony_manager::Driver,
+    lj: &LjChain, laying: cubarium_voxel_fauna::larva::LayingSample,
+) -> Vec<String> {
     let f = sim.flora().view();
     let a = sim.fauna().view();
 
@@ -3110,6 +3224,39 @@ fn print_row(
             birds.pairs.to_string(), birds.grounds.to_string(), birds.nests.to_string(),
             birds.chicks.to_string(), l.deliveries.to_string(), format!("{:.6}", l.delivered_organic),
         ]);
+    }
+    {
+        let av = sim.fauna().view();
+        let fv = sim.flora().view();
+        let wv = sim.world().view();
+        for founder in drinking_lineages(av.config) {
+            let k = founder.index();
+            row.push(format!("{:.6}", av.ledger.thirst.food_water_m3[k]));
+            row.push(format!("{:.6}", av.ledger.thirst.drunk_m3[k]));
+            row.push(av.ledger.thirst.deaths[k].to_string());
+            let (mut n_alive, mut sum_days, mut max_days, mut latched) = (0usize, 0.0f64, 0.0f64, 0usize);
+            for an in av.animals.iter().filter(|an| an.founder == Some(founder)) {
+                let d = cubarium_voxel_fauna::wild_thirst::days(av.config, an);
+                n_alive += 1;
+                sum_days += d;
+                max_days = max_days.max(d);
+                latched += usize::from(an.drinking);
+            }
+            if n_alive > 0 {
+                row.push(format!("{:.4}", sum_days / n_alive as f64));
+                row.push(format!("{max_days:.4}"));
+            } else {
+                row.push(String::new());
+                row.push(String::new());
+            }
+            row.push(latched.to_string());
+            row.push(format!("{:.6}", av.ledger.cured_leaf_eaten_by_founder[k]));
+        }
+        row.push(match springturf_cured_share(&fv) {
+            Some(share) => format!("{share:.4}"),
+            None => String::new(),
+        });
+        row.push(drinkers_near_water(&wv, &av, WATER_NEAR_RADIUS_M, WATER_NEAR_MIN_DEPTH_M).to_string());
     }
     {
         let l = &sim.fauna().view().ledger;
@@ -3496,7 +3643,7 @@ fn print_row(
         let (mean, _) = cubarium_voxel_fauna::pigment::mean_of(a.animals.iter(), Founder::Bellwing);
         row.extend(mean.iter().map(|m| format!("{m:.4}")));
     }
-    println!("{}", row.join(","));
+    row
 }
 
 /// The wet-cliff map's height bands over the water table, by their low edge in metres.
@@ -4790,6 +4937,189 @@ mod session_summary_tests {
             paced_ticks_by_founder, paused_ticks_by_founder);
         assert_eq!(rhythm_lines(&previous.fauna(&continuation)), rhythm_lines(&l));
         assert_ne!(rhythm_lines(&continuation), rhythm_lines(&l));
+    }
+
+    #[test]
+    fn thirst_census_columns_align_and_measure_shortfalls_cured_turf_and_water_4m() {
+        use cubarium_voxel::{Config as WorldCfg, Material};
+        use cubarium_voxel_fauna::{Actions, Activity, Command as FaunaCmd, FaunaConfig, Food, Scripted, StartingStores};
+        use cubarium_voxel_flora::{Command as FloraCmd, FloraConfig, Site, SpeciesConfig};
+        use std::collections::BTreeMap;
+
+        let mut world = World::empty(WorldCfg {
+            width: 16,
+            height: 12,
+            depth: 4,
+            voxel_m: 1.0,
+            seed: 19,
+            day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+            ..WorldCfg::default()
+        });
+        for x in 0..16 {
+            for z in 0..4 {
+                for y in 1..=2 {
+                    if (2..=4).contains(&x) && z <= 2 {
+                        // Pre-fill within soil porosity (~0.4) so pore water starts full without spilling free water above.
+                        world.apply(WorldCommand::AddWater { x, y, z, volume_m3: 0.35 });
+                    }
+                    world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+                }
+            }
+        }
+        // Pool at x=0, z=1 with 10 mm free water (0.01 m >= 5 mm); thin 3 mm film at x=9, z=1 (< 5 mm).
+        world.apply(WorldCommand::AddWater { x: 0, y: 3, z: 1, volume_m3: 0.01 });
+        world.apply(WorldCommand::AddWater { x: 9, y: 3, z: 1, volume_m3: 0.003 });
+
+        let mut fcfg = FloraConfig {
+            groundcover_field: true,
+            groundcover_founder_cover: 0.5,
+            plant_slices: 1,
+            step_every: 1,
+            ..FloraConfig::default()
+        };
+        fcfg.springturf.wood_max = 1.0;
+        fcfg.springturf.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.5)]);
+        fcfg.springturf.crown_height_m = [0.25; 2];
+        fcfg.springturf.crown_radius_m = [0.5; 2];
+        fcfg.springturf.graze_refuge = 0.0;
+        fcfg.springturf.defence_per_bite = 0.0;
+        fcfg.springturf.maintenance = 0.0;
+        fcfg.springturf.senescence = 0.0;
+        fcfg.springturf.assimilation = 0.0;
+        fcfg.springturf.propagule_rate = 0.0;
+        fcfg.springturf.cure_after_s = cubarium_voxel::DT;
+        fcfg.springturf.cure_water = 0.65;
+        fcfg.springturf.cure_resume_water = 0.75;
+        fcfg.springturf.cure_shed = 0.0;
+        fcfg.springturf.cure_max_s = 0.0;
+        let mut flora = Flora::new(fcfg);
+        // Field cell at (3,2,1) sits on wet soil (stays green); cells at (15,2,1), (15,2,2), (8,2,1) sit on dry soil (cure).
+        for (x, z) in [(3u32, 1u32), (15, 1), (15, 2), (8, 1)] {
+            assert!(flora.apply(&mut world, FloraCmd::SeedOnFace { site: Site { x, y: 2, z }, species: Plant::Springturf, wood: 1.0 }));
+        }
+        flora.step(&mut world);
+
+        let mut acfg = FaunaConfig::default();
+        acfg.wild_thirst.on = true;
+        let phys = &mut acfg.founders[Founder::Browser.index()];
+        phys.active = Activity::Always;
+        phys.core.maintenance_per_s = 0.0;
+        phys.gut.s0 = 0.0;
+        phys.gut.stomach_k = 0.002;
+        phys.gut.bite_per_body_s = 1.0;
+        phys.diet = cubarium_voxel_fauna::Diet::only(Food::Foliage);
+        let cured_l_per_kg = acfg.wild_thirst.food_water.cured_leaf;
+        let mut fauna = Fauna::new(acfg);
+
+        // g1 at x=15,z=1: 1.0 m across wrapped x-seam from 10 mm water at x=0,z=1, feeding on cured turf at (15,2,1).
+        assert!(fauna.apply(&world, FaunaCmd::IntroduceFounder {
+            x: 15, z: 1, founder: Founder::Browser, stores: StartingStores { body: 1.0, reserve: 0.5 }, heading_rad: 0.0
+        }));
+        let g1 = fauna.animals().last().unwrap().id;
+        assert!(fauna.set_controller(g1, Box::new(Scripted::new(vec![Actions { feed: 1.0, ..Actions::REST }]))));
+
+        // g2 at x=9,z=1: standing on 3 mm film (< 5 mm) and 7 m from x=0 pool; shortfall above seek_days so latch sets.
+        assert!(fauna.apply(&world, FaunaCmd::IntroduceFounder {
+            x: 9, z: 1, founder: Founder::Browser, stores: StartingStores { body: 1.0, reserve: 0.5 }, heading_rad: 0.0
+        }));
+        let g2 = fauna.animals().last().unwrap().id;
+        assert!(fauna.set_controller(g2, Box::new(Scripted::new(vec![Actions::REST]))));
+
+        // g3 at x=10,z=1: past lethal_days, dies of Desiccation on the step.
+        assert!(fauna.apply(&world, FaunaCmd::IntroduceFounder {
+            x: 10, z: 1, founder: Founder::Browser, stores: StartingStores { body: 1.0, reserve: 0.5 }, heading_rad: 0.0
+        }));
+        let g3 = fauna.animals().last().unwrap().id;
+        assert!(fauna.set_controller(g3, Box::new(Scripted::new(vec![Actions::REST]))));
+
+        // Non-drinker seedporter at x=1,z=1 (1 m from pool, ignored by drinkers_near_water_4m).
+        assert!(fauna.apply(&world, FaunaCmd::IntroduceFounder {
+            x: 1, z: 1, founder: Founder::Seedporter, stores: StartingStores { body: 1.0, reserve: 0.5 }, heading_rad: 0.0
+        }));
+
+        let need1 = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(fauna.config(), fauna.view().animal(g1).unwrap());
+        let need2 = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(fauna.config(), fauna.view().animal(g2).unwrap());
+        let need3 = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(fauna.config(), fauna.view().animal(g3).unwrap());
+        fauna.body_mut(g1).thirst_m3 = 0.2 * need1;
+        fauna.body_mut(g2).thirst_m3 = 1.2 * need2;
+        fauna.body_mut(g3).thirst_m3 = 3.0 * need3;
+
+        let bi = Founder::Browser.index();
+        for _ in 0..=Founder::Browser.manifest().cadence_ticks() {
+            fauna.step_with(&world, &mut flora, 1);
+            if fauna.view().ledger.bites_by_founder[bi] > 0 {
+                break;
+            }
+        }
+        let swallowed_kg = fauna.view().animal(g1).unwrap().stomach.pools[Food::Foliage.index()].organic;
+        assert!(swallowed_kg > 0.0, "g1 took a cured stand bite");
+        let d1 = cubarium_voxel_fauna::wild_thirst::days(fauna.config(), fauna.view().animal(g1).unwrap());
+        let d2 = cubarium_voxel_fauna::wild_thirst::days(fauna.config(), fauna.view().animal(g2).unwrap());
+
+        let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
+        let colony_run = colony_manager::Driver::from_args(&[], &mut sim, 0, false);
+        let lj = LjChain::new(&sim);
+        let laying = sim.fauna_mut().sample_larva_laying();
+        let hdr = header_line(sim.fauna().config());
+        let cols: Vec<&str> = hdr.split(',').collect();
+        let cells = row_cells(0, &sim, 1.0, MEADOW_PATCH_MIN_FACES, &colony_run, &lj, laying);
+        assert_eq!(cols.len(), cells.len(), "header and row column counts must match");
+
+        let json_pos = cols.iter().position(|&c| c == "water_ledger_json").expect("json col");
+        let map: BTreeMap<&str, &str> = cols.iter().copied().zip(cells.iter().map(String::as_str)).collect();
+        for col in [
+            "water_from_food_m3_frondgrazer", "water_drunk_m3_frondgrazer", "thirst_deaths_frondgrazer",
+            "thirst_mean_days_frondgrazer", "thirst_max_days_frondgrazer", "drinking_frondgrazer",
+            "cured_leaf_eaten_kg_frondgrazer", "springturf_cured_share", "drinkers_near_water_4m",
+        ] {
+            let pos = cols.iter().position(|&c| c == col).unwrap_or_else(|| panic!("missing {col}"));
+            assert!(pos < json_pos, "{col} must precede water_ledger_json so pyramid_tool reads it");
+        }
+        assert!(!map.contains_key("water_drunk_m3_seedporter"), "non-drinker has no thirst columns");
+        assert_eq!(map["water_from_food_m3_frondgrazer"], format!("{:.6}", swallowed_kg * cured_l_per_kg / 1000.0));
+        assert_eq!(map["water_drunk_m3_frondgrazer"], "0.000000");
+        assert_eq!(map["thirst_deaths_frondgrazer"], "1");
+        assert_eq!(map["thirst_mean_days_frondgrazer"], format!("{:.4}", 0.5 * (d1 + d2)));
+        assert_eq!(map["thirst_max_days_frondgrazer"], format!("{:.4}", d1.max(d2)));
+        assert_eq!(map["drinking_frondgrazer"], "1");
+        assert_eq!(map["cured_leaf_eaten_kg_frondgrazer"], format!("{swallowed_kg:.6}"));
+        // Loftstrider has 0 living bodies: mean and max shortfall are empty, not 0.
+        assert_eq!(map["thirst_mean_days_loftstrider"], "");
+        assert_eq!(map["thirst_max_days_loftstrider"], "");
+        // 3 dry cells cured out of 4 cells (~0.75, exact face-weighted CoverTotals share).
+        let t = sim.flora().view().field.totals(Plant::Springturf);
+        let want_share = t.cured_faces / t.faces;
+        assert!((want_share - 0.75).abs() < 1e-3, "want ~0.75 cured share, got {want_share}");
+        assert_eq!(map["springturf_cured_share"], format!("{want_share:.4}"));
+        // Only g1 (at x=15, 1 m across wrapped seam from 10 mm water at x=0) counts.
+        assert_eq!(map["drinkers_near_water_4m"], "1");
+    }
+
+    #[test]
+    fn deep_lake_surface_counts_within_4m_while_deep_buried_pool_does_not() {
+        use cubarium_voxel::{Config as WorldCfg, Material};
+        use cubarium_voxel_fauna::Pose;
+
+        let mut world = World::empty(WorldCfg {
+            width: 12,
+            height: 16,
+            depth: 3,
+            voxel_m: 1.0,
+            seed: 23,
+            ..WorldCfg::default()
+        });
+        // Deep lake floor at y=2 (floor_m = 3.0 m), filled 6.0 m deep up to y_m = 9.0 m at (4, z=1).
+        world.apply(WorldCommand::SetMaterial { x: 4, y: 2, z: 1, material: Material::Rock });
+        for y in 3..=8 {
+            world.apply(WorldCommand::AddWater { x: 4, y, z: 1, volume_m3: 1.0 });
+        }
+        // Shore bank beside it at x=5, top y=8 (pose.y_m = 9.0 m): floor is 6 m below, surface is 1 m away.
+        let bank_pose = Pose { x: 5.5, z: 1.5, heading_rad: 0.0, y_m: 9.0 };
+        assert!(body_near_free_water(&world.view(), bank_pose, 4.0, 0.005));
+
+        // High cliff at x=5, y_m = 14.0 m (5.0 m above the 9.0 m water surface -> > 4.0 m).
+        let cliff_pose = Pose { x: 4.5, z: 1.5, heading_rad: 0.0, y_m: 14.0 };
+        assert!(!body_near_free_water(&world.view(), cliff_pose, 4.0, 0.005));
     }
 }
 

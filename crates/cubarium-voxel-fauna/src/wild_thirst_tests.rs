@@ -308,3 +308,56 @@ fn the_need_follows_the_metabolic_clock() {
     }
     assert!(!FaunaConfig::default().wild_thirst.on, "off until animals can drink");
 }
+
+/// **Cured leaf eaten books swallowed dry kg with wild thirst on or off**: a cured turf bite
+/// books the post-spill dry kg swallowed in `cured_leaf_eaten_by_founder` even in a thirst-off
+/// control run, while green leaf and non-leaf foods leave it at 0.
+#[test]
+fn cured_leaf_eaten_books_swallowed_straw_with_thirst_on_or_off() {
+    use cubarium_voxel_flora::{Command as FloraCommand, Site, Species, SpeciesConfig};
+    for on in [false, true] {
+        let mut world = plain(16);
+        let mut fcfg = FloraConfig { groundcover_field: true, groundcover_founder_cover: 0.5, plant_slices: 1, step_every: 1, ..FloraConfig::default() };
+        let turf = &mut fcfg.springturf;
+        turf.wood_max = 1.0;
+        turf.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.5)]);
+        turf.crown_height_m = [0.25; 2];
+        turf.crown_radius_m = [0.5; 2];
+        turf.graze_refuge = 0.0;
+        turf.cure_after_s = crate::DT;
+        turf.cure_water = 0.65;
+        turf.cure_resume_water = 0.75;
+        turf.cure_shed = 0.0;
+        let mut flora = Flora::new(fcfg);
+        assert!(flora.apply(&mut world, FloraCommand::SeedOnFace { site: Site { x: 4, y: 2, z: 0 }, species: Species::Springturf, wood: 1.0 }));
+        flora.step(&mut world);
+        assert!(flora.view().field.cell_at(Site { x: 4, y: 2, z: 0 }).unwrap().stock(Species::Springturf).unwrap().cured);
+
+        let mut cfg = config(on);
+        let phys = &mut cfg.founders[Founder::Browser.index()];
+        phys.bite_spill_fraction = 0.25;
+        phys.gut.stomach_k = 0.002;
+        phys.gut.bite_per_body_s = 1.0;
+        let mut fauna = Fauna::new(cfg);
+        let id = introduce(&mut fauna, &world, Founder::Browser, 4);
+        assert!(fauna.set_controller(id, Box::new(crate::Scripted::new(vec![crate::Actions { feed: 1.0, ..crate::Actions::REST }]))));
+        let f = Founder::Browser.index();
+        for _ in 0..=Founder::Browser.manifest().cadence_ticks() {
+            fauna.step_with(&world, &mut flora, 1);
+            if fauna.view().ledger.bites_by_founder[f] > 0 {
+                break;
+            }
+        }
+        let l = fauna.view().ledger;
+        let swallowed_kg = animal(&fauna, id).stomach.pools[Food::Foliage.index()].organic;
+        assert!(swallowed_kg > 0.0 && swallowed_kg < l.eaten_by_founder_food[f][Food::Foliage.index()]);
+        assert!((l.cured_leaf_eaten_by_founder[f] - swallowed_kg).abs() < 1e-15, "on={on}: {}", l.cured_leaf_eaten_by_founder[f]);
+        if !on {
+            assert_eq!(l.thirst, crate::wild_thirst::ThirstBooks::default(), "thirst books stay 0 when off");
+        }
+        // Green foliage and non-leaf foods add nothing to cured_leaf_eaten_by_founder.
+        swallow(&mut fauna, id, Food::Foliage, 0.1, false);
+        swallow(&mut fauna, id, Food::Fruit, 0.1, true);
+        assert!((fauna.view().ledger.cured_leaf_eaten_by_founder[f] - swallowed_kg).abs() < 1e-15);
+    }
+}

@@ -3300,14 +3300,14 @@ pub(super) fn bite_search(
         }
         _ => None,
     };
-    // THIRST-B: whether the leaf is cured straw, read before the bite can take the last of it
-    // (only while the wild thirst runs: nothing else reads it).
-    let cured = fauna.see().config.wild_thirst.on
-        && match meal {
-            body::Meal::Stand { root, place, food: Food::Foliage } => fv.stand_in(root, place).is_some_and(|s| s.cured),
-            body::Meal::Field { cell, species } => fv.field.cell_at(cell).and_then(|c| c.stock(species)).is_some_and(|s| s.cured),
-            _ => false,
-        };
+    // THIRST-B / THIRST-A: whether the leaf is cured straw, read before the bite can take the
+    // last of it (always read so `cured_leaf_eaten_by_founder` books thirst-off control runs too;
+    // `wild_thirst::credit_food` still gates on `wild_thirst.on`).
+    let cured = match meal {
+        body::Meal::Stand { root, place, food: Food::Foliage } => fv.stand_in(root, place).is_some_and(|s| s.cured),
+        body::Meal::Field { cell, species } => fv.field.cell_at(cell).and_then(|c| c.stock(species)).is_some_and(|s| s.cured),
+        _ => false,
+    };
     Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite: false, layers, plant, carcass_of, bitten, host_before, cured })
 }
 
