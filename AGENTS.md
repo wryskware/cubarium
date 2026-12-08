@@ -59,7 +59,8 @@ Breaking one of these costs Wrysk something real.
    listed in WORKING_POLICY.md "No unsafe code". Third-party crates are outside this.
 10. **How the game looks is Wrysk's call**: palette, shapes, bodies, motion, fonts, interface style. A look they
     asked for ships switched on. A change of look nobody asked for goes behind a switch left at today's look, and
-    you say so. When work needs a look choice, ask with the options side by side.
+    you say so. When work needs a look choice, ask with the options side by side; only a small look call that
+    passes the ships-unless test under "Working with Wrysk" may ship before they answer.
 11. **Canon is Wrysk's.** Only accepted entries in `design/0_Canon/DECISIONS.md` bind; everything else in
     `design/` is a proposal, a leaning or evidence, so keep it at that strength. Do not accept a decision, mark a
     document decided or supersede canon without Wrysk's go for that choice.
@@ -69,6 +70,12 @@ Breaking one of these costs Wrysk something real.
 Write to Wrysk as "you" ("they" about them), short and plain: the result or the one question first. They read
 reports out of order and cannot scroll back, so each report stands alone and gives full absolute paths. Bring
 decisions one at a time, each with the options, what Wrysk would see, and your suggestion.
+
+A question for Wrysk is filed with `/home/wrysk/wryskware/corgi-inbox/corgi-inbox ask` (`--help` lists the
+fields). A look call is shipped and filed with `--ships-unless` only when one revert undoes it, nothing else will be
+built on it before Wrysk looks, and it is not a first impression or a style other work will copy; every other
+question waits. The same command's `withdraw ID` takes an item back once it stops mattering or Wrysk answers it in
+the thread.
 
 Follow their pace. While they are still talking something through, answer and stop; start building it when they
 say go or plainly ask for it. When they say to carry on without them, or sign off, take every open item that
