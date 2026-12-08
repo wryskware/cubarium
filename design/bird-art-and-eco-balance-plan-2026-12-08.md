@@ -47,6 +47,9 @@ art/gen/runs/bird-candidates-2026-12-04/ (untracked; working copies /build/scrat
   cobalt; bellwing-blush-sheet.png, blush_bellwing.py).
 - Ask: siphon built 8 cm vs the picture's 5.8. The in-game bellwing model and sim body were NOT changed then.
 - The 256-voxel model limit is face packing (crates/cubarium-gpu/src/fine.rs:49), raisable.
+- In-game bellwing look, Wrysk 2026-12-08 on /build/scratch/BELLWING-LOOK/bellwing-sheet.png: "everything in the
+  picture looks fine to me". Kept as is: the vane film colours (grey-beige at half magenta, mint at full), the
+  salmon 50:50 mix, the close-zoom vane pose, the 23 cm drawn size and the 0.4 s beat.
 - Sip distance, Wrysk 2026-12-08: leave it (0.4-0.7 m off the plant's root) and accept the size clash with block
   flowers until flowers get detailed models; then the bellwing should sip at the flower itself.
 
