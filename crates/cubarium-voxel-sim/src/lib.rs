@@ -92,6 +92,9 @@ mod arrival_tests;
 // RS-ARRIVAL-TESTS: independent tests of the rimling's and the skewgaze's arrival.
 #[cfg(test)]
 mod rs_arrival_indep_tests;
+// SAVE-103-TESTS: independent tests of admitting lineages added since a schema-103 save.
+#[cfg(test)]
+mod arrival_save103_indep_tests;
 pub mod colony_start;
 pub mod edit;
 pub mod engagement;
