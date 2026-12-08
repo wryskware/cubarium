@@ -26,6 +26,7 @@ fauna.colony.deter_below	0.4
 fauna.colony.forage_m	15.0
 fauna.colony.found_workers	20.0
 fauna.colony.handling_s	360.0
+fauna.colony.hunt_home_only	true
 fauna.colony.leaf_m2_per_foliage	13.0
 fauna.colony.min_workers	5.0
 fauna.colony.sap_workers_per_m2	0.4
@@ -305,6 +306,7 @@ fauna.founders.bellwing.kick.origin_forward_fraction	(absent)
 fauna.founders.bellwing.kick.reach_m	(absent)
 fauna.founders.bellwing.kick.recovery_s	(absent)
 fauna.founders.bellwing.kick.windup_s	(absent)
+fauna.founders.bellwing.larva.any_leafy_host	(absent)
 fauna.founders.bellwing.larva.cohorts_max	(absent)
 fauna.founders.bellwing.larva.cover_full	(absent)
 fauna.founders.bellwing.larva.cover_shape	(absent)
@@ -313,6 +315,7 @@ fauna.founders.bellwing.larva.crowd_per_m2	(absent)
 fauna.founders.bellwing.larva.death_per_s	(absent)
 fauna.founders.bellwing.larva.emerge_body_fraction	(absent)
 fauna.founders.bellwing.larva.emerge_reserve_fraction	(absent)
+fauna.founders.bellwing.larva.field_patch_m	(absent)
 fauna.founders.bellwing.larva.foliage_yield	(absent)
 fauna.founders.bellwing.larva.founding_emerge_per_h	(absent)
 fauna.founders.bellwing.larva.founding_hosts	(absent)
@@ -323,6 +326,7 @@ fauna.founders.bellwing.larva.period_s	(absent)
 fauna.founders.bellwing.larva.starve_s	(absent)
 fauna.founders.bellwing.larva.step_s	(absent)
 fauna.founders.bellwing.larva.vaulttree_share	(absent)
+fauna.founders.bellwing.larva.vine_reach_m	(absent)
 fauna.founders.bellwing.larva.visible_count	(absent)
 fauna.founders.bellwing.larva_bite_half_stock	(absent)
 fauna.founders.bellwing.larva_sight_m	0.0
@@ -912,6 +916,7 @@ fauna.founders.capgnawer.kick.origin_forward_fraction	(absent)
 fauna.founders.capgnawer.kick.reach_m	(absent)
 fauna.founders.capgnawer.kick.recovery_s	(absent)
 fauna.founders.capgnawer.kick.windup_s	(absent)
+fauna.founders.capgnawer.larva.any_leafy_host	(absent)
 fauna.founders.capgnawer.larva.cohorts_max	(absent)
 fauna.founders.capgnawer.larva.cover_full	(absent)
 fauna.founders.capgnawer.larva.cover_shape	(absent)
@@ -920,6 +925,7 @@ fauna.founders.capgnawer.larva.crowd_per_m2	(absent)
 fauna.founders.capgnawer.larva.death_per_s	(absent)
 fauna.founders.capgnawer.larva.emerge_body_fraction	(absent)
 fauna.founders.capgnawer.larva.emerge_reserve_fraction	(absent)
+fauna.founders.capgnawer.larva.field_patch_m	(absent)
 fauna.founders.capgnawer.larva.foliage_yield	(absent)
 fauna.founders.capgnawer.larva.founding_emerge_per_h	(absent)
 fauna.founders.capgnawer.larva.founding_hosts	(absent)
@@ -930,6 +936,7 @@ fauna.founders.capgnawer.larva.period_s	(absent)
 fauna.founders.capgnawer.larva.starve_s	(absent)
 fauna.founders.capgnawer.larva.step_s	(absent)
 fauna.founders.capgnawer.larva.vaulttree_share	(absent)
+fauna.founders.capgnawer.larva.vine_reach_m	(absent)
 fauna.founders.capgnawer.larva.visible_count	(absent)
 fauna.founders.capgnawer.larva_bite_half_stock	(absent)
 fauna.founders.capgnawer.larva_sight_m	0.0
@@ -1519,6 +1526,7 @@ fauna.founders.chorister.kick.origin_forward_fraction	(absent)
 fauna.founders.chorister.kick.reach_m	(absent)
 fauna.founders.chorister.kick.recovery_s	(absent)
 fauna.founders.chorister.kick.windup_s	(absent)
+fauna.founders.chorister.larva.any_leafy_host	(absent)
 fauna.founders.chorister.larva.cohorts_max	(absent)
 fauna.founders.chorister.larva.cover_full	(absent)
 fauna.founders.chorister.larva.cover_shape	(absent)
@@ -1527,6 +1535,7 @@ fauna.founders.chorister.larva.crowd_per_m2	(absent)
 fauna.founders.chorister.larva.death_per_s	(absent)
 fauna.founders.chorister.larva.emerge_body_fraction	(absent)
 fauna.founders.chorister.larva.emerge_reserve_fraction	(absent)
+fauna.founders.chorister.larva.field_patch_m	(absent)
 fauna.founders.chorister.larva.foliage_yield	(absent)
 fauna.founders.chorister.larva.founding_emerge_per_h	(absent)
 fauna.founders.chorister.larva.founding_hosts	(absent)
@@ -1537,6 +1546,7 @@ fauna.founders.chorister.larva.period_s	(absent)
 fauna.founders.chorister.larva.starve_s	(absent)
 fauna.founders.chorister.larva.step_s	(absent)
 fauna.founders.chorister.larva.vaulttree_share	(absent)
+fauna.founders.chorister.larva.vine_reach_m	(absent)
 fauna.founders.chorister.larva.visible_count	(absent)
 fauna.founders.chorister.larva_bite_half_stock	(absent)
 fauna.founders.chorister.larva_sight_m	0.0
@@ -2126,6 +2136,7 @@ fauna.founders.colonist.kick.origin_forward_fraction	(absent)
 fauna.founders.colonist.kick.reach_m	(absent)
 fauna.founders.colonist.kick.recovery_s	(absent)
 fauna.founders.colonist.kick.windup_s	(absent)
+fauna.founders.colonist.larva.any_leafy_host	(absent)
 fauna.founders.colonist.larva.cohorts_max	(absent)
 fauna.founders.colonist.larva.cover_full	(absent)
 fauna.founders.colonist.larva.cover_shape	(absent)
@@ -2134,6 +2145,7 @@ fauna.founders.colonist.larva.crowd_per_m2	(absent)
 fauna.founders.colonist.larva.death_per_s	(absent)
 fauna.founders.colonist.larva.emerge_body_fraction	(absent)
 fauna.founders.colonist.larva.emerge_reserve_fraction	(absent)
+fauna.founders.colonist.larva.field_patch_m	(absent)
 fauna.founders.colonist.larva.foliage_yield	(absent)
 fauna.founders.colonist.larva.founding_emerge_per_h	(absent)
 fauna.founders.colonist.larva.founding_hosts	(absent)
@@ -2144,6 +2156,7 @@ fauna.founders.colonist.larva.period_s	(absent)
 fauna.founders.colonist.larva.starve_s	(absent)
 fauna.founders.colonist.larva.step_s	(absent)
 fauna.founders.colonist.larva.vaulttree_share	(absent)
+fauna.founders.colonist.larva.vine_reach_m	(absent)
 fauna.founders.colonist.larva.visible_count	(absent)
 fauna.founders.colonist.larva_bite_half_stock	(absent)
 fauna.founders.colonist.larva_sight_m	0.0
@@ -2733,6 +2746,7 @@ fauna.founders.colony.kick.origin_forward_fraction	(absent)
 fauna.founders.colony.kick.reach_m	(absent)
 fauna.founders.colony.kick.recovery_s	(absent)
 fauna.founders.colony.kick.windup_s	(absent)
+fauna.founders.colony.larva.any_leafy_host	(absent)
 fauna.founders.colony.larva.cohorts_max	(absent)
 fauna.founders.colony.larva.cover_full	(absent)
 fauna.founders.colony.larva.cover_shape	(absent)
@@ -2741,6 +2755,7 @@ fauna.founders.colony.larva.crowd_per_m2	(absent)
 fauna.founders.colony.larva.death_per_s	(absent)
 fauna.founders.colony.larva.emerge_body_fraction	(absent)
 fauna.founders.colony.larva.emerge_reserve_fraction	(absent)
+fauna.founders.colony.larva.field_patch_m	(absent)
 fauna.founders.colony.larva.foliage_yield	(absent)
 fauna.founders.colony.larva.founding_emerge_per_h	(absent)
 fauna.founders.colony.larva.founding_hosts	(absent)
@@ -2751,6 +2766,7 @@ fauna.founders.colony.larva.period_s	(absent)
 fauna.founders.colony.larva.starve_s	(absent)
 fauna.founders.colony.larva.step_s	(absent)
 fauna.founders.colony.larva.vaulttree_share	(absent)
+fauna.founders.colony.larva.vine_reach_m	(absent)
 fauna.founders.colony.larva.visible_count	(absent)
 fauna.founders.colony.larva_bite_half_stock	(absent)
 fauna.founders.colony.larva_sight_m	0.0
@@ -3340,6 +3356,7 @@ fauna.founders.frondgrazer.kick.origin_forward_fraction	(absent)
 fauna.founders.frondgrazer.kick.reach_m	(absent)
 fauna.founders.frondgrazer.kick.recovery_s	(absent)
 fauna.founders.frondgrazer.kick.windup_s	(absent)
+fauna.founders.frondgrazer.larva.any_leafy_host	(absent)
 fauna.founders.frondgrazer.larva.cohorts_max	(absent)
 fauna.founders.frondgrazer.larva.cover_full	(absent)
 fauna.founders.frondgrazer.larva.cover_shape	(absent)
@@ -3348,6 +3365,7 @@ fauna.founders.frondgrazer.larva.crowd_per_m2	(absent)
 fauna.founders.frondgrazer.larva.death_per_s	(absent)
 fauna.founders.frondgrazer.larva.emerge_body_fraction	(absent)
 fauna.founders.frondgrazer.larva.emerge_reserve_fraction	(absent)
+fauna.founders.frondgrazer.larva.field_patch_m	(absent)
 fauna.founders.frondgrazer.larva.foliage_yield	(absent)
 fauna.founders.frondgrazer.larva.founding_emerge_per_h	(absent)
 fauna.founders.frondgrazer.larva.founding_hosts	(absent)
@@ -3358,6 +3376,7 @@ fauna.founders.frondgrazer.larva.period_s	(absent)
 fauna.founders.frondgrazer.larva.starve_s	(absent)
 fauna.founders.frondgrazer.larva.step_s	(absent)
 fauna.founders.frondgrazer.larva.vaulttree_share	(absent)
+fauna.founders.frondgrazer.larva.vine_reach_m	(absent)
 fauna.founders.frondgrazer.larva.visible_count	(absent)
 fauna.founders.frondgrazer.larva_bite_half_stock	(absent)
 fauna.founders.frondgrazer.larva_sight_m	0.0
@@ -3947,6 +3966,7 @@ fauna.founders.lanternjaw.kick.origin_forward_fraction	(absent)
 fauna.founders.lanternjaw.kick.reach_m	(absent)
 fauna.founders.lanternjaw.kick.recovery_s	(absent)
 fauna.founders.lanternjaw.kick.windup_s	(absent)
+fauna.founders.lanternjaw.larva.any_leafy_host	(absent)
 fauna.founders.lanternjaw.larva.cohorts_max	(absent)
 fauna.founders.lanternjaw.larva.cover_full	(absent)
 fauna.founders.lanternjaw.larva.cover_shape	(absent)
@@ -3955,6 +3975,7 @@ fauna.founders.lanternjaw.larva.crowd_per_m2	(absent)
 fauna.founders.lanternjaw.larva.death_per_s	(absent)
 fauna.founders.lanternjaw.larva.emerge_body_fraction	(absent)
 fauna.founders.lanternjaw.larva.emerge_reserve_fraction	(absent)
+fauna.founders.lanternjaw.larva.field_patch_m	(absent)
 fauna.founders.lanternjaw.larva.foliage_yield	(absent)
 fauna.founders.lanternjaw.larva.founding_emerge_per_h	(absent)
 fauna.founders.lanternjaw.larva.founding_hosts	(absent)
@@ -3965,6 +3986,7 @@ fauna.founders.lanternjaw.larva.period_s	(absent)
 fauna.founders.lanternjaw.larva.starve_s	(absent)
 fauna.founders.lanternjaw.larva.step_s	(absent)
 fauna.founders.lanternjaw.larva.vaulttree_share	(absent)
+fauna.founders.lanternjaw.larva.vine_reach_m	(absent)
 fauna.founders.lanternjaw.larva.visible_count	(absent)
 fauna.founders.lanternjaw.larva_bite_half_stock	(absent)
 fauna.founders.lanternjaw.larva_sight_m	0.0
@@ -4554,6 +4576,7 @@ fauna.founders.littershredder.kick.origin_forward_fraction	(absent)
 fauna.founders.littershredder.kick.reach_m	(absent)
 fauna.founders.littershredder.kick.recovery_s	(absent)
 fauna.founders.littershredder.kick.windup_s	(absent)
+fauna.founders.littershredder.larva.any_leafy_host	(absent)
 fauna.founders.littershredder.larva.cohorts_max	(absent)
 fauna.founders.littershredder.larva.cover_full	(absent)
 fauna.founders.littershredder.larva.cover_shape	(absent)
@@ -4562,6 +4585,7 @@ fauna.founders.littershredder.larva.crowd_per_m2	(absent)
 fauna.founders.littershredder.larva.death_per_s	(absent)
 fauna.founders.littershredder.larva.emerge_body_fraction	(absent)
 fauna.founders.littershredder.larva.emerge_reserve_fraction	(absent)
+fauna.founders.littershredder.larva.field_patch_m	(absent)
 fauna.founders.littershredder.larva.foliage_yield	(absent)
 fauna.founders.littershredder.larva.founding_emerge_per_h	(absent)
 fauna.founders.littershredder.larva.founding_hosts	(absent)
@@ -4572,6 +4596,7 @@ fauna.founders.littershredder.larva.period_s	(absent)
 fauna.founders.littershredder.larva.starve_s	(absent)
 fauna.founders.littershredder.larva.step_s	(absent)
 fauna.founders.littershredder.larva.vaulttree_share	(absent)
+fauna.founders.littershredder.larva.vine_reach_m	(absent)
 fauna.founders.littershredder.larva.visible_count	(absent)
 fauna.founders.littershredder.larva_bite_half_stock	(absent)
 fauna.founders.littershredder.larva_sight_m	0.0
@@ -5161,6 +5186,7 @@ fauna.founders.loftstrider.kick.origin_forward_fraction	0.5
 fauna.founders.loftstrider.kick.reach_m	1.3
 fauna.founders.loftstrider.kick.recovery_s	1.25
 fauna.founders.loftstrider.kick.windup_s	0.4
+fauna.founders.loftstrider.larva.any_leafy_host	(absent)
 fauna.founders.loftstrider.larva.cohorts_max	(absent)
 fauna.founders.loftstrider.larva.cover_full	(absent)
 fauna.founders.loftstrider.larva.cover_shape	(absent)
@@ -5169,6 +5195,7 @@ fauna.founders.loftstrider.larva.crowd_per_m2	(absent)
 fauna.founders.loftstrider.larva.death_per_s	(absent)
 fauna.founders.loftstrider.larva.emerge_body_fraction	(absent)
 fauna.founders.loftstrider.larva.emerge_reserve_fraction	(absent)
+fauna.founders.loftstrider.larva.field_patch_m	(absent)
 fauna.founders.loftstrider.larva.foliage_yield	(absent)
 fauna.founders.loftstrider.larva.founding_emerge_per_h	(absent)
 fauna.founders.loftstrider.larva.founding_hosts	(absent)
@@ -5179,6 +5206,7 @@ fauna.founders.loftstrider.larva.period_s	(absent)
 fauna.founders.loftstrider.larva.starve_s	(absent)
 fauna.founders.loftstrider.larva.step_s	(absent)
 fauna.founders.loftstrider.larva.vaulttree_share	(absent)
+fauna.founders.loftstrider.larva.vine_reach_m	(absent)
 fauna.founders.loftstrider.larva.visible_count	(absent)
 fauna.founders.loftstrider.larva_bite_half_stock	(absent)
 fauna.founders.loftstrider.larva_sight_m	0.0
@@ -5768,25 +5796,28 @@ fauna.founders.rimling.kick.origin_forward_fraction	(absent)
 fauna.founders.rimling.kick.reach_m	(absent)
 fauna.founders.rimling.kick.recovery_s	(absent)
 fauna.founders.rimling.kick.windup_s	(absent)
-fauna.founders.rimling.larva.cohorts_max	(absent)
-fauna.founders.rimling.larva.cover_full	(absent)
-fauna.founders.rimling.larva.cover_shape	(absent)
-fauna.founders.rimling.larva.crowd_death_per_s	(absent)
-fauna.founders.rimling.larva.crowd_per_m2	(absent)
-fauna.founders.rimling.larva.death_per_s	(absent)
-fauna.founders.rimling.larva.emerge_body_fraction	(absent)
-fauna.founders.rimling.larva.emerge_reserve_fraction	(absent)
-fauna.founders.rimling.larva.foliage_yield	(absent)
-fauna.founders.rimling.larva.founding_emerge_per_h	(absent)
-fauna.founders.rimling.larva.founding_hosts	(absent)
-fauna.founders.rimling.larva.lay_feed_first	(absent)
-fauna.founders.rimling.larva.lay_least_loaded	(absent)
-fauna.founders.rimling.larva.lay_reach_m	(absent)
-fauna.founders.rimling.larva.period_s	(absent)
-fauna.founders.rimling.larva.starve_s	(absent)
-fauna.founders.rimling.larva.step_s	(absent)
-fauna.founders.rimling.larva.vaulttree_share	(absent)
-fauna.founders.rimling.larva.visible_count	(absent)
+fauna.founders.rimling.larva.any_leafy_host	true
+fauna.founders.rimling.larva.cohorts_max	3
+fauna.founders.rimling.larva.cover_full	0.7
+fauna.founders.rimling.larva.cover_shape	2.0
+fauna.founders.rimling.larva.crowd_death_per_s	0.0
+fauna.founders.rimling.larva.crowd_per_m2	0.0
+fauna.founders.rimling.larva.death_per_s	0.00013
+fauna.founders.rimling.larva.emerge_body_fraction	1.0
+fauna.founders.rimling.larva.emerge_reserve_fraction	0.16666666666666666
+fauna.founders.rimling.larva.field_patch_m	2.0
+fauna.founders.rimling.larva.foliage_yield	0.45
+fauna.founders.rimling.larva.founding_emerge_per_h	0.0
+fauna.founders.rimling.larva.founding_hosts	0
+fauna.founders.rimling.larva.lay_feed_first	true
+fauna.founders.rimling.larva.lay_least_loaded	true
+fauna.founders.rimling.larva.lay_reach_m	0.25
+fauna.founders.rimling.larva.period_s	2160.0
+fauna.founders.rimling.larva.starve_s	360.0
+fauna.founders.rimling.larva.step_s	10.0
+fauna.founders.rimling.larva.vaulttree_share	1.0
+fauna.founders.rimling.larva.vine_reach_m	0.5
+fauna.founders.rimling.larva.visible_count	1.0
 fauna.founders.rimling.larva_bite_half_stock	(absent)
 fauna.founders.rimling.larva_sight_m	0.0
 fauna.founders.rimling.mass_scale	3.0
@@ -6375,6 +6406,7 @@ fauna.founders.ripple-snail.kick.origin_forward_fraction	(absent)
 fauna.founders.ripple-snail.kick.reach_m	(absent)
 fauna.founders.ripple-snail.kick.recovery_s	(absent)
 fauna.founders.ripple-snail.kick.windup_s	(absent)
+fauna.founders.ripple-snail.larva.any_leafy_host	(absent)
 fauna.founders.ripple-snail.larva.cohorts_max	(absent)
 fauna.founders.ripple-snail.larva.cover_full	(absent)
 fauna.founders.ripple-snail.larva.cover_shape	(absent)
@@ -6383,6 +6415,7 @@ fauna.founders.ripple-snail.larva.crowd_per_m2	(absent)
 fauna.founders.ripple-snail.larva.death_per_s	(absent)
 fauna.founders.ripple-snail.larva.emerge_body_fraction	(absent)
 fauna.founders.ripple-snail.larva.emerge_reserve_fraction	(absent)
+fauna.founders.ripple-snail.larva.field_patch_m	(absent)
 fauna.founders.ripple-snail.larva.foliage_yield	(absent)
 fauna.founders.ripple-snail.larva.founding_emerge_per_h	(absent)
 fauna.founders.ripple-snail.larva.founding_hosts	(absent)
@@ -6393,6 +6426,7 @@ fauna.founders.ripple-snail.larva.period_s	(absent)
 fauna.founders.ripple-snail.larva.starve_s	(absent)
 fauna.founders.ripple-snail.larva.step_s	(absent)
 fauna.founders.ripple-snail.larva.vaulttree_share	(absent)
+fauna.founders.ripple-snail.larva.vine_reach_m	(absent)
 fauna.founders.ripple-snail.larva.visible_count	(absent)
 fauna.founders.ripple-snail.larva_bite_half_stock	(absent)
 fauna.founders.ripple-snail.larva_sight_m	0.0
@@ -6982,6 +7016,7 @@ fauna.founders.seedporter.kick.origin_forward_fraction	(absent)
 fauna.founders.seedporter.kick.reach_m	(absent)
 fauna.founders.seedporter.kick.recovery_s	(absent)
 fauna.founders.seedporter.kick.windup_s	(absent)
+fauna.founders.seedporter.larva.any_leafy_host	(absent)
 fauna.founders.seedporter.larva.cohorts_max	(absent)
 fauna.founders.seedporter.larva.cover_full	(absent)
 fauna.founders.seedporter.larva.cover_shape	(absent)
@@ -6990,6 +7025,7 @@ fauna.founders.seedporter.larva.crowd_per_m2	(absent)
 fauna.founders.seedporter.larva.death_per_s	(absent)
 fauna.founders.seedporter.larva.emerge_body_fraction	(absent)
 fauna.founders.seedporter.larva.emerge_reserve_fraction	(absent)
+fauna.founders.seedporter.larva.field_patch_m	(absent)
 fauna.founders.seedporter.larva.foliage_yield	(absent)
 fauna.founders.seedporter.larva.founding_emerge_per_h	(absent)
 fauna.founders.seedporter.larva.founding_hosts	(absent)
@@ -7000,6 +7036,7 @@ fauna.founders.seedporter.larva.period_s	(absent)
 fauna.founders.seedporter.larva.starve_s	(absent)
 fauna.founders.seedporter.larva.step_s	(absent)
 fauna.founders.seedporter.larva.vaulttree_share	(absent)
+fauna.founders.seedporter.larva.vine_reach_m	(absent)
 fauna.founders.seedporter.larva.visible_count	(absent)
 fauna.founders.seedporter.larva_bite_half_stock	0.0005
 fauna.founders.seedporter.larva_sight_m	2.0
@@ -7589,6 +7626,7 @@ fauna.founders.skewgaze.kick.origin_forward_fraction	(absent)
 fauna.founders.skewgaze.kick.reach_m	(absent)
 fauna.founders.skewgaze.kick.recovery_s	(absent)
 fauna.founders.skewgaze.kick.windup_s	(absent)
+fauna.founders.skewgaze.larva.any_leafy_host	(absent)
 fauna.founders.skewgaze.larva.cohorts_max	(absent)
 fauna.founders.skewgaze.larva.cover_full	(absent)
 fauna.founders.skewgaze.larva.cover_shape	(absent)
@@ -7597,6 +7635,7 @@ fauna.founders.skewgaze.larva.crowd_per_m2	(absent)
 fauna.founders.skewgaze.larva.death_per_s	(absent)
 fauna.founders.skewgaze.larva.emerge_body_fraction	(absent)
 fauna.founders.skewgaze.larva.emerge_reserve_fraction	(absent)
+fauna.founders.skewgaze.larva.field_patch_m	(absent)
 fauna.founders.skewgaze.larva.foliage_yield	(absent)
 fauna.founders.skewgaze.larva.founding_emerge_per_h	(absent)
 fauna.founders.skewgaze.larva.founding_hosts	(absent)
@@ -7607,6 +7646,7 @@ fauna.founders.skewgaze.larva.period_s	(absent)
 fauna.founders.skewgaze.larva.starve_s	(absent)
 fauna.founders.skewgaze.larva.step_s	(absent)
 fauna.founders.skewgaze.larva.vaulttree_share	(absent)
+fauna.founders.skewgaze.larva.vine_reach_m	(absent)
 fauna.founders.skewgaze.larva.visible_count	(absent)
 fauna.founders.skewgaze.larva_bite_half_stock	(absent)
 fauna.founders.skewgaze.larva_sight_m	0.0
@@ -8116,12 +8156,43 @@ fauna.predation.wound_slow	0.5
 fauna.remains.collapsed_fraction	0.3
 fauna.remains.decay_every_s	2.0
 fauna.remains.spent_fraction	0.02
+fauna.rimling.band_max_m	4.0
+fauna.rimling.band_min_m	0.15
+fauna.rimling.cruise_height_m	0.8
+fauna.rimling.cruise_m_s	1.2
+fauna.rimling.death_per_s	0.0001
+fauna.rimling.drift_s	30.0
+fauna.rimling.eat_per_head_s	0.00000016666666666666668
 fauna.rimling.egg_cohorts_max	4
+fauna.rimling.egg_drown_per_s	0.0016
+fauna.rimling.egg_hatch_moisture	0.35
+fauna.rimling.egg_mature_s	720.0
 fauna.rimling.egg_step_s	10.0
+fauna.rimling.egg_viability_per_s	0.000024
+fauna.rimling.egg_viable_min	0.1
+fauna.rimling.eggs_per_head	1.0
+fauna.rimling.hatch_reach_m	0.5
+fauna.rimling.hop_s	252.0
+fauna.rimling.land_m	0.3
+fauna.rimling.lay_every_s	180.0
+fauna.rimling.lay_moisture_min	0.25
+fauna.rimling.lay_reserve_floor	0.25
+fauna.rimling.lift_leaf_s	360.0
+fauna.rimling.lure_draw_m	3.0
+fauna.rimling.lure_strike_m	0.3
+fauna.rimling.max_heads	500
+fauna.rimling.merge_heading_deg	60.0
+fauna.rimling.merge_m	1.0
 fauna.rimling.pod_age_bins	4
 fauna.rimling.pod_bin_m	2.0
 fauna.rimling.pod_move_s	0.25
 fauna.rimling.pod_step_s	2.0
+fauna.rimling.reserve_max	0.5
+fauna.rimling.row_hop_m	2.0
+fauna.rimling.sense_m	5.0
+fauna.rimling.split_min_heads	10
+fauna.rimling.split_ways	3
+fauna.rimling.starve_s	720.0
 fauna.route_clearance_m	0.0
 fauna.route_line_clearance_m	0.03
 fauna.scent.carrion_per_s	30.0

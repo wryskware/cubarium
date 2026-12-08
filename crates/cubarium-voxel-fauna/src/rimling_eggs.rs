@@ -11,13 +11,15 @@
 //! The bank also counts **rain episodes** ([`EggBank::note_rain`], from the fauna's weather read
 //! every tick), so a shower that starts and ends between two egg steps is never missed.
 //!
-//! Laying, hatching, drying and dying are the next package's: [`step`] is its hook, called on
-//! its clock from the births' serial lane, and does nothing yet.
+//! RS-RIMLING: a landed pod lays into the bank ([`lay`], from [`crate::pods`]); the bank's
+//! [`step`], on its clock from the births' serial lane, ages the eggs, kills the unviable and the
+//! drowned, and hatches mature eggs after a rain onto the nearest leafy host
+//! ([`crate::larva::hatch_onto`]).
 
 use std::collections::BTreeMap;
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{Flora, Site};
+use cubarium_voxel_flora::{Flora, Site, Taken};
 use serde::{Deserialize, Serialize};
 
 /// **One egg cohort** in a soil cell: `count` whole eggs holding `organic` matter in all, with
@@ -126,7 +128,173 @@ impl cubarium_voxel::memory::HeapBytes for EggBank {
     }
 }
 
-/// **The egg bank's step** (the next package's hook): run every
+/// **Eggs into the bank** (RS-RIMLING): `cohort` onto soil face `site`; while the face holds more
+/// than `most` cohorts the two oldest merge (eggs and every store added, age and viability by
+/// eggs, the later rain mark kept so a merge never readies eggs early).
+pub(crate) fn lay(bank: &mut EggBank, site: Site, cohort: EggCohort, most: u32) {
+    if cohort.count == 0 {
+        return;
+    }
+    let v = bank.at_mut(site);
+    v.push(cohort);
+    v.sort_by(|a, b| b.age_s.total_cmp(&a.age_s));
+    while v.len() > most.max(1) as usize {
+        let b = v.remove(1);
+        let a = &mut v[0];
+        let (na, nb) = (f64::from(a.count), f64::from(b.count));
+        let n = na + nb;
+        if n > 0.0 {
+            a.age_s = (a.age_s * na + b.age_s * nb) / n;
+            a.viability = (a.viability * na + b.viability * nb) / n;
+        }
+        a.count += b.count;
+        a.organic += b.organic;
+        a.mineral += b.mineral;
+        a.energy += b.energy;
+        a.dose += b.dose;
+        a.rain_mark = a.rain_mark.max(b.rain_mark);
+    }
+}
+
+/// **The egg bank's step** (RS-RIMLING; plan §2 "Soil eggs"): run every
 /// [`crate::pods::RimlingConfig::egg_step_s`] on its phase
-/// ([`cubarium_voxel::cadence::RIMLING_EGGS`]) from the births' serial lane. Nothing yet.
-pub(crate) fn step(_fauna: &mut crate::live::Cx<'_>, _view: &VoxelView<'_>, _flora: &mut Flora) {}
+/// ([`cubarium_voxel::cadence::RIMLING_EGGS`]) from the births' serial lane. Each face in order,
+/// each cohort:
+/// 1. **ages**, and loses viability at `egg_viability_per_s` (and `egg_drown_per_s` more under
+///    standing water); under `egg_viable_min` the cohort dies to litter on its face (drowned
+///    when under water, else aged); a face no longer solid loses its eggs to the litter below;
+/// 2. as it comes **of age** (`egg_mature_s`) it marks the rain episodes counted so far, less a
+///    rain falling now (so a continuing shower readies it once);
+/// 3. **hatches** once a rain has begun since that mark and its soil is moist (at least
+///    `egg_hatch_moisture`): onto the nearest leafy host within `hatch_reach_m`
+///    ([`crate::pods::hosts_near`]), as many eggs as a keyed draw at its viability gives, the
+///    rest dead to litter (unviable). With no host in reach it waits while viable. A rain that
+///    passed without moistening its soil leaves it waiting for the next.
+///
+/// Eggs pay no upkeep; they survive their host's death and dry spells.
+pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora) {
+    use crate::pods::{EGG_AGED, EGG_DROWNED, EGG_LOST, EGG_UNVIABLE};
+    if fauna.eggs.is_empty() {
+        return;
+    }
+    let cfg = fauna.config.rimling;
+    let lineage = crate::Founder::Rimling;
+    let t = fauna.config.founder(lineage).larva;
+    let inc = fauna.config.founder(lineage).core.reproduction.incubation_s;
+    let dt = cubarium_voxel::ticks_at_least_one(cfg.egg_step_s.max(cubarium_voxel::DT)) as f64 * cubarium_voxel::DT;
+    let tick = fauna.tick;
+    let (episodes, raining) = (fauna.eggs.rain_episodes, fauna.eggs.raining);
+    let c = view.config;
+    let v = c.voxel_m;
+    let sites: Vec<Site> = fauna.eggs.cells.keys().copied().collect();
+    for site in sites {
+        let Some(mut cohorts) = fauna.eggs.cells.remove(&site) else { continue };
+        let x = i64::from(site.x);
+        let inside = site.y < c.height && site.z < c.depth;
+        let solid = inside && view.is_solid(x, site.y, site.z);
+        let under_water = solid && view.standing_depth_m(x, site.y, site.z) > 0.0;
+        let moisture = if solid { crate::body::ground_moisture(view, x, site.y, site.z) } else { 0.0 };
+        let mut litter = Taken::default();
+        let add = |l: &mut Taken, cohort: &EggCohort, f: f64| {
+            l.organic += cohort.organic * f;
+            l.mineral += cohort.mineral * f;
+            l.energy += cohort.energy * f;
+        };
+        let mut kept = Vec::with_capacity(cohorts.len());
+        // The face gone (dug or eroded away): every egg to the litter on the support below.
+        let below = if solid {
+            Some(site)
+        } else {
+            let (x_m, z_m) = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
+            crate::flight::support_below(view, x_m, z_m, (f64::from(site.y) + 1.0) * v)
+        };
+        for mut e in cohorts.drain(..) {
+            let all = Taken { organic: e.organic, mineral: e.mineral, energy: e.energy };
+            if !solid {
+                add(&mut litter, &e, 1.0);
+                fauna.ledger_mut().rimling.eggs_died[EGG_LOST].add(f64::from(e.count), all);
+                continue;
+            }
+            let before = e.age_s;
+            e.age_s += dt;
+            let loss = cfg.egg_viability_per_s.max(0.0) + if under_water { cfg.egg_drown_per_s.max(0.0) } else { 0.0 };
+            e.viability = (e.viability * (-loss * dt).exp()).clamp(0.0, 1.0);
+            if e.viability < cfg.egg_viable_min {
+                add(&mut litter, &e, 1.0);
+                let cause = if under_water { EGG_DROWNED } else { EGG_AGED };
+                fauna.ledger_mut().rimling.eggs_died[cause].add(f64::from(e.count), all);
+                continue;
+            }
+            let mature = cfg.egg_mature_s.max(0.0);
+            if before < mature && e.age_s >= mature {
+                e.rain_mark = episodes.saturating_sub(u64::from(raining));
+            }
+            let ready = e.age_s >= mature && episodes > e.rain_mark;
+            if !ready {
+                kept.push(e);
+                continue;
+            }
+            if moisture < cfg.egg_hatch_moisture {
+                // A rain that did not moisten this soil: wait for the next.
+                if !raining {
+                    e.rain_mark = episodes;
+                }
+                kept.push(e);
+                continue;
+            }
+            // The nearest leafy host within reach.
+            let Some(table) = t else {
+                kept.push(e);
+                continue;
+            };
+            let target = {
+                let fv = flora.view();
+                let (x_m, z_m) = ((f64::from(site.x) + 0.5) * v, (f64::from(site.z) + 0.5) * v);
+                let mut work = 0u64;
+                let near = crate::pods::hosts_near(view, &fv, &cfg, &table, [x_m, crate::surface_m(site.y, v), z_m], cfg.hatch_reach_m, &mut work);
+                fauna.ledger_mut().rimling.work_candidates += work;
+                near.into_iter().find(|h| h.leaf > 0.0)
+            };
+            let Some(host) = target else {
+                kept.push(e);
+                continue;
+            };
+            let mut rng = cubarium_voxel::KeyedRng::keyed(crate::pods::DOMAIN_EGG_HATCH, site_key(site), tick, u64::from(e.count));
+            let heads = crate::pods::binomial(&mut rng, e.count, e.viability);
+            let f = f64::from(heads) / f64::from(e.count);
+            let hatched = Taken { organic: e.organic * f, mineral: e.mineral * f, energy: e.energy * f };
+            let dead = Taken { organic: e.organic - hatched.organic, mineral: e.mineral - hatched.mineral, energy: e.energy - hatched.energy };
+            if heads < e.count {
+                litter.organic += dead.organic;
+                litter.mineral += dead.mineral;
+                litter.energy += dead.energy;
+                fauna.ledger_mut().rimling.eggs_died[EGG_UNVIABLE].add(f64::from(e.count - heads), dead);
+            }
+            if heads > 0 {
+                let young = crate::larva::Cohort::hatched(f64::from(heads), hatched, inc, e.dose * f);
+                let fv = flora.view();
+                let placed = crate::larva::hatch_onto(fauna, &fv, lineage, host.host, host.site, host.anchor, young);
+                debug_assert!(placed, "the rimling has a larva table here");
+                fauna.ledger_mut().rimling.eggs_hatched.add(f64::from(heads), hatched);
+            }
+        }
+        if let Some(s) = below {
+            if litter.organic > 0.0 || litter.mineral > 0.0 || litter.energy > 0.0 {
+                fauna.ledger_mut().book_deposit(flora, s, cubarium_voxel_flora::DepositKind::Litter, litter);
+            }
+        } else if litter.organic > 0.0 || litter.mineral > 0.0 || litter.energy > 0.0 {
+            let l = fauna.ledger_mut();
+            l.removed_organic_out += litter.organic;
+            l.removed_mineral_out += litter.mineral;
+            l.removed_energy_out += litter.energy;
+        }
+        if !kept.is_empty() {
+            fauna.eggs.cells.insert(site, kept);
+        }
+    }
+}
+
+/// A soil face as a key for the keyed streams.
+fn site_key(s: Site) -> u64 {
+    (u64::from(s.x) << 42) ^ (u64::from(s.y) << 21) ^ u64::from(s.z)
+}

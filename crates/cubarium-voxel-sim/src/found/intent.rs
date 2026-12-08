@@ -475,6 +475,8 @@ pub fn freeze(world: &World, flora: &Flora, fauna: &Fauna, next_id: &mut u64) ->
         let at = match *host {
             cubarium_voxel_fauna::larva::LarvaHost::Stand(id) => flv.stands.iter().find(|s| s.id == id).map(|s| s.site),
             cubarium_voxel_fauna::larva::LarvaHost::Vine(id) => flv.cover.vine(id).map(|v| v.root),
+            // RS-RIMLING: a ground-cover patch, at its corner.
+            cubarium_voxel_fauna::larva::LarvaHost::Field { anchor, .. } => Some(anchor),
         };
         if let Some(at) = at {
             out.extras.push(Extra { id: take(), kind: "larvae".into(), face: face(at), more: BTreeMap::new() });

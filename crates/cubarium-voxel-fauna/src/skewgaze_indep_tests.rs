@@ -198,6 +198,7 @@ fn pod(fauna: &mut Fauna, count: u32, pos: (f64, f64, f64), state: PodState) -> 
         unfed_s: 0.0,
         lay_s: 0.0,
         dose: 0.0,
+        trip: Default::default(),
     };
     book_in(fauna, p.body + p.reserve, p.mineral, p.energy);
     fauna.pods_mut().add(p).expect("fixture: a pod")
