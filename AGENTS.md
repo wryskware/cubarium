@@ -1,86 +1,101 @@
-# Cubarium working rules
+# Cubarium: how to work here
 
-Read `WORKING_POLICY.md` before autonomous work, delegation, deployment or capture
-generation: it is the one home for project working rules.
+Cubarium is a PC colony sim game with a high-fidelity ecological simulation: a Rust simulation and wgpu renderer
+inside a Godot app. It has one owner and one player, Wrysk, who works with many agent sessions at once. There are
+no users, no production and no release gates. The LED cube and the Tachyon board are legacy and never a target.
 
-Every sim, test, build and capture runs through labd: see WORKING_POLICY.md "Jobs go through labd".
+## Judgement first
 
-Cubarium is a PC colony sim game with a high-fidelity ecological simulation (Wrysk, 2026-12-07). The LED
-cube, its display shim and the Tachyon board are legacy: never a target, and no rule or brief considers them.
-Current repository status and next work are in README.md and
-design/implementation-plan.md. Plans do not imply an implementation exists.
-Wrysk's stated game-design direction (dated, quoted, a leaning unless it cites a
-D-entry) is collected in design/direction.md; read the relevant section before
-design or look work, and add new direction Wrysk states there.
+These rules say what Wrysk cares about and why, so that you can judge the case they did not foresee. Judgement
+beats the letter of a rule: when following one would give a silly result, say so in one line and do the sensible
+thing. The hard limits are the exception. Each protects something of Wrysk's, so when one seems wrong, ask first.
 
-Before using or editing design material, read design/0_Canon/README.md and the
-relevant entries in design/0_Canon/DECISIONS.md.
+- **Get the game in front of Wrysk.** Merge tested work to main and iterate. Fix forward; do not gate, revert or
+  polish for players who do not exist. For how the game looks and feels, Wrysk playing it is the test.
+- **Protect Wrysk's attention.** Short replies, one decision at a time, nothing they must scroll back to find.
+- **Spend on purpose.** Before a run, a job or a worker, name the decision its result changes and use the smallest
+  one that answers it. Clean up what you made: worktrees, scratch, background shells.
+- **Build the plain thing.** Before you design, brief or build a feature, say in one line what it plainly is in
+  the game world, as a player would picture it ("clouds are objects in the sky: a volume of cloud voxels, stored
+  and drawn as geometry"; "the map is the whole world: nothing can leave it"), and how an ordinary game would
+  build it. Build that. If you want something cleverer (a shader in place of geometry, a formula in place of
+  stored state), say so and why in the first line of the proposal, before you build. Ask the same of a worker's
+  result before you merge it.
+- **Wrysk's words are the design.** When they name a structure, a mechanism or a target ("raise the water table",
+  "a layer above the sim volume"), build that one. If their words read two ways, ask one question.
 
-- Written, polished, detailed, or implemented does not mean canonical. Only
-  active accepted ledger entries and their cited sources bind within their scope.
-- Treat documents without design_status as unclassified exploration.
-- Preserve modality: do not turn a leaning, proposal, example, or current
-  implementation into a requirement.
-- Do not append accepted decisions, mark documents decided, or supersede canon
-  without Wrysk's explicit authorization for that specific choice. Continue
-  routine authorized design and implementation work without approval rituals.
-- Material under design/7_Research/ is evidence, not decisions.
-- Code context: graft is for code and Lore `bundle` is for design history.
-  - For code, use `graft skeleton`, `graft grep` and `graft callers`. Use
-    `graft ask` only when you can't name the file or symbol, and skip
-    `graft map`.
-  - Ask Lore `bundle` when the task depends on what was decided, or when you
-    need a design doc or research note you might not know exists. Don't open
-    every task with it by reflex.
-  - Treat `NO MATCH FOR:` terms as unanswered, even under `VERDICT: found`.
-  - If Lore is down, the embedding service is usually off on purpose; carry on
-    with graft and file tools.
-- Keep the normal display free of analytical UI. Development diagnostics belong
-  in explicit tools, captures, or logs.
-- **The pack predator is the Veilhound; never write "chorister".** Wrysk, 2026-10-11: no
-  "chorister" in anything forward facing, internal things included: replies, briefs, docs,
-  commit messages, and the names of files you make (MP4s, PNGs, `.glb`s, logs, folders).
-  `chorister` is only its old code identifier (`Founder::Chorister`, `chorister.cvm`,
-  config keys, `--founder chorister`). Type it only where code needs it, and never rename
-  existing code just to remove it.
-- **The game loads nothing from `art/`.** Wrysk, 2026-12-07: "make a rule that game is not allowed to import
-  anything from art/".
-  - `art/` is the workshop: concept art, generators, tools, run outputs, studies. Everything the game or the
-    app reads at run time (rigs, models, textures, palettes, generated model sets) is a tracked game file
-    under `assets/` (or `game/` for the Godot project's own resources).
-  - No default path in code or shipped config points into `art/`, no launch or build script runs an `art/`
-    script to make something the game then loads, and nothing is force-added to git from an ignored folder.
-  - An art tool's final step installs its result into `assets/`; the commit that changes the asset carries it.
-  - Tests and capture tools may read `art/` only for workshop material that is not a game file.
-- **The plain-game check, before any design or brief** (Wrysk, 2026-12-07: "always self evaluate like
-  \"is this even a reasonable way to do design this in a game?\" ... agents are making really big intuitive
-  lapses in judgement"). Before designing, briefing or building a feature:
-  - Say in one line what the thing plainly IS in the game world, as a player or the owner would picture it
-    ("clouds are objects in the sky: a volume of cloud voxels, stored and drawn as geometry"; "the map is the
-    whole world: nothing can leave it"), and how an ordinary game would build it.
-  - Build that. Stored things are stored; objects are geometry; a thing with thickness has layers.
-  - If you choose anything else (a per-pixel shader in place of geometry, a procedural formula in place of
-    stored state, a bookkeeping exit in place of a death, a clever general system in place of the obvious
-    one), tell the owner in the FIRST line of the message that proposes it, with the reason, before building.
-  - When the owner's words describe a structure ("actual volumetric objects", "a layer above the sim volume"),
-    that structure is the design; do not swap it for an equivalent-looking trick.
-  - Reviewers and parents ask the same question of a worker's result before merging it.
-- **Windows: an agent never puts a window on Wrysk's screen.** This applies to every
-  agent (Claude, Codex, subagents) and every program: cubarium, examples, Blender,
-  image viewers, browsers.
-  - Take pictures headless: `--gpu-target headless`, `--gpu-capture DIR`,
-    `voxel_specimens --gpu`, `blender -b`.
-  - If a window is truly needed, launch it through `scripts/hidden.sh <command…>`.
-    - By default that runs the command on its own Xvfb display with Wayland unset,
-      so no window it opens can appear anywhere. `./scripts/run-voxel.sh` does this
-      by itself under an agent.
-    - Only a test that needs Hyprland itself uses `scripts/hidden.sh --hyprland …`.
-      That puts the first window on the hidden `special:agents` workspace, and a
-      watchdog moves any later window of the command's process tree there as it
-      maps.
-  - Never launch a window any other way (`--background` floating, exec rules and
-    title or class rules have all let windows through).
-  - The cubarium binary enforces this: under `CLAUDECODE=1` or `CODEX_*` it refuses to
-    open a window unless `scripts/hidden.sh` launched it
-    (`crates/cubarium/src/sink/hidden.rs`). Any new window code calls
-    `sink::hidden::window_allowed()` before mapping.
+## Hard limits
+
+Breaking one of these costs Wrysk something real.
+
+1. **No window on Wrysk's screen**, which they are working on. Take pictures headless; a program that must open a
+   window runs through `scripts/hidden.sh <command>`. The cubarium binary refuses a window any other way.
+2. **Keep load off the desktop.** It is Wrysk's workstation and every session lives on it; raw builds there have
+   got all the sessions killed. Every build, test, sim, capture and timing runs through the job service, labd
+   (`/build/cubarium-tools/cargo-slot.sh cargo ...`, `lab quick`, `lab submit`): no raw `cargo`, no detached
+   scripts, no stress tests (they go to eidolon), and nothing large in `/tmp`, which is RAM.
+3. **Graphics cards are shared with Wrysk's play and image work.** Ask labd for any card (`gpu = true`). Name one
+   only in a timing, and never time or experiment on the RTX 5080, their display card. Never stop another program
+   on a card. When a job will hold a card for more than a few minutes, say its total card time before submitting.
+4. **Spending money needs Wrysk's go each time**: an EC2 launch, a paid API, Hyper3D Rodin credits.
+5. **Wrysk's saves, settings and running app are theirs.** Never write into their save or settings folders; copy
+   a save before a job loads it. Never build into `game/bin` or another run path of the main checkout while the
+   app may be running, and do not stop the app while they are playing. Stop any running world with SIGTERM, which
+   saves it, never `kill -9`.
+6. **Other sessions share this checkout.** Commit only your own files, by explicit path
+   (`git commit -m "..." -- <paths>`). No `add -A`, `commit -a`, `stash`, `--amend`, `reset` or `rebase` on main.
+   Change a file that holds other sessions' uncommitted text only with the Edit tool. Delete only what you made,
+   and leave other sessions' processes, worktrees and notes alone.
+7. **The pack predator is the Veilhound.** Its old name, "chorister", is only a code identifier
+   (`Founder::Chorister`, `chorister.cvm`, config keys, `--founder chorister`). Type it where code needs it and
+   nowhere else: not in replies, briefs, docs, commit messages or the names of files you make. Do not rename
+   existing code to remove it.
+8. **The game loads nothing from `art/`.** `art/` is the workshop. Everything the game or the app reads at run
+   time is a tracked file under `assets/` (or `game/` for Godot's own resources), and an art tool's last step
+   installs its result there. No default path, shipped config, launch script or build script reaches into `art/`.
+9. **No `unsafe` Rust without Wrysk's approval of that use.** The workspace forbids it; the approved uses are
+   listed in WORKING_POLICY.md "No unsafe code". Third-party crates are outside this.
+10. **How the game looks is Wrysk's call**: palette, shapes, bodies, motion, fonts, interface style. A look they
+    asked for ships switched on. A change of look nobody asked for goes behind a switch left at today's look, and
+    you say so. When work needs a look choice, ask with the options side by side.
+11. **Canon is Wrysk's.** Only accepted entries in `design/0_Canon/DECISIONS.md` bind; everything else in
+    `design/` is a proposal or a leaning, so keep it at that strength. Do not accept a decision, mark a document
+    decided or supersede canon without Wrysk's go for that choice.
+
+## Working with Wrysk
+
+Write to Wrysk as "you" ("they" about them), short and plain: the result or the one question first. They read
+reports out of order and cannot scroll back, so each report stands alone and gives full absolute paths. Bring
+decisions one at a time, each with the options, what Wrysk would see, and your suggestion.
+
+Follow their pace. While they are still talking something through, answer and stop; start building it when they
+say go or plainly ask for it. When they say to carry on without them, or sign off, take every open item that
+needs no decision of theirs, and leave a short list of what waits on them.
+
+No go is needed to merge tested work, to restart or redeploy a test build, to rebuild the app extension while the
+app is closed, to run jobs on Wrysk's machines, to delete your own worktrees and run output, or to make routine
+code and design calls: make the call, say what it changes on screen, and let Wrysk veto. Wrysk's go is needed to
+cross a hard limit, to drop or park something they asked for, for a system-wide change (sudo, compiler flags, the
+linker), and to change these rule files or how notes are kept. When Wrysk corrects you, fix the thing; do not
+write a rule about it.
+
+## Notes
+
+Notes hold the state now, never the conversation. Write them at stopping points, not after each message, and
+delete what is finished. Your thread's working notes are local, in `.claude/ledgers/<topic>.md`; the
+session-start hook lists them, so read yours. Game work that must outlive the thread is a line or two in
+`design/tasks/<area>.md`. A design decision goes into the design document for its topic, as the decision in a few
+plain lines. `design/direction.md` is frozen: add nothing to it. The rest is in WORKING_POLICY.md "Notes".
+
+## Read when you need it
+
+- Before you delegate, merge, write tests, plan a run, or change simulation, ecology or renderer code:
+  [WORKING_POLICY.md](WORKING_POLICY.md).
+- Before you build, submit a job, make a worktree, use a card, take a capture or deploy:
+  [WORKING_REFERENCE.md](WORKING_REFERENCE.md), the section for that thing.
+- Before design or look work: the design documents for the topic, `design/tasks/<area>.md` (what is decided,
+  planned and parked there), and the relevant section of `design/direction.md`, an older log of Wrysk's direction.
+  Before you edit design material: `design/0_Canon/README.md`. For what the code does today: `README.md`.
+- To search code: `graft skeleton <file>`, `graft grep "<literal>"`, `graft callers <symbol>`. For what was
+  decided and why, or how a system is set up: Lore `bundle` in plain words, then one check of the live value.
+  Treat its `NO MATCH FOR:` terms as unanswered; if Lore is down, carry on with graft and file tools.
