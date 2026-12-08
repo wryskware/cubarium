@@ -20,8 +20,8 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
 - The workbench's water carrier (maybe a yoke for two jugs). Wrysk 2026-12-07. Status: waits.
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
 - Colonist models at x32: base body with thin undergarments, clothes as generated layers, two builds (man, woman)
-  first, hair and beards own pieces, held items separate. Wrysk 2026-12-07. Status: not built; face method not
-  picked. Detail: design/colonist-pieces-plan-2026-12-07.md; checklist row 31.
+  first, hair and beards own pieces, held items separate. Wrysk 2026-12-07. Status: not built. Faces drawn on (A)
+  for now: Wrysk 2026-12-08, both methods look poor, A is easier; faces still need a better look. Detail: design/colonist-pieces-plan-2026-12-07.md; checklist row 31.
 
 ## Planned
 - Demo build order: 1 weather (merged 0ac1bdd3c), 2 cistern, 3 grill + cooking + spear/carrier + weak bare
