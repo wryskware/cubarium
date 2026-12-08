@@ -1691,6 +1691,8 @@ mod weather_periodic;
 mod dusk_light;
 // REAL-LIGHT: the real light's N·L and tone curve on the core's picture.
 mod real_light;
+// REAL-LIGHT-TESTS: the light model's switch on the core's picture (independent pass).
+mod real_light_indep;
 // DUSK-SHADOW-TESTS: the independent pass: shadow lengths to the horizon, a torus's copies.
 mod dusk_shadow_indep;
 

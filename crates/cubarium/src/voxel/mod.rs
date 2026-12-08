@@ -3317,6 +3317,9 @@ mod water_config_indep_tests;
 mod night_light_config_tests;
 #[cfg(test)]
 mod real_light_config_tests;
+/// REAL-LIGHT-TESTS: `[light] model` and the real light's knobs through `load_config`, independently.
+#[cfg(test)]
+mod real_light_config_indep_tests;
 /// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
 #[cfg(test)]
 mod night_light_config_independent;

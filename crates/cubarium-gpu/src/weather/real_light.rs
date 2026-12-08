@@ -224,3 +224,7 @@ use super::{luma, unit, NOON_ELEVATION_DEG};
 #[cfg(test)]
 #[path = "real_light_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "real_light_indep_tests.rs"]
+mod indep_tests;
