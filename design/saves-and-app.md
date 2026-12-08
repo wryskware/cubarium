@@ -20,11 +20,11 @@ re-founded when a layer cannot be read: `design/save-refound-plan-2026-12-08.md`
   one-off migration only where a grown test save must be forked, never maintained in the game.
 - **No loaders for stale worlds** (Wrysk marks this important: a pillar until much later, when there is a real
   cutoff). No code is kept for older world versions: "i do not want or ever need in-game loaders for stale world
-  versions." A one-off conversion is fine only as a cheap, disposable script; a change of timing founds new
-  worlds.
+  versions." A one-off conversion is fine only as a cheap, disposable script; the clock changes of
+  that time found new worlds.
 - **Settings take new defaults.** A save that holds a retired default takes the setting's new default, and maps
   made in the Map Editor do the same.
-- **Each save keeps its own picture**, shown behind loading and Continue: `design/ui/design-language.md`, "The
+- **Each save keeps its own picture**, shown behind loading, and maybe behind Continue: `design/ui/design-language.md`, "The
   save's own picture".
 
 ## Quitting
