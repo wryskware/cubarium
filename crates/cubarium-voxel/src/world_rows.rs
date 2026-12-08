@@ -278,6 +278,17 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(10.0, 120.0)
             .grade("C")
             .prov("decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days)"),
+        p("climate.rain_draw_s", "s of sim time", positive, "a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600))")
+            .search(5.0, 60.0)
+            .prov("placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw)"),
+        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off)")
+            .search(0.0, 1.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales)"),
+        p("climate.wet_trend_days", "world days", positive, "the wetness trend draws a new value this many world days apart and eases between them")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING)"),
         p("climate.dry_season_every_days", "world days", nonneg, "base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none)")
             .search(3.0, 20.0)
             .grade("C")
@@ -306,10 +317,23 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(1.0, 10.0)
             .grade("C")
             .prov("tuned (ECO-C2 working default)"),
-        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier inside a season (0: no natural rain)")
+        p("climate.dry_season_jitter_days", "world days", nonneg, "each dry season starts up to this many world days early or late, a seeded draw per cycle (held under 0.45 of the shortest wet spell and under the first's phase)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start \"should be somewhat hard to predict\")"),
+        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")
-            .prov("measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season)"),
+            .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)")
+            .retired(&[1.0]),
+        p("climate.dry_season_lead_days", "world days", nonneg, "the rain hazards ease from the wet level to dry_season_rain over this many world days before a dry season starts (0: a step)")
+            .search(0.0, 4.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: rain comes less often into the dry season, not a switch)"),
+        p("climate.dry_season_lag_days", "world days", nonneg, "the rain hazards ease back to the wet level over this many world days after a dry season ends (0: a step)")
+            .search(0.0, 3.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING)"),
         p("climate.dry_season_warm_c", "degC", Range::any(), "the air runs this much warmer inside a dry season (the Core's cooling is off)")
             .search(0.0, 6.0)
             .grade("C")

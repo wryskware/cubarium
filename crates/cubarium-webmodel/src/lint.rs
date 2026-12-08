@@ -360,7 +360,11 @@ pub struct ClockSummary {
     pub year_days: f64,
     pub year_s: f64,
     pub dry_season_enabled: bool,
+    /// The configured first-season knob, before the seed's shift.
     pub dry_season_phase_days: f64,
+    /// World day the first dry season starts in this world: `dry_season_phase_days` shifted
+    /// by the seed's draw, as the running world schedules it (WEATHER-TIMING).
+    pub dry_season_first_day: f64,
     pub dry_season_cycle0_wet_days: f64,
     pub dry_season_days: f64,
     pub dry_season_len_step_days: f64,
@@ -701,6 +705,10 @@ pub fn audit_resolved(
         year_s,
         dry_season_enabled: world.climate.dry_season,
         dry_season_phase_days: world.climate.dry_season_phase_days,
+        dry_season_first_day: world
+            .climate
+            .first_dry_season_day(&world.day, world.seed)
+            .unwrap_or(world.climate.dry_season_phase_days),
         dry_season_cycle0_wet_days: (world.climate.dry_season_every_days - world.climate.dry_season_len_days).max(0.0),
         dry_season_days: world.climate.dry_season_len_days,
         dry_season_len_step_days: world.climate.dry_season_len_step_days,
@@ -1628,8 +1636,8 @@ pub fn format_text(r: &AuditReport) -> String {
         out,
         "  Core dry cycle    : {} | 1st dry @ day {:.1} ({:.0} min), len {:.1} d ({:.0} min) | {}",
         dry_state,
-        c.dry_season_phase_days,
-        c.dry_season_phase_days * c.day_s / 60.0,
+        c.dry_season_first_day,
+        c.dry_season_first_day * c.day_s / 60.0,
         c.dry_season_days,
         c.dry_season_days * c.day_s / 60.0,
         prog
