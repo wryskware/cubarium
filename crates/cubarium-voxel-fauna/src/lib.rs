@@ -3043,6 +3043,8 @@ pub const COMMON_MASS_SCALE: f64 = 1.0;
 /// - Littershredder (`Blind`): 0.12 kg dry (0.0125 × 9.6)
 /// - Ripple-snail: 0.0466 kg dry (exact volume ratio of littershredder at 9.6×)
 /// - Bellwing: 0.003 kg dry (3 g dry)
+/// - Skewgaze: 0.024 kg dry (24 g dry, 80 g live)
+/// - Rimling: 0.0003 kg dry (0.3 g dry, about 1 g live; a counted lineage, no bodies)
 /// - Colony: 1.0 (placeholder already built in kg dry from `colony.worker_organic`)
 pub fn gut_mass_factor(founder: Founder) -> f64 {
     match founder {
@@ -3053,6 +3055,9 @@ pub fn gut_mass_factor(founder: Founder) -> f64 {
         Founder::Lanternjaw => 0.42 / 0.035,
         Founder::Blind | Founder::Capgnawer | Founder::RippleSnail => 0.12 / 0.0125,
         Founder::Bellwing => 0.003 / 0.001,
+        // RS-SEAMS: built from the bellwing's x1 table ([`crate::body::RIMLING_MASS_RATIO`],
+        // [`crate::body::SKEWGAZE_MASS_RATIO`]), shipped at its factor: 0.3 g and 24 g dry.
+        Founder::Rimling | Founder::Skewgaze => 0.003 / 0.001,
         Founder::Colony => 1.0,
     }
 }
@@ -8020,6 +8025,12 @@ impl live::Cx<'_> {
     /// A new body into the lane, keeping the id order (a newborn's id rises above every
     /// other, so in a tick it is a pending spawn).
     pub(crate) fn insert(&mut self, animal: Animal) {
+        // RS-SEAMS: no path makes a body of a counted lineage (the rimling).
+        debug_assert!(
+            animal.founder.is_none_or(|f| !self.config.founder(f).counted()),
+            "a counted lineage ({:?}) never has an animal body",
+            animal.founder
+        );
         self.animals.insert(animal);
     }
 }
@@ -9358,6 +9369,11 @@ impl live::Apply<'_> {
         // COLONY C1: a colony body exists only anchored to its host
         // ([`Fauna::introduce_colony`]); no walker's placement makes one.
         if founder == Some(Founder::Colony) {
+            return None;
+        }
+        // RS-SEAMS: a counted lineage (the rimling, [`Founding::Pods`]) never has a body; its
+        // eggs, young and pods are counts ([`rimling_eggs`], [`pods`]).
+        if founder.is_some_and(|f| self.config.founder(f).counted()) {
             return None;
         }
         let view = world.view();

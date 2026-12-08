@@ -893,6 +893,12 @@ pub fn heuristic(founder: Founder, teachers: TeacherConfig) -> Box<dyn Controlle
         // modules): it walks to the fruit it sees and picks it; a carcass under its hands is
         // food too. It never climbs a stem: the body has no glider, so a stem is a wall.
         Founder::Colonist => Box::new(FruitForager::for_founder(Founder::Colonist, teachers)),
+        // RS-SEAMS: a counted lineage has no body to drive; an empty script rests.
+        Founder::Rimling => Box::new(Scripted::new(Vec::new())),
+        // RS-SEAMS: the skewgaze's layout is the bellwing's (`Manifest::skewgaze`), so the
+        // hover-sip teacher reads its slots; its own steering over it is
+        // [`crate::skewgaze::steer_own`] (the next package fills both).
+        Founder::Skewgaze => Box::new(HoverSip::with_config(teachers)),
     }
 }
 

@@ -218,7 +218,9 @@ pub fn menu_of(founder: Founder) -> &'static Menu {
         | Founder::Capgnawer
         | Founder::RippleSnail
         | Founder::Bellwing
-        | Founder::Colonist => &PLAIN,
+        | Founder::Colonist
+        | Founder::Rimling
+        | Founder::Skewgaze => &PLAIN,
     }
 }
 

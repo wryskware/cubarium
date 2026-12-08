@@ -1608,7 +1608,7 @@ mod tests {
         let layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
         let terrain = World::new(cubarium_voxel::Config { seed: 5, ..cfg });
         let watch = Recorder { stop_after: Some(30), ..Recorder::default() };
-        let made = found_terrain(terrain, 5, &layers, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0], 3, &watch);
+        let made = found_terrain(terrain, 5, &layers, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 3, &watch);
         assert!(matches!(made, TerrainFounding::Cancelled));
         assert_eq!(watch.reports.get(), 30, "it stopped at the first refusal to go on");
         assert_eq!(watch.attempts.borrow().len(), 1);

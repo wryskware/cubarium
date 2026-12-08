@@ -105,7 +105,8 @@ pub fn level_of(f: Founder) -> Option<Level> {
         Founder::Blind => Level::Litter,
         Founder::RippleSnail => Level::Film,
         Founder::Lanternjaw | Founder::Chorister => Level::Hunter,
-        Founder::Colony | Founder::Colonist => return None,
+        // RS-SEAMS: the rimling and the skewgaze join the pyramid with their arrival package.
+        Founder::Colony | Founder::Colonist | Founder::Rimling | Founder::Skewgaze => return None,
     })
 }
 

@@ -797,7 +797,7 @@ fn a_readout_only_feeder_is_scored_by_nobody() {
     judge(&mut o, &s, true);
     assert!(o.readout && !o.met, "still judged for the readout: {o:?}");
     assert_eq!((o.shortfall, o.replenish_shortfall), (0.0, 0.0), "{o:?}");
-    let founded = vec![8, 8, 9, 6, 2, 8, 6, 4, 3, 0, 0];
+    let founded = vec![8, 8, 9, 6, 2, 8, 6, 4, 3, 0, 0, 0, 0];
     let mut bodies = vec![5usize; Founder::COUNT];
     bodies[Founder::Seedporter.index()] = 0;
     let eggs = vec![0usize; Founder::COUNT];
