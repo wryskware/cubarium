@@ -845,6 +845,13 @@ pub struct FounderPhysiology {
     /// bellwing's gain and fade; off (no pigment) for every other lineage.
     #[serde(default)]
     pub pigment: crate::pigment::PigmentUptake,
+    /// **THIRST-B: its adult water need**, m³ per world day ([`crate::wild_thirst`]): the water an
+    /// adult loses in a world day and must take back from food or by drinking; a growing body
+    /// needs it × `body / body_max`. Derived from the metabolic clock as upkeep is
+    /// ([`crate::wild_thirst::need_derived`]). 0: its food covers its water, and it carries no
+    /// thirst (every lineage but the frondgrazer, the loftstrider and the Veilhound).
+    #[serde(default)]
+    pub water_need_m3_per_day: f64,
 }
 
 /// A pack lineage's table ([`FounderPhysiology::pack`], roster R3; the chorister's numbers
@@ -2465,6 +2472,7 @@ impl FounderPhysiology {
         p.arrival_group = arrival_group_of(founder);
         p.arrival_effort = arrival_effort_of(founder);
         p.pigment = crate::pigment::uptake_derived(founder, clocks);
+        p.water_need_m3_per_day = crate::wild_thirst::need_derived(founder, clocks);
         p
     }
 
@@ -2630,6 +2638,7 @@ impl FounderPhysiology {
                 social: None,
                 temperament: crate::TemperamentTable::default(),
                 pigment: crate::pigment::PigmentUptake::default(),
+                water_need_m3_per_day: 0.0,
             }
             }
             Founder::Browser => {
@@ -2760,6 +2769,7 @@ impl FounderPhysiology {
                 social: None,
                 temperament: crate::TemperamentTable::default(),
                 pigment: crate::pigment::PigmentUptake::default(),
+                water_need_m3_per_day: 0.0,
             }
             }
             // The lanternjaw (`design/predation-and-flight-2026-09-28.md` §2.12): a slim
@@ -2918,6 +2928,7 @@ impl FounderPhysiology {
                 social: None,
                 temperament: crate::TemperamentTable::default(),
                 pigment: crate::pigment::PigmentUptake::default(),
+                water_need_m3_per_day: 0.0,
             }
             }
             // The capgnawer (roster R1, `design/handoffs/voxel-roster-2026-10-01.md`): the

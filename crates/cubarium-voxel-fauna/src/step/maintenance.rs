@@ -1116,6 +1116,15 @@ pub(crate) fn settle_full(fauna: &mut crate::live::Cx<'_>, i: usize) {
 
 /// Raw food into a body's stomach, booked swallowed, then the full event.
 pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken) {
+    swallow_cured(fauna, i, food, t, false);
+}
+
+/// [`swallow`], for leaf bitten off a stand or field cell that was **cured** when `cured`
+/// (THIRST-B: the water in what was swallowed is credited at the cured leaf's value,
+/// [`crate::wild_thirst::credit_food`]; any other food ignores it).
+pub(crate) fn swallow_cured(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken, cured: bool) {
+    // THIRST-B: the water in it, once, from the dry mass that entered the stomach.
+    crate::wild_thirst::credit_food(fauna, i, food, t.organic, cured);
     let p = &mut fauna.animals[i].stomach.pools[food.index()];
     p.organic += t.organic;
     p.mineral += t.mineral;

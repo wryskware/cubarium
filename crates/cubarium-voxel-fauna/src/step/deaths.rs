@@ -236,7 +236,8 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
         if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
             out.push(Fate::Dried(night, ashore));
         }
-        // CISTERN-2: a colonist's thirst, its own record only (`crate::thirst`).
+        // CISTERN-2: a colonist's thirst, its own record only (`crate::thirst`); THIRST-B: a
+        // wild drinker's, through the same call (`crate::wild_thirst`).
         crate::thirst::tick(config, day_s, a);
         if let Some(cause) = death_check(config, view, a) {
             out.push(Fate::Dies(cause));
@@ -254,6 +255,13 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
                         i += 1;
                     }
                     debug_assert_eq!(fauna.animals[i].id, id);
+                    // THIRST-B: a wild body dead of thirst, in its lineage's books.
+                    if cause == Departure::Desiccation
+                        && crate::wild_thirst::lethal(&fauna.config, &fauna.animals[i])
+                        && let Some(f) = fauna.animals[i].founder
+                    {
+                        fauna.ledger_mut().thirst.deaths[f.index()] += 1;
+                    }
                     dying.push((i, cause));
                 }
             }
@@ -309,6 +317,7 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
         Some(Departure::Drowned)
     } else if desiccated(config, a) || crate::thirst::lethal(config, a) {
         // CISTERN-2: a colonist dead of thirst is desiccated too: it died for want of water.
+        // THIRST-B: so is a wild drinker (`crate::thirst::lethal` sends it to `wild_thirst`).
         Some(Departure::Desiccation)
     } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
         Some(Departure::Aged)
