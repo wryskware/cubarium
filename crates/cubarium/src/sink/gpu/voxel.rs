@@ -108,6 +108,11 @@ mod veilhound_clips_tests;
 #[path = "skewgaze_draw_tests.rs"]
 mod skewgaze_draw_tests;
 
+/// RS-DRAW-TESTS: the skewgaze's rig, landing and perched mesh (independent pass).
+#[cfg(test)]
+#[path = "skewgaze_draw_indep_tests.rs"]
+mod skewgaze_draw_indep_tests;
+
 /// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
 #[cfg(test)]
 #[path = "veilhound_clips_indep_tests.rs"]

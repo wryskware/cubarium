@@ -1620,6 +1620,8 @@ mod particle_core;
 mod particles;
 // RS-DRAW: the rimling's swarms as dots.
 mod pod_dots;
+// RS-DRAW-TESTS: the swarms' dots (independent pass).
+mod pod_dots_indep;
 // RC-WATER's water (WATER-TESTS).
 mod water;
 
