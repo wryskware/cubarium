@@ -9722,6 +9722,11 @@ flora.wind_tries	4
 flora.wood_decomposition	0.00003472222222222222
 light.antialiasing	"smooth"
 light.camera_pitch_min_deg	-10.0
+light.exposure_adapt	0.75
+light.exposure_adapt_s	2.0
+light.exposure_key	1.600000023841858
+light.exposure_max	4.0
+light.exposure_min	0.25
 light.figure_sun_per_cube	false
 light.horizon	"curve-haze"
 light.horizon_band_m	32.0
@@ -9735,6 +9740,13 @@ light.night_ambient	0.3400000035762787
 light.night_direct	0.30000001192092896
 light.one_light_anchor	"face"
 light.one_light_full_px	0.800000011920929
+light.real_air.0	0.20000000298023224
+light.real_air.1	0.44999998807907104
+light.real_air.2	0.800000011920929
+light.real_balance	1.0
+light.real_sky	0.6000000238418579
+light.real_sky_scatter	0.029999999329447746
+light.real_sun	1.0
 light.shade_cap_plants_under_px	0.0
 light.shade_cap_texels	1
 light.shade_cap_under_px	1.0
@@ -9758,6 +9770,8 @@ light.taa_period	8
 light.taa_render_ratio	1.0
 light.taa_still_frames	64.0
 light.taa_zoom_limit	1.5
+light.tone_desaturate	0.15000000596046448
+light.tone_start	0.7599999904632568
 light.torus_haze_curve	2.0
 light.torus_haze_enabled	true
 light.torus_haze_ramp_worlds	1.0
@@ -9769,6 +9783,9 @@ light.vine_fine	true
 light.vine_fine_bytes	8388608
 light.vine_fine_quads	500000
 light.vine_fine_workers	4
+light.winter_sky_gain	1.0
+light.winter_span_deg	20.0
+light.winter_tint	0.4000000059604645
 map_life.checks_background_debounce_ms	1500
 map_life.checks_debounce_ms	250
 map_life.populate_tries	3
