@@ -133,7 +133,7 @@ pub struct Moved {
 }
 
 /// **A save's config with its retired defaults replaced by the current ones** (SAVE-DEFAULTS):
-/// every numeric knob of `cfg` whose value is one of its row's
+/// every numeric or Boolean knob of `cfg` whose value is one of its row's
 /// [`retired`](crate::registry::Row::retired) defaults, and differs from `base`'s value at the
 /// same path, takes `base`'s value; the knobs moved are returned in tree order.
 ///

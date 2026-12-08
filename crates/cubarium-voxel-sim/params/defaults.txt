@@ -183,6 +183,7 @@ fauna.founders.bellwing.defence.w_watch	1.5
 fauna.founders.bellwing.dispersal.at	"adult"
 fauna.founders.bellwing.dispersal.enabled	false
 fauna.founders.bellwing.dispersal.group_max	0
+fauna.founders.bellwing.drink_days_per_s	0.1
 fauna.founders.bellwing.drop.after_s	30.0
 fauna.founders.bellwing.drop.max_m	0.0
 fauna.founders.bellwing.drop.water_max_m	0.0
@@ -640,6 +641,7 @@ fauna.founders.bellwing.wade_height_fraction	0.25
 fauna.founders.bellwing.wake_hunger	0.9
 fauna.founders.bellwing.wall_climb_cost_factor	2.0
 fauna.founders.bellwing.water_margin_m	0.0
+fauna.founders.bellwing.water_need_m3_per_day	0.0
 fauna.founders.bellwing.yaw_cap_rad_per_s	2.0
 fauna.founders.bellwing.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.9, 0.45, 0.45
 fauna.founders.bellwing.young.arrive_m	0.0
@@ -793,6 +795,7 @@ fauna.founders.capgnawer.defence.w_watch	1.5
 fauna.founders.capgnawer.dispersal.at	"adult"
 fauna.founders.capgnawer.dispersal.enabled	false
 fauna.founders.capgnawer.dispersal.group_max	0
+fauna.founders.capgnawer.drink_days_per_s	0.1
 fauna.founders.capgnawer.drop.after_s	30.0
 fauna.founders.capgnawer.drop.max_m	1.0
 fauna.founders.capgnawer.drop.water_max_m	0.0
@@ -1250,6 +1253,7 @@ fauna.founders.capgnawer.wade_height_fraction	0.25
 fauna.founders.capgnawer.wake_hunger	0.9
 fauna.founders.capgnawer.wall_climb_cost_factor	2.0
 fauna.founders.capgnawer.water_margin_m	0.0
+fauna.founders.capgnawer.water_need_m3_per_day	0.0
 fauna.founders.capgnawer.yaw_cap_rad_per_s	2.0
 fauna.founders.capgnawer.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.capgnawer.young.arrive_m	0.0
@@ -1403,6 +1407,7 @@ fauna.founders.chorister.defence.w_watch	1.5
 fauna.founders.chorister.dispersal.at	"adult"
 fauna.founders.chorister.dispersal.enabled	false
 fauna.founders.chorister.dispersal.group_max	0
+fauna.founders.chorister.drink_days_per_s	0.1
 fauna.founders.chorister.drop.after_s	30.0
 fauna.founders.chorister.drop.max_m	3.0
 fauna.founders.chorister.drop.water_max_m	0.0
@@ -1860,6 +1865,7 @@ fauna.founders.chorister.wade_height_fraction	0.5
 fauna.founders.chorister.wake_hunger	0.9
 fauna.founders.chorister.wall_climb_cost_factor	2.0
 fauna.founders.chorister.water_margin_m	0.0
+fauna.founders.chorister.water_need_m3_per_day	0.0019
 fauna.founders.chorister.yaw_cap_rad_per_s	2.0
 fauna.founders.chorister.yield_by_food.*	0.5, 0.5, 0.82, 0.5, 0.5, 0.5, 0.5, 0.5
 fauna.founders.chorister.young.arrive_m	0.0
@@ -2013,6 +2019,7 @@ fauna.founders.colonist.defence.w_watch	1.5
 fauna.founders.colonist.dispersal.at	"adult"
 fauna.founders.colonist.dispersal.enabled	false
 fauna.founders.colonist.dispersal.group_max	0
+fauna.founders.colonist.drink_days_per_s	0.1
 fauna.founders.colonist.drop.after_s	30.0
 fauna.founders.colonist.drop.max_m	2.0
 fauna.founders.colonist.drop.water_max_m	3.0
@@ -2470,6 +2477,7 @@ fauna.founders.colonist.wade_height_fraction	0.5
 fauna.founders.colonist.wake_hunger	0.9
 fauna.founders.colonist.wall_climb_cost_factor	2.0
 fauna.founders.colonist.water_margin_m	0.0
+fauna.founders.colonist.water_need_m3_per_day	0.0
 fauna.founders.colonist.yaw_cap_rad_per_s	2.0
 fauna.founders.colonist.yield_by_food.*	0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.7, 0.45
 fauna.founders.colonist.young.arrive_m	0.0
@@ -2623,6 +2631,7 @@ fauna.founders.colony.defence.w_watch	1.5
 fauna.founders.colony.dispersal.at	"adult"
 fauna.founders.colony.dispersal.enabled	false
 fauna.founders.colony.dispersal.group_max	0
+fauna.founders.colony.drink_days_per_s	0.1
 fauna.founders.colony.drop.after_s	30.0
 fauna.founders.colony.drop.max_m	0.0
 fauna.founders.colony.drop.water_max_m	0.0
@@ -3080,6 +3089,7 @@ fauna.founders.colony.wade_height_fraction	0.25
 fauna.founders.colony.wake_hunger	0.9
 fauna.founders.colony.wall_climb_cost_factor	2.0
 fauna.founders.colony.water_margin_m	0.0
+fauna.founders.colony.water_need_m3_per_day	0.0
 fauna.founders.colony.yaw_cap_rad_per_s	2.0
 fauna.founders.colony.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.colony.young.arrive_m	0.0
@@ -3233,6 +3243,7 @@ fauna.founders.frondgrazer.defence.w_watch	1.5
 fauna.founders.frondgrazer.dispersal.at	"adult"
 fauna.founders.frondgrazer.dispersal.enabled	false
 fauna.founders.frondgrazer.dispersal.group_max	0
+fauna.founders.frondgrazer.drink_days_per_s	0.1
 fauna.founders.frondgrazer.drop.after_s	30.0
 fauna.founders.frondgrazer.drop.max_m	1.1
 fauna.founders.frondgrazer.drop.water_max_m	0.0
@@ -3690,6 +3701,7 @@ fauna.founders.frondgrazer.wade_height_fraction	0.5
 fauna.founders.frondgrazer.wake_hunger	0.9
 fauna.founders.frondgrazer.wall_climb_cost_factor	2.0
 fauna.founders.frondgrazer.water_margin_m	0.0
+fauna.founders.frondgrazer.water_need_m3_per_day	0.0017
 fauna.founders.frondgrazer.yaw_cap_rad_per_s	2.0
 fauna.founders.frondgrazer.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45
 fauna.founders.frondgrazer.young.arrive_m	0.0
@@ -3843,6 +3855,7 @@ fauna.founders.lanternjaw.defence.w_watch	1.5
 fauna.founders.lanternjaw.dispersal.at	"adult"
 fauna.founders.lanternjaw.dispersal.enabled	false
 fauna.founders.lanternjaw.dispersal.group_max	0
+fauna.founders.lanternjaw.drink_days_per_s	0.1
 fauna.founders.lanternjaw.drop.after_s	30.0
 fauna.founders.lanternjaw.drop.max_m	1.8
 fauna.founders.lanternjaw.drop.water_max_m	0.0
@@ -4300,6 +4313,7 @@ fauna.founders.lanternjaw.wade_height_fraction	0.5
 fauna.founders.lanternjaw.wake_hunger	0.9
 fauna.founders.lanternjaw.wall_climb_cost_factor	2.0
 fauna.founders.lanternjaw.water_margin_m	0.0
+fauna.founders.lanternjaw.water_need_m3_per_day	0.0
 fauna.founders.lanternjaw.yaw_cap_rad_per_s	2.0
 fauna.founders.lanternjaw.yield_by_food.*	0.6, 0.6, 0.75, 0.6, 0.6, 0.6, 0.6, 0.6
 fauna.founders.lanternjaw.young.arrive_m	0.0
@@ -4453,6 +4467,7 @@ fauna.founders.littershredder.defence.w_watch	1.5
 fauna.founders.littershredder.dispersal.at	"adult"
 fauna.founders.littershredder.dispersal.enabled	false
 fauna.founders.littershredder.dispersal.group_max	0
+fauna.founders.littershredder.drink_days_per_s	0.1
 fauna.founders.littershredder.drop.after_s	30.0
 fauna.founders.littershredder.drop.max_m	1.0
 fauna.founders.littershredder.drop.water_max_m	0.0
@@ -4910,6 +4925,7 @@ fauna.founders.littershredder.wade_height_fraction	0.25
 fauna.founders.littershredder.wake_hunger	0.9
 fauna.founders.littershredder.wall_climb_cost_factor	2.0
 fauna.founders.littershredder.water_margin_m	0.0
+fauna.founders.littershredder.water_need_m3_per_day	0.0
 fauna.founders.littershredder.yaw_cap_rad_per_s	2.0
 fauna.founders.littershredder.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.littershredder.young.arrive_m	0.0
@@ -5063,6 +5079,7 @@ fauna.founders.loftstrider.defence.w_watch	1.5
 fauna.founders.loftstrider.dispersal.at	"adult"
 fauna.founders.loftstrider.dispersal.enabled	false
 fauna.founders.loftstrider.dispersal.group_max	0
+fauna.founders.loftstrider.drink_days_per_s	0.1
 fauna.founders.loftstrider.drop.after_s	30.0
 fauna.founders.loftstrider.drop.max_m	2.0
 fauna.founders.loftstrider.drop.water_max_m	0.0
@@ -5520,6 +5537,7 @@ fauna.founders.loftstrider.wade_height_fraction	0.25
 fauna.founders.loftstrider.wake_hunger	0.9
 fauna.founders.loftstrider.wall_climb_cost_factor	2.0
 fauna.founders.loftstrider.water_margin_m	0.0
+fauna.founders.loftstrider.water_need_m3_per_day	0.0076
 fauna.founders.loftstrider.yaw_cap_rad_per_s	2.0
 fauna.founders.loftstrider.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45
 fauna.founders.loftstrider.young.arrive_m	1.5
@@ -5673,6 +5691,7 @@ fauna.founders.rimling.defence.w_watch	1.5
 fauna.founders.rimling.dispersal.at	"adult"
 fauna.founders.rimling.dispersal.enabled	false
 fauna.founders.rimling.dispersal.group_max	0
+fauna.founders.rimling.drink_days_per_s	0.1
 fauna.founders.rimling.drop.after_s	30.0
 fauna.founders.rimling.drop.max_m	0.0
 fauna.founders.rimling.drop.water_max_m	0.0
@@ -6130,6 +6149,7 @@ fauna.founders.rimling.wade_height_fraction	0.25
 fauna.founders.rimling.wake_hunger	0.9
 fauna.founders.rimling.wall_climb_cost_factor	2.0
 fauna.founders.rimling.water_margin_m	0.0
+fauna.founders.rimling.water_need_m3_per_day	0.0
 fauna.founders.rimling.yaw_cap_rad_per_s	2.0
 fauna.founders.rimling.yield_by_food.*	0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45, 0.45
 fauna.founders.rimling.young.arrive_m	0.0
@@ -6283,6 +6303,7 @@ fauna.founders.ripple-snail.defence.w_watch	1.5
 fauna.founders.ripple-snail.dispersal.at	"adult"
 fauna.founders.ripple-snail.dispersal.enabled	false
 fauna.founders.ripple-snail.dispersal.group_max	0
+fauna.founders.ripple-snail.drink_days_per_s	0.1
 fauna.founders.ripple-snail.drop.after_s	30.0
 fauna.founders.ripple-snail.drop.max_m	0.0
 fauna.founders.ripple-snail.drop.water_max_m	0.0
@@ -6740,6 +6761,7 @@ fauna.founders.ripple-snail.wade_height_fraction	0.25
 fauna.founders.ripple-snail.wake_hunger	0.9
 fauna.founders.ripple-snail.wall_climb_cost_factor	2.0
 fauna.founders.ripple-snail.water_margin_m	0.25
+fauna.founders.ripple-snail.water_need_m3_per_day	0.0
 fauna.founders.ripple-snail.yaw_cap_rad_per_s	2.0
 fauna.founders.ripple-snail.yield_by_food.*	0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
 fauna.founders.ripple-snail.young.arrive_m	0.0
@@ -6893,6 +6915,7 @@ fauna.founders.seedporter.defence.w_watch	1.5
 fauna.founders.seedporter.dispersal.at	"adult"
 fauna.founders.seedporter.dispersal.enabled	false
 fauna.founders.seedporter.dispersal.group_max	0
+fauna.founders.seedporter.drink_days_per_s	0.1
 fauna.founders.seedporter.drop.after_s	30.0
 fauna.founders.seedporter.drop.max_m	1.6
 fauna.founders.seedporter.drop.water_max_m	4.0
@@ -7350,6 +7373,7 @@ fauna.founders.seedporter.wade_height_fraction	0.5
 fauna.founders.seedporter.wake_hunger	0.9
 fauna.founders.seedporter.wall_climb_cost_factor	2.0
 fauna.founders.seedporter.water_margin_m	0.0
+fauna.founders.seedporter.water_need_m3_per_day	0.0
 fauna.founders.seedporter.yaw_cap_rad_per_s	2.0
 fauna.founders.seedporter.yield_by_food.*	0.45, 0.45, 0.75, 0.45, 0.45, 0.45, 0.65, 0.75
 fauna.founders.seedporter.young.arrive_m	0.5
@@ -7503,6 +7527,7 @@ fauna.founders.skewgaze.defence.w_watch	1.5
 fauna.founders.skewgaze.dispersal.at	"adult"
 fauna.founders.skewgaze.dispersal.enabled	false
 fauna.founders.skewgaze.dispersal.group_max	0
+fauna.founders.skewgaze.drink_days_per_s	0.1
 fauna.founders.skewgaze.drop.after_s	30.0
 fauna.founders.skewgaze.drop.max_m	0.0
 fauna.founders.skewgaze.drop.water_max_m	0.0
@@ -7960,6 +7985,7 @@ fauna.founders.skewgaze.wade_height_fraction	0.25
 fauna.founders.skewgaze.wake_hunger	0.9
 fauna.founders.skewgaze.wall_climb_cost_factor	2.0
 fauna.founders.skewgaze.water_margin_m	0.0
+fauna.founders.skewgaze.water_need_m3_per_day	0.0
 fauna.founders.skewgaze.yaw_cap_rad_per_s	2.0
 fauna.founders.skewgaze.yield_by_food.*	0.45, 0.45, 0.8, 0.45, 0.45, 0.45, 0.65, 0.8
 fauna.founders.skewgaze.young.arrive_m	0.0
@@ -8106,8 +8132,10 @@ fauna.light.visit_m	0.25
 fauna.light.visit_s	3.0
 fauna.lineage_body_ceiling	2500
 fauna.maps.bloom_block_m	1.0
+fauna.maps.drink_work_per_tick	32768
 fauna.maps.forage_block_m	1.0
 fauna.maps.forage_safety_refresh_s	10.0
+fauna.maps.min_drink_depth_m	0.005
 fauna.maps.water_film_every_s	2.0
 fauna.parasite_attach_radius_m	0.3
 fauna.parasite_detach_body_fraction	0.09
@@ -8436,6 +8464,20 @@ fauna.teachers.wander_turn	0.8
 fauna.teachers.wander_turn_samples_max	4
 fauna.teachers.wander_turn_samples_min	1
 fauna.teachers.way_on_m	4.0
+fauna.wild_thirst.food_water.caps	5.5
+fauna.wild_thirst.food_water.cured_leaf	0.25
+fauna.wild_thirst.food_water.film	5.5
+fauna.wild_thirst.food_water.fruit	4.0
+fauna.wild_thirst.food_water.leaf	2.0
+fauna.wild_thirst.food_water.litter	1.0
+fauna.wild_thirst.food_water.nectar	4.0
+fauna.wild_thirst.food_water.prey	2.33
+fauna.wild_thirst.lethal_days	2.5
+fauna.wild_thirst.on	true
+fauna.wild_thirst.seek_days	0.5
+fauna.wild_thirst.stop_days	0.05
+fauna.wild_thirst.weak_days	1.0
+fauna.wild_thirst.weak_slow	0.5
 flora.bloomcrown.alive_min	0.00076
 flora.bloomcrown.alpha	2.0
 flora.bloomcrown.assimilation	0.015062655026371182

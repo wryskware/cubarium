@@ -109,6 +109,7 @@ pub(crate) fn controllers(
     });
     cubarium_voxel::voxel_seq!(spots, "windows.due_and_flags");
     let animals: &[Animal] = bodies.roster();
+    let seen = bodies.frozen(fauna);
     let due: Vec<usize> = animals
         .iter()
         .enumerate()
@@ -120,7 +121,8 @@ pub(crate) fn controllers(
             // A rider has no controller of its own while it rides (parasite §2).
             a.state != State::Asleep
                 && a.attached.is_none()
-                && a.age_ticks % founder.manifest().cadence_ticks() == 0
+                && (a.age_ticks % founder.manifest().cadence_ticks() == 0
+                    || (a.drink_goal.is_some() && crate::vigil::pressing_since(&seen, a, fauna.tick, view)))
                 // BRAIN-NEXT: a dry-run copy samples only its dry bodies.
                 && only.is_none_or(|o| o.contains(&a.id))
         })

@@ -865,7 +865,10 @@ fn circadian_before(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a:
         && c.clock_on
         && c.daylight >= life.day_line
         && (phys.active.reads_face_light() || (shade && dark_face));
-    let free = a.alert_ticks == 0
+    let at_drink = a.drinking && a.state != State::Asleep
+        && matches!(a.drink_goal, Some(crate::maps::drinking::DrinkRoute::Drink { .. }));
+    let free = !at_drink && !crate::wild_thirst::weak(&core.config, a)
+        && a.alert_ticks == 0
         && a.mobility.climb.is_none()
         && a.mobility.mode != crate::MobilityMode::Fly
         // A glider (F3) sleeps only perched.
@@ -979,6 +982,7 @@ fn circadian_after(core: &(impl crate::live::AsSee + ?Sized), c: &Clock<'_>, a: 
         Some(reason) => {
             if a.state != State::Asleep {
                 a.state = State::Asleep;
+                a.drink_goal = None;
                 a.founder_state.held = Actions::REST;
                 a.founder_state.lure = 0.0;
                 a.founder_state.lift = 0.0;
@@ -1116,6 +1120,15 @@ pub(crate) fn settle_full(fauna: &mut crate::live::Cx<'_>, i: usize) {
 
 /// Raw food into a body's stomach, booked swallowed, then the full event.
 pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken) {
+    swallow_cured(fauna, i, food, t, false);
+}
+
+/// [`swallow`], for leaf bitten off a stand or field cell that was **cured** when `cured`
+/// (THIRST-B: the water in what was swallowed is credited at the cured leaf's value,
+/// [`crate::wild_thirst::credit_food`]; any other food ignores it).
+pub(crate) fn swallow_cured(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: Taken, cured: bool) {
+    // THIRST-B: the water in it, once, from the dry mass that entered the stomach.
+    crate::wild_thirst::credit_food(fauna, i, food, t.organic, cured);
     let p = &mut fauna.animals[i].stomach.pools[food.index()];
     p.organic += t.organic;
     p.mineral += t.mineral;
@@ -1132,6 +1145,9 @@ pub(crate) fn swallow(fauna: &mut crate::live::Cx<'_>, i: usize, food: Food, t: 
     }
     if let (Some(f), Some(cadence)) = (founder, cadence) {
         l.swallowed_by_founder[f.index()] += t.organic;
+        if cured && food == Food::Foliage {
+            l.cured_leaf_eaten_by_founder[f.index()] += t.organic;
+        }
         // A bite covers its controller interval: the balance measures' eating ticks.
         l.eating_ticks_by_founder[f.index()] += cadence;
     }

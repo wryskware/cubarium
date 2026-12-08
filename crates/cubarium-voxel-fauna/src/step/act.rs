@@ -1084,6 +1084,14 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
             a.age_ticks % founder.manifest().cadence_ticks() == 0,
         )
     };
+    // A decision chooses just one water-map edge. Stop when the feet enter its face,
+    // and keep the mouth aimed at the water between decisions at the bank.
+    if let Some(goal) = o.me.drink_goal {
+        held = match goal {
+            crate::maps::drinking::DrinkRoute::Walk { next, .. } if o.me.site == next => Actions::REST,
+            _ => crate::wild_thirst::steer_to(&o.me, view, goal),
+        };
+    }
     // YOUNG-ROAM: a young body walks and runs at its own length's pace.
     let manifest = o.config.body_manifest(founder, o.me.body);
     let phys = *o.config.founder(founder);
@@ -1120,7 +1128,8 @@ pub(super) fn founder_motion(o: &mut Own<'_>, view: &VoxelView<'_>) -> Tail {
         let pc = &o.config.predation;
         let a = &o.me;
         let mut slow = (1.0 - pc.wound_slow * a.wound).clamp(0.0, 1.0);
-        // CISTERN-2: a colonist long without water is slower (`crate::thirst`).
+        // CISTERN-2: a colonist long without water is slower (`crate::thirst`); THIRST-B: a wild
+        // drinker too (`crate::wild_thirst`, through the same call).
         slow *= crate::thirst::speed_factor(&o.config, a);
         if a.strike.is_some_and(|s| s.phase == StrikePhase::Recovery) {
             slow *= pc.recovery_speed;
@@ -2523,6 +2532,7 @@ pub(super) fn wound(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, prey: u6
     let (mut core, animals) = fauna.split();
     let a = &mut animals[j];
     if harmed {
+        a.drink_goal = None;
         a.wound += damage;
     }
     if a.state == State::Asleep {
@@ -2702,7 +2712,7 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
             if let Some(prey) = a.founder {
                 fauna.ledger_mut().eaten_carrion_by_founder_prey[f.index()][prey.index()] += taken.organic;
             }
-            let taken = ingest_bite(fauna, i, flora, Food::Carrion, taken);
+            let taken = ingest_bite(fauna, i, flora, Food::Carrion, taken, false);
             fauna.ledger_mut().eaten_carrion_by_founder[f.index()] += taken.organic;
         }
     }
@@ -3048,8 +3058,9 @@ pub(super) fn back_off_face(
     a.state = State::Walking;
 }
 
-/// The shared raw-food ingestion path for normal bites and groomed prey.
-pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut Flora, food: Food, taken: Taken) -> Taken {
+/// The shared raw-food ingestion path for normal bites and groomed prey. `cured`: leaf off a
+/// cured stand or field cell (THIRST-B, [`swallow_cured`]).
+pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut Flora, food: Food, taken: Taken, cured: bool) -> Taken {
     let founder = fauna.animals[i].founder.expect("a feeding founder");
     fauna.ledger_mut().eaten_by_founder_food[founder.index()][food.index()] += taken.organic;
     // The sloppy feeder (roster R1): `bite_spill_fraction` of what the plant layer gave
@@ -3074,7 +3085,7 @@ pub(super) fn ingest_bite(fauna: &mut crate::live::Cx<'_>, i: usize, flora: &mut
     };
     fauna.ledger_mut().bites_by_founder[founder.index()] += 1;
     fauna.ledger_mut().bites_by_founder_food[founder.index()][food.index()] += 1;
-    swallow(fauna, i, food, taken);
+    swallow_cured(fauna, i, food, taken, cured);
     taken
 }
 
@@ -3180,6 +3191,9 @@ pub(super) struct BiteSearch {
     carcass_of: Option<(usize, Site)>,
     bitten: Option<Site>,
     host_before: Option<(u64, f64)>,
+    /// THIRST-B: the bitten leaf's stand or field cell was cured (drought-dormant straw), read
+    /// before the withdrawal ([`crate::wild_thirst`]). False for every other meal.
+    cured: bool,
 }
 
 /// [`founder_feed`]'s search: which food is at the mouth over `cols` and the bite this body
@@ -3258,6 +3272,7 @@ pub(super) fn bite_search(
             carcass_of: None,
             bitten: None,
             host_before: None,
+            cured: false,
         });
     }
     // The mouth's own cell range, handed to the plant layer: a foliage bite comes out
@@ -3297,7 +3312,15 @@ pub(super) fn bite_search(
         }
         _ => None,
     };
-    Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite: false, layers, plant, carcass_of, bitten, host_before })
+    // THIRST-B / THIRST-A: whether the leaf is cured straw, read before the bite can take the
+    // last of it (always read so `cured_leaf_eaten_by_founder` books thirst-off control runs too;
+    // `wild_thirst::credit_food` still gates on `wild_thirst.on`).
+    let cured = match meal {
+        body::Meal::Stand { root, place, food: Food::Foliage } => fv.stand_in(root, place).is_some_and(|s| s.cured),
+        body::Meal::Field { cell, species } => fv.field.cell_at(cell).and_then(|c| c.stock(species)).is_some_and(|s| s.cured),
+        _ => false,
+    };
+    Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite: false, layers, plant, carcass_of, bitten, host_before, cured })
 }
 
 /// [`founder_feed`]'s withdrawal and books, from its search: the patch's offer noted, then
@@ -3316,7 +3339,7 @@ pub(super) fn bite_take(
     found: Option<BiteSearch>,
     fragment: Option<(usize, Vec<u32>)>,
 ) -> bool {
-    let Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite, layers, plant, carcass_of, bitten, host_before }) = found else {
+    let Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite, layers, plant, carcass_of, bitten, host_before, cured }) = found else {
         return false;
     };
     let founder = fauna.animals[i].founder.expect("a founder body");
@@ -3426,7 +3449,7 @@ pub(super) fn bite_take(
     }
     #[cfg(feature = "profile")]
     let ingest = ap::nested(Stage::Ingest);
-    let taken = ingest_bite(fauna, i, flora, food, taken);
+    let taken = ingest_bite(fauna, i, flora, food, taken, cured);
     #[cfg(feature = "profile")]
     drop(ingest);
     if let Some(plant) = plant {

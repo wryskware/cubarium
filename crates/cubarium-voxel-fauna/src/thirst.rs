@@ -10,7 +10,9 @@
 //! slows ([`speed_factor`], with the wound's slowing in the act); at `lethal_days` it dies
 //! ([`lethal`], [`crate::Departure::Desiccation`]).
 //!
-//! Every other lineage (and an anchored colony body) has no thirst: its clock stays at 0.
+//! Every other lineage (and an anchored colony body) has no colonist's thirst. THIRST-B: [`tick`],
+//! [`lethal`] and [`speed_factor`] send a body that is not a colonist to the wild thirst
+//! ([`crate::wild_thirst`]); [`applies`], [`days`] and [`need_m3_per_day`] stay the colonist's.
 
 use crate::{Animal, FaunaConfig, Founder};
 
@@ -29,6 +31,9 @@ pub fn day_s(view: &cubarium_voxel::VoxelView<'_>) -> f64 {
 /// **One tick of thirst** on body `me`'s own record: `drink_m3_per_day / day_s × DT` more short
 /// of water. Nothing for a body without thirst.
 pub fn tick(config: &FaunaConfig, day_s: f64, me: &mut Animal) {
+    if me.founder != Some(Founder::Colonist) {
+        return crate::wild_thirst::tick(config, day_s, me);
+    }
     if !applies(config, me) {
         return;
     }
@@ -45,12 +50,18 @@ pub fn days(config: &FaunaConfig, a: &Animal) -> f64 {
 
 /// Whether body `a` has gone so long without water that it dies (`lethal_days` of need short).
 pub fn lethal(config: &FaunaConfig, a: &Animal) -> bool {
+    if a.founder != Some(Founder::Colonist) {
+        return crate::wild_thirst::lethal(config, a);
+    }
     applies(config, a) && days(config, a) >= config.settlement.thirst.lethal_days
 }
 
 /// The share of its speed body `a`'s thirst leaves it ([`crate::ThirstKnobs::speed_factor`]); 1
 /// for a body without thirst.
 pub fn speed_factor(config: &FaunaConfig, a: &Animal) -> f64 {
+    if a.founder != Some(Founder::Colonist) {
+        return crate::wild_thirst::speed_factor(config, a);
+    }
     if applies(config, a) { config.settlement.thirst.speed_factor(days(config, a)) } else { 1.0 }
 }
 

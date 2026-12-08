@@ -390,6 +390,7 @@ fn with_an_ample_ration_every_pup_of_the_litter_is_fed_through_a_night() {
         p.pup_starves_on_empty = true;
         p.independence_age_s = 10.0 * night_s;
     }));
+    fauna.config_mut().wild_thirst.on = false; // The adult giver stands at a dry den for five world days.
     fauna.set_births_enabled(false);
     let (pack, adults) = pack_at_den(&mut fauna, &world, 1);
     let pups = litter(&mut fauna, &world, pack, 4);
