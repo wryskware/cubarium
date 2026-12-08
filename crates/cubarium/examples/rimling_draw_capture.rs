@@ -64,7 +64,7 @@ fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Sim> {
     params.world.day.start_hour = 10.0;
     let prepared = cubarium_session::prepare_new(&params, &cubarium_session::WorldSpec { seed: Some(61), ..Default::default() })?;
     let (world, flora, mut fauna) = (prepared.world, prepared.flora, prepared.fauna);
-    let plan = cubarium_voxel_fauna::pods::RimlingFounding { near: None, egg_cells: 0, eggs_per_cell: 0, young_hosts: 0, young_per_host: 0.0, pods: 8, heads_per_pod: 40 };
+    let plan = cubarium_voxel_fauna::pods::RimlingFounding { near: None, require_damp_soil: false, head_limit: 0, egg_cells: 0, eggs_per_cell: 0, young_hosts: 0, young_per_host: 0.0, pods: 8, heads_per_pod: 40 };
     let founded = fauna.found_rimlings(&world, &flora, &plan);
     let c = world.config().clone();
     let (cx, cz) = (0.5 * f64::from(c.width) * c.voxel_m, 0.5 * f64::from(c.depth) * c.voxel_m);
