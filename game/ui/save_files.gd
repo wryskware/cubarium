@@ -1,6 +1,7 @@
 extends RefCounted
 ## **A save's file work, off the app's thread** (APP-SAVE-STALL): putting a finished save in
-## its slot, writing a thumbnail, deleting a folder, reading the slots' thumbnails. Each job
+## its slot, writing a thumbnail (and the save's backdrop), deleting a folder, reading the
+## slots' thumbnails. Each job
 ## is a Dictionary (`kind` and its fields; see `run`); jobs run in the order submitted on one
 ## background thread, and their results come back, in that order, from `take`, which the
 ## owner calls once a frame. Nothing here touches the extension or the scene: only files and
@@ -11,6 +12,12 @@ extends RefCounted
 ## runs what is still queued, so a job submitted is always done.
 
 const THUMB := "thumb.png"
+## SAVE-BACKDROP (Wrysk, 2026-12-07: "on world loading, can we make it so that the screenshot of
+## the save is whats shown as the background?"): a larger picture of the save, from the same
+## frame as its thumbnail, shown behind the loading screen and the title's Continue. Lossy WebP,
+## scaled down with Lanczos (`backdrop_bytes`): it lives in players' cloud saves, so it is kept
+## modest. Kept across saves as the thumbnail is (world_save.rs keeps both).
+const BACKDROP := "backdrop.webp"
 
 var _queue: Array = []
 var _thread: Thread = null
@@ -129,20 +136,22 @@ static func run_all(jobs: Array) -> Array:
 
 
 ## One job; its result carries `id`, `kind` and the outcome:
-## - `commit` {from, to, backup, thumb (Image or null), home}: the finished save in staging
-##   `from` moved into its slot `to`, with its thumbnail and home link; `problem` "" or why not.
-## - `thumb` {dir, image, temp, guard}: `image` written as `dir`'s thumbnail, replacing it
-##   whole (`write_thumb`); `error` (an Error; OK when nothing was written because the folder
-##   went or the write was called off).
+## - `commit` {from, to, backup, thumb (Image or null), home, backdrop}: the finished save in
+##   staging `from` moved into its slot `to`, with its thumbnail, its backdrop (`backdrop_bytes`'
+##   makings, {} for none) and home link; `problem` "" or why not.
+## - `thumb` {dir, image, temp, guard, backdrop}: `image` written as `dir`'s thumbnail, and the
+##   backdrop made from `backdrop` as its backdrop, each replacing the old whole (`write_thumb`);
+##   `error` (an Error; OK when nothing was written because the folder went or the write was
+##   called off).
 ## - `remove` {path}: the folder and everything under it deleted.
 ## - `thumbs` {paths}: each slot folder's thumbnail read; `images` (an Image or null each).
 static func run(job: Dictionary) -> Dictionary:
 	var out := {"id": job.get("id", 0), "kind": job["kind"], "thread": OS.get_thread_caller_id()}
 	match job["kind"]:
 		"commit":
-			out["problem"] = commit(job["from"], job["to"], job["backup"], job.get("thumb"), job.get("home", ""))
+			out["problem"] = commit(job["from"], job["to"], job["backup"], job.get("thumb"), job.get("home", ""), job.get("backdrop", {}))
 		"thumb":
-			out["error"] = write_thumb(job["dir"], job["image"], job.get("temp", ""), job.get("guard"))
+			out["error"] = write_thumb(job["dir"], job["image"], job.get("temp", ""), job.get("guard"), job.get("backdrop", {}))
 		"remove":
 			remove_tree(job["path"])
 		"thumbs":
@@ -155,15 +164,21 @@ static func run(job: Dictionary) -> Dictionary:
 
 
 ## Move a finished save from staging `from` into its slot `to`, replacing what was there, with
-## its thumbnail and home link. "" or why not. The previous save waits at `backup` until the
-## new one is in place, and is put back if it cannot be.
-static func commit(from: String, to: String, backup: String, thumb: Image, home: String) -> String:
+## its thumbnail, its backdrop (made from `backdrop`, `backdrop_bytes`) and home link. "" or why
+## not. The previous save waits at `backup` until the new one is in place, and is put back if
+## it cannot be.
+static func commit(from: String, to: String, backup: String, thumb: Image, home: String, backdrop := {}) -> String:
 	if not DirAccess.dir_exists_absolute(from):
 		return "the save went missing before it could be put in its slot"
 	if thumb != null and not thumb.is_empty():
 		var png_error := thumb.save_png(from.path_join(THUMB))
 		if png_error != OK:
 			return "could not save the thumbnail (%s)" % error_string(png_error)
+	var webp := backdrop_bytes(backdrop)
+	if not webp.is_empty():
+		var webp_error := write_bytes(from.path_join(BACKDROP), webp)
+		if webp_error != OK:
+			return "could not save the backdrop (%s)" % error_string(webp_error)
 	if home != "":
 		var problem := write_home(from, home)
 		if problem != "":
@@ -194,11 +209,13 @@ static func write_home(dir: String, home: String) -> String:
 	return "" if file.get_error() == OK else "Could not write the world's autosave link."
 
 
-## `image` as `dir`'s thumbnail: written to `temporary` (outside the save, in staging; beside
-## the thumbnail when ""), then renamed over it in one step, unless `guard` was called off or the
-## folder is gone (renamed, deleted or being replaced by the extension's autosave): then nothing
-## is written and the answer is OK. No picture, nothing written.
-static func write_thumb(dir: String, image: Image, temporary := "", guard: Guard = null) -> Error:
+## `image` as `dir`'s thumbnail, and the backdrop made from `backdrop` (`backdrop_bytes`; none
+## for {}) as its backdrop: each written to a temporary file (`temporary`, outside the save, in
+## staging; beside the thumbnail when ""; the backdrop's is `temporary` + `.backdrop.webp`), then
+## renamed over the old one in one step, unless `guard` was called off or the folder is gone
+## (renamed, deleted or being replaced by the extension's autosave): then nothing is written and
+## the answer is OK. No picture, nothing written.
+static func write_thumb(dir: String, image: Image, temporary := "", guard: Guard = null, backdrop := {}) -> Error:
 	if image == null or image.is_empty():
 		return OK
 	if temporary == "":
@@ -206,15 +223,65 @@ static func write_thumb(dir: String, image: Image, temporary := "", guard: Guard
 	else:
 		DirAccess.make_dir_recursive_absolute(temporary.get_base_dir())
 	var err := image.save_png(temporary)
+	var webp := backdrop_bytes(backdrop) if err == OK else PackedByteArray()
+	var webp_temporary := temporary + ".backdrop.webp"
+	if not webp.is_empty():
+		err = write_bytes(webp_temporary, webp)
 	if err == OK:
 		if guard != null:
 			guard.lock.lock()
 		if (guard == null or not guard.off) and DirAccess.dir_exists_absolute(dir):
 			err = DirAccess.rename_absolute(temporary, dir.path_join(THUMB))
+			if err == OK and not webp.is_empty():
+				err = DirAccess.rename_absolute(webp_temporary, dir.path_join(BACKDROP))
 		if guard != null:
 			guard.lock.unlock()
-	if FileAccess.file_exists(temporary):
-		DirAccess.remove_absolute(temporary)
+	for left in [temporary, webp_temporary]:
+		if FileAccess.file_exists(left):
+			DirAccess.remove_absolute(left)
+	return err
+
+
+## The save's backdrop as WebP bytes, made from `backdrop` ({} or no frame: empty): `frame` (an
+## Image of the whole frame read back), and how the view showed it, `aspect` (the free camera's
+## frame, drawn stretched to the view's width over height) or `plan` (a `capture` plan at the
+## view's size, world_view.gd `_capture_from`); `width` (the most pixels across; never scaled
+## up) and `quality` (lossy WebP, 0 to 1). Scaled down with Lanczos. Runs on the save files'
+## thread: the copy, the scaling and the encoding are the costly part of a save's pictures.
+static func backdrop_bytes(backdrop: Dictionary) -> PackedByteArray:
+	var picture := backdrop_image(backdrop)
+	if picture == null:
+		return PackedByteArray()
+	return picture.save_webp_to_buffer(true, clampf(float(backdrop.get("quality", 0.8)), 0.0, 1.0))
+
+
+## `backdrop_bytes`' picture before it is encoded; null with no frame.
+static func backdrop_image(backdrop: Dictionary) -> Image:
+	var frame = backdrop.get("frame")
+	if not (frame is Image) or frame.is_empty():
+		return null
+	var picture: Image
+	if backdrop.has("plan"):
+		picture = WorldView._capture_from(backdrop["plan"], frame)
+	else:
+		picture = frame.duplicate()
+	var aspect := float(backdrop.get("aspect", float(picture.get_width()) / maxf(picture.get_height(), 1.0)))
+	var w := mini(int(backdrop.get("width", 1280)), picture.get_width())
+	var size := Vector2i(maxi(w, 1), maxi(roundi(w / maxf(aspect, 1e-3)), 1))
+	if size != picture.get_size():
+		picture.resize(size.x, size.y, Image.INTERPOLATE_LANCZOS)
+	picture.convert(Image.FORMAT_RGB8)
+	return picture
+
+
+## `bytes` written to `path` whole; OK or why not.
+static func write_bytes(path: String, bytes: PackedByteArray) -> Error:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return FileAccess.get_open_error()
+	file.store_buffer(bytes)
+	var err := file.get_error()
+	file.close()
 	return err
 
 

@@ -6,6 +6,10 @@ extends Control
 ## bottom right a card for the save Continue opens: its picture, name, day, colonists and when
 ## it was saved. With no save there is no card and Continue is disabled.
 ##
+## SAVE-BACKDROP: behind it all, the picture of the save Continue opens (its backdrop, else its
+## thumbnail, decoded off the app's thread: ui/save_picture.gd); the stand-in world picture
+## with no save, or until the picture arrives.
+##
 ## The pause menu (ui/pause_menu.gd) shows this in place of its hub while no world runs, and
 ## owns what each button does: `chosen` carries the item id ("resume" is Continue, "new" is
 ## New world, "map" is Map editor). The look is main_screen.tscn, laid out in the editor from
@@ -13,6 +17,8 @@ extends Control
 ## sample card stays until `show_save` is called.
 
 signal chosen(item: String)
+
+const SavePicture := preload("res://ui/save_picture.gd")
 
 ## The item ids, in the box's order, and each one's button under Items.
 const ITEMS := [["resume", "Continue"], ["load", "Load"], ["new", "NewWorld"], ["map", "MapEditor"], ["settings", "Settings"], ["quit", "Quit"]]
@@ -23,15 +29,19 @@ var save := {}
 ## The picture shown's file and revision (path, modified time, length): a card shown again on
 ## the same picture keeps its texture rather than decoding it again.
 var _thumb_key := []
+## The picture behind the screen: Continue's save's (SAVE-BACKDROP).
+var backdrop: SavePicture
 
 @onready var _items: Control = $Center/Page/Menu/Margin/Items
 @onready var _card: Control = $Center/Page/Card
 @onready var _picture: TextureRect = $Center/Page/Card/Margin/Stack/Thumb/Picture
 @onready var _name: Label = $Center/Page/Card/Margin/Stack/Head/Name
 @onready var _details: Label = $Center/Page/Card/Margin/Stack/Details
+@onready var _world: TextureRect = $World
 
 
 func _ready() -> void:
+	backdrop = SavePicture.new(_world)
 	for item in ITEMS:
 		var b: BaseButton = _items.get_node(String(item[1]))
 		b.pressed.connect(chosen.emit.bind(item[0]))
@@ -46,6 +56,7 @@ func show_save(slot: Dictionary) -> void:
 	buttons["resume"].disabled = slot.is_empty()
 	_update_button_focus()
 	_card.visible = not slot.is_empty()
+	backdrop.show_save(_folder_of(slot))
 	if slot.is_empty():
 		return
 	_name.text = str(slot.get("name", ""))
@@ -60,6 +71,15 @@ func show_save(slot: Dictionary) -> void:
 				_picture.texture = ImageTexture.create_from_image(img)
 	var meta = slot.get("meta")
 	_details.text = details(meta) if meta is Dictionary else "No details."
+
+
+## The save's folder, from the saves list's picture paths ("" when it lists neither).
+static func _folder_of(slot: Dictionary) -> String:
+	for key in ["backdrop", "thumb"]:
+		var path := str(slot.get(key, ""))
+		if path != "":
+			return path.get_base_dir()
+	return ""
 
 
 static func _length_of(path: String) -> int:

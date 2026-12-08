@@ -1,7 +1,7 @@
 extends RefCounted
 ## **Save slots on disk**: one named directory per slot under `root` (`user://saves/`,
 ## globalized), each holding the session's save (`world-N.voxel`, its layers and
-## `meta.json`) and the shell's `thumb.png`.
+## `meta.json`) and the shell's pictures of it: `thumb.png` and `backdrop.webp` (SAVE-BACKDROP).
 ##
 ## A save is written into a staging directory beside the root and moved into place only
 ## once the session says `saved`: overwriting a slot never mixes two worlds' files (a
@@ -10,6 +10,7 @@ extends RefCounted
 
 const SaveFiles := preload("res://ui/save_files.gd")
 const THUMB := "thumb.png"
+const BACKDROP := SaveFiles.BACKDROP
 const MAX_NAME := 40
 const AUTOSAVE_SUFFIX := " (autosave)"
 const HOME := "world-home"
@@ -77,8 +78,8 @@ func recover() -> Array:
 
 
 ## The slots, newest first, as the session's `saves` query lists them (read without
-## loading any world), each with `thumb` (a path, or "") added. It reads every slot's files
-## on the calling thread: the save slots page lists with `list_send` instead.
+## loading any world), each with `thumb` and `backdrop` (paths, or "") added. It reads every
+## slot's files on the calling thread: the save slots page lists with `list_send` instead.
 func list(session) -> Array:
 	var slots = session.query("saves", {"dir": root})
 	if typeof(slots) != TYPE_ARRAY:
@@ -86,6 +87,8 @@ func list(session) -> Array:
 	for s in slots:
 		var thumb := root.path_join(s["name"]).path_join(THUMB)
 		s["thumb"] = thumb if FileAccess.file_exists(thumb) else ""
+		var backdrop := root.path_join(s["name"]).path_join(BACKDROP)
+		s["backdrop"] = backdrop if FileAccess.file_exists(backdrop) else ""
 	return slots
 
 
@@ -98,8 +101,8 @@ func list_send(session) -> int:
 	return -1
 
 
-## The slots for a `list_send` ticket, as `list` gives them but with `thumb` "" and
-## `thumb_dir` the slot's folder instead (its picture is read later, off the app's thread:
+## The slots for a `list_send` ticket, as `list` gives them but with `thumb` and `backdrop` ""
+## and `thumb_dir` the slot's folder instead (its picture is read later, off the app's thread:
 ## `files`' `thumbs`); null while the session is still reading. A lost reading answers []
 ## (nothing listed), as a failed `list` does.
 func list_take(session, ticket: int):
@@ -115,6 +118,7 @@ func list_take(session, ticket: int):
 		return []
 	for s in slots:
 		s["thumb"] = ""
+		s["backdrop"] = ""
 		s["thumb_dir"] = root.path_join(s["name"])
 	return slots
 
@@ -193,25 +197,27 @@ func begin(slot: String) -> String:
 	return dir
 
 
-## The job (for `files`) that writes `image` as the thumbnail of the save folder `dir`: written
-## in staging first, then renamed into the folder, unless that folder is renamed or deleted
-## meanwhile (`discard`, `rename`): then nothing is written.
-func thumb_job(dir: String, image: Image) -> Dictionary:
+## The job (for `files`) that writes `image` as the thumbnail of the save folder `dir`, and the
+## backdrop made from `backdrop` (save_files.gd `backdrop_bytes`; {} none) as its backdrop:
+## written in staging first, then renamed into the folder, unless that folder is renamed or
+## deleted meanwhile (`discard`, `rename`): then nothing is written.
+func thumb_job(dir: String, image: Image, backdrop := {}) -> Dictionary:
 	_thumb_temps += 1
-	return {"kind": "thumb", "dir": dir, "image": image,
+	return {"kind": "thumb", "dir": dir, "image": image, "backdrop": backdrop,
 		"temp": staging.path_join("%s%d-%d.png" % [THUMB_TEMP, Time.get_ticks_usec(), _thumb_temps])}
 
 
 ## The job (for `files`) that moves a finished save from staging into its slot, replacing
-## what was there, with its thumbnail and home link; its result's `problem` is "" or why not.
-func commit_job(slot: String, thumb: Image, home := "") -> Dictionary:
+## what was there, with its thumbnail, its backdrop (made from `backdrop`, {} none) and home
+## link; its result's `problem` is "" or why not.
+func commit_job(slot: String, thumb: Image, home := "", backdrop := {}) -> Dictionary:
 	return {"kind": "commit", "from": staging.path_join(slot), "to": path_of(slot),
-		"backup": staging.path_join(".previous-" + slot), "thumb": thumb, "home": home}
+		"backup": staging.path_join(".previous-" + slot), "thumb": thumb, "home": home, "backdrop": backdrop}
 
 
 ## `commit_job` done here and now, on the calling thread: "" or why not.
-func commit(slot: String, thumb: Image, home := "") -> String:
-	return SaveFiles.run(commit_job(slot, thumb, home))["problem"]
+func commit(slot: String, thumb: Image, home := "", backdrop := {}) -> String:
+	return SaveFiles.run(commit_job(slot, thumb, home, backdrop))["problem"]
 
 
 ## Take the folder at `path` (a slot, or a staging folder) away now and delete it off the

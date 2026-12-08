@@ -212,6 +212,9 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - The world shows undimmed. A large title sits over it at the top left, the hub's buttons (Continue, Load, New
     world, Map editor, Settings, Quit) are in a dark box under it, and a card at the bottom right shows the save
     that Continue opens: its picture, name, day, colonists and when it was saved.
+  - The world behind it is the save Continue opens (Wrysk, 2026-12-07, design/direction.md "The save's own picture
+    behind loading and Continue"): the save's `backdrop.webp`, else its thumbnail, else the stand-in
+    `ui/neon/art/world.png`. The loading screen shows the save being opened the same way behind its scrim.
   - Open: the line under the title (the mockup's is a placeholder), and what the card shows with no save.
   - Mockup: `design/ui/round5/index.html`, main screen C; side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/title-abc.png` (not in git).

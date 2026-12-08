@@ -71,6 +71,11 @@ const SETTINGS := "user://shell.cfg"
 ## The Fine models checkbox before a viewer has ticked or cleared it (FINE-ON).
 const FINE_DEFAULT := true
 const THUMB := Vector2i(320, 160)
+## SAVE-BACKDROP: a save's larger picture, behind the loading screen and the title's Continue
+## (save_files.gd `BACKDROP`): at most this many pixels across, and its lossy WebP quality
+## (0 to 1). shell.cfg's `[saves] backdrop_width` and `backdrop_quality` set them.
+const BACKDROP_WIDTH := 1280
+const BACKDROP_QUALITY := 0.8
 ## UI-LOAD: how long the loading screen waits, after the world is installed, for its first
 ## frame before it gives up and shows whatever the view has (a renderer that draws nothing).
 ## A cold render core warms up in 45–75 s on a new build or world shape (render thread,
@@ -1403,13 +1408,13 @@ func save_slot(name: String) -> String:
 	var dir: String = saves.begin(name)
 	_save_serial += 1
 	var serial := _save_serial
-	pending_save = {"name": name, "dir": dir, "thumb": null, "home": String(session.home()).get_file(),
+	pending_save = {"name": name, "dir": dir, "thumb": null, "backdrop": {}, "home": String(session.home()).get_file(),
 		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0}
 	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
 	# back from the GPU a frame or two later; the save waits for it before it is committed.
 	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
 		pending_save["thumb_wait"] = true
-		if not _capture_thumbnail(func(image: Image): _on_save_thumbnail(serial, image)):
+		if not _capture_thumbnail(func(image: Image, backdrop: Dictionary): _on_save_thumbnail(serial, image, backdrop)):
 			pending_save["thumb_wait"] = false
 	session.save(dir)
 	slots.say("Saving \"%s\"…" % name)
@@ -1485,7 +1490,9 @@ func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	_loading["name"] = name
 	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
 	var drawn = world_view.get("frame_generation")
-	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0))
+	# SAVE-BACKDROP: the save being opened shows its own picture there, when it has one.
+	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0),
+		saves.path_of(name) if name != "" and saves.name_problem(name) == "" and saves.exists(name) else "")
 	# LOAD-HOLD: held before the load or founding is sent on, so its install lands held.
 	_sync_view_hold()
 
@@ -1774,25 +1781,46 @@ func _current_thumbnail() -> Image:
 	return world_view.capture(THUMB) if _thumbnail_ready() else null
 
 
-## Ask for the thumbnail of the world as shown now without waiting on the GPU: `done` gets it
-## once it is read back (at once on the CPU path, or from a view with no asynchronous capture).
-## False, and `done` never called, when there is none to take (`_thumbnail_ready`).
+## Ask for the thumbnail of the world as shown now without waiting on the GPU: `done(thumb,
+## backdrop)` gets it once it is read back (at once on the CPU path, or from a view with no
+## asynchronous capture), with the view's makings of the save's backdrop from the same frame
+## (world_view.gd `backdrop_source`; {} from a view that gives none). False, and `done` never
+## called, when there is none to take (`_thumbnail_ready`). `done` itself goes to the view (no
+## wrapper), so it stops being valid when the shell is freed (REVIEW-APP-FIX).
 func _capture_thumbnail(done: Callable) -> bool:
 	if not _thumbnail_ready():
 		return false
-	if world_view.has_method("capture_async"):
-		world_view.capture_async(THUMB, done)
+	if world_view.has_method("capture_pair_async"):
+		world_view.capture_pair_async(THUMB, done, _backdrop_width())
+	elif world_view.has_method("capture_async"):
+		world_view.capture_async(THUMB, done.bind({}))
 	else:
-		done.call(world_view.capture(THUMB))
+		done.call(world_view.capture(THUMB), {})
 	return true
 
 
-## A manual save's thumbnail has come back: kept for its commit, which goes ahead now if the
-## session has already saved the world.
-func _on_save_thumbnail(serial: int, image: Image) -> void:
+## A view's backdrop makings (world_view.gd `backdrop_source`) with the size and quality the
+## save files' thread makes the backdrop at (shell.cfg `[saves]`); {} for none.
+func _backdrop_makings(source: Dictionary) -> Dictionary:
+	if source.is_empty():
+		return {}
+	var makings := source.duplicate()
+	makings["width"] = _backdrop_width()
+	makings["quality"] = clampf(float(settings.get_value("saves", "backdrop_quality", BACKDROP_QUALITY)), 0.0, 1.0)
+	return makings
+
+
+func _backdrop_width() -> int:
+	return maxi(int(settings.get_value("saves", "backdrop_width", BACKDROP_WIDTH)), 1)
+
+
+## A manual save's thumbnail (and its backdrop's makings) has come back: kept for its commit,
+## which goes ahead now if the session has already saved the world.
+func _on_save_thumbnail(serial: int, image: Image, backdrop := {}) -> void:
 	if pending_save.get("serial", -1) != serial or not pending_save.get("thumb_wait", false):
 		return
 	pending_save["thumb"] = image
+	pending_save["backdrop"] = _backdrop_makings(backdrop) if image != null else {}
 	pending_save["thumb_wait"] = false
 	if pending_save["saved_frame"] >= 0:
 		_commit_save()
@@ -1815,7 +1843,8 @@ func _save_thumbnail_overdue() -> void:
 ## Put the saved world in its slot, off the app's thread (save_files.gd); the outcome comes to
 ## `_on_file_done`.
 func _commit_save() -> void:
-	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"]))
+	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"],
+		pending_save.get("backdrop", {})))
 
 
 ## A save's file work has finished on the save files' thread.
@@ -1867,15 +1896,15 @@ func _refresh_autosave_thumbnail() -> void:
 	var read := _thumbnail_read
 	_thumbnail_reading = true
 	_thumbnail_read_frame = Engine.get_process_frames()
-	if not _capture_thumbnail(func(image: Image): _on_autosave_thumbnail(asked, image, read)):
+	if not _capture_thumbnail(func(image: Image, backdrop: Dictionary): _on_autosave_thumbnail(asked, image, read, backdrop)):
 		_thumbnail_reading = false
 
 
 ## The thumbnail asked for `asked` (reading number `read`; -1: whichever is current) has come
-## back: written into the autosave off the app's thread, if that autosave is still the one
-## wanted and still the running world's, the app is not quitting and the readback brought a
-## picture (a failed one leaves the autosave's thumbnail as it is).
-func _on_autosave_thumbnail(asked: Dictionary, image: Image, read := -1) -> void:
+## back, with its backdrop's makings: written into the autosave off the app's thread, if that
+## autosave is still the one wanted and still the running world's, the app is not quitting and
+## the readback brought a picture (a failed one leaves the autosave's pictures as they are).
+func _on_autosave_thumbnail(asked: Dictionary, image: Image, read := -1, backdrop := {}) -> void:
 	if read >= 0 and read != _thumbnail_read:
 		return
 	_thumbnail_reading = false
@@ -1887,7 +1916,7 @@ func _on_autosave_thumbnail(asked: Dictionary, image: Image, read := -1) -> void
 		return
 	if quit_after_save or quit_called or image == null or image.is_empty():
 		return
-	_thumbnail_job = saves.files.submit(saves.thumb_job(path, image))
+	_thumbnail_job = saves.files.submit(saves.thumb_job(path, image, _backdrop_makings(backdrop)))
 
 
 func request_quit() -> void:

@@ -8,7 +8,8 @@
 //!   [`FRESH_SLOT`] under the default root, `user://saves` globalized on Godot's thread
 //!   when the first session is made ([`init`]). Automatic saves keep the session's home.
 //! - **How:** like the shell, into `<root>.staging/<slot>` first, with the autosave slot's
-//!   own `thumb.png` copied in (or the home's if it has none), then renamed over the slot:
+//!   own `thumb.png` and `backdrop.webp` copied in (each the home's where the slot has none),
+//!   then renamed over the slot:
 //!   an overwritten slot never mixes two worlds' files, and a failed save leaves it as it was.
 //! - **Which world:** the newest session with a world running; with none, nothing is saved.
 //! - **Bounded:** a terminating signal gives up after [`QUIT_SAVE_TIMEOUT`] (waiting out a
@@ -50,6 +51,13 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The shell's thumbnail, kept across a save.
 const THUMB: &str = "thumb.png";
+
+/// The shell's larger picture of the save, shown behind the loading screen and the title's
+/// Continue (`game/ui/save_files.gd` `BACKDROP`); kept across a save as the thumbnail is.
+const BACKDROP: &str = "backdrop.webp";
+
+/// The shell's pictures of a save, each kept across a save the same way.
+const PICTURES: [&str; 2] = [THUMB, BACKDROP];
 
 /// The default slots' root, `user://saves` globalized.
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -326,8 +334,8 @@ pub(crate) fn staging_of(slot: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(staging).join(name))
 }
 
-/// Save without changing the session's home, keeping the slot's thumbnail or falling back
-/// to the home's, then rename the clean staging directory over `slot`.
+/// Save without changing the session's home, keeping the slot's thumbnail and backdrop, each
+/// falling back to the home's, then rename the clean staging directory over `slot`.
 fn save_into(session: &SessionStop, slot: &Path, home: Option<&Path>, timeout: Duration) -> Result<SaveMeta, String> {
     let generation = session.status().ok_or("the session closed")?.generation;
     let had_slot = slot.exists();
@@ -337,10 +345,12 @@ fn save_into(session: &SessionStop, slot: &Path, home: Option<&Path>, timeout: D
     }
     std::fs::create_dir_all(&staging).map_err(|e| format!("making {}: {e}", staging.display()))?;
     let meta = session.save_snapshot_blocking(&staging, timeout)?;
-    let thumb = slot.join(THUMB);
-    let thumb = if thumb.is_file() { Some(thumb) } else { home.map(|h| h.join(THUMB)).filter(|p| p.is_file()) };
-    if let Some(thumb) = thumb {
-        std::fs::copy(&thumb, staging.join(THUMB)).map_err(|e| format!("copying {}: {e}", thumb.display()))?;
+    for file in PICTURES {
+        let own = slot.join(file);
+        let picture = if own.is_file() { Some(own) } else { home.map(|h| h.join(file)).filter(|p| p.is_file()) };
+        if let Some(picture) = picture {
+            std::fs::copy(&picture, staging.join(file)).map_err(|e| format!("copying {}: {e}", picture.display()))?;
+        }
     }
     if !session.status().is_some_and(|st| st.running && st.generation == generation) {
         return Err("the world closed or changed while saving".into());
@@ -649,6 +659,7 @@ mod tests {
         let staging = staging_of(&home).unwrap();
         session.save_blocking(&staging, timeout).unwrap();
         std::fs::write(staging.join(THUMB), b"player thumbnail").unwrap();
+        std::fs::write(staging.join(BACKDROP), b"player backdrop").unwrap();
         std::fs::rename(&staging, &home).unwrap();
         idle(&session);
         let before = files(&home);
@@ -656,6 +667,7 @@ mod tests {
         for own_thumbnail in [false, true] {
             if own_thumbnail {
                 std::fs::write(target.join(THUMB), b"autosave thumbnail").unwrap();
+                std::fs::write(target.join(BACKDROP), b"autosave backdrop").unwrap();
             }
             let outcome = save_running(std::slice::from_ref(&stop), timeout);
             assert!(matches!(outcome, Outcome::Saved { slot, .. } if slot == target));
@@ -665,6 +677,8 @@ mod tests {
             assert!(store::read_meta(&target).unwrap().loadable());
             let want: &[u8] = if own_thumbnail { b"autosave thumbnail" } else { b"player thumbnail" };
             assert_eq!(std::fs::read(target.join(THUMB)).unwrap(), want);
+            let want: &[u8] = if own_thumbnail { b"autosave backdrop" } else { b"player backdrop" };
+            assert_eq!(std::fs::read(target.join(BACKDROP)).unwrap(), want, "the backdrop is kept as the thumbnail is");
         }
         assert!(!root.join("World 2 (autosave) (autosave)").exists());
         stop.shutdown();
