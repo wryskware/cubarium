@@ -387,7 +387,7 @@ pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, att
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
 pub use senses::{SavedSenses, Senses, UPDATE_TICKS, source_scan_ticks};
-pub use snapshot::{SCHEMA, read_trailer, trailer};
+pub use snapshot::{SCHEMA, exts_apart, read_trailer, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
 /// or a pack's own number. Founders of one family are recorded as sisters, and of one pack as
