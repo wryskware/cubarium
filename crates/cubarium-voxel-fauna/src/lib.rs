@@ -9394,6 +9394,11 @@ impl live::Apply<'_> {
         {
             return false;
         }
+        // RS-SEAMS: a counted lineage (the rimling) has no body to hatch; its eggs live in the
+        // egg bank, never as a buried clutch, whatever its animal rule says.
+        if self.config.founder(lineage).counted() {
+            return false;
+        }
         let sc = self.config.founder(lineage).core;
         let rule = sc.reproduction;
         if !(rule.mode == BirthMode::Eggs && rule.dormant && rule.egg_organic > 0.0) {
