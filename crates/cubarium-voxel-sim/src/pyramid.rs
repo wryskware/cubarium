@@ -14,6 +14,24 @@
 //!   ([`affordable_spend`]) and the time a herd needs to regrow what a visit took
 //!   ([`recovery_hours`]).
 
+/// Dry kg from photosynthetic stands and field patches, plus separately booked vine leaf.
+pub fn all_leaf(
+    by_species: &[f64; cubarium_voxel_flora::Species::COUNT],
+    vine: f64,
+    config: &cubarium_voxel_flora::FloraConfig,
+) -> f64 {
+    use cubarium_voxel_flora::{Species, Trophic};
+    Species::ALL.into_iter()
+        .filter(|&s| config.species(s).trophic == Trophic::Photo)
+        .map(|s| by_species[s.index()])
+        .sum::<f64>() + vine
+}
+
+/// Annualize the increase in a cumulative counter. An empty interval has no flow.
+pub fn annual_flow(from: f64, to: f64, seconds: f64, year_s: f64) -> f64 {
+    if seconds > 0.0 { (to - from).max(0.0) * year_s / seconds } else { 0.0 }
+}
+
 /// **Young per adult per year**, the greatest the reproduction settings allow: a seasonal
 /// lineage (`litters_per_year > 0`) has that many litters of `per_event` young; any other
 /// breeds once per `cycle_s` (pregnancy, refractory interval and the surplus hold back to

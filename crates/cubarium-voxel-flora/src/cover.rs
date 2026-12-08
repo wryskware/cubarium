@@ -3323,6 +3323,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                 FaceEvent::Litter(site, organic) => sink.litter(site, organic),
                 FaceEvent::FruitSet(overhead, visited, b) => sink.fruit_set(overhead, visited, b),
                 FaceEvent::Nectar(organic) => sink.nectar(organic),
+                FaceEvent::FoliageBuilt(organic) => sink.foliage_built(organic),
             }
         }
         // In slot order, as the one loop settles them.
@@ -3461,6 +3462,8 @@ trait FaceSink {
     fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64);
     /// A flower opened with `organic` of nectar (`FloraLedger::nectar_made`).
     fn nectar(&mut self, organic: f64);
+    /// Leaf constructed on a face from the vine’s reserve.
+    fn foliage_built(&mut self, organic: f64);
 }
 
 struct FacesDirect<'a> {
@@ -3487,6 +3490,9 @@ impl FaceSink for FacesDirect<'_> {
     fn nectar(&mut self, organic: f64) {
         self.ledger.nectar_made += organic;
     }
+    fn foliage_built(&mut self, organic: f64) {
+        self.ledger.vine_foliage_built += organic;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3495,6 +3501,7 @@ enum FaceEvent {
     Litter(Site, f64),
     FruitSet(f64, bool, f64),
     Nectar(f64),
+    FoliageBuilt(f64),
 }
 
 struct FacesKept<'a> {
@@ -3514,6 +3521,11 @@ impl FaceSink for FacesKept<'_> {
     }
     fn nectar(&mut self, organic: f64) {
         self.events.push((self.slot, FaceEvent::Nectar(organic)));
+    }
+    fn foliage_built(&mut self, organic: f64) {
+        if organic > 0.0 {
+            self.events.push((self.slot, FaceEvent::FoliageBuilt(organic)));
+        }
     }
 }
 
@@ -3603,7 +3615,9 @@ fn face_step(
     } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && prod > 0.0 && *reserve > 0.0 {
         // Leaf out of the reserve at par: a vine's leaf has no construction cost.
         let want = (vc.regrow_rate * prod * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
-        f.leafiness += build_from(reserve, want, 1.0) / vc.leaf_mass;
+        let built = build_from(reserve, want, 1.0);
+        f.leafiness += built / vc.leaf_mass;
+        sink.foliage_built(built);
         if 1.0 - f.leafiness < 1e-12 {
             f.leafiness = 1.0;
         }
@@ -4097,6 +4111,7 @@ fn spread(
                 Some(from),
             );
             ledger.vine_faces_spread += 1;
+            ledger.vine_foliage_built += vc.contest_threshold * vc.leaf_mass;
         }
     }
 }
@@ -4289,6 +4304,7 @@ fn spread_planned(cover: &mut Cover, view: &VoxelView<'_>, id: VineId, vc: &Vine
                 Some(from),
             );
             ledger.vine_faces_spread += 1;
+            ledger.vine_foliage_built += vc.contest_threshold * vc.leaf_mass;
         }
     }
 }
@@ -4631,6 +4647,7 @@ impl Flora {
             mineral,
             energy,
         };
+        self.ledger.vine_foliage_taken += took;
         Some(self.book_vine_consumed(taken))
     }
 

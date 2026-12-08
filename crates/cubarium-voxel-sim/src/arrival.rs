@@ -146,10 +146,12 @@ pub fn meter_now(flora: &Flora, at_s: f64) -> ProductionMeter {
     ProductionMeter {
         at_s,
         foliage_built: l.foliage_built,
+        vine_foliage_built: l.vine_foliage_built,
         litter: l.shed_organic.iter().sum::<f64>() + l.vine_litter,
         fruit: l.fruit_made.iter().sum::<f64>() + vine_fruit,
         nectar: l.nectar_made,
         film: l.film_produced,
+        ..ProductionMeter::default()
     }
 }
 
@@ -158,6 +160,9 @@ pub fn meter_now(flora: &Flora, at_s: f64) -> ProductionMeter {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Production {
     pub foliage: [f64; Species::COUNT],
+    pub vine_foliage: f64,
+    pub rimling_heads: f64,
+    pub rimling_organic: f64,
     pub litter: f64,
     pub fruit: f64,
     pub nectar: f64,
@@ -167,10 +172,12 @@ pub struct Production {
 impl Production {
     pub fn between(from: &ProductionMeter, to: &ProductionMeter, year_s: f64) -> Production {
         let dt = to.at_s - from.at_s;
-        let per_year = if dt > 0.0 { year_s / dt } else { 0.0 };
-        let d = |a: f64, b: f64| ((b - a) * per_year).max(0.0);
+        let d = |a: f64, b: f64| pyramid::annual_flow(a, b, dt, year_s);
         Production {
             foliage: std::array::from_fn(|i| d(from.foliage_built[i], to.foliage_built[i])),
+            vine_foliage: d(from.vine_foliage_built, to.vine_foliage_built),
+            rimling_heads: d(from.rimling_emerged_heads, to.rimling_emerged_heads),
+            rimling_organic: d(from.rimling_emerged_organic, to.rimling_emerged_organic),
             litter: d(from.litter, to.litter),
             fruit: d(from.fruit, to.fruit),
             nectar: d(from.nectar, to.nectar),
