@@ -365,12 +365,16 @@ pub(crate) fn steer_own(
     let body_max = crate::body::effective_config(&fauna.config, &me).body_max;
     let nest = holder.and_then(|hb| hb.nesting.nest);
     let chick_hungry = nest.is_some_and(|n| wants_food(&t, body_max, &n));
-    // 4. Cargo for a hungry chick: to the nest's point.
+    // 4. Cargo for a hungry chick: to the nest's point, round the crown's leaves between.
     if me.nesting.bill.is_some()
         && chick_hungry
         && let Some(p) = ground.and_then(|(_, p)| p.nest_at)
     {
-        let (a, l) = go(at((p.point[0], p.point[1], p.point[2])), 0.5 * t.nest_reach_m);
+        let nest = (p.point[0], p.point[1], p.point[2]);
+        let (a, l) = match around_crown(fv, &p, &me, h, view.config.voxel_m, ring) {
+            Some(out) => go((out.0, at(nest).1, out.1), 0.5 * view.config.voxel_m),
+            None => go(at(nest), 0.5 * t.nest_reach_m),
+        };
         return Some((a, l, Steer::Nest));
     }
     // 5. Hunting, by day.
@@ -681,6 +685,36 @@ fn pair_step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
             }
         }
     }
+}
+
+/// **The way round the nest tree's leaves** (step 4 of [`steer_own`]): a flyer cannot pass
+/// up or down through a crown's leafy layer (it hangs under one it rises into and lands on
+/// one it drops onto, [`crate::flight::move_through_air`]), so a bird with its body on the
+/// other side of such a layer of the nest's tree from the nest point flies out past that
+/// layer's edge and climbs or drops there, then comes in at the nest's height. The point
+/// `(x, z)` one voxel beyond the widest such layer's rim, on the line from the trunk through
+/// the bird; `None` when no leafy layer of the tree lies between (it flies straight in).
+fn around_crown(fv: &FloraView<'_>, at: &NestAt, me: &Animal, h: f64, v: f64, ring: cubarium_voxel::WrapM) -> Option<(f64, f64)> {
+    let stand = fv.stands_on(at.site).iter().find(|s| s.id == at.stand)?;
+    let (base, top, nest_y) = (me.pose.y_m, me.pose.y_m + h, at.point[1]);
+    let eps = crate::flight::EPS;
+    let r_v = fv
+        .profile_layers(stand)
+        .into_iter()
+        .filter(|l| l.kind.bears_foliage() && l.stock > 0.0)
+        .filter(|l| {
+            let (lo, hi) = (l.cell as f64 * v, (l.cell + 1) as f64 * v);
+            // Below it with the nest above it, or above it with the nest below it.
+            (base < hi - eps && nest_y >= hi - eps) || (top > lo + eps && nest_y <= lo + eps)
+        })
+        .map(|l| l.radius_v)
+        .max_by(f64::total_cmp)?;
+    let r = (r_v + 1.0) * v;
+    let (dx, dz) = ring.delta((at.point[0], at.point[2]), (me.pose.x, me.pose.z));
+    let d = (dx * dx + dz * dz).sqrt();
+    let (ux, uz) = if d > 0.0 { (dx / d, dz / d) } else { (me.pose.heading_rad.sin(), me.pose.heading_rad.cos()) };
+    // On a ring, a rim point off its front or back: the far side of the tree.
+    ring.canon(at.point[0] + ux * r, at.point[2] + uz * r).or_else(|| ring.canon(at.point[0] - ux * r, at.point[2] - uz * r))
 }
 
 /// The crowned vaulttree `id`, if it still stands: its site and nest point.

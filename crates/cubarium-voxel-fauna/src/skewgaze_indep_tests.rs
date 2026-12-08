@@ -978,6 +978,10 @@ fn a_parent_with_cargo_flies_to_within_reach_of_its_nest() {
     let egg = t.egg_fraction * body_max(&fauna);
     nest_with(&mut fauna, f, &at, [f, m], &[egg], t.incubation_s + 0.25 * t.nestling_s);
     bill(&mut fauna, m, 1.0e-4);
+    // fixture: the father driven by his lineage's heuristic, as a driver installs it on an
+    // introduced body (`Fauna::set_controller`; with no controller he only rests).
+    let teachers = fauna.config().teachers;
+    assert!(fauna.set_controller(m, crate::heuristic(SG, teachers)), "fixture: the father's controller");
     let nest = (at.point[0], at.point[1], at.point[2]);
     let mut best = f64::INFINITY;
     for _ in 0..600 {
