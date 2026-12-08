@@ -4582,6 +4582,34 @@ mod tests {
         assert_wrap_specialises(&super::cloud_layer::source().unwrap());
     }
 
+    /// GPU-PROF: every stamp is in the GPU order once, and the laps between them cover the frame
+    /// from the first stamp to the last: with stamp k written at tick 10 * (its place in the
+    /// order) + its place squared, each lap is its own gap and they add up to the whole span.
+    #[test]
+    fn stamp_laps_partition_the_frame() {
+        use super::{CoreTimes, STAMPS, STAMP_LAPS, STAMP_ORDER};
+        let mut seen = [false; STAMPS as usize];
+        for &k in &STAMP_ORDER {
+            assert!(!seen[k], "stamp {k} twice in the order");
+            seen[k] = true;
+        }
+        assert_eq!(STAMP_LAPS.len() + 1, STAMP_ORDER.len());
+        let mut t = vec![0u64; STAMPS as usize];
+        for (place, &k) in STAMP_ORDER.iter().enumerate() {
+            t[k] = 1000 + 10 * place as u64 + (place * place) as u64;
+        }
+        // 0.5 ms a tick.
+        let times = CoreTimes::from_stamps(&t, 0.5, true, 0, 0, Default::default());
+        for (place, lap) in times.laps.iter().enumerate() {
+            let gap = (t[STAMP_ORDER[place + 1]] - t[STAMP_ORDER[place]]) as f64 * 0.5;
+            assert_eq!(*lap, gap, "lap {} ({})", place, STAMP_LAPS[place]);
+        }
+        assert_eq!(times.span_ms, [t[29] as f64 * 0.5, t[10] as f64 * 0.5]);
+        assert_eq!(times.laps.iter().sum::<f64>(), times.span_ms[1] - times.span_ms[0]);
+        // The named passes read the same stamps: the primary is everything from stamp 0 to 1.
+        assert_eq!(times.primary, (t[1] - t[0]) as f64 * 0.5);
+    }
+
     /// The camera buffers (the core's and the mesh primary's) are sized by `CAM_BYTES`; a
     /// field added to `CoreCam` must grow it, or the bind fails at draw time.
     #[test]
