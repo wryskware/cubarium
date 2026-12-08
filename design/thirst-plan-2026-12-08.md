@@ -20,7 +20,7 @@ straw about 0.1 to 0.4, fruit and nectar about 4, prey about 2.3 L per dry kg). 
 |---|---|---|---|
 | Frondgrazer | 0.17 to 0.35 L a day | about 1.4 L a day (4 to 8 times more) | drinks; the dry season pulls it to water |
 | Loftstrider | 1.6 to 2.1 L a day | up to 6.6 L a day if all its leaf cured | drinks; wades to drink |
-| Veilhound | 0 to 0.8 L a day | the same (prey water does not cure) | open: the proposals split (question for Wrysk) |
+| Veilhound | about 0.8 L a day | the same (prey water does not cure) | drinks a little: the wolf answer (wolves get much of their water from prey, and drink) |
 | Everyone else | 0 | 0 | food covers it: seedporter, capgnawer, snail, bellwing, lanternjaw, littershredder, rimling, skewgaze, tree-guard |
 | Colonist | unchanged | unchanged | the demo loop's own thirst, untouched |
 
@@ -69,8 +69,8 @@ means fully watered).
   first; a small rule only if it never does); and the ecology task items that fold in (the `prey_of` fault, the
   rider growth fault, bellwing pigment; stonecushion when its branch is ready).
 
-Order: A, B and C in parallel; D after B and C; E after D; F after E. Thirst lands switched on only after E shows the
-grazers survive on the small world.
+Order: B and C in parallel; A and D after B (D also after C); E after D; F after E. Thirst ships switched on, like
+any new behaviour; E checks the grazers live on the small world before the long run.
 
 ## Risks
 
@@ -82,11 +82,10 @@ grazers survive on the small world.
   order; the demo-loop thread reviews the shared diffs.
 - Calves on a cliff bank: the field is the adult's; a calf that cannot follow detours a little or waits.
 
-## For Wrysk (one at a time, when the work reaches them)
+## Calls made (Wrysk can veto; each is a knob)
 
-- Do Veilhounds drink? Wolves get much of their water from prey but do drink, more after a chase. Yes puts hounds at
-  the water even without a herd; no leaves them there only for the prey.
-- Should a herd move to water together (sated animals follow the thirsty ones), or arrive in ones and twos?
-  Measured in E first.
-- If the first dry season ends before upland turf cures, shorten the cure delay so the herds-at-water scene comes in
-  the first season, or let it come from the second?
+- Veilhounds drink a little (the wolf answer), so a hound visits water about once a day even without a herd.
+- No herd rule up front: grazers eating the same drying ground get thirsty together. E measures whether they reach
+  the water as a herd; a follow rule only if they straggle.
+- The turf's cure delay is a balance knob: F sets it so upland turf cures inside the first dry season if the run
+  shows it does not.
