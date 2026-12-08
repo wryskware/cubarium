@@ -1,6 +1,6 @@
 ---
 design_status: exploration
-last_reviewed: 2026-09-16
+last_reviewed: 2026-12-08
 decision_refs: []
 ---
 
@@ -556,3 +556,57 @@ recorded in `design/direction.md` or a design doc, or superseded. These were rec
   need a wet wall. Open in `design/groundcover-field-plan-2026-10-18.md` ("Open for Wrysk").
 - **Agent questions never put to Wrysk:** a night-woken seedporter finishes its meal before sleeping; the small
   feeders' front dip (a look question); the "ripe" accent following nut fullness (built as "keep").
+
+## Ideas from Wrysk's direction log (not decided)
+
+Ideas Wrysk has named for later. None is a plan; each keeps the strength Wrysk gave it.
+
+### Ambient mode and the camera
+- **Ambient mode is to be rethought, later.** It has no game loop today: fine for art, but a colony is good for
+  art too. A vague idea, not fleshed out: managing the asteroid remotely and setting up a camp as the ship's AI
+  and its drones. Something for when the work is in game design rather than engine design.
+- **An automatic ambient camera of drone sweeps** for torus worlds, later (`design/wrap-both-ways-plan-2026-10-23.md`),
+  and a **VR ambient version** (an idea).
+- **First-person "drone" views**, eventually (a leaning). In those views the sun should be drawn and animated.
+
+### The colonists
+- **Colonists as a sentient Earth species**, not people: one that took over after humans wiped themselves out,
+  maybe even colonists that are aquatic only. Wrysk likes this direction but has not settled on it. Concept
+  rounds: `art/gen/runs/colonist-species-2026-10-23/`. The demo uses human colonists for now, and the furry
+  ones might join later as additional body types: `design/colony.md`, "Colonists", "Human colonists, for now".
+  Beyond the demo, do not assume human colonists until Wrysk picks.
+- **Colonist party mode**, for much later: one colonist DJs a party with LED lights (the lighting animated
+  too), music and dancing. Animals on friendly terms with the colonists join in, "basically the higher
+  sentient, social animals": loftstriders wander over and bump and sway to the music, seedporters, maybe even
+  Veilhounds. The animals' feeling toward the colony grew out of this idea: `design/colony.md`, "The game".
+- **Eco stats as something the colonists make**: an item colonists can build some day, or, more realistic and
+  cooler to Wrysk, sensors they place in the wild that collect the stats.
+
+### The Map Editor
+- Games of this genre usually have a map editor. Wrysk does not want to design every world by hand, maybe edit
+  some, so generated terrain stays primary. Plan: `design/map-editor-plan-2026-10-24.md`. Calls so far: its own
+  mode on the main screen; terrain, then water, then populate, with save and load; founding checks both live
+  and async; live water by brush; layout option D (`design/ui/map-editor/`).
+
+### The world
+- **Spherical worlds**, maybe: zoomed far enough out, the world warps back into a spherical surface. Not a big
+  priority. Wrysk's leaning is that the curve, when it comes, is spherical worlds, as part B of the wrap-both-ways
+  plan (`design/wrap-both-ways-plan-2026-10-23.md`); distance haze came first. The horizon's curve today:
+  `design/weather-and-year.md`, "The horizon and how far the world is drawn".
+- **Fossil fuels and CO2**, just a thought: underground fossil fuels the colony could reach, at the cost of
+  raising the CO2 level. Wrysk is not sure so small an atmosphere would be stable.
+
+### Drawing
+- **Constant-screen-voxel LOD** (an idea): do it for everything, so voxels stay roughly the same size on screen
+  at any zoom. Trial videos: `art/gen/runs/fine-voxel-2026-10-23/`.
+
+### Where engine settings live (for later eyes)
+- A save stores its whole config, so a changed default does not reach a save on its own. Open for later: which
+  settings are the engine's (the build's, not saved) and which are the world's (saved). Games go either way:
+  Wrysk imagines a Timberborn save does not change water physics, while a Dwarf Fortress save holds many world
+  parameters. Wrysk's call that existing saves take new defaults is in `design/saves-and-app.md`, "Saving and
+  loading", "Settings take new defaults".
+
+### The Veilhound
+- Pack territory fights when Veilhounds are too many, later: `design/veilhound.md`, "Ideas"; its meeting rules
+  already carry much of it.
