@@ -7,8 +7,8 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion"; design/direction.md Ideas not decided.
 
 - Animal thirst: water from food plus drinking; grazers drink more as turf cures, so the dry season holds them
-  near water. Wrysk 2026-12-08. Status: planning; balanced in the rebalance below. Detail: design/direction.md
-  "Animals get thirst".
+  near water. Wrysk 2026-12-08. Status: planned, waiting for Wrysk's go; balanced in the rebalance below. Detail:
+  design/thirst-plan-2026-12-08.md; design/direction.md "Animals get thirst".
 
 ## Planned
 - Ecology rebalance from the food pyramid down, orchestrated by an agent thread, not by Wrysk picking dials.
