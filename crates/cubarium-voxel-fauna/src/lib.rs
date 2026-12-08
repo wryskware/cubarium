@@ -74,6 +74,8 @@ pub mod thirst;
 /// THIRST-B: a wild animal's thirst ([`wild_thirst`]).
 pub mod wild_thirst;
 #[cfg(test)]
+mod wild_thirst_independent_tests;
+#[cfg(test)]
 mod wild_thirst_tests;
 pub use bowel::Bowel;
 mod groom;
