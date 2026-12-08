@@ -61,13 +61,13 @@ impl LayerConfig {
     pub fn new(params: &Params, voxel_m: f64) -> LayerConfig {
         LayerConfig {
             flora: params.flora.clone().rescaled_to(voxel_m),
-            fauna: params.fauna,
+            fauna: params.fauna.clone(),
         }
     }
 
     /// Fresh, empty plant and animal layers on these configs.
     pub fn layers(&self) -> (Flora, Fauna) {
-        (Flora::new(self.flora.clone()), Fauna::new(self.fauna))
+        (Flora::new(self.flora.clone()), Fauna::new(self.fauna.clone()))
     }
 }
 
@@ -1608,7 +1608,7 @@ mod tests {
         let layers = LayerConfig::new(&Params::defaults(), cfg.voxel_m);
         let terrain = World::new(cubarium_voxel::Config { seed: 5, ..cfg });
         let watch = Recorder { stop_after: Some(30), ..Recorder::default() };
-        let made = found_terrain(terrain, 5, &layers, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0], 3, &watch);
+        let made = found_terrain(terrain, 5, &layers, [2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 3, &watch);
         assert!(matches!(made, TerrainFounding::Cancelled));
         assert_eq!(watch.reports.get(), 30, "it stopped at the first refusal to go on");
         assert_eq!(watch.attempts.borrow().len(), 1);

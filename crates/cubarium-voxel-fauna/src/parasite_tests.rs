@@ -276,7 +276,7 @@ fn ride(config: FaunaConfig) -> (Scene, u64, u64) {
 #[test]
 fn the_four_parasite_knobs_are_serde_config_fields() {
     let c = FaunaConfig::default();
-    let v = serde_json::to_value(c).expect("the config serializes");
+    let v = serde_json::to_value(&c).expect("the config serializes");
     for name in [
         "parasite_attach_radius_m",
         "parasite_max_per_host",
@@ -524,7 +524,7 @@ fn a_rider_cannot_be_struck_on_its_own() {
             .hunter
             .as_mut()
             .expect("the lanternjaw hunts");
-        h.prey = [false, false, true, false, false, false, false, false, false, false, false];
+        h.prey = [false, false, true, false, false, false, false, false, false, false, false, false, false];
         c
     };
     let (mut s, host, rider) = ride(hunts_lanternjaws(config()));
@@ -587,7 +587,7 @@ fn a_rider_takes_its_own_body_share_and_the_books_close() {
         (h0.stored_organic() - h1.stored_organic()) - (t0.stored_organic() - t1.stored_organic());
     // LANTERNJAW-LIFE: the take is `parasite_take_body_per_day` of the rider's own body per
     // ecological day (under what the host bears), whatever its upkeep.
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let r0 = animal(&s.fauna, riders_of(&s.fauna, host)[0]);
     assert!(crate::host_bears(&c, r0.body, h0.body), "the grazer bears its hatchling");
     let want = c.parasite_take_body_per_day / c.life.ecological_day_s * r0.body * DT;
@@ -698,7 +698,7 @@ fn a_rider_drops_off_at_its_detach_size_and_is_then_free() {
         parasite_take_body_per_day: 0.0,
         ..config()
     });
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let line = c.parasite_detach_body_fraction * c.founder(Founder::Lanternjaw).core.body_max;
     let reserve = animal(&s.fauna, rider).reserve;
     set_stores(&mut s.fauna, rider, 0.98 * line, reserve);
@@ -772,7 +772,7 @@ fn with_no_standable_face_beside_it_a_rider_drops_off_on_its_hosts_place() {
             }
         }
     }
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let line = c.parasite_detach_body_fraction * c.founder(Founder::Lanternjaw).core.body_max;
     let reserve = animal(&s.fauna, rider).reserve;
     set_stores(&mut s.fauna, rider, 1.001 * line, reserve);
@@ -952,7 +952,7 @@ fn extra_drain(s: &mut Scene, host: u64, twin: u64) -> f64 {
 fn a_lanternjaw_at_35_percent_of_body_max_is_adult_and_below_it_a_juvenile() {
     let world = clock_off(41);
     let c = FaunaConfig::default();
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let id = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores::FULL);
     let core = crate::effective_config(&c, &animal(&fauna, id));
     let phys = c.founder(Founder::Lanternjaw);
@@ -986,7 +986,7 @@ fn a_riders_take_grows_with_its_size() {
     let small = extra_drain(&mut s, host, twin);
     assert!(small > 0.0, "a hatchling takes from its host");
 
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let line = c.parasite_detach_body_fraction * c.founder(Founder::Lanternjaw).core.body_max;
     let big = 3.0 * animal(&s.fauna, rider).body;
     assert!(
@@ -1024,7 +1024,7 @@ fn outgrown(mut c: FaunaConfig, grazer_dx: Option<f64>) -> (Scene, u64, Option<u
     let rider = riders[0];
     let grazer = grazer_dx.map(|dx| s.add(Founder::Browser, StartingStores::FULL, dx));
     if let Some(g) = grazer {
-        let c = *s.fauna.config;
+        let c = (*s.fauna.config).clone();
         assert!(crate::host_bears(&c, line, animal(&s.fauna, g).body), "fixture: the grazer bears it");
     }
     // Borne, it stays on.
@@ -1130,7 +1130,7 @@ fn an_outgrown_rider_never_takes_a_host_too_small_to_bear_it() {
     let (x, z) = (animal(&s.fauna, rider).pose.x, animal(&s.fauna, rider).pose.z);
     let small = s.add(Founder::Blind, StartingStores::FULL, 0.0);
     place(&mut s.fauna, small, x + 0.25 * r, z, EAST);
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     assert!(!crate::host_bears(&c, animal(&s.fauna, rider).body, animal(&s.fauna, small).body), "fixture: too small");
     let teachers = c.teachers;
     s.fauna.controllers.set(rider, crate::controller::heuristic(Founder::Lanternjaw, teachers));
@@ -1149,7 +1149,7 @@ fn a_rider_at_its_detach_size_goes_free_and_looks_for_no_host() {
     let (mut s, host, rider) = ride(config());
     let r = s.fauna.config.parasite_attach_radius_m;
     let other = s.add(Founder::Browser, StartingStores::FULL, 0.25 * r);
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let line = c.parasite_detach_body_fraction * c.founder(Founder::Lanternjaw).core.body_max;
     let reserve = animal(&s.fauna, rider).reserve;
     set_stores(&mut s.fauna, rider, 1.001 * line, reserve);
@@ -1186,7 +1186,7 @@ fn with_the_switch_off_an_outgrown_rider_takes_no_other_host() {
 fn a_seedporter_takes_a_small_lanternjaw_juvenile_but_not_an_adult() {
     let world = clock_off(43);
     let c = FaunaConfig::default();
-    let mut fauna = Fauna::new(c);
+    let mut fauna = Fauna::new(c.clone());
     let sp = introduce(&mut fauna, &world, Founder::Seedporter, StartingStores::FULL);
     let lj = introduce(&mut fauna, &world, Founder::Lanternjaw, StartingStores::FULL);
     place(&mut fauna, sp, 2.0, LANE_Z, EAST);
@@ -1252,7 +1252,7 @@ fn slower(mut c: FaunaConfig) -> FaunaConfig {
 /// off, at most `cap`.
 fn ticks_to_drop_off(config: FaunaConfig, cap: u64) -> u64 {
     let (mut s, host, rider) = ride(config);
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let lj = c.founder(Founder::Lanternjaw).core;
     let line = c.parasite_detach_body_fraction * lj.body_max;
     let body = 0.85 * line;
@@ -1341,7 +1341,7 @@ fn a_riders_take_never_exceeds_what_its_host_bears() {
     let twin = s.add(Founder::Browser, StartingStores::FULL, 4.0);
     s.past_next_dusk();
     let rider = riders_of(&s.fauna, host)[0];
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     let bear = |host_body: f64| c.parasite_host_bear_per_day * host_body / c.life.ecological_day_s * DT;
     for _ in 0..200 {
         let h = animal(&s.fauna, host).body;
@@ -1404,7 +1404,11 @@ fn a_faster_take_brings_a_rider_to_drop_off_sooner_on_the_same_host() {
 #[test]
 fn a_host_survives_a_full_ride_from_hatch_to_drop_off() {
     // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-    for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Lanternjaw && *f != Founder::Colony) {
+    // RS-SEAMS: a counted lineage (the rimling) never has a body to host a rider.
+    for founder in Founder::ALL
+        .into_iter()
+        .filter(|f| *f != Founder::Lanternjaw && *f != Founder::Colony && !config().founder(*f).counted())
+    {
         for fullness in [0.0, 1.0] {
             let mut s = Scene::new(config(), 1);
             let host = s.add(founder, StartingStores::FULL, 0.0);
@@ -1474,7 +1478,7 @@ fn quest_config(quest: bool, block: Option<u32>) -> FaunaConfig {
 /// An adult lanternjaw standing still `dx_m` east of the egg.
 fn adult_lanternjaw(s: &mut Scene, dx_m: f64) -> u64 {
     let id = s.add(Founder::Lanternjaw, StartingStores::FULL, dx_m);
-    let c = *s.fauna.config;
+    let c = (*s.fauna.config).clone();
     assert!(animal(&s.fauna, id).body >= c.founder(Founder::Lanternjaw).core.birth_body, "fixture: an adult");
     id
 }
@@ -1498,7 +1502,7 @@ fn on_heuristic(s: &mut Scene, id: u64) {
 #[test]
 fn lj_quest_knobs_are_config_fields_quest_on_block_off() {
     let c = FaunaConfig::default();
-    let v = serde_json::to_value(c).expect("the config serializes");
+    let v = serde_json::to_value(&c).expect("the config serializes");
     assert_eq!(v.get("hatch_quest"), Some(&serde_json::Value::Bool(true)));
     let p = v.get("predation").expect("predation");
     assert_eq!(p.get("hatch_suppress"), Some(&serde_json::Value::Bool(false)));

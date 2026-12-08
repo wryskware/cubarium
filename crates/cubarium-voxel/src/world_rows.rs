@@ -231,11 +231,15 @@ pub(crate) fn rows() -> Vec<Row> {
         p("year.eccentricity", "-", Range::closed(0.0, 0.45), "at distance strength 1, the orbit's eccentricity: nearest at 1 - e of the mean distance, farthest at 1 + e")
             .search(0.0, 0.3)
             .prov("placeholder (YEAR-SUN: plainly visible, tuned by play)"),
-        p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this")
+        p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the orbit slips against the tilt season (the counted year, summer to summer) each year (0: in step); the orbit takes 1 / (1 - this) years, the great year 1 / this")
             .search(0.0, 0.5)
             .prov("decision (a fast precession; the amount a placeholder)"),
-        p("year.life_effect", "fraction", Range::fraction(), "how much of the season's change the amounts of light and energy see (plant light, the plant night rule, the day's temperature, drying; 0: today's sun exactly; 1: the season's); the drawn sun, and the animals' waking, sleeping and hunting by it, always follow the season")
+        p("year.life_effect", "fraction", Range::fraction(), "how much of the tilt season (day length and noon height) the amounts of light and energy see (the plants' day, the plant night rule, the day's temperature curve, the hours a body dries; 0: today's day exactly; 1: the season's); the drawn sun, and the animals' waking, sleeping and hunting by it, always follow the season")
             .prov("decision (effect on life starts at zero)"),
+        p("year.distance_light_effect", "fraction", Range::fraction(), "how much of the near sun's light the plants see: plant light is 1 + this x (the season's brightness - 1) of today's (0: today's light all year; 1: the distance season's whole swing); multiplies with the tilt season's day")
+            .prov("decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced)"),
+        p("year.distance_heat_effect", "fraction", Range::fraction(), "how much of the near sun's heat the land's drying sees: open-water evaporation, plant transpiration and a body's drying by day run at 1 + this x (the season's brightness - 1) of today's rate (0: today's drying all year; 1: the distance season's whole swing)")
+            .prov("decision (Wrysk 2026-12-07 'B': light and heat, held at zero until the food web is balanced)"),
         // The climate.
         p("climate.weather_speed", "x nature", positive, "how much faster than nature the weather runs, when fixed (\"auto\" otherwise)")
             .optional()
@@ -274,6 +278,17 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(10.0, 120.0)
             .grade("C")
             .prov("decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days)"),
+        p("climate.rain_draw_s", "s of sim time", positive, "a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600))")
+            .search(5.0, 60.0)
+            .prov("placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw)"),
+        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off)")
+            .search(0.0, 1.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales)"),
+        p("climate.wet_trend_days", "world days", positive, "the wetness trend draws a new value this many world days apart and eases between them")
+            .search(0.5, 4.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING)"),
         p("climate.dry_season_every_days", "world days", nonneg, "base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none)")
             .search(3.0, 20.0)
             .grade("C")
@@ -302,10 +317,23 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(1.0, 10.0)
             .grade("C")
             .prov("tuned (ECO-C2 working default)"),
-        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier inside a season (0: no natural rain)")
+        p("climate.dry_season_jitter_days", "world days", nonneg, "each dry season starts up to this many world days early or late, a seeded draw per cycle (held under 0.45 of the shortest wet spell and under the first's phase)")
+            .search(0.0, 2.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start \"should be somewhat hard to predict\")"),
+        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain)")
             .search(0.0, 1.0)
             .grade("C")
-            .prov("measured:DRY-SEASON fixture; 1 since CORE-SEASON (the Core and the warmth dry the season)"),
+            .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)")
+            .retired(&[1.0]),
+        p("climate.dry_season_lead_days", "world days", nonneg, "the rain hazards ease from the wet level to dry_season_rain over this many world days before a dry season starts (0: a step)")
+            .search(0.0, 4.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: rain comes less often into the dry season, not a switch)"),
+        p("climate.dry_season_lag_days", "world days", nonneg, "the rain hazards ease back to the wet level over this many world days after a dry season ends (0: a step)")
+            .search(0.0, 3.0)
+            .grade("C")
+            .prov("placeholder (WEATHER-TIMING)"),
         p("climate.dry_season_warm_c", "degC", Range::any(), "the air runs this much warmer inside a dry season (the Core's cooling is off)")
             .search(0.0, 6.0)
             .grade("C")

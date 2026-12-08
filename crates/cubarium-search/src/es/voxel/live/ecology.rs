@@ -216,7 +216,7 @@ impl EcologyParams {
             }
             EcologyParams::Resolved { flora, fauna } => Ok(Params {
                 flora: (**flora).clone(),
-                fauna: **fauna,
+                fauna: (**fauna).clone(),
                 ..Params::defaults()
             }),
         }

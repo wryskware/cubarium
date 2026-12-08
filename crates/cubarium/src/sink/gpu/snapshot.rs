@@ -417,6 +417,9 @@ impl PackSnapshot {
             animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
             clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
             larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
+            // RS-SEAMS: the rimling's pods and eggs reach the snapshot with the drawing package.
+            pods: &cubarium_voxel_fauna::pods::NO_PODS,
+            eggs: &cubarium_voxel_fauna::rimling_eggs::NO_EGGS,
             remains: &a.remains,
             ledger: &a.ledger,
             colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),

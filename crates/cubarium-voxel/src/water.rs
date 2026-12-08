@@ -18,7 +18,8 @@
 //!    the sky stores instead of using the prescribed rate.
 //! 2. **Evaporation**: `evaporation_m_per_s * DT` metres off each column's sky-exposed
 //!    free-water surface, limited by the water there. Water under a roof does not
-//!    evaporate. Under the closed budget, humidity and temperature scale the rate.
+//!    evaporate. Under the closed budget, humidity and temperature scale the rate; under
+//!    either, the near sun's heat does (`World::life_heat`, 1 at a heat effect of 0).
 //! 3. **`water_substeps` free-water substeps**, each in this order: *infiltrate* (free
 //!    water into the soil bucket of the run whose top row is directly below it, the
 //!    **receiving** run's material setting the rate at its own `conductivity_m_per_s`
@@ -844,11 +845,14 @@ pub fn evaporate_with(w: &mut World, threads: usize) {
         // The closed budget's air has a humidity: evaporation falls to nothing as it
         // saturates and follows what the warmer or cooler air can take
         // (`crate::weather::evaporation_scale`). The open budget has no air to fill.
-        let scale = if w.config.closed_water_budget {
+        let air = if w.config.closed_water_budget {
             crate::weather::evaporation_scale(&w.config.climate, w.rh(), w.weather.temp_c)
         } else {
             1.0
         };
+        // A near sun dries harder under either budget (SEASONS-YEAR, `World::life_heat`: 1 at
+        // a heat effect of 0).
+        let scale = air * w.life_heat();
         let per_column = w.config.evaporation_m_per_s * DT * w.config.cell_area() * scale;
         if per_column <= 0.0 {
             return;
@@ -3576,7 +3580,7 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let dt = w.water_dt() * frac;
-    let season = w.config.climate.in_dry_season(&w.config.day, w.tick);
+    let season = w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick);
     let set = core.reservoir_set_s * base;
     let cap = core.reservoir_cap_s.max(core.reservoir_set_s) * base;
 
@@ -3607,7 +3611,7 @@ fn core_pump_rate(w: &World) -> f64 {
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let swollen = stream_m3_per_s(w);
-    if w.config.climate.in_dry_season(&w.config.day, w.tick) {
+    if w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick) {
         core.dry_pump_share * swollen
     } else {
         let over = w.reservoir_m3 - core.reservoir_set_s * base;
@@ -7643,11 +7647,14 @@ mod sky_band_tests {
 
     /// The one loop the banded evaporation replaced, booked as [`evaporate`] books it.
     fn evaporate_one_loop(w: &mut World) {
-        let scale = if w.config.closed_water_budget {
+        let air = if w.config.closed_water_budget {
             crate::weather::evaporation_scale(&w.config.climate, w.rh(), w.weather.temp_c)
         } else {
             1.0
         };
+        // A near sun dries harder under either budget (SEASONS-YEAR, `World::life_heat`: 1 at
+        // a heat effect of 0).
+        let scale = air * w.life_heat();
         let per_column = w.config.evaporation_m_per_s * DT * w.config.cell_area() * scale;
         if per_column <= 0.0 {
             return;

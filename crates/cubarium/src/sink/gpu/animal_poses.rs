@@ -152,6 +152,8 @@ impl Producer {
         let fauna = FaunaView {
             tick: roster.tick, config: &roster.config, animals: &roster.animals,
             clutches: &[], larvae: &cubarium_voxel_fauna::larva::NO_LARVAE, remains: &roster.remains,
+            // RS-SEAMS: the rimling's pods reach the presenter with the drawing package.
+            pods: &cubarium_voxel_fauna::pods::NO_PODS, eggs: &cubarium_voxel_fauna::rimling_eggs::NO_EGGS,
             ledger: &Default::default(), colony_events: &[],
             displays: cubarium_voxel_fauna::Displays::Ids(&roster.displaying),
         };

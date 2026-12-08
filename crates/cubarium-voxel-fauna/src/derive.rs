@@ -120,6 +120,27 @@ pub const fn animal_spec(founder: Founder) -> Option<AnimalSpec> {
             lifespan_bio_years: 5.0,
             growth_life_frac: 0.25,
         }),
+        // RS-SEAMS (design note 2026-12-03): an insect at the bellwing's ectotherm rates; adults
+        // live "up to 6 [world days] in shelter" (0.15 of the 40-day year), and that is the
+        // median a body table carries. A starting knob, tuned with the rimling's stocks.
+        Founder::Rimling => Some(AnimalSpec {
+            bmr_per_earth_day: 0.045,
+            endotherm: false,
+            motor_over_upkeep: 3.0,
+            lifespan_bio_years: 0.15,
+            growth_life_frac: 0.20,
+        }),
+        // RS-SEAMS (design note 2026-12-03, its table 3): the note's spend is the seedporter's
+        // scaled to a 24 g body by mass to the -0.25 power, (0.024 / 0.45)^-0.25 = 2.08 times
+        // its rate, so the seedporter's basal rate and motor ratio times 2.08; an endotherm;
+        // median life 3 years; first breeding at 1 year of it (a third).
+        Founder::Skewgaze => Some(AnimalSpec {
+            bmr_per_earth_day: 0.045 * 2.08,
+            endotherm: true,
+            motor_over_upkeep: 0.8,
+            lifespan_bio_years: 3.0,
+            growth_life_frac: 0.33,
+        }),
         Founder::Colony => None,
     }
 }

@@ -1437,6 +1437,9 @@ pub(crate) fn seed_pre_rolled_reserved(
                 }
                 continue;
             }
+            // RS-SEAMS: a counted lineage (the rimling) is never placed as bodies; its own
+            // founding (eggs, young and pods) is a later package's. Nothing here.
+            cubarium_voxel_fauna::Founding::Pods => continue,
         }
         if want == 0 {
             continue;
@@ -2815,7 +2818,7 @@ fn accept_cached(
         let pack = phys.founding == cubarium_voxel_fauna::Founding::Pack;
         let wanted_bodies = match phys.founding {
             // A colony is founded per host (COLONY C3), never as a placed body.
-            cubarium_voxel_fauna::Founding::Clutches | cubarium_voxel_fauna::Founding::PerHost => 0,
+            cubarium_voxel_fauna::Founding::Clutches | cubarium_voxel_fauna::Founding::PerHost | cubarium_voxel_fauna::Founding::Pods => 0,
             cubarium_voxel_fauna::Founding::Pack => {
                 wanted[founder.index()] * phys.pack.map_or(0, |t| t.pack_size)
             }
@@ -3044,7 +3047,8 @@ pub fn arrive(world: &World, flora: &mut Flora, fauna: &mut Fauna, founder: Foun
             fauna.view().animals.iter().filter(|a| a.founder == Some(founder) && a.id >= births_before).count()
         }
         Founding::Clutches => bury_founding_clutches(world, flora, fauna, founder, units).unwrap_or(0),
-        Founding::PerHost => 0,
+        // RS-SEAMS: a counted lineage arrives as counts, never bodies (a later package).
+        Founding::PerHost | Founding::Pods => 0,
         Founding::Bodies => {
             let sites = support_sites(world);
             let wettest: Vec<f64> = {
@@ -4270,7 +4274,7 @@ mod tests {
         let stock = food.values().map(|f| f.stock).sum::<f64>();
         assert!(stock > 0.0, "the fixture holds edible stock");
         let upkeep = founding_upkeep_per_hour(phys);
-        let mut cfg = *fauna.config();
+        let mut cfg = fauna.config().clone();
         cfg.founding.reference_land_m2 = 0.0;
         cfg.founding.accept_founder_hours = if upkeep > 0.0 { stock / (2.0 * 4.0 * upkeep) } else { 1.0 };
         fauna = Fauna::new(at_founding(cfg));
@@ -4278,7 +4282,7 @@ mod tests {
             &mut world,
             &mut flora,
             &mut fauna,
-            [0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         );
         assert_eq!(out.founders[Founder::Browser.index()], 4);
         assert_eq!(
@@ -4763,7 +4767,7 @@ mod tests {
             for _ in 0..n {
                 introduce(&mut fauna, &world, Founder::Browser, Site { x: 6, y: 2, z: 3 });
             }
-            accept(&world, &flora, &fauna, [0, n, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            accept(&world, &flora, &fauna, [0, n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         };
         let at = with(fits);
         let v = &at.lineages[Founder::Browser.index()];
@@ -4792,12 +4796,12 @@ mod tests {
         ));
         let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
         introduce(&mut fauna, &world, Founder::Blind, at_site);
-        let got = accept(&world, &bare, &fauna, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let got = accept(&world, &bare, &fauna, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let v = &got.lineages[Founder::Blind.index()];
         assert!(v.components[0].food.stock >= founding.starter_litter_organic - 1e-12, "{got:?}");
         assert!(!v.accepted && !got.accepted, "litter with no producer: {got:?}");
         plant(&mut bare, &world, 12, 2, Species::Springturf, 0.8);
-        let got = accept(&world, &bare, &fauna, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let got = accept(&world, &bare, &fauna, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert!(
             got.lineages[Founder::Blind.index()].accepted && got.accepted,
             "a litter-shedding stand rooted in the component: {got:?}"
@@ -4974,7 +4978,7 @@ mod tests {
         }
         let mut flora = Flora::new(flora_cfg.clone());
         let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
-        let seeded = seed_pre_rolled(&mut world, &mut flora, &mut fauna, &pre, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let seeded = seed_pre_rolled(&mut world, &mut flora, &mut fauna, &pre, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(seeded.pre_roll, pre.report);
         let drowned_on = |species: Species, site: Site| {
             let i = index_of(&pre.sites, site).expect("a support face");
@@ -4993,7 +4997,7 @@ mod tests {
         let calm_pre = pre_roll(&mut calm, false);
         let mut calm_flora = Flora::new(flora_cfg.clone());
         let mut calm_fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
-        seed_pre_rolled(&mut calm, &mut calm_flora, &mut calm_fauna, &calm_pre, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        seed_pre_rolled(&mut calm, &mut calm_flora, &mut calm_fauna, &calm_pre, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert!(
             calm_flora
                 .view()
@@ -6007,7 +6011,7 @@ mod tests {
 
         let mut fauna = Fauna::new(config);
         introduce(&mut fauna, &world, Founder::Browser, Site { x: 6, y: 2, z: 3 });
-        let at = accept(&world, &flora, &fauna, [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let at = accept(&world, &flora, &fauna, [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert!(
             at.lineages[Founder::Browser.index()].accepted,
             "one heavy founder by a bloomcrown is founded as a light one would be: {at:?}"
@@ -6021,7 +6025,8 @@ mod tests {
         let world = plain(24, 6);
         let knob = cubarium_voxel_fauna::FoundingConfig::default().arrival_reserve;
         // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+        // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
             let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
             install_heuristics(&mut fauna);
             let stores = founder_arrival(&fauna.config().founding);
@@ -6048,7 +6053,8 @@ mod tests {
         let world = plain(24, 6);
         for share in [0.0, 0.5, 1.0] {
             // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+            // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
                 let mut config = cubarium_voxel_fauna::FaunaConfig::default();
                 config.founding.arrival_stomach = share;
                 let mut fauna = Fauna::new(config);

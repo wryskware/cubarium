@@ -117,7 +117,7 @@ fn check_after_a_day(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, li
 /// record and the bodies standing after every day.
 fn shredder_days(cfg: FaunaConfig, days: &[f64]) -> Vec<(ArrivalRecord, usize)> {
     let group = cfg.founder(SHREDDER).arrival_group;
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     assert_eq!(fauna.arrivals().of(SHREDDER).state, ArrivalState::Pending, "fixture: the litter-eater waits");
     let day = day_s(&world);
     days.iter()
@@ -161,7 +161,7 @@ fn check_now(world: &World, flora: &mut Flora, fauna: &mut Fauna) -> arrival::Ch
 #[test]
 fn readiness_tests_the_floor_and_a_supply_short_of_one_more_brings_the_floor() {
     let cfg = shredder_config(4, 10, 0.0);
-    let run = shredder_days(cfg, &[0.98, 1.2]);
+    let run = shredder_days(cfg.clone(), &[0.98, 1.2]);
     let (r1, n1) = run[0];
     assert_eq!((r1.state, n1, r1.ready_checks), (ArrivalState::Pending, 0, 0), "0.98 of the floor's need: {r1:?}");
     let (r2, n2) = run[1];
@@ -219,10 +219,10 @@ fn the_ceiling_scales_with_land_but_a_per_world_pack_arrives_as_one() {
         h.prey[BELLWING.index()] = true;
         h.prey_min_body_ratio = 0.0;
     }
-    let land = found(cfg).3.land_m2;
+    let land = found(cfg.clone()).3.land_m2;
     assert!(land > 0.0, "fixture: the world has land");
     cfg.founding.reference_land_m2 = land / 4.0;
-    let (mut world, mut flora, mut fauna, seeded) = found(cfg);
+    let (mut world, mut flora, mut fauna, seeded) = found(cfg.clone());
     assert!((seeded.land_scale - 4.0).abs() < 1e-9, "fixture: land scale {}", seeded.land_scale);
     let (s, h) = (*fauna.arrivals().of(SHREDDER), *fauna.arrivals().of(HOUND));
     assert_eq!((s.state, s.group, s.ceiling), (ArrivalState::Pending, 4, 12), "the litter-eater's ceiling is 3 at land scale 4: {s:?}");
@@ -268,7 +268,7 @@ fn lanternjaw_at_three_and_a_half_clutches(fill: bool) -> (ArrivalRecord, usize)
         h.prey[BELLWING.index()] = true;
         h.prey_min_body_ratio = 0.0;
     }
-    let (world, mut flora, mut fauna, _) = found(cfg);
+    let (world, mut flora, mut fauna, _) = found(cfg.clone());
     let r = *fauna.arrivals().of(LANTERNJAW);
     assert_eq!((r.state, r.group, r.ceiling), (ArrivalState::Pending, 2, 6), "fixture: {r:?}");
     assert!((r.group_bodies - 6.0).abs() < 1e-12, "fixture: 2 clutches of 3: {r:?}");
@@ -333,7 +333,7 @@ fn placement_short_of_the_units_asked_still_arrives_and_is_not_topped_up() {
 fn a_rearrival_is_sized_by_the_supply_then_and_a_save_keeps_units_and_ceiling() {
     let mut cfg = shredder_config(4, 10, 0.0);
     cfg.founding.arrival.rearrive = true;
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let day = day_s(&world);
     check_after_a_day(&mut world, &mut flora, &mut fauna, litter_for(&cfg, 4, 1.6, day));
     let r = *fauna.arrivals().of(SHREDDER);

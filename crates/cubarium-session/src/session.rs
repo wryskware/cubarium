@@ -3274,7 +3274,7 @@ fn colony_blueprint(sim: &Sim, kind: colony::BuildingKind, at: [i64; 3], face: [
     if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
         return Err("a blueprint needs solid ground under it".into());
     }
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
     Ok(colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall))
 }

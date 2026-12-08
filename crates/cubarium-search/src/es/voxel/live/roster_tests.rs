@@ -495,7 +495,9 @@ fn roster_decodes_over_the_terrarium() {
     let p = e.params().expect("decodes");
     // COLONY C1: the colony is on no roster yet (`founding_count` 0 until a preset, C3/C6).
     // COLONIST-BODY: nor is the colonist (placed only by a god tool, `founding_count` 0).
-    let off = [Founder::Colony.index(), Founder::Colonist.index()];
+    // RS-SEAMS: nor are the rimling and the skewgaze (the terrarium founds neither yet; the
+    // rimling is counted, never a body, and the skewgaze is inert in the groundwork).
+    let off = [Founder::Colony.index(), Founder::Colonist.index(), Founder::Rimling.index(), Founder::Skewgaze.index()];
     assert!(p.fauna.founder_counts().iter().enumerate().all(|(i, n)| off.contains(&i) || *n > 0), "{:?}", p.fauna.founder_counts());
     assert!(p.flora.seed_film_at_founding);
     // A saved genome carries its base: written and read back, it decodes the same.
@@ -531,7 +533,11 @@ fn roster_decode_touches_exactly_the_listed_paths() {
 
     let mut want = BTreeSet::new();
     // COLONY C1: the colony is on no roster yet (unfounded, so its genes touch nothing).
-    for f in Founder::ALL.into_iter().filter(|f| ![Founder::Colony, Founder::Colonist].contains(f)) {
+    // RS-SEAMS: nor are the rimling and the skewgaze (unfounded in the terrarium base).
+    for f in Founder::ALL
+        .into_iter()
+        .filter(|f| ![Founder::Colony, Founder::Colonist, Founder::Rimling, Founder::Skewgaze].contains(f))
+    {
         let at = format!("fauna.founders.{}", f.name());
         let core = &base.fauna.founder(f).core;
         for q in [
@@ -597,7 +603,11 @@ fn roster_genes_are_the_agreed_set() {
     }
     let base = e.base_params().expect("the base");
     // COLONY C1: the colony is on no roster yet.
-    for f in Founder::ALL.into_iter().filter(|f| ![Founder::Colony, Founder::Colonist].contains(f)) {
+    // RS-SEAMS: nor are the rimling and the skewgaze (unfounded in the terrarium base).
+    for f in Founder::ALL
+        .into_iter()
+        .filter(|f| ![Founder::Colony, Founder::Colonist, Founder::Rimling, Founder::Skewgaze].contains(f))
+    {
         for kind in ["upkeep", "yield", "reserve", "sleep", "wake_hunger", "stomach", "bite", "s0", "refill_gap"] {
             let name = format!("{kind}@{}", f.name());
             assert!(g.names().iter().any(|n| *n == name), "{name}");
@@ -797,7 +807,7 @@ fn a_readout_only_feeder_is_scored_by_nobody() {
     judge(&mut o, &s, true);
     assert!(o.readout && !o.met, "still judged for the readout: {o:?}");
     assert_eq!((o.shortfall, o.replenish_shortfall), (0.0, 0.0), "{o:?}");
-    let founded = vec![8, 8, 9, 6, 2, 8, 6, 4, 3, 0, 0];
+    let founded = vec![8, 8, 9, 6, 2, 8, 6, 4, 3, 0, 0, 0, 0];
     let mut bodies = vec![5usize; Founder::COUNT];
     bodies[Founder::Seedporter.index()] = 0;
     let eggs = vec![0usize; Founder::COUNT];
@@ -813,6 +823,9 @@ fn a_readout_only_feeder_is_scored_by_nobody() {
     pop[Founder::Colony.index()] = 0;
     // COLONIST-BODY: nor the colonist (placed only by a god tool).
     pop[Founder::Colonist.index()] = 0;
+    // RS-SEAMS: nor the rimling (counted, never a body) or the skewgaze (unfounded).
+    pop[Founder::Rimling.index()] = 0;
+    pop[Founder::Skewgaze.index()] = 0;
     assert_eq!(super::search::scored_animals(&pop, &s.readout_only), 60);
 }
 

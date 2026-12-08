@@ -1395,6 +1395,54 @@ fn knob_rows() -> Vec<Row> {
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
+    // `fauna.rimling.*` (RS-SEAMS, `crate::pods::RimlingConfig`): the rimling's clocks and bounds.
+    let rk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.rimling.{path}"), unit, range, what)
+    };
+    rows.extend([
+        rk("pod_move_s", "s", pos, "RS-SEAMS: the flying rimling pods' motion clock (plan: 4 Hz)").search(0.05, 1.0).log(),
+        rk("pod_step_s", "s", pos, "RS-SEAMS: the rimling pods' ecology clock: feeding, upkeep, laying, ageing, lift, split, landing, merging (plan: 2 s)").search(0.5, 10.0).log(),
+        rk("egg_step_s", "s", pos, "RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s)").search(1.0, 60.0).log(),
+        rk("egg_cohorts_max", "cohorts", nonneg, "RS-SEAMS: egg cohorts one soil face holds at most (plan: 4)"),
+        rk("pod_age_bins", "bins", nonneg, "RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young)"),
+        rk("pod_bin_m", "m", pos, "RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology)").search(0.5, 8.0).log(),
+    ]);
+
+    // `fauna.skewgaze.*` (RS-SKEWGAZE, `crate::skewgaze::SkewgazeConfig`): the skewgaze's pairs,
+    // grounds, hunting and nests. Starting knobs from the design note (2026-12-03), untuned.
+    let sk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
+        r(&format!("fauna.skewgaze.{path}"), unit, range, what)
+    };
+    rows.extend([
+        sk("step_s", "s", pos, "RS-SKEWGAZE: the pair life's clock: pairing, grounds, laying, the nest, deliveries, fruit bites and small-prey takes").search(0.5, 10.0).log(),
+        sk("mature_s", "s", nonneg, "RS-SKEWGAZE: a fledged bird pairs and breeds this long after fledging (one biological year: the note's first breeding at 1 year); a founded or arrived bird is grown"),
+        sk("meet_m", "m", nonneg, "RS-SKEWGAZE: two birds this near meet: unpaired grown birds of opposite sex may pair (mutual first choice, the least related first), mates refresh their tie").search(2.0, 20.0),
+        sk("bond_slots", "slots", nonneg, "RS-SKEWGAZE: the most bonds one bird keeps (the mate's slot is never replaced)"),
+        sk("bond_half_fade_days", "world days", pos, "RS-SKEWGAZE: the half-life of a tie while apart, the mate tie included (mates near each other refresh it)").search(2.0, 100.0).log(),
+        sk("ground_radius_m", "m", pos, "RS-SKEWGAZE: a pair's ground is a disc of this radius round its nest tree (5.08: the note's about 81 m2 a pair)").search(2.0, 12.0),
+        sk("site_search_m", "m", nonneg, "RS-SKEWGAZE: a pair with no ground claims the free crowned vaulttree nearest its female within this").search(8.0, 128.0).log(),
+        sk("nest_height_share", "fraction of the crown band", fraction, "RS-SKEWGAZE: the nest's height in its tree's crown band, from its bottom (0.5: a sheltered fork at mid-crown; parent's interim pick)"),
+        sk("chase_s", "s", nonneg, "RS-SKEWGAZE: a resident flies at a stranger it saw inside its ground this long (non-lethal; each pays the motor it flies)").search(1.0, 10.0),
+        sk("shun_s", "s", nonneg, "RS-SKEWGAZE: a chased stranger shuns the ground this long (1 world day)"),
+        sk("young_grace_s", "s", nonneg, "RS-SKEWGAZE: the residents tolerate their own fledged young inside the ground this long after fledging (1 world day)"),
+        sk("hunt_light_min", "fraction", fraction, "RS-SKEWGAZE: it hunts rimlings only while the daylight is at least this"),
+        sk("bill_reach_m", "m", pos, "RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle)").search(0.1, 1.0),
+        sk("catch_cooldown_s", "s", nonneg, "RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood)").search(4.0, 120.0).log(),
+        sk("nest_reach_m", "m", pos, "RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D)").search(0.2, 2.0),
+        sk("prey_max_ratio", "x own structure", nonneg, "RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big)").search(0.05, 0.5),
+        sk("brood", "eggs", nonneg, "RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots"),
+        sk("egg_fraction", "x body_max", pos, "RS-SKEWGAZE: one egg's organic matter").search(0.03, 0.3),
+        sk("fledge_fraction", "x body_max", pos, "RS-SKEWGAZE: a chick fledges as a body at this organic matter (the note: a fledged young is 24 g of tissue)").search(0.5, 1.2),
+        sk("fledge_body_share", "fraction", fraction, "RS-SKEWGAZE: the share of a fledgling's matter built as structure; the rest is its reserve"),
+        sk("lay_floor", "x reserve cap", fraction, "RS-SKEWGAZE: the mother lays only from reserve above this share of her cap"),
+        sk("incubation_s", "s", pos, "RS-SKEWGAZE: eggs incubate this long (the note: 5 world days)"),
+        sk("nestling_s", "s", pos, "RS-SKEWGAZE: chicks are fed toward fledging over this; a chick under its share of the way from egg to fledging at its age is hungry (the note: 10 world days)"),
+        sk("brood_interval_s", "s", nonneg, "RS-SKEWGAZE: no new clutch sooner than this after the last was laid, when it fledged a young (one biological year: the note's one brood a year); after a failed brood, retry_s"),
+        sk("retry_s", "s", nonneg, "RS-SKEWGAZE: after a brood none of whose young fledged, a new clutch no sooner than this after it ended (1 world day)"),
+        sk("chick_upkeep_share", "x awake maintenance", nonneg, "RS-SKEWGAZE: a chick's upkeep on its own matter, as a share of the lineage's awake maintenance rate (the note: about 16 g of upkeep a fledged young)").search(0.25, 2.0),
+        sk("chick_starve_s", "s", nonneg, "RS-SKEWGAZE: a hungry chick unfed this long dies to the litter at the nest (1 world day)"),
+    ]);
+
     // `fauna.founding.*`: the seeder's founders.
     let f = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.founding.{path}"), unit, range, what)
@@ -1432,8 +1480,11 @@ pub(crate) fn cross_rules(c: &FaunaConfig) -> Result<(), String> {
     for f in Founder::ALL {
         // LARVA: a larva lineage's egg is a larva's start, grown on leaves, not a hatchling.
         // BELLWING-LIFE: a nesting lineage's animal rule lays nothing (its eggs are the nest's,
-        // grown by the mother's feeding, `nest.egg_fraction`).
-        let not_a_hatchling = c.founder(f).larva.is_some() || c.founder(f).nest.is_some();
+        // grown by the mother's feeding, `nest.egg_fraction`). RS-SEAMS: nor does a lineage
+        // that does not breed by the animal rule (the rimling's eggs are the soil bank's, the
+        // skewgaze's the nest's).
+        let p = c.founder(f);
+        let not_a_hatchling = p.larva.is_some() || p.nest.is_some() || !p.core.reproduction.breeds;
         species_rules(&format!("fauna.founders.{}.core", f.name()), &c.founder(f).core, not_a_hatchling)?;
     }
     knob_rules(c)

@@ -269,7 +269,7 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
         crate::marks::publish(ecs, &world.view());
         return;
     }
-    let config = *ecs.resource::<FaunaCore>().config();
+    let config = ecs.resource::<FaunaCore>().shared_config();
     // The colonists' carries and generations, off their components for the Commit.
     let mut entities: BTreeMap<u64, Entity> = BTreeMap::new();
     let mut carries: BTreeMap<u64, Carry> = BTreeMap::new();

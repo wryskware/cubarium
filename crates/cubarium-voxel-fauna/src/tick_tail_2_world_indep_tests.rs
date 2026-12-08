@@ -74,7 +74,7 @@ fn world() -> World {
 fn larvae(fauna: &mut Fauna, host: LarvaHost, site: Site, count: f64) {
     let sc = fauna.config().founder(Founder::Bellwing).core;
     let organic = count * 3.0 * sc.reproduction.egg_organic;
-    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None };
+    let c = Cohort { count, organic, mineral: sc.n_tissue * organic, energy: sc.energy_density * organic, age_s: sc.reproduction.incubation_s + 100.0, unfed_s: 0.0, mother: None, dose: 0.0 };
     fauna.introduce_larvae(Founder::Bellwing, host, site, None, c);
 }
 

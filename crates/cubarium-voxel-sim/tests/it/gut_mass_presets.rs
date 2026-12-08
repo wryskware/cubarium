@@ -128,7 +128,12 @@ fn a_lanternjaw_larvas_hosts_are_the_lineages_that_host_it_at_one_mass() {
         let fauna = resolved(path).fauna;
         let one = at_one_mass(&fauna);
         // COLONY C1: an anchored colony is no host at any mass (`step::bearing_host`).
-        for host in Founder::ALL.into_iter().filter(|&f| f != Founder::Lanternjaw && f != Founder::Colony) {
+        // RS-SEAMS: the rimling is counted (never a body, so never a host), and the skewgaze
+        // never had a one-mass form: it is built at its own measured weight (24 g dry,
+        // `SKEWGAZE_MASS_RATIO`), so main's shared-scale relation says nothing about it.
+        for host in Founder::ALL.into_iter().filter(|&f| {
+            f != Founder::Lanternjaw && f != Founder::Colony && f != Founder::Skewgaze && !FounderPhysiology::frozen(f).counted()
+        }) {
             for share in [0.0, 0.5, 1.0] {
                 assert_eq!(
                     bears(&fauna, host, share),
@@ -153,7 +158,7 @@ fn a_presets_gut_ceiling_over_upkeep_does_not_depend_on_its_mass() {
     for path in PRESETS {
         let fauna = resolved(path).fauna;
         for f in Founder::ALL {
-            let mut heavy = fauna;
+            let mut heavy = fauna.clone();
             heavy.founders[f.index()].scale_mass(7.0);
             let (a, b) = (ceiling(&fauna, f), ceiling(&heavy, f));
             assert!((a - b).abs() <= 1e-12 * a.abs(), "{path} {f:?}: {a} against {b}");

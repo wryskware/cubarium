@@ -12,7 +12,7 @@ use cubarium_voxel_flora::{Flora, FloraConfig};
 
 use super::search::{BandSpec, body_readiness, breeding_shortfall};
 
-const FOUNDED: [usize; Founder::COUNT] = [8, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0];
+const FOUNDED: [usize; Founder::COUNT] = [8, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const NOT_LOST: [bool; Founder::COUNT] = [false; Founder::COUNT];
 
 fn shortfall(late: [u64; 3], readiness: [f64; 3], spec: &BandSpec) -> f64 {
@@ -109,7 +109,7 @@ impl Controller for Still {
 fn readiness_after(cfg: FaunaConfig, stores: StartingStores, ticks: u32) -> (f64, bool) {
     let world = flat_world();
     let mut flora = Flora::new(FloraConfig::for_voxel_size(0.25));
-    let mut fauna = Fauna::new(cfg);
+    let mut fauna = Fauna::new(cfg.clone());
     assert!(fauna.apply(
         &world,
         FaunaCommand::IntroduceFounder {

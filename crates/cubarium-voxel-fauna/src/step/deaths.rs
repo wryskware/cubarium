@@ -92,7 +92,7 @@ pub(super) fn desiccation(fauna: &mut crate::Fauna, view: &VoxelView<'_>, sky: &
 }
 
 /// The drying clock's weather for this tick: whether it is day and whether rain falls; a
-/// rain marks [`FaunaCore::last_rain_tick`]. WAKE-SUN: the day is twice, the life sun's for
+/// rain marks [`FaunaCore::last_rain_tick`] and a rain's start counts a rain episode. WAKE-SUN: the day is twice, the life sun's for
 /// how fast a body dries (an amount, evaporation) and the drawn sun's for when it turns back
 /// to the water (behaviour).
 pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &Sky) -> (DryDay, bool) {
@@ -102,6 +102,9 @@ pub(super) fn drying_weather(fauna: &mut FaunaCore, view: &VoxelView<'_>, sky: &
     if raining {
         fauna.last_rain_tick = Some(fauna.tick);
     }
+    // RS-SEAMS: the rimling's eggs count each rain that begins, so a shower between two of
+    // their steps is never missed ([`crate::rimling_eggs::EggBank::note_rain`]).
+    fauna.eggs.note_rain(raining);
     (day, raining)
 }
 
@@ -136,7 +139,9 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: D
     } else {
         let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
         if day.dries {
-            rate *= amph.day_drying_factor;
+            // A near sun dries harder (SEASONS-YEAR, `WeatherView::life_heat`: 1 at a heat
+            // effect of 0).
+            rate *= amph.day_drying_factor * f64::from(view.weather.life_heat);
         }
         if raining {
             rate *= amph.rain_drying_factor;

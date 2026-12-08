@@ -246,7 +246,7 @@ fn the_residents_chase_intruders_and_never_each_other_or_their_young_in_grace() 
     let (m_id, intruder_m) = (ms.next().unwrap(), ms.next().unwrap());
     let mut female = with(&t, f_id, 3.0);
     let mut male = with(&t, m_id, 2.5);
-    female.nesting.patch = Some(Patch { x_m: 2.5, z_m: 1.0, r_m: 1.0, low_s: 0.0, male: Some(m_id) });
+    female.nesting.patch = Some(Patch { x_m: 2.5, z_m: 1.0, r_m: 1.0, low_s: 0.0, male: Some(m_id), nest_at: None });
     male.nesting.seat = Some(f_id);
     let claims = ClaimMap::of(&view, vec![Disc { owner: f_id, male: Some(m_id), x_m: 2.5, z_m: 1.0, r_m: 1.0 }], 0);
     let bodies = [female, male];
@@ -330,7 +330,7 @@ fn an_intruder_at_a_held_patch_is_chased_and_gets_less_than_at_a_free_flower() {
         if claimed {
             let (x0, z0, _) = crowns[0];
             let (x1, _, _) = crowns[1];
-            fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: 0.5 * (x0 + x1), z_m: z0, r_m: 1.5, low_s: 0.0, male: None });
+            fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: 0.5 * (x0 + x1), z_m: z0, r_m: 1.5, low_s: 0.0, male: None, nest_at: None });
         }
         nest_step(&mut fauna, &world, &mut flora);
         for _ in 0..TICKS {
@@ -472,7 +472,7 @@ fn a_broken_sip_gives_the_resident_its_intruder_to_chase() {
     }
     let (x0, z0, _) = crowns[0];
     let (x1, _, _) = crowns[1];
-    fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: 0.5 * (x0 + x1), z_m: z0, r_m: 1.5, low_s: 0.0, male: None });
+    fauna.body_mut(holder).nesting.patch = Some(Patch { x_m: 0.5 * (x0 + x1), z_m: z0, r_m: 1.5, low_s: 0.0, male: None, nest_at: None });
     nest_step(&mut fauna, &world, &mut flora);
     let mut chased_at = None;
     for _ in 0..200 {

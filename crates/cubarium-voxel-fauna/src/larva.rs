@@ -242,6 +242,10 @@ pub struct Cohort {
     /// larvae ([`pick_mother`]), never a blend. A founding cohort carries a fresh draw. Its
     /// adults are born of her ([`crate::temperament::at_birth`]); `None` draws them fresh.
     pub mother: Option<crate::Temperament>,
+    /// **Its pesticide dose** (RS-SEAMS, the dose seam): the poison the cohort holds in all; 0
+    /// in every world today (the colony cannot spray yet).
+    #[serde(default)]
+    pub dose: f64,
 }
 
 impl Cohort {
@@ -670,7 +674,7 @@ pub(crate) fn lay_eggs(
     fauna.ledger_mut().larva.eggs_in.add(paid);
     let tissue = if n > 0.0 { paid.organic.min(paid.mineral / n) } else { paid.organic }.max(0.0);
     let energy = if paid.organic > 0.0 { paid.energy * tissue / paid.organic } else { 0.0 };
-    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother };
+    let cohort = Cohort { count: f64::from(eggs), organic: tissue, mineral: n * tissue, energy, age_s: 0.0, unfed_s: 0.0, mother, dose: 0.0 };
     let excess = Taken {
         organic: (paid.organic - cohort.organic).max(0.0),
         mineral: (paid.mineral - cohort.mineral).max(0.0),
@@ -1451,6 +1455,7 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
                 unfed_s: 0.0,
                 // A founding cohort's mother is a fresh draw, as a founder's scores are.
                 mother: Some(crate::temperament::fresh(host_key(host) ^ DOMAIN_LARVA_MOTHER, fauna.tick ^ ((c as u64) << 48))),
+                dose: 0.0,
             };
             added.organic += cohort.organic;
             added.mineral += cohort.mineral;

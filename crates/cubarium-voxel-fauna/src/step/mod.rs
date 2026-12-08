@@ -316,10 +316,17 @@ pub(crate) fn read(
         // NEST-INDEX: nothing moves, is born, dies or lays in the controller stage.
         fauna.nest.open();
         fauna.pool_threads = threads.max(1);
-        // BELLWING-LIFE: the flower patches as the bodies hold them, read by this tick's
-        // controllers and sips ([`crate::nesting::claim_map`]); nothing when no lineage nests.
+        // BELLWING-LIFE: the patches as the bodies hold them, one map per nesting lineage, read
+        // by this tick's controllers and sips ([`crate::nesting::claim_maps`]); nothing when no
+        // lineage nests.
         if fauna.config.founders.iter().any(|p| p.nest.is_some()) {
-            fauna.claims = crate::nesting::claim_map(&view, &fauna.config, bodies.roster().iter(), fauna.tick);
+            fauna.claims = crate::nesting::claim_maps(&view, &fauna.config, bodies.roster().iter(), fauna.tick);
+        }
+        // RS-SEAMS: the flying pods binned for this tick's senses ([`crate::pods::PodBins`]),
+        // from the pods as the last tick left them; read from the frozen view.
+        if !fauna.pods.is_empty() || !fauna.pod_bins.is_empty() {
+            let bin_m = fauna.config.rimling.pod_bin_m;
+            fauna.pod_bins = crate::pods::PodBins::build(&fauna.pods, view.config.wrap_m(), bin_m, fauna.tick);
         }
         controllers(fauna, bodies, &view, flora, senses, &start.sky, threads, None);
         // ECS-S8a: the frozen point the act reads (after the stage's applies), gathered here
@@ -712,6 +719,9 @@ mod lure_dusk_tests;
 #[cfg(test)]
 #[path = "../wake_sun_tests.rs"]
 mod wake_sun_tests;
+#[cfg(test)]
+#[path = "../wake_sun_indep_tests.rs"]
+mod wake_sun_indep_tests;
 
 #[cfg(test)]
 #[path = "../ground_response_tests.rs"]
