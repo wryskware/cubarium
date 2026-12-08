@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use cubarium_gpu::particles::Pod;
+pub use cubarium_gpu::wgpu_backend::render_core::pod_dots::DotShape;
 use cubarium_voxel::TICK_HZ;
 use cubarium_voxel_fauna::FaunaView;
 use cubarium_voxel_flora::FloraView;
@@ -48,6 +49,8 @@ pub struct RimlingDots {
     /// A settled swarm's dots lie within this radius of its host's landing point across (half
     /// of it up and down), world voxels.
     pub settled_spread_vox: f32,
+    /// A dot's shape: `"disc"` (today's soft look, default), `"square"`, or `"cube"`.
+    pub shape: DotShape,
 }
 
 impl Default for RimlingDots {
@@ -61,6 +64,7 @@ impl Default for RimlingDots {
             dot_vox: 0.25,
             flying_spread_vox: 2.0,
             settled_spread_vox: 3.0,
+            shape: DotShape::Disc,
         }
     }
 }
@@ -83,6 +87,7 @@ impl RimlingDots {
             flying_spread_vox: self.flying_spread_vox,
             settled_spread_vox: self.settled_spread_vox,
             rgb: [linear((c >> 16) as u8), linear((c >> 8) as u8), linear(c as u8)],
+            shape: self.shape,
         }
     }
 }
@@ -241,5 +246,25 @@ mod tests {
         assert!(l.on);
         assert!((l.rgb[0] - 1.0).abs() < 1e-6 && l.rgb[1].abs() < 1e-6, "{:?}", l.rgb);
         assert!((l.rgb[2] - 0.2158).abs() < 1e-3, "{:?}", l.rgb);
+    }
+
+    #[test]
+    fn dot_shape_defaults_to_disc_parses_all_three_and_rejects_unknown_values() {
+        let def = RimlingDots::default();
+        assert_eq!(def.shape, DotShape::Disc);
+        assert_eq!(def.look().shape, DotShape::Disc);
+
+        for (raw, want) in [("disc", DotShape::Disc), ("square", DotShape::Square), ("cube", DotShape::Cube)] {
+            let d: RimlingDots = toml::from_str(&format!("shape = \"{raw}\"")).expect(raw);
+            assert_eq!(d.shape, want);
+            assert_eq!(d.look().shape, want);
+            assert_eq!(d.srgb, 0xE00090);
+            assert!((d.dot_vox - 0.25).abs() < 1e-6);
+            assert_eq!(raw.parse::<DotShape>().expect(raw), want);
+        }
+
+        assert!(toml::from_str::<RimlingDots>("shape = \"sphere\"").is_err());
+        assert!("sphere".parse::<DotShape>().is_err());
+        assert!(toml::from_str::<RimlingDots>("unknown_field = true").is_err());
     }
 }

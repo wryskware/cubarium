@@ -10,13 +10,13 @@
 use super::*;
 use crate::particles::{EmitterId, Pod};
 use crate::wgpu_backend::render_core::particles::{Instance, Particle};
-use crate::wgpu_backend::render_core::pod_dots::{PodBook, PodLook, dots_for, evaluate_pods, instance_id};
+use crate::wgpu_backend::render_core::pod_dots::{DotShape, PodBook, PodLook, dots_for, evaluate_pods, instance_id};
 
 /// A ring 256 voxels round, 256 deep (no z wrap).
 const DIMS: [f32; 3] = [256.0, 48.0, 256.0];
 
 fn look(dots_max: u32, budget: u32, full_vox: f32) -> PodLook {
-    PodLook { on: true, dots_max, budget, full_vox, dot_vox: 0.05, flying_spread_vox: 1.5, settled_spread_vox: 2.5, rgb: [0.2, 0.4, 0.6] }
+    PodLook { on: true, dots_max, budget, full_vox, dot_vox: 0.05, flying_spread_vox: 1.5, settled_spread_vox: 2.5, rgb: [0.2, 0.4, 0.6], shape: DotShape::Disc }
 }
 
 /// The game's 45-degree pitch, 50 voxels from the middle of the ring.
@@ -153,6 +153,7 @@ fn the_swarms_budget_never_takes_or_changes_a_particles_slot() {
             depth: 10.0 + k as f32,
             p: Particle { pos: [120.0 + k as f32 * 0.1, 9.0, 126.0], radius: 0.1, rgb: [1.0, 0.5, 0.0], alpha: 0.5, bloom: [0.0; 3] },
             reach_vox: 0.0,
+            shape: DotShape::Disc,
         })
         .collect();
     let pods = [flying(1, [126.0, 10.0, 128.0], 20), flying(2, [130.0, 10.0, 128.0], 20), flying(3, [128.0, 11.0, 131.0], 20)];
