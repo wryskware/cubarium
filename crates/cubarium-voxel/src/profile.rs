@@ -406,6 +406,10 @@ pub enum Count {
     WaterMapFaces,
     /// SCHEDULE: the water map's nodes whose distance was searched again.
     WaterMapSearched,
+    DrinkMapBuilds,
+    DrinkMapRepairs,
+    DrinkMapFaces,
+    DrinkMapRelaxed,
     /// SCHEDULE: the animals' cue fields updated (detritus, fungal, film, scent).
     CueFieldUpdates,
     /// GC-FAUNA: ground-cover field sites on the change log an occupancy-grid patch read.
@@ -433,7 +437,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 76] = [
+    pub const ALL: [Count; 80] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -498,6 +502,10 @@ impl Count {
         Count::SliceStands,
         Count::WaterMapFaces,
         Count::WaterMapSearched,
+        Count::DrinkMapBuilds,
+        Count::DrinkMapRepairs,
+        Count::DrinkMapFaces,
+        Count::DrinkMapRelaxed,
         Count::CueFieldUpdates,
         Count::GridFieldListed,
         Count::GridFieldMoved,
@@ -583,6 +591,10 @@ impl Count {
             Count::SliceStands => "plant step: stands in the slice stepped",
             Count::WaterMapFaces => "water map: walking-graph faces re-read",
             Count::WaterMapSearched => "water map: nodes whose distance was searched again",
+            Count::DrinkMapBuilds => "drinking map: whole builds started",
+            Count::DrinkMapRepairs => "drinking map: source-flip repairs started",
+            Count::DrinkMapFaces => "drinking map: faces checked for sources",
+            Count::DrinkMapRelaxed => "drinking map: distance entries changed",
             Count::CueFieldUpdates => "cue fields updated",
             Count::GridFieldListed => "occupancy grid: field sites listed",
             Count::GridFieldMoved => "occupancy grid: listed field sites whose showing moved",

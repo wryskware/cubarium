@@ -809,6 +809,12 @@ pub fn water_need_m3_per_day(config: &cubarium_voxel_fauna::FaunaConfig, colonis
     cubarium_voxel_fauna::thirst::need_m3_per_day(config) * f64::from(colonists)
 }
 
+/// The protected free-water cells inside all colony cisterns, including those still being built.
+pub fn cistern_cells(fauna: &Fauna, world: &VoxelView<'_>) -> rustc_hash::FxHashSet<Cell> {
+    let Some(state) = fauna.ecs().get_resource::<ColonyState>() else { return Default::default() };
+    jobs::fetch::tank_cells(world, state, &fauna.config().settlement)
+}
+
 /// **CISTERN: one cistern's water**, for the staged goals and the drawn water level. CISTERN-2:
 /// read off the world: the free water standing in its inside's cells.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -2111,7 +2111,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8447 rows)
+**`fauna.*`** (8449 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10442,6 +10442,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.maps.forage_block_m` | 1.0 | m | (0, inf) | 0.25–4 log | - | placeholder | FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps |
 | `fauna.maps.forage_safety_refresh_s` | 10.0 | s | [0, inf) | 1–120 log | - | placeholder | FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read) |
 | `fauna.maps.water_film_every_s` | 2.0 | s | [0, inf) | 0–2 | - | placeholder | FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second |
+| `fauna.maps.min_drink_depth_m` | 0.005 | m | [0, inf) |  | - | placeholder | THIRST: minimum exposed free-water depth an animal can drink |
+| `fauna.maps.drink_work_per_tick` | 32768 | face work items/tick | (0, inf) |  | - | placeholder | THIRST: combined work allowance for drinking-field builds and repairs across lineages |
 | `fauna.maps.bloom_block_m` | 1.0 | m | (0, inf) | 0.25–4 log | - | placeholder | FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block |
 | `fauna.rimling.pod_move_s` | 0.25 | s | (0, inf) | 0.05–1 log | - | placeholder | RS-SEAMS: the flying rimling pods' motion clock (plan: 4 Hz) |
 | `fauna.rimling.pod_step_s` | 2.0 | s | (0, inf) | 0.5–10 log | - | placeholder | RS-SEAMS: the rimling pods' ecology clock: feeding, upkeep, laying, ageing, lift, split, landing, merging (plan: 2 s) |

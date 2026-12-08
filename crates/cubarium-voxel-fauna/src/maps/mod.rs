@@ -15,6 +15,8 @@
 //! (`flight::Blooms`). Its knobs are [`MapsConfig::plant_clock`] and
 //! [`MapsConfig::bloom_block_m`].
 
+pub(crate) mod distance;
+pub mod drinking;
 pub(crate) mod forage;
 pub(crate) mod water;
 
@@ -62,6 +64,10 @@ pub struct MapsConfig {
     /// Seconds between edible-film fact refreshes, independent of the plant clock.
     /// Water and moisture use the route-water period, capped at one second.
     pub water_film_every_s: f64,
+    /// Minimum exposed free-water depth an animal can drink, metres.
+    pub min_drink_depth_m: f64,
+    /// Face work items per simulation tick across all drinking fields. At least one.
+    pub drink_work_per_tick: usize,
 }
 
 impl Default for MapsConfig {
@@ -74,6 +80,8 @@ impl Default for MapsConfig {
             bloom_block_m: 1.0,
             water_fields: true,
             water_film_every_s: 2.0,
+            min_drink_depth_m: 0.005,
+            drink_work_per_tick: 32_768,
         }
     }
 }
@@ -130,12 +138,14 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
     let _ = (row, same);
 }
 
-/// Only the water map holds facts from earlier ticks.
+/// Only the snail's water map preserves its scheduled reads across a save.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Maps {
     #[serde(skip)]
     pub(crate) forage: forage::ForageIndex,
     pub(crate) water: water::WaterFields,
+    #[serde(skip)]
+    pub(crate) drinking: drinking::DrinkingFields,
 }
 
 impl std::fmt::Debug for Maps {
