@@ -3516,6 +3516,7 @@ fn colony_worker(
             Dest::Latrine(b) => format!("latrine {b}"),
             Dest::Away(c) => format!("away {},{},{}", c[0], c[1], c[2]),
             Dest::InPlace { accident } => if accident { "in place (accident)".into() } else { "in place".into() },
+            Dest::Cistern(b) => format!("cistern {b}"),
         }),
         op: job.op,
         progress: job.progress,
