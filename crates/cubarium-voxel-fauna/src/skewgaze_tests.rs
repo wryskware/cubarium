@@ -208,7 +208,7 @@ fn sees(fauna: &mut Fauna, id: u64, seen: u64) {
 }
 
 fn rebuild_claims(fauna: &mut Fauna, world: &World) {
-    let cfg = *fauna.config();
+    let cfg = fauna.config().clone();
     let tick = fauna.tick();
     let maps = crate::nesting::claim_maps(&world.view(), &cfg, fauna.animals().iter(), tick);
     fauna.core_mut().claims = maps;
@@ -342,7 +342,7 @@ fn a_grown_littershredder_is_refused_and_a_small_one_taken() {
         assert!(fauna.apply(&world, Command::IntroduceFounder { x, z: 8, founder: Founder::Blind, stores: StartingStores { body, reserve: 1.0 }, heading_rad: 0.0 }), "fixture: a littershredder");
         fauna.view().ledger.births - 1
     };
-    let cfg = *fauna.config();
+    let cfg = fauna.config().clone();
     // fixture: the small one halfway between a littershredder's smallest living body and the
     // bird's window (the bird arrives full grown), as a share of its own adult.
     let shred = cfg.founder(Founder::Blind).core;

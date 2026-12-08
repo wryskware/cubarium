@@ -210,7 +210,7 @@ fn freeze(fauna: &mut Fauna, world: &World) {
     let view = world.view();
     let bins = PodBins::build(fauna.pods(), view.config.wrap_m(), 2.0, fauna.tick());
     fauna.core_mut().pod_bins = bins;
-    let cfg = *fauna.config();
+    let cfg = fauna.config().clone();
     let tick = fauna.tick();
     let maps = crate::nesting::claim_maps(&view, &cfg, fauna.animals().iter(), tick);
     fauna.core_mut().claims = maps;
@@ -609,7 +609,7 @@ fn a_grown_littershredder_is_refused_and_a_small_one_taken() {
     let over = shredder(&mut fauna, 40, 0.3, Founder::Blind);
     let other = shredder(&mut fauna, 50, 0.3, Founder::Browser);
     let b = bird(&mut fauna, &world, (2.0, 3.0, 2.0), true);
-    let cfg = *fauna.config();
+    let cfg = fauna.config().clone();
     let me = body(&fauna, b);
     let limit = cfg.skewgaze.prey_max_ratio * me.body;
     // fixture: the small one exactly at the window's edge, the other a twentieth over it.
