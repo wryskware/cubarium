@@ -1618,6 +1618,8 @@ fn stream_looks_change_only_falling_water() {
 mod particle_core;
 // PARTICLE-TESTS: independent checks of the particle core.
 mod particles;
+// RS-DRAW: the rimling's swarms as dots.
+mod pod_dots;
 // RC-WATER's water (WATER-TESTS).
 mod water;
 
