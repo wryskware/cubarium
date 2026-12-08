@@ -413,7 +413,11 @@ impl ColonyParam<'_, '_> {
             // BEACONS: a working beacon's scan may open orders this boundary.
             || self.state.beacons.working()
             // LATRINE: a colonist whose need to go is due takes the job.
-            || seats.iter().any(|s| jobs::relieve::due(&s.urge));
+            || seats.iter().any(|s| jobs::relieve::due(&s.urge))
+            // CISTERN: a built cistern with room wants water fetched.
+            || (jobs::JobKind::Fetch.ready() && jobs::fetch::wanted(&world.view(), &config.settlement, &self.state))
+            // CISTERN-2: a colonist thirsty enough to drink looks for water.
+            || seats.iter().any(|s| s.job.kind == jobs::JobKind::Idle && jobs::drink::thirsty_body(&config, &s.body));
         let mut lineages: Vec<Founder> =
             seats.iter().filter(|s| s.job.kind != jobs::JobKind::Idle || s.carry.load.is_some() || work).filter_map(|s| s.body.founder).collect();
         lineages.sort_by_key(|f| f.index());
@@ -568,7 +572,7 @@ impl ColonyParam<'_, '_> {
                             {
                                 d.target_gone();
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             if let Some(d) = job.designation.and_then(|d| state.designations.get_mut(d))
                                 && d.status == crate::designate::Status::Claimed(seat.id)
                             {
@@ -616,7 +620,7 @@ impl ColonyParam<'_, '_> {
                                 state.shunned.insert((seat.id, Target::Item(load.id)), until);
                                 state.haul_blocked.insert(load.id, why);
                             }
-                            crate::release(state, seat.id);
+                            jobs::fetch::release_keeping_room(state, seat.id, &job, &carry);
                             *job = Job { blocked: Some(why), blocked_since: Some(tick), ..Job::idle().with_generation(job.generation.wrapping_add(1)) };
                         }
                         Out::Yield => match job.yielded {

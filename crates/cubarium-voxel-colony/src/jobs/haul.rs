@@ -56,6 +56,13 @@ pub(crate) fn dest_goal(f: &Frozen<'_>, dest: Dest) -> Option<Goal> {
         Dest::Station(st) => f.state.stations.get(st).and_then(|st| f.state.buildings.get(st.building)).map(|b| Goal { key: GoalKey::Building(b.id), at: b.at(v), reach_m: reach }),
         // LATRINE: a going job's places are never a haul's.
         Dest::Latrine(_) | Dest::Away(_) | Dest::InPlace { .. } => None,
+        // CISTERN-2: its pouring spot, in front of its front wall.
+        Dest::Cistern(b) => f
+            .state
+            .buildings
+            .get(b)
+            .filter(|b| b.kind == crate::BuildingKind::Cistern)
+            .map(|b| Goal { key: GoalKey::Building(b.id), at: crate::blueprints::cistern_at(f.config, b.origin, v), reach_m: reach }),
     }
 }
 
@@ -141,7 +148,7 @@ pub(crate) fn plan(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>)
                         Dest::Store(store) => Request::StoreIn { store },
                         Dest::Blueprint { building, cell } => Request::Supply { blueprint: building, cell },
                         Dest::Dump(cell) => Request::Dump { cell },
-                        Dest::Shelter(_) | Dest::Column { .. } | Dest::Station(_) | Dest::Pile(_) | Dest::Latrine(_) | Dest::Away(_) | Dest::InPlace { .. } => Request::SetDown,
+                        Dest::Shelter(_) | Dest::Column { .. } | Dest::Station(_) | Dest::Pile(_) | Dest::Latrine(_) | Dest::Away(_) | Dest::InPlace { .. } | Dest::Cistern(_) => Request::SetDown,
                     };
                     out.push(Out::Job(job.at(Phase::Await, f.tick)));
                     out.push(Out::Request(request));

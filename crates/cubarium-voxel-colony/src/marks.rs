@@ -216,7 +216,8 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
             BuildingKind::Workbench => Some(StandingKind::Workbench),
             BuildingKind::HuntersRack => Some(StandingKind::HuntersRack),
             BuildingKind::Latrine => Some(StandingKind::Latrine),
-            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile => None,
+            // CISTERN: no model yet; its built stone walls stand in the world as cells.
+            BuildingKind::Shelter | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Cistern => None,
         };
         if let Some(kind) = kind {
             let cells = b.cells.iter().filter(|c| c.built).map(|c| c.cell).collect();
@@ -240,7 +241,7 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
             // STATIONS-A: the rack's look is Wrysk's; its built block is its stand-in.
             // DIRT-PILE: a pile's cells are in the world (its cover is the renderer's material).
             // LATRINE: its look is Wrysk's too; its built screen is its stand-in.
-            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Latrine => {}
+            BuildingKind::Shelter | BuildingKind::HuntersRack | BuildingKind::Plan | BuildingKind::DirtPile | BuildingKind::Latrine | BuildingKind::Cistern => {}
         }
     }
     standing.extend(state.beacons.0.iter().map(|b| StandingMark {
