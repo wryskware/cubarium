@@ -226,19 +226,22 @@ impl SaveMeta {
     }
 
     /// Whether this build can load the save it describes: this build's schemas, or for the
-    /// world one its converters read ([`cubarium_voxel::snapshot::READS`]).
+    /// world and the animals one its loaders read ([`cubarium_voxel::snapshot::READS`],
+    /// [`cubarium_voxel_fauna::READS`]).
     pub fn loadable(&self) -> bool {
         let now = Schemas::current();
         cubarium_voxel::snapshot::reads(self.schema.world)
             && self.schema.flora == now.flora
-            && self.schema.fauna == now.fauna
+            && cubarium_voxel_fauna::reads(self.schema.fauna)
     }
 
     /// Whether this build loads the save only by re-founding its animals: world and plants
-    /// readable, the animal layer another schema ([`OnAnimals::Refound`]).
+    /// readable, the animal layer a schema it does not read ([`OnAnimals::Refound`]).
     pub fn refounds(&self) -> bool {
         let now = Schemas::current();
-        cubarium_voxel::snapshot::reads(self.schema.world) && self.schema.flora == now.flora && self.schema.fauna != now.fauna
+        cubarium_voxel::snapshot::reads(self.schema.world)
+            && self.schema.flora == now.flora
+            && !cubarium_voxel_fauna::reads(self.schema.fauna)
     }
 }
 
@@ -430,7 +433,7 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter, animals: OnAnimals) -> s
         ] {
             let read = match layer {
                 "world" => cubarium_voxel::snapshot::reads(found),
-                "fauna" => found == expected || refound_with.is_some(),
+                "fauna" => cubarium_voxel_fauna::reads(found) || refound_with.is_some(),
                 _ => found == expected,
             };
             if !read {
@@ -482,11 +485,12 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter, animals: OnAnimals) -> s
     }
     let fauna_bytes = expand(&fauna_file, raw_fauna)?;
     let fauna_tag = schema_tag(&fauna_bytes);
-    // Re-found any head but this build's (another named schema, a positional file, none);
-    // refuse another schema without the switch, as before.
-    let refound_with = refound_with.filter(|_| fauna_tag != Some(now.fauna));
+    // Re-found any head but one this build reads (another named schema, a positional file,
+    // none); refuse another schema without the switch, as before. SAVE-103: a schema in
+    // `cubarium_voxel_fauna::READS` loads its animals as saved.
+    let refound_with = refound_with.filter(|_| !fauna_tag.is_some_and(cubarium_voxel_fauna::reads));
     if refound_with.is_none() {
-        if let Some(t) = fauna_tag.filter(|t| *t != now.fauna) {
+        if let Some(t) = fauna_tag.filter(|t| !cubarium_voxel_fauna::reads(*t)) {
             return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
         }
     }

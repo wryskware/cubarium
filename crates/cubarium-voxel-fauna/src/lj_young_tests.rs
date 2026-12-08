@@ -1,4 +1,5 @@
-//! **ECO-LJ-YOUNG** (Wrysk, 2026-11-30, design/direction.md Fauna: "also let hostless lanternjaw
+//! **ECO-LJ-YOUNG** (Wrysk, 2026-11-30, design/fauna.md, "Young and growing up":
+//! "also let hostless lanternjaw
 //! young scavenge free instead of dying"). The rule is LJ-QUEST's, already on main: a young that
 //! hatches with no host in contact looks for one, and past its give-up lives free on the
 //! lanternjaw's own food, carrion, by its heuristic and the hunt layer's meal step. These cases

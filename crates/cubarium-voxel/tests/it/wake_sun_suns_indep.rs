@@ -1,4 +1,5 @@
-//! **WAKE-SUN-TESTS (independent pass): the two suns** (Wrysk 2026-12-07, `design/direction.md`
+//! **WAKE-SUN-TESTS (independent pass): the two suns** (Wrysk 2026-12-07,
+//! `design/weather-and-year.md`, "The seasons are real":
 //! "Animals wake and sleep by the drawn sun"). `World::drawn_sun` is the sun in the sky the
 //! animals keep their hours by; `World::life_daylight` (the world's own sun) is the amount
 //! plants and drying live by. The requirement's relations, checked through the public API:

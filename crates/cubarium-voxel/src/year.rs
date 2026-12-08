@@ -1,4 +1,5 @@
-//! **The year as the planetoid's orbit** (YEAR-SUN; Wrysk, 2026-12-05, `design/direction.md`
+//! **The year as the planetoid's orbit** (YEAR-SUN; Wrysk, 2026-12-05, `design/weather-and-year.md`,
+//! "The year":
 //! "Showing a year pass"): the sun changes over the year in two ways, each with its own
 //! strength: by **tilt** (the day's length and the sun's noon height) and by **distance**
 //! (the red sun swells and brightens, then shrinks and dims). The two cycles are not in

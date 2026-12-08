@@ -1,4 +1,5 @@
-//! **Nectar pigment** (BELLWING-PIGMENT, Wrysk 2026-12-04/05, `design/direction.md`: "Pigment is
+//! **Nectar pigment** (BELLWING-PIGMENT, Wrysk 2026-12-04/05, `design/art-direction/standing-picks.md`,
+//! "The bellwing": "Pigment is
 //! a property of each nectar plant", "Amber is the second pigment"): the colour a nectar feeder
 //! takes up from the nectar it drinks. A plant species' nectar carries at most one pigment at a
 //! strength ([`crate::SpeciesConfig::nectar_pigment`], [`crate::VineConfig::nectar_pigment`]);

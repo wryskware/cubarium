@@ -1,4 +1,5 @@
-# WEB-SOLVE: the food web's rates as an optimisation problem (Wrysk, 2026-11-02, design/direction.md
+# WEB-SOLVE: the food web's rates as an optimisation problem (Wrysk, 2026-11-02, design/ecology-balance.md,
+# "Principles of balance";
 # "Ecology targets and balance"). Read by `cargo run -p cubarium-webmodel --example web_solve`.
 #
 # Variables: [[gene]] in the genome's own format (crates/cubarium-voxel/src/genome.rs): each a multiplier
@@ -14,7 +15,7 @@
 #
 # LEFT OUT, and why:
 # - lifespans (`core.lifespan_median_s`): Wrysk's call, "2 days irl is probably about the right lifespan
-#   to cap at" (direction.md); time to adult is judged against the lifespan as it is.
+#   to cap at" (design/ecology-balance.md, "Clocks and pace"); time to adult is judged against the lifespan as it is.
 # - `growth_reserve_floor`: Wrysk's call (juveniles grow only above about half a reserve, 2026-10-26).
 # - the reserve floors of nursing and provisioning, and `heal_reserve_floor`: CARE-COSTS's rules
 #   (the budget reads no floor).

@@ -6,7 +6,7 @@ topic: bellwing larvae stripping their hosts in a boom (BW-OUTBREAK budget and l
 
 # BW-OUTBREAK: budget for "in a boom the larvae can strip their host plants, then crash"
 
-Wrysk, 2026-10-27 (`design/direction.md`, "Bellwings and snails"): a boom should cost
+Wrysk, 2026-10-27 (`design/archive/direction-2026-12-08.md`, "Bellwings and snails"): a boom should cost
 something; "sure do A": the larvae strip their hosts, starve and crash. This note is the
 budget and the lever choice. It changes no shipped code. It is evidence, not a decision.
 
@@ -198,7 +198,7 @@ Predicted cycle (wide world, colony-off death 0.55/h):
 **Still unchecked:**
 - **Colonies on (shipped):** larval death is 8.3e-5, and colonies kill crown larvae. Predictions
   here are colony-off.
-- **Veilhounds:** whether the boom follows their loss, which direction.md asks for.
+- **Veilhounds:** whether the boom follows their loss, which `design/ecology-balance.md`, "Failure scenarios" asks for.
 - **Crown fruit for seedporters:** the size of the drop during busts.
 - **Crown cover:** whether stripped crowns change cover for seedporters.
 - **Vaulttree mortality** from repeated strips on top of browse and drought.

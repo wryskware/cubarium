@@ -1,6 +1,6 @@
 //! **BONDS-INDEP7: the independent pass over Veilhounds at one carcass and what a meeting leaves
 //! behind** (`/build/scratch/BONDS/brief-indep7.md`; the 2026-12-06 entries of
-//! `design/direction.md` on Veilhounds at one carcass). Written from those rules, not from the
+//! `design/veilhound.md`, "Meetings between packs and the chase"). Written from those rules, not from the
 //! package's own tests. The rule each test protects is numbered as in the brief:
 //!
 //! 1. Two hounds of different packs meet until one side yields; a rival briefly out of the senses

@@ -1,4 +1,5 @@
-//! **WEATHER-TIMING**: rain on three time scales (Wrysk 2026-12-07, `design/direction.md`
+//! **WEATHER-TIMING**: rain on three time scales (Wrysk 2026-12-07, `design/weather-and-year.md`,
+//! "The weather", "The dry season's arrival":
 //! "The dry season is not announced; rain thins into it"). The storm draw's cadence, the
 //! day-scale wetness trend, the seasonal envelope on the rain hazards and the seeded shift of
 //! each dry season's start. Expectations come from the requirements (eased, not a switch;

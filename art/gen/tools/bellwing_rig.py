@@ -12,7 +12,7 @@ The model is `bellwing/build_bellwing.py`'s hovering pose, voxel for voxel (1.95
 world voxel), in the owner's picked colours: `cobalt-cyan` with no pigment, the blush-lip scale
 to `mix-cobalt-magenta-lip` for bloomcrown (magenta) pigment, amber row 3 "through pale gold"
 for lanternberry pigment, and the mixed diet of `amber_pale_bellwing.py` (`mixed(total,
-share)`) between them (design/direction.md, "Bellwing colours", "Picks (Wrysk, 2026-12-04)",
+share)`) between them (design/art-direction/standing-picks.md, "The bellwing":
 "Amber is the second pigment"). The builders under `bellwing/` are the picked ones, copied
 unchanged from the model round (/build/scratch/BIRD/models/bellwing/).
 

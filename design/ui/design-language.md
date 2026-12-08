@@ -11,7 +11,7 @@ Wrysk's picks from UI rounds 1–3 (2026-10-08/09), for the Godot app's menus: t
 Recorded as D-0006, a living direction: when Wrysk changes something, update this page. The mockups are `round1/`, `round2/` and `round3/index.html`. `round2/godot/` draws the type in Godot.
 
 D-0006 decides the look. The layout picks from round 5 on are Wrysk's direction moved from
-`design/direction.md`: each keeps the strength Wrysk gave it, and a leaning is called one. The calls on play
+`design/archive/direction-2026-12-08.md`: each keeps the strength Wrysk gave it, and a leaning is called one. The calls on play
 (the top bar, the weather readout, picking, the camera) are leanings and live in `design/ui/in-play.md`.
 
 ## Direction
@@ -143,9 +143,9 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   below).
 
 - **The save's own picture.** The picture of the save being opened is the background of the loading screen, and
-  of the main screen when Continue is offered (Wrysk, 2026-12-07). The 320×160 thumbnail is too small for a full
-  screen, so each save also keeps a larger picture. It stays modest in bytes, since it lives in players' cloud
-  saves, and is scaled up smoothly for display.
+  maybe of the main screen when Continue is offered (Wrysk, 2026-12-07). The 320×160 thumbnail is too small for a full
+  screen, so each save also keeps a larger picture. It is kept modest in bytes where it can be, since it lives in
+  players' cloud saves (Wrysk: maybe the size in bytes does not matter), and is scaled up smoothly for display.
 
 - **The plan view uses cyber-native frames.** Wrysk, 2026-11-23, on round 5's three plan view layouts (side panel,
   bottom bar, cyber-native frames): "yeah i really like the cyber-frames".

@@ -1,5 +1,6 @@
 //! **BONDS-BATCH3 A: size counts on both sides of a Veilhound meeting** (Wrysk 2026-12-06,
-//! `design/direction.md`: "1, count size on both sides."). The implementer's focused case.
+//! `design/veilhound.md`, "Meetings between packs and the chase": "1, count size on both sides.").
+//! The implementer's focused case.
 //!
 //! The rule: a hound's resolve counts `resolve_ally` for itself (its own length over its own: 1)
 //! and, per grown packmate it senses, `resolve_ally` × that packmate's sensed length over its

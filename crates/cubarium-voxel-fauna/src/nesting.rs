@@ -1,5 +1,5 @@
 //! **The bellwing's nesting life** (BELLWING-LIFE, Wrysk 2026-12-03 and 2026-12-07; the
-//! entries "Bellwings are few, like hummingbirds" and "Pest review" in `design/direction.md`):
+//! entries in `design/fauna.md`, "The bellwing"):
 //! "a female holds a patch of flowering plants, builds one small nest and raises one or two
 //! young at a time; no crown larvae; numbers follow the count of flower patches". It replaces
 //! the bellwing's insect life (eggs on hosts, crown larvae): there is no other path.

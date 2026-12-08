@@ -5,7 +5,7 @@ decision_refs: []
 
 # Colonists as a base body plus worn and held pieces: architecture plan (2026-12-07)
 
-A plan only: nothing here is built or decided. It follows Wrysk's words in `design/direction.md:1553-1580`
+A plan only: nothing here is built or decided. It follows Wrysk's words in `design/art-direction/standing-picks.md`, "Colonists"
 (base body, clothes as generated layers, two builds, hair as pieces, faces both ways); Wrysk's open choices
 are in section 8.
 
@@ -79,7 +79,7 @@ assets/colonists/
   `rig.json` gains the bones' rest positions (`joints`), which FRIG1 lacks (`gpu/frig.rs:5`, `24-28`) and
   fitting, sockets and height need; the reader takes named keys only (`gpu/frig.rs:226-290`).
 - **A base body** is a FRIG1 folder like an animal's: smooth weights, and an artist's rigged model arrives
-  the usual way (`design/direction.md:1697-1699`). Its undergarments are colours on its own surface voxels
+  the usual way (`design/art-direction/standing-picks.md`, "Fine models"). Its undergarments are colours on its own surface voxels
   (no volume). It ends in a neck stump. `skin.json` names its skin colours, so each person's tone goes in.
 - **Every other piece is an FVX1 file**, the buildings' format: cells with a material name, a tag and one
   bone, colours from a `palette.json` (`app/voxel/fine.rs:89-130`, `app/voxel/buildings.rs:16-19`). The
@@ -110,7 +110,7 @@ assets/colonists/
 - **A hand-made fit overrides**: `worn/<name>@<build>.fvx`, when it exists, is used as it is. That keeps
   Wrysk's fallback (hand-fitted outfits) open one garment at a time.
 - **Where it runs**: in the game, when a look is built, not once per build at art time: heights are meant
-  to vary by person and builds to change (`design/direction.md:1563-1568`), which files per build cannot
+  to vary by person and builds to change (`design/art-direction/standing-picks.md`, "Colonists"), which files per build cannot
   cover. The first version is still an art-time script (package 3), before any engine work.
 - **Cost**: lattice work only. Eight layers round the cartographer are 807,574 candidate voxels (4.65 s
   as a whole-array script; a walk of only those voxels should take tens of milliseconds, unmeasured), then
@@ -215,7 +215,7 @@ slots in place. Worn parts cannot glow yet: the skinned palette has no glow (`gp
 Engine packages get tests from a separate test-author pass on small made-up bodies (a two-bone cylinder,
 a one-layer sleeve): layers, no holes on a fatter body, exactness on the made-on body, colour at far levels.
 
-1. **BODY-ART** (art lane; `design/direction.md:1763` says who models): the skeleton with sockets and
+1. **BODY-ART** (art lane; `design/archive/direction-2026-12-08.md` says who models): the skeleton with sockets and
    joints, the two base bodies, rest and walk clips, in `assets/colonists/`. Shows: sheets, `.glb`s, a film.
 2. **BODY-DRAW** (engine): colonists drawn as base bodies: a rig entry per build, colonists in the fine
    list, a body each by a stand-in rule. Shows: the three walking in a world at four zooms. **The first
@@ -233,7 +233,7 @@ a one-layer sleeve): layers, no holes on a fatter body, exactness on the made-on
 8. **BUILDS-HEIGHT**: the height factor, more builds, a build changing with diet.
 9. **THIRTY**: level 0 only when needed, shared looks; measured with 30 colonists.
 
-## 8. Open choices for Wrysk
+## 8. Choices for Wrysk (all answered 2026-12-08)
 
 1. **Dressed colonists drawn as one combined model?** A: yes, rebuilt when the look changes (recommended).
    B: each piece its own model: simpler swaps, but flicker at far levels and cracks at joints (section 3).
@@ -253,10 +253,13 @@ a one-layer sleeve): layers, no holes on a fatter body, exactness on the made-on
    **Wrysk 2026-12-08: A, heights within 8 % either way.**
 5. **Hair under a hat.** A: cut automatically, an authored variant only where that looks wrong
    (recommended). B: every hair style gets an authored under-hat variant.
+   **Wrysk 2026-12-08: A.**
 6. **Do garments stack?** A: each is measured from the skin and the outer one wins (slimmer; recommended).
    B: a coat sits on top of the shirt's thickness. Package 3's sheet shows both.
+   **Wrysk 2026-12-08: A.**
 7. **Far levels.** A pack or a staff makes a colonist wider than the sim's 0.25 m body (the size rule is
-   `design/direction.md:1719`). A: draw what they wear and hold at every level (recommended). B: drop gear.
+   `design/art-direction/standing-picks.md`, "Fine models"). A: draw what they wear and hold at every level (recommended). B: drop gear.
+   **Wrysk 2026-12-08: A.**
 8. **Who gives a colonist their build and look?** A: the colony's state, set at arrival with variety
    (recommended, from package 7; package 2 uses a stand-in by id, display only). B: the player picks.
    **Wrysk 2026-12-08: A.** Later maybe: a customisation panel, both before arrival and for colonists

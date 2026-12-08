@@ -3,18 +3,20 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 
 ## Decided, not shipped
 - Real light is the default, night brightness uncompensated. Wrysk 2026-12-08. Status: built on an unmerged
-  branch; renderer test fallout being fixed. Detail: design/direction.md "Real light is the default".
+  branch; renderer test fallout being fixed. Detail: design/weather-and-year.md "How the season shows by day".
 - Sunset shadows, rest of the go: soften with distance at the sun disc's drawn size; a traced 128-cell march for
   long low-sun shadows. Wrysk 2026-12-07. Status: the no-floor part merged afd105049; these parts not built.
-  Detail: design/direction.md Water and weather, "Shadows at sunset".
+  Detail: design/weather-and-year.md "The horizon and how far the world is drawn".
 - The sky: belt concepts A, D and E carry forward (round 4). Wrysk 2026-12-05. Status: nothing built.
-  Detail: design/direction.md "Showing a year pass" (round 4 bullet).
+  Detail: design/weather-and-year.md "The night sky".
 
 ## Planned
 - Build the year: how the time of year shows in the sky, light and life, after Wrysk settles the disc look, the
-  two cycles' strengths and the darkest night. Status: planned. Detail: design/direction.md "Showing a year pass".
+  two cycles' strengths and the darkest night. Status: planned. Detail: design/weather-and-year.md "The year".
+- The bloomcrown with a fruit is broken in the fine model: a big ball on the ground. Wrysk 2026-12-07. Status:
+  seen in a film; not checked since the fine-plants merge. Detail: this entry.
 - Rerun the default anti-aliasing choice with FXAA, SMAA and FSR. Wrysk (noted for later, 2026-12-07).
-  Status: not started. Detail: design/direction.md Renderer and app look.
+  Status: not started. Detail: design/renderer-look.md "Antialiasing and upscaling".
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.

@@ -254,7 +254,7 @@ A following shared-pipeline pass can put the broad valley before weathering and 
 
 ### 5.1 Sources and authority
 
-The direct task is `/home/wrysk/.claude/jobs/56b379dc/tmp/brief-astra-terrain-pipeline.md`. All short `brief-*.md` citations in this report resolve under that same directory. The process review read the shared common brief and its lessons 1–10, karst r1/r2, caldera r1/r2/r2.1, and both r0 critics. The observations about what Wrysk wants come from that task and `design/direction.md:63–129,345–410`; they retain the distinction between an instruction, an approved look and a future colony wish.
+The direct task is `/home/wrysk/.claude/jobs/56b379dc/tmp/brief-astra-terrain-pipeline.md`. All short `brief-*.md` citations in this report resolve under that same directory. The process review read the shared common brief and its lessons 1–10, karst r1/r2, caldera r1/r2/r2.1, and both r0 critics. The observations about what Wrysk wants come from that task, `design/world-and-terrain.md`, and `design/colony.md`; they retain the distinction between an instruction, an approved look and a future colony wish.
 
 `design/0_Canon/README.md` and `DECISIONS.md` govern authority. D-0005 supersedes D-0004 for the app/renderer split; this terrain proposal stays in Rust generation and existing presentation. No active ledger entry is being created or changed. Earlier research is evidence and proposal, not a binding implementation specification. This report's operator contracts, budgets, numerical ranges and migration sequence remain exploration.
 

@@ -524,8 +524,9 @@ fn a_save_taken_while_pending_continues_to_the_same_arrivals_at_the_same_minutes
     }
 }
 
-/// **A save of the previous fauna schema is refused cleanly**: the same layer's bytes tagged
-/// one schema back are an error that names both schemas, not a panic or a silent load; tagged
+/// **A save of a fauna schema this build no longer reads is refused cleanly**: the same layer's
+/// bytes tagged one schema before the oldest read (SAVE-103: 102) are an error that names both
+/// schemas, not a panic or a silent load; tagged
 /// with the current schema they read (so the refusal is the tag's, not damaged bytes).
 #[test]
 fn a_save_of_the_previous_fauna_schema_is_refused_cleanly() {
@@ -534,13 +535,15 @@ fn a_save_of_the_previous_fauna_schema_is_refused_cleanly() {
     let current = cubarium_voxel_fauna::SCHEMA;
     let same = cubarium_voxel::statecodec::retag(&bytes, current).expect("a named envelope");
     saved::decode_fauna(&same).expect("the current schema reads");
-    let old = cubarium_voxel::statecodec::retag(&bytes, current - 1).expect("a named envelope");
+    // SAVE-103: 103 reads since 2026-12-08; the schema before the oldest read is refused.
+    let refused = cubarium_voxel_fauna::READS[0] - 1;
+    let old = cubarium_voxel::statecodec::retag(&bytes, refused).expect("a named envelope");
     let err = match saved::decode_fauna(&old) {
-        Ok(_) => panic!("a schema {} save loaded", current - 1),
+        Ok(_) => panic!("a schema {refused} save loaded"),
         Err(e) => format!("{e:#}"),
     };
     assert!(
-        err.contains(&(current - 1).to_string()) && err.contains(&current.to_string()),
+        err.contains(&refused.to_string()) && err.contains(&current.to_string()),
         "the refusal does not name the schemas: {err}"
     );
 }

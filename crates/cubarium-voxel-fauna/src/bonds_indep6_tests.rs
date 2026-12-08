@@ -1,5 +1,6 @@
 //! **BONDS-INDEP6: the independent pass over the Veilhound pack odour** (`/build/scratch/BONDS/
-//! brief-indep6.md`; Wrysk's decisions of 2026-12-06 in `design/direction.md` and Design A of
+//! brief-indep6.md`; Wrysk's decisions of 2026-12-06 in `design/veilhound.md`,
+//! "The pack and its odour", and Design A of
 //! `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`). Written from those rules, not
 //! from the package's own tests. The rule each test protects is numbered as in the brief:
 //!

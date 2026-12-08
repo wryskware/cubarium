@@ -4,7 +4,7 @@ last_reviewed: 2026-12-08
 decision_refs: []
 ---
 
-# Handoff: finish splitting design/direction.md into topic documents
+# Handoff: finish splitting design/archive/direction-2026-12-08.md into topic documents
 
 Written by the design-review thread (cubarium-b2) for a new Opus thread, on Wrysk's go (2026-12-08: "a new
 Opus thread, from a handoff the review thread writes with the method and your rulings; it brings you only
@@ -12,7 +12,7 @@ real questions").
 
 ## What this is
 
-`design/direction.md` is a frozen log of Wrysk's direction: 277 entries, most written as a record of a
+`design/archive/direction-2026-12-08.md` is a frozen log of Wrysk's direction: 277 entries, most written as a record of a
 conversation. Each entry is to become the decision itself, in a few plain lines, in a standing document for
 its topic. Two documents are done and checked against the log; sixteen destinations remain. You run the
 rest: one worker per document, an independent check of each, and only real questions to Wrysk.
@@ -46,7 +46,7 @@ rest: one worker per document, an independent check of each, and only real quest
 - **Newer wins.** A superseded call is left out, with a line in the plan's table saying what superseded it.
   Nothing is dropped without such a line.
 - **The pack predator is the Veilhound** in everything written.
-- **`design/direction.md` is not edited** until the last step, and that step needs Wrysk's go.
+- **`design/archive/direction-2026-12-08.md` is not edited** until the last step, and that step needs Wrysk's go.
 
 ## What the two trials showed
 
@@ -94,7 +94,7 @@ rest: one worker per document, an independent check of each, and only real quest
 ## The last step (after every row is ticked)
 
 - Resolve every temporary pointer in the new documents so that none leads into the log.
-- Update what still points at the log: the `Detail: design/direction.md ...` lines in `design/tasks/*.md`,
+- Update what still points at the log: the `Detail: design/archive/direction-2026-12-08.md ...` lines in `design/tasks/*.md`,
   the "Notes" parts of `AGENTS.md` and `WORKING_POLICY.md` (rule files: on Wrysk's go only), and the 104
   tracked files that cite it, 82 of them in code, config and game files, most by entry title.
 - Ask Wrysk what happens to the old path. The review thread's suggestion: move the file to an archive

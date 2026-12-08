@@ -120,6 +120,6 @@ The following are proposed settings and **estimated elapsed times**, excluding c
 | U | `runs/sim-bench/2026-12-02-1742-495a53a3-495a53a3/run/table.txt` |
 | I | `S/bench-merged-par-eidolon/run/table.txt` |
 | K | `runs/sim-bench/2026-12-02-sim3x-clocks/run/table.txt` |
-| L, Direction, Study | `.claude/ledgers/sim-3x.md`, `design/direction.md`, `design/7_Research/sim-3x-structural-2026-12-02.md` |
+| L, Direction, Study | `.claude/ledgers/sim-3x.md`, `design/sim-speed.md`, `design/7_Research/sim-3x-structural-2026-12-02.md` |
 
 “Phases” beside E or U means its sibling `phases.tsv`. Arm JSONL and manifests are under the respective table's run directory. All measurements in this review come from saved runs.

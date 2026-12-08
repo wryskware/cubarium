@@ -21,7 +21,7 @@ Design principles carried forward: *Balance through roles* and *Shape the situat
 - Merged 205+ commits from `main` (including `PAR-START`, `PAR-FINISH`, `GC-FAUNA`, and `smell_scan_indep_tests.rs`); regenerated `crates/cubarium-voxel-sim/params/defaults.txt` and `design/parameters.md`.
 - Fixed `senses::source_scan_tests::indep::two_fungal_stands_on_one_face_hold_their_summed_emission` (`crates/cubarium-voxel-fauna/src/smell_scan_indep_tests.rs`): sized `cue.emit_reference` from the smaller stand's edible stock so the test verifies summed emission independently of unit scale (`kg dry` glowcap caps are ~`0.0008 kg`).
 
-### 2. Wrysk's Post-Dry-Season Breeding Rule (Fable C3 Point 5 & `design/direction.md`)
+### 2. Wrysk's Post-Dry-Season Breeding Rule (Fable C3 Point 5 & `design/veilhound.md`, "Breeding and the dry season")
 - Added `DrySeasonClock { Off, BeforeFirst, Cycle(DrySeasonCycle) }`, `Climate::dry_season_clock`, `World::dry_season_clock`, and `VoxelView::dry_season_clock` (`crates/cubarium-voxel/src/{weather,world}.rs`).
 - Added `#[serde(default)] pub breeding_after_dry_days: f64` to `Reproduction` (`crates/cubarium-voxel-fauna/src/lib.rs`, registered in `registry.rs`) and `Reproduction::season_allows_in(year, dry, season)` wired into `step/births.rs` (live births & egg-laying) and `crates/cubarium-webmodel/src/fauna/model.rs`:
   - When `breeding_after_dry_days > 0` and dry seasons are active, conception stays closed before the first dry season (`BeforeFirst`) and during drought (`in_dry`), opens for `breeding_after_dry_days` world days immediately after a dry season ends, and stays capped at `litters_per_year` per biological year (`40` world days = `8 h`).

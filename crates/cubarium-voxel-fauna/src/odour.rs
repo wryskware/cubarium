@@ -1,4 +1,5 @@
-//! **Pack odour** (BONDS-ODOUR; Wrysk 2026-12-06, design/direction.md: a Veilhound's pack is
+//! **Pack odour** (BONDS-ODOUR; Wrysk 2026-12-06, design/veilhound.md, "The pack and its odour":
+//! a Veilhound's pack is
 //! the smell it carries, "extend or adapt the bonding model rather than making exceptions or
 //! workarounds"): "is this my pack?" is read from a smell each hound carries, not from its
 //! memory of each other hound. Three layers answer three questions:

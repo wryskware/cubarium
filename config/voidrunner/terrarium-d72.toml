@@ -210,7 +210,7 @@ mycelium_graze_fraction = 0.5
 # fifth of open sun, an understorey's light. Plausible, untuned.
 sun_shade_max = 0.2
 sun_cap_loss_per_s = 0.0006
-# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/direction.md Flora): the sun dries the
+# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/flora.md, "Glowcap and other fungi"): the sun dries the
 # caps, by the ground's dryness, not the mycelium, which dies back only as its ground dries;
 # caps flush on damp ground, by day or night, and the mycelium grows with the food in its box.
 # alpha, the cap rates and the new knobs are the preset's own (SpeciesConfig::glowcap): C2's

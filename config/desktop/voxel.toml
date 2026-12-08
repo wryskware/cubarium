@@ -116,7 +116,8 @@ taste_by_yield = true
 capgnawer_stay_worth = 0.25
 
 [fauna.founders.loftstrider]
-# LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/direction.md, "Loftstrider calves
+# LS-NURSE (Wrysk 2026-10-26, "lets do A for calves"; design/ecology-balance.md,
+# "Per-species calls"; "Loftstrider calves
 # nurse lightly"): about 1 simulated hour of nursing at about half the seedporter's milk rate, the calf
 # at its mother's side meanwhile ("not on the level or length that seedporters do").
 nursing.weaning_age_s = 2880.0 # LS-NURSE & ECO-C3: 0.10 of the 8-h bio-year (half seedporter's 5760 s)
@@ -247,7 +248,7 @@ mycelium_graze_fraction = 0.5
 # fifth of open sun, an understorey's light. Plausible, untuned.
 sun_shade_max = 0.2
 sun_cap_loss_per_s = 0.0006
-# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/direction.md Flora): the sun dries the
+# GLOWCAP-3 (2026-10-27; Wrysk's direction, design/flora.md, "Glowcap and other fungi"): the sun dries the
 # caps, by the ground's dryness, not the mycelium, which dies back only as its ground dries;
 # caps flush on damp ground, by day or night, and the mycelium grows with the food in its box.
 # alpha, the cap rates and the new knobs are the preset's own (SpeciesConfig::glowcap): C2's

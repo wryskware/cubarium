@@ -79,16 +79,34 @@ pub fn from_doc_skipping<T: Serialize + DeserializeOwned>(
     from_doc_full(doc, base, &[], skipped)
 }
 
+/// [`from_doc_renamed`] for a config with **grown lists**: a list indexed by a set that has
+/// grown since the save (the animals' per-lineage tables, SAVE-103: a save from before a
+/// lineage existed holds one entry fewer per lineage added). A saved list under a field named
+/// in `grown`, at any depth, that is shorter than the base's reads its saved entries over the
+/// base's and keeps the base's entries past them, so the added members take today's defaults.
+/// Lists not named keep the saved length (a species' profile bands).
+pub fn from_doc_grown<T: Serialize + DeserializeOwned>(
+    doc: &[u8],
+    base: &T,
+    renames: &[(&str, &str)],
+    grown: &[&str],
+) -> Result<(T, Vec<String>)> {
+    from_doc_keys(doc, base, Keys { renames, skipped: &[], grown })
+}
+
 fn from_doc_full<T: Serialize + DeserializeOwned>(
     doc: &[u8],
     base: &T,
     renames: &[(&str, &str)],
     skipped: &[&str],
 ) -> Result<(T, Vec<String>)> {
+    from_doc_keys(doc, base, Keys { renames, skipped, grown: &[] })
+}
+
+fn from_doc_keys<T: Serialize + DeserializeOwned>(doc: &[u8], base: &T, keys: Keys<'_>) -> Result<(T, Vec<String>)> {
     let saved: Value = ciborium::from_reader(doc).context("the saved config is not a CBOR document")?;
     let base = Value::serialized(base).context("serializing the default config")?;
     let mut ignored = Vec::new();
-    let keys = Keys { renames, skipped };
     let merged = overlay_in(base, saved, String::new(), &[], &keys, &mut ignored);
     let cfg = merged
         .deserialized::<T>()
@@ -391,12 +409,18 @@ fn overlay_in(
         // each saved element over the base element at its index, or the last one.
         (Value::Array(b), Value::Array(s)) if !b.is_empty() => {
             let last = b.len() - 1;
-            Value::Array(
-                s.into_iter()
-                    .enumerate()
-                    .map(|(i, sv)| overlay_in(b[i.min(last)].clone(), sv, format!("{path}[{i}]"), &b, keys, ignored))
-                    .collect(),
-            )
+            let saved_len = s.len();
+            let mut out: Vec<Value> = s
+                .into_iter()
+                .enumerate()
+                .map(|(i, sv)| overlay_in(b[i.min(last)].clone(), sv, format!("{path}[{i}]"), &b, keys, ignored))
+                .collect();
+            // A grown list saved short: the members added since take the base's entries.
+            let field = path.rsplit('.').next().unwrap_or("");
+            if saved_len < b.len() && keys.grown.contains(&field) {
+                out.extend(b[saved_len..].iter().cloned());
+            }
+            Value::Array(out)
         }
         (_, saved) => saved,
     }
@@ -406,6 +430,7 @@ fn overlay_in(
 struct Keys<'a> {
     renames: &'a [(&'a str, &'a str)],
     skipped: &'a [&'a str],
+    grown: &'a [&'a str],
 }
 
 /// The first non-null value of field `key` among the struct elements `siblings`.

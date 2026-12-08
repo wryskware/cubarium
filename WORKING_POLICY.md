@@ -93,9 +93,8 @@ is finished.
   Wrysk's wording carries the point. Leave out who was offered which option, remarks about how agents work, and
   one-off answers to task questions (those are working notes). A decision lives with its topic: there is no
   general log of decisions, and none is to be started.
-- **`design/direction.md` is frozen.** It is a dated log of Wrysk's direction that grew too large, and it is to be
-  split into the topic documents. Read the relevant section before design or look work, since much standing
-  direction is still only there. Add nothing to it.
+- **The old direction log is archived** at `design/archive/direction-2026-12-08.md`: history only, split into the
+  topic documents that `design/README.md` lists. Add nothing to it.
 - **Detail** longer than a few lines is a design document (`design/<topic>-plan-YYYY-MM-DD.md` or the topic's
   existing one). Measurements other work will cite are a handoff in `design/handoffs/`. Long descriptions of
   deferred features are in `design/backlog.md`.
