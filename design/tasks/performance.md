@@ -10,7 +10,7 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   design/7_Research/sim-3x-structural-2026-12-02.md; design/handoffs/colony-sim-perf-findings-2026-12-08.md.
 - The game runs on Macs, eventually. Wrysk 2026-12-03. Status: first MacBook (M3) build ran 28-33 ms a tick on
   World 5 with the water on the CPU; the GPU crate needs naga's SPIR-V writer switched on to compile on macOS,
-  and the GPU water asks for a Vulkan device only. Detail: design/game-pillars.md.
+  and the GPU water asks for a Vulkan device only. Detail: this entry.
 - About 17 % of vine re-bakes are identical (wasted work). Status: unverified. Detail: this entry.
 
 ## Parked

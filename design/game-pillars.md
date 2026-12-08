@@ -25,6 +25,9 @@ What the game is, the world it is set in, and what sells it: Wrysk's direction, 
   alien). Options that tie into existing species are preferred.
 - **The game should run on Macs, eventually.** The gaps found on the first Mac build are on
   `design/tasks/performance.md`.
+- **The look is Wrysk's.** The binding art document is `design/art-direction/Cubarium_Art_Direction_v0.1.md`;
+  the authoring pipeline is `design/game-art-workflow.md`; the standing picks are in
+  `design/art-direction/standing-picks.md`.
 
 ## What sells it
 
@@ -42,7 +45,7 @@ What the game is, the world it is set in, and what sells it: Wrysk's direction, 
 - **The Core.** An ancient race's machine inside each asteroid explains the pumped spring, the gravity and the
   air. It reads as natural until colonists dig deep enough; ambient pieces never show machinery. In the colony
   game the colonists find it, study it and can damage it; in a terraforming mode on a bare asteroid, waking it
-  could be the first goal. The dry season is the Core doing a maintenance cycle and circulating less water;
-  this fits progression: eventually the Core breaks and has to be rebuilt to bring back the wet. How the cycle
+  could be the first goal. The dry season may be the Core doing a maintenance cycle and circulating less
+  water, which could fit progression: eventually the Core would break and have to be rebuilt to bring back the wet. How the cycle
   plays over a game: `design/weather-and-year.md`, "The Core's dry and wet cycle over the game"; the long game
   and the dig toward the Core: `design/colony.md`, "The game"; the spring it pumps: `design/water.md`.

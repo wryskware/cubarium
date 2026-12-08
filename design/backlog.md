@@ -559,7 +559,7 @@ recorded in `design/direction.md` or a design doc, or superseded. These were rec
 
 ## Ideas from Wrysk's direction log (not decided)
 
-Ideas Wrysk has named for later. None is a plan; each keeps the strength Wrysk gave it.
+Ideas Wrysk has named for later. Each keeps the strength Wrysk gave it; where one has a plan, it says so.
 
 ### Ambient mode and the camera
 - **Ambient mode is to be rethought, later.** It has no game loop today: fine for art, but a colony is good for
@@ -579,7 +579,7 @@ Ideas Wrysk has named for later. None is a plan; each keeps the strength Wrysk g
   too), music and dancing. Animals on friendly terms with the colonists join in, "basically the higher
   sentient, social animals": loftstriders wander over and bump and sway to the music, seedporters, maybe even
   Veilhounds. The animals' feeling toward the colony grew out of this idea: `design/colony.md`, "The game".
-- **Eco stats as something the colonists make**: an item colonists can build some day, or, more realistic and
+- **Eco stats as something the colonists make**: something that might even be an item colonists build some day, or, more realistic and
   cooler to Wrysk, sensors they place in the wild that collect the stats.
 
 ### The Map Editor
@@ -590,7 +590,7 @@ Ideas Wrysk has named for later. None is a plan; each keeps the strength Wrysk g
 
 ### The world
 - **Spherical worlds**, maybe: zoomed far enough out, the world warps back into a spherical surface. Not a big
-  priority. Wrysk's leaning is that the curve, when it comes, is spherical worlds, as part B of the wrap-both-ways
+  priority. Maybe the curve, when it comes, is spherical worlds, as part B of the wrap-both-ways
   plan (`design/wrap-both-ways-plan-2026-10-23.md`); distance haze came first. The horizon's curve today:
   `design/weather-and-year.md`, "The horizon and how far the world is drawn".
 - **Fossil fuels and CO2**, just a thought: underground fossil fuels the colony could reach, at the cost of
