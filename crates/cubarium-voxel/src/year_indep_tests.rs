@@ -24,6 +24,8 @@ fn sky(tilt: f64, swing: f64, noon_swing: f64, distance: f64, ecc: f64, precessi
         eccentricity: ecc,
         precession,
         life_effect: life,
+        distance_light_effect: 0.0,
+        distance_heat_effect: 0.0,
     }
 }
 
@@ -103,9 +105,10 @@ fn with_both_strengths_zero_a_day_clock_at_its_range_edges_stays_todays() {
 
 /// Requirement 3, for eccentricities across the range (the top one is distance strength 2
 /// times eccentricity 0.45 = 0.9): light is size squared up to one constant over the whole
-/// orbit; the sun is largest at the orbit's start and smallest half a year on, shrinking
+/// orbit; the sun is largest at the orbit's start and smallest half an orbit on, shrinking
 /// monotonically between; and nearest over farthest is the orbit's `(1 + e) / (1 - e)`
-/// for size and its square for light (hand values: e 0.9 gives 19 and 361).
+/// for size and its square for light (hand values: e 0.9 gives 19 and 361). SEASONS-YEAR:
+/// the orbit takes `1 / (1 - precession)` years, so the sweep runs over the orbit's years.
 #[test]
 fn light_goes_as_size_squared_and_the_near_and_far_points_are_half_a_year_apart() {
     let d = day(0.6, 55.0);
@@ -113,7 +116,8 @@ fn light_goes_as_size_squared_and_the_near_and_far_points_are_half_a_year_apart(
         let e = strength * ecc;
         let y = sky(1.0, 0.1, 10.0, strength, ecc, 0.3, 0.0);
         let n = 2_000;
-        let at = |i: i32| y.season_at(&d, 3.0 + f64::from(i) / f64::from(n));
+        let orbit = 1.0 / (1.0 - 0.3);
+        let at = |i: i32| y.season_at(&d, orbit * (3.0 + f64::from(i) / f64::from(n)));
         let k = at(0).brightness / (at(0).size * at(0).size);
         for i in 0..n {
             let s = at(i);
@@ -141,9 +145,11 @@ fn light_goes_as_size_squared_and_the_near_and_far_points_are_half_a_year_apart(
 // ---------------------------------------------------------------- 4: the precession
 
 /// Requirement 4 through the real clock (ticks to the year to the season): the same
-/// calendar moment in successive years has a different tilt season, the same orbit point,
+/// calendar moment in successive years has the same tilt season and a different orbit point,
 /// and the pattern comes back after the great year (1 / precession years) and not before.
-/// With precession 0 the same moment keeps its tilt season even a thousand years on.
+/// With precession 0 the same moment keeps its orbit point even a thousand years on.
+/// SEASONS-YEAR (Wrysk 2026-12-07, "we can do seasons year"): the counted year is the tilt
+/// season's, the orbit drifts through it (it was the other way round).
 #[test]
 fn the_same_calendar_moment_changes_tilt_season_each_year_until_the_great_year() {
     for (p, great) in [(0.25, 4u64), (0.2, 5), (0.5, 2)] {
@@ -153,15 +159,16 @@ fn the_same_calendar_moment_changes_tilt_season_each_year_until_the_great_year()
             let first = season(0, at);
             for n in 1..great {
                 let s = season(n, at);
-                assert!(circ(s.distance_phase, first.distance_phase) < 1e-9, "p {p}: the orbit is the calendar");
-                // Hand value: each year slips the tilt season by p, so n years by n p.
-                let slip = circ(s.tilt_phase, first.tilt_phase);
+                assert!(circ(s.tilt_phase, first.tilt_phase) < 1e-9, "p {p}: the tilt season is the calendar");
+                assert!((s.daylight - first.daylight).abs() < 1e-9, "p {p}: the same day of the year has the same day length");
+                // Hand value: each year slips the orbit by p, so n years by n p.
+                let slip = circ(s.distance_phase, first.distance_phase);
                 assert!((slip - circ(n as f64 * p, 0.0)).abs() < 1e-9, "p {p}, year {n}: slip {slip}");
-                assert!(slip > 0.1, "p {p}: year {n} repeats year 0's tilt season before the great year");
+                assert!(slip > 0.1, "p {p}: year {n} repeats year 0's orbit point before the great year");
             }
             for n in [great, 2 * great, 7 * great] {
                 let s = season(n, at);
-                assert!(circ(s.tilt_phase, first.tilt_phase) < 1e-9, "p {p}: year {n} is not year 0 again");
+                assert!(circ(s.distance_phase, first.distance_phase) < 1e-9, "p {p}: year {n} is not year 0 again");
                 assert!((s.daylight - first.daylight).abs() < 1e-9 && (s.size - first.size).abs() < 1e-9);
             }
         }
@@ -172,6 +179,7 @@ fn the_same_calendar_moment_changes_tilt_season_each_year_until_the_great_year()
         for n in [1u64, 2, 3, 37, 1_000] {
             let s = suns(&c, n * TICKS_PER_YEAR + at, None, None).season.unwrap();
             assert!(circ(s.tilt_phase, first.tilt_phase) < 1e-9, "no precession, year {n}");
+            assert!(circ(s.distance_phase, first.distance_phase) < 1e-9, "no precession, year {n}");
             assert!((s.daylight - first.daylight).abs() < 1e-9 && (s.noon_elevation_deg - first.noon_elevation_deg).abs() < 1e-9);
         }
     }
@@ -182,11 +190,13 @@ fn the_same_calendar_moment_changes_tilt_season_each_year_until_the_great_year()
 /// Requirement 7, continuity: sweeping every tick through more than a great year (so
 /// across five year wraps and the great year's wrap), no quantity changes by more than its
 /// cycle's steepest slope allows over one tick. The slopes, by hand: a tilt term
-/// `A cos(2 pi tau)` with `tau` running `1 + p` cycles a year moves at most `2 pi A (1 + p)`
-/// a year (clamping only slows it); with `r = 1 - e cos(2 pi d)`, `ln r` moves at most
-/// `2 pi e / (1 - e)` a year, so `ln size` (size ~ 1/r) does too and `ln light` twice that.
+/// `A cos(2 pi tau)` with `tau` running `c` cycles a year moves at most `2 pi A c` a year
+/// (clamping only slows it); with `r = 1 - e cos(2 pi d)` and `d` running `c'` cycles a
+/// year, `ln r` moves at most `2 pi e c' / (1 - e)` a year, so `ln size` (size ~ 1/r) does
+/// too and `ln light` twice that.
 /// A wrap that restarts a phase jumps by a sizeable share of the swing, hundreds of times
-/// these per-tick bounds.
+/// these per-tick bounds. SEASONS-YEAR: the tilt now runs one cycle a year and the orbit
+/// `1 - p`, so the bounds are `2 pi A` and `2 pi e (1 - p) / (1 - e)` a year.
 #[test]
 fn day_length_noon_size_and_light_have_no_jump_through_a_great_year() {
     for p in [0.2, 0.3] {
@@ -195,9 +205,9 @@ fn day_length_noon_size_and_light_have_no_jump_through_a_great_year() {
         let dt_years = 1.0 / TICKS_PER_YEAR as f64;
         let e = 0.45;
         let slack = 1.0 + 1e-6;
-        let max_daylight = TAU * 1.5 * 0.2 * (1.0 + p) * dt_years * slack + 1e-12;
-        let max_noon = TAU * 1.5 * 25.0 * (1.0 + p) * dt_years * slack + 1e-9;
-        let max_ln_size = TAU * e / (1.0 - e) * dt_years * slack + 1e-12;
+        let max_daylight = TAU * 1.5 * 0.2 * dt_years * slack + 1e-12;
+        let max_noon = TAU * 1.5 * 25.0 * dt_years * slack + 1e-9;
+        let max_ln_size = TAU * e * (1.0 - p) / (1.0 - e) * dt_years * slack + 1e-12;
         let great = (1.0 / p).ceil() as u64 + 1;
         let mut last = suns(&c, 0, None, None).season.unwrap();
         for tick in 1..=great * TICKS_PER_YEAR {
@@ -359,7 +369,9 @@ fn a_world_saved_mid_year_continues_its_season_and_the_hold_is_not_saved() {
     // 1,500 ticks: year 1, a quarter through.
     assert_eq!(twin.year().unwrap().number, 1);
     let clock_season = twin.season().unwrap();
-    held.hold_year(Some(Year { number: 3, phase: 0.8 }));
+    // Year 3.4 puts the orbit at 0.72 of its round (t (1 - precession)) against the clock's
+    // 0.0 (nearest), so the hold's sun is visibly smaller.
+    held.hold_year(Some(Year { number: 3, phase: 0.4 }));
     let held_season = held.season().unwrap();
     assert!((held_season.size - clock_season.size).abs() > 0.05, "the hold must move the season for this test to mean anything");
     let bytes = held.save();
@@ -389,10 +401,10 @@ fn world_table(year: &str) -> toml::Table {
 fn year_settings_load_from_toml_and_out_of_range_keys_are_refused_by_name() {
     let c = crate::world_config_from_table(world_table(
         "tilt_strength = 0.4\ntilt_daylight_swing = 0.07\ntilt_noon_swing_deg = 9.0\ndistance_strength = 0.6\n\
-         eccentricity = 0.15\nprecession = 0.1\nlife_effect = 0.3",
+         eccentricity = 0.15\nprecession = 0.1\nlife_effect = 0.3\ndistance_light_effect = 0.4\ndistance_heat_effect = 0.2",
     ))
     .unwrap();
-    assert_eq!(c.year, sky(0.4, 0.07, 9.0, 0.6, 0.15, 0.1, 0.3));
+    assert_eq!(c.year, YearSky { distance_light_effect: 0.4, distance_heat_effect: 0.2, ..sky(0.4, 0.07, 9.0, 0.6, 0.15, 0.1, 0.3) });
     c.validate().unwrap();
     assert_eq!(World::load(&World::empty(c.clone()).save()).unwrap().config().year, c.year);
 
@@ -404,6 +416,8 @@ fn year_settings_load_from_toml_and_out_of_range_keys_are_refused_by_name() {
         ("eccentricity", "0.46"),
         ("precession", "0.51"),
         ("life_effect", "1.01"),
+        ("distance_light_effect", "1.01"),
+        ("distance_heat_effect", "-0.01"),
     ] {
         let c = crate::world_config_from_table(world_table(&format!("{key} = {bad}"))).unwrap();
         let err = c.validate().expect_err(key).to_string();

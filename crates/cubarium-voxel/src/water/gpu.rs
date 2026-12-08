@@ -400,11 +400,14 @@ pub fn begin(w: &mut World) -> (Plan, Pending) {
     plan.rain_open_exact = if sky.open_m3_per_cell > 0.0 { (sky.open_m3_per_cell / unit_m3(w)).min(f64::from(ONE)) } else { 0.0 };
     pending.sky = sky;
 
-    let scale = if w.config.closed_water_budget {
+    let air = if w.config.closed_water_budget {
         crate::weather::evaporation_scale(&w.config.climate, w.rh(), w.weather.temp_c)
     } else {
         1.0
     };
+    // A near sun dries harder under either budget (SEASONS-YEAR, `World::life_heat`: 1 at
+    // a heat effect of 0).
+    let scale = air * w.life_heat();
     let per_column = w.config.evaporation_m_per_s * DT * w.config.cell_area() * scale;
     plan.evap_units = if per_column > 0.0 { (per_column / unit).round().min(f64::from(ONE)) as u32 } else { 0 };
 
