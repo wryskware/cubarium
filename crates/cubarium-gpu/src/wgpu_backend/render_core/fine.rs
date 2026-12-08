@@ -49,7 +49,7 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use super::camera::transform;
 use super::life;
-use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, ModelSwap, StyleFade, appear, ideal_level};
+use crate::fine::{self, FineStyle, LodBook, LodLook, LodState, Model, ModelSwap, StyleFade, appear, ideal_level};
 use crate::frig::Rig;
 
 const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
@@ -261,8 +261,13 @@ pub struct FineStats {
     /// Instances in view by the level they show, and how many were mid-fade.
     pub per_level: [u32; 8],
     pub fading: u32,
-    /// Faces submitted (entries times their level's faces).
+    /// Faces submitted (entries times their level's faces; FINE-DIRS: of the directions each
+    /// can show the camera), and every face of the entries' levels (`faces_whole`).
     pub faces: u64,
+    pub faces_whole: u64,
+    /// FINE-DIRS: the indirect records the frame's multi-draws hold (camera layers, plant layer
+    /// and sun map).
+    pub records: u32,
     /// Instances left out: figures not in this frame, or past the figure buffer's room.
     pub dropped: u32,
     /// The device bytes of every model's faces, skin and palette.
@@ -278,6 +283,8 @@ pub struct FineStats {
     /// MODELS-SHADOW: instances casting into the sun map, and the faces it drew.
     pub casters: u32,
     pub cast_faces: u64,
+    /// FINE-DIRS: every face of the casts' levels (`cast_faces`: those facing the sun).
+    pub cast_faces_whole: u64,
     /// FIGURE-WHY: the bytes the frame's preparation uploaded (entries, bones, the sun map's
     /// uniform, the plant cells without fine replacements; LIVE's own uploads not included).
     pub upload_bytes: u64,
@@ -441,10 +448,22 @@ struct FinePush {
     origin: [i32; 4],
 }
 
+/// One level of a model on the device.
+#[derive(Clone, Copy, Debug)]
+struct LevelGpu {
+    /// Its first face in the pass's face buffer, its face count, and its first skin record in
+    /// the skin buffer (-1: not skinned).
+    first: u32,
+    faces: u32,
+    skin: i32,
+    /// FINE-DIRS: where each direction's faces start, from `first` ([`fine::direction_spans`]).
+    spans: [u32; 7],
+    /// FINE-DIRS: its box, voxels (what an entry's directions are told from).
+    dims: [u32; 3],
+}
+
 struct ModelGpu {
-    /// Per level: its first face in the pass's face buffer, its face count, and its first skin
-    /// record in the skin buffer (-1: not skinned).
-    levels: Vec<(u32, u32, i32)>,
+    levels: Vec<LevelGpu>,
     /// PIC-FINE: made the first time a frame's tile mask asks (`None` until then): a put
     /// brick's bounds cost nothing until the brick is in view.
     bounds: Option<Vec<super::vine_bounds::ModelBounds>>,
@@ -579,6 +598,151 @@ struct Draw {
     skin: i32,
     first: u32,
     count: u32,
+    /// FINE-DIRS: its level's direction spans and box ([`LevelGpu`]), and the directions its
+    /// entries can show (a bit a face number, [`entry_dirs`]): only those faces are submitted.
+    spans: [u32; 7],
+    dims: [u32; 3],
+    dirs: u8,
+}
+
+impl Draw {
+    /// A draw of level `l`'s faces for entries `first..first + count`, every direction.
+    fn of(l: &LevelGpu, b: bool, plant: bool, first: u32, count: u32) -> Draw {
+        Draw { b, plant, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
+    }
+
+    /// FINE-DIRS: the runs of its level's faces it submits (from `first_face`).
+    fn runs(&self) -> impl Iterator<Item = std::ops::Range<u32>> + '_ {
+        fine::direction_runs(&self.spans, self.dirs)
+    }
+
+    /// FINE-DIRS: the faces it submits an entry.
+    fn drawn(&self) -> u32 {
+        self.runs().map(|r| r.end - r.start).sum()
+    }
+
+    /// The draw calls a direct recording takes (a call a chunk of [`QUAD_CHUNK`] faces a run).
+    fn chunks(&self) -> u32 {
+        self.runs().map(|r| (r.end - r.start).div_ceil(QUAD_CHUNK)).sum()
+    }
+}
+
+/// **FINE-DIRS: what a fine face turns toward to be drawn**: the eye at a point (a perspective
+/// camera: `rcore_life.wgsl`'s `lifeFacing`, `life.eye.w` 1), or along a direction (a parallel
+/// camera, `life.eye.w` 0; the sun map's `rcFineSunVert`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Toward {
+    Eye([f32; 3]),
+    Along([f32; 3]),
+}
+
+impl Toward {
+    /// The camera's, as `life.rs`'s `life_block` gives it to `lifeFacing`.
+    fn camera(view: &CoreView) -> Toward {
+        let m = view.view_proj;
+        if m[0][3] == 0.0 && m[1][3] == 0.0 && m[2][3] == 0.0 {
+            let d = view.rays.dir;
+            Toward::Along([-d[0], -d[1], -d[2]])
+        } else {
+            let e = view.rays.origin;
+            Toward::Eye([e[0], e[1], e[2]])
+        }
+    }
+}
+
+/// **FINE-DIRS: the directions entry `e`'s faces can show** toward `toward` (a bit a face
+/// number, as [`fine::word_face`]), its level's box `dims` voxels from `e.origin`. A direction
+/// is left out only when every face of it fails the shader's facing test (its normal turned
+/// from the eye, or the sun) wherever in the box it lies: toward a point, a + face is left out
+/// when the point (in the model's frame) is at or below the box's low side, a - face at or past
+/// its high side (the eye inside the box's span along an axis keeps both); along a direction,
+/// by the sign of the direction in the model's frame (an edge-on direction keeps both). An entry
+/// posed by bones (each face turned by its own), or whose axes are not one rotation and scale,
+/// shows all six; a swaying plant (its faces moved along the world's x by its tip, which only
+/// the device knows) keeps both directions of every axis with an x part toward a point.
+fn entry_dirs(e: &EntryGpu, dims: [u32; 3], toward: Toward) -> u8 {
+    if e.k[0] >= 0 {
+        return fine::ALL_DIRS;
+    }
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let axes = [e.ax, e.ay, e.az].map(|a| [a[0], a[1], a[2]]);
+    let s2 = dot(axes[0], axes[0]);
+    let tol = 1e-4 * s2;
+    let rigid = s2 > 0.0 && s2.is_finite() && (0..3).all(|i| (dot(axes[i], axes[i]) - s2).abs() <= tol && dot(axes[i], axes[(i + 1) % 3]).abs() <= tol);
+    if !rigid {
+        return fine::ALL_DIRS;
+    }
+    let mut dirs = 0u8;
+    match toward {
+        Toward::Along(d) => {
+            let eps = 1e-5 * (dot(d, d) * s2).sqrt();
+            for (i, a) in axes.iter().enumerate() {
+                let l = dot(*a, d);
+                if l > -eps {
+                    dirs |= 2 << (2 * i);
+                }
+                if l < eps {
+                    dirs |= 1 << (2 * i);
+                }
+            }
+        }
+        Toward::Eye(eye) => {
+            let rel = [eye[0] - e.pos[0], eye[1] - e.pos[1], eye[2] - e.pos[2]];
+            let sway = e.sway[2] > 0.5;
+            for (i, a) in axes.iter().enumerate() {
+                let l = dot(*a, rel) / s2;
+                let lo = e.origin[i];
+                let hi = lo + dims[i] as f32 * e.pos[3];
+                let free = sway && a[0] != 0.0;
+                if free || l > lo {
+                    dirs |= 2 << (2 * i);
+                }
+                if free || l < hi {
+                    dirs |= 1 << (2 * i);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// **FINE-DIRS: `draws` with each one's directions told from its entries** ([`entry_dirs`]
+/// toward `toward`), cut where they change (runs of its entries, in their order, showing the
+/// same directions); a draw left with no faces is dropped.
+fn split_by_dirs(draws: Vec<Draw>, entries: &[EntryGpu], toward: Toward) -> Vec<Draw> {
+    let mut out: Vec<Draw> = Vec::with_capacity(draws.len());
+    for d in draws {
+        for i in d.first..d.first + d.count {
+            let dirs = entries.get(i as usize).map_or(fine::ALL_DIRS, |e| entry_dirs(e, d.dims, toward));
+            match out.last_mut() {
+                Some(r) if r.dirs == dirs && r.first + r.count == i && r.first >= d.first => r.count += 1,
+                _ => out.push(Draw { first: i, count: 1, dirs, ..d }),
+            }
+        }
+    }
+    out.retain(|d| d.drawn() > 0);
+    out
+}
+
+/// One draw recorded directly (its immediates set): each run of its faces, of which `part`
+/// (FIGURE-WHY) names what to draw, as indexed quads (`quads`) in chunks of [`QUAD_CHUNK`]
+/// faces or as six vertices a face.
+fn draw_direct(pass: &mut wgpu::RenderPass<'_>, d: &Draw, quads: bool, part: impl Fn(u32) -> [Option<std::ops::Range<u32>>; 2]) {
+    for run in d.runs() {
+        for faces in part(run.end - run.start).into_iter().flatten() {
+            let (start, end) = (run.start + faces.start, run.start + faces.end);
+            if quads {
+                let mut at = start;
+                while at < end {
+                    let n = (end - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            } else {
+                pass.draw(start * 6..end * 6, d.first..d.first + d.count);
+            }
+        }
+    }
 }
 
 /// **PIC-FINE: one step of a layer's draws, in their order**: a run of unskinned draws as one
@@ -606,11 +770,14 @@ fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>
             continue;
         }
         let start = args.len() as u32;
-        let mut at = 0;
-        while at < d.faces {
-            let n = (d.faces - at).min(QUAD_CHUNK);
-            args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
-            at += n;
+        // FINE-DIRS: a record a chunk of each run of the directions it shows.
+        for run in d.runs() {
+            let mut at = run.start;
+            while at < run.end {
+                let n = (run.end - at).min(QUAD_CHUNK);
+                args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
+                at += n;
+            }
         }
         let added = args.len() as u32 - start;
         match steps.last_mut() {
@@ -793,9 +960,11 @@ struct SunFrame {
     draws: Vec<Draw>,
     /// PIC-FINE: the draws as steps over the frame's indirect records (`None`: direct).
     steps: Option<Vec<Step>>,
-    /// Instances casting, and the faces drawn.
+    /// Instances casting, and the faces drawn (FINE-DIRS: those facing the sun; `whole`, every
+    /// face of the casts' levels).
     casters: u32,
     faces: u64,
+    whole: u64,
 }
 
 /// **FINE-PREP: what a frame is made from**, beside the clock and the books: frames made from
@@ -818,7 +987,7 @@ struct PrepKey {
     /// Whether the frame marks screen tiles; the pass's switches (shadows, shadow plants,
     /// indexed, indirect, debug levels, tiles, tile, appear time, style, LIVE handed).
     marks: bool,
-    switches: ([bool; 6], [u32; 2], FineStyle, bool),
+    switches: ([bool; 7], [u32; 2], FineStyle, bool),
 }
 
 impl PartialEq for PrepKey {
@@ -918,16 +1087,7 @@ impl FineFrame {
         let direct = |pass: &mut wgpu::RenderPass<'_>, d: &Draw| {
             let push = FinePush { k: [d.first_face as i32, 0, d.skin, i32::from(self.quads.is_some())], origin: [0; 4] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
-            if self.quads.is_some() {
-                let mut at = 0;
-                while at < d.faces {
-                    let n = (d.faces - at).min(QUAD_CHUNK);
-                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
-                    at += n;
-                }
-            } else {
-                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
-            }
+            draw_direct(pass, d, self.quads.is_some(), |n| [Some(0..n), None]);
         };
         match (&self.indirect, &sun.steps) {
             (Some((args, _)), Some(steps)) => {
@@ -962,16 +1122,7 @@ impl FineFrame {
         let direct = |pass: &mut wgpu::RenderPass<'_>, d: &Draw| {
             let push = FinePush { k: [d.first_face as i32, 0, -1, i32::from(self.quads.is_some())], origin: [0; 4] };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
-            if self.quads.is_some() {
-                let mut at = 0;
-                while at < d.faces {
-                    let n = (d.faces - at).min(QUAD_CHUNK);
-                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
-                    at += n;
-                }
-            } else {
-                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
-            }
+            draw_direct(pass, d, self.quads.is_some(), |n| [Some(0..n), None]);
         };
         match &self.indirect {
             Some((args, steps)) => {
@@ -1051,12 +1202,7 @@ impl FineFrame {
                     origin: [origin.0 as i32, origin.1 as i32, 0, 0],
                 };
                 pass.set_immediates(0, bytemuck::bytes_of(&push));
-                let mut at = 0;
-                while at < d.faces {
-                    let n = (d.faces - at).min(QUAD_CHUNK);
-                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
-                    at += n;
-                }
+                draw_direct(pass, d, true, |n| [Some(0..n), None]);
             }
             return;
         }
@@ -1066,18 +1212,8 @@ impl FineFrame {
                 origin: [origin.0 as i32, origin.1 as i32, 0, 0],
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
-            for faces in why.fine_faces(d.faces).into_iter().flatten() {
-                if self.quads.is_some() {
-                    let mut at = faces.start;
-                    while at < faces.end {
-                        let n = (faces.end - at).min(QUAD_CHUNK);
-                        pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
-                        at += n;
-                    }
-                } else {
-                    pass.draw(faces.start * 6..faces.end * 6, d.first..d.first + d.count);
-                }
-            }
+            // FIGURE-WHY: the part a probe names of each run of the directions it shows.
+            draw_direct(pass, d, self.quads.is_some(), |n| why.fine_faces(n));
         }
     }
 }
@@ -1195,6 +1331,9 @@ pub(super) struct FinePass {
     /// by the general walk, a test's A/B).
     pub(super) cover_walk: bool,
     pub(super) tiles: bool,
+    /// FINE-DIRS: whether each draw submits only the directions its entries can show (on;
+    /// `CUBARIUM_FINE_DIRS=off` draws every face, for comparing pictures and timings).
+    pub(super) dirs_cull: bool,
     /// Columns a tile spans ([`MeadowGrid::TILE`]; a test's smaller world, smaller).
     pub(super) tile: f32,
     appear_s: f32,
@@ -1216,13 +1355,19 @@ struct Uploaded {
 }
 
 /// The faces of a model and its level table from `first` (no skin: the caller checks).
-fn level_table(m: &Model, first: u32) -> Vec<(u32, u32, i32)> {
+fn level_table(m: &Model, first: u32) -> Vec<LevelGpu> {
     let mut at = first;
     m.levels.iter().map(|l| {
-        let level = (at, l.faces.len() as u32, -1);
+        let level = level_gpu(l, at, -1);
         at += l.faces.len() as u32;
         level
     }).collect()
+}
+
+/// Level `l` on the device, its faces from `first`, its skin from `skin` (-1: none).
+fn level_gpu(l: &fine::Level, first: u32, skin: i32) -> LevelGpu {
+    debug_assert!(fine::by_direction(&l.faces), "a level's faces are kept by direction");
+    LevelGpu { first, faces: l.faces.len() as u32, skin, spans: fine::direction_spans(&l.faces), dims: l.dims }
 }
 
 fn model_bounds(m: &Model) -> Vec<super::vine_bounds::ModelBounds> {
@@ -1254,12 +1399,12 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
         for l in &m.levels {
             ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
             let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
-            levels.push((entry_slots() + faces.len() as u32, l.faces.len() as u32, first_skin));
+            levels.push(level_gpu(l, entry_slots() + faces.len() as u32, first_skin));
             faces.extend_from_slice(&l.faces);
             skin.extend_from_slice(&l.skin);
         }
         let bounds = None;
-        let face_room = levels.iter().map(|l| l.1).sum();
+        let face_room = levels.iter().map(|l| l.faces).sum();
         let face_at = (entry_slots() + faces.len() as u32).saturating_sub(face_room);
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
@@ -1423,7 +1568,7 @@ impl Cands {
                 let i = &look.instances[inst as usize];
                 let FinePlace::Meadow { pos, still, .. } = i.place else { unreachable!("a cover candidate is a meadow instance's") };
                 let (dx, dz) = lap_shift(pos, look.period, look.wrap_z, look.laps[lap as usize]);
-                let face = look.gpu_models.get(i.model).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| l.0);
+                let face = look.gpu_models.get(i.model).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| l.first);
                 cover_entry(&look.models[i.model], level, [pos[0] + dx, pos[1], pos[2] + dz], still, look.focal, local as i32,
                     look.pal_of[i.model], look.debug, face)
             }
@@ -1878,7 +2023,9 @@ impl FinePass {
     }
 
     /// Upload the scene using the core's warmed pipelines.
-    pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, scene: FineScene) -> Result<FinePass> {
+    pub(super) fn new(gpu: &Gpu, pipes: &FinePipelines, mut scene: FineScene) -> Result<FinePass> {
+        // FINE-DIRS: every level's faces by direction, whoever built them.
+        scene.models.iter_mut().for_each(Model::sort_by_direction);
         let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun frame"),
             size: 32,
@@ -1962,6 +2109,7 @@ impl FinePass {
             helpers: None,
             cover_walk: true,
             tiles: true,
+            dirs_cull: std::env::var_os("CUBARIUM_FINE_DIRS").is_none_or(|v| v != "off"),
             tile: MeadowGrid::TILE,
             appear_s: 0.0,
             forgot: false,
@@ -1977,7 +2125,8 @@ impl FinePass {
     }
 
     /// [`Self::set_models`] with `room` bytes of faces to spare for [`Self::put_model`].
-    pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, models: Vec<Model>, room: u64) -> Result<()> {
+    pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, mut models: Vec<Model>, room: u64) -> Result<()> {
+        models.iter_mut().for_each(Model::sort_by_direction);
         let up = upload_with_room(gpu, &models, room)?;
         self.arena = up.arena;
         self.skin = up.skin;
@@ -2034,8 +2183,9 @@ impl FinePass {
     /// its own bytes go up; the instances and every key's level and fade are kept (a grown
     /// buffer is bound afresh). `false` (nothing changed): the model is skinned, or the
     /// device's limits leave no room (the caller sets the whole list again).
-    pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, model: Model) -> Result<bool> {
+    pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, mut model: Model) -> Result<bool> {
         ensure!(index <= self.models.len(), "model {index} past the {} models", self.models.len());
+        model.sort_by_direction();
         if model.levels.iter().any(|l| !l.skin.is_empty()) {
             return Ok(false);
         }
@@ -2114,7 +2264,7 @@ impl FinePass {
             }
             let shift = i64::from(at) - i64::from(m.face_at);
             for l in &mut m.levels {
-                l.0 = (i64::from(l.0) + shift).max(0) as u32;
+                l.first = (i64::from(l.first) + shift).max(0) as u32;
             }
             m.face_at = at;
             at += m.face_room;
@@ -2317,7 +2467,7 @@ impl FinePass {
             tips: tips.clone(),
             marks: tiles.is_some(),
             switches: (
-                [self.shadows, self.shadow_plants, self.indexed, self.indirect, self.debug_levels, self.tiles],
+                [self.shadows, self.shadow_plants, self.indexed, self.indirect, self.debug_levels, self.tiles, self.dirs_cull],
                 [self.tile.to_bits(), self.appear_s.to_bits()],
                 self.style,
                 self.live_handed,
@@ -2431,7 +2581,7 @@ impl FinePass {
         let mut face_firsts: Vec<u32> = Vec::new();
         for g in &self.models {
             face_start.push(face_firsts.len());
-            face_firsts.extend(g.levels.iter().map(|l| l.0));
+            face_firsts.extend(g.levels.iter().map(|l| l.first));
         }
         face_start.push(face_firsts.len());
         let face_of = |m: usize, level: u8| match (face_start.get(m), face_start.get(m + 1)) {
@@ -3096,7 +3246,7 @@ impl FinePass {
                             if !layer_b {
                                 *plant_copies.entry(slot).or_insert(0) += 1;
                                 if at == seen_at {
-                                    stats.plant_nearest_copy_faces += self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| u64::from(l.1));
+                                    stats.plant_nearest_copy_faces += self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| u64::from(l.faces));
                                 }
                             }
                             keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot)
@@ -3123,10 +3273,10 @@ impl FinePass {
         for (i, &(key, _)) in order.iter().enumerate() {
             let (m, level, b) = Cands::unpack(key);
             let plant = Cands::is_plant(key);
-            let (first_face, faces, skin) = self.models[m].levels[level as usize];
+            let lg = &self.models[m].levels[level as usize];
             match draws.last_mut() {
-                Some(dr) if dr.b == b && dr.plant == plant && dr.first_face == first_face && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(Draw { b, plant, first_face, faces, skin, first: i as u32, count: 1 }),
+                Some(dr) if dr.b == b && dr.plant == plant && dr.first_face == lg.first && dr.first + dr.count == i as u32 => dr.count += 1,
+                _ => draws.push(Draw::of(lg, b, plant, i as u32, 1)),
             }
         }
         // FINE-PLANTS-3: a grown plant's entry past what its samples can name is not drawn
@@ -3191,6 +3341,9 @@ impl FinePass {
         self.order_buf = order;
         self.cands = keyed;
         self.plant_copies = plant_copies;
+        // FINE-DIRS: each draw submits only the directions its entries can show the camera.
+        let faces_whole: u64 = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        let draws = if self.dirs_cull { split_by_dirs(draws, &entries, Toward::camera(view)) } else { draws };
         stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
@@ -3206,7 +3359,8 @@ impl FinePass {
             'casts: for ((m, level), e, c, r) in casts.iter() {
                 laps.clear();
                 win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
-                let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
+                let lg = self.models[*m].levels[*level as usize];
+                let faces = lg.faces;
                 for &(sx, sz) in &laps {
                     if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
                     if entries.len() >= max_entries() {
@@ -3221,17 +3375,21 @@ impl FinePass {
                     let at = entries.len() as u32;
                     entries.push(e);
                     match sun_draws.last_mut() {
-                        Some(dr) if dr.first_face == first_face && dr.first + dr.count == at => dr.count += 1,
-                        _ => sun_draws.push(Draw { b: false, plant: false, first_face, faces, skin, first: at, count: 1 }),
+                        Some(dr) if dr.first_face == lg.first && dr.first + dr.count == at => dr.count += 1,
+                        _ => sun_draws.push(Draw::of(&lg, false, false, at, 1)),
                     }
                 }
             }
+            // FINE-DIRS: each cast names only the directions that face the sun
+            // (`rcFineSunVert`'s test: the sun's x and z over its y).
+            let sun_whole: u64 = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+            let sun_draws = if self.dirs_cull { split_by_dirs(sun_draws, &entries, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
             let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
             stats.upload_bytes += std::mem::size_of_val(&u) as u64;
-            let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces }
+            let faces = sun_draws.iter().map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
+            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces, whole: sun_whole }
         });
         stage(&mut cpu, 4);
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
@@ -3274,12 +3432,13 @@ impl FinePass {
         self.entry_spare = std::mem::replace(&mut self.entry_buf, entries);
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
-        stats.faces = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-        stats.plant_faces = draws.iter().filter(|d| d.plant).map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+        stats.faces = draws.iter().map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
+        stats.faces_whole = faces_whole;
+        stats.plant_faces = draws.iter().filter(|d| d.plant).map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
         self.plant_draws.clear();
         for d in draws.iter().filter(|d| d.plant) {
             let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
-            self.plant_draws.push((m, level, d.faces, d.count));
+            self.plant_draws.push((m, level, d.drawn(), d.count));
         }
         stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
@@ -3311,6 +3470,7 @@ impl FinePass {
         // PIC-FINE: the draws as steps over one buffer of indirect records, written with the
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
+        let mut records = 0;
         let indirect = (self.indexed && self.indirect).then(|| {
             let mut args: Vec<Args> = Vec::new();
             let mut steps = [Vec::new(), Vec::new(), Vec::new()];
@@ -3323,6 +3483,7 @@ impl FinePass {
                 plan_steps(&s.draws, |_| true, &mut args, &mut list);
                 s.steps = Some(list);
             }
+            records = args.len() as u32;
             let bytes = std::mem::size_of_val(args.as_slice()) as u64;
             if bytes > self.args.size() {
                 self.args = indirect_args(gpu, (args.len() as u64).next_power_of_two());
@@ -3333,7 +3494,7 @@ impl FinePass {
             }
             (self.args.clone(), steps)
         });
-        let chunks = |d: &Draw| d.faces.div_ceil(QUAD_CHUNK);
+        let chunks = |d: &Draw| d.chunks();
         let calls = |list: &[Step], draws: &[Draw]| list.iter().map(|s| match *s {
             Step::Multi { .. } => 1,
             Step::Direct(i) => chunks(&draws[i as usize]),
@@ -3341,8 +3502,9 @@ impl FinePass {
         self.stats.calls = match &indirect {
             Some((_, steps)) => calls(&steps[0], &draws) + calls(&steps[1], &draws) + calls(&steps[2], &draws)
                 + sun.as_ref().map_or(0, |s| calls(s.steps.as_deref().unwrap_or(&[]), &s.draws)),
-            None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { 1 }).sum(),
+            None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { d.runs().count() as u32 }).sum(),
         };
+        self.stats.records = records;
         stage(&mut cpu, 7);
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
@@ -3351,6 +3513,7 @@ impl FinePass {
         self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
         self.stats.upload_bytes += plant_cell_bytes;
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
+        self.stats.cast_faces_whole = sun.as_ref().map_or(0, |s| s.whole);
         casting_plants.sort_unstable();
         casting_plants.dedup();
         handing.sort_unstable();
@@ -3753,5 +3916,227 @@ mod tests {
         let before = kept.made;
         kept.refresh(&list, &models, wd, 16.0, &mut GridDirty::default());
         assert_eq!(kept.made, before);
+    }
+
+    // --- FINE-DIRS ---------------------------------------------------------------------------
+
+    /// splitmix64, for fixtures.
+    fn next(state: &mut u64) -> f32 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    const N: [[f32; 3]; 6] = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0]];
+
+    fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// Model-frame vector `v` in the world by entry `e`'s axes.
+    fn turn(e: &EntryGpu, v: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|i| e.ax[i] * v[0] + e.ay[i] * v[1] + e.az[i] * v[2])
+    }
+
+    /// `rcore_fine.wgsl`'s facing tests, written out again: whether face `f` of voxel `c` (its
+    /// voxel shrunk to share `grow` about its middle, as a grown plant's is; moved by `shift`
+    /// along the world's x, as a swaying plant's is) is drawn toward `toward`.
+    fn faces_it(e: &EntryGpu, c: [u32; 3], f: usize, grow: f32, shift: f32, toward: Toward) -> bool {
+        let size = e.pos[3];
+        let vm: [f32; 3] = std::array::from_fn(|a| e.origin[a] + (c[a] as f32 + 0.5) * size);
+        let mid_local: [f32; 3] = std::array::from_fn(|a| vm[a] + 0.5 * N[f][a] * size * grow);
+        let m = turn(e, mid_local);
+        let mid = [e.pos[0] + m[0] + shift, e.pos[1] + m[1], e.pos[2] + m[2]];
+        let n = turn(e, N[f]);
+        match toward {
+            Toward::Eye(eye) => dot(n, [eye[0] - mid[0], eye[1] - mid[1], eye[2] - mid[2]]) > 0.0,
+            Toward::Along(d) => dot(n, d) > 0.0,
+        }
+    }
+
+    /// An entry at `pos` with axes `scale` times rotation `q` (a unit quaternion), the second
+    /// axis negated when `mirror`; its level's voxel `size`, box from `origin`.
+    fn posed_entry(pos: [f32; 3], q: [f32; 4], scale: f32, mirror: bool, size: f32, origin: [f32; 3]) -> EntryGpu {
+        let [w, x, y, z] = q;
+        let cols = [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)],
+            [2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)],
+            [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ];
+        let v = |a: [f32; 3], k: f32| [a[0] * k, a[1] * k, a[2] * k, 0.0];
+        EntryGpu {
+            pos: [pos[0], pos[1], pos[2], size],
+            ax: v(cols[0], scale),
+            ay: v(cols[1], if mirror { -scale } else { scale }),
+            az: v(cols[2], scale),
+            origin: [origin[0], origin[1], origin[2], 0.0],
+            k: [-1, 0, 0, 0],
+            ..EntryGpu::default()
+        }
+    }
+
+    fn unit_quat(state: &mut u64) -> [f32; 4] {
+        let q: [f32; 4] = std::array::from_fn(|_| next(state) * 2.0 - 1.0);
+        let n = dot([q[0], q[1], q[2]], [q[0], q[1], q[2]]) + q[3] * q[3];
+        q.map(|v| v / n.sqrt().max(1e-6))
+    }
+
+    /// FINE-DIRS: **a face that can face the eye (or the sun) is never left out**: for entries
+    /// upright, turned about y, turned any way, scaled and mirrored, at eyes all round, inside
+    /// their boxes and on their sides' planes, along directions every way and edge-on, every
+    /// face of every voxel of the box that the shader's test would draw is of a direction
+    /// [`entry_dirs`] keeps; with a plant's sway (any shift along x) too.
+    #[test]
+    fn a_face_that_can_face_the_eye_is_never_left_out() {
+        let mut st = 7u64;
+        let dims = [3u32, 2, 4];
+        let mut left_out = 0usize;
+        for case in 0..400 {
+            let q = match case % 4 {
+                0 => [1.0, 0.0, 0.0, 0.0],
+                1 => {
+                    let a = next(&mut st) * std::f32::consts::TAU;
+                    [(0.5 * a).cos(), 0.0, (0.5 * a).sin(), 0.0]
+                }
+                _ => unit_quat(&mut st),
+            };
+            let scale = if case % 4 == 0 { 1.0 } else { 0.5 + 2.0 * next(&mut st) };
+            let size = [0.125, 0.25, 1.0][case % 3];
+            let origin = [-1.5 * size, 0.0, -2.0 * size];
+            let pos = [10.0 * next(&mut st), 5.0 * next(&mut st), 10.0 * next(&mut st)];
+            let mut e = posed_entry(pos, q, scale, case % 7 == 3, size, origin);
+            let sway = case % 5 == 2;
+            if sway {
+                e.sway = [0.0, 1.0, 1.0, 1.0];
+            }
+            // Eyes: anywhere near, on the box's side planes (model frame), inside the box.
+            let mut towards = Vec::new();
+            for k in 0..12 {
+                let local: [f32; 3] = std::array::from_fn(|a| {
+                    let lo = origin[a];
+                    let hi = lo + dims[a] as f32 * size;
+                    match (k + a) % 4 {
+                        0 => lo,
+                        1 => hi,
+                        2 => lo + (hi - lo) * next(&mut st),
+                        _ => lo + (next(&mut st) * 2.0 - 1.0) * 20.0,
+                    }
+                });
+                let w = turn(&e, local);
+                towards.push(Toward::Eye([pos[0] + w[0], pos[1] + w[1], pos[2] + w[2]]));
+                let d: [f32; 3] = std::array::from_fn(|_| next(&mut st) * 2.0 - 1.0);
+                towards.push(Toward::Along(d));
+                // Edge-on to a model axis.
+                let a = turn(&e, N[k % 6]);
+                let edge = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]];
+                towards.push(Toward::Along(edge));
+            }
+            for toward in towards {
+                let dirs = entry_dirs(&e, dims, toward);
+                left_out += 6 - dirs.count_ones() as usize;
+                for z in 0..dims[2] {
+                    for y in 0..dims[1] {
+                        for x in 0..dims[0] {
+                            for f in 0..6 {
+                                for (grow, shift) in [(1.0, 0.0), (0.5, 0.0), (1.0, 3.0), (1.0, -3.0)] {
+                                    if (shift != 0.0 && !sway) || !faces_it(&e, [x, y, z], f, grow, shift, toward) {
+                                        continue;
+                                    }
+                                    assert!(dirs >> f & 1 == 1, "case {case}: face {f} of voxel {:?} faces {toward:?} but is left out ({dirs:06b}), entry {e:?}", [x, y, z]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(left_out > 400 * 36 * 2, "the cull leaves directions out at all ({left_out})");
+    }
+
+    /// FINE-DIRS, worked by hand: an upright brick seen from above and to one side shows +y and
+    /// the two sides turned to the eye; an eye inside its x span keeps both x sides; a parallel
+    /// camera looking down at it from the -x, +z side shows +y, -x and +z; the sun overhead shows
+    /// only +y.
+    #[test]
+    fn an_upright_brick_shows_the_three_sides_turned_to_the_eye() {
+        let e = posed_entry([10.0, 4.0, 10.0], [1.0, 0.0, 0.0, 0.0], 1.0, false, 0.5, [-2.0, 0.0, -2.0]);
+        let dims = [8, 4, 8];
+        let bits = |faces: &[u32]| faces.iter().fold(0u8, |m, &f| m | 1 << f);
+        // The box spans x and z 8..12, y 4..6.
+        assert_eq!(entry_dirs(&e, dims, Toward::Eye([20.0, 30.0, 0.0])), bits(&[1, 3, 4]), "+x, +y, -z");
+        assert_eq!(entry_dirs(&e, dims, Toward::Eye([9.0, 30.0, 0.0])), bits(&[0, 1, 3, 4]), "inside x span: both x sides");
+        assert_eq!(entry_dirs(&e, dims, Toward::Eye([20.0, 5.0, 0.0])), bits(&[1, 2, 3, 4]), "inside y span: both y sides");
+        assert_eq!(entry_dirs(&e, dims, Toward::Eye([10.0, 5.0, 10.0])), fine::ALL_DIRS, "inside the box: all six");
+        assert_eq!(entry_dirs(&e, dims, Toward::Along([-1.0, 1.0, 1.0])), bits(&[0, 3, 5]), "parallel: -x, +y, +z");
+        assert_eq!(entry_dirs(&e, dims, Toward::Along([0.0, 1.0, 0.0])), bits(&[0, 1, 3, 4, 5]), "the sun overhead: no -y");
+    }
+
+    /// FINE-DIRS: an entry posed by bones (or skinned), or whose axes are not one rotation and
+    /// scale (a shear, a stretch along one axis), keeps every direction.
+    #[test]
+    fn a_posed_or_stretched_entry_keeps_every_direction() {
+        let toward = Toward::Eye([30.0, 30.0, 30.0]);
+        let mut posed = posed_entry([0.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0, false, 1.0, [0.0; 3]);
+        assert_ne!(entry_dirs(&posed, [2, 2, 2], toward), fine::ALL_DIRS, "the fixture culls unposed");
+        posed.k[0] = 0;
+        assert_eq!(entry_dirs(&posed, [2, 2, 2], toward), fine::ALL_DIRS, "posed");
+        let mut stretched = posed_entry([0.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0, false, 1.0, [0.0; 3]);
+        stretched.ay[1] = 2.0;
+        assert_eq!(entry_dirs(&stretched, [2, 2, 2], toward), fine::ALL_DIRS, "stretched");
+        let mut sheared = posed_entry([0.0; 3], [1.0, 0.0, 0.0, 0.0], 1.0, false, 1.0, [0.0; 3]);
+        sheared.ay[0] = 0.3;
+        assert_eq!(entry_dirs(&sheared, [2, 2, 2], toward), fine::ALL_DIRS, "sheared");
+    }
+
+    fn level_of(counts: [u32; 6], first: u32, skin: i32) -> LevelGpu {
+        let mut spans = [0u32; 7];
+        for j in 0..6 {
+            spans[j + 1] = spans[j] + counts[j];
+        }
+        LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2] }
+    }
+
+    /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
+    /// part naming its own entries' directions, every entry drawn once; parts of two draws
+    /// never join; the records a multi-draw takes are exactly each part's runs of faces, and a
+    /// skinned draw stays direct.
+    #[test]
+    fn a_draw_is_cut_where_its_entries_directions_change_and_records_hold_only_their_runs() {
+        let up = posed_entry([0.0, -10.0, 0.0], [1.0, 0.0, 0.0, 0.0], 1.0, false, 1.0, [0.0; 3]);
+        let side = posed_entry([20.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], 1.0, false, 1.0, [0.0; 3]);
+        let mut posed = up;
+        posed.k[0] = 3;
+        let entries = vec![up, up, side, up, posed, up, up];
+        let level = level_of([3, 1, 4, 1, 5, 9], 100, -1);
+        let draws = vec![Draw::of(&level, false, false, 0, 4), Draw::of(&level, false, false, 4, 3)];
+        let toward = Toward::Eye([1.0, 0.0, 1.0]);
+        let cut = split_by_dirs(draws, &entries, toward);
+        let parts: Vec<(u32, u32)> = cut.iter().map(|d| (d.first, d.count)).collect();
+        assert_eq!(parts, [(0, 2), (2, 1), (3, 1), (4, 1), (5, 2)], "cut at each change, never across draws");
+        for d in &cut {
+            for i in d.first..d.first + d.count {
+                assert_eq!(d.dirs, entry_dirs(&entries[i as usize], level.dims, toward));
+            }
+        }
+        assert_eq!(cut[3].dirs, fine::ALL_DIRS);
+        let mut args = Vec::new();
+        let mut steps = Vec::new();
+        plan_steps(&cut, |_| true, &mut args, &mut steps);
+        let mut at = 0;
+        for d in &cut {
+            for run in d.runs() {
+                let a = args[at];
+                assert_eq!(a, [(run.end - run.start) * 6, d.count, 0, 4 * (level.first + run.start), d.first], "a record a run");
+                at += 1;
+            }
+        }
+        assert_eq!(at, args.len(), "no other records");
+        assert_eq!(steps, [Step::Multi { first: 0, count: at as u32 }]);
+        let skinned = [Draw { dirs: 0b1000, ..Draw::of(&level_of([1; 6], 0, 0), false, false, 0, 1) }];
+        let mut steps = Vec::new();
+        plan_steps(&skinned, |_| true, &mut Vec::new(), &mut steps);
+        assert_eq!(steps, [Step::Direct(0)]);
     }
 }

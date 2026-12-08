@@ -318,6 +318,69 @@ pub fn word_face(word: u32) -> u32 {
     (word >> FACE_SHIFT) & 7
 }
 
+/// **FINE-DIRS: the order a level's faces are kept in, by direction** (faces numbered as
+/// [`word_face`]: 0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z): -x, +y, -z, +x, +z, -y. A voxel engine
+/// draws only the directions a model's faces can show the eye; seen from above (the game's
+/// camera, and the sun) that is +y, one of the x pair and one of the z pair, and in this order
+/// two of those four sets are one run of faces and the other two are two runs (of all 720
+/// orders, none takes fewer runs over the four, nor fewer at most).
+pub const DIR_ORDER: [u32; 6] = [0, 3, 4, 1, 5, 2];
+
+/// Each face's place in [`DIR_ORDER`].
+pub const DIR_RANK: [u32; 6] = {
+    let mut rank = [0; 6];
+    let mut j = 0;
+    while j < 6 {
+        rank[DIR_ORDER[j] as usize] = j as u32;
+        j += 1;
+    }
+    rank
+};
+
+/// Every direction (a bit a face number, as [`word_face`]).
+pub const ALL_DIRS: u8 = 0b11_1111;
+
+/// Whether `faces` are in [`DIR_ORDER`].
+pub fn by_direction(faces: &[[u32; 2]]) -> bool {
+    faces.windows(2).all(|w| DIR_RANK[word_face(w[0][0]) as usize % 6] <= DIR_RANK[word_face(w[1][0]) as usize % 6])
+}
+
+/// **FINE-DIRS: where each direction's faces start** in a level kept in [`DIR_ORDER`]: entry
+/// `j` is the first face of direction `DIR_ORDER[j]`, entry 6 the face count.
+pub fn direction_spans(faces: &[[u32; 2]]) -> [u32; 7] {
+    let mut count = [0u32; 6];
+    for f in faces {
+        count[DIR_RANK[word_face(f[0]) as usize % 6] as usize] += 1;
+    }
+    let mut spans = [0u32; 7];
+    for j in 0..6 {
+        spans[j + 1] = spans[j] + count[j];
+    }
+    spans
+}
+
+/// **FINE-DIRS: the runs of faces a draw submits** of a level with `spans`
+/// ([`direction_spans`]) when it shows the directions in `mask` (a bit a face number): each a
+/// range of the level's faces. A direction with no faces never splits a run.
+pub fn direction_runs(spans: &[u32; 7], mask: u8) -> impl Iterator<Item = std::ops::Range<u32>> + '_ {
+    let mut j = 0;
+    std::iter::from_fn(move || {
+        while j < 6 {
+            let shown = |j: usize| mask >> DIR_ORDER[j] & 1 == 1;
+            if !shown(j) || spans[j] == spans[j + 1] {
+                j += 1;
+                continue;
+            }
+            let start = spans[j];
+            while j < 6 && (shown(j) || spans[j] == spans[j + 1]) {
+                j += 1;
+            }
+            return Some(start..spans[j]);
+        }
+        None
+    })
+}
+
 /// One palette entry, linear light, and its glow if it emits.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Colour {
@@ -345,6 +408,21 @@ impl Level {
     /// The bytes its faces (and their skin) take on the device.
     pub fn bytes(&self) -> usize {
         self.faces.len() * 8 + self.skin.len() * 16
+    }
+
+    /// **FINE-DIRS: its faces put in [`DIR_ORDER`]**, each direction's in the order they had
+    /// (their skin records with them). Nothing moves when they already are.
+    pub fn sort_by_direction(&mut self) {
+        if by_direction(&self.faces) {
+            return;
+        }
+        let rank = |f: &[u32; 2]| DIR_RANK[word_face(f[0]) as usize % 6];
+        let mut order: Vec<u32> = (0..self.faces.len() as u32).collect();
+        order.sort_by_key(|&i| rank(&self.faces[i as usize]));
+        self.faces = order.iter().map(|&i| self.faces[i as usize]).collect();
+        if self.skin.len() == order.len() {
+            self.skin = order.iter().map(|&i| self.skin[i as usize]).collect();
+        }
     }
 }
 
@@ -425,7 +503,9 @@ impl Model {
             if k == 0 {
                 top = origin[1] + grid.dims[1] as f32 * size;
             }
-            levels.push(Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() });
+            let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() };
+            level.sort_by_direction();
+            levels.push(level);
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
@@ -435,6 +515,11 @@ impl Model {
     /// The device bytes of its faces, every level.
     pub fn bytes(&self) -> usize {
         self.levels.iter().map(Level::bytes).sum()
+    }
+
+    /// FINE-DIRS: every level's faces in [`DIR_ORDER`] ([`Level::sort_by_direction`]).
+    pub fn sort_by_direction(&mut self) {
+        self.levels.iter_mut().for_each(Level::sort_by_direction);
     }
 }
 
@@ -1115,5 +1200,87 @@ mod tests {
         assert_eq!(appear(1.0, 1.5, 0.5), 1.0);
         assert_eq!(appear(1.0, 0.0, 0.5), 0.0, "before it appeared");
         assert_eq!(appear(1.0, 1.0, 0.0), 1.0, "no ease");
+    }
+
+    /// An uneven shape (a step, a hole, a lone voxel): every direction has faces, in
+    /// different numbers.
+    fn uneven() -> Grid {
+        let mut cells = cube(3, [0, 0, 0]);
+        cells.retain(|c| c.0 != [1, 1, 1] && c.0 != [2, 2, 2]);
+        cells.push(([5, 0, 1], 2, 0));
+        cells.push(([1, 3, 0], 3, 0));
+        Grid::from_cells(cells)
+    }
+
+    /// FINE-DIRS: a sorted level holds every face it held (each with its own skin record), each
+    /// direction's span holds exactly that direction's faces, the spans in [`DIR_ORDER`], each
+    /// direction's faces in the order they had.
+    #[test]
+    fn a_level_by_direction_keeps_its_faces_and_each_span_holds_only_its_direction() {
+        let g = uneven();
+        let faces = g.faces(0.5, false).unwrap();
+        assert!(!by_direction(&faces), "the fixture starts out of order");
+        // A skin record naming its face (its first word), to see that it moves with it.
+        let skin: Vec<[u32; 4]> = faces.iter().map(|f| [f[0], f[1], 7, 0]).collect();
+        let mut level = Level { size: 1.0, origin: [0.0; 3], dims: g.dims, voxels: 0, faces: faces.clone(), skin };
+        level.sort_by_direction();
+        assert!(by_direction(&level.faces));
+        let mut a = faces.clone();
+        let mut b = level.faces.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b, "the same faces");
+        assert!(level.faces.iter().zip(&level.skin).all(|(f, k)| k[0] == f[0] && k[1] == f[1]), "each skin record with its face");
+        let spans = direction_spans(&level.faces);
+        assert_eq!(spans[0], 0);
+        assert_eq!(spans[6] as usize, faces.len());
+        for (j, &dir) in DIR_ORDER.iter().enumerate() {
+            let span = &level.faces[spans[j] as usize..spans[j + 1] as usize];
+            let want: Vec<[u32; 2]> = faces.iter().copied().filter(|f| word_face(f[0]) == dir).collect();
+            assert!(!want.is_empty(), "the fixture has faces of direction {dir}");
+            assert_eq!(span, want.as_slice(), "direction {dir}: its faces, in their order");
+        }
+        let again = level.clone();
+        level.sort_by_direction();
+        assert_eq!(level, again, "a sorted level stays as it is");
+    }
+
+    /// FINE-DIRS: the model builder keeps every level by direction.
+    #[test]
+    fn a_built_model_keeps_every_level_by_direction() {
+        let spec = ModelSpec { name: "u".into(), finest: 0.25, anchor: [0.0; 3], levels: 3, fill: Fill::Ball, rigged: false };
+        let m = Model::build(&spec, uneven(), vec![Colour::default(); 4]).unwrap();
+        assert!(m.levels.iter().all(|l| !l.faces.is_empty() && by_direction(&l.faces)));
+    }
+
+    /// FINE-DIRS: the runs a draw submits for any set of directions are exactly the faces of
+    /// those directions, in order, apart (two runs never touch); seen from above (+y, one of
+    /// each side pair) no set takes more than two runs.
+    #[test]
+    fn the_runs_of_a_set_of_directions_are_exactly_its_faces() {
+        // Counts by place in DIR_ORDER, some directions empty.
+        for counts in [[3u32, 1, 4, 1, 5, 9], [0, 2, 0, 3, 0, 1], [2, 0, 0, 0, 0, 2], [0; 6]] {
+            let mut spans = [0u32; 7];
+            for j in 0..6 {
+                spans[j + 1] = spans[j] + counts[j];
+            }
+            let dir_of = |face: u32| DIR_ORDER[(0..6).find(|&j| face >= spans[j] && face < spans[j + 1]).unwrap()];
+            for mask in 0..64u8 {
+                let runs: Vec<_> = direction_runs(&spans, mask).collect();
+                let got: Vec<u32> = runs.iter().flat_map(|r| r.clone()).collect();
+                let want: Vec<u32> = (0..spans[6]).filter(|&f| mask >> dir_of(f) & 1 == 1).collect();
+                assert_eq!(got, want, "mask {mask:06b}, counts {counts:?}");
+                assert!(runs.iter().all(|r| r.start < r.end), "no empty run");
+                assert!(runs.windows(2).all(|w| w[0].end < w[1].start), "runs apart: {runs:?}");
+            }
+        }
+        let spans = [0, 1, 2, 3, 4, 5, 6];
+        let bit = |d: u32| 1u8 << d;
+        let mut runs: Vec<usize> = [0, 1]
+            .iter()
+            .flat_map(|&x| [4, 5].map(|z| direction_runs(&spans, bit(3) | bit(x) | bit(z)).count()))
+            .collect();
+        runs.sort_unstable();
+        assert_eq!(runs, [1, 1, 2, 2]);
     }
 }

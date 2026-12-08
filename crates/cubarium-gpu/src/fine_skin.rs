@@ -482,6 +482,7 @@ pub fn model_from_voxels_in(name: &str, voxels: &[MeshVoxel], finest: f32, level
             .map_err(anyhow::Error::msg)?;
         m.levels[k].faces = faces;
         m.levels[k].skin = slots.iter().map(|&s| recs[s as usize].pack()).collect();
+        m.levels[k].sort_by_direction();
     }
     Ok(m)
 }
