@@ -1049,26 +1049,31 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
     };
     // --- REAL-LIGHT: the sun's own light through the air, the sky's light, the exposure ---
     let real = &p.real;
-    let real_sun = if sun_strength > 0.0 {
-        let hue = if e.sun_elevation >= 0.0 {
-            unit(real.sun_colour)
-        } else {
-            // The moon: the night light's own colour, or today's moon hue.
-            match p.night.colour {
-                Some(c) if luma(c) > 0.0 => unit(c),
-                _ => unit(lerp3(p.light, [1.0; 3], 0.4)),
-            }
+    // Round 2: the winter lever by the tilt season's noon height (never the distance).
+    let winter = real_light::winter_amount(real, e.noon_elevation);
+    // The sun's light at the top of the air, and what the camera sees of it after the air
+    // (white-balanced to the overhead sun); the moon's as round 1 (no balance, no lever).
+    let (real_sun, lost) = if sun_strength > 0.0 && e.sun_elevation >= 0.0 {
+        let top = scale3(real_light::sun_hue(real, winter), real.sun.max(0.0) * sun_strength);
+        let seen = real_light::seen_through_air(top, real.air, sun[1], real.balance);
+        let after = real_light::through_air(top, real.air, sun[1]);
+        (seen, (luma(top) - luma(after)).max(0.0))
+    } else if sun_strength > 0.0 {
+        // The moon: the night light's own colour, or today's moon hue.
+        let hue = match p.night.colour {
+            Some(c) if luma(c) > 0.0 => unit(c),
+            _ => unit(lerp3(p.light, [1.0; 3], 0.4)),
         };
-        real_light::through_air(scale3(hue, real.sun.max(0.0) * sun_strength), real.air, sun[1])
+        (real_light::through_air(scale3(hue, real.sun.max(0.0) * sun_strength), real.air, sun[1]), 0.0)
     } else {
-        [0.0; 3]
+        ([0.0; 3], 0.0)
     };
     // The sky's light: the hemisphere's mean colour as drawn (the base gradient, the day sky
-    // over it as much as it shows).
+    // over it as much as it shows), the sun's light the air scattered, and the lever by day.
     let real_sky = {
         let base = lerp3(sky, sky_horizon, 0.5);
         let day_mean = [0, 1, 2].map(|i| (day_sky[0][i] + day_sky[1][i] + day_sky[2][i]) / 3.0);
-        scale3(lerp3(base, day_mean, day), real.sky.max(0.0))
+        real_light::sky_light(real, lerp3(base, day_mean, day), lost, winter * dl)
     };
     let open = p.ambient_gain.max(0.0)
         * luma([0, 1, 2].map(|i| real_sky[i] + real_sun[i] * sun[1].max(0.0)));

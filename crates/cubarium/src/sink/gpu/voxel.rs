@@ -2264,6 +2264,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.renderer.set_params(params)
     }
 
+    /// Capture-only (REAL-LIGHT round 2): draw with these real-light knobs instead of the
+    /// config's (the winter lever off beside on).
+    pub fn set_real_light(&mut self, real: cubarium_gpu::weather::RealLight) -> Result<()> {
+        let mut params = self.renderer.params();
+        params.real = real;
+        self.renderer.set_params(params)
+    }
+
     /// Capture-only: draw every world staged from now on as if it were raining (the rain
     /// streaks, and the lit tier's rain rings), whatever its weather. Never set by the
     /// live display.
@@ -5936,17 +5944,24 @@ pub fn night_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::
 /// REAL-LIGHT's `[light]` knobs as the renderer takes them: the sun's colour in linear light,
 /// strengths at 0 or more, the exposure's range ordered.
 pub fn real_light(light: &crate::voxel::LightConfig) -> cubarium_gpu::weather::RealLight {
-    let [r, g, b] = light.real_sun_colour;
+    let srgb = |[r, g, b]: [u8; 3]| cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b]));
     let lo = light.exposure_min.max(1e-4);
     cubarium_gpu::weather::RealLight {
         model: match light.model {
             crate::voxel::LightModelConfig::Lean => cubarium_gpu::weather::LightModel::Lean,
             crate::voxel::LightModelConfig::Real => cubarium_gpu::weather::LightModel::Real,
         },
-        sun_colour: cubarium_gpu::palette::srgb_linear(u32::from_be_bytes([0, r, g, b])),
+        sun_colour: srgb(light.real_sun_colour),
         air: light.real_air.map(|a| a.max(0.0)),
+        balance: light.real_balance.max(0.0),
         sun: light.real_sun.max(0.0),
         sky: light.real_sky.max(0.0),
+        sky_scatter: light.real_sky_scatter.max(0.0),
+        winter: light.winter_tint.clamp(0.0, 1.0),
+        winter_span_deg: light.winter_span_deg.max(0.0),
+        winter_sun: srgb(light.winter_sun_colour),
+        winter_sky: srgb(light.winter_sky_colour),
+        winter_sky_gain: light.winter_sky_gain.max(0.0),
         key: light.exposure_key.max(1e-4),
         adapt: light.exposure_adapt.clamp(0.0, 1.0),
         exposure_min: lo,

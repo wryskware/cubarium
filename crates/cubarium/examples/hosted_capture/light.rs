@@ -126,6 +126,26 @@ pub(super) fn sheet(args: &Args, live: &mut Live, out: &Path, start: Option<Core
     for model in [LightModel::Lean, LightModel::Real] {
         shot(live, model, "close", summer, *noon, &close)?;
     }
+    drop(shot);
+    // Round 2: the real light with the winter lever off (`light-real-lever0-<moment>`), the
+    // opening camera only, so the lever's effect shows beside it.
+    let configured = cubarium::sink::gpu::voxel::real_light(&cubarium::voxel::LightConfig::default());
+    live.host.set_real_light(cubarium_gpu::weather::RealLight { winter: 0.0, ..configured })?;
+    for (name, s, phase) in &moments {
+        let label = format!("light-real-lever0-{name}");
+        let f = held(live, cfg, LightModel::Real, s, *phase, &cam, &label)?;
+        let dir = out.join(&label);
+        std::fs::create_dir_all(&dir)?;
+        png(&dir.join("000000.png"), &f)?;
+        let sun = s.sun_at_phase(&cfg.day, *phase);
+        shown.insert(label, json!({
+            "moment": name, "years": s.years, "tilt_phase": s.tilt_phase, "hour": phase * 24.0,
+            "sun_deg": sun.elevation.to_degrees(), "noon_deg": s.noon_elevation_deg, "brightness": s.brightness,
+            "camera": {"yaw_deg": cam.yaw_deg, "pitch_deg": cam.pitch_deg, "zoom": cam.zoom},
+            "light": drawn_light(live)?, "tick": f.tick, "winter_tint": 0.0,
+        }));
+    }
+    live.host.set_real_light(configured)?;
     live.host.free_edit_look(|look| {
         look.capture_day = None;
         look.capture_year = None;
@@ -133,7 +153,10 @@ pub(super) fn sheet(args: &Args, live: &mut Live, out: &Path, start: Option<Core
     });
     let real = cubarium::voxel::LightConfig::default();
     let knobs = json!({"real_sun_colour": real.real_sun_colour, "real_sun": real.real_sun, "real_sky": real.real_sky,
-        "real_air": real.real_air, "exposure_key": real.exposure_key, "exposure_adapt": real.exposure_adapt,
+        "real_air": real.real_air, "real_balance": real.real_balance, "real_sky_scatter": real.real_sky_scatter,
+        "winter_tint": real.winter_tint, "winter_span_deg": real.winter_span_deg, "winter_sun_colour": real.winter_sun_colour,
+        "winter_sky_colour": real.winter_sky_colour, "winter_sky_gain": real.winter_sky_gain,
+        "exposure_key": real.exposure_key, "exposure_adapt": real.exposure_adapt,
         "exposure_min": real.exposure_min, "exposure_max": real.exposure_max, "tone_start": real.tone_start,
         "tone_desaturate": real.tone_desaturate});
     std::fs::write(out.join("light.json"), serde_json::to_string_pretty(&json!({"knobs_default": knobs, "stills": shown}))?)?;

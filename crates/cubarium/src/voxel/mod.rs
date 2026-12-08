@@ -916,10 +916,18 @@ pub enum CordShapeConfig {
 /// # the sun (its colour from its height, times N·L), the sky and the emitters, then an exposure
 /// # and a tone curve. Interim numbers: Wrysk picks from pictures.
 /// model = "lean"       # "lean" (today's) or "real"
-/// real_sun_colour = [255, 184, 122] # real: the sun's colour before the air, sRGB 0-255
+/// real_sun_colour = [255, 246, 236] # real: the sun's colour before the air, sRGB 0-255 (near-white: the palette as painted at noon)
 /// real_sun = 1.0       # real: the sun's light overhead before the air (the moon's: night_direct of it)
 /// real_sky = 0.6       # real: the sky's soft light, the sky's colour as drawn times this
 /// real_air = [0.2, 0.45, 0.8] # real: red, green, blue taken out per air mass (a low sun: redder, dimmer)
+/// real_balance = 1.0   # real: air masses the camera's white balance takes out (1: an overhead sun shows its own colour)
+/// real_sky_scatter = 0.03 # real: share of the light the air takes from the sun's beam that lights the shade as sky light
+/// # The winter lever (2026-12-07, "sure do A"): a stylised tint on the tilt season's low sun.
+/// winter_tint = 0.4    # real: at midwinter, how far the sun's colour moves to winter_sun_colour and the sky's light to winter_sky_colour (0: physics only)
+/// winter_span_deg = 20.0 # real: degrees under the mean noon height (70) that are full midwinter (the year's noon swing)
+/// winter_sun_colour = [255, 80, 48] # real: the winter sun's deep red, sRGB 0-255
+/// winter_sky_colour = [150, 110, 255] # real: the winter sky light's violet, sRGB 0-255
+/// winter_sky_gain = 1.0 # real: how much brighter the sky's light is at full lever and midwinter (1: twice)
 /// exposure_key = 1.6   # real: open flat ground's brightness once the exposure adapts (linear)
 /// exposure_adapt = 0.75  # real: how far the exposure adapts (1 every hour alike, 0 fixed)
 /// exposure_min = 0.25  # real: the exposure's range
@@ -1178,6 +1186,28 @@ pub struct LightConfig {
     /// How much of the sun's red, green and blue one air mass takes out (its optical depth
     /// straight up): a low sun crosses more air, so its light is redder and dimmer.
     pub real_air: [f32; 3],
+    /// How many air masses the camera's white balance takes out of the sun's colour: 1, a
+    /// sun straight overhead shows in `real_sun_colour` and only a lower sun's extra air
+    /// reddens it; 0, the overhead air's own tint shows too.
+    pub real_balance: f32,
+    /// The share of the sun's light the air takes out of its beam that comes back as the
+    /// sky's light (in the sky's hue): the sky's share rises as the sun sinks, so the shade
+    /// at dusk keeps a soft light.
+    pub real_sky_scatter: f32,
+    /// **The winter lever** (Wrysk, 2026-12-07, "sure do A"; `design/direction.md`, "The
+    /// noon sun is near-white"): at midwinter of the tilt season, how far the sun's colour
+    /// moves toward `winter_sun_colour` and the sky's light toward `winter_sky_colour` (and
+    /// up by `winter_sky_gain`). 0 is the physics alone. It grows from nothing at the
+    /// equinox to full at midwinter, by the noon sun's height; nothing all summer.
+    pub winter_tint: f32,
+    /// The degrees under the year's mean noon height (70) that count as full midwinter.
+    pub winter_span_deg: f32,
+    /// The winter sun's colour (deep red), sRGB `0..=255`, used at unit brightness.
+    pub winter_sun_colour: [u8; 3],
+    /// The winter sky light's colour (violet), sRGB `0..=255`, used at its brightness.
+    pub winter_sky_colour: [u8; 3],
+    /// How much brighter the sky's light is at full lever and full midwinter (1: twice).
+    pub winter_sky_gain: f32,
     /// How bright open flat ground is drawn (white, linear) once the exposure adapts to it.
     pub exposure_key: f32,
     /// How far the exposure adapts (`1`: every hour and season at the key; `0`: fixed at 1).
@@ -1332,6 +1362,11 @@ impl LightConfig {
             real_sun: self.real_sun,
             real_sky: self.real_sky,
             real_air: self.real_air,
+            real_balance: self.real_balance,
+            real_sky_scatter: self.real_sky_scatter,
+            winter_tint: self.winter_tint,
+            winter_span_deg: self.winter_span_deg,
+            winter_sky_gain: self.winter_sky_gain,
             exposure_key: self.exposure_key,
             exposure_adapt: self.exposure_adapt,
             exposure_min: self.exposure_min,
@@ -1481,10 +1516,17 @@ impl Default for LightConfig {
             night_direct_colour: None,
             night_ambient: cubarium_gpu::weather::NIGHT_AMBIENT,
             model: LightModelConfig::Lean,
-            real_sun_colour: [255, 184, 122],
+            real_sun_colour: [255, 246, 236],
             real_sun: real.real_sun,
             real_sky: real.real_sky,
             real_air: real.real_air,
+            real_balance: real.real_balance,
+            real_sky_scatter: real.real_sky_scatter,
+            winter_tint: real.winter_tint,
+            winter_span_deg: real.winter_span_deg,
+            winter_sun_colour: [255, 80, 48],
+            winter_sky_colour: [150, 110, 255],
+            winter_sky_gain: real.winter_sky_gain,
             exposure_key: real.exposure_key,
             exposure_adapt: real.exposure_adapt,
             exposure_min: real.exposure_min,

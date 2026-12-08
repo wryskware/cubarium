@@ -4,15 +4,23 @@
 
 use super::*;
 use crate::voxel::VoxelParams;
-use crate::weather::{look, Eased};
+use crate::weather::{look, Eased, Look};
 
 fn knobs() -> RealLight {
     RealLight {
         model: LightModel::Real,
         sun_colour: [1.0, 0.6, 0.3],
         air: [0.1, 0.3, 0.6],
+        // Round 2's knobs off here: the physics alone (round 1's tests), each tested below.
+        balance: 0.0,
         sun: 1.0,
         sky: 0.5,
+        sky_scatter: 0.0,
+        winter: 0.0,
+        winter_span_deg: 20.0,
+        winter_sun: [1.0, 0.05, 0.02],
+        winter_sky: [0.3, 0.15, 1.0],
+        winter_sky_gain: 1.0,
         key: 1.0,
         adapt: 1.0,
         exposure_min: 1e-3,
@@ -180,4 +188,104 @@ fn the_tone_curve_keeps_colours_under_its_start_and_bends_brighter_ones_under_wh
     let plain = tone([4.0, 2.0, 0.5], start, 0.0);
     assert!((plain[1] / plain[0] - 0.5).abs() < 1e-6, "no desaturation keeps the ratios: {plain:?}");
     assert!(c[2] / c[0] > plain[2] / plain[0], "desaturation leans toward white: {c:?} against {plain:?}");
+}
+
+// --- Round 2: the white balance, the sky's scattered light, the winter lever ---
+
+/// The sky at `deg` (the simulation's sun height) on a day whose noon stands `noon_deg` up.
+fn season_at(deg: f32, noon_deg: f32) -> Eased {
+    Eased { noon_elevation: noon_deg.to_radians(), ..sky_at(deg, 1.0) }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+#[test]
+fn balanced_to_one_air_mass_an_overhead_sun_keeps_its_colour_and_a_lower_one_reddens() {
+    let (c, air) = ([0.9, 0.8, 0.7], [0.1, 0.3, 0.6]);
+    let top = seen_through_air(c, air, 1.0, 1.0);
+    for i in 0..3 {
+        assert!((top[i] - c[i]).abs() < 2e-3 * c[i], "overhead {top:?} against {c:?}");
+    }
+    // No balance is the air alone.
+    assert_eq!(seen_through_air(c, air, 0.3, 0.0), through_air(c, air, 0.3));
+    // Balanced or not, the extra air of a lower sun reddens and dims it: at 30 degrees
+    // (about 2 air masses) a balance of 1 leaves one air mass's worth.
+    let low = seen_through_air(c, air, 0.5, 1.0);
+    let m = air_mass(0.5) - 1.0;
+    for i in 0..3 {
+        assert!((low[i] - c[i] * (-air[i] * m).exp()).abs() < 1e-6, "{low:?}");
+    }
+    assert!(low[2] / low[0] < c[2] / c[0] && low[1] / low[0] < c[1] / c[0], "{low:?} not redder");
+}
+
+#[test]
+fn the_winter_amount_follows_the_noon_height_from_the_equinox_to_midwinter() {
+    let r = RealLight { winter: 0.8, winter_span_deg: 20.0, ..knobs() };
+    let at = |noon: f32| winter_amount(&r, noon.to_radians());
+    // The mean noon (the equinox) and every higher noon (summer): nothing.
+    for noon in [NOON_ELEVATION_DEG, 80.0, 90.0] {
+        assert!(at(noon).abs() < 1e-5, "noon {noon}: {}", at(noon));
+    }
+    // Halfway down the span: half the lever; the span's foot and lower: the lever.
+    assert!((at(NOON_ELEVATION_DEG - 10.0) - 0.4).abs() < 1e-5, "{}", at(NOON_ELEVATION_DEG - 10.0));
+    assert!((at(NOON_ELEVATION_DEG - 20.0) - 0.8).abs() < 1e-5);
+    assert!((at(NOON_ELEVATION_DEG - 35.0) - 0.8).abs() < 1e-5);
+    // Lever 0: nothing at midwinter.
+    assert_eq!(winter_amount(&RealLight { winter: 0.0, ..r }, 50f32.to_radians()), 0.0);
+}
+
+#[test]
+fn at_lever_zero_the_midwinter_sun_and_sky_are_the_physics_alone() {
+    // No air: the sun's light is its own colour at its strength, whatever the season.
+    let p = params(RealLight { air: [0.0; 3], winter: 0.0, ..knobs() });
+    let winter = look(&season_at(40.0, NOON_ELEVATION_DEG - 20.0), &p);
+    let unit = crate::weather::unit(p.real.sun_colour);
+    for i in 0..3 {
+        assert!((winter.real_sun[i] - unit[i] * winter.sun_strength).abs() < 1e-5, "{:?}", winter.real_sun);
+    }
+    // With air: the same sun height under a midwinter noon and a midsummer one gives the
+    // same light and the same sky.
+    let p = params(RealLight { winter: 0.0, ..knobs() });
+    let (w, s) = (look(&season_at(40.0, NOON_ELEVATION_DEG - 20.0), &p), look(&season_at(40.0, 90.0), &p));
+    for i in 0..3 {
+        assert!((w.real_sun[i] - s.real_sun[i]).abs() < 1e-6, "{:?} {:?}", w.real_sun, s.real_sun);
+        assert!((w.real_sky[i] - s.real_sky[i]).abs() < 1e-6, "{:?} {:?}", w.real_sky, s.real_sky);
+    }
+}
+
+#[test]
+fn at_lever_one_midwinter_light_is_redder_and_the_sky_takes_a_larger_share_than_midsummer() {
+    let p = params(RealLight { winter: 1.0, ..knobs() });
+    // The same sun height in the simulation, so the same air: only the season differs.
+    let winter = look(&season_at(40.0, NOON_ELEVATION_DEG - 20.0), &p);
+    let summer = look(&season_at(40.0, 90.0), &p);
+    let (w, s) = (winter.real_sun, summer.real_sun);
+    assert!(w[1] / w[0] < s[1] / s[0] && w[2] / w[0] < s[2] / s[0], "winter {w:?} not redder than summer {s:?}");
+    let share = |l: &Look| lum(l.real_sky) / (lum(l.real_sky) + lum(l.real_sun) * l.sun[1].max(0.0));
+    assert!(share(&winter) > share(&summer), "sky share winter {} summer {}", share(&winter), share(&summer));
+    // And the sky's light leans to the winter sky's violet: more blue for its red.
+    let (ws, ss) = (winter.real_sky, summer.real_sky);
+    assert!(ws[2] / ws[0] > ss[2] / ss[0], "winter sky {ws:?} not more violet than {ss:?}");
+}
+
+#[test]
+fn the_sky_gains_scatter_of_the_light_the_air_takes_from_the_sun() {
+    // Hand-worked: the drawn sky times `sky`, plus scatter times what was lost in the drawn
+    // sky's hue.
+    let r = RealLight { sky: 0.5, sky_scatter: 0.1, ..knobs() };
+    let drawn = [0.2, 0.1, 0.4];
+    let got = sky_light(&r, drawn, 2.0, 0.0);
+    let l = lum(drawn);
+    for i in 0..3 {
+        let want = drawn[i] * 0.5 + 0.1 * 2.0 * drawn[i] / l;
+        assert!((got[i] - want).abs() < 1e-5, "{got:?}");
+    }
+    // In the look: the lower the sun, the more the scatter adds to the sky's light.
+    let with = params(RealLight { sky_scatter: 0.1, ..knobs() });
+    let without = params(knobs());
+    let gain = |deg: f32| lum(look(&sky_at(deg, 1.0), &with).real_sky) - lum(look(&sky_at(deg, 1.0), &without).real_sky);
+    assert!(gain(60.0) > 0.0);
+    assert!(gain(5.0) > gain(30.0) && gain(30.0) > gain(60.0), "{} {} {}", gain(5.0), gain(30.0), gain(60.0));
 }

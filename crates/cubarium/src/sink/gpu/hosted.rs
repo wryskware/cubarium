@@ -4610,6 +4610,18 @@ impl Hosted {
         Ok(())
     }
 
+    /// **Captures only** (REAL-LIGHT round 2): draw the installed world with these real-light
+    /// knobs instead of the config's `[light]` ones (until another world is installed).
+    pub fn set_real_light(&self, real: cubarium_gpu::weather::RealLight) -> Result<()> {
+        let mut guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("presenter lock poisoned"))?;
+        let st = guard.as_mut().context("no installed world")?;
+        st.sink.set_real_light(real)?;
+        st.free_drawn = None;
+        drop(guard);
+        self.shared.bell.ring();
+        Ok(())
+    }
+
     /// RF-SWITCH 4c, **diagnostics only** (the capture's texel diff, plan §7): the live
     /// world's voxel volume as the GPU world composed it (`rgba8uint`, index
     /// `(z·height + y)·width + x`), its `[width, height, depth]`, the tick last adopted and

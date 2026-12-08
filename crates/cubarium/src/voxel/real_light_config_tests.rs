@@ -57,3 +57,22 @@ fn out_of_range_numbers_are_refused_naming_the_key() {
 fn an_unknown_model_is_refused() {
     assert!(parse("[light]\nmodel = \"bright\"\n").is_err());
 }
+
+#[test]
+fn the_balance_the_sky_scatter_and_the_winter_lever_reach_the_renderer() {
+    let cfg = parse(
+        "[light]\nreal_balance = 0.5\nreal_sky_scatter = 0.2\nwinter_tint = 0.7\nwinter_span_deg = 15.0\n\
+         winter_sun_colour = [255, 0, 0]\nwinter_sky_colour = [0, 0, 255]\nwinter_sky_gain = 2.0\n",
+    )
+    .unwrap();
+    cfg.light.check().expect("in range");
+    let r = real_light(&cfg.light);
+    assert_eq!((r.balance, r.sky_scatter, r.winter, r.winter_span_deg, r.winter_sky_gain), (0.5, 0.2, 0.7, 15.0, 2.0));
+    assert_eq!((r.winter_sun, r.winter_sky), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]));
+    for (key, value) in [("real_balance", "-0.1"), ("real_sky_scatter", "-1.0"), ("winter_tint", "1.5"),
+        ("winter_span_deg", "0.0"), ("winter_sky_gain", "-0.5")] {
+        let cfg = parse(&format!("[light]\n{key} = {value}\n")).unwrap();
+        let err = cfg.light.check().expect_err(&format!("{key} = {value} taken"));
+        assert!(err.contains(&format!("light.{key}")), "{key} = {value}: {err}");
+    }
+}

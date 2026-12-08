@@ -38,10 +38,35 @@ pub struct RealLight {
     /// How much of each channel (r, g, b) one air mass takes out (the optical depth of the
     /// air straight up): the sun's light through `m` air masses keeps `exp(-air · m)`.
     pub air: [f32; 3],
+    /// How far the camera's white balance takes out the colour one air mass gives the sun
+    /// (round 2, Wrysk 2026-12-07, "The noon sun is near-white"): 1, a sun straight overhead
+    /// shows in `sun_colour` itself and only the extra air of a lower sun reddens it
+    /// ([`seen_through_air`]); 0, the overhead air's own tint shows too.
+    pub balance: f32,
     /// The sun's light at the top of the air, overhead, at the season's unit brightness.
     pub sun: f32,
     /// The sky's light: the sky's colour (as drawn, the hemisphere's mean) times this.
     pub sky: f32,
+    /// The share of the sun's light the air takes out of its beam that comes back as the
+    /// sky's light, in the sky's hue ([`sky_light`]): the lower the sun, the more air it
+    /// crosses, so the sky's share of the light rises as it sinks and the shade at dusk
+    /// keeps a soft light. The sun's only (the moon's adds none).
+    pub sky_scatter: f32,
+    /// The winter lever (round 2, Wrysk 2026-12-07, "sure do A"), a stylised tint on the
+    /// tilt season's low sun: at full midwinter ([`winter_amount`] 1) the sun's colour
+    /// before the air moves this far toward `winter_sun`, and the sky's light this far
+    /// toward `winter_sky` and up by `winter_sky_gain`. 0 is the physics alone.
+    pub winter: f32,
+    /// The degrees the noon sun stands under the year's mean noon ([`NOON_ELEVATION_DEG`])
+    /// at full midwinter: the tilt season's noon swing. The lever grows from nothing at
+    /// the equinox (the mean noon) to full here, and is nothing all summer.
+    pub winter_span_deg: f32,
+    /// The winter sun's colour (linear, used at unit luminance): deep red.
+    pub winter_sun: [f32; 3],
+    /// The winter sky light's colour (linear, used at unit luminance): violet.
+    pub winter_sky: [f32; 3],
+    /// How much brighter the sky's light is at full lever and full midwinter (1: twice).
+    pub winter_sky_gain: f32,
     /// The exposure: how bright open flat ground is drawn (white albedo, linear) when the
     /// exposure fully adapts to the light on it.
     pub key: f32,
@@ -64,11 +89,18 @@ impl Default for RealLight {
     fn default() -> RealLight {
         RealLight {
             model: LightModel::Lean,
-            // A red dwarf's light, about 3300 K, before the air.
-            sun_colour: crate::palette::srgb_linear(0xFF_B8_7A),
+            // Near-white, a little warm: the palette shows as painted at midday (round 2).
+            sun_colour: crate::palette::srgb_linear(0xFF_F6_EC),
             air: [0.2, 0.45, 0.8],
+            balance: 1.0,
             sun: 1.0,
             sky: 0.6,
+            sky_scatter: 0.03,
+            winter: 0.4,
+            winter_span_deg: 20.0,
+            winter_sun: crate::palette::srgb_linear(0xFF_50_30),
+            winter_sky: crate::palette::srgb_linear(0x96_6E_FF),
+            winter_sky_gain: 1.0,
             key: 1.6,
             adapt: 0.75,
             exposure_min: 0.25,
@@ -95,6 +127,59 @@ pub fn air_mass(sin_el: f32) -> f32 {
 pub fn through_air(colour: [f32; 3], air: [f32; 3], sin_el: f32) -> [f32; 3] {
     let m = air_mass(sin_el);
     [0, 1, 2].map(|i| colour[i] * (-air[i].max(0.0) * m).exp())
+}
+
+/// `colour` as the camera sees it after the air toward a body `sin_el` up, white-balanced
+/// by `balance` air masses: each channel times `exp(-air · max(m − balance, 0))`. At a
+/// balance of 1 a body straight overhead keeps its colour exactly and a lower one reddens
+/// and dims by the extra air it crosses; at 0 this is [`through_air`].
+pub fn seen_through_air(colour: [f32; 3], air: [f32; 3], sin_el: f32, balance: f32) -> [f32; 3] {
+    let m = (air_mass(sin_el) - balance.max(0.0)).max(0.0);
+    [0, 1, 2].map(|i| colour[i] * (-air[i].max(0.0) * m).exp())
+}
+
+/// How far into winter the tilt season stands, by the drawn day's noon height
+/// (`noon_elevation`, radians): 0 at the year's mean noon ([`NOON_ELEVATION_DEG`], the
+/// equinox) and all summer, rising to 1 when the noon sun stands `winter_span_deg` lower
+/// (midwinter); times the lever ([`RealLight::winter`], 0..1). So the lever follows the
+/// tilt, never the sun's distance.
+pub fn winter_amount(r: &RealLight, noon_elevation: f32) -> f32 {
+    let lever = r.winter.clamp(0.0, 1.0);
+    if !(lever > 0.0) || !(r.winter_span_deg > 0.0) {
+        return 0.0;
+    }
+    let drop = NOON_ELEVATION_DEG - noon_elevation.to_degrees();
+    lever * (drop / r.winter_span_deg).clamp(0.0, 1.0)
+}
+
+/// The sun's colour before the air (unit luminance) at winter amount `w`
+/// ([`winter_amount`]): `sun_colour` moved `w` of the way toward `winter_sun`.
+pub fn sun_hue(r: &RealLight, w: f32) -> [f32; 3] {
+    let w = w.clamp(0.0, 1.0);
+    let (a, b) = (unit(r.sun_colour), unit(r.winter_sun));
+    [0, 1, 2].map(|i| a[i] * (1.0 - w) + b[i] * w)
+}
+
+/// The sky's light (linear, before the exposure): the sky's colour as drawn (`drawn`, the
+/// hemisphere's mean) times `sky`, its hue moved `w` of the way toward `winter_sky` and its
+/// brightness up by `w · winter_sky_gain` (the winter lever, [`winter_amount`]); plus
+/// `sky_scatter` of `lost` (the luminance the air took out of the sun's beam) in the drawn
+/// sky's hue (white if the sky is drawn black).
+pub fn sky_light(r: &RealLight, drawn: [f32; 3], lost: f32, w: f32) -> [f32; 3] {
+    let w = w.clamp(0.0, 1.0);
+    let base = drawn.map(|c| c * r.sky.max(0.0));
+    let l = luma(base);
+    let lit = if l > 0.0 {
+        let (a, b) = (unit(base), unit(r.winter_sky));
+        let k = l * (1.0 + w * r.winter_sky_gain.max(0.0));
+        [0, 1, 2].map(|i| (a[i] * (1.0 - w) + b[i] * w) * k)
+    } else {
+        base
+    };
+    let scatter = r.sky_scatter.max(0.0) * lost.max(0.0);
+    // A sky drawn black still scatters: white, then.
+    let hue = unit(drawn);
+    [0, 1, 2].map(|i| lit[i] + scatter * hue[i])
 }
 
 /// The exposure the light settles to: `(key / open)^adapt`, inside the range, where `open` is
@@ -133,6 +218,8 @@ pub fn tone(c: [f32; 3], start: f32, desaturate: f32) -> [f32; 3] {
     let g = 1.0 - 1.0 / (desaturate.max(0.0) * (peak - new_peak) + 1.0);
     c.map(|k| k * s * (1.0 - g) + new_peak * g)
 }
+
+use super::{luma, unit, NOON_ELEVATION_DEG};
 
 #[cfg(test)]
 #[path = "real_light_tests.rs"]
