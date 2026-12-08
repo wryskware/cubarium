@@ -4735,6 +4735,12 @@ pub struct FloraLedger {
     /// Organic matter the vines sent to litter: leaf fall, spent fruit, dropped runners
     /// and dead vines' reserves. A diagnostic; the litter itself is in the ground totals.
     pub vine_litter: f64,
+    /// Dry kg of latticevine leaf built on faces by regrowth and spread.
+    #[serde(default)]
+    pub vine_foliage_built: f64,
+    /// Dry kg of latticevine leaf withdrawn by eaters.
+    #[serde(default)]
+    pub vine_foliage_taken: f64,
     /// Ground covers killed by a seedling coming up through them, per
     /// **cover** species: a death, counted in `deaths` too, with its tissue booked to
     /// dead wood and litter like any other.

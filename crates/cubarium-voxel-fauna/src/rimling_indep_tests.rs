@@ -1154,7 +1154,7 @@ fn organic_mineral_and_energy_are_conserved_over_the_whole_cycle() {
         r.lay_moisture_min = 0.0;
         r.lay_reserve_floor = 0.0;
     }));
-    let plan = RimlingFounding { near: Some((11.0 * V, 11.0 * V, 2.0)), egg_cells: 2, eggs_per_cell: 30, young_hosts: 2, young_per_host: 20.0, pods: 2, heads_per_pod: 40 };
+    let plan = RimlingFounding { require_damp_soil: false, head_limit: usize::MAX, near: Some((11.0 * V, 11.0 * V, 2.0)), egg_cells: 2, eggs_per_cell: 30, young_hosts: 2, young_per_host: 20.0, pods: 2, heads_per_pod: 40 };
     let got = fauna.found_rimlings(&w, &flora, &plan);
     assert!(got.eggs > 0 && got.young > 0.0 && got.pods > 0, "fixture: every stage founded: {got:?}");
     let (_, target) = crate::larva::emerge_size(&fauna, RL).expect("a larva lineage");

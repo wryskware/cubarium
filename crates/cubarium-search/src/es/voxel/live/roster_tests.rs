@@ -495,8 +495,8 @@ fn roster_decodes_over_the_terrarium() {
     let p = e.params().expect("decodes");
     // COLONY C1: the colony is on no roster yet (`founding_count` 0 until a preset, C3/C6).
     // COLONIST-BODY: nor is the colonist (placed only by a god tool, `founding_count` 0).
-    // RS-SEAMS: nor are the rimling and the skewgaze (the terrarium founds neither yet; the
-    // rimling is counted, never a body, and the skewgaze is inert in the groundwork).
+    // RS-SEAMS: the rimling and the skewgaze are not required here (founded by default since
+    // RS-ARRIVAL, by their own rules: the rimling counted, never a body; the skewgaze a pair).
     let off = [Founder::Colony.index(), Founder::Colonist.index(), Founder::Rimling.index(), Founder::Skewgaze.index()];
     assert!(p.fauna.founder_counts().iter().enumerate().all(|(i, n)| off.contains(&i) || *n > 0), "{:?}", p.fauna.founder_counts());
     assert!(p.flora.seed_film_at_founding);
@@ -533,7 +533,8 @@ fn roster_decode_touches_exactly_the_listed_paths() {
 
     let mut want = BTreeSet::new();
     // COLONY C1: the colony is on no roster yet (unfounded, so its genes touch nothing).
-    // RS-SEAMS: nor are the rimling and the skewgaze (unfounded in the terrarium base).
+    // RS-SEAMS: nor are the rimling and the skewgaze (founded since RS-ARRIVAL, but given no
+    // genes: `Params::searched`).
     for f in Founder::ALL
         .into_iter()
         .filter(|f| ![Founder::Colony, Founder::Colonist, Founder::Rimling, Founder::Skewgaze].contains(f))
@@ -603,7 +604,8 @@ fn roster_genes_are_the_agreed_set() {
     }
     let base = e.base_params().expect("the base");
     // COLONY C1: the colony is on no roster yet.
-    // RS-SEAMS: nor are the rimling and the skewgaze (unfounded in the terrarium base).
+    // RS-SEAMS: nor are the rimling and the skewgaze (founded since RS-ARRIVAL, but given no
+    // genes: `Params::searched`).
     for f in Founder::ALL
         .into_iter()
         .filter(|f| ![Founder::Colony, Founder::Colonist, Founder::Rimling, Founder::Skewgaze].contains(f))
@@ -651,9 +653,10 @@ fn every_shipped_search_decodes_and_covers_current_diets() {
             &["yield_by_food", "gut.digestion_s"]
         };
         for founder in Founder::ALL {
-            // Search expansion omits unfounded founders (Params::expand_genome).
-            // Shared clock paths can still mention them, but they are not searched.
-            if params.fauna.founder(founder).founding_count == 0 {
+            // Search expansion omits the lineages it gives no genes (Params::searched:
+            // unfounded, counted, the skewgaze). Shared clock paths can still mention them,
+            // but they are not searched.
+            if !params.searched(founder) {
                 continue;
             }
             let prefix = ["fauna", "founders", founder.name()];

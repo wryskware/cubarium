@@ -735,6 +735,13 @@ fn nest_at(fv: &FloraView<'_>, t: &SkewgazeConfig, s: &cubarium_voxel_flora::Sta
 /// **The free nest site nearest `(x, z)`** within [`SkewgazeConfig::site_search_m`]: a crowned
 /// vaulttree whose ground disc keeps clear of every disc in `held`; the lower site on a tie.
 pub fn free_site(view: &VoxelView<'_>, fv: &FloraView<'_>, t: &SkewgazeConfig, held: &[Disc], x: f64, z: f64) -> Option<NestAt> {
+    free_site_where(view, fv, t, held, x, z, |_| true)
+}
+
+fn free_site_where(
+    view: &VoxelView<'_>, fv: &FloraView<'_>, t: &SkewgazeConfig, held: &[Disc],
+    x: f64, z: f64, fits: impl Fn(&NestAt) -> bool,
+) -> Option<NestAt> {
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let r = t.ground_radius_m;
@@ -750,7 +757,7 @@ pub fn free_site(view: &VoxelView<'_>, fv: &FloraView<'_>, t: &SkewgazeConfig, h
             let gap = o.r_m + r;
             ring.dist2((o.x_m, o.z_m), (n.point[0], n.point[2])) >= gap * gap
         });
-        if clear && best.is_none_or(|(bd, b)| d2 < bd || (d2 == bd && n.site < b.site)) {
+        if clear && best.is_none_or(|(bd, b)| d2 < bd || (d2 == bd && n.site < b.site)) && fits(&n) {
             best = Some((d2, n));
         }
     }
@@ -1110,22 +1117,49 @@ fn prey_step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut 
     }
 }
 
-/// **A bonded pair with a claimed nest** (for tests and runs; capacity arrival is a later
-/// package): a female and a male placed aloft by the free nest site nearest `(x, z)`, bonded as
-/// mates, the female holding the ground round it. `None` when no free crowned vaulttree is
-/// within reach or a bird cannot be placed.
+/// The two aloft poses must both fit before founding imports either bird.
+fn pair_poses(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, site: &NestAt) -> Option<[crate::Pose; 2]> {
+    let flight = phys.flight?;
+    if phys.counted() || phys.glider.is_some() {
+        return None;
+    }
+    let (body, _) = crate::StartingStores::FULL.resolve(&phys.core)?;
+    let at = |direction| {
+        let (x, z) = view.config.wrap_m().canon(site.point[0] + direction * phys.adult_width_m, site.point[2])?;
+        let pose = crate::Pose { x, z, heading_rad: 0.0, y_m: site.point[1] };
+        crate::flight::placement(view, phys, &flight, body, &pose)?;
+        Some(pose)
+    };
+    Some([at(-1.0)?, at(1.0)?])
+}
+
+/// A free crowned tree anywhere on the map near which both arriving birds fit.
+pub fn arrival_site(fauna: &crate::Fauna, world: &cubarium_voxel::World, flora: &Flora) -> Option<NestAt> {
+    let view = world.view();
+    let c = view.config;
+    let (w, d) = (f64::from(c.width) * c.voxel_m, f64::from(c.depth) * c.voxel_m);
+    let t = SkewgazeConfig { site_search_m: w.hypot(d), ..fauna.config().skewgaze };
+    let held = crate::nesting::held_discs(fauna.animals().iter(), Founder::Skewgaze);
+    let phys = fauna.config().founder(Founder::Skewgaze);
+    free_site_where(&view, &flora.view(), &t, &held, w / 2.0, d / 2.0, |site| pair_poses(&view, phys, site).is_some())
+}
+
+/// A bonded pair at the nearest free crowned tree within the site search radius.
+/// The female holds the nest ground. If either bird cannot fit, no pair is imported.
 pub fn found_pair(fauna: &mut crate::Fauna, world: &cubarium_voxel::World, flora: &Flora, x: f64, z: f64) -> Option<[u64; 2]> {
     let view = world.view();
     let t = fauna.config().skewgaze;
+    let phys = fauna.config().founder(Founder::Skewgaze);
     let held = crate::nesting::held_discs(fauna.animals().iter(), Founder::Skewgaze);
-    let site = free_site(&view, &flora.view(), &t, &held, x, z)?;
+    let site = free_site_where(&view, &flora.view(), &t, &held, x, z, |site| pair_poses(&view, phys, site).is_some())?;
+    let poses = pair_poses(&view, phys, &site)?;
     let mut ids = [0u64; 2];
-    for (k, dx) in [-0.4f64, 0.4].into_iter().enumerate() {
-        let pose = crate::Pose { x: site.point[0] + dx, z: site.point[2], heading_rad: 0.0, y_m: site.point[1] };
-        if !fauna.apply(world, crate::Command::IntroduceAloft { pose, founder: Founder::Skewgaze, stores: crate::StartingStores::FULL }) {
-            return None;
-        }
-        ids[k] = fauna.view().ledger.births - 1;
+    for (id, pose) in ids.iter_mut().zip(poses) {
+        // IntroduceAloft reads the same placement and stores, with no occupancy check.
+        assert!(fauna.apply(world, crate::Command::IntroduceAloft {
+            pose, founder: Founder::Skewgaze, stores: crate::StartingStores::FULL,
+        }), "preflighted skewgaze aloft placement");
+        *id = fauna.view().ledger.births - 1;
     }
     let [f, m] = ids;
     let r = rules(fauna.config());
@@ -1142,6 +1176,32 @@ pub fn found_pair(fauna: &mut crate::Fauna, world: &cubarium_voxel::World, flora
         }
     });
     Some(ids)
+}
+
+/// Live pairs, held nest grounds, active nests and hatched chicks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Census {
+    pub pairs: u64,
+    pub grounds: u64,
+    pub nests: u64,
+    pub chicks: u64,
+}
+
+pub fn census(fauna: &crate::Fauna) -> Census {
+    let mut out = Census::default();
+    for a in fauna.animals().iter().filter(|a| a.founder == Some(Founder::Skewgaze)) {
+        if mate_of(fauna, a.id).is_some_and(|mate| mate > a.id && mate_of(fauna, mate) == Some(a.id)) {
+            out.pairs += 1;
+        }
+        out.grounds += u64::from(a.nesting.patch.is_some_and(|p| p.nest_at.is_some()));
+        if let Some(n) = a.nesting.nest {
+            out.nests += 1;
+            if n.hatched {
+                out.chicks += u64::from(n.count);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
