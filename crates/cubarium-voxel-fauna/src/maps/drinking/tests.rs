@@ -2,6 +2,8 @@ use super::*;
 use crate::{Command, FaunaConfig, StartingStores};
 use cubarium_voxel::{Command as Edit, Config, Material, Topology, World};
 
+mod independent;
+
 const V: f64 = 0.25;
 const GRAZER: Founder = Founder::Browser;
 
