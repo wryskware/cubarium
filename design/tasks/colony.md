@@ -16,7 +16,9 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
 - A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
   orders since 79b472d7a; the app has no control for them): one crafting panel for every crafting building,
   each with its own recipes; an order is either "make N" or "keep N in the store" (both, Wrysk 2026-12-08).
-  Wrysk 2026-12-08. Status: mock-up done (design/ui/round7-crafting/), placement not picked. The sim takes
+  Where (Wrysk 2026-12-08): the colony's crafting overview (every crafting building, mock-up option C) in the
+  centre of the screen; clicking a crafting building in the world opens it on that building's panel. Status:
+  mock-up done (design/ui/round7-crafting/); not built (clicking a building selects nothing today). The sim takes
   "make N" only; "keep N", a made count, cancel and who is crafting need sim work.
 - The ship's stock is counted: plastic film (the cistern's liner) and scrap metal (the grill's grate; a generic
   metal that other early buildings and crafts can need too) come in the landing's store, building uses them up,
