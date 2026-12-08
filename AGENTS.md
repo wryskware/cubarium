@@ -5,7 +5,8 @@ generation: it is the one home for project working rules.
 
 Every sim, test, build and capture runs through labd: see WORKING_POLICY.md "Jobs go through labd".
 
-Cubarium is a persistent ambient ecosystem for five connected 64×64 cube faces.
+Cubarium is a PC colony sim game with a high-fidelity ecological simulation (Wrysk, 2026-12-07). The LED
+cube, its display shim and the Tachyon board are legacy: never a target, and no rule or brief considers them.
 Current repository status and next work are in README.md and
 design/implementation-plan.md. Plans do not imply an implementation exists.
 Wrysk's stated game-design direction (dated, quoted, a leaning unless it cites a
@@ -34,8 +35,6 @@ relevant entries in design/0_Canon/DECISIONS.md.
   - Treat `NO MATCH FOR:` terms as unanswered, even under `VERDICT: found`.
   - If Lore is down, the embedding service is usually off on purpose; carry on
     with graft and file tools.
-- The display shim at ~/vuzic/led-cube-shim owns output transport and hardware
-  mapping. Consult its current contract and reuse its geometry helpers.
 - Keep the normal display free of analytical UI. Development diagnostics belong
   in explicit tools, captures, or logs.
 - **The pack predator is the Veilhound; never write "chorister".** Wrysk, 2026-10-11: no

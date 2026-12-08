@@ -6,21 +6,17 @@ the always-on rules (canon, Veilhound name, `art/`, plain-game check, windows).
 
 ## The development build
 
-- The cube is a development display: run the latest development checkout with
-  normal `assets/atelier`, not art or executables from `captures/` release copies.
-  Rebuild/restart after relevant checks when shipping changes. Keep an accurate
-  build ID, but do not use it to justify retaining an old program. Expose usable
-  new behavior through ordinary development controls; ecological balance is not
-  a gate for access to features on this development display.
-- `./scripts/run-cube.sh` rebuilds the current checkout and launches normal assets; stop the existing owner
-  first.
+- Run the latest development checkout with its normal assets, never art or executables from `captures/`
+  release copies. Rebuild and restart after relevant checks when shipping changes. Keep an accurate build ID,
+  but do not use it to justify keeping an old program. Expose usable new behaviour through ordinary
+  development controls; ecological balance is not a gate for access to features.
 - Ecological failures are evidence for iteration, never a reason to hide a feature. Git is the recovery; no
   production-release gates. Never hide ecological decline behind a healthy process, audits or frame rate.
 - **Worlds and snapshots are disposable.** Reset, redeploy and delete run output without asking. Restarts
   keep the world and need no go: stop a live world with SIGTERM (it saves first), never `kill -9`.
 - History lives in Git commits and tags; old captures, experiment data and frozen binaries are not
   deliverables. Clean task-owned temporary files at the end; ask before generating over 1 GiB more. Cleanup
-  of existing data needs explicit scope; never erase the repository, the shim or unrelated user files.
+  of existing data needs explicit scope; never erase the repository or unrelated user files.
 
 ## Fast iteration
 
@@ -165,13 +161,6 @@ up to context. "If things are slow, I'll ask for more agents explicitly."
 - **The integrator reads skeletons and diff stats, not source.** Reading a whole file into the top-level
   context is the most expensive single act.
 
-## Lean delegation and Tachyon builds — correction, 2026-09-21
-
-Wrysk requests that the main thread stay lean: delegate bounded implementation
-and verification to appropriately tiered workers, then integrate
-concise results. Tachyon deployment must stop `cubarium.service` before native
-compilation to free board resources.
-
 ## Art direction
 
 `design/art-direction/Cubarium_Art_Direction_v0.1.md` is the art direction. Every brief touching the
@@ -203,7 +192,7 @@ reevaluating." Target: one ecological change answered in under 30 minutes.
   liveness check after every load and after the first short segment checks that animals move and eat, each
   mechanism under test fires (nonzero counters) and the ledgers conserve; if it fails, the run stops and
   reports. Read the first segments before continuing; stop arms that are clearly out.
-- **Pick the map for the question.** Small (Tachyon-size) maps suit plant and grazing questions; predators
+- **Pick the map for the question.** Small maps suit plant and grazing questions; predators
   need larger ones.
 
 ## Ecology and simulation code

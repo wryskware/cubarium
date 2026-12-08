@@ -11,7 +11,7 @@ brief and the plan it points to hold the decisions; you hold the implementation.
 - Read `AGENTS.md`, your brief and the shared worker rules it names
   (`/build/cubarium-tools/brief-wave-common.md`); `WORKING_POLICY.md` is the reference.
 - Work only in your worktree. Commit with explicit paths, never `commit -a`. Never merge,
-  deploy, touch the Tachyon board or the cube, or restart anything you didn't start.
+  deploy, or restart anything you didn't start.
 - Builds and tests go through labd (`/build/cubarium-tools/cargo-slot.sh cargo …` or
   `lab quick`), never a raw `cargo`. Run only the crates you touched.
 - Pictures headless; a window only through `scripts/hidden.sh` (AGENTS.md "Windows").
