@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Two-row status line.
+// Status line: the Outrun bar alone. Graft's row was removed 2026-12-07 (Wrysk).
 //   Row 1: the Outrun bar (model, dir, git, context meter, limits, cost).
 //   Row 2: Graft's graph state, flattened to a single row.
 //
@@ -52,20 +52,5 @@ try {
   const row = renderOutrun(input);
   if (row && row.trim()) rows.push(row);
 } catch { /* Outrun bar unavailable — fall through to Graft's row alone */ }
-
-try {
-  const forGraft = { ...input };
-  delete forGraft.context_window;
-
-  const out = execFileSync(process.execPath, [GRAFT_SHIM], {
-    input: JSON.stringify(forGraft),
-    encoding: 'utf8',
-    timeout: 3000,
-    stdio: ['pipe', 'pipe', 'ignore'],
-    env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
-  });
-  const row = flatten(out);
-  if (row) rows.push(row);
-} catch { /* Graft unavailable or not built — keep the Outrun row */ }
 
 process.stdout.write(rows.join('\n'));
