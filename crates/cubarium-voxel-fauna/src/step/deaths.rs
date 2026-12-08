@@ -231,10 +231,13 @@ pub(super) fn deaths(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view: &
     let (day, raining) = drying_weather(fauna, view, sky);
     let threads = fauna.pool_threads.max(1);
     let config: &crate::FaunaConfig = &fauna.config;
+    let day_s = crate::thirst::day_s(view);
     let fates = bodies.each_body(fauna, threads, |_, a, out: &mut crate::ecs::Emit<'_, Fate>| {
         if let Some((night, ashore)) = dry_tick(config, view, day, raining, a) {
             out.push(Fate::Dried(night, ashore));
         }
+        // CISTERN-2: a colonist's thirst, its own record only (`crate::thirst`).
+        crate::thirst::tick(config, day_s, a);
         if let Some(cause) = death_check(config, view, a) {
             out.push(Fate::Dies(cause));
         }
@@ -304,7 +307,8 @@ pub(super) fn death_check(config: &crate::FaunaConfig, view: &VoxelView<'_>, me:
         Some(Departure::Starved)
     } else if drowning {
         Some(Departure::Drowned)
-    } else if desiccated(config, a) {
+    } else if desiccated(config, a) || crate::thirst::lethal(config, a) {
+        // CISTERN-2: a colonist dead of thirst is desiccated too: it died for want of water.
         Some(Departure::Desiccation)
     } else if a.lifespan_ticks > 0 && a.age_ticks >= a.lifespan_ticks {
         Some(Departure::Aged)

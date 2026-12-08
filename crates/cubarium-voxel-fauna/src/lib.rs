@@ -70,6 +70,7 @@ pub use vigil::{Hunker, Vigil, VigilLedger, VigilMode, Vigilance};
 pub mod herding;
 pub use herding::{HerdTally, Herding};
 pub mod bowel;
+pub mod thirst;
 pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
@@ -157,7 +158,7 @@ mod keys;
 pub mod ecs;
 /// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
 pub mod settlement;
-pub use settlement::{BeaconKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs};
+pub use settlement::{BeaconKnobs, CisternKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -1370,6 +1371,14 @@ pub struct Animal {
     /// "at least once a game day" counts from here). Meaningless while the bowel is empty.
     #[serde(default)]
     pub bowel_since: u64,
+    /// **CISTERN-2: its thirst**, m³: the water its body has run short of since it last drank
+    /// its fill ([`crate::ThirstKnobs`]; a colonist only, [`crate::thirst`]). It rises every tick
+    /// at `fauna.settlement.thirst.drink_m3_per_day` a world day and falls by what it drinks
+    /// (the colony's drink, [`crate::ecs::ColonyLane::drink`]). Not matter it holds: a clock in
+    /// m³, as the snail's drying clock is a clock. 0 for every other body, and in a save from
+    /// before it.
+    #[serde(default)]
+    pub thirst_m3: f64,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -3383,7 +3392,9 @@ pub enum Departure {
     /// with a carcass record, killed by a body of lineage `by`.
     Killed { by: Founder },
     /// An amphibious body's drying clock reached its lineage's `lethal_fraction`
-    /// ([`crate::Amphibious`], AMPHIBIOUS-SNAIL). A corpse.
+    /// ([`crate::Amphibious`], AMPHIBIOUS-SNAIL), or (CISTERN-2) a colonist's thirst reached
+    /// `fauna.settlement.thirst.lethal_days` ([`crate::thirst`]): it died for want of water. A
+    /// corpse.
     Desiccation,
     /// DROP: its wound reached 1 on a jump down ([`crate::DropRule`]). A corpse.
     Fell,
@@ -8617,6 +8628,7 @@ impl Fauna {
             n_pool: 0.0,
             bowel: Taken::default(),
             bowel_since: 0,
+            thirst_m3: 0.0,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -9597,6 +9609,7 @@ impl live::Apply<'_> {
             n_pool: 0.0,
             bowel: Taken::default(),
             bowel_since: 0,
+            thirst_m3: 0.0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,

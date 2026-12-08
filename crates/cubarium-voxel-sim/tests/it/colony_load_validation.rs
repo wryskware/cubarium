@@ -96,7 +96,6 @@ fn valid(ids: &[u64]) -> ColonySave {
         at: [2.0, 0.75, 1.0],
         capacity: 40.0,
         capacity_cells: 320.0,
-        capacity_m3: 0.4,
         lots: vec![Held { id: 6, stock: bio(BioFood::Fruit, 1.0) }, Held { id: 7, stock: bio(BioFood::Wood, 2.0) }],
     };
     ColonySave {
@@ -278,11 +277,11 @@ fn a_colony_state_that_breaks_its_rules_is_refused_before_anything_is_installed(
         })),
         ("a reservation by a body that is not a colonist", "not a colonist", {
             let ids = fx.ids.clone();
-            Box::new(move |s| s.reservations = vec![(ids[0], Reservation { qty: 1.0, store: Some(3), room: 1.0, measure: Default::default() })])
+            Box::new(move |s| s.reservations = vec![(ids[0], Reservation { qty: 1.0, store: Some(3), room: 1.0, measure: Default::default(), cistern: None })])
         }),
         ("a reservation in a store that is not one", "store 8", {
             let ids = fx.ids.clone();
-            Box::new(move |s| s.reservations = vec![(ids[1], Reservation { qty: 1.0, store: Some(8), room: 1.0, measure: Default::default() })])
+            Box::new(move |s| s.reservations = vec![(ids[1], Reservation { qty: 1.0, store: Some(8), room: 1.0, measure: Default::default(), cistern: None })])
         }),
         ("a queued op that is not pending", "not pending", Box::new(|s| s.queue = vec![8])),
         ("a pending terrain op not queued", "not queued", Box::new(|s| {

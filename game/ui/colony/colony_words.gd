@@ -147,6 +147,7 @@ const VERBS := {
 	"build": "build",
 	"haul": "haul",
 	"butcher": "butcher",
+	"fetch": "fetch water",
 }
 const VERBS_ING := {
 	"fell": "felling",
@@ -157,6 +158,7 @@ const VERBS_ING := {
 	"build": "building",
 	"haul": "hauling",
 	"butcher": "butchering",
+	"fetch": "fetching water",
 }
 
 ## DIRT-PILE: what a colonist is doing at a dirt pile (its row's `doing`), in place of its phase
@@ -312,6 +314,7 @@ const PLAN := {
 ## tab's filters (their rows' names).
 const PLAN_TOOLS := {
 	"store": "Store",
+	"cistern": "Cistern",
 	"shelter": "Shelter",
 	"rack": "Hunter's rack",
 	"latrine": "Latrine",
@@ -341,6 +344,7 @@ const MATERIALS := {
 ## A building's name by the sim's kind.
 const BUILDINGS := {
 	"store": "Store",
+	"cistern": "Cistern",
 	"shelter": "Shelter",
 	"hunters_rack": "Hunter's rack",
 	"latrine": "Latrine",

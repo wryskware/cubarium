@@ -10121,7 +10121,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.pursue_steps` | 8 | route steps | (0, inf) |  | N | placeholder | COLONY P1: how far ahead along its route a travelling colonist steers |
 | `fauna.settlement.store_organic` | 210.0 | org-units | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for fruit, wood, meat and meals |
 | `fauna.settlement.store_cells` | 320.0 | cells | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for stone and spoil |
-| `fauna.settlement.store_m3` | 0.4 | m3 | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a store's capacity for water |
 | `fauna.settlement.trip_margin` | 2.0 | x trip cost | [0, inf) |  | N | placeholder | COLONY P1 FOOD-STAPLE: a food or wood trip is worth the walk while yield x take >= this x its upkeep and motor cost |
 | `fauna.settlement.travel_progress_s` | 20.0 | s | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: a travel whose route distance to its goal has not fallen by travel_progress_steps in this long drops its job (no_progress) |
 | `fauna.settlement.travel_progress_steps` | 4 | route steps | (0, inf) |  | N | placeholder | COLONY TRAVEL-ARRIVE: how far a travel's route distance must fall within travel_progress_s |
@@ -10166,6 +10165,16 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.latrine.away_m` | 10.0 | m | [0, inf) |  | N | placeholder | LATRINE: with no latrine in reach, the nearest reachable dry ground at least this far from every store and camp building, off plan cells and blueprints |
 | `fauna.settlement.latrine.users` | 1 | colonists | (0, inf) |  | N | placeholder | LATRINE: colonists one latrine takes at once (others go to the next latrine, or away) |
 | `fauna.settlement.latrine.screen_cells` | 2 | cells | [0, inf) |  | N | placeholder | LATRINE: timber cells a latrine blueprint stacks behind its floor face (its interim screen; 0: complete at once) |
+| `fauna.settlement.cistern.inner_x` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along x (its capacity is inner_x x inner_z x (depth - 1) cells of water) |
+| `fauna.settlement.cistern.inner_z` | 2 | cells | (0, inf) |  | N | placeholder | CISTERN: the stone tank's inside along z |
+| `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN: the tank's stone walls above the floor face; its stone floor is the first course, so the water stands depth - 1 cells deep |
+| `fauna.settlement.cistern.load_m3` | 0.0005 | m3 | [0, inf) |  | N | placeholder | CISTERN: water one fetch trip carries without a water carrier (a bottle from the ship's kit) |
+| `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
+| `fauna.settlement.thirst.drink_m3_per_day` | 0.001725 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-2: what one colonist drinks in a world day, its thirst's rate (Holliday-Segar for a ~13 kg body, 1.15 l an Earth day, x 1.5 Earth days of metabolism a world day) |
+| `fauna.settlement.thirst.drink_days` | 0.13 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day) |
+| `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
+| `fauna.settlement.thirst.lethal_days` | 2.0 | days of need | (0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock) |
+| `fauna.settlement.thirst.weak_slow` | 0.5 | fraction | [0, 1] |  | N | placeholder | CISTERN-2: a colonist at the lethal point moves at 1 - this of its speed, rising from weak_days (a wound's wound_slow) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 5.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
