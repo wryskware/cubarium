@@ -252,6 +252,111 @@ fn a_tank_with_no_room_for_a_load_takes_no_more_fetches() {
     closes(&sim, "full");
 }
 
+/// The pond of [`fetch_until_idle`]: columns 30..34 by 7..10, the top soil cell dug out and
+/// filled to `rim_share` of a cell; the `core` columns dug a cell deeper, that cell full.
+const POND4_X: std::ops::Range<u32> = 30..34;
+const POND4_Z: std::ops::Range<u32> = 7..10;
+
+/// What [`fetch_until_idle`] saw.
+struct PondRun {
+    pond0: f64,
+    /// Each pond cell's free water at the end, m³.
+    left: Vec<f64>,
+    tank: colony::CisternWater,
+    rim_thin_at: Option<u32>,
+    core_drawn_at: Option<u32>,
+}
+
+/// **Three colonists fetch from the pond into a tank with room for all of it** until none has
+/// fetched for 3000 ticks; at every tick with no fetch under way no water is reserved inbound to
+/// the tank. The books close at the end.
+fn fetch_until_idle(t: Tank, rim_share: f64, core: &[[u32; 2]]) -> PondRun {
+    let mut sim = sim_with(Tank { pond: false, ..t });
+    let cell = V * V * V;
+    for z in POND4_Z {
+        for x in POND4_X {
+            let deep = core.contains(&[x, z]);
+            for y in if deep { TOP - 1..=TOP } else { TOP..=TOP } {
+                sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Air });
+            }
+            if deep {
+                let got = sim.world_mut().apply(WorldCommand::AddWater { x: i64::from(x), y: TOP - 1, z, volume_m3: cell });
+                assert!((got - cell).abs() < 1e-12, "fixture: a full deep cell");
+            }
+            let got = sim.world_mut().apply(WorldCommand::AddWater { x: i64::from(x), y: TOP, z, volume_m3: rim_share * cell });
+            assert!((got - rim_share * cell).abs() < 1e-12, "fixture: the rim's water");
+        }
+    }
+    let pond0 = sim.world().view().stored_m3();
+    let ids = [colonist(&mut sim, 14), colonist(&mut sim, 16), colonist(&mut sim, 18)];
+    let b = built_cistern(&mut sim, 8);
+    assert!(tank(&sim).capacity_m3 > pond0 + t.load_m3, "fixture: the tank has room for the whole pond");
+    let pond_cells: Vec<[u32; 3]> = POND4_Z.flat_map(|z| POND4_X.flat_map(move |x| [[x, TOP, z], [x, TOP - 1, z]])).collect();
+    let (mut idle_since, mut rim_thin_at, mut core_drawn_at) = (0u32, None, None);
+    for tick in 0..60_000u32 {
+        sim.step();
+        let fetching = ids.iter().any(|&id| colony::colonist(sim.fauna(), id).is_some_and(|c| c.1.kind == JobKind::Fetch));
+        if !fetching {
+            let state = colony::state(sim.fauna());
+            assert!(state.reservations.inbound_cistern(b, None).abs() < 1e-15, "no fetch under way, nothing reserved inbound (tick {tick}): {:?}", state.reservations);
+        }
+        let view = sim.world().view();
+        if rim_thin_at.is_none() && view.free_at(i64::from(POND4_X.start), TOP, POND4_Z.start) * cell < t.load_m3 {
+            rim_thin_at = Some(tick);
+        }
+        if core_drawn_at.is_none() && core.iter().all(|c| view.free_at(i64::from(c[0]), TOP - 1, c[1]) * cell < t.load_m3) {
+            core_drawn_at = Some(tick);
+        }
+        idle_since = if fetching { 0 } else { idle_since + 1 };
+        if idle_since > 3000 {
+            break;
+        }
+    }
+    assert!(idle_since > 3000, "the fetches ended");
+    let view = sim.world().view();
+    let left: Vec<f64> = pond_cells.iter().map(|c| view.free_at(i64::from(c[0]), c[1], c[2]) * cell).collect();
+    let w = tank(&sim);
+    let l = colony::ledger(sim.fauna());
+    assert!(w.capacity_m3 - w.m3 > t.load_m3, "the tank still had room: {w:?}");
+    assert!((w.m3 - l.water_to_world_m3).abs() < 1e-12, "the tank holds what was poured");
+    assert!(pond0 - left.iter().sum::<f64>() - w.m3 - colony_m3(&sim) > -1e-9, "the tank's water came out of the pond");
+    assert!(colony::state(sim.fauna()).reservations.0.is_empty(), "nothing reserved at the end");
+    closes(&sim, "the end");
+    PondRun { pond0, left, tank: w, rim_thin_at, core_drawn_at }
+}
+
+/// **A tank with room keeps being fetched for as the pond recedes** (CISTERN-4). A pond with a
+/// shallow rim and a deep middle: the rim one cell deep, filled to 0.4 of a cell (a load and a
+/// half a cell), the middle two columns a cell deeper, that cell full, beside no bank. The tank's
+/// room is more than the whole pond. The rim is drawn down under a load a cell, and the fetches
+/// go on from the deep middle: at the end no pond cell holds a load, and no water is reserved
+/// while no fetch is under way.
+#[test]
+fn a_tank_with_room_keeps_being_fetched_for_as_the_pond_recedes() {
+    let t = Tank { thirst: false, ..Tank::default() };
+    let r = fetch_until_idle(t, 0.4, &[[31, 8], [32, 8]]);
+    assert!(r.rim_thin_at.is_some(), "the rim was drawn down under a load a cell");
+    assert!(r.core_drawn_at.is_some(), "the deep middle was fetched from too: pond cells hold {:?}", r.left);
+    assert!(r.left.iter().all(|&m| m < t.load_m3), "no pond cell holds a load at the end: {:?}", r.left);
+}
+
+/// **Water thinned under a load a cell is still fetched** (CISTERN-4; round 3's run stopped
+/// fetching with 56 l in its pond, under 0.4 l a cell against a 0.5 l load). A flat pond of 12
+/// cells each 0.2 full (0.78 of a load each, 9.4 loads in all): a colonist fills its vessel from
+/// several cells within its reach. Hand-worked bound: the fetches stop only when the water within
+/// reach of every face is under a load; from the bank beside a corner of the pond a colonist
+/// (reach 0.5 m, so 0.75 m across: three cells at 0.25 m) reaches at least four pond cells (the
+/// corner, the two beside it and the one between them), so on a level pond the fetches stop with
+/// under a quarter of a load a cell: under 3 of the 9.4 loads stay. Half the pond reaching the
+/// tank leaves room for the water not lying level; none does when only a cell holding a whole
+/// load is drawn from.
+#[test]
+fn water_thinned_under_a_load_a_cell_is_still_fetched() {
+    let t = Tank { thirst: false, ..Tank::default() };
+    let r = fetch_until_idle(t, 0.2, &[]);
+    assert!(r.tank.m3 >= r.pond0 / 2.0, "half the pond fetched at least: tank {:?} of a pond of {} m3, left {:?}", r.tank, r.pond0, r.left);
+}
+
 /// **An unbuilt cistern takes no water**: a placed blueprint with its walls still to build offers
 /// no fetch, and nothing leaves the pond for it.
 #[test]

@@ -188,6 +188,25 @@ fn main() -> anyhow::Result<()> {
                 r.colony_water,
                 r.out_of(1e-9)
             ));
+            // The pond's free water: how much, its fullest cell, the cells holding a full load,
+            // and the water reserved inbound to the tank (fetches under way).
+            let view = sim.world().view();
+            let (mut free, mut fullest, mut loads) = (0.0f64, 0.0f64, 0u32);
+            for z in 28..44u32 {
+                for x in 58..74u32 {
+                    for y in 1..=TOP + 1 {
+                        let m3 = view.free_at(i64::from(x), y, z) * cell;
+                        free += m3;
+                        fullest = fullest.max(m3);
+                        if m3 + 1e-12 >= k.cistern.load_m3 {
+                            loads += 1;
+                        }
+                    }
+                }
+            }
+            let state = colony::state(sim.fauna());
+            let reserved: f64 = state.reservations.0.values().filter_map(|r| r.cistern.map(|_| r.room)).sum();
+            out.line(&format!("cistern_fill: pond free {free:.5} m3 fullest cell {fullest:.6} m3 cells holding a load {loads} reserved inbound {reserved:.5} m3 ({} reservations)", state.reservations.0.len()));
         }
     }
     let w = colony::cisterns(sim.fauna(), &sim.world().view())[0];

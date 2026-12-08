@@ -10,8 +10,9 @@
 //! cistern stops them), as one more candidate ranked nearest first by route steps with the hauls
 //! and the orders ([`candidate`]). Its goal is the nearest face on the colonist's search field
 //! from which a cell of free water holding a full load is within reach (the four columns beside
-//! the face, level with its feet or one or two cells below them), never a cell inside a cistern
-//! ([`water_by`]).
+//! the face, level with its feet or one or two cells below them), or, a pond thinned under a load
+//! a cell (CISTERN-4), from which the water around such a cell within reach together holds one;
+//! never a cell inside a cistern ([`water_by`]).
 //!
 //! **What it carries.** [`load_m3`]: `cistern.load_m3`, a bottle from the ship's kit until the
 //! workbench's water carrier exists (a later package raises or gates it there).
@@ -21,7 +22,8 @@
 //! 2. **`Work`** `cistern.fill_s` seconds there, then a [`Request::Draw`]: the cell's water, at
 //!    most the load, leaves the world (`World::apply(RemoveWater)`, the world's books' signed
 //!    `user_in`) and comes into its hands, booked the colony's `water_from_world_m3`
-//!    ([`commit_draw`]). Mass is conserved: the world's loss is the colony's gain.
+//!    ([`commit_draw`]); short of a load, it tops up from the water around the cell within its
+//!    reach (CISTERN-4). Mass is conserved: the world's loss is the colony's gain.
 //! 3. **`Await`** the draw; committed, **`Deliver`** to the cistern; refused, done.
 //! 4. Within reach of the cistern's pouring spot, a [`Request::Pour`] ([`Await`](Phase::Await) on
 //!    it, [`POURING`]): the water goes back into the world inside the tank (`AddWater`, lowest
@@ -92,14 +94,17 @@ pub(crate) fn tank_cells(world: &cubarium_voxel::VoxelView<'_>, state: &ColonySt
     state.buildings.0.iter().filter(|b| b.kind == BuildingKind::Cistern).flat_map(|b| crate::blueprints::cistern_inside(k, b.origin, world.config)).collect()
 }
 
-/// **The water cell face `face` draws from**: a cell of free water holding at least `want` m³
-/// (free water is a share of the cell: × its volume) in one of the four columns beside it,
-/// level with its standing cell or one or two cells below it (a bank), the first in that order,
-/// never one of `skip` (a cistern's inside); none: no water there.
+/// **The water cell face `face` draws from**: of the cells of free water in the four columns
+/// beside it, level with its standing cell or one or two cells below it (a bank), never one of
+/// `skip` (a cistern's inside): the first in that order holding at least `want` m³ (free water is
+/// a share of the cell: × its volume); with none, but those cells together holding `want` (a
+/// pond's water thinned to under a load a cell, CISTERN-4: the bottle is filled from several
+/// cells, [`commit_draw`]), the fullest of them (the first of equals); else none: no water there.
 pub(crate) fn water_by(f: &Ctx<'_>, face: Site, want: f64, skip: &rustc_hash::FxHashSet<Cell>) -> Option<Cell> {
     let wc = f.world.config;
     let topo = wc.wrap();
     let vol = wc.voxel_m.powi(3);
+    let mut fullest: Option<(f64, Cell)> = None;
     for dy in [1i64, 0, -1] {
         let y = i64::from(face.y) + dy;
         if y < 0 || y >= i64::from(wc.height) {
@@ -109,12 +114,70 @@ pub(crate) fn water_by(f: &Ctx<'_>, face: Site, want: f64, skip: &rustc_hash::Fx
             let Some(z) = topo.z(i64::from(face.z) + dz) else { continue };
             let x = (i64::from(face.x) + dx).rem_euclid(i64::from(wc.width)) as u32;
             let cell = [x, y as u32, z];
-            if f.world.free_at(i64::from(x), y as u32, z) * vol + 1e-12 >= want && !skip.contains(&cell) {
+            let m3 = f.world.free_at(i64::from(x), y as u32, z) * vol;
+            if !(m3 > 0.0) || skip.contains(&cell) {
+                continue;
+            }
+            if m3 + 1e-12 >= want {
                 return Some(cell);
+            }
+            if fullest.is_none_or(|(m, _)| m3 > m) {
+                fullest = Some((m3, cell));
             }
         }
     }
-    None
+    let (first, cell) = fullest?;
+    // What the draw would top up from ([`commit_draw`]): its scoop cells within reach of the
+    // face (the reach rule of `CommitCx::in_reach`, from the face's middle).
+    let v = wc.voxel_m;
+    let at = [(f64::from(face.x) + 0.5) * v, f64::from(face.y + 1) * v, (f64::from(face.z) + 0.5) * v];
+    let reach = f.knobs.reach_m;
+    let mut together = first;
+    for c in scoop_cells(cell, wc) {
+        if together + 1e-12 >= want {
+            break;
+        }
+        if skip.contains(&c) {
+            continue;
+        }
+        let p = cell_point(c, v);
+        let (dx, dz) = crate::route::wrapped(at[0], at[2], p[0], p[2], f.wrap);
+        if dx.hypot(dz) > reach * 1.5 + 1e-9 || (at[1] - p[1]).abs() > 2.0 * reach.max(0.25) + 1e-9 {
+            continue;
+        }
+        together += f.world.free_at(i64::from(c[0]), c[1], c[2]) * vol;
+    }
+    (together + 1e-12 >= want).then_some(cell)
+}
+
+/// **The cells a draw at `cell` tops its vessel up from** (CISTERN-4), in order: the columns
+/// within two of it (its own first, then by distance, ties in a fixed order), each at its level
+/// and one above and below; the caller keeps those in the colonist's reach, holding free water,
+/// not inside a cistern and not claimed by another colonist.
+fn scoop_cells(cell: Cell, wc: &cubarium_voxel::Config) -> Vec<Cell> {
+    let topo = wc.wrap();
+    let mut offsets: Vec<(i64, i64, i64)> = Vec::with_capacity(75);
+    for dz in -2i64..=2 {
+        for dx in -2i64..=2 {
+            for dy in [0i64, 1, -1] {
+                offsets.push((dx, dy, dz));
+            }
+        }
+    }
+    offsets.sort_by_key(|&(dx, dy, dz)| (dx * dx + dz * dz, dy.abs(), -dy));
+    offsets
+        .into_iter()
+        .filter(|&o| o != (0, 0, 0))
+        .filter_map(|(dx, dy, dz)| {
+            let y = i64::from(cell[1]) + dy;
+            if y < 0 || y >= i64::from(wc.height) {
+                return None;
+            }
+            let z = topo.z(i64::from(cell[2]) + dz)?;
+            let x = (i64::from(cell[0]) + dx).rem_euclid(i64::from(wc.width)) as u32;
+            Some([x, y as u32, z])
+        })
+        .collect()
 }
 
 /// **The nearest water on search field `field`** for colonist `by` of lineage `founder`: the face
@@ -346,9 +409,24 @@ pub(crate) fn commit_draw(cx: &mut CommitCx<'_>, op: &mut Op, cell: Cell, want: 
     if cx.carries.get(&by).and_then(|c| c.load.as_ref()).is_some_and(|h| h.stock.key() != LotKey::Water) {
         return Outcome::Rejected(Reject::NoRoom);
     }
-    let got = -cx.world.apply(cubarium_voxel::Command::RemoveWater { x: i64::from(cell[0]), y: cell[1], z: cell[2], volume_m3: want });
+    let mut got = -cx.world.apply(cubarium_voxel::Command::RemoveWater { x: i64::from(cell[0]), y: cell[1], z: cell[2], volume_m3: want });
     if !(got > 0.0) {
         return Outcome::Rejected(Reject::TargetGone);
+    }
+    // CISTERN-4: short of a load (a thinned pond), topped up from the water around the cell in
+    // its reach, never a cistern's own water or a cell another colonist has claimed.
+    if got + 1e-12 < want {
+        let wc = cx.world.config().clone();
+        let tanks = tank_cells(&cx.world.view(), cx.state, &cx.config.settlement);
+        for c in scoop_cells(cell, &wc) {
+            if got + 1e-12 >= want {
+                break;
+            }
+            if tanks.contains(&c) || cx.state.claims.holder(Target::Site(c)).is_some_and(|h| h != by) || !(cx.world.view().free_at(i64::from(c[0]), c[1], c[2]) > 0.0) || !cx.in_reach(Some(by), cell_point(c, v)) {
+                continue;
+            }
+            got += -cx.world.apply(cubarium_voxel::Command::RemoveWater { x: i64::from(c[0]), y: c[1], z: c[2], volume_m3: want - got });
+        }
     }
     cx.state.ledger.water_from_world_m3 += got;
     let id = cx.new_id();
