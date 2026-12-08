@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cubarium UI round 6: the demo's goal line</title>
+<link rel="stylesheet" href="https://use.typekit.net/ctc3iah.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400..700&display=block">
+<style>
+/* ---------- page chrome: not part of the proposal (as round 5) ---------- */
+html,body{margin:0;background:#101014;color:#d8d8e0;font:14px/1.4 system-ui,sans-serif}
+body{display:flex;align-items:flex-start}
+.bar{position:sticky;top:0;flex:none;width:340px;height:100vh;overflow:auto;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;padding:16px 18px 28px;background:#16161c;border-right:1px solid #2a2a34}
+.bar h1{font-size:15px;margin:0;font-weight:600;color:#fff}
+.bar h3{font-size:12px;margin:8px 0 0;font-weight:600;color:#c8c8d4;text-transform:uppercase;letter-spacing:.06em}
+.ctl{display:flex;flex-direction:column;gap:6px;color:#8a8a99}
+.seg{display:flex;flex-wrap:wrap;gap:2px;background:#22222b;border-radius:8px;padding:2px}
+.seg button,.act{all:unset;cursor:pointer;padding:5px 10px;border-radius:6px;color:#b8b8c6}
+.seg button.on{background:#3a3a48;color:#fff}
+.acts{display:flex;gap:8px}
+.act{background:#2c2c3a;color:#fff}
+.act:disabled{opacity:.4;cursor:default}
+.legend{color:#8a8a99;font-size:12px}
+.legend b{color:#c8c8d4;font-weight:600}
+main.page{flex:1;min-width:0;padding:24px 28px 60px;display:flex;flex-direction:column;gap:30px}
+h2{margin:0;color:#fff;font-size:19px;font-weight:600}
+h4{margin:10px 0 0;color:#fff;font-size:15px;font-weight:600}
+.sub{color:#8a8a99;margin-top:2px;max-width:1300px}
+.frame{position:relative;overflow:hidden;border-radius:6px;box-shadow:0 0 0 1px #2a2a34;background:#0B0525;margin-top:8px}
+.frame>.screen{transform-origin:0 0;position:absolute;left:0;top:0}
+.optlbl{position:absolute;left:0;top:50%;z-index:50;font:600 15px/20px system-ui,sans-serif;color:#fff;background:rgba(10,10,14,.88);padding:4px 12px;border-bottom-right-radius:6px;pointer-events:none}
+.optlbl.br{top:auto;bottom:0;left:auto;right:0;border-radius:0;border-top-left-radius:6px}
+.cap{font:600 13px/18px system-ui,sans-serif;color:#fff;background:rgba(10,10,14,.85);padding:2px 8px;border-radius:3px;display:inline-block}
+.ph{outline:1px dashed rgba(255,255,255,.55);outline-offset:3px}
+/* shots: one 1920 × 1080 picture, no bar */
+body.shot{display:block;background:#000}
+body.shot .bar{display:none}
+body.shot main.page{padding:0;gap:0}
+.sheet{position:relative;width:1920px;height:1080px;display:grid;grid-template-columns:960px 960px;grid-template-rows:540px 540px;background:#000}
+.cell{position:relative;overflow:hidden;width:960px;height:540px;outline:1px solid #000}
+.cell>.screen{transform-origin:0 0;position:absolute;left:0;top:0}
+
+/* ---------- decided (design/ui/design-language.md, D-0006); copied from round 5 ---------- */
+.neon{--ink:#F7F0FF;--ink2:#DCD1F7;--accent:#42C5F8;--hot:#F25BDB;--warm:#FDA243;--line:rgba(176,55,196,.32);--panel:#C23FD3;
+  --lab:#A595D8;--tab:#E6DEFF;--bad:#FF4F6E;--bka:.82;--bkd:.8;
+  --lf:'gridlite-pe-variable',monospace;--lfv:'wght' 691,'BACK' 135,'RECT' 71,'ELSH' 2.65;--neg:'wght' 1,'BACK' 700,'RECT' 700,'ELSH' 2.65;
+  --tf:'Pixelify Sans',sans-serif;--t1:23px;--t2:21px;--t3:18px;
+  color:var(--ink);font-family:var(--tf);font-variation-settings:'wght' 400;font-synthesis:none}
+.neon *{box-sizing:border-box}
+.lt{font-family:var(--lf);font-variation-settings:var(--lfv);font-size:26px;letter-spacing:2px;text-transform:uppercase;line-height:1.15;font-weight:400}
+.lbl{color:var(--lab)}
+.key{position:relative;display:inline-flex;align-items:center;justify-content:center;height:38px;letter-spacing:0;text-transform:none;font-variation-settings:var(--neg)}
+.row{position:relative;display:flex;align-items:center;gap:14px;height:46px;padding:0 16px;font-size:var(--t2);color:var(--ink2);white-space:nowrap}
+.small{font-size:var(--t3);color:var(--ink2)}
+.screen{position:relative;width:1920px;height:1080px;overflow:hidden;background:#0B0525}
+.world{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.inl{display:flex;align-items:center;gap:16px}
+.paused{color:var(--warm);padding:6px 10px;background:rgba(253,162,67,.12)}
+/* tool buttons: option C, list row with a keycap (decided 2026-11-23) */
+.tset{display:flex;flex-direction:column;gap:2px}
+.tb{position:relative;display:flex;align-items:center;gap:14px;height:46px;width:300px;padding:0 12px 0 16px;font-size:var(--t2);white-space:nowrap;color:var(--ink2)}
+.tb .g{display:flex;color:var(--lab)}
+.tb .kk{margin-left:auto;color:var(--lab);font-family:var(--lf);font-variation-settings:var(--neg);font-size:26px;letter-spacing:0;line-height:1;text-transform:none}
+/* bracket frames: 6 px outside the box, on the 82 % dark backing (decided 2026-11-23/25) */
+.brk{position:relative;overflow:visible;background:rgba(5,3,20,var(--bka))}
+.brk.dim{background:rgba(5,3,20,var(--bkd))}
+/* the colonist rail (HUD option F, decided 2026-11-23) */
+.ctab .th{position:relative;display:flex;align-items:center;gap:10px;height:40px;padding:0 12px 0 14px;white-space:nowrap}
+.ctab .row{height:30px;font-size:var(--t3);gap:10px;padding:0 12px 0 14px}
+.ctab .c-id{width:64px;flex:none}
+.ctab .c-do{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--lab)}
+.ctab .c-m{width:22px;flex:none;display:flex;justify-content:center}
+.logl{font-size:var(--t3);color:var(--ink2);line-height:1.35}
+.logl .t{color:var(--lab);margin-right:10px}
+/* the top bar as built (game/ui/top_bar.tscn): day, time, Pause, the speeds (the one in force lit), Paused */
+.spd{color:var(--ink2);padding:0 4px}
+.spd.on{color:var(--hot);font-variation-settings:var(--neg);letter-spacing:0}
+/* the checkbox (round 4, decided): a 33 px notched box; on is a hot ring with the selected-chip dot plate and a white pixel tick */
+.cb{position:relative;width:33px;height:33px;flex:none;display:flex;align-items:center;justify-content:center}
+.cb .tk{display:flex;opacity:0}
+
+/* ---------- new: the goal line (proposal) ---------- */
+.goal{position:absolute;height:58px;padding:0 20px 0 18px;display:flex;align-items:center;gap:16px;white-space:nowrap;transition:opacity .6s ease}
+.goal.gone{opacity:0}
+.goal .gl{flex:none}
+.gstack{position:relative;height:40px;flex:none;transition:width .4s ease}
+.gi{position:absolute;left:0;top:0;height:40px;display:flex;align-items:center;gap:14px;white-space:nowrap;transition:opacity .35s ease,transform .35s ease}
+.gi .gt{font-size:var(--t2);color:var(--ink2);transition:color .35s ease}
+.gi.done .gt{color:var(--lab)}
+.gi.done .cb .tk{opacity:1}
+.gi .cb .tk{transition:opacity .25s ease}
+.gi.leave{opacity:0;transform:translateY(-8px)}
+.gi.enter{opacity:0;transform:translateY(8px)}
+.gi.quiet .gt{color:var(--lab)}
+.still .gi,.still .gstack,.still .goal,.still .cb,.still .gt,.still .tk{transition:none !important}
+</style>
+</head>
+<body>
+<aside class="bar">
+  <h1>Cubarium UI · round 6 · the demo's goal line</h1>
+  <div class="legend">Your pick (2026-12-07, "A is fine"): one line in a corner with only the current goal, ticked when done and replaced by the next; no count, no timer. <b>Where it sits, the wording and what it shows after the last goal are open: labelled options below.</b></div>
+  <h3>Options</h3>
+  <div class="ctl">Placement <div class="seg" data-k="pl"><button data-v="a">A · Under the tools</button><button data-v="b">B · Beside the top bar</button><button data-v="c">C · Notices' corner</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Wording <div class="seg" data-k="wd"><button data-v="w">W · Working</button><button data-v="s">S · Shorter</button></div></div>
+  <div class="ctl">After the last goal <div class="seg" data-k="end"><button data-v="e1">E1 · Nothing</button><button data-v="e2">E2 · A quiet line</button></div></div>
+  <h3>Try it</h3>
+  <div class="acts"><button class="act" id="done">Complete goal</button><button class="act" id="reset">Reset</button></div>
+  <div class="legend" id="where"></div>
+  <div class="legend">The HUD is round 5's option F as the game draws it today: the tools top left, the top bar top right with the rail of the three colonists under it, the AI log folded to one line bottom right, a notice bottom left. Background: a headless capture of World 5's opening view (2026-12-02). Frames are scaled to fit. <b>No keys.</b> Shots: <code>#shot=sheet</code> (every option on one 1920 × 1080 picture), <code>#shot=frames</code> (four frames of the tick and the change), <code>#shot=a|b|c</code>.</div>
+</aside>
+<main class="page" id="page"></main>
+<script>
+// ======================================================================================
+// state
+// ======================================================================================
+let st={pl:'all',wd:'w',end:'e1'};
+const GOALS={
+  w:['Build a store and a cistern.','Build a grill.','Make spears at the workbench.','Fill the store and the cistern.','Get through the dry season with at least one colonist alive.'],
+  s:['Build a store and a cistern','Build a grill','Make spears','Fill the store and cistern','Survive the dry season']};
+const QUIET='The colony came through the dry season.';
+let at=0;          // the current goal, 0–4; 5 = all done
+let busy=false;    // a tick-and-change is running
+
+// ======================================================================================
+// drawing helpers (round 5's)
+// ======================================================================================
+const R=c=>`0 -3px 0 0 ${c},0 3px 0 0 ${c},-3px 0 0 0 ${c},3px 0 0 0 ${c}`;
+const DOTS=(c,p)=>`conic-gradient(from 270deg at 2px 2px,${c} 0 25%,transparent 0) 0 0/${p}px ${p}px`;
+const BR=(c,a)=>['0 0','100% 0','0 100%','100% 100%'].flatMap(p=>[`linear-gradient(${c},${c}) ${p}/${a} 3px no-repeat`,`linear-gradient(${c},${c}) ${p}/3px ${a} no-repeat`]).join(',');
+const RULES=`
+.brk::after{content:'';position:absolute;inset:-9px;pointer-events:none;background:${BR('var(--accent)','18px')}}
+.brk.dim::after{background:${BR('rgba(66,197,248,.55)','14px')}}
+.cb{box-shadow:${R('var(--line)')};background:rgba(11,5,37,.5);transition:box-shadow .25s ease}
+.gi.done .cb{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.65)',4)}}
+.row.sel{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+.tb.on{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
+`;
+const ruleTag=document.createElement('style');ruleTag.textContent=RULES;document.head.appendChild(ruleTag);
+const px=(w,h,cells,s=4)=>`<svg width="${w*s}" height="${h*s}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" fill="currentColor">${cells.map(([x,y])=>`<rect x="${x}" y="${y}" width="1" height="1"/>`).join('')}</svg>`;
+const TICK=`<span class="tk" style="color:#fff">${px(7,6,[[6,0],[5,1],[4,2],[0,2],[1,3],[3,3],[2,4]],3)}</span>`;
+const G9={
+ brush:['......###','.....###.','....###..','...###...','..##.....','.###.....','####.....','###......','##.......'],
+ plan:['..#######','.#.....##','#######.#','#.....#.#','#.....#.#','#.....#.#','#.....##.','#######..','.........'],
+ build:['....#....','...###...','..#####..','.#######.','#########','.#.....#.','.#.###.#.','.#.#.#.#.','.#.#.#.#.'],
+ beacon:['....#....','..#####..','....#....','.#..#..#.','#...#...#','....#....','....#....','...###...','..#####..']};
+const glyph=(n,s=3)=>{const cells=[];G9[n].forEach((r,y)=>[...r].forEach((c,x)=>{if(c==='#')cells.push([x,y]);}));return px(9,9,cells,s);};
+const lit=t=>`&nbsp;${t}&nbsp;`;
+const key=t=>`<span class="key lt">${lit(t)}</span>`;
+const tb=(g,label,k)=>`<span class="tb"><span class="g">${glyph(g,3)}</span><span>${label}</span><span class="kk">${lit(k)}</span></span>`;
+
+// ======================================================================================
+// the HUD around the line (round 5 option F, as the game builds it)
+// ======================================================================================
+const WORLD='assets/world-5-opening.jpg';
+const TOOLS_BOTTOM=24+16+4*46+3*2+16;  // 246: the tools frame's bottom edge
+const tools=()=>`<div class="brk" style="position:absolute;left:24px;top:24px;padding:16px"><div class="tset">${tb('brush','Brush','B')}${tb('plan','Plan view','Tab')}${tb('build','Build','1')}${tb('beacon','Beacon','2')}</div></div>`;
+const topBar=()=>`<div class="brk dim" style="height:58px;padding:0 18px;display:flex;align-items:center;gap:14px;white-space:nowrap;flex:none">
+  <span class="lt lbl">Day 3</span><span class="lt" style="color:var(--ink2)">06:24</span><span class="lt" style="color:var(--ink2);margin-left:10px">Pause</span><span class="lt spd on">${lit('1×')}</span><span class="lt spd">2×</span><span class="lt spd">3×</span></div>`;
+const C3=[[418,'build'],[419,'haul'],[420,'gather']];
+const rail=()=>`<div class="brk ctab" style="position:absolute;right:24px;top:116px;width:290px;padding:12px 18px 12px 12px">
+  <div class="inl" style="margin:0 0 4px 4px;white-space:nowrap"><span class="lt lbl">Colonists <span style="color:var(--ink2)">3</span></span></div>
+  <div class="th"><span class="c-id lt lbl">ID</span><span class="lt lbl" style="flex:1">Job</span><span class="c-m"></span></div>
+  ${C3.map(c=>`<div class="row"><span class="c-id">${c[0]}</span><span class="c-do">${c[1]}</span><span class="c-m"></span></div>`).join('')}</div>`;
+const logLine=()=>`<div class="brk dim" style="position:absolute;right:24px;bottom:24px;width:780px;height:58px;padding:0 12px 0 18px;display:flex;align-items:center;gap:14px"><span class="lt lbl">AI</span><span class="logl" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="t">06:24</span>colonist 419 took the haul order.</span>${key('L')}</div>`;
+const notice=bottom=>`<div class="brk dim" style="position:absolute;left:40px;bottom:${bottom}px;padding:10px 18px"><span class="small">Saved "World 5".</span></div>`;
+
+// ======================================================================================
+// the goal line
+// ======================================================================================
+// one item: the checkbox and the goal (or the quiet line after the last goal)
+function item(text,cls=''){
+  const quiet=cls.includes('quiet');
+  return `<span class="gi ${cls}">${quiet?'':`<span class="cb">${TICK}</span>`}<span class="gt">${text}</span></span>`;
+}
+// the line in a given state: phase cur | done | swap (halfway through the change) ; i = the goal
+function line(style,i,phase='cur',extra=''){
+  const G=GOALS[st.wd];
+  let inner;
+  if(i>=G.length){  // after the last goal
+    if(st.end==='e1')return `<div class="goal brk dim gone" style="${style}" ${extra}><span class="lt lbl gl">Goal</span><span class="gstack"></span></div>`;
+    return `<div class="goal brk dim" style="${style}" ${extra}><span class="gstack">${item(QUIET,'quiet')}</span></div>`;  // not a goal: no label
+  }else if(phase==='done')inner=item(G[i],'done');
+  else if(phase==='swap'){  // the ticked goal has lifted away; the next is halfway in
+    const nxt=i+1<G.length?item(G[i+1]):item(QUIET,'quiet');
+    inner=nxt.replace(/class="gi[^"]*"/,m=>m+' style="opacity:.4;transform:translateY(5px)"');
+  }else inner=item(G[i]);
+  return `<div class="goal brk dim" style="${style}" ${extra}><span class="lt lbl gl">Goal</span><span class="gstack">${inner}</span></div>`;
+}
+// where each placement puts it
+const PL={
+  a:['A · Top left, under the tools','The line sits under the tools frame, 30 px below it (the frames’ bracket gap). The animal panel, which opens under the tools today, would open under the line.'],
+  b:['B · Top, beside the top bar','The line shares the top bar’s row and height, 30 px to its left, its right edge fixed; it grows leftward with a longer goal.'],
+  c:['C · Bottom left, the notices’ corner','The line sits in the lower-left corner where notices appear today; notices stack above it and fade as now.']};
+function screen(p,i=at,phase='cur'){
+  let goal='',hud=tools()+rail()+logLine();
+  if(p==='a'){goal=line(`left:24px;top:${TOOLS_BOTTOM+30}px`,i,phase);hud+=notice(40);}
+  if(p==='c'){goal=line('left:24px;bottom:24px',i,phase);hud+=notice(24+58+30);}
+  if(p==='b'){hud+=notice(40);}
+  const top=p==='b'?`<div style="position:absolute;right:24px;top:24px;display:flex;gap:30px;align-items:flex-start">${line('position:relative',i,phase)}${topBar()}</div>`
+    :`<div style="position:absolute;right:24px;top:24px">${topBar()}</div>`;
+  return `<div class="screen neon"><img class="world" src="${WORLD}" alt="">${hud}${top}${goal}</div>`;
+}
+// size every stack to its widest item (items are absolutely placed so old and new can overlap)
+function sizeStacks(root=document){root.querySelectorAll('.gstack').forEach(s=>{const w=Math.max(0,...[...s.children].map(c=>c.offsetWidth));s.style.width=w+'px';});}
+
+// ---- live: tick, hold, change (every visible line at once) ----
+const T_HOLD=1400,T_OUT=300,T_IN=400;  // tick 0.25 s; hold; the old goal lifts away; the next comes in
+function complete(){
+  if(busy||at>=GOALS[st.wd].length)return;
+  busy=true;syncButtons();
+  const G=GOALS[st.wd],last=at===G.length-1;
+  const stacks=[...document.querySelectorAll('#page .gstack')];
+  stacks.forEach(s=>s.firstElementChild&&s.firstElementChild.classList.add('done'));          // 1 · the tick
+  setTimeout(()=>{
+    if(last&&st.end==='e1'){                                                                   // E1: the line fades away
+      stacks.forEach(s=>s.closest('.goal').classList.add('gone'));
+      setTimeout(finish,600);return;}
+    const nextHTML=last?item(QUIET,'quiet enter'):item(G[at+1],'enter');
+    stacks.forEach(s=>{
+      const old=s.firstElementChild;s.insertAdjacentHTML('beforeend',nextHTML);
+      const nw=s.lastElementChild;
+      old.classList.add('leave');                                                                 // 2 · the old goal lifts away
+      setTimeout(()=>{if(last){const gl=s.closest('.goal').querySelector('.gl');if(gl)gl.remove();}  // the quiet line is not a goal: the label goes
+        nw.classList.remove('enter');s.style.width=nw.offsetWidth+'px';},T_OUT);    // 3 · the next comes in, the frame follows its width
+      setTimeout(()=>old.remove(),T_OUT+50);});
+    setTimeout(finish,T_OUT+T_IN+50);
+  },T_HOLD);
+  function finish(){at++;busy=false;syncButtons();}
+}
+function syncButtons(){
+  document.getElementById('done').disabled=busy||at>=GOALS[st.wd].length;
+  document.getElementById('where').textContent=at>=GOALS[st.wd].length?'All five goals done.':`Showing goal ${at+1} (the count is page chrome, not on the line).`;
+}
+
+// ======================================================================================
+// page and shots
+// ======================================================================================
+function render(){
+  const page=document.getElementById('page');
+  const shot=new URLSearchParams(location.hash.slice(1)).get('shot');
+  if(shot){document.body.classList.add('shot');page.innerHTML=SHOTS[shot]?SHOTS[shot]():'unknown shot';page.classList.add('still');sizeStacks();return;}
+  const ks=st.pl==='all'?['a','b','c']:[st.pl];
+  page.innerHTML=`<div><h2>The goal line over the colony HUD</h2><div class="sub">One line, the current goal only, ticked when done and replaced by the next. <b>Complete goal</b> (in the bar) runs the tick and the change on every frame below. Wording ${st.wd==='w'?'W (the working wording)':'S (shorter, a proposal)'}; after the last goal, ${st.end==='e1'?'E1 (the line goes away)':'E2 (a quiet line stays)'}.</div></div>`
+    +ks.map(k=>`<section><h4>${PL[k][0]}</h4><div class="sub">${PL[k][1]}</div><div class="frame">${screen(k)}</div></section>`).join('');
+  sizeStacks(page);fit();syncButtons();
+}
+function fit(){document.querySelectorAll('#page .frame').forEach(fr=>{const w=Math.min(1920,fr.parentElement.clientWidth);fr.style.width=w+'px';fr.style.height=(1080*w/1920)+'px';fr.firstElementChild.style.transform=`scale(${w/1920})`;});}
+
+// a 960 × 540 cell: a whole screen at half size, or a 1:1 crop of one
+const cellScaled=(html,lbl)=>`<div class="cell"><div class="screen-wrap" style="transform:scale(.5);transform-origin:0 0;position:absolute">${html}</div><span class="optlbl">${lbl}</span></div>`;
+const cellCrop=(html,lbl,x=0,y=0)=>`<div class="cell"><div style="position:absolute;left:${-x}px;top:${-y}px">${html}</div><span class="optlbl br">${lbl}</span></div>`;
+function statesCell(){
+  // the line's states at 1:1 over the world, page captions in dark boxes; rows 100 px apart
+  const save={...st},rows=[];
+  const at=(y,cap,html)=>rows.push(`<div style="position:absolute;left:24px;top:${y}px"><span class="cap">${cap}</span></div>`+html);
+  st.wd='w';at(16,'W · a goal ticked (the tick holds for 1.4 s)',line('left:24px;top:44px',2,'done'));
+  at(116,'W · the longest goal (5)',line('left:24px;top:144px',4,'cur'));
+  st.wd='s';at(216,'S · the shorter wording of goal 5',line('left:24px;top:244px',4,'cur'));
+  at(316,'E1 · after the last goal: nothing (the line fades out)','<div class="ph" style="position:absolute;left:24px;top:344px;width:420px;height:58px"></div>');
+  st.wd='w';st.end='e2';at(416,'E2 · after the last goal: a quiet line, no box',line('left:24px;top:444px',5));
+  Object.assign(st,save);
+  return `<div class="cell"><div class="screen neon" style="width:960px;height:540px"><img class="world" src="${WORLD}" alt="" style="object-position:30% 60%">${rows.join('')}</div><span class="optlbl br">The line's states, 1:1</span></div>`;
+}
+const SHOTS={
+  a:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('a')}</div>`,
+  b:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('b')}</div>`,
+  c:()=>`<div class="frame" style="width:1920px;height:1080px;margin:0">${screen('c')}</div>`,
+  sheet:()=>`<div class="sheet">${['a','b','c'].map(k=>cellScaled(screen(k),PL[k][0]+' (half size)')).join('')}${statesCell()}</div>`,
+  // four frames of the tick and the change, goal 3 → goal 4, placement A, 1:1 crops of the top left
+  frames:()=>`<div class="sheet">${[['cur','1 · Goal 3, before'],['done','2 · Ticked (0.25 s), held for 1.4 s'],['swap','3 · Goal 3 has lifted away (0.3 s); goal 4 halfway in'],['next','4 · Goal 4 settled (about 2.1 s after the tick)']].map(([ph,lbl])=>
+    cellCrop(ph==='next'?screen('a',3,'cur'):screen('a',2,ph),lbl,0,0)).join('')}</div>`};
+
+document.querySelectorAll('.seg[data-k] button').forEach(b=>b.onclick=()=>{if(busy)return;const k=b.parentElement.dataset.k;st[k]=b.dataset.v;if(k==='wd'||k==='end'){} sync();render();});
+function sync(){document.querySelectorAll('.seg[data-k]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===st[s.dataset.k])));}
+document.getElementById('done').onclick=complete;
+document.getElementById('reset').onclick=()=>{if(busy)return;at=0;render();};
+const hp=new URLSearchParams(location.hash.slice(1));
+for(const k of ['wd','end'])if(hp.get(k))st[k]=hp.get(k);
+if(hp.get('at'))at=+hp.get('at');
+window.addEventListener('resize',fit);
+sync();render();
+document.fonts.ready.then(()=>{render();
+  // #auto=N plays N completions in a row (for checking the page headless)
+  let n=+(hp.get('auto')||0);const step=()=>{if(n-->0){complete();setTimeout(step,T_HOLD+T_OUT+T_IN+400);}};setTimeout(step,300);});
+</script>
+</body>
+</html>
