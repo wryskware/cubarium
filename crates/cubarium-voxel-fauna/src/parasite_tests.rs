@@ -1372,6 +1372,9 @@ fn short_ride_config() -> FaunaConfig {
         p.core.maintenance_per_s *= scale;
         p.core.growth_max_per_s *= scale;
     }
+    // CISTERN-2: colonists now thirst on the world's day clock, and this scene has no water; the ride
+    // is the subject (no feeding, no predators), so its colonist hosts never thirst.
+    c.settlement.thirst.on = false;
     c
 }
 
