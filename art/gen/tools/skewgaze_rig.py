@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Install the accepted jay-size skewgaze as FRIG1. Run with Python and numpy.
+
+The original builders in skewgaze/ supply the cells, sRGB materials, part labels,
+and feather landmarks of both postures. Their flying anchor is the underside of the
+bird. Their perched anchor is the top of the branch between its grasping toes.
+
+FRIG1 clips move a fixed mesh. Flight has seven primaries per side and tucked feet,
+whereas the folded sculpt has six and individual toes. The root folder therefore
+uses the exact flying bind, and perched/ the exact folded bind. Both are ordinary
+standalone rigs with the same named bones and motion keys. The perched bind's idle
+and the last frame of its landing reproduce the authored folded surface. The feed
+and settle clip names repeat the beat and fold for the flyer's existing clip slots.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+import numpy as np
+
+sys.dont_write_bytecode = True
+import org_rig as frig
+from skewgaze import build as bird
+
+OUT = Path(__file__).resolve().parents[3] / "assets/fine-rigs/skewgaze"
+BEAT_S = 0.20                   # interim, five beats per second
+BEAT_DEG = 32.0                 # interim shoulder excursion either side of level
+WRIST_DEG = 10.0                # interim outer wing flex relative to the shoulder
+LAND_S = 0.40                   # interim, first to last landing key
+RGB = np.array([[0, 0, 0], *[list(bytes.fromhex(h[1:])) for _, h, _ in bird.MATERIALS]], np.uint8)
+IDENT = np.eye(4)
+
+
+def unit(vector):
+    return vector / np.linalg.norm(vector)
+
+
+def axes(along, normal):
+    """Right-handed frame with its first axis along the part and its second out of its face."""
+    along = unit(along)
+    across = unit(np.cross(along, normal))
+    return np.column_stack((along, np.cross(across, along), across))
+
+
+def around(linear, start, end):
+    matrix = np.eye(4)
+    matrix[:3, :3] = linear
+    matrix[:3, 3] = end - linear @ start
+    return matrix
+
+
+@dataclass
+class Joint:
+    name: str
+    parent: int
+    head: np.ndarray
+    tip: np.ndarray
+    landed_head: np.ndarray
+    turn: np.ndarray
+    stretch: np.ndarray
+
+
+def build_pose(flying):
+    """Record the feather segments while the unchanged sculpt paints its grid."""
+    segments = {}
+    paint = bird.feather
+
+    def record(v, a, b, n, w0, w1, tip, k, feature):
+        segments[feature, int(np.sign(a[2])), k] = np.array([a, b])
+        paint(v, a, b, n, w0, w1, tip, k, feature)
+
+    with patch.object(bird, "feather", record):
+        grid = bird.flying() if flying else bird.perched(with_perch=False)
+    # flying() translates the finished grid to its anchor after painting.
+    design_low = np.rint([ax.flat[0] * bird.SCALE - 0.5 for ax in (grid.X, grid.Y, grid.Z)])
+    shift = grid.lo - design_low
+    return grid, segments, shift
+
+
+def skeleton(air, perch):
+    """Fit the landing to the two builders' ellipsoids, feather axes and leg attachments.
+    Dimensions here are their design units. Skinning matrices act in anchored fine voxels.
+    """
+    joints = []
+    _, open_feathers, shift = air
+    _, folded_feathers, land_shift = perch
+
+    def add(name, parent, start, end, landed, linear):
+        u, s, vh = np.linalg.svd(linear)
+        joint = Joint(name, parent, np.array(start) * bird.SCALE + shift,
+                      np.array(end) * bird.SCALE + shift, np.array(landed) * bird.SCALE + land_shift,
+                      u @ vh, vh.T @ np.diag(s) @ vh)
+        joints.append(joint)
+        return len(joints) - 1
+
+    body = frig.rot("z", 68) @ np.diag(np.divide([33, 24, 25], [32, 19, 22]))
+    add("body", -1, (-6, 0, 0), (26, 0, 0), (-3, 36, 0), body)
+    add("head", 0, (26, 4, 0), (53, -1.5, 0), (9, 76, 0), np.eye(3))
+
+    def segment(name, parent, src, dst, normal, landed_normal, widths):
+        a, b = np.asarray(src)
+        c, d = np.asarray(dst)
+        F = axes(b - a, normal)
+        G = axes(d - c, landed_normal)
+        lengths = [np.linalg.norm(d - c) / np.linalg.norm(b - a), *widths]
+        return add(name, parent, a, b, c, G @ np.diag(lengths) @ F.T)
+
+    segment("throat", 0, [(17, -8.5, 0), (-13, -18.4, 0)], [(23, 52.5, 0), (15.5, 21.5, 0)],
+            (0, -1, 0), (1, 0, 0), [15.5 / 9, 14 / 25])
+    segment("tail", 0, open_feathers["tail", 0, 2], folded_feathers["tail", 0, 2],
+            (0, 1, 0), (-1, 0, 0), [1, 10 / 11])
+    for side, suffix in [(-1, "l"), (1, "r")]:
+        segment("leg_" + suffix, 0, [(-8, -14, side * 8), (-21, -18, side * 8)],
+                [(-2, 16, side * 10), (2, 1.5, side * 10)], (0, 0, 1), (0, 0, 1), [1, 1])
+        spread = [v for (part, sz, _), v in open_feathers.items() if part == "wings" and sz == side]
+        folded = [folded_feathers["wings", side, i] for i in range(6)]
+        # Seven spread primaries fan onto the six axes of the separately sculpted fold.
+        def target(i):
+            t = i * (len(folded) - 1) / (len(spread) - 1)
+            low = int(t)
+            return folded[low] + (t - low) * (folded[min(low + 1, len(folded) - 1)] - folded[low])
+
+        normal = (0, 0, side)
+        mid = len(spread) // 2
+        def inner(segment):
+            a, b = segment
+            return np.array([a, a + 0.28 * (b - a)])  # end of the short covert row
+        shoulder = segment("wing_" + suffix, 0, inner(spread[mid]), inner(target(mid)),
+                           (0, 1, 0), normal, [1, 7.5 / 15.5])
+        for i, ray in enumerate(spread):
+            folded_ray = target(i)
+            segment(f"primary_{suffix}_{i}", shoulder, [inner(ray)[1], ray[1]],
+                    [inner(folded_ray)[1], folded_ray[1]], (0, 1, 0), normal, [1, 7.5 / 15.5])
+    return joints
+
+
+def cell_weights(grid, joints, perched=False):
+    occupied = grid.g != 0
+    xyz = np.argwhere(occupied) + grid.lo + 0.5
+    labels = grid.f[occupied]
+    ids = {j.name: i for i, j in enumerate(joints)}
+    weights = np.zeros((len(xyz), len(joints)), np.float32)
+    for tag, name in enumerate(grid.features, 1):
+        mask = labels == tag
+        if name in ("wings", "wings cyan tips", "wing coverts", "legs and feet"):
+            for side, suffix in [(-1, "l"), (1, "r")]:
+                sel = np.flatnonzero(mask & (xyz[:, 2] * side > 0))
+                if name == "legs and feet":
+                    weights[sel, ids["leg_" + suffix]] = 1
+                    continue
+                shoulder = ids["wing_" + suffix]
+                delta = xyz[sel] - joints[shoulder].head
+                primaries = [i for i, j in enumerate(joints) if j.parent == shoulder]
+                rays = np.array([joints[i].tip - joints[i].head for i in primaries])
+                # The source fans its feathers in XZ in flight and down the XY flank at rest.
+                span_axis, sign = (1, -1) if perched else (2, side)
+                angle = np.arctan2(-delta[:, 0], sign * delta[:, span_axis])
+                angles = np.arctan2(-rays[:, 0], sign * rays[:, span_axis])
+                index = np.interp(angle, angles, np.arange(len(rays)))
+                a = index.astype(int)
+                b = np.minimum(a + 1, len(rays) - 1)
+                mix = index - a
+                radius = np.hypot(delta[:, 0], delta[:, span_axis])
+                wrists = np.array([np.linalg.norm(joints[i].head - joints[shoulder].head) for i in primaries])
+                reach = (1 - mix) * wrists[a] + mix * wrists[b]
+                outer = np.clip(radius / reach - 0.5, 0, 1)
+                weights[sel, shoulder] = 1 - outer
+                weights[sel, np.array(primaries)[a]] += outer * (1 - mix)
+                weights[sel, np.array(primaries)[b]] += outer * mix
+        else:
+            part = {"body": "body", "head": "head", "bill": "head", "eyes": "head", "tongue": "head",
+                    "throat pouch": "throat", "throat edge plumage": "throat",
+                    "tail": "tail", "tail cyan tips": "tail"}[name]
+            weights[mask, ids[part]] = 1
+    assert np.allclose(weights.sum(1), 1)
+    return weights
+
+
+def mesh(grid, weights):
+    """Preserve every exposed unit face and its source material. Adjacent cells share
+    corner weights so the surface is continuous across a hinge."""
+    full = grid.g != 0
+    quads, normals, colours = frig.faces(full, grid.g, -grid.lo)
+    # Pack corner, axis and colour into shared vertices (as for the bellwing).
+    directions = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
+    direction = np.abs(normals) @ [0, 2, 4] + (normals.sum(1) < 0)
+    keys = np.column_stack((quads.reshape(-1, 3), np.repeat(direction, 4), np.repeat(colours, 4))).astype(int)
+    vertices, inverse = np.unique(keys, axis=0, return_inverse=True)
+    corners, which = np.unique(vertices[:, :3], axis=0, return_inverse=True)
+    # Spread joint loads through the covered seam. An exposed vertex belongs to
+    # every nearby painted part in proportion to its local solid volume. Box sums
+    # keep this independent of grid resolution in the number of samples per corner.
+    radius = 4
+    lo = np.maximum(0, corners - grid.lo - radius)
+    hi = np.minimum(grid.g.shape, corners - grid.lo + radius)
+    totals = np.zeros((len(corners), weights.shape[1]), np.float32)
+    integral = np.zeros(np.array(full.shape) + 1, np.float64)
+    interior = integral[1:, 1:, 1:]
+    for k in range(weights.shape[1]):
+        interior.fill(0)
+        interior[full] = weights[:, k]
+        for axis in range(3):
+            np.cumsum(interior, axis=axis, out=interior)
+        for bits in np.ndindex(2, 2, 2):
+            point = np.where(bits, hi, lo)
+            totals[:, k] += (-1) ** (3 - sum(bits)) * integral[tuple(point.T)]
+    np.maximum(totals, 0, out=totals)
+    joints, blend = frig.top4(totals)
+    q = inverse.reshape(-1, 4)
+    return dict(p=vertices[:, :3], n=directions[vertices[:, 3]], c=vertices[:, 4],
+                j=joints[which.ravel()], w=blend[which.ravel()],
+                t=np.vstack((q[:, [0, 1, 2]], q[:, [0, 2, 3]])))
+
+
+def turn_fraction(turn, t):
+    q = frig.quat(turn)
+    if q[3] < 0:
+        q = -q
+    length = np.linalg.norm(q[:3])
+    if length < 1e-10:
+        return np.eye(3)
+    x, y, z = q[:3] / length
+    skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    a = 2 * math.atan2(length, q[3]) * t
+    return np.eye(3) + math.sin(a) * skew + (1 - math.cos(a)) * (skew @ skew)
+
+
+def flight(joints, phase):
+    rows = []
+    for j in joints:
+        side = np.sign(j.head[2])
+        if j.name.startswith("wing_"):
+            angle = -side * BEAT_DEG * math.sin(2 * math.pi * phase)
+            matrix = around(frig.rot("x", angle), j.head, j.head)
+        elif j.name.startswith("primary_"):
+            # The wrist trails the shoulder, returning to the spread sculpt at phase zero.
+            flex = side * WRIST_DEG * math.sin(4 * math.pi * phase)
+            matrix = rows[j.parent] @ around(frig.rot("x", flex), j.head, j.head)
+        else:
+            matrix = IDENT
+        rows.append(matrix)
+    return np.array(rows)[:, :3]
+
+
+def landing(joints, t):
+    # The local fold follows the parent's turn before its own rotation and stretch.
+    t = t * t * (3 - 2 * t)
+    rows = []
+    for j in joints:
+        relative = j.turn
+        head = (1 - t) * j.head + t * j.landed_head
+        if j.parent >= 0:
+            parent = joints[j.parent]
+            relative = parent.turn.T @ j.turn
+            parent_turn = rows[j.parent][1]
+            head = rows[j.parent][0][:3, 3] + rows[j.parent][0][:3, :3] @ j.head
+            parent_end = parent.landed_head + parent.turn @ parent.stretch @ (j.head - parent.head)
+            head += t * (parent_turn @ parent.turn.T @ (j.landed_head - parent_end))
+            turn = parent_turn @ turn_fraction(relative, t)
+        else:
+            turn = turn_fraction(relative, t)
+        stretch = np.eye(3) + t * (j.stretch - np.eye(3))
+        rows.append((around(turn @ stretch, j.head, head), turn))
+    return np.array([m[:3] for m, _ in rows])
+
+
+def export(out, grid, joints, beat, fold, *, perched=False):
+    bones = [(j.name, j.parent, j.head, j.tip) for j in joints]
+    surface = mesh(grid, cell_weights(grid, joints, perched=perched))
+    clips = [("hover", True, None, beat, {}), ("feed", True, None, beat, {}),
+             ("perch", False, None, fold, {}), ("settle", False, None, fold, {}),
+             ("idle", True, None, fold[-1:], {})]
+    lo, hi = grid.bounds()
+    frig.write_frig(out, "skewgaze", bird.VOXEL_M, (hi[0] - lo[0]) * bird.VOXEL_M,
+                    bones, [("full", surface, RGB)], clips, {"per_world": bird.PER_WORLD, "levels": 7})
+    print(f"{out}: {np.count_nonzero(grid.g)} cells, {len(surface['t']) // 2} exposed faces")
+
+
+def from_folded_bind(joints, clips):
+    """The same motion expressed relative to the perched sculpt, for exact endpoint comparison."""
+    folded = np.tile(IDENT, (len(joints), 1, 1))
+    folded[:, :3] = landing(joints, 1)
+    inverse = np.linalg.inv(folded)
+    posed = []
+    for j, matrix in zip(joints, folded):
+        tip = matrix[:3, :3] @ j.tip + matrix[:3, 3]
+        posed.append(Joint(j.name, j.parent, j.landed_head, tip, j.landed_head, np.eye(3), np.eye(3)))
+    return posed, [clip @ inverse for clip in clips]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out", type=Path, default=OUT)
+    args = ap.parse_args()
+    air, perch = build_pose(True), build_pose(False)
+    joints = skeleton(air, perch)
+    frames = round(BEAT_S * frig.FPS)
+    beat = np.array([flight(joints, i / frames) for i in range(frames)])
+    fold = np.array([landing(joints, t) for t in np.linspace(0, 1, round(LAND_S * frig.FPS) + 1)])
+    export(args.out, air[0], joints, beat, fold)
+    posed, (beat, fold) = from_folded_bind(joints, (beat, fold))
+    export(args.out / "perched", perch[0], posed, beat, fold, perched=True)
+
+
+if __name__ == "__main__":
+    main()
