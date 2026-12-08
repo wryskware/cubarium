@@ -21,7 +21,11 @@
 //!   neighbours, or one arm has no fine sample there: a sample middle within float error of an
 //!   edge both drawings share, which the rasteriser's edge rule and the quad's interpolated
 //!   `floor` may give to different sides. Their count is bounded by [`EDGE_SHARE`];
-//! - anything else (another entry, a face not touching the right one, a deeper gap) fails.
+//! - two faces that do not touch, at depths apart, at a sway crack's edge ([`crack_edge`]): the
+//!   nearer face's own samples within a sample in the drawing that misses it, the sample in that
+//!   face's top or bottom crease row; counted among the edge samples too;
+//! - anything else (another entry, a face not touching the right one off a crack's edge, a
+//!   deeper gap) fails.
 //! And a pixel whose colour or pick differs must hold a differing sample (the plant shade reads
 //! a pixel's own samples, `rcore_plant.wgsl`'s `plantGroups`).
 #![forbid(unsafe_code)]
@@ -411,11 +415,69 @@ struct Diff {
     edge: usize,
     depth_only: usize,
     worst_depth: f32,
+    /// Of `edge`: samples at a crack's edge naming faces that do not touch ([`crack_edge`]).
+    crack: usize,
+}
+
+/// Whether frame sample `i` has, within `reach` samples (a square), another sample for which
+/// `pred` holds.
+fn near_by(frame: &Frame, i: usize, reach: i32, pred: &dyn Fn(Option<(u32, u32, u32)>) -> bool) -> bool {
+    let (w, h) = (2 * PIC.0 as i32, 2 * PIC.1 as i32);
+    let (x, y) = (i as i32 % w, i as i32 / w);
+    (-reach..=reach).any(|dy| {
+        (-reach..=reach).any(|dx| {
+            let (nx, ny) = (x + dx, y + dy);
+            (dx, dy) != (0, 0) && (0..w).contains(&nx) && (0..h).contains(&ny) && pred(fine_sample(words(&frame.samples, (nx + ny * w) as usize)))
+        })
+    })
+}
+
+/// **A sway crack's edge** (QUAD-MERGE-TESTS-2). A grown plant's voxel moves along the world's
+/// +x by `tip * (h / top)^exponent` at its middle height `h` (`fineCornerOf`); the fixture's
+/// tip 3, top 3 and exponent 1 move each row of a side face one voxel of its level (an eighth
+/// of a world voxel at level 0, about three samples here) past the row under it. So between a
+/// side face's rows the drawing has a crack (the step's tread is an inner face, never drawn),
+/// through which a ray reaches a face that does not touch either row (the trunk under the
+/// crown). The crack is a real gap drawn the same in both arms (the same corners); only a
+/// sample within the rasteriser's vertex snap (1/256 pixel, well under a sample) of the crack's
+/// edge can fall on either side of it, and its quad edge is one long edge where the faces alone
+/// have one edge a face. Such a sample at `i`, faces `near` (the nearer, in frame `with`) and the
+/// deeper one in frame `without`, must:
+/// - lie at two depths more than [`DEPTH_TOL`] apart (a ray through or not through a gap; a
+///   face named wrong in its own plane is at the same depth);
+/// - lie on a row edge: `near` a side face (not a top or bottom), the sample in its top or
+///   bottom crease row (a quarter of its height from the edge);
+/// - have `near`'s own samples within `reach` samples in `without` (its edge passes next to the
+///   sample in the drawing that misses it), and a sample not on `near` within a sample in `with`
+///   (the sample is at `near`'s outline there too).
+///
+/// A quad laid off by a voxel, too large or too small leaves a region (three samples a voxel),
+/// whose inner samples fail the third rule; the count stays under [`EDGE_SHARE`] as well. The
+/// same rule holds at sway 0 for the crown's bottom row over the trunk (a silhouette is the
+/// edge of a gap that never closes).
+fn crack_edge(with: &Frame, without: &Frame, i: usize, near: (u32, u32, u32), near_depth: f32, far_depth: f32, level: &Level, reach: i32) -> Result<(), String> {
+    let (entry, face, crease) = near;
+    let on_near = |s: Option<(u32, u32, u32)>| matches!(s, Some((e, f, _)) if e == entry && f == face);
+    let word = level.faces[face as usize][0];
+    let gap = far_depth - near_depth;
+    let side = !matches!(word_face(word), 2 | 3);
+    let row_edge = matches!(crease >> 2, 0 | 3);
+    let beside = near_by(without, i, reach, &on_near);
+    let outline = near_by(with, i, 1, &|s| !on_near(s));
+    if gap > DEPTH_TOL && side && row_edge && beside && outline {
+        Ok(())
+    } else {
+        Err(format!(
+            "not a crack's edge: depths {near_depth} and {far_depth}, the near face a side {side}, crease row {} (an edge row {row_edge}), its samples within {reach} in the other drawing {beside}, its outline here {outline}",
+            crease >> 2
+        ))
+    }
 }
 
 /// **The comparison**: `merged` against `alone` (the oracle), the drawn level `level` (its
-/// faces as both arms hold them). Panics on a difference past the oracle's allowances.
-fn same_as_alone(what: &str, merged: &Frame, alone: &Frame, level: &Level) -> Diff {
+/// faces as both arms hold them); `reach` for [`crack_edge`]. Panics on a difference past the
+/// oracle's allowances.
+fn same_as_alone(what: &str, merged: &Frame, alone: &Frame, level: &Level, reach: i32) -> Diff {
     let mut d = Diff::default();
     let n = alone.samples.len() / 8;
     let mut differs = vec![false; n];
@@ -433,7 +495,16 @@ fn same_as_alone(what: &str, merged: &Frame, alone: &Frame, level: &Level) -> Di
                 let (a, b) = (level.faces.get(fa as usize), level.faces.get(fb as usize));
                 let (Some(&a), Some(&b)) = (a, b) else { panic!("{what}: sample {at:?} names face {fa} merged, {fb} alone, of {}", level.faces.len()) };
                 if fa != fb {
-                    assert!(touch(a, b), "{what}: sample {at:?} names face {fa} ({:?} dir {}) merged, {fb} ({:?} dir {}) alone: not neighbours", word_voxel(a[0]), word_face(a[0]), word_voxel(b[0]), word_face(b[0]));
+                    if !touch(a, b) {
+                        let (dp, dq) = (depth(p), depth(q));
+                        let crack = if dp < dq { crack_edge(merged, alone, i, (ea, fa, ca), dp, dq, level, reach) } else { crack_edge(alone, merged, i, (eb, fb, cb), dq, dp, level, reach) };
+                        let faces = format!("sample {at:?} names face {fa} ({:?} dir {}, depth {dp}) merged, {fb} ({:?} dir {}, depth {dq}) alone", word_voxel(a[0]), word_face(a[0]), word_voxel(b[0]), word_face(b[0]));
+                        if let Err(why) = crack {
+                            panic!("{what}: {faces}: not neighbours, and {why}");
+                        }
+                        eprintln!("{what}: a crack's edge: {faces}");
+                        d.crack += 1;
+                    }
                     d.edge += 1;
                 } else if ca != cb {
                     let (du, dv) = ((ca & 3).abs_diff(cb & 3), (ca >> 2).abs_diff(cb >> 2));
@@ -485,16 +556,16 @@ fn redraw(audit: &mut Audit, view: &CoreView) -> (Frame, u64) {
 
 /// **Requirement 5: every quarter turn, both merged levels, the hand-over dither and an entry
 /// mid-change draw as each face alone**, on a plant swaying 3 voxels (requirement 2 under
-/// sway). Each case two frames, merged and faces alone ([`same_as_alone`]); each case also
-/// checks the quads are what was drawn (fewer records). The dither case checks the dither is
-/// at work (fewer fine samples than at a whole hand-over); the change case that a change's
-/// half-grown voxels are in the picture. Rejects a quad path that turns a quad's extent or its
-/// face lookup with the instance's quarter otherwise than a face's, drops the dither share or
-/// the grow scale for quads, or misreads a level's quads.
+/// sway) and again standing still (sway 0: no cracks between rows, see [`crack_edge`]; the
+/// log's `crack` counts of the two runs side by side). Each case two frames, merged and faces
+/// alone ([`same_as_alone`]); each case also checks the quads are what was drawn (fewer
+/// records). The dither case checks the dither is at work (fewer fine samples than at a whole
+/// hand-over); the change case that a change's half-grown voxels are in the picture. Rejects a
+/// quad path that turns a quad's extent or its face lookup with the instance's quarter
+/// otherwise than a face's, drops the dither share or the grow scale for quads, or misreads a
+/// level's quads.
 #[test]
 fn quad_merge_indep_every_quarter_turn_level_hand_over_and_mid_change_draw_as_faces_alone() {
-    let Some(mut audit) = Audit::new() else { return };
-    audit.publish(&[stand(wood([20, 4, 10]), 3.0)]);
     let merged = tree();
     let alone = faces_alone(&merged);
     assert!(merged.levels[0].quads.len() * 3 < merged.levels[0].faces.len(), "fixture: level 0 merges");
@@ -516,30 +587,37 @@ fn quad_merge_indep_every_quarter_turn_level_hand_over_and_mid_change_draw_as_fa
         ("mid-change, from one side", 0, 3, 203.6, 26.2, morph(0, true, 1.0), Some(change_timing())),
         ("mid-change, from the other", 0, 3, 23.6, 26.2, morph(0, true, 1.0), Some(change_timing())),
     ];
-    let mut whole_fine = None;
-    let mut changing = 0usize;
-    for (label, level, quarter, yaw, pitch, m, timing) in cases {
-        let what = format!("{label}, level {level}");
-        let view = perspective([20.5, 6.0, 10.5], yaw, pitch, 5.0);
-        let (a, qa) = shot(&mut audit, vec![merged.clone()], grown(0, quarter, m), level, timing, &view);
-        let (b, qb) = shot(&mut audit, vec![alone.clone()], grown(0, quarter, m), level, timing, &view);
-        assert!(qa < qb, "{what}: the quads are drawn ({qa} records merged, {qb} alone)");
-        let l = &merged.levels[usize::from(level)];
-        let d = same_as_alone(&what, &a, &b, l);
-        if label == "quarter 2" {
-            whole_fine = Some(d.fine);
+    for tip in [3.0f32, 0.0] {
+        let Some(mut audit) = Audit::new() else { return };
+        audit.publish(&[stand(wood([20, 4, 10]), tip)]);
+        let mut whole_fine = None;
+        let mut changing = 0usize;
+        for (label, level, quarter, yaw, pitch, m, timing) in cases {
+            let what = format!("sway {tip}, {label}, level {level}");
+            let view = perspective([20.5, 6.0, 10.5], yaw, pitch, 5.0);
+            let (a, qa) = shot(&mut audit, vec![merged.clone()], grown(0, quarter, m), level, timing, &view);
+            let (b, qb) = shot(&mut audit, vec![alone.clone()], grown(0, quarter, m), level, timing, &view);
+            assert!(qa < qb, "{what}: the quads are drawn ({qa} records merged, {qb} alone)");
+            let l = &merged.levels[usize::from(level)];
+            // The dither keeps about half the samples, so a face's nearest kept sample across
+            // a crack's edge may be two away.
+            let reach = if m.handover < 1.0 { 2 } else { 1 };
+            let d = same_as_alone(&what, &a, &b, l, reach);
+            if label == "quarter 2" {
+                whole_fine = Some(d.fine);
+            }
+            if label.starts_with("hand-over") {
+                let w = whole_fine.expect("the whole hand-over case first") as f64;
+                assert!((d.fine as f64) < 0.75 * w && (d.fine as f64) > 0.25 * w, "{what}: the dither draws about half the fine samples ({} of {w})", d.fine);
+            }
+            if timing.is_some() {
+                changing += (0..b.samples.len() / 8).filter_map(|i| fine_sample(words(&b.samples, i))).filter(|&(_, f, _)| moving.get(f as usize).copied().unwrap_or(false)).count();
+            }
+            eprintln!("{what}: {qa} vs {qb} records; {d:?}");
         }
-        if label.starts_with("hand-over") {
-            let w = whole_fine.expect("the whole hand-over case first") as f64;
-            assert!((d.fine as f64) < 0.75 * w && (d.fine as f64) > 0.25 * w, "{what}: the dither draws about half the fine samples ({} of {w})", d.fine);
-        }
-        if timing.is_some() {
-            changing += (0..b.samples.len() / 8).filter_map(|i| fine_sample(words(&b.samples, i))).filter(|&(_, f, _)| moving.get(f as usize).copied().unwrap_or(false)).count();
-        }
-        eprintln!("{what}: {qa} vs {qb} records; {d:?}");
+        assert!(changing > 0, "fixture: the change's half-grown voxels show in the mid-change frames (sway {tip})");
+        audit.finish();
     }
-    assert!(changing > 0, "fixture: the change's half-grown voxels show in the mid-change frames");
-    audit.finish();
 }
 
 /// **Requirement 6: the arena grows, shrinks and takes the model again, and the quads still
@@ -580,7 +658,7 @@ fn quad_merge_indep_a_plant_moved_by_arena_grow_and_shrink_and_put_again_names_i
             let (f, records) = redraw(audit, &view);
             let what = format!("{step}, level {level}");
             assert!(records < want[k].1, "{what}: the quads are drawn ({records} records, {} faces alone)", want[k].1);
-            let d = same_as_alone(&what, &f, &want[k].0, &merged.levels[usize::from(level)]);
+            let d = same_as_alone(&what, &f, &want[k].0, &merged.levels[usize::from(level)], 1);
             eprintln!("{what}: {d:?}");
         }
     };
