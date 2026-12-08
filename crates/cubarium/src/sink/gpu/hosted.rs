@@ -1713,6 +1713,13 @@ impl Shared {
         if let Ok(mut v) = self.shown_voxel_m.lock() {
             *v = Some(world.voxel_m);
         }
+        // A free camera already on (from an earlier world) takes the new world's voxels too.
+        let horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, world.voxel_m);
+        if let Ok(mut c) = self.controls.lock()
+            && let Some(fs) = c.free.as_mut()
+        {
+            fs.look.horizon = horizon;
+        }
         if cfg.px_per_voxel == PX_AUTO {
             cfg.px_per_voxel = cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, world, self.options.screen);
         }
