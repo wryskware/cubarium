@@ -1,6 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
 mod bloomcrown_fruit_eaters;
+mod cistern_saves_indep;
 mod body_anchors;
 mod breeding_window;
 mod built_door_solid;
