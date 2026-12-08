@@ -7474,7 +7474,7 @@ fauna.founders.skewgaze.drown_after_s	60.0
 fauna.founders.skewgaze.drown_height_fraction	1.0
 fauna.founders.skewgaze.emergency_clear_hunger	0.6
 fauna.founders.skewgaze.eye_height_fraction	0.8
-fauna.founders.skewgaze.flight.band_max_m	2.5
+fauna.founders.skewgaze.flight.band_max_m	6.5
 fauna.founders.skewgaze.flight.climb_work_per_m	0.00065
 fauna.founders.skewgaze.flight.egg_air_refresh_s	600.0
 fauna.founders.skewgaze.flight.egg_headroom_m	1.0
@@ -8282,7 +8282,7 @@ fauna.skewgaze.meet_m	8.0
 fauna.skewgaze.nest_height_share	0.5
 fauna.skewgaze.nest_reach_m	0.5
 fauna.skewgaze.nestling_s	7200.0
-fauna.skewgaze.prey_max_ratio	0.25
+fauna.skewgaze.prey_max_ratio	0.5
 fauna.skewgaze.retry_s	720.0
 fauna.skewgaze.shun_s	720.0
 fauna.skewgaze.site_search_m	64.0

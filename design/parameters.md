@@ -9808,7 +9808,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.hunter.leaves_own_dead` | (absent) | switch | [0, 1] |  | - | decision | BONDS stage 1 (Wrysk 2026-12-04, "hounds dont eat hounds"): a dead body of its own lineage is no meal and no carcass it knows; ordinary remains for every other eater (on for the Veilhound) |
 | `fauna.founders.skewgaze.hunter.prey_weight.*` | (absent) | fraction | [0, 1] |  | - | placeholder | LANTERNJAW-DIET: its taste for one prey lineage, a factor on the attack chance (1: none beyond profitability and the search image) |
 | `fauna.founders.skewgaze.flight.span_m` | 0.375 | m | (0, inf) |  | - | decision | wingspan: the collision sphere's diameter |
-| `fauna.founders.skewgaze.flight.band_max_m` | 2.5 | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
+| `fauna.founders.skewgaze.flight.band_max_m` | 6.5 | m | [0, inf) |  | - | decision | the ceiling: the base's most height over the support face below |
 | `fauna.founders.skewgaze.flight.flight_factor` | 4.0 | x basal upkeep | [0, inf) |  | - | decision | a second airborne at cruise |
 | `fauna.founders.skewgaze.flight.hover_factor` | 5.0 | x basal upkeep | [0, inf) |  | - | decision | a second hovering |
 | `fauna.founders.skewgaze.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
@@ -10396,7 +10396,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.skewgaze.bill_reach_m` | 0.3 | m | (0, inf) | 0.1–1 | - | placeholder | RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle) |
 | `fauna.skewgaze.catch_cooldown_s` | 18.0 | s | [0, inf) | 4–120 log | - | placeholder | RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood) |
 | `fauna.skewgaze.nest_reach_m` | 0.5 | m | (0, inf) | 0.2–2 | - | placeholder | RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D) |
-| `fauna.skewgaze.prey_max_ratio` | 0.25 | x own structure | [0, inf) | 0.05–0.5 | - | placeholder | RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big) |
+| `fauna.skewgaze.prey_max_ratio` | 0.5 | x own structure | [0, inf) | 0.05–0.5 | - | placeholder | RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big) |
 | `fauna.skewgaze.brood` | 2 | eggs | [0, inf) |  | - | placeholder | RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots |
 | `fauna.skewgaze.egg_fraction` | 0.1 | x body_max | (0, inf) | 0.03–0.3 | - | placeholder | RS-SKEWGAZE: one egg's organic matter |
 | `fauna.skewgaze.fledge_fraction` | 1.0 | x body_max | (0, inf) | 0.5–1.2 | - | placeholder | RS-SKEWGAZE: a chick fledges as a body at this organic matter (the note: a fledged young is 24 g of tissue) |
