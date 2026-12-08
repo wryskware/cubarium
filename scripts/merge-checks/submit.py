@@ -103,7 +103,13 @@ RENDER_THREADS_ANY = 3
 # 4916 s; the 3080 Ti (vesper) 1337 in 9041 s. They stay the caps' basis (a cold cache: a new machine, or
 # a shader every pipeline includes was edited). The estimate is the warm one at RENDER_THREADS_ANY.
 TEST_S_FAST, TEST_S_SLOW = 2.6, 6.8
-TEST_S_WARM = 0.3       # a warm 5090 run three at once: PROVISIONAL from samples; set from the first full run
+# Card seconds a test adds to a warm run three at once (RENDER-FAST, 2026-12-07, measured, then
+# extrapolated): a uniform sample of 60 of the gpu group's tests took 11.0 s of the 5090 twice in a
+# row (29.4 s of test time), 0.18 s a test; the slow strata are 1-3 s a test alone when warm. The
+# laptop cards' hosts are slower (unmeasured warm), so 0.3. Cold (after an edit to a shader most
+# pipelines include, or a host that never ran a shard's tests) is TEST_S_SLOW's world: tens of
+# seconds for every test that builds a render core.
+TEST_S_WARM = 0.3
 BUILD_H_WARM, BUILD_H_COLD = 0.1, 0.75   # the tests' build: a warm desktop slot; a remote host's tree
 
 
@@ -114,6 +120,13 @@ def render_threads(card):
     if card not in CARD_GB:
         return RENDER_THREADS_ANY
     return max(1, min(RENDER_THREADS_MAX, int((CARD_GB[card] - RESERVE_GB) / TEST_VRAM_GB)))
+
+
+def render_card_minutes(tests=RENDER_TESTS):
+    """(warm, cold) card minutes of a whole render check, every shard summed: the warm estimate
+    at TEST_S_WARM, the cold one as RENDER-PAR measured it (3,508 card seconds for 2,013 tests three
+    at once, a cold driver cache everywhere: 1.74 s a test)."""
+    return round(tests * TEST_S_WARM / 60), round(tests * 1.74 / 60)
 
 
 def render_hours(shards, tests=RENDER_TESTS):
@@ -359,6 +372,10 @@ def main():
     if only and not only <= set(JOBS):
         sys.exit(f"submit.py: --only takes {','.join(JOBS)}")
     lab = HERE.parent / "lab" / "lab"
+    if any(job_kind_of(k) == "render" for k in s) and (only is None or "render" in only):
+        warm, cold = render_card_minutes()
+        print(f"{label}-render: expected card time, every shard summed: ~{warm} min warm, "
+              f"~{cold} min where the driver caches are cold (a shader edit, a host new to a shard)")
     for job_kind in JOBS:
         if only and job_kind not in only:
             continue
