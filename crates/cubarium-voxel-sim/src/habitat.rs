@@ -370,6 +370,11 @@ pub struct Seeded {
     /// before it took the rest), by [`Species::index`]: what its founder count is drawn
     /// from. Zero for the decomposers, which are founded on their own terms.
     pub pool_by_species: [usize; Species::COUNT],
+    /// The founders each producer asked for on its turn (its free faces times its
+    /// `founder_per_m2`, under its cap, less any stands a save already carried), by
+    /// [`Species::index`]: what [`Seeded::stands_by_species`] is measured against. Zero
+    /// for the decomposers.
+    pub asked_by_species: [usize; Species::COUNT],
     /// Everything the seeder brought in from outside, organic units: founder stands,
     /// logs, starter litter and founder bodies.
     pub imported_organic: f64,
@@ -1193,26 +1198,27 @@ pub(crate) fn seed_pre_rolled_reserved(
             .min(cap).saturating_sub(reserved.stands[species.index()])
             .min(pool.len());
         seeded.pool_by_species[species.index()] = pool.len();
+        seeded.asked_by_species[species.index()] = want;
         // ROCK-FOUNDERS: a species that spreads its colonies over its habitat looks for
         // their anchors along a stride of that order; 0 keeps the pool as it is.
         if sc.founder_spread > 0.0 {
             pool = spread_order(&pool, want, patch_size, sc.founder_spread);
         }
         let wood_max = sc.wood_max;
-        for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
-            .into_iter()
-            .enumerate()
-        {
+        // STONECUSHION-2: a face refused here is replaced by the colony's next face
+        // (`place_colonies`), so the species gets the `want` founders it asked for.
+        let mut placed = 0usize;
+        place_colonies(&pool, want, patch_size, spacing, wrap, rise, |site| {
             // The light may have gone since the pool was built: a crown placed two
             // founders ago can shade this one out.
             let Some(&k) = first_sites.get(&site) else {
-                continue;
+                return false;
             };
             if sky[k] < sc.establish_light_min || adult_light_cover(&sc, sky[k]) < 1.0 {
-                continue;
+                return false;
             }
-            let wood = fractions[i % fractions.len()] * wood_max;
-            if flora.apply(
+            let wood = fractions[placed % fractions.len()] * wood_max;
+            if !flora.apply(
                 world,
                 FloraCommand::SeedOnFace {
                     site,
@@ -1220,21 +1226,24 @@ pub(crate) fn seed_pre_rolled_reserved(
                     wood,
                 },
             ) {
-                taken.push(site);
-                seeded.stands += 1;
-                seeded.stands_by_species[species.index()] += 1;
-                shade_under(
-                    sites,
-                    &mut sky,
-                    site,
-                    &sc,
-                    wood,
-                    wrap,
-                    voxel_m,
-                    founding.founder_canopy_shade,
-                );
+                return false;
             }
-        }
+            placed += 1;
+            taken.push(site);
+            seeded.stands += 1;
+            seeded.stands_by_species[species.index()] += 1;
+            shade_under(
+                sites,
+                &mut sky,
+                site,
+                &sc,
+                wood,
+                wrap,
+                voxel_m,
+                founding.founder_canopy_shade,
+            );
+            true
+        });
     }
 
     // The decomposer grove: a log first, then the fungus that eats it. A fresh world has
@@ -3944,21 +3953,47 @@ fn colonies(
     wrap: cubarium_voxel::Wrap,
     rise: u32,
 ) -> Vec<Site> {
+    let mut out: Vec<Site> = Vec::with_capacity(want.min(pool.len()));
+    place_colonies(pool, want, patch_size, spacing, wrap, rise, |site| {
+        out.push(site);
+        true
+    });
+    out
+}
+
+/// **Founding places what a species asks for** (STONECUSHION-2, Wrysk 2026-12-08: founder
+/// shade fixed for every ground cover). [`colonies`]' walk, offering each face to `place`
+/// as it is reached: a face `place` refuses (a crown placed earlier in this founding has
+/// shaded it under the species' light floor, or the flora layer would not seed it) does
+/// not count against the colony, and the walk goes on through it to the next face, so a
+/// colony still gets `patch_size` founders and the species `want`, while the habitat
+/// lasts. Before, the list was fixed first and a refused face was simply lost (turf asked
+/// for 242 founders on the rocky terrarium and got 92). With `place` accepting every face
+/// this is exactly [`colonies`]. Returns how many were placed.
+fn place_colonies(
+    pool: &[Site],
+    want: usize,
+    patch_size: usize,
+    spacing: u32,
+    wrap: cubarium_voxel::Wrap,
+    rise: u32,
+    mut place: impl FnMut(Site) -> bool,
+) -> usize {
     let _profile = cubarium_voxel::profile::founding::span("colonies");
     let width = wrap.width;
     let count = want.min(pool.len());
     if count == 0 {
-        return Vec::new();
+        return 0;
     }
     let mut columns: FxHashMap<(u32, u32), Vec<usize>> = FxHashMap::default();
     for (i, site) in pool.iter().enumerate() {
         columns.entry((site.x, site.z)).or_default().push(i);
     }
-    let mut out: Vec<Site> = Vec::with_capacity(count);
+    let mut placed = 0usize;
     let mut anchors: Vec<Site> = Vec::new();
     let mut taken = vec![false; pool.len()];
     for (i, &anchor) in pool.iter().enumerate() {
-        if out.len() >= count {
+        if placed >= count {
             break;
         }
         if taken[i]
@@ -3974,10 +4009,13 @@ fn colonies(
         let mut grown = 0;
         taken[i] = true;
         while let Some(k) = queue.pop() {
-            out.push(pool[k]);
-            grown += 1;
-            if grown >= patch_size || out.len() >= count {
-                break;
+            // A refused face is passed over, not counted: the walk goes on through it.
+            if place(pool[k]) {
+                placed += 1;
+                grown += 1;
+                if grown >= patch_size || placed >= count {
+                    break;
+                }
             }
             let here = pool[k];
             let mut adjacent = Vec::new();
@@ -3997,7 +4035,7 @@ fn colonies(
             }
         }
     }
-    out
+    placed
 }
 
 #[cfg(test)]
@@ -4035,6 +4073,44 @@ mod tests {
         // Ascending neighbour indices are pushed onto a stack: the last is grown first.
         let pool = [Site { x: 1, y: 2, z: 1 }, Site { x: 0, y: 2, z: 1 }, Site { x: 2, y: 2, z: 1 }];
         assert_eq!(colonies(&pool, 2, 2, 0, cubarium_voxel::Wrap::ring(4, 3), 0), [pool[0], pool[2]]);
+    }
+
+    /// STONECUSHION-2: a face the placement refuses is replaced by the colony walk's next
+    /// face. On a straight shelf x 0..16 where a founder shades its two neighbours (the
+    /// placement refuses a face next to a placed one), worked by hand:
+    /// - one colony of 4: the walk 0, 1, 2, ... places 0, 2, 4, 6;
+    /// - colonies of 2 at spacing 4, 6 wanted: 0, 2 | 4, 6 | 8, 10. The old fixed list,
+    ///   [`colonies`] then the same refusal, was 0, 1 | 4, 5 | 8, 9 and placed 0, 4, 8.
+    /// With nothing refused it is exactly [`colonies`].
+    #[test]
+    fn place_colonies_replaces_a_refused_face_with_the_walks_next() {
+        let pool: Vec<Site> = (0..16).map(|x| Site { x, y: 0, z: 0 }).collect();
+        let wrap = cubarium_voxel::Wrap::ring(100, 1);
+        let shaded = |placed: &[Site], s: Site| placed.iter().any(|p| p.x.abs_diff(s.x) == 1);
+        let run = |want: usize, patch: usize, spacing: u32| {
+            let mut placed: Vec<Site> = Vec::new();
+            let n = place_colonies(&pool, want, patch, spacing, wrap, 0, |s| {
+                if shaded(&placed, s) { return false; }
+                placed.push(s);
+                true
+            });
+            assert_eq!(n, placed.len());
+            placed.iter().map(|s| s.x).collect::<Vec<_>>()
+        };
+        assert_eq!(run(4, 4, 0), [0, 2, 4, 6]);
+        assert_eq!(run(6, 2, 4), [0, 2, 4, 6, 8, 10]);
+        // The old rule on the same shelf: the list fixed first, a refused face lost.
+        let mut old: Vec<Site> = Vec::new();
+        for s in colonies(&pool, 6, 2, 4, wrap, 0) {
+            if !shaded(&old, s) { old.push(s); }
+        }
+        assert_eq!(old.iter().map(|s| s.x).collect::<Vec<_>>(), [0, 4, 8]);
+        // Nothing refused: the same faces in the same order as the fixed list.
+        let mut all = Vec::new();
+        place_colonies(&pool, 6, 2, 4, wrap, 0, |s| { all.push(s); true });
+        assert_eq!(all, colonies(&pool, 6, 2, 4, wrap, 0));
+        // Everything refused: none placed, and the walk ends.
+        assert_eq!(place_colonies(&pool, 6, 2, 4, wrap, 0, |_| false), 0);
     }
 
     #[test]

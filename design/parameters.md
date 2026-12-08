@@ -826,7 +826,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1284 rows)
+**`flora.*`** (1302 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -886,6 +886,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.stress_rate_per_s` | 0.2 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.bloomcrown.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.bloomcrown.establish_saturated_max` | 0.25 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.bloomcrown.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.bloomcrown.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.bloomcrown.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.bloomcrown.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -947,6 +948,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.founder_per_m2` | 0.6 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.bloomcrown.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.bloomcrown.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.bloomcrown.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.bloomcrown.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.bloomcrown.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.bloomcrown.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1016,6 +1018,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.stress_rate_per_s` | 0.01 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.umbrellafrond.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.umbrellafrond.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.umbrellafrond.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.umbrellafrond.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.umbrellafrond.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.umbrellafrond.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1077,6 +1080,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.founder_per_m2` | 0.3 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.umbrellafrond.founder_colony` | 3 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.umbrellafrond.founder_cap` | 100 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.umbrellafrond.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.umbrellafrond.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.umbrellafrond.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.umbrellafrond.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1146,6 +1150,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.stress_rate_per_s` | 0.2 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.springturf.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.springturf.establish_saturated_max` | 0.05 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.springturf.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.springturf.drown_depth_m` | 0.03 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.springturf.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.springturf.hop` | 3 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1207,6 +1212,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.founder_per_m2` | 6.4 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.springturf.founder_colony` | 32 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.springturf.founder_cap` | 2200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.springturf.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.springturf.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.springturf.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.springturf.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1276,10 +1282,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.stonecushion.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.stonecushion.establish_saturated_max` | 0.4 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
-| `flora.stonecushion.drown_depth_m` | 0.02 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
+| `flora.stonecushion.establish_soil_share_max` | 0.3 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
+| `flora.stonecushion.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.stonecushion.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.stonecushion.hop` | 1 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
-| `flora.stonecushion.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
+| `flora.stonecushion.clonal_share` | 0.8 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.stonecushion.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
 | `flora.stonecushion.seed_mass` | 1 | minimum packages | [1, inf) | yes | D | placeholder | seed size and lottery weight |
 | `flora.stonecushion.fellable` | false | role (true / false) | (-inf, inf) |  | N | decision: FELLABLE-FLAG, HUD owner's interim role call, 2026-10-22 | standing stands may receive colony fell orders |
@@ -1335,8 +1342,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.stonecushion.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
 | `flora.stonecushion.founder_per_m2` | 1.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.stonecushion.founder_colony` | 8 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.stonecushion.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.stonecushion.founder_cap` | 350 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.stonecushion.founder_spread` | 1.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.stonecushion.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.stonecushion.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.stonecushion.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1406,6 +1414,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.velvetpad.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.velvetpad.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.velvetpad.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.velvetpad.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.velvetpad.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.velvetpad.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1467,6 +1476,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.founder_per_m2` | 2.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.velvetpad.founder_colony` | 16 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.velvetpad.founder_cap` | 700 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.velvetpad.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.velvetpad.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.velvetpad.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.velvetpad.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1536,6 +1546,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.glowcap.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.glowcap.establish_saturated_max` | 0.5 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.glowcap.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.glowcap.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.glowcap.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.glowcap.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1597,6 +1608,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.founder_per_m2` | 1.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.glowcap.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.glowcap.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.glowcap.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.glowcap.dark_sky_max` | 0.45 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.glowcap.dark_sky_full` | 0.1 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.glowcap.dark_uptake_per_s` | 0.008 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1666,6 +1678,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.stress_rate_per_s` | 0.005 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.vaulttree.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.vaulttree.establish_saturated_max` | 0.2 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.vaulttree.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.vaulttree.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.vaulttree.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.vaulttree.hop` | 4 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1727,6 +1740,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.founder_per_m2` | 0.1 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.vaulttree.founder_colony` | 1 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.vaulttree.founder_cap` | 12 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.vaulttree.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.vaulttree.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.vaulttree.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.vaulttree.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1796,6 +1810,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.lanternberry.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.lanternberry.establish_saturated_max` | 0.5 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.lanternberry.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.lanternberry.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.lanternberry.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.lanternberry.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1857,6 +1872,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.founder_per_m2` | 0.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.lanternberry.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.lanternberry.founder_cap` | 140 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.lanternberry.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.lanternberry.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.lanternberry.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.lanternberry.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1926,6 +1942,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.stress_rate_per_s` | 0.01 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.siphonreed.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.siphonreed.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.siphonreed.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.siphonreed.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.siphonreed.water_depth_min_m` | 0.1 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.siphonreed.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1987,6 +2004,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.founder_per_m2` | 4.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.siphonreed.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.siphonreed.founder_cap` | 160 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.siphonreed.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.siphonreed.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.siphonreed.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.siphonreed.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |

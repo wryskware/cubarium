@@ -418,7 +418,8 @@ fn vine_rows() -> Vec<Row> {
 /// past defaults, so a save holding one loads at today's ([`Row::retired`]).
 /// - Stonecushion, SUCCULENT (2026-12-05): its water, store, light, defence and curing.
 /// - Stonecushion, STONECUSHION-ROCK (2026-12-05): its drowning depth.
-/// - Stonecushion, ROCK-FOUNDERS (2026-12-05): its clonal share.
+/// - Stonecushion, ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): its clonal
+///   share.
 fn retire_species_defaults(species: Species, row: Row) -> Row {
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
@@ -431,10 +432,11 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         // STONECUSHION-ROCK (2026-12-05): its drowning depth. Its thin-soil gate is a new
         // knob (a save without it takes the default by serde), so it has no retired value.
         (Species::Stonecushion, "drown_depth_m") => &[0.02],
-        // ROCK-FOUNDERS (2026-12-05): offsets as well as wind seed. Its founder colony and
-        // spread are read only at founding, which a loaded save is past, so neither is
-        // retired.
-        (Species::Stonecushion, "clonal_share") => &[0.0],
+        // ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): mostly offsets (0.8),
+        // from all wind seed (0, main's old default) and the trial branch's half (0.5).
+        // Its founder colony and spread are read only at founding, which a loaded save is
+        // past, so neither is retired.
+        (Species::Stonecushion, "clonal_share") => &[0.0, 0.5],
         _ => return row,
     };
     row.retired(old)

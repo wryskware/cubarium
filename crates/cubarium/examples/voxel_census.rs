@@ -685,14 +685,22 @@ fn main() {
             seeded.shortfall,
         );
         // ROCK-FOUNDERS: each plant's habitat at founding (faces its gates pass), the part of
-        // it still free on its turn, and the founders placed.
+        // it still free on its turn, the founders it asked for (STONECUSHION-2) and the
+        // founders placed.
         eprintln!(
-            "founding by species (eligible/free/founders): {}",
+            "founding by species (eligible/free/asked/founders): {}",
             cubarium_voxel_flora::Species::ALL
                 .iter()
                 .map(|s| {
                     let i = s.index();
-                    format!("{} {}/{}/{}", s.name(), seeded.eligible_by_species[i], seeded.pool_by_species[i], seeded.stands_by_species[i])
+                    format!(
+                        "{} {}/{}/{}/{}",
+                        s.name(),
+                        seeded.eligible_by_species[i],
+                        seeded.pool_by_species[i],
+                        seeded.asked_by_species[i],
+                        seeded.stands_by_species[i]
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(", ")

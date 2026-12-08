@@ -5,6 +5,10 @@
 //! STONECUSHION-ROCK adds the soil's depth: `thin` where soil is at most 0.3 of the root box's
 //! cells (the stonecushion's thin-soil gate), `deep` above, and the stands whose root-box mean
 //! available water is below 0.5 (`low`).
+//! STONECUSHION-2 adds one `clumps` line: the stonecushion's stands in groups, two stands
+//! in one group when they are within two faces of each other on each axis (the same
+//! support row give or take two): how many groups, how many of them hold two or more
+//! stands, and the group sizes, largest first.
 //!
 //! `cargo run --release -p cubarium-voxel-flora --example cover_sites -- <save dir>...`
 //! (each a directory holding `world.bin` and `flora.bin`, as `voxel_census save=` writes).
@@ -66,6 +70,48 @@ fn main() -> anyhow::Result<()> {
         for ((sp, support, depth, water, sky), (n, cured, fol, low)) in tally {
             println!("{sp} {support} {depth} {water} {sky} {n} {cured} {fol:.4} {low}");
         }
+        let cushions: Vec<_> = flora.view().stands.iter().filter(|s| s.species == Species::Stonecushion).map(|s| s.site).collect();
+        let sizes = clumps(&cushions, |a, b| {
+            let dx = a.x.abs_diff(b.x);
+            let dx = dx.min(c.width - dx);
+            let dz = a.z.abs_diff(b.z);
+            let dz = if wrap.wrap_z { dz.min(c.depth - dz) } else { dz };
+            dx <= 2 && dz <= 2 && a.y.abs_diff(b.y) <= 2
+        });
+        println!(
+            "clumps stonecushion stands {} groups {} of_two_or_more {} sizes {:?}",
+            cushions.len(),
+            sizes.len(),
+            sizes.iter().filter(|&&n| n >= 2).count(),
+            sizes
+        );
     }
     Ok(())
+}
+
+/// Group sizes of `sites` linked by `near` (union-find over every pair), largest first.
+fn clumps<T>(sites: &[T], near: impl Fn(&T, &T) -> bool) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..sites.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..sites.len() {
+        for j in i + 1..sites.len() {
+            if near(&sites[i], &sites[j]) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[a] = b;
+            }
+        }
+    }
+    let mut size = vec![0usize; sites.len()];
+    for i in 0..sites.len() {
+        size[root(&mut parent, i)] += 1;
+    }
+    let mut out: Vec<usize> = size.into_iter().filter(|&n| n > 0).collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out
 }

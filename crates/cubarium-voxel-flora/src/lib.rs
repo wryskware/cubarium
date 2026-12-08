@@ -2824,25 +2824,28 @@ impl SpeciesConfig {
     pub fn stonecushion() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 1.0,
-            // ROCK-FOUNDERS (2026-12-05): single rosettes (was colonies of 8). Its ground is
-            // crack lines and ledge edges, seldom eight touching faces, and in a touching
-            // colony the seeder's shade proxy (`founder_canopy_shade` under a crown 1-1.25
-            // voxels wide) puts each placed cushion's four neighbours below its 0.6 light
-            // floor, so they were dropped: 9 of the 17 founders its habitat asked for on the
-            // terrarium with crests and ledges at 0.5. Single founders sit the founding
-            // spacing apart and every one is placed (17 of 17).
-            founder_colony: 1,
+            // STONECUSHION-2 (Wrysk 2026-12-08, clumps): small clumps of 4 (was colonies of
+            // 8). Its ground is crack lines and ledge edges, two or three faces wide. A
+            // founder's crown (1-1.25 voxels) shades its four neighbours under the founding's
+            // light check, so a clump's rosettes sit corner to corner or a face apart, and 4
+            // of them take some 8 to 12 connected faces, which a ledge holds; 8 need twice
+            // that and run off narrow ledges into strings. The terrarium with crests and
+            // ledges at 0.5 asks for about 17 founders: four or five clumps, a few cushions
+            // for its runners to fill in.
+            founder_colony: 4,
             founder_cap: 350,
             // ROCK-FOUNDERS: its colonies spread evenly over its habitat (was 0, from the
             // front). Its habitat is open rock and thin soil, much of it high crest and
             // ledge, and its founders all went to its lowest ground, among the turf.
             founder_spread: 1.0,
-            // ROCK-FOUNDERS: half its packages leave as offsets, a daughter rosette on a
-            // free neighbouring face its gates pass (was 0, every package a wind seed). A
-            // cushion grows out over its crack and ledge; on the terrarium 98.6 % of its
+            // STONECUSHION-2 (Wrysk 2026-12-08, most spread by runners): 0.8 of its
+            // packages leave as offsets, a daughter rosette on a free neighbouring face its
+            // gates pass (was 0, every package a wind seed; 0.5 on the trial branch). A
+            // cushion grows out over its crack and ledge: on the terrarium 98.6 % of its
             // wind seeds fell on faces it cannot take (another plant's, deep soil, shade),
-            // and a runner is sent only where there is room. The other half still blows.
-            clonal_share: 0.5,
+            // and a runner is sent only where there is room. A fifth still blows, which is
+            // how a new ledge is reached at all.
+            clonal_share: 0.8,
             // SUCCULENT (2026-12-05): open rock's light. 1.0 (was 0.3), the open-ground
             // turf's: full income in open sky, L_eff 0.57 at a sky of 0.4 (was 0.74).
             light_half: 1.0,

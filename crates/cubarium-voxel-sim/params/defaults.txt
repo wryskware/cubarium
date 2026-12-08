@@ -9262,7 +9262,7 @@ flora.stonecushion.burr_retention_mean_m	0.0
 flora.stonecushion.burr_retention_shape	1.0
 flora.stonecushion.cap_flush_dry	0.0
 flora.stonecushion.cap_flush_wet	0.0
-flora.stonecushion.clonal_share	0.5
+flora.stonecushion.clonal_share	0.8
 flora.stonecushion.crown_height_m.*	0.125, 0.1875
 flora.stonecushion.crown_radius_m.*	0.125, 0.15625
 flora.stonecushion.cure_after_s	3600.0
@@ -9301,7 +9301,7 @@ flora.stonecushion.foliage_rate	0.004905236438002297
 flora.stonecushion.foliage_state_below.*	(absent)
 flora.stonecushion.foliage_state_hysteresis	0.05
 flora.stonecushion.founder_cap	350
-flora.stonecushion.founder_colony	1
+flora.stonecushion.founder_colony	4
 flora.stonecushion.founder_per_m2	1.0
 flora.stonecushion.founder_spread	1.0
 flora.stonecushion.fruit_cap	0.0
