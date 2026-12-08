@@ -19,9 +19,9 @@ use cubarium_voxel_fauna::FaunaView;
 use cubarium_voxel_flora::FloraView;
 use serde::{Deserialize, Serialize};
 
-/// The swarms' drawing knobs (`[particles.rimling]`). Presentation only. **The rimling's look
-/// is not chosen** (the owner is choosing from concept pictures): the dot colour is an interim
-/// neutral grey, named as such, and the dot is the sim rimling's own size.
+/// The swarms' drawing knobs (`[particles.rimling]`). Presentation only. The dot size is
+/// Wrysk's (a quarter voxel, 2026-12-08); **the colour is not chosen yet** (Wrysk is choosing
+/// between two concepts): an interim neutral grey, named as such.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RimlingDots {
@@ -38,8 +38,9 @@ pub struct RimlingDots {
     /// World voxels from the eye within which a swarm draws all its dots; beyond, fewer in
     /// proportion (at least one).
     pub full_vox: f32,
-    /// A dot's radius, world voxels: 0.06 is half the sim rimling's 1.5 cm length at the
-    /// 12.5 cm world voxel.
+    /// A dot's radius, world voxels: 0.25 (Wrysk 2026-12-08, "a quarter voxel": the swarm
+    /// reads as a speckle crawling over the plant and a cloud lifting off it), about 6 cm
+    /// across at the 12.5 cm world voxel; the sim rimling's true size is 0.06 (1.5 cm long).
     pub dot_vox: f32,
     /// A flying swarm's dots lie in a ball of this radius, world voxels.
     pub flying_spread_vox: f32,
@@ -56,7 +57,7 @@ impl Default for RimlingDots {
             dots_max: 24,
             budget: 4096,
             full_vox: 64.0,
-            dot_vox: 0.06,
+            dot_vox: 0.25,
             flying_spread_vox: 2.0,
             settled_spread_vox: 3.0,
         }
