@@ -26,3 +26,7 @@ put __GL_SHADER_DISK_CACHE_PATH "$base/nvidia"            # NVIDIA's cache, in b
 put __GL_SHADER_DISK_CACHE_SIZE "$((gb * 1024 * 1024 * 1024))"
 put MESA_SHADER_CACHE_DIR "$base/mesa"                     # RADV (eidolon's card)
 put MESA_SHADER_CACHE_MAX_SIZE "${gb}G"
+# RENDER-FAST: wgpu's pipeline cache (the renderer's own file, `pipeline_cache.rs`) in the same folder,
+# never the app's (~/.cache/cubarium/pipeline-cache, which the app tests used to share and grow).
+mkdir -p "$base/wgpu"
+put CUBARIUM_PIPELINE_CACHE "$base/wgpu"

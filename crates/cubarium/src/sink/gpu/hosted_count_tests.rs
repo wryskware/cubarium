@@ -221,7 +221,13 @@ fn a_count_request_is_answered_once_and_counting_stops_after_its_frame() {
     assert!(loaded.main > 0, "the load's counted frame shaded no texel");
     frame_at(&host, far(80.0));
     frame_at(&host, far(100.0));
-    assert_eq!(held(&host), gpu_part(&loaded), "after the load's counted frame counting stayed on");
+    // RENDER-FAST: the counted frame may be the old world's last one (drawn before the load
+    // swapped the sink in) rather than the new world's first: its counter went with the old
+    // sink, and the new sink's has never counted (all zero; RENDER-PAR's prof/count2.log, one
+    // run in four side by side). Either way counting is off now: two terrain frames drawn
+    // with it on would leave the counter holding neither.
+    let now = held(&host);
+    assert!(now == gpu_part(&loaded) || now == [0; 24], "after the load's counted frame counting stayed on: the counter holds {now:?}, the counted frame {:?}", gpu_part(&loaded));
     assert_eq!(host.free_take_counts(), None, "counts with nobody asking after the load");
     host.set_free(false);
 }

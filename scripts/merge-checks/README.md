@@ -27,7 +27,7 @@ the tests that had not passed run again, on whichever card is open.
 | `-rtx` | `cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets` | CPU; either host | ~5 min |
 | `-release` | `cargo check --workspace --release --lib --bins --examples`: type-checks with `debug_assertions` off, so a `#[cfg(debug_assertions)]` item that release code still names (inside `debug_assert!`) fails, as do release-only warnings | CPU; either host | ~10 min cold |
 | `-godot` | the app's extension built at the commit (the desktop's dedicated worktree, or labd's tree of the commit elsewhere), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | any card on a host with Godot, shared (4 GB VRAM, 10 GB) | ~15-25 min |
-| `-render-KofN` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit, under nextest's `render` profile (several at once, see Device tests), split into N jobs by `nextest --partition hash:K/N` (`--render-shards N`, default 4; 1 gives one `-render` job) | any card each, shared (3 at once and 3.3 GB VRAM for any card; a named card as many as its memory takes, up to 8; 10 GB); only when a renderer path changed | warm: a few minutes a shard (PROVISIONAL, see RENDER-PAR's measurement); a cold driver cache (a new machine, a shader every pipeline includes) costs tens of seconds a test. Before RENDER-PAR: 33-51 min a shard on the laptop cards, ~85 min for the whole suite on the 5090 |
+| `-render-KofN` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit, under nextest's `render` profile (several at once, see Device tests), split into N jobs by `nextest --partition hash:K/N` (`--render-shards N`, default 4; 1 gives one `-render` job) | any card each, shared (3 at once and 3.3 GB VRAM for any card; a named card as many as its memory takes, up to 8; 10 GB); only when a renderer path changed | warm: ~10 card minutes for all shards together (RENDER-FAST: a uniform sample of 60 tests took 11 s of the 5090 three at once, extrapolated to ~6-8 min there; slower hosts more); cold driver caches (a shader edit, a host new to a shard's tests) ~58 card minutes (RENDER-PAR, measured). `submit.py` prints both before it submits. Before RENDER-PAR: 33-51 min a shard on the laptop cards, ~85 min for the whole suite on the 5090 |
 | `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | any card, shared (4 GB VRAM, 6 GB); only when a water path changed | ~5-10 min |
 
 The renderer paths are the app and renderer crates, `cubarium-session`, `cubarium-water-gpu`,
@@ -62,6 +62,21 @@ full, so every run compiled cold. A nextest setup script (`scripts/nextest/gpu-s
 gives the tests one cache of their own on each machine, `~/.cache/cubarium-test-shaders` (8 GB cap).
 NVIDIA's cache is kept per card and per test binary name, and tests running side by side each write a
 sibling file, so the first runs after a shader edit or on a new machine are still partly cold.
+
+What a warm device test costs (RENDER-FAST, 2026-12-07, measured): the tests that took 50-140 s in
+RENDER-PAR's "warm" pass take 1-4.5 s alone on a warm 5090. Their long times were cold compiles: a hash
+shard landing on a host that had never run its tests, a sibling cache that had not seen them (8 siblings
+after 8-at-once runs, each holding a different subset), or another card. Warm, a core test builds about
+380 pipelines, and the time is our CPU per pipeline: naga 45 % (WGSL parsing alone 20 %), the driver's
+cache lookups 20 %, malloc 15-20 %. So the next large cut is fewer pipelines per test (a test that uses
+one pass still builds the whole render core), not caching.
+
+The setup script also sets `CUBARIUM_PIPELINE_CACHE` to `~/.cache/cubarium-test-shaders/wgpu`: the
+renderer's own wgpu pipeline cache, one file per adapter and driver, which every test process seeds from
+(read-only, so no sibling lottery) and saves to when it grew. The integration tests used to share the
+app's file instead. Saves cannot be merged (wgpu has no vkMergePipelineCaches): a save leaves a newer file
+that holds at least as much, so pipelines from tests that ran side by side can be lost until a later test
+saves them again.
 
 ## Not covered
 
