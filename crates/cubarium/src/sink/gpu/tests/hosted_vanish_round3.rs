@@ -233,7 +233,11 @@ fn darken(live: &mut Live, face: Face) {
 }
 
 fn ripe(live: &mut Live, x: i64) {
-    let mut cfg = FloraConfig::default();
+    ripe_with(live, x, FloraConfig::default());
+}
+
+/// A ripe bloomcrown at `x` on `cfg`'s plant library ([`ripe`]'s, on another voxel size).
+fn ripe_with(live: &mut Live, x: i64, mut cfg: FloraConfig) {
     cfg.founder_wood_fractions = [1.0; 5];
     let sc = cfg.species_mut(Species::Bloomcrown);
     sc.pollination_floor = 1.0;
@@ -500,12 +504,28 @@ fn vanish_device_ripe_fine_plant_draws_from_the_first_frame() {
     let mut d = driver(true, false);
     // The close fine model is the subject: without it the renderer draws the bloomcrown
     // without it, fine on and off are the same picture, and nothing here can be checked
-    // (EDITOR-VANISH-FIX5). It is a tracked game file (assets/fine-models), so a missing one
-    // is a failure, not a skip.
-    let models = crate::manifest_dir().join("../..").join(&d.host.shared.cfg.render.fine.models_dir);
-    assert!(models.join("bloomcrown.fvx").exists(), "no fine bloomcrown model in {} (a tracked game file)", models.display());
+    // (EDITOR-VANISH-FIX5). It is a tracked game file, so a missing one is a failure, not a
+    // skip. FINE-PLANTS-9: the fine plants' models (assets/voxel-models/fine, one file a
+    // species) are baked for 125 mm voxels, and a world of another size draws its plants
+    // coarse: the plot is a 125 mm one, its bloomcrown of that size's plant library.
+    let models = d.host.shared.cfg.render.fine.plants_dir.clone();
+    assert!(models.join("bloomcrown.fvp").exists(), "no fine bloomcrown models in {} (a tracked game file)", models.display());
     let mut live = plot(false);
-    ripe(&mut live, 10);
+    // The plot's ground (`Live::new`'s three layers) on 125 mm voxels, at the plot's tick.
+    let mut world = World::empty(cubarium_voxel::Config { voxel_m: 0.125, ..live.world.config().clone() });
+    let c = world.config().clone();
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            for (y, material) in [(0, Material::Bedrock), (1, Material::Rock), (2, Material::Soil)] {
+                world.apply(Command::SetMaterial { x: x.into(), y, z, material });
+            }
+        }
+    }
+    while world.tick() < live.world.tick() {
+        world.advance_tick();
+    }
+    live.world = world;
+    ripe_with(&mut live, 10, FloraConfig::for_voxel_size(0.125));
     let cam = CoreCamera::orthographic([10.5, 4.0, 5.5], 0.0, 22.0, 7.0);
     let fresh = first(&mut d, &live, cam);
     let paused = version(&mut d, &live, false, seconds(&live));

@@ -210,6 +210,7 @@ impl PlantWhy {
 /// `rcPlantVis` as today.
 const VIS_BODY: &str = "fn rcPlantVis(in: PlantV) -> @location(0) vec2<u32> {
     rcSetup();
+    if (plantHandedOver(in.position.xy, in.vId >> 3u)) { discard; }
     var out: vec2<u32>;
     var holeFree = false;
     if (!plantVisOf(in, &out, &holeFree)) { discard; }

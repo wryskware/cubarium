@@ -452,9 +452,12 @@ pub fn total_foliage_fraction(stand: &Stand, sc: &cubarium_voxel_flora::SpeciesC
 mod delta;
 pub(crate) use delta::{StyleId, vine_key};
 
-/// A glowcap at or below this wood is a button, which the dossier draws without its lip
-/// (D1: "button | wood ≤ 0.02").
-const GLOWCAP_BUTTON_WOOD: f64 = 0.02;
+/// A glowcap at or below this share of its species' `wood_max` (a bare face's colony) is a
+/// button, which the dossier draws without its lip (D1: "button | wood ≤ 0.02", written when
+/// a bare face's colony held 0.1). FINE-PLANTS-7: a share, not D1's number: ECO-C1's units
+/// (2026-12-02) made that colony 0.00156 kg and its ceiling 0.0156, so every glowcap stayed
+/// a button under 0.02 and no lip was ever lit.
+const GLOWCAP_BUTTON_SHARE: f64 = 0.2;
 
 /// No style yet (and the one index a style never takes).
 const NO_STYLE: u16 = u16::MAX;
@@ -671,10 +674,10 @@ pub(crate) fn model_inputs_of(flora: FloraView<'_>, stand: &Stand, emission: boo
     let ripe = cubarium_session::view_state::ripeness(stand, sc);
     let fruit = stand.species == Species::Lanternberry;
     // A glowcap's lip by its colony state (D1): none on a button (wood at most
-    // 0.02), full once the parcel holds half a package, half while fruiting between.
+    // [`GLOWCAP_BUTTON_SHARE`] of `wood_max`), full once the parcel holds half a package, half while fruiting between.
     // The model keeps no peak, so a spent colony reads as fruiting.
     let lip = if emission && stand.species == Species::Glowcap {
-        if stand.wood <= GLOWCAP_BUTTON_WOOD {
+        if stand.wood <= GLOWCAP_BUTTON_SHARE * sc.wood_max {
             colours::Lip::None
         } else if ripe >= model::RIPE_AT {
             colours::Lip::Ripe
@@ -3139,3 +3142,36 @@ mod pick_tests;
 #[cfg(test)]
 #[path = "stand_vine_independent_tests.rs"]
 mod vine_independent_tests;
+
+/// FINE-PLANTS-7: a glowcap's lip by its colony's wood, in today's units.
+#[cfg(test)]
+mod glowcap_lip_tests {
+    use super::*;
+    use cubarium_voxel::{Command as VoxelCommand, Config, Material, World};
+    use cubarium_voxel_flora::{Command, Flora, FloraConfig};
+
+    /// A grown colony (its species' `wood_max`) with a full parcel draws its lip ripe; a
+    /// young one (a tenth of it) is a button without one; with emission off none has one.
+    #[test]
+    fn a_grown_glowcap_has_a_lip_and_a_button_has_none() {
+        let mut world = World::empty(Config { width: 8, height: 8, depth: 8, ..Config::default() });
+        for z in 0..8 {
+            for x in 0..8 {
+                world.apply(VoxelCommand::SetMaterial { x, y: 0, z, material: Material::Soil });
+            }
+        }
+        let mut flora = Flora::new(FloraConfig::default());
+        let sc = flora.config().species(Species::Glowcap).clone();
+        assert!(flora.apply(&world, Command::Seed { x: 4, z: 4, species: Species::Glowcap, wood: sc.wood_max }));
+        let stand = *flora.view().stands.first().expect("the seeded glowcap");
+        let lip = |wood: f64, parcel: f64, emission: bool| {
+            let s = Stand { wood, parcel, ..stand };
+            model_inputs_of(flora.view(), &s, emission, None).lip
+        };
+        let full = sc.propagule_package();
+        assert_eq!(lip(sc.wood_max, full, true), colours::Lip::Ripe);
+        assert_eq!(lip(0.1 * sc.wood_max, full, true), colours::Lip::None);
+        assert_eq!(lip(sc.wood_max, full, false), colours::Lip::None);
+        assert_eq!(lip(sc.wood_max, 0.0, true), colours::Lip::Fruiting);
+    }
+}

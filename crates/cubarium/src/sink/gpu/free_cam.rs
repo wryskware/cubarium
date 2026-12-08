@@ -1837,7 +1837,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             rows.copy_into(&mut rgba);
             out = Some((rgba, times));
         })?;
-        let (rgba, times) = out.context("the free frame was not read back")?;
+        let (rgba, times) = out.with_context(|| format!("the free frame was not read back ({sub:?})"))?;
         Ok(FreeFrame {
             rgba,
             size,

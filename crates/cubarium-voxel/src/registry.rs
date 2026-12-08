@@ -1774,6 +1774,26 @@ pub struct FineConfig {
     /// The folder of the fine plant model (`bloomcrown.fvx`), relative to the checkout's root:
     /// a tracked game folder (`assets/fine-models`).
     pub models_dir: std::path::PathBuf,
+    /// FINE-PLANTS: the plants drawn on the fine pass, by species name, at every size step,
+    /// variant and foliage state (`scripts/blender/bake_fine_models.py --plants`).
+    pub plants: Vec<String>,
+    /// FINE-PLANTS: the directory of their models, one file a species (`<species>.fvp`, each
+    /// model `s<step>-v<variant>-k<state>` in it; `scripts/blender/fine_pack.py`).
+    pub plants_dir: std::path::PathBuf,
+    /// FINE-PLANTS: model slots the fine pass keeps for plants (each model a plant shows, or a
+    /// change it plays, takes one while in use; past them a plant keeps its coarse model).
+    pub plant_slots: u32,
+    /// FINE-PLANTS: megabytes of built plant models kept in memory for reuse.
+    pub plant_cache_mb: u32,
+    /// FINE-PLANTS: threads that build plant models off the frame.
+    pub plant_build_threads: u32,
+    /// FINE-PLANTS-2: megabytes of plant models put on the device a frame (at least one model
+    /// a frame; a world's first list and a pass set afresh put every model they need at once).
+    pub plant_put_mb: f32,
+    /// FINE-PLANTS-2: seconds a world's first plant list may take to build its models on every
+    /// core before it is first drawn (so no plant switches from coarse to fine once shown); the
+    /// models past it are built off the frame and switch when they land.
+    pub plant_first_build_s: f32,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
     /// load) keeps its static fine model when it has one, else its coarse figure.
@@ -1814,6 +1834,13 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "assets/fine-models".into(),
+            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
+            plants_dir: "assets/voxel-models/fine".into(),
+            plant_slots: 768,
+            plant_cache_mb: 768,
+            plant_build_threads: 2,
+            plant_put_mb: 4.0,
+            plant_first_build_s: 10.0,
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -2146,6 +2173,11 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.detail", "mode (normal, fine)", Range::any(), "which on-screen fine voxel size: normal_px or fine_px"),
         Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
+        Row::new("render.fine.plant_slots", "models", Range::at_least(1.0), "fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model)"),
+        Row::new("render.fine.plant_cache_mb", "MB", Range::nonneg(), "fine plants: built plant models kept in memory for reuse"),
+        Row::new("render.fine.plant_build_threads", "threads", Range::at_least(1.0), "fine plants: threads building plant models off the frame"),
+        Row::new("render.fine.plant_put_mb", "MB a frame", Range::nonneg(), "fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs)"),
+        Row::new("render.fine.plant_first_build_s", "s", Range::nonneg(), "fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
         Row::new("render.fine.rigs.*.scale", "x rig size", Range::positive(), "a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model"),

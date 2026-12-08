@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::*;
 use super::cover_put_indep::block;
 use crate::fine::{LodLook, Model};
-use crate::wgpu_backend::render_core::fine::{FinePick, FineStats};
+use crate::wgpu_backend::render_core::fine::{FinePass, FinePick, FineStats};
 use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
 
 fn brick(key: u64, model: usize, x: f32, z: f32, layered: bool) -> FineInstance {
@@ -64,8 +64,15 @@ fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView) -> (Drawn, u32) {
     // The model buffers' bytes follow the arena's history (a put model keeps its room), not
     // what is drawn.
     // And the bytes uploaded follow what the device held before (a pass uploads what differs).
-    let stats = FineStats { model_bytes: 0, upload_bytes: 0, ..f.stats };
+    // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
+    let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
     (Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }, f.cpu.cover_walked)
+}
+
+/// FINE-PLANTS-6: `d` with its entries' arena slots zeroed (a put model lands wherever there is
+/// room; a fresh pass packs it), for comparing with a fresh pass.
+fn addressless(d: Drawn) -> Drawn {
+    Drawn { entries: FinePass::addressless(&d.entries), ..d }
 }
 
 /// Each view's frame after a first (which settles every brick's model), and the bricks the
@@ -134,7 +141,7 @@ fn a_bricks_kept_row_is_made_again_only_when_it_or_its_model_changes() {
     frame(&rig, &mut core, &views[1]);
     assert_eq!(made(&core), 1, "the moved brick's row alone");
     let (got, _) = frame(&rig, &mut core, &views[2]);
-    assert_eq!(got, fresh(ms.clone(), list.clone(), &views[2]), "draws as a fresh pass after the move");
+    assert_eq!(addressless(got), addressless(fresh(ms.clone(), list.clone(), &views[2])), "draws as a fresh pass after the move");
     // One model put in place: the rows of the bricks on it.
     ms[1] = block(&[[0.9, 0.2, 0.2]], 3);
     assert!(core.put_fine_model(&rig.gpu, 1, ms[1].clone()).unwrap());
@@ -148,6 +155,6 @@ fn a_bricks_kept_row_is_made_again_only_when_it_or_its_model_changes() {
     frame(&rig, &mut core, &views[3]);
     assert_eq!(made(&core) as usize, list.len(), "a list of another length makes every row");
     let (got, _) = frame(&rig, &mut core, &views[4]);
-    assert_eq!(got, fresh(ms, list, &views[4]), "draws as a fresh pass");
+    assert_eq!(addressless(got), addressless(fresh(ms, list, &views[4])), "draws as a fresh pass");
     rig.no_errors();
 }

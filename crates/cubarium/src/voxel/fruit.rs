@@ -226,9 +226,10 @@ impl Shape {
 }
 
 /// The pod's offset height: the cell on the axis just above the trunk's top (the crown's
-/// core), or the lowest axis cell when the model has no trunk there.
-fn pod_y(cells: &[ModelCell]) -> i32 {
-    let axis = || cells.iter().filter(|m| m.offset[0] == 0 && m.offset[2] == 0);
+/// core), or the lowest axis cell when the model has no trunk there. The axis is the root's
+/// world voxel column (`per` model cells across: 1 a coarse model, 16 a fine one at 125 mm / 16).
+fn pod_y(cells: &[ModelCell], per: i32) -> i32 {
+    let axis = || cells.iter().filter(|m| m.offset[0].div_euclid(per) == 0 && m.offset[2].div_euclid(per) == 0);
     match axis().filter(|m| m.tag == Tag::Trunk).map(|m| m.offset[1]).max() {
         Some(top) => top + 1,
         None => axis().map(|m| m.offset[1]).min().unwrap_or(0),
@@ -257,8 +258,27 @@ fn pod_y(cells: &[ModelCell]) -> i32 {
 /// Plates alternate two materials (0 and 1) by the parity of their offset, which a quarter
 /// turn keeps; the colours ignore it. Offsets are unturned, as the model's are.
 pub fn dress(cells: &[ModelCell], draw: FruitDraw, voxel_m: f64) -> Dressed {
+    dress_at(cells, draw, voxel_m, 1)
+}
+
+/// **FINE-PLANTS-3: [`dress`] for a fine model**, `per` of its cells along a world voxel's
+/// edge (its offsets from the root world voxel's corner, the axis through that voxel's middle).
+/// The fruit's size is in metres, so the same; it stands on the axis over the fine stem's top
+/// (the coarse rule found no trunk on the cell column at offset 0, so put the fruit on the
+/// ground and folded the whole crown down to it). A petal falls with its world voxel (the
+/// coarse petal it is part of: [`model::keep_threshold`] of that voxel), so the fine petals of
+/// one coarse petal go together. Each plate is a world voxel of the fruit, as a coarse plate;
+/// the fine cells along a plate's low faces are its **seam** (material 1, the rest 0), which
+/// the fine palette paints the seam colour and lights ripe (the coarse glyph's marked rows).
+pub fn dress_fine(cells: &[ModelCell], draw: FruitDraw, voxel_m: f64, per: u16) -> Dressed {
+    dress_at(cells, draw, voxel_m, i32::from(per.max(1)))
+}
+
+fn dress_at(cells: &[ModelCell], draw: FruitDraw, voxel_m: f64, per: i32) -> Dressed {
     let vm = if voxel_m > 0.0 { voxel_m } else { 0.125 };
-    let pod = pod_y(cells);
+    let pod = pod_y(cells, per);
+    // The axis in cell-middle coordinates: 0 on a coarse model, 7.5 on a fine one of 16.
+    let c = f64::from(per - 1) * 0.5;
     let k = draw.scale();
     let shape = Shape {
         base_y: f64::from(pod) - 0.5,
@@ -266,42 +286,42 @@ pub fn dress(cells: &[ModelCell], draw: FruitDraw, voxel_m: f64) -> Dressed {
         h: FRUIT_HEIGHT_M * k / vm,
     };
     let size = if draw.fruit { draw.size() } else { -1.0 };
-    let reach = shape.r.ceil() as i32;
+    let (lo, hi) = ((c - shape.r).floor() as i32, (c + shape.r).ceil() as i32);
     let rows = shape.h.ceil().max(1.0) as i32;
-    let mut plates = Vec::new();
+    let mut out: Vec<ModelCell> = Vec::new();
     for dy in pod..pod + rows {
-        for dz in -reach..=reach {
-            for dx in -reach..=reach {
+        for dz in lo..=hi {
+            for dx in lo..=hi {
                 let shows = shape
-                    .gauge(f64::from(pod), f64::from(dx), f64::from(dy), f64::from(dz))
+                    .gauge(f64::from(pod), f64::from(dx) - c, f64::from(dy), f64::from(dz) - c)
                     .is_some_and(|g| g <= size);
                 if shows {
-                    plates.push([dx, dy, dz]);
+                    let offset = [dx, dy, dz];
+                    let material = if per == 1 {
+                        ((offset[0] + offset[1] + offset[2]).rem_euclid(2)) as u8
+                    } else {
+                        u8::from(dx.rem_euclid(per) == 0 || dz.rem_euclid(per) == 0 || (dy - pod).rem_euclid(per) == 0)
+                    };
+                    out.push(ModelCell { offset, material, tag: Tag::Fruit });
                 }
             }
         }
     }
-    let mut out: Vec<ModelCell> = plates
-        .iter()
-        .map(|&offset| ModelCell {
-            offset,
-            material: ((offset[0] + offset[1] + offset[2]).rem_euclid(2)) as u8,
-            tag: Tag::Fruit,
-        })
-        .collect();
+    let mut taken: rustc_hash::FxHashSet<[i32; 3]> = out.iter().map(|m| m.offset).collect();
     let fold = draw.fold();
     let widest = shape.r * shape.r;
     for m in cells {
         let mut offset = m.offset;
         if matches!(m.tag, Tag::Foliage(_)) && offset[1] > pod {
-            let out_r = f64::from(offset[0] * offset[0] + offset[2] * offset[2]);
-            if out_r > widest && model::keep_threshold(0, m.offset, FALL_LAYER) < fold {
+            let (x, z) = (f64::from(offset[0]) - c, f64::from(offset[2]) - c);
+            let world = offset.map(|v| v.div_euclid(per));
+            if x * x + z * z > widest && model::keep_threshold(0, world, FALL_LAYER) < fold {
                 continue;
             }
             let h = f64::from(offset[1] - pod);
             offset[1] = pod + (h * (1.0 - FOLD * fold) + 0.5).floor() as i32;
         }
-        if out.iter().any(|c| c.offset == offset) {
+        if !taken.insert(offset) {
             continue;
         }
         out.push(ModelCell { offset, ..*m });
@@ -440,5 +460,35 @@ mod tests {
             }
             last = Some(tips);
         }
+    }
+
+    /// FINE-PLANTS-3: a fine model's fruit stands on its axis over the stem, not on the ground.
+    #[test]
+    fn a_fine_models_fruit_stands_on_the_axis_over_the_stem() {
+        let per = 16;
+        let mut cells: Vec<ModelCell> = Vec::new();
+        // A stem 8 fine cells across the root voxel's middle (4..12), 80 high; a crown over it.
+        for y in 0..80 {
+            for x in 4..12 {
+                for z in 4..12 {
+                    cells.push(cell([x, y, z], Tag::Trunk));
+                }
+            }
+        }
+        for y in 78..100 {
+            for x in -8..24 {
+                cells.push(cell([x, y, 7], Tag::Foliage(1)));
+            }
+        }
+        let d = dress_fine(&cells, draw(CropStage::Ripe, 1.0), 0.125 / 16.0, per);
+        let p = plates(&d);
+        assert_eq!(d.base, 80, "the pod is the row over the stem's top");
+        assert!(p.iter().all(|c| c[1] >= 80), "no plate below the pod");
+        let (lo, hi) = (p.iter().map(|c| c[0]).min().unwrap(), p.iter().map(|c| c[0]).max().unwrap());
+        assert_eq!(lo + hi, 15, "centred on the axis (7.5): {lo}..{hi}");
+        assert!(hi - lo > 16, "about the coarse fruit's width: {lo}..{hi}");
+        assert!(d.cells.iter().any(|m| m.tag == Tag::Fruit && m.material == 1), "plates have seams");
+        assert!(d.cells.iter().any(|m| m.tag == Tag::Fruit && m.material == 0), "and bodies");
+        assert_eq!(d.cells.iter().filter(|m| m.tag == Tag::Trunk).count(), 80 * 64, "the stem is kept");
     }
 }

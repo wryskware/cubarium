@@ -322,6 +322,11 @@ fn bricks_reach_the_fine_pass_after_the_animals_and_a_late_building_library_keep
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     sink.set_fine_enabled(true);
     sink.fine_config.models_dir = root.join(&sink.fine_config.models_dir);
+    // FINE-PLANTS-9: the head the bricks follow is the animals' models and then the fine
+    // plants' slots (`prepare_fine`); the plants' models are baked for 125 mm voxels, so the
+    // fine pass takes this world's as 125 mm to load them (the cover bricks never read it).
+    sink.fine_config.plants_dir = root.join(&sink.fine_config.plants_dir);
+    sink.fine_voxel_m = 0.125;
     // The static fine models only: with the rigs loaded the test process dies of SIGSEGV
     // at exit, cover looks on or off (a teardown fault outside this branch's change).
     sink.fine_config.rigs.clear();
@@ -358,7 +363,7 @@ fn bricks_reach_the_fine_pass_after_the_animals_and_a_late_building_library_keep
         && s.cover_scene.owed() == 0;
     assert!(frames_until(&mut sink, 400, |s| in_pass(s, 4)), "the bricks never reached the fine pass");
     let head = animals(&sink);
-    assert!(head > 0, "the animals' fine models loaded (assets/fine-models), so the bricks follow something");
+    assert!(head > 0, "the fine plants' slots are in (assets/voxel-models/fine), so the bricks follow something");
     assert_bricks_drawn(&sink, head, &want, "before the buildings");
 
     // The building library arrives after the bricks, with one store standing.

@@ -486,7 +486,13 @@ fn present_wakes_for_a_prepared_snapshot_a_whole_mesh_and_a_camera_switch() {
     let before = bell.count();
     host.shared.pack_snapshot(&mut snap, &mut None);
     assert_ne!(bell.count(), before, "new snapshot available");
-    host.shared.prep_ctx.lock().unwrap().whole_asked += 1;
+    {
+        // FINE-PLANTS-9: an ask names its world, here the pack side's (the presenter's
+        // `adopt_ready` sets both).
+        let mut ctx = host.shared.prep_ctx.lock().unwrap();
+        ctx.whole_asked += 1;
+        ctx.generation = 1;
+    }
     let before = bell.count();
     host.shared.whole_chore();
     assert_ne!(bell.count(), before, "requested whole mesh available");

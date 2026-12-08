@@ -151,6 +151,8 @@ pub struct PlantSlot {
     /// Its root cell (the stand's drawn site, one up), and its highest cell over the root.
     pub root: [i64; 3],
     pub top: i64,
+    /// FINE-PLANTS: what its fine model draws (a fed world's plant of a fine species).
+    pub fine: Option<crate::voxel::fine_plants::FineDraw>,
 }
 
 fn bit(bits: &[u64], i: u32) -> bool {
@@ -254,7 +256,7 @@ impl PlantTracker {
             .iter()
             .enumerate()
             .skip(1)
-            .map(|(k, p)| PlantSlot { stand: p.stand, species: p.species, plant: k as u32, root: p.root, top: p.top })
+            .map(|(k, p)| PlantSlot { stand: p.stand, species: p.species, plant: k as u32, root: p.root, top: p.top, fine: None })
             .collect()
     }
 

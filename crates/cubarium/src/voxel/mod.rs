@@ -54,6 +54,7 @@ pub mod live_option;
 pub mod colours;
 pub mod figure;
 pub mod fine;
+pub mod fine_plants;
 pub mod buildings;
 pub use cubarium_voxel::registry::{BellwingPerch, FineAnimalDraw, FineConfig, FineDetail, FineRig};
 pub mod fruit;

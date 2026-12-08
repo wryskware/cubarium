@@ -1,6 +1,22 @@
 """FINE-VOXEL trial bake (2026-10-23): today's frondgrazer and bloomcrown, voxelised finer.
 
     blender -b --factory-startup -P scripts/blender/bake_fine_models.py -- --fine-out DIR [--only NAME[,NAME]]
+    blender -b --factory-startup -P scripts/blender/bake_fine_models.py -- --plants --fine-out DIR [--only NAME[,NAME]] [--step N]
+
+FINE-PLANTS (2026-12-07): `--plants` bakes every size step x variant x foliage state of each
+plant in `PLANTS` at 125 mm / 16, the coarse 125 mm bake's models made finer: the same
+builders (`bake_voxel_models.build_plant`), the same steps (`size_steps` at 125 mm, each built
+at its span's middle), the same variants and states and the same voxel rule (`voxelize_parts`,
+`voxelize`'s rule walked part by part). A stripped crown's fallen voxels are the coarse
+cells `fallen_cells` adds, each filled with fine voxels. Writes `DIR/<name>/s<step>-v<variant>-k<state>.fvx`
+(the plant layout below, `kind` 0) and `DIR/<name>/s<step>.json` (what was built). `--step N`
+bakes one step (so a batch runs a process a step).
+
+FINE-PLANTS-7: the game loads nothing from `art/`. The last step installs the bake as the game's
+files, `assets/voxel-models/fine/<name>.fvp` (`fine_pack.py`: one file a species, each model a
+zstd frame of its own): a whole `--plants` bake (no `--step`) does it itself; a batch of
+`--step` processes ends with `python3 scripts/blender/fine_pack.py DIR`. Commit the `.fvp` files
+with the change that needs them.
 
 The same Blender sources and the same voxel rule as `bake_voxel_models.py` (its builders,
 `voxelize` and `voxelize_animal`, imported, not copied), at a finer grid that divides the
@@ -60,6 +76,10 @@ SOURCE = os.path.join(REPO, "assets", "voxel-models", "source.json")
 WORLD_VOX = 0.125
 # The fine grid per model: 125 mm divided by this.
 PER_WORLD = {"frondgrazer": 32, "bloomcrown": 16}
+# FINE-PLANTS: the plants `--plants` bakes, and their grid (125 mm divided by this).
+PLANTS = ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"]
+PLANT_PER_WORLD = 16
+STEP = B.arg("--step")
 
 
 def rig_bones(path):
@@ -163,11 +183,163 @@ def bake_bloomcrown(src):
             "seconds": round(time.time() - t0, 1)}
 
 
+def voxelize_parts(objs, vox, role_of):
+    """{(i, j, k): material}: `bake_voxel_models.voxelize`'s rule, walked part by part over each
+    part's own box (a cell's centre within half a voxel of the part's box) instead of the
+    whole plant's box: the same cells, the nearest part winning and the earliest on a tie (its
+    strict `<` in build order), the accents the same. Far fewer nearest-point queries for a
+    plant of thin parts spread wide (an umbrellafrond's shelves)."""
+    parts, accents = [], []
+    for ob in objs:
+        mat = ob.active_material.name
+        role = role_of(mat)
+        if role is None:
+            continue
+        me = ob.data
+        vs = [v.co.copy() for v in me.vertices]
+        if not vs:
+            continue
+        bvh = B.BakeBVH(vs, me)
+        lo = B.Vector(min(v[k] for v in vs) for k in range(3))
+        hi = B.Vector(max(v[k] for v in vs) for k in range(3))
+        (accents if role == "accent" else parts).append((bvh, lo, hi, mat))
+    half = vox / 2
+    best = {}
+    for order, (bvh, plo, phi, mat) in enumerate(parts):
+        # The cells whose centre (i + 0.5) v lies in [lo - half, hi + half] on each axis.
+        rng = [range(math.ceil((plo[a] - half) / vox - 0.5), math.floor((phi[a] + half) / vox - 0.5) + 1)
+               for a in range(3)]
+        for i in rng[0]:
+            for j in rng[1]:
+                for k in rng[2]:
+                    if k < 0:
+                        continue
+                    c = B.Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
+                    if any(c[a] < plo[a] - half or c[a] > phi[a] + half for a in range(3)):
+                        continue
+                    loc, nor, _, dist = bvh.find_nearest(c)
+                    if loc is None:
+                        continue
+                    d = -1.0 if (c - loc).dot(nor) < 0 else dist
+                    if d > half:
+                        continue
+                    key = (i, j, k)
+                    held = best.get(key)
+                    if held is None or (d, order) < held[:2]:
+                        best[key] = (d, order, mat)
+    cells = {key: v[2] for key, v in best.items()}
+    for bvh, plo, phi, mat in accents:
+        inside = []
+        for i in range(math.floor(plo[0] / vox), math.ceil(phi[0] / vox)):
+            for j in range(math.floor(plo[1] / vox), math.ceil(phi[1] / vox)):
+                for k in range(max(0, math.floor(plo[2] / vox)), math.ceil(phi[2] / vox)):
+                    c = B.Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
+                    loc, nor, _, _ = bvh.find_nearest(c)
+                    if loc is not None and (c - loc).dot(nor) < 0:
+                        inside.append((i, j, k))
+        if not inside:
+            mid = (plo + phi) / 2
+            key = (math.floor(mid[0] / vox), math.floor(mid[1] / vox), math.floor(mid[2] / vox))
+            if key[2] >= 0:
+                inside.append(key)
+        for key in inside:
+            cells[key] = mat
+    return cells
+
+
+def fine_fallen(cells, spec, h, stage, per):
+    """`bake_voxel_models.fallen_cells` at the fine grid: each fallen coarse ground cell (dx,
+    dz) filled with fine voxels of the crown's material and fallen tag, a fine cell the plant
+    already holds left as it is. `cells` as `write_fvx` takes them (x, y up, z)."""
+    if not spec or not spec.get("fallen"):
+        return cells
+    crown = B.plant_tag("foliage", h, h, stage) & 0x0F
+    taken = {(c[0], c[1], c[2]) for c in cells}
+    out = list(cells)
+    mat = B.PALETTE.index("p2")
+    for ci, cj in spec["fallen"]:
+        for x in range(ci * per, (ci + 1) * per):
+            for y in range(per):
+                for z in range(cj * per, (cj + 1) * per):
+                    if (x, y, z) not in taken:
+                        out.append((x, y, z, mat, 0x40 | crown, 0))
+    return out
+
+
+def bake_plant_fine(sp):
+    """FINE-PLANTS: every step (or `--step`'s), variant and state of one plant; returns the
+    steps' metadata."""
+    name = sp["name"]
+    assert not sp.get("lean"), f"{name}: a leaning bake (VAULT-SHAPE scratch) is not a plant here"
+    for st in sp["profile"]:
+        st["wood_fraction_max"] = float(st["wood_fraction_max"])
+    per = PLANT_PER_WORLD
+    vox = WORLD_VOX / per
+    roles = dict(B.PLANT_ROLE)
+    roles.update(B.PLANT_ROLE_BY_SPECIES.get(name, {}))
+
+    def role_of(mat):
+        return roles.get(mat, "foliage")
+
+    table = B.state_table(sp)
+    out_dir = os.path.join(OUT, name)
+    os.makedirs(out_dir, exist_ok=True)
+    metas = []
+    for n, ((kh, kr), t) in enumerate(B.size_steps(sp, WORLD_VOX)):
+        if STEP is not None and n != int(STEP):
+            continue
+        t0 = time.time()
+        prof = sp["profile"]
+        si = B.stage_index(prof, t)
+        stage = prof[si]
+        h = B.dimension(prof, sp["crown_height_m"], t)
+        r = B.dimension(prof, sp["crown_radius_m"], t)
+        counts = []
+        for v in range(B.VARIANTS):
+            per_state = []
+            for k, (_, _, spec) in enumerate(table):
+                for key in ("shelf_fill", "shelves"):  # one per variant, as the coarse bake
+                    if spec and isinstance(spec.get(key), list):
+                        lst = spec[key]
+                        spec = dict(spec, **{key: lst[v % len(lst)]})
+                objs = B.build_plant(name, h, r, si, stage, random.Random(f"{name}:{v}"), WORLD_VOX, spec)
+                raw = voxelize_parts(objs, vox, role_of)
+                cells = []
+                for (i, j, kk), mat in sorted(raw.items(), key=lambda kv: (kv[0][2], kv[0][1], kv[0][0])):
+                    tag = B.plant_tag(role_of(mat), (kk + 0.5) * vox, h, stage)
+                    cells.append((i, kk, j, B.PALETTE.index(mat), tag, 0))
+                cells = fine_fallen(cells, spec if si else None, h, stage, per)
+                write_fvx(os.path.join(out_dir, f"s{n:02}-v{v}-k{k}.fvx"), 0, vox, per, cells, [])
+                per_state.append(len(cells))
+            counts.append(per_state)
+        meta = {"name": name, "step": n, "voxel_m": vox, "per_world": per, "step_key": [kh, kr],
+                "height_m": kh * WORLD_VOX, "radius_m": kr * WORLD_VOX / 2, "stage": si,
+                "built_at": {"t": round(t, 4), "height_m": round(h, 4), "radius_m": round(r, 4)},
+                "states": [[nm, st] for nm, st, _ in table], "cells": counts,
+                "seconds": round(time.time() - t0, 1)}
+        with open(os.path.join(out_dir, f"s{n:02}.json"), "w") as fh:
+            json.dump(meta, fh, indent=1)
+            fh.write("\n")
+        print(f"{name} step {n}: {counts} cells, {meta['seconds']} s", flush=True)
+        metas.append(meta)
+    return metas
+
+
 def main():
     assert OUT, "--fine-out DIR"
     os.makedirs(OUT, exist_ok=True)
     with open(SOURCE) as fh:
         src = json.load(fh, parse_constant=float)
+    if "--plants" in B.ARGS:
+        for name in PLANTS:
+            if ONLY and name not in ONLY:
+                continue
+            bake_plant_fine(next(s for s in src["species"] if s["name"] == name))
+        if STEP is None:
+            import fine_pack  # noqa: E402  (beside this script)
+
+            fine_pack.install(OUT)
+        return
     for name, fn in (("frondgrazer", bake_frondgrazer), ("bloomcrown", bake_bloomcrown)):
         if ONLY and name not in ONLY:
             continue

@@ -249,6 +249,8 @@ pub struct ShapeLib {
     pub keys: KeyLayout,
     pub shapes: Vec<ShapeDef>,
     index: FxHashMap<ShapeKey, u32>,
+    /// FINE-PLANTS: each shape's key, by id (what a fine plant reads its model from).
+    by_id: Vec<ShapeKey>,
     order: GrowOrder,
     /// The dev glyphs' shapes: their rows take the species' glyph colours.
     glyphs: FxHashSet<u32>,
@@ -259,7 +261,7 @@ impl ShapeLib {
     /// state order; ranks by `order`. Fails if a cell lies past the GPU's packing (±511 in
     /// `x` and `z`, ±2047 in `y`).
     pub fn from_models(lib: &ModelLibrary, order: GrowOrder) -> Result<ShapeLib> {
-        let mut out = ShapeLib { keys: KeyLayout::current(), shapes: Vec::new(), index: FxHashMap::default(), order, glyphs: FxHashSet::default() };
+        let mut out = ShapeLib { keys: KeyLayout::current(), shapes: Vec::new(), index: FxHashMap::default(), by_id: Vec::new(), order, glyphs: FxHashSet::default() };
         for &species in Species::ALL.iter() {
             let Some(m) = lib.plant(species) else { continue };
             for (step, st) in m.steps.iter().enumerate() {
@@ -301,13 +303,55 @@ impl ShapeLib {
         }
         let id = self.shapes.len() as u32;
         self.shapes.push(def);
+        self.by_id.push(key.clone());
         self.index.insert(key, id);
         Ok(id)
+    }
+
+    /// FINE-PLANTS: the baked model (species index, step, variant, foliage state) shape `id`
+    /// is drawn from and the fruit dressed on it; FINE-PLANTS-2: for a plant beneath moved in
+    /// front of a trunk (RENDER-UNDER), the plant over it (its baked model, by the same walk) and
+    /// both quarters. `None` for a dev glyph or an id past the library.
+    pub fn fine_shape(&self, mut id: u32) -> Option<FineShape> {
+        let mut fruit = None;
+        let mut under = None;
+        for _ in 0..8 {
+            match self.by_id.get(id as usize)? {
+                ShapeKey::Model { species, step, variant, state } => {
+                    return Some(FineShape { model: (*species, *step, *variant, *state), fruit, under });
+                }
+                ShapeKey::Dressed { base, draw } => {
+                    fruit = fruit.or(Some(*draw));
+                    id = *base;
+                }
+                ShapeKey::Under { base, quarter, over, over_quarter } => {
+                    if under.is_none() {
+                        under = Some((self.fine_shape(*over)?.model, *over_quarter, *quarter));
+                    }
+                    id = *base;
+                }
+                ShapeKey::Glyph(_) => return None,
+            }
+        }
+        None
     }
 
     fn get(&self, key: &ShapeKey) -> Option<u32> {
         self.index.get(key).copied()
     }
+}
+
+/// FINE-PLANTS: what [`ShapeLib::fine_shape`] reads off a shape: its baked model (species index,
+/// step, variant, foliage state), the fruit dressed on it, and for a plant beneath, the baked
+/// model of the plant over it, that plant's quarter and its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FineShape {
+    pub model: (u8, u32, u32, u32),
+    pub fruit: Option<crate::voxel::fruit::FruitDraw>,
+    pub under: Option<((u8, u32, u32, u32), u8, u8)>,
+}
+
+impl ShapeLib {
 
     /// The shape's cells back as model cells (unturned offset, tag, material).
     fn model_cells(&self, id: u32) -> Vec<ModelCell> {
@@ -997,6 +1041,10 @@ pub struct Encoder {
     /// COVER-WIRE-2: `[render.meadow] cover_looks`: the cover bricks draw springturf,
     /// velvetpad and stonecushion, so their stands draw no plant instance here.
     cover_looks: bool,
+    /// FINE-PLANTS: each species' cured colour (`SpeciesConfig::cured_srgb`) as of the last
+    /// version, and the species the fine pass draws (`render.fine.plants`; none with it off).
+    straws: [u32; Species::ALL.len()],
+    fine_species: Vec<Species>,
     fade_s: f64,
     candle: Option<Candle>,
     faces: SpeciesFaces,
@@ -1096,6 +1144,8 @@ impl Encoder {
             tiles: false,
             plants: cfg.plants.clone(),
             cover_looks: cfg.render.meadow.cover_looks,
+            straws: [0; Species::ALL.len()],
+            fine_species: crate::voxel::fine_plants::species_of(&cfg.render.fine),
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
             // once both fades are over, and only then is its slot removed or settled here.
             fade_s: f64::from(life_timing(cfg).window()),
@@ -1241,9 +1291,46 @@ impl Encoder {
                     plant: slot,
                     root: [i64::from(x), i64::from(y), i64::from(z)],
                     top: i64::from(top),
+                    fine: self.fine_draw(r, live.stand.species),
                 })
             })
             .collect()
+    }
+
+    /// FINE-PLANTS: what a stand's fine model draws, read off its record `r` (the shape's
+    /// baked model and fruit, its look, its accent shown and its fills).
+    fn fine_draw(&self, r: &Instance, species: Species) -> Option<crate::voxel::fine_plants::FineDraw> {
+        let fs = self.shapes.fine_shape(r.shape)?;
+        let model = |(sp, step, variant, state): (u8, u32, u32, u32)| -> Option<crate::voxel::fine_plants::Baked> {
+            Some(crate::voxel::fine_plants::Baked {
+                species: Species::ALL.iter().copied().find(|s| s.index() == usize::from(sp))?,
+                step: u16::try_from(step).ok()?,
+                variant: u8::try_from(variant).ok()?,
+                state: u8::try_from(state).ok()?,
+            })
+        };
+        let baked = model(fs.model)?;
+        (baked.species == species).then_some(())?;
+        let under = match fs.under {
+            Some((over, over_quarter, quarter)) => Some(crate::voxel::fine_plants::Under { over: model(over)?, over_quarter, quarter }),
+            None => None,
+        };
+        let thins = lib_has(&self.lib, species).is_some_and(|m| m.state_count() < 2);
+        Some(crate::voxel::fine_plants::FineDraw {
+            shape: crate::voxel::fine_plants::Shape {
+                species,
+                step: baked.step,
+                variant: baked.variant,
+                state: baked.state,
+                fruit: fs.fruit,
+                under,
+            },
+            look: (r.look & 0xFF) as u8,
+            accent: r.accent >= FULL,
+            fill: r.fill,
+            straw: self.straws[species.index()],
+            thins,
+        })
     }
 
     fn fresh_stands(&mut self) {
@@ -1400,6 +1487,9 @@ impl Encoder {
         cover: Option<&Arc<cubarium_voxel_flora::Cover>>,
     ) -> Encoded {
         self.version += 1;
+        for (k, sp) in Species::ALL.iter().enumerate() {
+            self.straws[k] = flora.config.species(*sp).cured_srgb;
+        }
         let tick = view.tick;
         let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
         self.last_tick = Some(tick);

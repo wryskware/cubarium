@@ -2165,8 +2165,9 @@ impl Shared {
         let (pending, wants) = st.sink.sunvis.as_ref().map_or((false, false), |sv| (sv.pending(), sv.wants_world(now)));
         let whole_asked = st.sink.split().map_or(0, |s| s.whole_asked);
         let asked_more = self.prep_ctx.lock().map(|mut c| {
-            let more = whole_asked > c.whole_asked;
-            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, whole_asked };
+            // FINE-PLANTS-9: a new world's asks are counted from none, not from the last world's.
+            let more = whole_asked > if c.generation == st.generation { c.whole_asked } else { 0 };
+            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, whole_asked, generation: st.generation };
             more
         });
         // RB-UNTANGLE-3 (Astra P1.2): whole meshes asked: the pack thread is woken for them
@@ -3461,6 +3462,7 @@ impl Hosted {
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
+        cfg.render.fine.plants_dir = rooted(&cfg.render.fine.plants_dir);
         // SHREDDER-APP: the old form read into the frondgrazer's entry, then every rig rooted.
         cfg.render.fine.rigs = cfg.render.fine.rig_entries();
         cfg.render.fine.rig_dir = None;
@@ -5059,6 +5061,11 @@ impl LoopHook for LiveHook {
                         if let Ok(mut s) = self.shared.pack_side.lock() {
                             *s = Some(side);
                         }
+                        // FINE-PLANTS-9: the presenter may have drawn the new world and asked
+                        // for its whole meshes before its pack side was in (the old side then
+                        // answered nothing, and a paused world posts no snapshot to wake the
+                        // pack again): the pack thread looks at the asks now.
+                        self.shared.lane.poke();
                     }
                     Err(e) => self.shared.fail(e),
                 }

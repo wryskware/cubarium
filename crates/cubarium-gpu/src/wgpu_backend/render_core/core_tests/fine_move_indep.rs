@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use super::*;
 use crate::fine::{Colour, Fill, Grid, LodLook, Model, ModelSpec};
-use crate::wgpu_backend::render_core::fine::{FinePick, FineStats, max_entries};
+use crate::wgpu_backend::render_core::fine::{FinePass, FinePick, FineStats, max_entries};
 use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene, Primary};
 
 /// The floor's top (`Scene::floor`).
 const G: f32 = 2.0;
-/// Bytes of one entry on the device.
-const ENTRY: usize = 128;
+/// Bytes of one entry on the device (FINE-PLANTS: the entry carries a grown plant's words).
+const ENTRY: usize = crate::wgpu_backend::render_core::fine::ENTRY_BYTES as usize;
 
 /// A model of `cells` cells (three to a row along x, rows along z), `levels` levels from
 /// `finest`, one colour.
@@ -68,7 +68,8 @@ fn draw(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: 
     }
     let (pic, _) = core.render(&rig.gpu, &rig.r, view, look, PIC).expect("core frame");
     let f = core.fine.as_ref().unwrap();
-    let stats = FineStats { model_bytes: 0, upload_bytes: 0, ..f.stats };
+    // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
+    let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
     Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }
 }
 
@@ -101,7 +102,8 @@ fn fresh(rig: &Rig, scene: &Scene, models: &[Model], list: &[FineInstance], tile
 /// [`same`] against a fresh pass's first frame, the count of bricks passed over by tile left
 /// out (how the frame was found, not what it draws).
 fn same_as_fresh(got: &Drawn, want: &Drawn, what: &str) {
-    let strip = |d: &Drawn| Drawn { stats: FineStats { passed: 0, ..d.stats }, picks: d.picks.clone(), entries: d.entries.clone(), pic: d.pic.clone() };
+    // FINE-PLANTS-6: and the entries' arena slots (where a put model landed, not what it draws).
+    let strip = |d: &Drawn| Drawn { stats: FineStats { passed: 0, ..d.stats }, picks: d.picks.clone(), entries: FinePass::addressless(&d.entries), pic: d.pic.clone() };
     same(&strip(got), &strip(want), what);
 }
 
