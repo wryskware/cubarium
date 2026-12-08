@@ -6025,7 +6025,8 @@ mod tests {
         let world = plain(24, 6);
         let knob = cubarium_voxel_fauna::FoundingConfig::default().arrival_reserve;
         // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+        // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+        for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
             let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
             install_heuristics(&mut fauna);
             let stores = founder_arrival(&fauna.config().founding);
@@ -6052,7 +6053,8 @@ mod tests {
         let world = plain(24, 6);
         for share in [0.0, 0.5, 1.0] {
             // COLONY C1: the colony is no walker (introduced only anchored, `Fauna::introduce_colony`).
-            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony) {
+            // RS-SEAMS: a counted lineage (the rimling) never arrives as a body.
+            for founder in Founder::ALL.into_iter().filter(|f| *f != Founder::Colony && !FounderPhysiology::frozen(*f).counted()) {
                 let mut config = cubarium_voxel_fauna::FaunaConfig::default();
                 config.founding.arrival_stomach = share;
                 let mut fauna = Fauna::new(config);
