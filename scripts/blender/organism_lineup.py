@@ -437,27 +437,102 @@ def stonecushion(x, y, h, r, layers, i, rng):
             ell((c[0], c[1], c[2] + s[2] * 0.85), (s[0] * 0.18, s[0] * 0.18, s[2] * 0.2), "p2")
 
 
+def plant_loft(rings, mat, name):
+    """Closed rings in world space. Each ring has the same winding and vertex count."""
+    bm = bmesh.new()
+    _closed(bm, [[bm.verts.new(p) for p in ring] for ring in rings])
+    return mk(name, bm, mat)
+
+
+def plant_stroke(points, radii, mat, name, sides=8):
+    """A tapering, closed skin with cross sections normal to the centreline."""
+    points = [Vector(p) for p in points]
+    rings = []
+    # The least aligned global axis makes a stable frame through hooks and bends.
+    ref = min((Vector(a) for a in ((1, 0, 0), (0, 1, 0), (0, 0, 1))),
+              key=lambda a: max(abs(a.dot((q - p).normalized())) for p, q in zip(points, points[1:])))
+    for k, (p, radius) in enumerate(zip(points, radii)):
+        t = (points[min(k + 1, len(points) - 1)] - points[max(0, k - 1)]).normalized()
+        u = t.cross(ref).normalized()
+        v = t.cross(u)
+        rings.append([p + radius * (u * c + v * s) for c, s in ring_dirs(sides)])
+    return plant_loft(rings, mat, name)
+
+
 def glowcap_cap(x, y, z, h, r, scale=1.0, tilt=0.25):
-    """The selected glowcap (glowcap-on-vaulttree.png): a dark violet stalk (detritus),
-    a broad tilted purple cap (violet) with flat dark spots (p0), paler lilac spots
-    (lilac) and magenta speckles near the crown, and a cyan brim and underside (p2).
-    The cap is held to the crown radius."""
-    rc = r * 1.5 * scale
-    cap = Vector((x, y, z + h * 0.62))
-    rot = Matrix.Rotation(tilt, 4, "X")
-    tube([(x, y, z), (x + 0.005, y, z + h * 0.3), (x, y + 0.005, cap.z)], r * 0.36 * scale, r * 0.26 * scale,
-         "detritus", seg=8)
-    d = rc * 0.6
-    revolve(cap, [(rc * 0.98, 0.0), (rc * 0.7, d * 0.55), (0.02, d), (0.02, d * 0.85),
-                  (rc * 0.6, d * 0.35), (rc * 0.94, -0.004)], "violet", seg=20, rot=rot)
-    revolve(cap, [(rc * 0.3, d * 0.05), (rc * 0.99, -0.004), (rc * 1.0, -0.02), (rc * 0.3, d * 0.05 - 0.02)], "p2",
-            seg=20, rot=rot)
-    for (u, v, s, mat) in ((0.3, 0.6, 0.18, "p0"), (-0.4, 0.4, 0.14, "p0"), (0.1, -0.5, 0.15, "p0"),
-                           (-0.5, -0.3, 0.12, "lilac"), (0.55, 0.0, 0.1, "lilac"), (0.35, 0.3, 0.04, "magenta")):
-        rr = math.hypot(u, v) * 0.85
-        zs = d * (1 - rr) if rr > 0.7 else d * (1 - 0.45 * rr / 0.7)  # on the cap's outline
-        p = cap + rot @ Vector((u * rc * 0.85, v * rc * 0.85, zs))
-        ell(p, (s * rc, s * rc, 0.008), mat, rot=rot)
+    """Single mushroom. All heights and widths scale with its crown envelope."""
+    h, r = h * scale, r * scale
+    # In the front view the brim descends to the right and lifts at the near edge.
+    # A low left shoulder and an off-centre summit distinguish it from a straight cone.
+    def surface(q, a):
+        slope = (0.215 + 0.18 * (tilt - 0.25)) * math.cos(a) + 0.105 * math.sin(a)
+        dome = 1 - q ** 1.55
+        wav = 0.016 * math.sin(5*a + 0.3) + 0.009 * math.cos(9*a)
+        return Vector((x + r * (0.085 * dome + q * (1 + wav) * math.cos(a)) * 0.977,
+                       y + r * (0.08 * dome + q * math.sin(a)) * 0.93,
+                       z + h * (0.532 + 0.455 * dome - q * slope + wav * q * 0.31)))
+
+    angles = [math.tau * k / 40 for k in range(40)]
+    def underside(q, a):
+        p = surface(q, a)
+        p.z = surface(1, a).z * q + (z + 0.573*h) * (1-q) - h * (0.034 + 0.037*math.sin(q*math.pi))
+        return p
+
+    # Lay markings first: inside two solids the baker keeps the first material.
+    # Spots follow the cap slope as small raised lenticels, not floating discs.
+    for q, a, width, mat in (
+        (0.45,-1.64,.14,"p0"), (.67,-.85,.12,"p0"), (.58,-2.64,.105,"p0"),
+        (.48,.3,.15,"p0"), (.72,2.2,.13,"p0"), (.34,1.2,.10,"p0"),
+        (.72,-1.10,.13,"lilac"), (.69,-2.13,.095,"lilac"), (.48,2.9,.12,"lilac"),
+        (.66,.72,.095,"lilac"), (.54,1.75,.08,"lilac"),
+        (.18,-.62,.079,"magenta"), (.25,-2.48,.064,"magenta"), (.32,.8,.061,"magenta"),
+        (.43,-.79,.045,"magenta"), (.31,2.31,.05,"magenta")):
+        c = surface(q, a)
+        u = (surface(q+.01, a) - surface(q-.01, a)).normalized()
+        v = (surface(q, a+.01) - surface(q, a-.01)).normalized()
+        n = u.cross(v).normalized()
+        v = n.cross(u)
+        rings = []
+        for off, radius in ((-.085,.48),(-.025,1),(.052,.85),(.080,.25)):
+            rings.append([c + r * off * n + r * width * radius * (1.15*ca*u + sa*v)
+                          for ca, sa in ring_dirs(10)])
+        plant_loft(rings, mat, "pileus-spot")
+
+    plant_loft([[surface(q, a) for a in angles] for q in (.018,.17,.36,.57,.76,.92,.985)]
+               + [[surface(.985, a) - Vector((0,0,.025*h)) for a in angles],
+                  [underside(.16,a) + Vector((0,0,.027*h)) for a in angles]], "violet", "pileus")
+    plant_loft([[surface(.949, a) for a in angles], [surface(1, a) for a in angles],
+                [underside(1, a) for a in angles], [underside(.88, a) for a in angles],
+                [underside(.14, a) for a in angles]], "p2", "luminous-brim")
+    for k in range(11):
+        a = math.tau * k / 11
+        qs = (.20,.40,.64,.91)
+        path = [underside(q, a + .23*(1-q)) - Vector((0,0,h*.021)) for q in qs]
+        plant_stroke(path, [r*w for w in (.029,.049,.057,.025)], "p2", "gill", 6)
+
+    def stalk(t):
+        return Vector((x + r * (.13*(1-t) - .20*math.sin(math.pi*t)),
+                       y + r * .10 * math.sin(t*math.pi), z + h*t*.61))
+    ts = (0,.12,.37,.58,.76,1)
+    widths = (.225,.24,.196,.19,.237,.19)
+    for k in range(2):
+        a = (-1.76, -.63)[k]
+        pts = [stalk(t) + Vector((math.cos(a+.42*t)*w*r, math.sin(a+.42*t)*w*r, 0))
+               for t,w in zip(ts[1:-1], widths[1:-1])]
+        plant_stroke(pts, [r*b for b in (.028,.052,.043,.018)], "p2", "stipe-streak", 6)
+    rings = []
+    for t, w in zip(ts, widths):
+        ring = []
+        for a in angles:
+            f = w * r * (1+.095*math.cos(7*a+2*t))
+            ring.append(stalk(t) + Vector((f*math.cos(a), f*math.sin(a),0)))
+        rings.append(ring)
+    plant_loft(rings, "detritus", "fluted-stipe")
+    collar = []
+    for t, w in ((.57,.21),(.58,.30),(.72,.235),(.92,.19)):
+        collar.append([stalk(t) + Vector((r*w*math.cos(a),r*w*math.sin(a),
+                                          h*.029*math.cos(6*a) if t < .65 else 0)) for a in angles])
+    plant_loft(collar, "detritus", "torn-veil")
 
 
 def glowcap(x, y, h, r, layers, i, rng, log=None):
@@ -865,53 +940,89 @@ def vaulttree(x, y, h, r, layers, i, rng, spec=None):
          rt * 0.55, 0.03, "violet", seg=6)
 
 
+def lantern_bell(neck, width, length, lean):
+    """Five scalloped purple lobes part at the lip to expose the orange ripe tissue."""
+    rotation = Matrix.Rotation(lean, 3, "Y") @ Matrix.Rotation(-0.24, 3, "X")
+    angles = [math.tau*k/40 for k in range(40)]
+    def point(t, radius, a, scallop=0):
+        spread = width*radius*(1-.045*math.cos(5*a))
+        return neck + rotation @ Vector((spread*math.cos(a),spread*math.sin(a),
+                                         -length*(t + scallop*(1-math.cos(5*a))/2)))
+    # A flared lip, a pinched waist and a swollen shoulder. The skirt is a thin
+    # folded shell, with the glowing disk seated *inside* the lower opening.
+    profile = ((0,.075,0),(.08,.40,0),(.22,.62,0),(.43,.72,0),(.61,.67,0),
+               (.74,.63,0),(.81,.79,.08),(.84,1,.14))
+    rings = [[point(t,w,a,sc) for a in angles] for t,w,sc in profile]
+    rings += [[point(.827,.935,a,.14) for a in angles], [point(.72,.52,a) for a in angles]]
+    plant_loft(rings, "plum", "bell-corolla")
+    for k in range(5):
+        a = math.tau*k/5 - math.pi*.39
+        # The seams are real ridges on the skin. The coarse role omits them.
+        pts = [point(t,w+.024,a+.17*(1-t),sc) for t,w,sc in profile[1:]]
+        plant_stroke(pts, [width*s for s in (.032,.049,.053,.056,.055,.046,.028)],
+                     "magenta", "corolla-seam", 6)
+    plant_loft([[point(t,w,a,sc) for a in angles] for t,w,sc in
+                ((.735,.48,0),(.818,.73,.05),(.852,.90,.095),(.946,.66,.035),(.992,.25,0))],
+               "warm", "ripe-mouth")
+
+
 def lanternberry(x, y, h, r, layers, i, rng):
-    """Artbook pick (lanternberry-blue.png): five violet stems fanning from one base,
-    paired blue leaflets (p1) up each stem from the trunk band and a leaf tuft at each
-    tip, a basal leaf tuft, and one deep-plum lantern (warm accent: plum closed, orange
-    inside when ripe) hanging from a hook under each stem tip; magenta seams on the
-    lanterns (not voxelized: smaller than a voxel)."""
-    if i == 0:  # seedling: a little tuft of blue leaflets
-        rosette(x, y, 0, h, r, 7, "p1", phase=rng.random())
+    """The five tiers and crooked necks of the signed-off blue lanternberry."""
+    # Screen-space landmarks measured in the 1261 x 1247 pick; depth in units
+    # of crown radius. Interpolate in metres, so side views retain real volume.
+    def place(u, v, depth):
+        return Vector((x + (u-656)*r/625, y + depth*r, (1210-v)*h/1180))
+
+    def leaf(p, end, w, twist):
+        up = Vector((math.sin(twist), -math.cos(twist), .32))
+        pts = bezier(p, p.lerp(end,.56) + Vector((0,0,(end-p).length*.17)), end, 6)
+        ribbon(pts, [w*t for t in (.085,.59,1,.87,.47,.035)], "p1", th=w*.19, up=up)
+
+    base = Vector((x,y,0))
+    for k,(dx,dy) in enumerate(ring_dirs(13,rng.uniform(-.12,.12))):
+        reach = r * (0.91 if i == 0 else .31) * (.84+.16*math.cos(k*2.1))
+        ztip = h * ((.44 + .54*(k%3)/2) if i == 0 else (.034+.093*(k%3)/2))
+        leaf(base + Vector((dx*r*.027,dy*r*.027,h*.013)),
+             base + Vector((dx*reach,dy*reach,ztip)), r*(.30 if i == 0 else .083), .52*dx)
+    if i == 0:
         return
-    trunk = next(l for l in layers if l[0] == T)
-    zl = trunk[2] * h  # leaflets start above the bare-stem band
-    rot = rng.uniform(-0.3, 0.3)
-    fan = [(-0.85, 0.62), (-0.42, 0.88), (0.02, 1.0), (0.48, 0.84), (0.86, 0.6)]
-    for dx, dy in ring_dirs(7, rng.random()):  # basal tuft
-        ribbon(bezier((x, y, 0), (x + dx * r * 0.2, y + dy * r * 0.2, 0.06), (x + dx * r * 0.32, y + dy * r * 0.32, 0.1), 4),
-               [0.015, 0.03, 0.035, 0.01], "p1", th=0.008)
-    for k, (fx, fz) in enumerate(fan):
-        a = rot + fx * 0.35 + rng.uniform(-0.15, 0.15)
-        side = Vector((math.cos(a), math.sin(a), 0)) * fx
-        tip = Vector((x, y, 0)) + side * r * 0.92 + Vector((0, 0, h * fz * (0.94 + 0.06 * rng.random())))
-        base = Vector((x, y, 0)) + side * 0.02
-        path = bezier(base, base.lerp(tip, 0.5) + Vector((0, 0, h * 0.05)) - side * r * 0.15, tip, 8)
-        tube(path, 0.02, 0.011, "violet", seg=6)
-        with Collect() as leaves:
-            for j in range(2, 8):
-                p = path[j]
-                if p.z < zl:
-                    continue
-                t = (path[min(j + 1, 7)] - path[j - 1]).normalized()
-                n = t.cross(Vector((0, 0, 1))).normalized()
-                for sg in (-1, 1):
-                    e = p + (n * sg * 0.9 + t * 0.6).normalized() * 0.11
-                    ribbon([p, p.lerp(e, 0.5) + Vector((0, 0, 0.015)), e], [0.014, 0.045, 0.008], "p1", th=0.008)
-            for dd in ((-0.6, 0.0), (0.0, 0.0), (0.6, 0.0)):  # the tip tuft
-                e = tip + Vector((dd[0] * 0.08, 0, 0.13))
-                ribbon([tip, tip.lerp(e, 0.5), e], [0.014, 0.05, 0.008], "p1", th=0.008)
-        join(leaves, "leaves")
-        # the hook and its lantern, under the tip on the outer side
-        hook = path[6]
-        out = Vector((side.x, side.y, 0)).normalized() if side.length > 0.01 else Vector((1, 0, 0))
-        lp = hook + out * 0.06 - Vector((0, 0, 0.05))
-        tube([hook, hook + out * 0.05 + Vector((0, 0, 0.015)), lp + Vector((0, 0, 0.03))], 0.006, 0.005, "violet", seg=5)
-        ell(lp, (0.035, 0.035, 0.042), "warm")
-        for s in range(4):  # seams
-            ang = s * math.pi / 2
-            sv = Vector((math.cos(ang), math.sin(ang), 0)) * 0.036
-            cyl(lp + sv + Vector((0, 0, 0.03)), lp + sv * 1.15 - Vector((0, 0, 0.035)), 0.003, mat="magenta", seg=4)
+
+    # Root / quadratic control / terminal junction / lantern neck / tip leaves.
+    stems = (
+        (642,(304,641),(192,550),(142,575),-.23,((59,516),(130,408))),
+        (651,(569,440),(416,314),(349,337), .31,((304,211),(437,145))),
+        (660,(566,594),(675,182),(750,207),-.06,((645,31),(762,114))),
+        (675,(794,509),(938,394),(977,420), .29,((958,241),(1037,310))),
+        (685,(991,719),(1096,667),(1138,696),-.25,((1196,537),(1229,639))),
+    )
+    for k,(root, control, tip, neck, depth, plume) in enumerate(stems):
+        drift = rng.uniform(-.045,.045)
+        p0 = place(root,1200,depth*.12)
+        p1 = place(*control,depth*.70+drift)
+        p2 = place(*tip,depth+drift)
+        pts = bezier(p0,p1,p2,13)
+        widths = [(23-14*j/12)*r/625 for j in range(13)]
+        plant_stroke(pts,widths,"violet","flowering-stem")
+        for j in (5,7,9,11):
+            p = pts[j]
+            t = (pts[j+1]-pts[j-1]).normalized()
+            for side in (-1,1):
+                size = h * (.053+.027*(j%3)/2)
+                d = Vector((side*.72, (-1)**(k+j//2)*side*.63, .52)) + t*.59
+                leaf(p, p+d.normalized()*size, size*.39, side*.44)
+        for j,(u,v) in enumerate(plume):
+            leaf(p2, place(u,v,depth+(.11 if j else -.18)), r*(.071 if j else .088), .26*(-1)**j)
+        side = -1 if k < 2 else 1
+        def fruit(u,v,d, extra=False):
+            attach = place(u,v,d)
+            hook = bezier(p2, place((tip[0]+u)/2+side*21,min(tip[1],v)-42,(depth+d)/2), attach, 7)
+            plant_stroke(hook, [r*(.022-.011*j/6) for j in range(7)], "violet", "fruit-hook")
+            lantern_bell(attach, r*(.114 if extra else .133), h*(.130 if extra else .149),
+                         -side*.145)
+        if k == 2:
+            # The sixth bell occupies the far side of the central flowering fork.
+            fruit(neck[0]+9, neck[1]+16, .64, True)
+        fruit(*neck,depth-.16+drift)
 
 
 def siphonreed(x, y, h, r, layers, i, rng):
