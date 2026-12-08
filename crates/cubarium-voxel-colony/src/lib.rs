@@ -563,13 +563,13 @@ impl Geometry {
     }
 }
 
-fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
+pub(crate) fn geometry(fauna: &Fauna) -> Result<Geometry, String> {
     fauna.ecs().get_resource::<Geometry>().copied().ok_or_else(|| "colony tools need the world's Geometry resource".into())
 }
 
 fn canonical_request(request: &mut Request, width: u32) {
     match request {
-        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } => cell[0] %= width.max(1),
+        Request::Cell { cell, .. } | Request::Dig { cell } | Request::Dump { cell } | Request::Build { cell, .. } | Request::Supply { cell, .. } | Request::Draw { cell, .. } => cell[0] %= width.max(1),
         Request::Take { site, .. } | Request::Return { site } => site.x %= width.max(1),
         _ => {}
     }
@@ -765,6 +765,15 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
         b.store = Some(sid);
         state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: [0.0; 3], capacity, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
     }
+    // CISTERN: a placed cistern gets its water store, worked from its front wall's middle
+    // (`blueprints::plan_with`'s point for the knobs' tank on this origin).
+    if kind == BuildingKind::Cistern {
+        let sid = state.ids.take();
+        b.store = Some(sid);
+        let (v, c) = (geometry.voxel_m, knobs.cistern);
+        let at = [(f64::from(origin[0]) + 0.5 * f64::from(c.inner_x.max(1) + 2)) * v, (f64::from(origin[1]) + 1.0) * v, f64::from(origin[2]) * v];
+        state.stores.0.push(blueprints::cistern_store(sid, id, at, &knobs, v));
+    }
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.
     stations::found(&mut state, id, kind, &knobs);
@@ -797,6 +806,43 @@ pub fn provisions_per_colonist(config: &cubarium_voxel_fauna::FaunaConfig, day_s
         return 0.0;
     }
     (phys.core.maintenance_per_s * phys.core.body_max * day_s / y).max(0.0)
+}
+
+/// **CISTERN: the water a party of `colonists` drinks in a world day, m³**:
+/// `cistern.drink_m3_per_day` each (the staged goal's arithmetic: about half the dry season's
+/// needs is `0.5 × this × the season's days`). No rule makes a colonist drink yet.
+pub fn water_need_m3_per_day(config: &cubarium_voxel_fauna::FaunaConfig, colonists: u32) -> f64 {
+    config.settlement.cistern.drink_m3_per_day.max(0.0) * f64::from(colonists)
+}
+
+/// **CISTERN: one cistern's water**, for the staged goals and the drawn water level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CisternWater {
+    /// Its building ([`Building::origin`] is its floor face's low-x, low-z corner).
+    pub building: u64,
+    /// Its store.
+    pub store: u64,
+    /// Whether its walls all stand (an unbuilt one takes no water).
+    pub complete: bool,
+    /// The water it holds, m³.
+    pub m3: f64,
+    /// The most it holds, m³ (its inside's volume).
+    pub capacity_m3: f64,
+}
+
+/// **CISTERN: every cistern's water**, by building id (none: no colony).
+pub fn cisterns(fauna: &Fauna) -> Vec<CisternWater> {
+    let Some(state) = fauna.ecs().get_resource::<ColonyState>() else { return Vec::new() };
+    state
+        .buildings
+        .0
+        .iter()
+        .filter(|b| b.kind == BuildingKind::Cistern)
+        .filter_map(|b| {
+            let s = state.stores.get(b.store?)?;
+            Some(CisternWater { building: b.id, store: s.id, complete: b.complete, m3: s.held(stock::Measure::M3), capacity_m3: s.capacity_m3 })
+        })
+        .collect()
 }
 
 /// **LANDING-PROVISIONS: a landing's meals into store `store`** for a party of `party`

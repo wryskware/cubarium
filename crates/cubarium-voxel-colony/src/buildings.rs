@@ -35,6 +35,10 @@ pub enum BuildingKind {
     /// LATRINE: a latrine (`crate::jobs::relieve`): a colonist that needs to go stands on its
     /// origin face, and its waste goes into the soil at that face (its pit).
     Latrine,
+    /// CISTERN: an open-topped stone tank (`crate::blueprints`): a ring of stone wall cells round
+    /// an open interior, its store holding only water, at most the interior's volume. Colonists
+    /// fill it by fetching water ([`crate::jobs::fetch`]).
+    Cistern,
 }
 
 impl BuildingKind {
@@ -47,6 +51,7 @@ impl BuildingKind {
             BuildingKind::Plan => "plan",
             BuildingKind::DirtPile => "dirt_pile",
             BuildingKind::Latrine => "latrine",
+            BuildingKind::Cistern => "cistern",
         }
     }
 }
@@ -108,7 +113,7 @@ pub struct Building {
     pub cells: Vec<SiteCell>,
     /// Every cell built (or none to build).
     pub complete: bool,
-    /// Its store, for a store building.
+    /// Its store, for a store building (and a cistern's water, CISTERN).
     pub store: Option<u64>,
 }
 

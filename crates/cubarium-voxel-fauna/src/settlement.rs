@@ -106,6 +106,46 @@ pub struct SettlementConfig {
     pub pile: PileKnobs,
     /// LATRINE: when a colonist needs to go, and where ([`LatrineKnobs`]).
     pub latrine: LatrineKnobs,
+    /// CISTERN: the stone water tank and the colonists' fetching of water to it ([`CisternKnobs`]).
+    pub cistern: CisternKnobs,
+}
+
+/// **The cistern** (CISTERN; Wrysk, 2026-12-07: the water store is "its own thing. a big
+/// cistern", filled first by colonists hauling water, "A, stone is fine": an open-topped stone
+/// tank, its water level the visual fill). A cistern is a ring of dressed-stone wall cells round
+/// an open interior on the ground; the water it holds is colony stock (`Stock::Water`), at most
+/// its interior's volume. Placeholders, untuned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CisternKnobs {
+    /// **The tank's inside along x, cells** (at least one). 2 (0.25 m at the 0.125 m voxel).
+    pub inner_x: u32,
+    /// **The tank's inside along z, cells** (at least one). 2.
+    pub inner_z: u32,
+    /// **Its walls' height above the floor face, cells**: the depth of water it holds (at least
+    /// one). 4 (0.5 m at the 0.125 m voxel: waist high on a 1 m colonist, a rim it pours over).
+    /// The capacity is the interior's volume, `inner_x × inner_z × depth` cells (0.03125 m³
+    /// with these defaults: room for a six-day dry season's drinking for three colonists at
+    /// [`CisternKnobs::drink_m3_per_day`], 0.0207 m³).
+    pub depth: u32,
+    /// **Water one trip carries without a water carrier, m³**. 0.0005 (half a litre: a bottle
+    /// from the ship's kit, well under a carrier's share of its body,
+    /// `gather.carry_body_fraction`). The workbench's water carrier is a later package; it
+    /// raises this where `cubarium_voxel_colony::jobs::fetch::load_m3` reads it.
+    pub load_m3: f64,
+    /// Game seconds filling the vessel takes at the water's edge. 4.
+    pub fill_s: f64,
+    /// **What one colonist drinks in a world day, m³** (the goal's arithmetic: half the dry
+    /// season's needs). 0.00115 (1.15 l: the Holliday-Segar maintenance rule, 100 ml/kg for
+    /// the first 10 kg and 50 ml/kg after, for the ~13 kg colonist). No rule makes a colonist
+    /// drink yet: the body has no thirst.
+    pub drink_m3_per_day: f64,
+}
+
+impl Default for CisternKnobs {
+    fn default() -> CisternKnobs {
+        CisternKnobs { inner_x: 2, inner_z: 2, depth: 4, load_m3: 0.0005, fill_s: 4.0, drink_m3_per_day: 0.00115 }
+    }
 }
 
 /// **Covered dirt piles** (DIRT-PILE; Wrysk, 2026-10-25: "gonna need a dirt or stone pile ...
@@ -430,6 +470,7 @@ impl Default for SettlementConfig {
             plan: PlanKnobs::default(),
             pile: PileKnobs::default(),
             latrine: LatrineKnobs::default(),
+            cistern: CisternKnobs::default(),
         }
     }
 }

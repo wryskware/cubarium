@@ -362,6 +362,7 @@ fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Request::Feed { store, key } => feed(cx, op, store, key),
         Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
         Request::Relieve { latrine } => jobs::relieve::commit_relieve(cx, op, latrine),
+        Request::Draw { cell, want } => jobs::fetch::commit_draw(cx, op, cell, want),
         // A terrain op commits only in the flush (its credit side: `credit_cell`,
         // `jobs::dig::commit_dig` and `commit_dump`, `jobs::build::commit_build`).
         Request::Cell { .. } | Request::Dig { .. } | Request::Dump { .. } | Request::Build { .. } => Outcome::Rejected(Reject::Unsupported),

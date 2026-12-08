@@ -24,6 +24,14 @@
 //!   and its waste goes into the soil there (its pit); `latrine.screen_cells` timber cells stack
 //!   one cell behind it (high z) as the rack's do, its interim screen. Its look is Wrysk's.
 //!
+//! - **The cistern** (CISTERN, `fauna.settlement.cistern`): an open-topped stone tank. Its inside
+//!   is `inner_x × inner_z` cells on the floor face's level, walled by one ring of dressed-stone
+//!   cells `depth` high (each costing a stone wall cell's stone, [`wall_cost`]), with no roof and
+//!   no door: the ground is its floor. Cells already solid where the ring falls are left out, as a
+//!   shelter's are. Its store holds only water, at most the inside's volume
+//!   ([`cistern_capacity_m3`]); it is worked from the middle of its front (low-z) wall's outside,
+//!   where a colonist stands to pour over the rim.
+//!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
 
@@ -165,6 +173,34 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
                 }
             }
         }
+        BuildingKind::Cistern => {
+            let c = config.settlement.cistern;
+            let (ox, oz) = (c.inner_x.max(1) + 2, c.inner_z.max(1) + 2);
+            // Worked from the middle of its front wall's outside face (low z), on the floor.
+            at = [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * v, (f64::from(origin[1]) + 1.0) * v, f64::from(origin[2]) * v];
+            let stone = WallMaterial::Stone;
+            let mut costs = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
+            for dy in 1..=c.depth.max(1) {
+                let y = origin[1] + dy;
+                if y >= wc.height {
+                    break;
+                }
+                for dz in 0..oz {
+                    let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { continue };
+                    for dx in 0..ox {
+                        if !(dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1) {
+                            continue;
+                        }
+                        let x = wrap(i64::from(origin[0]) + i64::from(dx));
+                        if view.material_at(i64::from(x), y, z).is_solid() {
+                            continue;
+                        }
+                        let cost = BuildCost { stock: stone.stock(), qty: costs.next() };
+                        cells.push(SiteCell::new([x, y, z], stone.material(), need(cost)));
+                    }
+                }
+            }
+        }
         BuildingKind::Shelter => {
             let s = k.shelter;
             let (ox, oz) = (s.inner_x.max(1) + 2, s.inner_z.max(1) + 2);
@@ -222,6 +258,8 @@ pub fn place(fauna: &mut Fauna, bp: Blueprint) -> Result<u64, String> {
 pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Result<u64, String> {
     crate::install(fauna).map_err(|e| format!("{e:#}"))?;
     let crews = fauna.config().settlement.dig.crews.max(1);
+    // CISTERN: its capacity is its inside's volume, in the world's voxels.
+    let voxel_m = if bp.kind == BuildingKind::Cistern { crate::geometry(fauna)?.voxel_m } else { 0.0 };
     let knobs = fauna.config().settlement;
     let tick = fauna.tick();
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
@@ -235,6 +273,12 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
         let sid = state.ids.take();
         b.store = Some(sid);
         state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity: knobs.store_organic, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
+    }
+    // CISTERN: its water store, nothing else, at most its inside's volume.
+    if bp.kind == BuildingKind::Cistern {
+        let sid = state.ids.take();
+        b.store = Some(sid);
+        state.stores.0.push(cistern_store(sid, id, bp.at, &knobs, voxel_m));
     }
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.
@@ -278,9 +322,36 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
     }
     if gone {
         let k = state.buildings.0.binary_search_by_key(&building, |b| b.id).expect("found above");
-        state.buildings.0.remove(k);
+        let b = state.buildings.0.remove(k);
+        // CISTERN: a cistern cancelled before any wall stood takes its store with it (an unbuilt
+        // cistern holds nothing: `crate::assign::store_room` gives it no room); what it holds,
+        // if anything, is set down at its store's spot, and room reserved in it is released.
+        if let Some(sid) = b.store
+            && let Ok(k) = state.stores.0.binary_search_by_key(&sid, |s| s.id)
+        {
+            let store = state.stores.0.remove(k);
+            for held in store.lots {
+                state.put_loose(held, store.at);
+            }
+            for r in state.reservations.0.values_mut().filter(|r| r.store == Some(sid)) {
+                *r = crate::Reservation::default();
+            }
+        }
     }
     Ok(())
+}
+
+/// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × depth`
+/// cells of `voxel_m` edge.
+pub fn cistern_capacity_m3(k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> f64 {
+    let c = k.cistern;
+    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(1)) * voxel_m.powi(3)
+}
+
+/// The store of cistern building `building`: water only (no organic or cells room), at most its
+/// inside's volume, worked from `at`.
+pub(crate) fn cistern_store(id: u64, building: u64, at: [f64; 3], k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> Store {
+    Store { id, colony: PLACEHOLDER_COLONY, building, at, capacity: 0.0, capacity_cells: 0.0, capacity_m3: cistern_capacity_m3(k, voxel_m), lots: Vec::new() }
 }
 
 /// **The order a blueprint's cells are built in** (module note): walls course by course

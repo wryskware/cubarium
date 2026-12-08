@@ -66,6 +66,10 @@ pub enum Request {
     /// latrine `latrine`'s pit (its origin face; it must be in reach), or at its own face with
     /// `None`.
     Relieve { latrine: Option<u64> },
+    /// CISTERN: `want` m³ of free water drawn out of the world's cell `cell` (in reach) into the
+    /// carry (`crate::jobs::fetch`): what the cell held, at most `want`, leaves the world's water
+    /// and is booked the colony's `water_from_world_m3`.
+    Draw { cell: Cell, want: f64 },
     /// The carry handed back to the plants at `site` (spoil's parcels, ash; J-DIG-BUILD,
     /// J-CRAFT) through `deposit_recycled`.
     Return { site: Site },
@@ -110,6 +114,7 @@ impl Request {
             Request::Return { .. } => "return",
             Request::Relieve { .. } => "relieve",
             Request::Cell { .. } => "cell",
+            Request::Draw { .. } => "draw",
         }
     }
 }

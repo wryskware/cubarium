@@ -238,6 +238,16 @@ impl ColonySave {
                     }
                 }
                 (BuildingKind::Store, None) => return Err(format!("store building {} has no store", b.id)),
+                // CISTERN: its store names it back and holds water only.
+                (BuildingKind::Cistern, Some(s)) => {
+                    let Some(store) = self.stores.get(s).filter(|st| st.building == b.id) else {
+                        return Err(format!("cistern {} names store {s}, which does not name it back", b.id));
+                    };
+                    if store.lots.iter().any(|h| h.stock.key() != crate::stock::LotKey::Water) {
+                        return Err(format!("cistern {} holds something other than water", b.id));
+                    }
+                }
+                (BuildingKind::Cistern, None) => return Err(format!("cistern {} has no store", b.id)),
                 (_, Some(s)) => return Err(format!("building {} is not a store building but names store {s}", b.id)),
                 (_, None) => {}
             }

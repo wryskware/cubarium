@@ -104,8 +104,13 @@ impl Reservations {
 /// Store `store`'s free room in `m` for colonist `by`: its capacity in it less what it holds in
 /// it and what others reserved inbound in it (FOOD-STAPLE: each stock's own unit, never item
 /// units).
+/// CISTERN: a cistern's store has no room until its walls stand (the tank holds nothing
+/// before it is built).
 pub fn store_room(state: &ColonyState, store: u64, by: Option<u64>, m: crate::stock::Measure) -> f64 {
     let Some(s) = state.stores.get(store) else { return 0.0 };
+    if state.buildings.get(s.building).is_some_and(|b| b.kind == crate::BuildingKind::Cistern && !b.complete) {
+        return 0.0;
+    }
     s.capacity_of(m) - s.held(m) - state.reservations.inbound(store, by, m)
 }
 
@@ -254,6 +259,8 @@ fn pass(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &m
         return out;
     }
     let any_work = idle.iter().any(|&k| seats[k].carry.load.is_some() || crate::jobs::relieve::due(&seats[k].urge)) || !state.items.0.is_empty() || state.designations.list.iter().any(|d| d.offered(f.tick)) || crate::jobs::eat::needs_work(state) || state.stations.any_work()
+        // CISTERN: a built cistern with room wants water fetched.
+        || (JobKind::Fetch.ready() && crate::jobs::fetch::wanted(f.knobs, state))
         // DIG-SHELTER: an idle body in an unfinished building's wall line steps off even when
         // nothing else is open (the crews' ops wait on it until it does).
         || {
@@ -584,6 +591,14 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
                 feeds: food,
             });
         }
+    }
+    // CISTERN: water fetched to a cistern with room, offered like a haul (no order), ranked with
+    // the rest by route steps to the water's edge. Not food work.
+    if JobKind::Fetch.ready() && !food_only
+        && let Some((job, goal, reservation, claim)) = crate::jobs::fetch::candidate(f, state, routes, field, seat)
+    {
+        let id = job.dest.and_then(|d| match d { Dest::Store(s) => Some(s), _ => None }).unwrap_or(u64::MAX);
+        out.push(Candidate { id, job, goal, reservation, claim, feeds: false });
     }
     let cx = (seat.body.pose.x / f.voxel_m).floor().rem_euclid(f64::from(w)) as u32;
     let wrap = f.world.config.wrap();
