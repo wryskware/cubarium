@@ -3576,7 +3576,7 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let dt = w.water_dt() * frac;
-    let season = w.config.climate.in_dry_season(&w.config.day, w.tick);
+    let season = w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick);
     let set = core.reservoir_set_s * base;
     let cap = core.reservoir_cap_s.max(core.reservoir_set_s) * base;
 
@@ -3607,7 +3607,7 @@ fn core_pump_rate(w: &World) -> f64 {
     let core = w.config.core;
     let base = w.config.reentry_m3_per_s;
     let swollen = stream_m3_per_s(w);
-    if w.config.climate.in_dry_season(&w.config.day, w.tick) {
+    if w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick) {
         core.dry_pump_share * swollen
     } else {
         let over = w.reservoir_m3 - core.reservoir_set_s * base;

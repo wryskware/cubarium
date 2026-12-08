@@ -324,7 +324,7 @@ impl<'a> VoxelView<'a> {
     /// The Core's dry-season clock state at this view's tick
     /// ([`crate::weather::Climate::dry_season_clock`]).
     pub fn dry_season_clock(&self) -> crate::weather::DrySeasonClock {
-        self.config.climate.dry_season_clock(&self.config.day, self.tick)
+        self.config.climate.dry_season_clock(&self.config.day, self.config.seed, self.tick)
     }
 
     /// **DOOR-ROUTE: this view as a lineage that passes doors reads it** (the colonist's):

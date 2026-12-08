@@ -114,7 +114,7 @@ impl Default for WeatherView {
 
 // ================================================================== the model (WX1)
 
-/// Ticks in one simulated minute: the rain draw's cadence.
+/// Ticks in one simulated minute: the cadence of the drift and the fronts.
 pub const TICKS_PER_MIN: u64 = 60 * TICK_HZ as u64;
 // The Clausius–Clapeyron slope, the forced-downpour humidity, the evaporation span, the
 // stream's floor, the swell's time constants and the auto speed's exponent are
@@ -136,6 +136,9 @@ const TAG_RAIN: u64 = 5;
 const TAG_GAP: u64 = 6;
 const TAG_STRIKE_WAIT: u64 = 7;
 const TAG_STRIKE_SEED: u64 = 8;
+const TAG_SEASON_JITTER: u64 = 9;
+const TAG_TREND_A: u64 = 10;
+const TAG_TREND_B: u64 = 11;
 const TAG_STRIKE_COLUMN: u64 = 16;
 
 /// A uniform draw in `[0, 1)` from the weather stream.
@@ -149,9 +152,20 @@ pub(crate) fn draw(seed: u64, key: u64, tag: u64) -> f64 {
 
 /// A standard normal draw (Box–Muller over two stream draws).
 fn normal(seed: u64, key: u64) -> f64 {
-    let u1 = draw(seed, key, TAG_DRIFT_A).max(1e-300);
-    let u2 = draw(seed, key, TAG_DRIFT_B);
+    normal_tagged(seed, key, TAG_DRIFT_A, TAG_DRIFT_B)
+}
+
+/// A standard normal draw from the two stream draws under tags `a` and `b`.
+fn normal_tagged(seed: u64, key: u64, a: u64, b: u64) -> f64 {
+    let u1 = draw(seed, key, a).max(1e-300);
+    let u2 = draw(seed, key, b);
     (-2.0 * u1.ln()).sqrt() * (core::f64::consts::TAU * u2).cos()
+}
+
+/// `3x² − 2x³` on `x` clamped to `[0, 1]`: an ease with flat ends.
+fn smoothstep(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 // ------------------------------------------------------------------ the day clock
@@ -824,6 +838,21 @@ pub struct Climate {
     /// of simulated time. `0 / 0` turns the gap off.
     pub dry_gap_min_s: f64,
     pub dry_gap_max_s: f64,
+    /// **The storm draw's cadence** (WEATHER-TIMING, Wrysk 2026-12-07: "now that days are 12
+    /// minutes, we have the option of having short rain storms make sense on the same time
+    /// scale"): a natural start is drawn every this many seconds of simulated time, each draw
+    /// with probability `1 − e^(−λ · rain_draw_s / 3600)`. 60 was the old once-a-minute draw,
+    /// which on a 12-minute day let storms start only on the even hours. Not scaled by the
+    /// weather speed.
+    pub rain_draw_s: f64,
+    /// **Rainier and drier days** (WEATHER-TIMING, Wrysk 2026-12-07: "there can be days that
+    /// are more rainy than others so like weather shifts trends over longer day+ scales"):
+    /// the natural hazards are multiplied by a smooth, seeded, log-normal trend
+    /// `exp(wet_trend_sd · z(t) − wet_trend_sd² · var(t) / 2)` (mean 1), `z` a standard normal
+    /// drawn every `wet_trend_days` world days and eased between draws. Derived from the
+    /// world seed and the tick: nothing saved. `wet_trend_sd = 0` turns it off.
+    pub wet_trend_sd: f64,
+    pub wet_trend_days: f64,
     /// **The biological year** (ECO-C2, Wrysk 2026-12-02: "i think 8h is fine", decoupled from
     /// the Core's wet/dry maintenance cycle): world days (`DayClock::day_s`) per biological
     /// year. Default `40.0` world days (`40 × 12 min = 8.0 h = 28,800 s`, `K_year = 1,095×`
@@ -861,11 +890,24 @@ pub struct Climate {
     pub dry_season_wet_step_days: f64,
     /// Lower floor on a progressive wet spell's length, world days.
     pub dry_season_wet_min_days: f64,
-    /// The natural rain hazards' multiplier inside a season (0: no natural rain). **1 since
-    /// CORE-SEASON**: the season dries the world through the Core's pump (`Config::core`) and
-    /// its warmth (`dry_season_warm_c`), and the rain fades because less water is about; the
-    /// multiplier stays for comparison (0.05 was DRY-SEASON's).
+    /// **When each dry season starts is somewhat hard to predict** (WEATHER-TIMING, Wrysk
+    /// 2026-12-07: "it should be somewhat hard to predict"): dry season `k` starts
+    /// `dry_season_jitter_days · (2u_k − 1)` world days from its scheduled day, `u_k` a seeded
+    /// uniform draw per cycle; its length is kept, so the wet spells either side give and
+    /// take. The amplitude is held under 0.45 of the shortest wet spell and under
+    /// `dry_season_phase_days`, so the seasons never overlap or start before founding. Every
+    /// reader of the dry-season clock sees the shifted schedule ([`Climate::dry_season_cycle`]).
+    pub dry_season_jitter_days: f64,
+    /// The natural rain hazards' multiplier in the heart of a dry season (0: no natural
+    /// rain). 1 from CORE-SEASON to WEATHER-TIMING (the season dried the world through the
+    /// Core's pump and its warmth alone; 0.05 was DRY-SEASON's). Since WEATHER-TIMING the
+    /// multiplier is eased, not a step ([`Climate::dry_season_level`]): from 1 toward this over
+    /// `dry_season_lead_days` before a dry season starts, and back over `dry_season_lag_days`
+    /// after it ends (Wrysk 2026-12-07: "it starts raining less frequently into the dry
+    /// season. so the transition doesnt have to be a binary switch").
     pub dry_season_rain: f64,
+    pub dry_season_lead_days: f64,
+    pub dry_season_lag_days: f64,
     /// **The season's warmth** (CORE-SEASON, Wrysk: the dry season "runs warmer"; the Core's
     /// cooling circulation is off): the air relaxes toward this much warmer inside a season,
     /// and back after, over `dry_season_warm_min` simulated minutes (not scaled by the weather
@@ -1030,6 +1072,9 @@ climate_keys!(
     cooling_cap_c_per_h,
     dry_gap_min_s,
     dry_gap_max_s,
+    rain_draw_s,
+    wet_trend_sd,
+    wet_trend_days,
     bio_year_days,
     dry_season_every_days,
     dry_season_len_days,
@@ -1038,7 +1083,10 @@ climate_keys!(
     dry_season_len_max_days,
     dry_season_wet_step_days,
     dry_season_wet_min_days,
+    dry_season_jitter_days,
     dry_season_rain,
+    dry_season_lead_days,
+    dry_season_lag_days,
     dry_season_warm_c,
     dry_season_warm_min,
     fog_form_rh,
@@ -1134,6 +1182,13 @@ impl Climate {
             cooling_cap_c_per_h: 3.0,
             dry_gap_min_s: 60.0,
             dry_gap_max_s: 180.0,
+            // WEATHER-TIMING: a draw every 10 s is every 20 minutes of a 12-minute day's clock,
+            // so a storm can start at any time of day, not only on the even hours.
+            rain_draw_s: 10.0,
+            // A day can run about 1.6x wetter or drier than the trend's mean (one sd), and a
+            // trend holds for a day or two: new values every 1.5 days, eased between.
+            wet_trend_sd: 0.5,
+            wet_trend_days: 1.5,
             // ECO-C2 (Wrysk 2026-12-02): 8 h biological year (40 × 12-min world days, K_year = 1095x),
             // cleanly decoupled from the progressive Core wet/dry maintenance cycle.
             bio_year_days: 40.0,
@@ -1148,9 +1203,15 @@ impl Climate {
             dry_season_len_max_days: 6.0,
             dry_season_wet_step_days: 0.5,
             dry_season_wet_min_days: 3.0,
-            // CORE-SEASON: the season dries through the Core and its warmth, not by holding
-            // the rain back.
-            dry_season_rain: 1.0,
+            // WEATHER-TIMING: a dry season starts up to a day early or late (the first one on
+            // day 6 to 8, inside Wrysk's 5-10).
+            dry_season_jitter_days: 1.0,
+            // WEATHER-TIMING: storms come less often over the two days before a dry season,
+            // down to 0.3 of the wet season's chance inside it, and come back over a day
+            // after. The Core and the warmth still do the drying (CORE-SEASON).
+            dry_season_rain: 0.3,
+            dry_season_lead_days: 2.0,
+            dry_season_lag_days: 1.0,
             // A tropical dry season's afternoons run 2-4 degC over the wet season's; 4 lifts
             // what the air holds by e^0.28 = 1.32, so a saturated wet-season sky reads RH 0.76
             // and its cloud burns off. 6 min ramp = 20% of a 30-min Cycle-1 dry season.
@@ -1305,36 +1366,22 @@ impl Climate {
         sum_ramp_up(n, d0, ds, d_cap) + sum_ramp_down_shifted(n, w0, ws, w_floor)
     }
 
-    /// The active Core dry-season cycle at `tick` on `day`'s clock, or `None` before the
-    /// first dry season (`days < dry_season_phase_days`) or when disabled / zero-length.
-    pub fn dry_season_cycle(&self, day: &DayClock, tick: u64) -> Option<DrySeasonCycle> {
-        let day_s = day.day_s();
-        if !self.dry_season
-            || !(self.dry_season_every_days > 0.0)
-            || !(self.dry_season_len_days > 0.0)
-            || !(day_s > 0.0)
-        {
-            return None;
-        }
-        let days = tick as f64 * DT / day_s;
-        let since = days - self.dry_season_phase_days;
-        if since < 0.0 {
-            return None;
-        }
+    /// Whether the Core's dry seasons are on and have a length on `day`'s clock.
+    fn dry_season_on(&self, day: &DayClock) -> bool {
+        self.dry_season
+            && self.dry_season_every_days > 0.0
+            && self.dry_season_len_days > 0.0
+            && day.day_s() > 0.0
+    }
+
+    /// The scheduled (unshifted) cycle `since` world days after `dry_season_phase_days`:
+    /// the `k` with `cum(k) <= since < cum(k + 1)`. `since >= 0`.
+    fn dry_season_scheduled_cycle(&self, since: f64) -> u64 {
         let ds = self.dry_season_len_step_days.max(0.0);
         let ws = self.dry_season_wet_step_days.max(0.0);
         if !(ds > 0.0) && !(ws > 0.0) {
-            let cycle = (since / self.dry_season_every_days).floor().max(0.0) as u64;
-            let offset_days = since.rem_euclid(self.dry_season_every_days);
-            let dry_days = self.dry_season_len_days;
-            let wet_days = (self.dry_season_every_days - dry_days).max(0.0);
-            return Some(DrySeasonCycle {
-                cycle,
-                in_dry: offset_days < dry_days,
-                dry_days,
-                wet_days,
-                offset_days,
-            });
+            let every = self.dry_season_cum_days(1);
+            return if every > 0.0 { (since / every).floor().max(0.0) as u64 } else { 0 };
         }
         // Progressive schedule: `dry_season_cum_days(n)` is strictly increasing with step >= d0.
         let d0 = self.dry_season_len_days;
@@ -1355,39 +1402,123 @@ impl Climate {
                 hi = mid;
             }
         }
-        let cycle = lo;
-        let offset_days = (since - self.dry_season_cum_days(cycle)).max(0.0);
-        let (dry_days, wet_days) = self.dry_season_cycle_lengths(cycle);
+        lo
+    }
+
+    /// The jitter's amplitude as applied, world days: [`Climate::dry_season_jitter_days`]
+    /// held under 0.45 of the shortest wet spell (so a dry season never reaches the next) and
+    /// under `dry_season_phase_days` (so the first never starts before founding).
+    pub fn dry_season_jitter_amplitude(&self) -> f64 {
+        let d0 = self.dry_season_len_days.max(0.0);
+        let w0 = (self.dry_season_every_days - d0).max(0.0);
+        let shortest_wet = if self.dry_season_wet_step_days > 0.0 {
+            self.dry_season_wet_min_days.clamp(0.0, w0)
+        } else {
+            w0
+        };
+        let j = self.dry_season_jitter_days.max(0.0).min(0.45 * shortest_wet);
+        j.min(self.dry_season_phase_days.max(0.0))
+    }
+
+    /// World days, from `dry_season_phase_days`, at which dry season `cycle` starts for the
+    /// world seeded `seed`: its scheduled start shifted by the seeded jitter.
+    pub fn dry_season_start(&self, seed: u64, cycle: u64) -> f64 {
+        let j = self.dry_season_jitter_amplitude();
+        let shift = if j > 0.0 { j * (2.0 * draw(seed, cycle, TAG_SEASON_JITTER) - 1.0) } else { 0.0 };
+        self.dry_season_cum_days(cycle) + shift
+    }
+
+    /// The cycle running `since` world days after `dry_season_phase_days` on the shifted
+    /// schedule, or `None` before the first dry season. The shift is under half of every
+    /// cycle's span, so the cycle is the scheduled one or a neighbour.
+    fn dry_season_cycle_at(&self, seed: u64, since: f64) -> Option<u64> {
+        let mut k: i64 = if since >= 0.0 { self.dry_season_scheduled_cycle(since) as i64 } else { -1 };
+        if k >= 0 && since < self.dry_season_start(seed, k as u64) {
+            k -= 1;
+        } else if since >= self.dry_season_start(seed, (k + 1) as u64) {
+            k += 1;
+        }
+        u64::try_from(k).ok()
+    }
+
+    /// World days since `dry_season_phase_days` at `tick`.
+    fn dry_season_since(&self, day: &DayClock, tick: u64) -> f64 {
+        tick as f64 * DT / day.day_s() - self.dry_season_phase_days
+    }
+
+    /// The active Core dry-season cycle at `tick` on `day`'s clock for the world seeded
+    /// `seed`, or `None` before the first dry season or when disabled / zero-length. The
+    /// schedule is the progressive one ([`Climate::dry_season_cycle_lengths`]) with each dry
+    /// season's start shifted by the seeded jitter ([`Climate::dry_season_jitter_days`]); a
+    /// dry season keeps its length, and `wet_days` is the wet spell as shifted (from this dry
+    /// season's end to the next one's start).
+    pub fn dry_season_cycle(&self, day: &DayClock, seed: u64, tick: u64) -> Option<DrySeasonCycle> {
+        if !self.dry_season_on(day) {
+            return None;
+        }
+        let since = self.dry_season_since(day, tick);
+        let cycle = self.dry_season_cycle_at(seed, since)?;
+        let start = self.dry_season_start(seed, cycle);
+        let next = self.dry_season_start(seed, cycle + 1);
+        let (dry_days, _) = self.dry_season_cycle_lengths(cycle);
+        let offset_days = (since - start).max(0.0);
         Some(DrySeasonCycle {
             cycle,
             in_dry: offset_days < dry_days,
             dry_days,
-            wet_days,
+            wet_days: (next - start - dry_days).max(0.0),
             offset_days,
         })
     }
 
-    /// Dry-season clock state at `tick` on `day`'s clock, distinguishing disabled dry seasons
-    /// (`Off`) from the initial wet window before the first dry season (`BeforeFirst`).
-    pub fn dry_season_clock(&self, day: &DayClock, tick: u64) -> DrySeasonClock {
-        let day_s = day.day_s();
-        if !self.dry_season
-            || !(self.dry_season_every_days > 0.0)
-            || !(self.dry_season_len_days > 0.0)
-            || !(day_s > 0.0)
-        {
+    /// Dry-season clock state at `tick` on `day`'s clock for the world seeded `seed`,
+    /// distinguishing disabled dry seasons (`Off`) from the initial wet window before the
+    /// first dry season (`BeforeFirst`).
+    pub fn dry_season_clock(&self, day: &DayClock, seed: u64, tick: u64) -> DrySeasonClock {
+        if !self.dry_season_on(day) {
             return DrySeasonClock::Off;
         }
-        match self.dry_season_cycle(day, tick) {
+        match self.dry_season_cycle(day, seed, tick) {
             Some(c) => DrySeasonClock::Cycle(c),
             None => DrySeasonClock::BeforeFirst,
         }
     }
 
-    /// Whether the Core's dry season holds at `tick` on `day`'s clock. World days count
-    /// [`DayClock::day_s`] from tick 0.
-    pub fn in_dry_season(&self, day: &DayClock, tick: u64) -> bool {
-        self.dry_season_cycle(day, tick).is_some_and(|c| c.in_dry)
+    /// World days from founding to the first dry season's start for the world seeded `seed`
+    /// (`dry_season_phase_days` shifted by the jitter); `None` with dry seasons off.
+    pub fn first_dry_season_day(&self, day: &DayClock, seed: u64) -> Option<f64> {
+        self.dry_season_on(day)
+            .then(|| self.dry_season_phase_days + self.dry_season_start(seed, 0))
+    }
+
+    /// Whether the Core's dry season holds at `tick` on `day`'s clock for the world seeded
+    /// `seed`. World days count [`DayClock::day_s`] from tick 0.
+    pub fn in_dry_season(&self, day: &DayClock, seed: u64, tick: u64) -> bool {
+        self.dry_season_cycle(day, seed, tick).is_some_and(|c| c.in_dry)
+    }
+
+    /// **How far into the dry season the weather is**, 0 (the wet season's heart) to 1 (inside
+    /// a dry season): eased up with a smoothstep over the `dry_season_lead_days` before each
+    /// dry season starts and back down over the `dry_season_lag_days` after it ends, on the
+    /// shifted schedule. A lead or lag of 0 is a step there. 0 with dry seasons off.
+    pub fn dry_season_level(&self, day: &DayClock, seed: u64, tick: u64) -> f64 {
+        if !self.dry_season_on(day) {
+            return 0.0;
+        }
+        let since = self.dry_season_since(day, tick);
+        let (to_next, since_end) = match self.dry_season_cycle_at(seed, since) {
+            None => (self.dry_season_start(seed, 0) - since, f64::INFINITY),
+            Some(k) => {
+                let start = self.dry_season_start(seed, k);
+                let (dry, _) = self.dry_season_cycle_lengths(k);
+                if since - start < dry {
+                    return 1.0;
+                }
+                (self.dry_season_start(seed, k + 1) - since, since - start - dry)
+            }
+        };
+        let ease = |left: f64, over: f64| if over > 0.0 { smoothstep(1.0 - left / over) } else { 0.0 };
+        ease(to_next, self.dry_season_lead_days).max(ease(since_end, self.dry_season_lag_days))
     }
 
     /// **The Cubarium biological year** (ECO-C2, Wrysk 2026-12-02: 8 h = 40 twelve-minute
@@ -1414,10 +1545,38 @@ impl Climate {
         (self.bio_year_days * day.day_s()).max(0.0)
     }
 
-    /// The natural rain hazards' multiplier at `tick`: `dry_season_rain` inside a season,
-    /// 1 outside it (and always, with the switch off).
-    pub fn rain_scale(&self, day: &DayClock, tick: u64) -> f64 {
-        if self.in_dry_season(day, tick) { self.dry_season_rain } else { 1.0 }
+    /// The season's share of the natural rain hazards' multiplier at `tick`: 1 in the wet
+    /// season's heart, `dry_season_rain` inside a dry season, eased between by
+    /// [`Climate::dry_season_level`]; 1 always with dry seasons off.
+    pub fn season_rain_scale(&self, day: &DayClock, seed: u64, tick: u64) -> f64 {
+        let level = self.dry_season_level(day, seed, tick);
+        1.0 + (self.dry_season_rain.max(0.0) - 1.0) * level
+    }
+
+    /// The day-scale wetness trend at `tick` ([`Climate::wet_trend_sd`]): a log-normal
+    /// multiplier of mean 1, eased between seeded draws `wet_trend_days` world days apart; 1
+    /// with the trend off or no day clock.
+    pub fn wet_trend(&self, day: &DayClock, seed: u64, tick: u64) -> f64 {
+        let sd = self.wet_trend_sd;
+        let span_s = self.wet_trend_days * day.day_s();
+        if !(sd > 0.0) || !(span_s > 0.0) {
+            return 1.0;
+        }
+        let x = tick as f64 * DT / span_s;
+        let k = x.floor();
+        let s = smoothstep(x - k);
+        let k = k as u64;
+        let z0 = normal_tagged(seed, k, TAG_TREND_A, TAG_TREND_B);
+        let z1 = normal_tagged(seed, k + 1, TAG_TREND_A, TAG_TREND_B);
+        let z = (1.0 - s) * z0 + s * z1;
+        let var = (1.0 - s) * (1.0 - s) + s * s;
+        (sd * z - 0.5 * sd * sd * var).exp()
+    }
+
+    /// The natural rain hazards' multiplier at `tick`: the season's
+    /// ([`Climate::season_rain_scale`]) times the day-scale trend ([`Climate::wet_trend`]).
+    pub fn rain_scale(&self, day: &DayClock, seed: u64, tick: u64) -> f64 {
+        self.season_rain_scale(day, seed, tick) * self.wet_trend(day, seed, tick)
     }
 
     /// What the air holds at `t_c`, cubic metres, in a world of `total_m3`:
@@ -1805,7 +1964,7 @@ pub(crate) fn step(w: &mut World, threads: usize) {
     w.weather.rain_cool_c += (cool_target - w.weather.rain_cool_c) * relax;
     // The season's warmth (CORE-SEASON): the Core's cooling is off while it rests. A smooth
     // term, so the season's end reads as cooling (`K`), which is when the storms return.
-    let warm_target = if c.in_dry_season(&clock, tick) { c.dry_season_warm_c } else { 0.0 };
+    let warm_target = if c.in_dry_season(&clock, seed, tick) { c.dry_season_warm_c } else { 0.0 };
     let warm_relax = relax_share(c.dry_season_warm_min);
     w.weather.season_c += (warm_target - w.weather.season_c) * warm_relax;
     let smooth = diurnal_c(&w.config, &sun) + front_c + w.weather.rain_cool_c + w.weather.season_c;
@@ -1910,6 +2069,8 @@ fn cloud_rain(w: &World, c: &Climate) -> (f64, RainMode) {
 fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     let tick = w.tick;
     let seed = w.config.seed;
+    // The natural start's draw cadence ([`Climate::rain_draw_s`]), at least one tick.
+    let draw_ticks = crate::ticks_at_least_one(c.rain_draw_s);
 
     if let Some(e) = w.weather.event {
         let longest = c.mode(e.mode).map_or(0.0, |m| m.longest_min) * 60.0 * f64::from(TICK_HZ);
@@ -1925,18 +2086,19 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     // DRY-SEASON held the forced downpour off inside a season (kept as a lever: with the
     // valve kept and no cloud stage, the closed cycle refilled to `rh_max` about 45 min after
     // each downpour and a season never dried the ground).
-    let held = c.dry_season_hold_valve && c.in_dry_season(&w.config.day, tick);
+    let held = c.dry_season_hold_valve && c.in_dry_season(&w.config.day, seed, tick);
     let downpour_falling = w.weather.event.is_some_and(|e| e.mode == RainMode::Downpour);
     if valve >= c.rh_max && !held && !downpour_falling {
         if w.weather.event.is_some() {
             end(w, c, tick);
         }
         start(w, c, RainMode::Downpour, Cause::Forced);
-    } else if w.weather.event.is_none() && tick % TICKS_PER_MIN == 0 {
+    } else if w.weather.event.is_none() && tick % draw_ticks == 0 {
         let k = w.weather.cooling_c_per_h;
         let moist = w.moisture();
-        // The dry season scales the natural hazards (1 since CORE-SEASON).
-        let scale = c.rain_scale(&w.config.day, tick).max(0.0);
+        // The season and the day-scale trend scale the natural hazards (WEATHER-TIMING).
+        let scale = c.rain_scale(&w.config.day, seed, tick).max(0.0);
+        let draw_h = draw_ticks as f64 * DT / 3600.0;
         let p = MODES.map(|mode| {
             // Under the cloud stage the cloud's own rain is the drizzle.
             if c.cloud_stage && mode == RainMode::Drizzle {
@@ -1948,10 +2110,10 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
             if scale != 1.0 {
                 l = if scale > 0.0 { l * scale } else { 0.0 };
             }
-            1.0 - (-l / 60.0).exp()
+            1.0 - (-l * draw_h).exp()
         });
         let scale = p.iter().sum::<f64>().max(1.0);
-        let u = draw(seed, tick / TICKS_PER_MIN, TAG_RAIN);
+        let u = draw(seed, tick / draw_ticks, TAG_RAIN);
         let mut acc = 0.0;
         let chosen = (0..3).find(|&m| {
             acc += p[m] / scale;
@@ -2253,17 +2415,17 @@ impl World {
 
     /// Whether the climate's dry season holds now ([`Climate::in_dry_season`]).
     pub fn in_dry_season(&self) -> bool {
-        self.config.climate.in_dry_season(&self.config.day, self.tick)
+        self.config.climate.in_dry_season(&self.config.day, self.config.seed, self.tick)
     }
 
     /// The Core's active progressive dry-season cycle now ([`Climate::dry_season_cycle`]).
     pub fn dry_season_cycle(&self) -> Option<DrySeasonCycle> {
-        self.config.climate.dry_season_cycle(&self.config.day, self.tick)
+        self.config.climate.dry_season_cycle(&self.config.day, self.config.seed, self.tick)
     }
 
     /// The Core's dry-season clock state now ([`Climate::dry_season_clock`]).
     pub fn dry_season_clock(&self) -> DrySeasonClock {
-        self.config.climate.dry_season_clock(&self.config.day, self.tick)
+        self.config.climate.dry_season_clock(&self.config.day, self.config.seed, self.tick)
     }
 
     /// Relative humidity: the atmosphere store over what the air holds at its
@@ -2486,3 +2648,7 @@ mod dry_season_testpass_tests;
 #[cfg(test)]
 #[path = "core_season_testpass_tests.rs"]
 mod core_season_testpass_tests;
+
+#[cfg(test)]
+#[path = "weather_timing_tests.rs"]
+mod weather_timing_tests;
