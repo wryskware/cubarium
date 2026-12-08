@@ -247,6 +247,7 @@ const HUD := {
 	"dev_model_rack": "Hunter's rack",
 	"dev_model_latrine": "Latrine",
 	"dev_model_beacon": "Beacon",
+	"dev_model_grill": "Grill",
 }
 
 ## PLAN-VIEW: the plan view's words (round 5 option C's, design/ui/round5/index.html `cyC`).

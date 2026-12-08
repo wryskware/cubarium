@@ -276,6 +276,43 @@ fn colonist_builds_the_grills_stone_ring() {
     books_close(&sim);
 }
 
+#[test]
+fn a_saved_three_by_three_grill_loads_and_cooks_its_order() {
+    let mut sim = yard(config());
+    let store = store(&mut sim);
+    let cook = worker(&mut sim, WORKER, 1.0);
+    let [x, y, z] = GRILL;
+    // The old blueprint had only its 3 × 3 ring in the saved building record.
+    let mut ring = Vec::new();
+    for dx in 0..3 {
+        for dz in 0..3 {
+            if (dx, dz) == (1, 1) {
+                continue;
+            }
+            let cell = [x + dx, y + 1, z + dz];
+            set(sim.world_mut(), cell, Material::StoneWall);
+            ring.push(colony::SiteCell {
+                built: true, ..colony::SiteCell::new(cell, Material::StoneWall, None)
+            });
+        }
+    }
+    let grill = colony::place_building(sim.fauna_mut(), BuildingKind::Grill, GRILL, ring.clone(), 0.0).unwrap();
+    add_food(&mut sim, store, BioFood::Wood, 8.0);
+    add_food(&mut sim, store, BioFood::Meat, 32.0);
+    pond(&mut sim, false);
+    craft::order(sim.fauna_mut(), grill, 1).unwrap();
+
+    let mut loaded = reload(&sim);
+    assert_eq!(building(&loaded, grill).cells, ring);
+    let marks = colony::marks::of(loaded.fauna().ecs(), &loaded.world().view());
+    let standing = marks.standing.iter().find(|m| m.id == grill).unwrap();
+    assert_eq!(standing.kind, colony::marks::StandingKind::Grill);
+    assert!(standing.built);
+    assert_eq!(standing.cells, ring.iter().map(|c| c.cell).collect::<Vec<_>>());
+    assert!(advance(&mut loaded, LIMIT, |s| remaining(s, grill) == 0), "the saved meal order must finish");
+    close(cooked(&loaded, cook).organic, loaded.fauna().config().settlement.units.meal, "one cooked meal");
+}
+
 fn ordered_meals(use_cistern: bool) {
     let mut sim = yard(config());
     let store = store(&mut sim);

@@ -84,8 +84,15 @@ pub enum Task {
     Equip { store: u64 },
 }
 
+fn station_at(b: &Building, world: &cubarium_voxel::Config) -> [f64; 3] {
+    match b.kind {
+        BuildingKind::Grill => crate::blueprints::grill_at(b.origin, world),
+        _ => b.at(world.voxel_m),
+    }
+}
+
 fn station_goal(f: &Ctx<'_>, b: &Building) -> Goal {
-    Goal { key: GoalKey::Building(b.id), at: b.at(f.voxel_m), reach_m: f.knobs.reach_m }
+    Goal { key: GoalKey::Building(b.id), at: station_at(b, f.world.config), reach_m: f.knobs.reach_m }
 }
 
 fn store_goal(f: &Ctx<'_>, store: &crate::Store) -> Goal {
@@ -285,7 +292,7 @@ fn station<'a>(cx: &'a CommitCx<'_>, op: &Op, id: u64) -> Result<&'a Building, R
     if op.colonist.is_none() || cx.state.claims.holder(Target::Workshop(id)) != op.colonist {
         return Err(Reject::Refused);
     }
-    if !cx.in_reach(op.colonist, b.at(cx.world.config().voxel_m)) {
+    if !cx.in_reach(op.colonist, station_at(b, &cx.world.config())) {
         return Err(Reject::OutOfReach);
     }
     Ok(b)
