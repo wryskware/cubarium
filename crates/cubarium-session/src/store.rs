@@ -217,12 +217,13 @@ impl SaveMeta {
     }
 
     /// Whether this build can load the save it describes: this build's schemas, or for the
-    /// world one its converters read ([`cubarium_voxel::snapshot::READS`]).
+    /// world and the animals one its loaders read ([`cubarium_voxel::snapshot::READS`],
+    /// [`cubarium_voxel_fauna::READS`]).
     pub fn loadable(&self) -> bool {
         let now = Schemas::current();
         cubarium_voxel::snapshot::reads(self.schema.world)
             && self.schema.flora == now.flora
-            && self.schema.fauna == now.fauna
+            && cubarium_voxel_fauna::reads(self.schema.fauna)
     }
 }
 
@@ -371,7 +372,11 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
             ("flora", meta.schema.flora, now.flora),
             ("fauna", meta.schema.fauna, now.fauna),
         ] {
-            let read = if layer == "world" { cubarium_voxel::snapshot::reads(found) } else { found == expected };
+            let read = match layer {
+                "world" => cubarium_voxel::snapshot::reads(found),
+                "fauna" => cubarium_voxel_fauna::reads(found),
+                _ => found == expected,
+            };
             if !read {
                 return Err(LoadError::OtherVersion { layer, found, expected });
             }
@@ -420,7 +425,7 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
         return Err(LoadError::OtherVersion { layer: "flora", found: t, expected: now.flora });
     }
     let fauna_bytes = expand(&fauna_file, raw_fauna)?;
-    if let Some(t) = schema_tag(&fauna_bytes).filter(|t| *t != now.fauna) {
+    if let Some(t) = schema_tag(&fauna_bytes).filter(|t| !cubarium_voxel_fauna::reads(*t)) {
         return Err(LoadError::OtherVersion { layer: "fauna", found: t, expected: now.fauna });
     }
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)

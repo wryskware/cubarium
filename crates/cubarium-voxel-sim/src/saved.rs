@@ -62,9 +62,17 @@ pub fn decode_fauna(bytes: &[u8]) -> anyhow::Result<Fauna> {
     install_colony(Fauna::load(bytes)?)
 }
 
-/// Read the animal and colony layers with scent ready to sample on the loaded terrain.
+/// Read the animal and colony layers with scent ready to sample on the loaded terrain. A
+/// layer saved before a lineage existed (SAVE-103) gets it on its arrival roster here
+/// ([`crate::arrival::admit_added`]), the one load path that has the world to size it.
 pub fn decode_fauna_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
-    install_colony(Fauna::load_in_world(bytes, world)?)
+    let mut fauna = install_colony(Fauna::load_in_world(bytes, world)?)?;
+    let admitted = crate::arrival::admit_added(world, &mut fauna);
+    if !admitted.is_empty() {
+        let names: Vec<&str> = admitted.iter().map(|f| f.name()).collect();
+        eprintln!("cubarium voxel: an older save; {} join its arrival roster", names.join(" and "));
+    }
+    Ok(fauna)
 }
 
 /// SenseField belongs to the coupled schedule. Like colony state it travels in
