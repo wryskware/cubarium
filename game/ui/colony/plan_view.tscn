@@ -229,6 +229,12 @@ glyph = "store"
 text = "Store"
 key = "1"
 
+[node name="Cistern" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "cistern"
+text = "Cistern"
+key = ""
+
 [node name="Shelter" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "shelter"

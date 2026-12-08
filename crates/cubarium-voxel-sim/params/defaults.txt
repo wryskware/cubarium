@@ -8210,6 +8210,11 @@ fauna.settlement.beacons.scan_s	2.0
 fauna.settlement.beacons.skip_s	300.0
 fauna.settlement.beacons.stale_s	30.0
 fauna.settlement.blocked_after_s	30.0
+fauna.settlement.cistern.depth	4
+fauna.settlement.cistern.fill_s	4.0
+fauna.settlement.cistern.inner_x	2
+fauna.settlement.cistern.inner_z	2
+fauna.settlement.cistern.load_m3	0.0005
 fauna.settlement.dig.bench_x	2
 fauna.settlement.dig.bench_z	1
 fauna.settlement.dig.build_s	4.0
@@ -8299,8 +8304,12 @@ fauna.settlement.stations.posts_per_level	1
 fauna.settlement.stations.rack_cells	1
 fauna.settlement.stations.rack_keep_days	3.0
 fauna.settlement.store_cells	320.0
-fauna.settlement.store_m3	0.4
 fauna.settlement.store_organic	210.0
+fauna.settlement.thirst.drink_days	0.13
+fauna.settlement.thirst.drink_m3_per_day	0.001725
+fauna.settlement.thirst.lethal_days	2.0
+fauna.settlement.thirst.weak_days	0.67
+fauna.settlement.thirst.weak_slow	0.5
 fauna.settlement.travel_progress_s	20.0
 fauna.settlement.travel_progress_steps	4
 fauna.settlement.travel_shun_s	120.0

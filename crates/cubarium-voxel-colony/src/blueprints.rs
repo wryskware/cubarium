@@ -12,7 +12,7 @@
 //!   cell's volume ([`wall_cost`]); a door cell costs `dig.door`. Cells already solid where the
 //!   template falls (a slope, a bank) are left out: the ground is that part of the wall.
 //! - **The store** and **the workbench**: a footprint and, for the store, a capacity
-//!   (`store_organic`, `store_cells`, `store_m3`). They build no cell (their look is MARKS' interim box), so a placed one is
+//!   (`store_organic`, `store_cells`; CISTERN-2: no water). They build no cell (their look is MARKS' interim box), so a placed one is
 //!   complete at once and a store takes lots from then on.
 //!
 //! - **The hunter's rack** (STATIONS-A, `crate::stations`): the colonist stands on its origin
@@ -23,6 +23,17 @@
 //! - **The latrine** (LATRINE, `crate::jobs::relieve`): the colonist stands on its origin face
 //!   and its waste goes into the soil there (its pit); `latrine.screen_cells` timber cells stack
 //!   one cell behind it (high z) as the rack's do, its interim screen. Its look is Wrysk's.
+//!
+//! - **The cistern** (CISTERN, `fauna.settlement.cistern`): an open-topped stone tank. CISTERN-2:
+//!   a stone floor of `inner_x × inner_z` dressed-stone cells laid on the ground (the first
+//!   course; soil under open water would drink it), walled by one ring of dressed-stone cells
+//!   `depth` courses high, with no roof and no door; each cell costs a stone wall cell's stone
+//!   ([`wall_cost`]). Cells already solid where it falls are left out, as a shelter's are (solid
+//!   ground there is that part of the tank). Its inside ([`cistern_inside`]), `inner_x × inner_z
+//!   × (depth − 1)` cells over the floor, holds the world's own free water ([`crate::cisterns`]), at
+//!   most its volume ([`cistern_capacity_m3`]); it is worked from the ground in front of its
+//!   front (low-z) wall's middle ([`cistern_at`]), where a colonist stands to pour over the rim
+//!   or reach in to drink.
 //!
 //! **Build order** ([`build_order`]): walls course by course from the floor up, then the roof,
 //! then the door, so nothing is built in the air and the doorway stays open to the last.
@@ -165,6 +176,37 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
                 }
             }
         }
+        BuildingKind::Cistern => {
+            let c = config.settlement.cistern;
+            let (ix, iz) = (c.inner_x.max(1), c.inner_z.max(1));
+            let (ox, oz) = (ix + 2, iz + 2);
+            at = cistern_at(config, origin, v);
+            let stone = WallMaterial::Stone;
+            let mut costs = WallCosts { stock: stone.stock(), per_cell: wall_cost(&k, stone, v), sum: 0.0 };
+            // CISTERN-2: the floor (the inside's footprint, the first course) and the ring,
+            // `depth` courses: the water stands `depth - 1` cells deep over the floor.
+            for dy in 1..=c.depth.max(2) {
+                let y = origin[1] + dy;
+                if y >= wc.height {
+                    break;
+                }
+                for dz in 0..oz {
+                    let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { continue };
+                    for dx in 0..ox {
+                        let ring = dx == 0 || dz == 0 || dx == ox - 1 || dz == oz - 1;
+                        if !ring && dy != 1 {
+                            continue;
+                        }
+                        let x = wrap(i64::from(origin[0]) + i64::from(dx));
+                        if view.material_at(i64::from(x), y, z).is_solid() {
+                            continue;
+                        }
+                        let cost = BuildCost { stock: stone.stock(), qty: costs.next() };
+                        cells.push(SiteCell::new([x, y, z], stone.material(), need(cost)));
+                    }
+                }
+            }
+        }
         BuildingKind::Shelter => {
             let s = k.shelter;
             let (ox, oz) = (s.inner_x.max(1) + 2, s.inner_z.max(1) + 2);
@@ -234,7 +276,7 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
     if bp.kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
-        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity: knobs.store_organic, capacity_cells: knobs.store_cells, capacity_m3: knobs.store_m3, lots: Vec::new() });
+        state.stores.0.push(Store { id: sid, colony: PLACEHOLDER_COLONY, building: id, at: bp.at, capacity: knobs.store_organic, capacity_cells: knobs.store_cells, lots: Vec::new() });
     }
     state.buildings.0.push(b);
     // STATIONS-A: a station's building gets its station.
@@ -281,6 +323,64 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
         state.buildings.0.remove(k);
     }
     Ok(())
+}
+
+/// **Where a cistern on floor face `origin` is worked from**, metres: on the floor one cell out
+/// from the middle of its front (low-z) wall, where a colonist stands to pour over the rim. One
+/// cell out, so the nearest walking face to it is the ground in front, never the wall's top.
+pub fn cistern_at(config: &FaunaConfig, origin: Cell, voxel_m: f64) -> [f64; 3] {
+    let ox = config.settlement.cistern.inner_x.max(1) + 2;
+    [(f64::from(origin[0]) + 0.5 * f64::from(ox)) * voxel_m, (f64::from(origin[1]) + 1.0) * voxel_m, (f64::from(origin[2]) - 1.0) * voxel_m]
+}
+
+/// **Where building `b`'s builders are sent** (its Build orders' goal), metres: the face its
+/// record is anchored at (`Building::at`: a shelter's doorstep, a station's standing face, a
+/// footprint's corner), except a cistern's, which is the ground in front of its front wall
+/// ([`cistern_at`]). CISTERN-3: a cistern's anchor is its footprint's low corner, under its own
+/// corner wall; once that wall stood a course or two high, the nearest walking face to it was the
+/// wall's top, which no colonist walks to, so a Build order a builder let go part-way (asleep at
+/// nightfall, the travel watchdog's `NoProgress`) was `Unreachable` to everyone after.
+pub fn site_at(config: &FaunaConfig, b: &Building, voxel_m: f64) -> [f64; 3] {
+    match b.kind {
+        BuildingKind::Cistern => cistern_at(config, b.origin, voxel_m),
+        _ => b.at(voxel_m),
+    }
+}
+
+/// **A cistern's capacity, m³** (CISTERN): its inside's volume, `inner_x × inner_z × (depth −
+/// 1)` cells of `voxel_m` edge (CISTERN-2: its floor takes the first of its `depth` courses).
+pub fn cistern_capacity_m3(k: &cubarium_voxel_fauna::SettlementConfig, voxel_m: f64) -> f64 {
+    let c = k.cistern;
+    f64::from(c.inner_x.max(1)) * f64::from(c.inner_z.max(1)) * f64::from(c.depth.max(2) - 1) * voxel_m.powi(3)
+}
+
+/// **A cistern's inside** (CISTERN-2): the cells its water stands in, over its floor and inside
+/// its ring, for the cistern on floor face `origin` in a world of `wc` (x wrapped, z on a torus;
+/// rows past the height left out), lowest first (by course, then z, then x).
+pub fn cistern_inside(k: &cubarium_voxel_fauna::SettlementConfig, origin: Cell, wc: &cubarium_voxel::Config) -> Vec<Cell> {
+    let c = k.cistern;
+    let topo = wc.wrap();
+    let mut out = Vec::new();
+    for dy in 2..=c.depth.max(2) {
+        let y = origin[1] + dy;
+        if y >= wc.height {
+            break;
+        }
+        for dz in 1..=c.inner_z.max(1) {
+            let Some(z) = topo.z(i64::from(origin[2]) + i64::from(dz)) else { continue };
+            for dx in 1..=c.inner_x.max(1) {
+                let x = (i64::from(origin[0]) + i64::from(dx)).rem_euclid(i64::from(wc.width)) as u32;
+                out.push([x, y, z]);
+            }
+        }
+    }
+    out
+}
+
+/// The m³ of free water in `cells` of `view` (free water is a share of the voxel: × its volume).
+pub fn water_m3(view: &VoxelView<'_>, cells: &[Cell]) -> f64 {
+    let vol = view.config.voxel_m.powi(3);
+    cells.iter().map(|c| view.free_at(i64::from(c[0]), c[1], c[2]).max(0.0) * vol).sum()
 }
 
 /// **The order a blueprint's cells are built in** (module note): walls course by course

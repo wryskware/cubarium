@@ -63,6 +63,16 @@ pub trait CommitBodies {
     fn void_bowel(&mut self, _id: u64, _flora: &mut Flora, _site: Option<Site>) -> Taken {
         Taken::default()
     }
+    /// CISTERN-2: body `id` drinks at most `m3` m³, what it is short of water at most; what it
+    /// drank (zero outside the lane).
+    fn drink(&mut self, _id: u64, _m3: f64) -> f64 {
+        0.0
+    }
+    /// CISTERN-2: body `id`'s thirst, m³ short of water (`None` outside the lane, or for a body
+    /// with no thirst).
+    fn thirst_m3(&self, _id: u64) -> Option<f64> {
+        None
+    }
     /// REMAINS: dead body `id`'s face and the organic matter it still holds, while its record
     /// stands (`None` outside the lane, and for a body that is gone).
     fn remains_at(&self, _id: u64) -> Option<(Site, f64)> {
@@ -98,6 +108,14 @@ impl CommitBodies for ColonyLane<'_, '_> {
 
     fn take_remains(&mut self, id: u64, want: f64) -> Taken {
         ColonyLane::take_remains(self, id, want)
+    }
+
+    fn drink(&mut self, id: u64, m3: f64) -> f64 {
+        ColonyLane::drink(self, id, m3)
+    }
+
+    fn thirst_m3(&self, id: u64) -> Option<f64> {
+        ColonyLane::thirst_m3(self, id)
     }
 }
 
@@ -362,6 +380,9 @@ fn dispatch(cx: &mut CommitCx<'_>, op: &mut Op) -> Outcome {
         Request::Feed { store, key } => feed(cx, op, store, key),
         Request::Supply { blueprint, cell } => supply(cx, op, blueprint, cell),
         Request::Relieve { latrine } => jobs::relieve::commit_relieve(cx, op, latrine),
+        Request::Draw { cell, want } => jobs::fetch::commit_draw(cx, op, cell, want),
+        Request::Pour { cistern } => jobs::fetch::commit_pour(cx, op, cistern),
+        Request::Drink { from } => jobs::drink::commit_drink(cx, op, from),
         // A terrain op commits only in the flush (its credit side: `credit_cell`,
         // `jobs::dig::commit_dig` and `commit_dump`, `jobs::build::commit_build`).
         Request::Cell { .. } | Request::Dig { .. } | Request::Dump { .. } | Request::Build { .. } => Outcome::Rejected(Reject::Unsupported),
@@ -623,7 +644,8 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         }
         // An animal in a cell turning solid: wait, then refuse. (A body standing on a cell dug
         // out from under it falls to the floor below: the animal layer's terrain step.)
-        if to.is_solid() && cx.bodies.occupied(cell, v, wrap, to) {
+        // CISTERN-5: so too one in a cistern's pit while its walls rise (nobody is walled in).
+        if to.is_solid() && (cx.bodies.occupied(cell, v, wrap, to) || jobs::build::walls_in(cx, &op, to)) {
             let op = cx.state.ops.0.get_mut(&id).expect("listed");
             let since = *op.deferred_since.get_or_insert(cx.tick);
             if cx.tick.saturating_sub(since) >= retry {

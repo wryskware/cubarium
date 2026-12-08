@@ -951,6 +951,28 @@ impl ColonyLane<'_, '_> {
         crate::step::swallow_bounded(self.cx, i, food, amount)
     }
 
+    /// **CISTERN-2: body `id` drinks** at most `m3` m³ ([`crate::thirst`]): what it is short of
+    /// water ([`Animal::thirst_m3`]), at most `m3`, comes off its thirst. Returns what it drank
+    /// (zero for a body that is not listed, has no thirst, or is not thirsty); the caller leaves
+    /// the rest of the water where it was.
+    pub fn drink(&mut self, id: u64, m3: f64) -> f64 {
+        let Some(i) = self.cx.animals.index_of(id) else { return 0.0 };
+        if !crate::thirst::applies(&self.cx.config, &self.cx.animals[i]) || !(m3 > 0.0) {
+            return 0.0;
+        }
+        let a = &mut self.cx.animals[i];
+        let took = m3.min(a.thirst_m3.max(0.0));
+        a.thirst_m3 -= took;
+        took
+    }
+
+    /// CISTERN-2: body `id`'s thirst, m³ short of water (`None` for a body that is not listed or
+    /// has no thirst).
+    pub fn thirst_m3(&self, id: u64) -> Option<f64> {
+        let a = self.body(id)?;
+        crate::thirst::applies(&self.cx.config, a).then_some(a.thirst_m3)
+    }
+
     /// REMAINS: dead body `id`, while its record stands.
     pub fn remains(&self, id: u64) -> Option<&crate::Remains> {
         crate::remains::find(&self.cx.remains, id)
