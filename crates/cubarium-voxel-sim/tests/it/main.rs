@@ -42,6 +42,8 @@ mod colony_gather_smoke;
 mod colony_sleep_wake_sun_indep;
 mod colony_hunt_danger_indep;
 mod colony_hunt_odds_indep;
+mod colony_goals;
+mod colony_goals_indep;
 mod colony_hunt_party;
 mod colony_hunt_party_indep;
 mod colony_landing;

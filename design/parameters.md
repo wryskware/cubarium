@@ -2115,7 +2115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8472 rows)
+**`fauna.*`** (8474 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10205,6 +10205,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
 | `fauna.settlement.thirst.lethal_days` | 2.0 | days of need | (0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock) |
 | `fauna.settlement.thirst.weak_slow` | 0.5 | fraction | [0, 1] |  | N | placeholder | CISTERN-2: a colonist at the lethal point moves at 1 - this of its speed, rising from weak_days (a wound's wound_slow) |
+| `fauna.settlement.goals.spears_per_colonist` | 1.0 | spears per colonist | [0, inf) |  | N | placeholder | GOAL-LINE: spears the demo's third goal (make spears) asks for, per colonist at landing, rounded up |
+| `fauna.settlement.goals.dry_share` | 0.5 | fraction | [0, inf) |  | N | placeholder | GOAL-LINE: the demo's fourth goal fills the store and the cistern with the landing party's food and water for this share of the first dry season's days (Wrysk: about half) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 5.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
