@@ -232,6 +232,16 @@ wanted for the rimling).
   lanternjaw is just another generalist predator, and it is unclear what real consequence hunting it would have.
   The failure chains: `design/ecology-balance.md`, "Failure scenarios".
 
+## Dead bodies
+
+- **One path for every dead body.** A kill leaves its body across the footprint like any other death; no death
+  takes a different path by its cause.
+- **A dead body stays a body**, in a decomposing state (Wrysk's "maybe", given its go): every death leaves a
+  remains record holding the body's stock and how long it has been dead; eating, butchering and dragging act on
+  the record, and decomposition sheds to the ground under the footprint. How a carcass looks: the art picks
+  (`design/direction.md`, "Dead bodies are drawn as the animal's own model", to move to
+  `design/art-direction/standing-picks.md`).
+
 ## Nothing leaves the world
 
 - **No animal exits the map**, for every species and system: the whole world is the map, and there is nowhere to

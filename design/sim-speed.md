@@ -112,7 +112,6 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
 - The camera deciding drawing only, optimisations for things that are not visible, and bigger sim voxels with
   organism graphics at today's resolution: `design/direction.md`, "Scale" (to move to
   `design/world-and-terrain.md`).
-- Full sim speed (20 ticks a second) is required for play, at 2K: `design/direction.md`, "Performance" (to move
-  to `design/renderer-look.md`).
-- No in-game loaders for stale world versions: `design/direction.md`, "3x, first calls on the study", the point
-  "No loaders for stale worlds" (to move to `design/saves-and-app.md`).
+- Full sim speed (20 ticks a second) is required for play: `design/renderer-look.md`, "Frame rate and target
+  cards".
+- No in-game loaders for stale world versions: `design/saves-and-app.md`, "No loaders for stale worlds".
