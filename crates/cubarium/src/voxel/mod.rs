@@ -659,6 +659,7 @@ impl RenderConfig {
             strength: [k.strength_calm, k.strength_breezy, k.strength_lively],
             sheen: k.sheen, sheen_lift: k.sheen_lift, sheen_desaturate: k.sheen_desaturate,
             sheen_ceiling: k.sheen_ceiling,
+            cover_far_px: k.cover_far_px,
         };
         Ok(())
     }
@@ -1007,6 +1008,8 @@ pub struct LightConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share each body cube’s top-centre sun answer across its fragments in the free camera.
     pub figure_sun_per_cube: bool,
+    /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows (`march` or `hardware`).
+    pub fine_sun: cubarium_voxel::registry::FineSun,
     /// Draw sub-voxel latticevine in the free camera.
     pub vine_fine: bool,
     /// Maximum submitted vine quads per frame, including visible copies and fades.
@@ -1472,6 +1475,7 @@ impl Default for LightConfig {
             one_light_anchor: cubarium_voxel::registry::ShadeCapConfig::default().one_light_anchor,
             shade_cap_plants_under_px: cubarium_voxel::registry::ShadeCapConfig::default().shade_cap_plants_under_px,
             figure_sun_per_cube: cubarium_voxel::registry::ShadeCapConfig::default().figure_sun_per_cube,
+            fine_sun: cubarium_voxel::registry::ShadeCapConfig::default().fine_sun,
             vine_fine: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine,
             vine_fine_quads: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_quads,
             vine_fine_bytes: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_bytes,
@@ -3346,6 +3350,9 @@ mod real_light_config_indep_tests;
 /// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
 #[cfg(test)]
 mod night_light_config_independent;
+/// FAR-TESTS: `[render.meadow] cover_far_px` and `[light] fine_sun` through `load_config`.
+#[cfg(test)]
+mod far_looks_config_indep;
 
 #[cfg(test)]
 mod tests {

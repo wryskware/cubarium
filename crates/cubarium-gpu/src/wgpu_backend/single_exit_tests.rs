@@ -127,6 +127,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_occupancy.rs", 1, "plant occupancy"),
     ("wgpu_backend/render_core/plant_resolve.rs", 1, "plant resolve"),
     ("wgpu_backend/render_core/fine.rs", 1, "fine (shared by layer and sun)"),
+    ("wgpu_backend/render_core/fine_hw_sun.rs", 3, "figure terrain ray, fine terrain ray, live terrain ray"),
     ("wgpu_backend/render_core/fine_live.rs", 2, "fine live compute, fine live draw"),
     ("wgpu_backend/render_core/shadow_tiles.rs", 1, "retained plant casters"),
     ("wgpu_backend/render_core/plant_far.rs", 1, "plant far"),
