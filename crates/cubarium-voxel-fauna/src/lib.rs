@@ -278,6 +278,8 @@ mod skewgaze_indep_tests;
 #[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
+mod bellwing_decline_indep_tests;
+#[cfg(test)]
 mod larva_tests;
 #[cfg(test)]
 mod bw_crowns_indep_tests;

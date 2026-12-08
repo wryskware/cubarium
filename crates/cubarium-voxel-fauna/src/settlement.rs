@@ -111,34 +111,31 @@ pub struct SettlementConfig {
 }
 
 /// **The cistern** (CISTERN; Wrysk, 2026-12-07: the water store is "its own thing. a big
-/// cistern", filled first by colonists hauling water, "A, stone is fine": an open-topped stone
-/// tank, its water level the visual fill). A cistern is a stone floor laid on the ground and a
-/// ring of dressed-stone wall cells round an open interior; CISTERN-2 (Wrysk, 2026-12-07: "real
-/// water in the tank yeah"): the water it holds is the world's own free water in those inside
-/// cells, held by the stone (rain falls in, the sun lifts it off, the water renderer draws it),
-/// at most the interior's volume. Placeholders, untuned.
+/// cistern", filled first by colonists hauling water). CISTERN-3 (Wrysk, 2026-12-08: "an
+/// above-ground open stone tank seems kindof off. cistern should be covered and perhapse put into
+/// the ground", "cistern is lined ... plastic film", and of the cover "A is fine": a plank lid
+/// with an open draw hatch): a pit dug into the ground, lined with the ship's plastic film
+/// (`Material::Liner`, sealed) so it does not seep, a low stone kerb one course round its rim at
+/// ground level and a plank lid over it, every cell but the draw hatch at the front, through
+/// which colonists pour and draw and the player sees the water. The water it holds is the
+/// world's own free water in its inside cells (CISTERN-2), at most the inside's volume; the lid
+/// keeps rain and the sun off all but the hatch. Placeholders, untuned.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CisternKnobs {
-    /// **The tank's inside along x, cells** (at least one). 2 (0.25 m at the 0.125 m voxel).
-    /// CISTERN-2: 3 would hold a dry season's drinking again now the floor takes a course;
-    /// CISTERN-3: the build job finishes wider tanks too (5 × 5 and 7 × 3, a wide floor laid
-    /// standing on its laid stones).
+    /// **The pit's inside along x, cells** (at least one). 3 (0.375 m at the 0.125 m voxel).
     pub inner_x: u32,
-    /// **The tank's inside along z, cells** (at least one). 2.
+    /// **The pit's inside along z, cells** (at least one). 3.
     pub inner_z: u32,
-    /// **Its walls' height above the floor face, cells** (at least two): CISTERN-2: its stone
-    /// floor is the first course, so the water stands `depth − 1` cells deep. 4 (0.5 m at the
-    /// 0.125 m voxel: waist high on a 1 m colonist, a rim it pours over; 0.375 m of water). The
-    /// capacity is the interior's volume, `inner_x × inner_z × (depth − 1)` cells (0.0234 m³
-    /// with these defaults: 4.5 days of three colonists' drinking at
-    /// [`ThirstKnobs::drink_m3_per_day`], short of a six-day dry season's 0.031 m³, before
-    /// evaporation). CISTERN-3: the build job finishes a fifth course too.
+    /// **The courses of water it holds, cells** (at least one), all below the ground face it is
+    /// placed on; its liner floor lies one course lower. 4 (0.5 m at the 0.125 m voxel). The
+    /// capacity is the inside's volume, `inner_x × inner_z × depth` cells (0.0703 m³, about 70 l,
+    /// with these defaults: about eight days of three colonists' drinking at
+    /// [`ThirstKnobs::drink_m3_per_day`], before what the sun lifts through the hatch).
     pub depth: u32,
-    /// **Water one trip carries without a water carrier, m³**. 0.0005 (half a litre: a bottle
-    /// from the ship's kit, well under a carrier's share of its body,
-    /// `gather.carry_body_fraction`). The workbench's water carrier is a later package; it
-    /// raises this where `cubarium_voxel_colony::jobs::fetch::load_m3` reads it.
+    /// **Water one trip carries, m³**: a 5 l jug from the ship's stock (CISTERN-3; Wrysk,
+    /// 2026-12-08: colonists "fill large jugs", the jug 5 l). 0.005 (it was 0.0005).
+    /// `cubarium_voxel_colony::jobs::fetch::load_m3` reads it.
     pub load_m3: f64,
     /// Game seconds filling the vessel takes at the water's edge. 4.
     pub fill_s: f64,
@@ -165,10 +162,11 @@ pub struct ThirstKnobs {
     /// number, so no registry row.
     pub on: bool,
     /// **What one colonist drinks in a world day, m³**: its thirst's rate, and the dry-season
-    /// goal's arithmetic (`cubarium_voxel_colony::water_need_m3_per_day`). 0.001725: the
-    /// Holliday-Segar maintenance rule (100 ml/kg for the first 10 kg, 50 ml/kg after) gives the
-    /// ~13 kg colonist 1.15 l an Earth day, × 1.5 Earth days of metabolism a world day (the
-    /// scaling its food upkeep gets, `derive::daily_awake_need`).
+    /// goal's arithmetic (`cubarium_voxel_colony::water_need_m3_per_day`). 0.003 (CISTERN-3;
+    /// Wrysk, 2026-12-08, on raising it to about 3 l: "okay this plan sounds good"): a working
+    /// colonist in the heat. It was 0.001725, the Holliday-Segar maintenance rule's 1.15 l an
+    /// Earth day for the ~13 kg colonist × 1.5 Earth days of metabolism a world day, a body at
+    /// rest. The thirst's spans are in days of need, so they keep their days.
     pub drink_m3_per_day: f64,
     /// **It goes to drink at this many days of need short.** 0.13 (≈ 0.2 Earth day, about five
     /// hours: a person drinks several times a day, at the first thirst, ~1 % of body water).
@@ -187,7 +185,7 @@ pub struct ThirstKnobs {
 
 impl Default for ThirstKnobs {
     fn default() -> ThirstKnobs {
-        ThirstKnobs { on: true, drink_m3_per_day: 0.001725, drink_days: 0.13, weak_days: 0.67, lethal_days: 2.0, weak_slow: 0.5 }
+        ThirstKnobs { on: true, drink_m3_per_day: 0.003, drink_days: 0.13, weak_days: 0.67, lethal_days: 2.0, weak_slow: 0.5 }
     }
 }
 
@@ -211,7 +209,7 @@ impl ThirstKnobs {
 
 impl Default for CisternKnobs {
     fn default() -> CisternKnobs {
-        CisternKnobs { inner_x: 2, inner_z: 2, depth: 4, load_m3: 0.0005, fill_s: 4.0 }
+        CisternKnobs { inner_x: 3, inner_z: 3, depth: 4, load_m3: 0.005, fill_s: 4.0 }
     }
 }
 

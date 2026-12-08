@@ -218,7 +218,7 @@ fn fill_pond(sim: &mut Sim) {
 
 /// One built wall cell of `m` costing `need`, built through the flush from granted supply.
 fn built_cell(sim: &mut Sim, m: Material, need: (LotKey, f64)) -> u64 {
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [CELL[0], FLOOR, CELL[2] - 1], cells: vec![SiteCell::new(CELL, m, Some(need))], at: [0.0; 3] };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [CELL[0], FLOOR, CELL[2] - 1], cells: vec![SiteCell::new(CELL, m, Some(need))], at: [0.0; 3], dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(1));
     dig::request_op(sim.fauna_mut(), Request::Build { cell: CELL, material: m, blueprint: b }, None, [0.0; 3]).unwrap();

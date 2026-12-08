@@ -69,6 +69,59 @@ struct CullParams {
     far_height: f32,
     /// HORIZON: the bend's focus x and z, k, flat radius ([`LifeCull::set_bend`]).
     bend: [f32; 4],
+    /// NEAREST-COPY: the ring's width and depth (0 where z does not wrap), 0, 0
+    /// ([`LifeCull::set_ring`]).
+    ring: [f32; 4],
+}
+
+/// **NEAREST-COPY: a plant the fine pass draws, whose coarse cells the plant pass leaves out**
+/// (`slot`), and on which copy. A grown plant is drawn fine on its nearest copy round the ring
+/// alone: `at` is the x and z of that copy's anchor, and a cell of the plant is left out only
+/// on the lap that draws it within half a map of `at` (on x; on z too where the world wraps on
+/// z): every other copy shows its coarse cells whole. `None`: left out on every lap (a fine
+/// trial's plant, drawn fine on every copy).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiddenPlant {
+    pub slot: u32,
+    pub at: Option<[f32; 2]>,
+}
+
+impl HiddenPlant {
+    /// Left out on every lap.
+    pub fn everywhere(slot: u32) -> Self {
+        Self { slot, at: None }
+    }
+
+    /// **Whether the copy of the cell at world voxel `cell` (x, z) drawn moved by `off` (x, z: a
+    /// lap's offset) is left out**, on a ring `ring` wide (x) and deep (z; 0 where z does not
+    /// wrap): the cell's centre so moved lies in `at - ring / 2 .. at + ring / 2`, half open, so
+    /// exactly one lap's copy of each cell is (`life_cull.wgsl`'s `hiddenOn`).
+    pub fn hides(&self, cell: [u32; 2], off: [f32; 2], ring: [f32; 2]) -> bool {
+        let Some(at) = self.at else { return true };
+        let within = |c: u32, o: f32, a: f32, r: f32| {
+            let d = c as f32 + 0.5 + o - a;
+            d >= -0.5 * r && d < 0.5 * r
+        };
+        within(cell[0], off[0], at[0], ring[0]) && (ring[1] <= 0.0 || within(cell[1], off[1], at[1], ring[1]))
+    }
+
+    /// The lap (x, z) whose copy of the cell at world voxel `cell` (x, z) is left out, on a ring
+    /// `ring` as [`Self::hides`] has it; `None` where every lap's is. A lap `(x, z)` is offset
+    /// `(x ring.0, z ring.1)`.
+    pub fn lap_of(&self, cell: [u32; 2], ring: [f32; 2]) -> Option<(i32, i32)> {
+        let at = self.at?;
+        let lap = |c: u32, a: f32, r: f32| ((a - 0.5 * r - c as f32 - 0.5) / r).ceil() as i32;
+        Some((lap(cell[0], at[0], ring[0]), if ring[1] > 0.0 { lap(cell[1], at[1], ring[1]) } else { 0 }))
+    }
+}
+
+/// NEAREST-COPY: **the words the cull and the plant pass read `hidden` (ascending by slot) as**:
+/// the slots, then each one's x, then each one's z (f32 bits; an x of all ones: every lap).
+pub fn hidden_words(hidden: &[HiddenPlant]) -> Vec<u32> {
+    let mut words: Vec<u32> = hidden.iter().map(|h| h.slot).collect();
+    words.extend(hidden.iter().map(|h| h.at.map_or(u32::MAX, |a| a[0].to_bits())));
+    words.extend(hidden.iter().map(|h| h.at.map_or(0, |a| a[1].to_bits())));
+    words
 }
 
 /// FAR-COVER-2: the cull's source: `life_cull.wgsl` and the far level's handover rule.
@@ -156,6 +209,8 @@ pub struct LifeCull {
     force_overflow: bool,
     /// HORIZON: the bend the culled cells are drawn with ([`Self::set_bend`]).
     bend: [f32; 4],
+    /// NEAREST-COPY: the ring the hidden copies are found on ([`Self::set_ring`]).
+    ring: [f32; 4],
     groups: Option<CullGroups>,
     /// FAR-COVER-2: this frame's far level (`None`: off), and the table bound without one.
     far: Option<FarInput>,
@@ -205,6 +260,12 @@ impl LifeCull {
         self.bend = row;
     }
 
+    /// NEAREST-COPY: the ring the next culls' hidden copies are found on ([`HiddenPlant::hides`]):
+    /// its width, and its depth where it wraps on z (else 0).
+    pub fn set_ring(&mut self, width: f32, depth: f32) {
+        self.ring = [width, depth, 0.0, 0.0];
+    }
+
     pub fn new(gpu: &Gpu) -> Self {
         Self::with_pipelines(gpu, &CullPipelines::build(gpu))
     }
@@ -235,6 +296,7 @@ impl LifeCull {
             flat: std::env::var_os("CUBARIUM_PLANT_BENCH_FLAT_CULL").is_some(),
             force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
             bend: [0.0; 4],
+            ring: [0.0; 4],
             far: None,
             far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
         }
@@ -299,7 +361,8 @@ impl LifeCull {
     /// plant pass's `life.viewProj`, column-major), on the laps offset by `laps` (world voxels:
     /// `k.z W`, 0, and on a torus `k.w D`), drape cords reaching `reach` voxels. `None` with
     /// no lap, or more than [`CULL_LAPS`]: draw every cell. RF-SWITCH 4a: no cell of a slot in
-    /// `hidden` (ascending: the plants the fine pass draws instead) is drawn.
+    /// `hidden` (ascending by slot: the plants the fine pass draws instead) is drawn on the lap
+    /// it is hidden on (NEAREST-COPY: [`HiddenPlant::hides`], on the ring of [`Self::set_ring`]).
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -309,7 +372,7 @@ impl LifeCull {
         view_proj: [[f32; 4]; 4],
         laps: &[[f32; 3]],
         reach: f32,
-        hidden: &[u32],
+        hidden: &[HiddenPlant],
     ) -> Result<Option<Culled>> {
         if laps.is_empty() || laps.len() > CULL_LAPS || !reach.is_finite() {
             return Ok(None);
@@ -333,6 +396,7 @@ impl LifeCull {
         }
         // RF-VRAM: room for every cell once, whatever the laps (the module header).
         let want = list_room(cap);
+        let hidden = hidden_words(hidden);
         if want > self.list_cap || hidden.len() as u64 > self.list_hidden_cap {
             self.groups = None;
             self.list_cap = self.list_cap.max(want);
@@ -354,7 +418,7 @@ impl LifeCull {
             margin: CULL_MARGIN,
             clock: draw.clock,
             grow: draw.grow_s,
-            hidden_n: hidden.len() as u32,
+            hidden_n: (hidden.len() / 3) as u32,
             list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             flat: u32::from(self.flat),
             glyph_mask: self.solid_glyphs,
@@ -362,6 +426,7 @@ impl LifeCull {
             far_band: self.far.as_ref().map_or(0.0, |f| f.band),
             far_height: self.far.as_ref().map_or(0.0, |f| f.height),
             bend: self.bend,
+            ring: self.ring,
             draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {
@@ -374,12 +439,13 @@ impl LifeCull {
         staging.put(bytemuck::bytes_of(&params), &self.params);
         staging.put(bytemuck::bytes_of(&scan), &self.scan_params);
         // On overflow the vertex pass walks the live directory and consults this
-        // sorted suffix before drawing a slot which the fine pass already owns.
+        // sorted suffix (and NEAREST-COPY its copies' x and z after it, [`hidden_words`])
+        // before drawing a cell which the fine pass already owns.
         let hidden_end = self.list.size() - 4;
         staging.put_at(bytemuck::bytes_of(&params.hidden_n), &self.list, hidden_end);
         if !hidden.is_empty() {
-            staging.put_at(bytemuck::cast_slice(hidden), &self.list, hidden_end - hidden.len() as u64 * 4);
-            staging.put(bytemuck::cast_slice(hidden), &self.hidden);
+            staging.put_at(bytemuck::cast_slice(&hidden), &self.list, hidden_end - hidden.len() as u64 * 4);
+            staging.put(bytemuck::cast_slice(&hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;
         let far_bricks = self.far.as_ref().map_or(&self.far_none, |f| &f.bricks);
@@ -435,6 +501,54 @@ impl LifeCull {
             list: self.list.clone(), args: self.args.clone(), laps: laps.len(),
             quads: if self.indexed { self.quads.clone() } else { None },
         }))
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::HiddenPlant;
+
+    /// NEAREST-COPY: a plant drawn fine on one copy has each of its cells left out on exactly
+    /// one lap, the one that draws it within half a map of the fine copy's anchor (a crown
+    /// across the seam: its cells stored on the far side are left out on the lap before), and
+    /// [`HiddenPlant::lap_of`] names that lap; a plant drawn fine everywhere, on every lap; on a
+    /// torus z picks the lap too.
+    #[test]
+    fn a_hidden_plants_cells_are_left_out_on_its_fine_copys_lap_alone() {
+        let ring = [64.0, 0.0];
+        // Rooted at x 1, drawn fine on lap 1 (anchor 65.5): its crown spans x -3 ..= 5, stored
+        // as 61..=63 and 0..=5.
+        let h = HiddenPlant { slot: 7, at: Some([65.5, 20.5]) };
+        let laps_hiding = |h: &HiddenPlant, cell: [u32; 2], ring: [f32; 2]| -> Vec<(i32, i32)> {
+            let zs: Vec<i32> = if ring[1] > 0.0 { (-2..=2).collect() } else { vec![0] };
+            (-2..=2).flat_map(|x| zs.iter().map(move |&z| (x, z)))
+                .filter(|&(x, z)| h.hides(cell, [x as f32 * ring[0], z as f32 * ring[1]], ring))
+                .collect()
+        };
+        for x in [0u32, 1, 5] {
+            assert_eq!(laps_hiding(&h, [x, 20], ring), [(1, 0)], "cell {x}: on the fine copy's lap alone");
+            assert_eq!(h.lap_of([x, 20], ring), Some((1, 0)));
+        }
+        for x in [61u32, 63] {
+            assert_eq!(laps_hiding(&h, [x, 20], ring), [(0, 0)], "cell {x}: across the seam, on the lap before");
+            assert_eq!(h.lap_of([x, 20], ring), Some((0, 0)));
+        }
+        // Every cell of the ring is left out on exactly one lap, the one `lap_of` names.
+        for x in 0..64u32 {
+            let laps = laps_hiding(&h, [x, 20], ring);
+            assert_eq!(laps.len(), 1, "cell {x}: {laps:?}");
+            assert_eq!(h.lap_of([x, 20], ring), Some(laps[0]));
+        }
+        let all = HiddenPlant::everywhere(7);
+        assert!((-2..=2).all(|l| all.hides([3, 20], [l as f32 * 64.0, 0.0], ring)), "drawn fine everywhere: every lap");
+        assert_eq!(all.lap_of([3, 20], ring), None);
+        // A torus 64 by 32: the fine copy on lap (1, -1) (anchor z 20.5 - 32).
+        let torus = [64.0, 32.0];
+        let h = HiddenPlant { slot: 7, at: Some([65.5, -11.5]) };
+        for z in [15u32, 20, 25] {
+            assert_eq!(laps_hiding(&h, [2, z], torus), [(1, -1)], "z {z}");
+            assert_eq!(h.lap_of([2, z], torus), Some((1, -1)));
+        }
     }
 }
 

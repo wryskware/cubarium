@@ -8249,9 +8249,9 @@ fauna.settlement.beacons.stale_s	30.0
 fauna.settlement.blocked_after_s	30.0
 fauna.settlement.cistern.depth	4
 fauna.settlement.cistern.fill_s	4.0
-fauna.settlement.cistern.inner_x	2
-fauna.settlement.cistern.inner_z	2
-fauna.settlement.cistern.load_m3	0.0005
+fauna.settlement.cistern.inner_x	3
+fauna.settlement.cistern.inner_z	3
+fauna.settlement.cistern.load_m3	0.005
 fauna.settlement.dig.bench_x	2
 fauna.settlement.dig.bench_z	1
 fauna.settlement.dig.build_s	4.0
@@ -8343,7 +8343,7 @@ fauna.settlement.stations.rack_keep_days	3.0
 fauna.settlement.store_cells	320.0
 fauna.settlement.store_organic	210.0
 fauna.settlement.thirst.drink_days	0.13
-fauna.settlement.thirst.drink_m3_per_day	0.001725
+fauna.settlement.thirst.drink_m3_per_day	0.003
 fauna.settlement.thirst.lethal_days	2.0
 fauna.settlement.thirst.weak_days	0.67
 fauna.settlement.thirst.weak_slow	0.5
@@ -10715,6 +10715,10 @@ world.materials.earth_wall.field_capacity	0.65
 world.materials.earth_wall.permeability_per_s	0.02
 world.materials.earth_wall.pore_capacity	0.25
 world.materials.earth_wall.wilting_point	0.28
+world.materials.liner.field_capacity	0.0
+world.materials.liner.permeability_per_s	0.0
+world.materials.liner.pore_capacity	0.0
+world.materials.liner.wilting_point	0.0
 world.materials.rock.field_capacity	0.5
 world.materials.rock.permeability_per_s	0.001
 world.materials.rock.pore_capacity	0.02
@@ -10727,10 +10731,10 @@ world.materials.stone_wall.field_capacity	0.5
 world.materials.stone_wall.permeability_per_s	0.001
 world.materials.stone_wall.pore_capacity	0.02
 world.materials.stone_wall.wilting_point	0.2
-world.materials.timber_wall.field_capacity	0.5
-world.materials.timber_wall.permeability_per_s	0.001
-world.materials.timber_wall.pore_capacity	0.02
-world.materials.timber_wall.wilting_point	0.2
+world.materials.timber_wall.field_capacity	0.151
+world.materials.timber_wall.permeability_per_s	0.000000073
+world.materials.timber_wall.pore_capacity	0.753
+world.materials.timber_wall.wilting_point	0.061
 world.noise_seed	0
 world.outlet_m3_per_s	0.05
 world.outlet_weir_per_tick	0.05

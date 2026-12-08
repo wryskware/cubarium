@@ -160,6 +160,10 @@ pub const DOOR_LOOK_SRGB: [u32; 3] = [0x004A_2A22, 0x0016_0C3A, 0x006A_2A48];
 /// tarp over the heap, cool like the strata but greyer than any of them so it reads as a made
 /// thing, not ground. No pattern. Not decided: the look is Wrysk's.
 pub const PILE_COVER_SRGB: u32 = 0x004E_5A5E;
+/// **Placeholder** film of a cistern's liner (CISTERN-3): a dark blue-black plastic, the ship's
+/// sheeting, darker than every stratum so the lined pit reads through its draw hatch as a made
+/// thing under the water. No pattern. Not decided: the look is Wrysk's.
+pub const LINER_FILM_SRGB: u32 = 0x0022_2633;
 /// Deep free water: the producer ramp's low end.
 pub const WATER_DEEP_SRGB: u32 = 0x001E_2798;
 /// A free-water surface: the producer ramp's high end, the palette's brightest cyan.
@@ -239,6 +243,7 @@ struct Strata {
     walls: [[f32; 3]; 3],
     door: [f32; 3],
     pile: [f32; 3],
+    liner: [f32; 3],
     water_deep: [f32; 3],
     water_surface: [f32; 3],
     light: [f32; 3],
@@ -253,6 +258,7 @@ static STRATA: LazyLock<Strata> = LazyLock::new(|| Strata {
     walls: WALL_LOOK_SRGB.map(srgb_linear),
     door: srgb_linear(DOOR_SRGB),
     pile: srgb_linear(PILE_COVER_SRGB),
+    liner: srgb_linear(LINER_FILM_SRGB),
     water_deep: srgb_linear(WATER_DEEP_SRGB),
     water_surface: srgb_linear(WATER_SURFACE_SRGB),
     light: srgb_linear(LIGHT_SRGB),
@@ -276,6 +282,7 @@ fn strata_of(m: Material) -> [f32; 3] {
         Material::EarthWall => STRATA.walls[2],
         Material::Door => STRATA.door,
         Material::DirtPile => STRATA.pile,
+        Material::Liner => STRATA.liner,
     }
 }
 

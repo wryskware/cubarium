@@ -1131,18 +1131,18 @@ pub fn fall(w: &mut World, threads: usize) {
 // ---------------------------------------------------------------- the column phases
 
 /// Every material, in the order of its discriminant: what [`grounds`] is indexed by.
-const MATERIALS: [Material; 9] = Material::ALL;
+const MATERIALS: [Material; 10] = Material::ALL;
 const _: () = {
     assert!(Material::Air as usize == 0 && Material::Bedrock as usize == 1);
     assert!(Material::Rock as usize == 2 && Material::Soil as usize == 3);
     assert!(Material::StoneWall as usize == 4 && Material::Door as usize == 5);
     assert!(Material::TimberWall as usize == 6 && Material::EarthWall as usize == 7);
-    assert!(Material::DirtPile as usize == 8);
+    assert!(Material::DirtPile as usize == 8 && Material::Liner as usize == 9);
 };
 
 /// What the column phases read about each material, with every flux over `dt`: the
 /// per-column rules' view of [`Material`] and [`pore_flux_m3`].
-fn grounds(c: &Config, dt: f64) -> [Ground; 9] {
+fn grounds(c: &Config, dt: f64) -> [Ground; 10] {
     MATERIALS.map(|m| Ground {
         solid: m.is_solid(),
         bedrock: m == Material::Bedrock,

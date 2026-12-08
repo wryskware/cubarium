@@ -166,12 +166,12 @@ impl PlantWhy {
         match self {
             Self::HalfStands => &[
                 (
-                    "        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu);\n",
-                    "        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenSlot(c.y & 0x7FFFFu) && (c.y & 1u) == 0u;\n",
+                    "        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenEverywhere(hiddenIndex);\n",
+                    "        let eligible = live && !(cullScale(c) <= 0.0) && !hiddenEverywhere(hiddenIndex) && (c.y & 1u) == 0u;\n",
                 ),
                 (
-                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j)) { return false; }\n",
-                    "    if (cullScale(c) <= 0.0 || hiddenSlot(c.y & 0x7FFFFu) || farCovered(c, j) || (c.y & 1u) != 0u) { return false; }\n",
+                    "    if (cullScale(c) <= 0.0 || hiddenOn(c, j) || farCovered(c, j)) { return false; }\n",
+                    "    if (cullScale(c) <= 0.0 || hiddenOn(c, j) || farCovered(c, j) || (c.y & 1u) != 0u) { return false; }\n",
                 ),
             ],
             _ => &[],

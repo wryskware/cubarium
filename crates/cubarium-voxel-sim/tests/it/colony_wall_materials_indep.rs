@@ -160,7 +160,7 @@ fn cells_need(m: Material) -> LotKey {
 /// One wall cell of `m` at `cell` costing `need`, placed as a one-cell shelter, granted its
 /// supply and built through the flush (no colonist), complete.
 fn built_cell(sim: &mut Sim, cell: [u32; 3], m: Material, need: (LotKey, f64)) -> u64 {
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [cell[0], FLOOR, cell[2] - 1], cells: vec![SiteCell::new(cell, m, Some(need))], at: [0.0; 3] };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [cell[0], FLOOR, cell[2] - 1], cells: vec![SiteCell::new(cell, m, Some(need))], at: [0.0; 3], dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(1));
     dig::request_op(sim.fauna_mut(), Request::Build { cell, material: m, blueprint: b }, None, [0.0; 3]).unwrap();
@@ -256,7 +256,7 @@ fn a_timber_wall_built_from_a_mixed_store_takes_only_wood() {
     }
     let wall = [[18, FLOOR + 1, 12], [19, FLOOR + 1, 12]];
     let need = Some((LotKey::Bio(BioFood::Wood), 0.2));
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [18, FLOOR, 11], cells: wall.iter().map(|&c| SiteCell::new(c, Material::TimberWall, need)).collect(), at: [18.5 * V, f64::from(FLOOR + 1) * V, 11.5 * V] };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [18, FLOOR, 11], cells: wall.iter().map(|&c| SiteCell::new(c, Material::TimberWall, need)).collect(), at: [18.5 * V, f64::from(FLOOR + 1) * V, 11.5 * V], dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     for _ in 0..4000 {
         sim.step();
@@ -292,7 +292,7 @@ fn ticks_to_build(cfg: &FaunaConfig, m: Material, need: (LotKey, f64)) -> u64 {
     let mut sim = sim_of(world(32, 20), cfg.clone());
     sim.spawn_colonist(At::Face { x: 10, y: FLOOR, z: 10 }, 0.0).expect("a colonist");
     let cell = [12, FLOOR + 1, 10];
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [12, FLOOR, 9], cells: vec![SiteCell::new(cell, m, Some(need))], at: [12.5 * V, f64::from(FLOOR + 1) * V, 9.5 * V] };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [12, FLOOR, 9], cells: vec![SiteCell::new(cell, m, Some(need))], at: [12.5 * V, f64::from(FLOOR + 1) * V, 9.5 * V], dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(1));
     for t in 1..=2000u64 {
@@ -461,7 +461,7 @@ fn soaked_earth_wears_to_soil_conserving_everything_and_a_rebuild_restores_it() 
     let me = sim.spawn_colonist(At::Face { x: 8, y: FLOOR, z: 5 }, 0.0).expect("a colonist");
     let cells = [CELL, [CELL[0] + 1, CELL[1], CELL[2]]];
     let need = Some((cells_need(Material::Soil), 2.0));
-    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [CELL[0], FLOOR, CELL[2] - 1], cells: cells.iter().map(|&c| SiteCell::new(c, Material::EarthWall, need)).collect(), at: [0.0; 3] };
+    let bp = blueprints::Blueprint { kind: BuildingKind::Shelter, origin: [CELL[0], FLOOR, CELL[2] - 1], cells: cells.iter().map(|&c| SiteCell::new(c, Material::EarthWall, need)).collect(), at: [0.0; 3], dig: Vec::new() };
     let b = blueprints::place(sim.fauna_mut(), bp).unwrap();
     assert_eq!(blueprints::grant_supply(sim.fauna_mut(), b), Ok(2));
     for c in cells {

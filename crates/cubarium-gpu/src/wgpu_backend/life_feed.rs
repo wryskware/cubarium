@@ -2170,7 +2170,7 @@ mod draw;
 #[path = "life_cull.rs"]
 mod cull;
 pub(crate) use cull::CullPipelines;
-pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, LifeCull, list_room};
+pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, HiddenPlant, LifeCull, hidden_words, list_room};
 pub(crate) use cull::FarInput;
 #[cfg(test)]
 pub(crate) use cull::cull_source;

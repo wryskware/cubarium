@@ -1836,22 +1836,25 @@ mod tests {
         assert!(v.contains(&3) && v.contains(&1));
     }
 
-    /// PLANT-CAP-2: a stand's entries for the budget are its copies in view round the ring,
-    /// counted from the view alone: one close up, all three laps along x framed wide on a ring
-    /// that wraps on x, all nine where z wraps too.
+    /// NEAREST-COPY: a stand is judged near on its nearest copy round the ring alone. A camera
+    /// looking along x on a ring 64 wide: a stand 12 voxels behind the eye is not near, though
+    /// its copy a lap on, 52 ahead, is in view where a stand of its own would be near (one 52
+    /// ahead on a ring 128 wide, whose nearest copy that is); the stand 12 ahead is near.
     #[test]
-    fn a_stands_copies_are_counted_from_the_view() {
-        use crate::sink::gpu::voxel::{PlantSlot, plant_copies_in_view};
+    fn a_stand_is_near_on_its_nearest_copy_alone() {
+        use crate::sink::gpu::voxel::{PlantSlot, plant_near_rule};
         use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
         let size = (320u32, 180u32);
-        let stand = PlantSlot { root: [32, 1, 32], ..slot(1, draw(2)) };
-        let count = |across: f32, wrap_z: bool| {
-            let view = CoreCamera::framing([32.5, 2.0, 32.5], 30.0, 45.0, 35.0, across, size).view(size);
-            plant_copies_in_view(&view, (64.0, 64.0, wrap_z))(&stand)
-        };
-        assert_eq!(count(8.0, false), 1, "close up only its own copy is in view");
-        assert_eq!(count(1000.0, false), 3, "framed wide: its own and the laps either side on x");
-        assert_eq!(count(1000.0, true), 9, "z wrapping too: every copy round both rings");
+        let view = (0..8)
+            .map(|k| CoreCamera::perspective([32.0, 8.0, 32.0], 45.0 * k as f32, 5.0, 35.0, 1.0).view(size))
+            .find(|v| v.forward[0] > 0.9)
+            .expect("fixture: a camera looking along +x");
+        let eye = view.eye;
+        let at = |dx: f32, ring: f32| PlantSlot { root: [(eye[0] + dx).rem_euclid(ring) as i64, (eye[1] - 2.0) as i64, eye[2] as i64], top: 2, ..slot(1, draw(2)) };
+        let near = |s: &PlantSlot, ring: f32| plant_near_rule(&view, size, 2.0, 16, (ring, 64.0, false))(s, false);
+        assert!(near(&at(52.0, 128.0), 128.0), "fixture: a stand 52 ahead, its nearest copy in view, is near");
+        assert!(!near(&at(-12.0, 64.0), 64.0), "12 behind: its nearest copy is out of view, its copy 52 ahead does not count");
+        assert!(near(&at(12.0, 64.0), 64.0), "12 ahead: its nearest copy is in view and near");
     }
 
     /// FINE-PLANTS-4: a chain's model names each distinct shape once, in the order the chain

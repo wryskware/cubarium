@@ -66,6 +66,41 @@ fn a_value_one_rounding_step_off_a_retired_default_is_kept() {
     assert_eq!(loaded.config().water_sleep.still_head_cells, current, "1e-4 takes today's default");
 }
 
+#[test]
+fn a_save_at_the_old_timber_defaults_updates_the_planks_and_keeps_their_water() {
+    let mut config = small();
+    config.voxel_m = 0.25;
+    config.initial_aquifer_head_m = 0.5;
+    config.materials.timber_wall = cubarium_voxel::MaterialProps {
+        pore_capacity: 0.02,
+        permeability_per_s: 0.001,
+        field_capacity: 0.5,
+        wilting_point: 0.2,
+    };
+    let mut terrain = vec![Material::Air; config.cells()];
+    terrain[config.index(0, 1, 0)] = Material::TimberWall;
+    let mut world = World::from_terrain(config.clone(), terrain.clone()).unwrap();
+    world.charge_and_hydrate().unwrap();
+    cubarium_voxel::water::water_table(&mut world, 1);
+    let held = 0.02 * config.voxel_volume();
+    assert_eq!(world.view().pore_water_m3(0, 1, 0), held, "fixture: a saturated plank");
+
+    let loaded = snapshot::decode(&existing_save(&world)).unwrap();
+    let timber = Config::default().materials.timber_wall;
+    assert_eq!(loaded.config().materials.timber_wall, timber);
+    assert!((loaded.view().pore_water_m3(0, 1, 0) - held).abs() < 1e-15);
+    assert!((loaded.view().total_water_m3() - world.view().total_water_m3()).abs() < 1e-15);
+
+    config.materials.timber_wall.wilting_point = 0.3;
+    let chosen = World::from_terrain(config, terrain).unwrap();
+    let loaded = snapshot::decode(&existing_save(&chosen)).unwrap();
+    assert_eq!(loaded.config().materials.timber_wall, cubarium_voxel::MaterialProps {
+        field_capacity: 0.5,
+        wilting_point: 0.3,
+        ..timber
+    });
+}
+
 /// A save that holds no retired value is unchanged by a load: the save written after the load
 /// is the same bytes. And a world that moved on its first load moves nothing on the second:
 /// its own save then reads back to the same bytes, and the mechanism finds nothing to move.

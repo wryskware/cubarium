@@ -241,6 +241,7 @@ pub struct WaterIdentity {
     typed: String,
     stored: String,
     inputs: serde_json::Value,
+    timber_before_defaults: Option<crate::MaterialProps>,
 }
 
 /// Small listing record; obtaining it opens only map.json.
@@ -449,6 +450,7 @@ impl MapMeta {
             typed: self.typed_water_key().expect("water intent is present"),
             stored: want.to_owned(),
             inputs: raw,
+            timber_before_defaults: None,
         });
         Ok(())
     }
@@ -468,17 +470,19 @@ impl MapMeta {
     /// the document's own, with the moved values changed, and that save keys its `W#` and its
     /// `water.bin` anew. The map's files are not written here.
     pub fn take_new_defaults(&mut self) -> Result<Vec<crate::savedoc::Moved>> {
-        let (config, moved) = crate::savedoc::take_new_defaults(
+        let (mut config, mut moved) = crate::savedoc::take_new_defaults(
             self.resolved_config.clone(),
             &Config::default(),
             crate::registry::world(),
         )
         .context("map resolved_config")?;
+        config.keep_timber_field_capacity_for_custom_wilting(&self.resolved_config, &mut moved);
         if moved.is_empty() {
             return Ok(moved);
         }
         let was_key = self.typed_water_key();
         let was = self.typed_water_inputs();
+        let timber_before = self.resolved_config.materials.timber_wall;
         self.resolved_config = config;
         let now = self.typed_water_inputs();
         if let (Some(identity), Some(was_key), Some(was), Some(now)) =
@@ -490,6 +494,9 @@ impl MapMeta {
                 identity.inputs[0] = now[0].clone();
             }
             identity.typed = digest::canonical(WATER_DIGEST_PREFIX, &now);
+            if timber_before != self.resolved_config.materials.timber_wall {
+                identity.timber_before_defaults.get_or_insert(timber_before);
+            }
         }
         Ok(moved)
     }
@@ -790,6 +797,7 @@ pub fn save_map(
         typed: saved.typed_water_key().expect("water intent is present"),
         stored: digest::canonical(WATER_DIGEST_PREFIX, &inputs),
         inputs,
+        timber_before_defaults: None,
     });
     saved.refresh_keys();
     saved.population_digest = saved.population_intent.as_ref().map(digest::population);
@@ -996,6 +1004,11 @@ pub fn load_water_why(
         w.free.set(i, f);
     }
     w.soil = state.soil;
+    if let Some(timber) = meta.water_identity.as_ref().and_then(|id| id.timber_before_defaults) {
+        let mut before = w.config.clone();
+        before.materials.timber_wall = timber;
+        w.soil.retune_timber(&before, &w.config, &w.material).context("updating water.bin's timber water capacity")?;
+    }
     w.pipe_flow = state.pipe_flow;
     w.aquifer_m3 = state.aquifer_m3;
     w.reservoir_m3 = state.reservoir_m3;

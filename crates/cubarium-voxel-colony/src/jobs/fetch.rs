@@ -14,8 +14,8 @@
 //! a cell (CISTERN-4), from which the water around such a cell within reach together holds one;
 //! never a cell inside a cistern ([`water_by`]).
 //!
-//! **What it carries.** [`load_m3`]: `cistern.load_m3`, a bottle from the ship's kit until the
-//! workbench's water carrier exists (a later package raises or gates it there).
+//! **What it carries.** [`load_m3`]: `cistern.load_m3`, a 5 l jug from the ship's stock
+//! (CISTERN-3).
 //!
 //! Its machine:
 //! 1. **`Travel`** to a face beside its water cell (claimed: one colonist a cell).
@@ -53,8 +53,7 @@ pub const READY: bool = true;
 /// [`Job::count`] while it waits on its pour (`StoreIn`), not its draw.
 pub(crate) const POURING: u32 = 1;
 
-/// **Water one trip carries, m³**: `cistern.load_m3`. The water carrier (a later package, made
-/// at the workbench) raises or gates this here.
+/// **Water one trip carries, m³**: `cistern.load_m3`, the jug's.
 pub fn load_m3(k: &SettlementConfig) -> f64 {
     k.cistern.load_m3.max(0.0)
 }
@@ -98,7 +97,7 @@ pub(crate) fn tank_cells(world: &cubarium_voxel::VoxelView<'_>, state: &ColonySt
 /// beside it, level with its standing cell or one or two cells below it (a bank), never one of
 /// `skip` (a cistern's inside): the first in that order holding at least `want` m³ (free water is
 /// a share of the cell: × its volume); with none, but those cells together holding `want` (a
-/// pond's water thinned to under a load a cell, CISTERN-4: the bottle is filled from several
+/// pond's water thinned to under a load a cell, CISTERN-4: the jug is filled from several
 /// cells, [`commit_draw`]), the fullest of them (the first of equals); else none: no water there.
 pub(crate) fn water_by(f: &Ctx<'_>, face: Site, want: f64, skip: &rustc_hash::FxHashSet<Cell>) -> Option<Cell> {
     let wc = f.world.config;

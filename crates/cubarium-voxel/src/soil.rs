@@ -971,6 +971,28 @@ impl Soil {
         (0..self.col_len.len()).flat_map(|c| self.col_range(c)).collect()
     }
 
+    /// Keep the old water volume when a loaded world's timber changes capacity. From the
+    /// first affected saturated row upward, materialize the old water into its buckets. The
+    /// water table can raise the band again as the aquifer pays for the new pore space.
+    pub(crate) fn retune_timber(&mut self, before: &Config, after: &Config, material: &[Material]) -> anyhow::Result<()> {
+        let old = before.materials.timber_wall;
+        let new = after.materials.timber_wall;
+        if old.pore_capacity == new.pore_capacity && (old.permeability_per_s > 0.0) == (new.permeability_per_s > 0.0) {
+            return Ok(());
+        }
+        let cells = (before.width as usize).checked_mul(before.depth as usize)
+            .and_then(|plane| plane.checked_mul(before.height as usize));
+        anyhow::ensure!(cells == Some(material.len()), "material length does not match the timber water grid");
+        self.validate(before, material)?;
+        let from = self.used().into_iter().map(|r| self.slots[r].run)
+            .filter(|run| run.material == Material::TimberWall)
+            .map(|run| u32::from(run.lo)).min();
+        if let Some(y) = from {
+            self.lower_sat_rows(&before.materials, y);
+        }
+        self.validate(after, material)
+    }
+
     /// **Rows leave the saturated zone**: `sat_rows` falls to `to`, and every row it leaves in
     /// a permeable run joins that run's layer with its full pore space. Moves no water in or
     /// out of the store.
