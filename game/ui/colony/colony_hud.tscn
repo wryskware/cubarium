@@ -85,6 +85,12 @@ glyph = "beacon"
 text = "Beacon"
 key = "2"
 
+[node name="Crafting" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "craft"
+text = "Crafting"
+key = "3"
+
 [node name="DevMenu" type="PanelContainer" parent="."]
 visible = false
 layout_mode = 0
