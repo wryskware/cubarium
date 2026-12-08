@@ -712,6 +712,9 @@ mod lure_dusk_tests;
 #[cfg(test)]
 #[path = "../wake_sun_tests.rs"]
 mod wake_sun_tests;
+#[cfg(test)]
+#[path = "../wake_sun_indep_tests.rs"]
+mod wake_sun_indep_tests;
 
 #[cfg(test)]
 #[path = "../ground_response_tests.rs"]
