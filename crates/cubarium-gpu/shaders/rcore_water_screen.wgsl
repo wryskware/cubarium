@@ -307,7 +307,7 @@ fn mwsShade(gid: vec2<u32>) {
         if (sunOn > 0.0) { sun = rcSun(pe, open); }
         let glow = glowAt(pe + vec3(0.0, 0.5, 0.0));
         let sky = rcSky(open);   // WATER-RQ: once (it is the rings' test too)
-        let ratio = ladderLight(sky * canopyAt(c.x, c.z, c.y), sun, glow) / max(ladderRef(sunOn), vec3(1e-4));
+        let ratio = ladderLight(sky * canopyAt(c.x, c.z, c.y), sun * realNdl(u.sunK.y), glow) / max(ladderRef(sunOn), vec3(1e-4));
         // Through the surface: what the frame drew behind it, at the pixel the ripple shifts
         // the floor to (where that pixel's floor is water's and behind the surface).
         let path0 = max(tFloor - te, 0.0);
@@ -376,7 +376,7 @@ fn mwsShade(gid: vec2<u32>) {
                 glint = max(glint, pow(clamp(lean, 0.0, 1.0), mwc.ws[3].y));
             }
             glint = film * clamp(u.waterM.y * mwc.ws[1].x * glint * sun * u.dayL.y, 0.0, 1.0);
-            col = mix(col, hazed(mix(u.sunLean.rgb, vec3(1.0), u.waterM.w), hz), glint);
+            col = mix(col, hazed(mix(sunHueC(), vec3(1.0), u.waterM.w), hz), glint);
         }
         water = col;
     } else {

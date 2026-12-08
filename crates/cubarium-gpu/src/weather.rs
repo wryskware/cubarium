@@ -22,6 +22,9 @@
 
 use crate::voxel::VoxelParams;
 
+pub mod real_light;
+pub use real_light::{LightModel, RealLight};
+
 /// What is falling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rain {
@@ -736,6 +739,14 @@ pub struct Look {
     pub flash_colour: [f32; 3],
     pub bolt: f32,
     pub strike: Option<Strike>,
+    /// REAL-LIGHT ([`real_light`]): which light the lit tier draws with (`[light] model`, or
+    /// a capture's override), the sun's (the moon's at night) direct light through the air
+    /// and the sky's light (linear, before the exposure), and the exposure (the light's
+    /// target here; the renderer eases it on the frame clock, [`real_light::adapt`]).
+    pub light_model: LightModel,
+    pub real_sun: [f32; 3],
+    pub real_sky: [f32; 3],
+    pub exposure: f32,
 }
 
 impl Look {
@@ -1036,6 +1047,33 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         let lit = RAIN_FLOOR + (1.0 - RAIN_FLOOR) * ambient_level;
         [0, 1, 2].map(|i| c[i] * lit + RAIN_FLASH * flash_colour[i])
     };
+    // --- REAL-LIGHT: the sun's own light through the air, the sky's light, the exposure ---
+    let real = &p.real;
+    let real_sun = if sun_strength > 0.0 {
+        let hue = if e.sun_elevation >= 0.0 {
+            unit(real.sun_colour)
+        } else {
+            // The moon: the night light's own colour, or today's moon hue.
+            match p.night.colour {
+                Some(c) if luma(c) > 0.0 => unit(c),
+                _ => unit(lerp3(p.light, [1.0; 3], 0.4)),
+            }
+        };
+        real_light::through_air(scale3(hue, real.sun.max(0.0) * sun_strength), real.air, sun[1])
+    } else {
+        [0.0; 3]
+    };
+    // The sky's light: the hemisphere's mean colour as drawn (the base gradient, the day sky
+    // over it as much as it shows).
+    let real_sky = {
+        let base = lerp3(sky, sky_horizon, 0.5);
+        let day_mean = [0, 1, 2].map(|i| (day_sky[0][i] + day_sky[1][i] + day_sky[2][i]) / 3.0);
+        scale3(lerp3(base, day_mean, day), real.sky.max(0.0))
+    };
+    let open = p.ambient_gain.max(0.0)
+        * luma([0, 1, 2].map(|i| real_sky[i] + real_sun[i] * sun[1].max(0.0)));
+    let exposure = real_light::exposure_target(real, open);
+
     let fog = e.fog.clamp(0.0, 1.0);
     // Lit by the ambient (its hue and level, a little toward the palette's lavender) and a
     // flash; the shader adds the sun in its own colour ([`FOG_SUN`] of `sun_lean` times its
@@ -1092,6 +1130,10 @@ pub fn look(e: &Eased, p: &VoxelParams) -> Look {
         } else {
             None
         },
+        light_model: real.model,
+        real_sun,
+        real_sky,
+        exposure,
     }
 }
 

@@ -1689,6 +1689,8 @@ mod weather_periodic;
 
 // DUSK-SHADOWS: the setting sun's light on the game's path, as the core reads it.
 mod dusk_light;
+// REAL-LIGHT: the real light's N·L and tone curve on the core's picture.
+mod real_light;
 // DUSK-SHADOW-TESTS: the independent pass: shadow lengths to the horizon, a torus's copies.
 mod dusk_shadow_indep;
 

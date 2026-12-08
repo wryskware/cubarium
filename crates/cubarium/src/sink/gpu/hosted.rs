@@ -822,6 +822,8 @@ pub struct HostedFrame {
     pub free: bool,
     /// Recorded with the submitted pixels for headless comparisons.
     pub capture_day: Option<[f32; 3]>,
+    /// REAL-LIGHT: the light model a capture held this frame at (`None`: the config's).
+    pub capture_light: Option<cubarium_gpu::weather::LightModel>,
     pub capture_view: Option<(CoreCamera, cubarium_gpu::wgpu_backend::render_core::SunPath)>,
     /// The viewer's animal controls this frame was drawn with ([`Hosted::set_highlight`],
     /// and the motion [`Hosted::figure_motion`] reports drawn): frames are handed over
@@ -2493,6 +2495,7 @@ impl Shared {
             let (highlight, motion) = self.apply_figure_controls(st);
             st.sink.renderer.capture_day = None;
             st.sink.renderer.capture_year = None;
+            st.sink.renderer.capture_light = None;
             let t = self.draw_clocks(st);
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
@@ -2883,6 +2886,7 @@ impl Shared {
         let figure_controls = self.apply_figure_controls(st);
         st.sink.renderer.capture_day = fs.look.capture_day;
         st.sink.renderer.capture_year = fs.look.capture_year;
+        st.sink.renderer.capture_light = fs.look.capture_light;
         st.sink.renderer.capture_clouds = fs.look.capture_clouds;
         // PIC-COST: the clock's figure move poses only the animals this picture can show (the
         // view as the core will draw it: bent, its haze's laps cut) and the followed one.
@@ -2957,6 +2961,7 @@ impl Shared {
                     generation: st.generation,
                     free: true,
                     capture_day: fs.look.capture_day.filter(|_| day_ready),
+                    capture_light: fs.look.capture_light,
                     capture_view: Some((cam, fs.look.sun)),
                     highlight: figure_controls.0,
                     motion: figure_controls.1,

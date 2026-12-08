@@ -1495,7 +1495,7 @@ fn litWaterFinish(walked: vec3<f32>) -> vec3<f32> {
     var sun = 0.0;
     if (sunOn > 0.0 && ndl > 0.0) { sun = sunReaches(p, open); }
     let glow = glowAt(select(p - vec3(0.0, 0.0, 0.5), p + vec3(0.0, 0.5, 0.0), top));
-    let here = ladderLight(skyOpen(open.x, open.y, open.z) * canopy, sun, glow);
+    let here = ladderLight(skyOpen(open.x, open.y, open.z) * canopy, sun * realNdl(ndl), glow);
     let ratio = here / max(ladderRef(sunOn), vec3(1e-4));
     colour += wScatter * ratio + wHaze * u.hazeC.rgb;
     if (!top) { return colour; }
@@ -1537,7 +1537,7 @@ fn litWaterFinish(walked: vec3<f32>) -> vec3<f32> {
         colour = mix(colour, froth, film * clamp(u.waterM.x * foam, 0.0, 1.0));
     }
     if (u.waterM.y > 0.0 && glint > 0.0 && sun > 0.0) {
-        let glintC = hazed(mix(u.sunLean.rgb, vec3(1.0), u.waterM.w), hz);
+        let glintC = hazed(mix(sunHueC(), vec3(1.0), u.waterM.w), hz);
         colour = mix(colour, glintC, film * clamp(u.waterM.y * glint * u.dayL.y, 0.0, 1.0));
     }
     return colour;
@@ -1909,7 +1909,7 @@ fn weatherAt(px: vec2<i32>, zEnd: f32) -> vec4<f32> {
         }
         if (t < 0.999) {
             // The light it sends back: the ambient and the sun, and near an emitter its glow.
-            var fl = u.fogC.rgb + u.rainC.w * u.dayL.y * u.sunLean.rgb;
+            var fl = u.fogC.rgb + u.rainC.w * sunInAirC();
             if (GLOW && u.fogC.w > 0.0) {
                 let zg = max(zEnd - 1.5, 0.5);
                 fl += u.fogC.w * glowAt(vec3(xw, max(y0 - k * zg, 0.5), zg));

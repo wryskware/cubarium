@@ -489,7 +489,7 @@ fn skWeather(o: vec3<f32>, d: vec3<f32>, depth: f32, surface: vec4<u32>, bg: vec
         if (tb > ta) {
             let tr = exp(-skFogDepth(o, d, ta, tb));
             if (tr < 0.999) {
-                var fl = u.fogC.rgb + u.rainC.w * u.dayL.y * u.sunLean.rgb;
+                var fl = u.fogC.rgb + u.rainC.w * sunInAirC();
                 if (GLOW && u.fogC.w > 0.0) {
                     var pg = o + d * max(tb - 1.5, ta);
                     pg.y = max(pg.y, 0.5);

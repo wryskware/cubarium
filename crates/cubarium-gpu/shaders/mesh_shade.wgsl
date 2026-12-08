@@ -849,7 +849,13 @@ fn shadeOne(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         var gain = vec3(0.0);
         var mat = body;
         var lit = body;
-        if (LIT) {
+        if (LIT && realOn()) {
+            // REAL-LIGHT: the light is affine in the sun's share (`realLight`), so the
+            // sample's own N·L takes it from the anchor's unlit to its fully lit light.
+            gain = mix(ambientL, directL, ndl);
+            mat = body * gain;
+            if (edged) { lit = body * mix(ambientL, directL, max(u.sunK.y, 0.0)); }
+        } else if (LIT) {
             let tint = clamp(u.sunK.w * oneT.sun * ndl, 0.0, 1.0);
             gain = select(ambientL, directL, ndl > 0.0) * (1.0 - tint);
             mat = body * gain + u.sunLean.rgb * tint;

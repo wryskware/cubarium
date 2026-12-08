@@ -912,6 +912,21 @@ pub enum CordShapeConfig {
 /// night_direct = 0.3   # the night's directional light (today's moon), a share of the sun's (0: none)
 /// night_direct_colour = [150, 110, 255] # its hue, sRGB 0-255, at today's brightness (absent: today's)
 /// night_ambient = 0.34 # the ambient light at night, a share of the day's (0: none)
+/// # REAL-LIGHT (2026-12-07): "lean" is today's light; "real" lights each surface's own colour by
+/// # the sun (its colour from its height, times N·L), the sky and the emitters, then an exposure
+/// # and a tone curve. Interim numbers: Wrysk picks from pictures.
+/// model = "lean"       # "lean" (today's) or "real"
+/// real_sun_colour = [255, 184, 122] # real: the sun's colour before the air, sRGB 0-255
+/// real_sun = 1.0       # real: the sun's light overhead before the air (the moon's: night_direct of it)
+/// real_sky = 0.6       # real: the sky's soft light, the sky's colour as drawn times this
+/// real_air = [0.2, 0.45, 0.8] # real: red, green, blue taken out per air mass (a low sun: redder, dimmer)
+/// exposure_key = 1.6   # real: open flat ground's brightness once the exposure adapts (linear)
+/// exposure_adapt = 0.75  # real: how far the exposure adapts (1 every hour alike, 0 fixed)
+/// exposure_min = 0.25  # real: the exposure's range
+/// exposure_max = 4.0
+/// exposure_adapt_s = 2.0 # real: seconds the exposure takes to follow the light (a factor e)
+/// tone_start = 0.76    # real: the tone curve keeps colours under this, bends brighter ones toward white
+/// tone_desaturate = 0.15 # real: how far a bent colour leans toward white
 /// candle_min = 0.25    # a glowcap lip's dimmest, of full (1: no candle, every lip full)
 /// candle_period_s = 8.0  # seconds a glowcap's candle takes to wander, about
 /// # GLOW-EASE (2026-10-10): no emitter ever steps
@@ -1147,6 +1162,36 @@ pub struct LightConfig {
     /// The ambient light at night as a share of the day's (`0`: none; the glowing things'
     /// own light still adds).
     pub night_ambient: f32,
+    /// **REAL-LIGHT** (Wrysk, 2026-12-07, "do A"; [`cubarium_gpu::weather::RealLight`]): which
+    /// light the lit tier draws with: `"lean"` (today's: a sunlit texel leans toward
+    /// `sun_tint`'s colour) or `"real"` (each surface's own colour lit by the sun times N·L,
+    /// the sky and the emitters, then an exposure and a tone curve). The numbers below are
+    /// the real light's and are read only with `"real"`.
+    pub model: LightModelConfig,
+    /// The sun's colour before it enters the air, sRGB `0..=255` (used at unit brightness).
+    pub real_sun_colour: [u8; 3],
+    /// The sun's light overhead before the air, at the season's unit brightness; the moon's
+    /// is `night_direct` of it.
+    pub real_sun: f32,
+    /// The sky's soft light: the sky's own colour, as drawn, times this.
+    pub real_sky: f32,
+    /// How much of the sun's red, green and blue one air mass takes out (its optical depth
+    /// straight up): a low sun crosses more air, so its light is redder and dimmer.
+    pub real_air: [f32; 3],
+    /// How bright open flat ground is drawn (white, linear) once the exposure adapts to it.
+    pub exposure_key: f32,
+    /// How far the exposure adapts (`1`: every hour and season at the key; `0`: fixed at 1).
+    pub exposure_adapt: f32,
+    /// The exposure's range.
+    pub exposure_min: f32,
+    pub exposure_max: f32,
+    /// Seconds (the frame clock) the exposure takes to move a factor e toward a new light.
+    pub exposure_adapt_s: f32,
+    /// The tone curve: linear colours under this are shown as they are, brighter ones bend
+    /// toward white without clipping.
+    pub tone_start: f32,
+    /// How far a bent bright colour leans toward white.
+    pub tone_desaturate: f32,
     /// The glowcap candle ([`candle`]): the dimmest a cap's lip gets, as a fraction of its
     /// full emission (unitless, `0 < candle_min <= 1`). At any moment the caps' brightness
     /// is spread reciprocally over `[candle_min, 1]` (density ∝ 1/b), so at 0.25 about
@@ -1280,11 +1325,29 @@ impl LightConfig {
         }
     }
 
+    /// REAL-LIGHT's numbers as their registry table, for
+    /// [`cubarium_voxel::registry::RealLightConfig::check`].
+    pub fn real_light_config(&self) -> cubarium_voxel::registry::RealLightConfig {
+        cubarium_voxel::registry::RealLightConfig {
+            real_sun: self.real_sun,
+            real_sky: self.real_sky,
+            real_air: self.real_air,
+            exposure_key: self.exposure_key,
+            exposure_adapt: self.exposure_adapt,
+            exposure_min: self.exposure_min,
+            exposure_max: self.exposure_max,
+            exposure_adapt_s: self.exposure_adapt_s,
+            tone_start: self.tone_start,
+            tone_desaturate: self.tone_desaturate,
+        }
+    }
+
     /// Every `[light]` knob with a registry range in it, and the horizon's fade inside its
     /// draw distance: the error names the key.
     pub fn check(&self) -> Result<(), String> {
         self.horizon_config().check()?;
-        self.night_light_config().check()
+        self.night_light_config().check()?;
+        self.real_light_config().check()
     }
 
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
@@ -1330,6 +1393,7 @@ impl LightConfig {
 
 impl Default for LightConfig {
     fn default() -> LightConfig {
+        let real = cubarium_voxel::registry::RealLightConfig::default();
         LightConfig {
             torus_haze_start_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_start_worlds,
             torus_haze_ramp_worlds: cubarium_voxel::registry::TorusHazeConfig::default().torus_haze_ramp_worlds,
@@ -1416,6 +1480,18 @@ impl Default for LightConfig {
             night_direct: cubarium_gpu::weather::MOON,
             night_direct_colour: None,
             night_ambient: cubarium_gpu::weather::NIGHT_AMBIENT,
+            model: LightModelConfig::Lean,
+            real_sun_colour: [255, 184, 122],
+            real_sun: real.real_sun,
+            real_sky: real.real_sky,
+            real_air: real.real_air,
+            exposure_key: real.exposure_key,
+            exposure_adapt: real.exposure_adapt,
+            exposure_min: real.exposure_min,
+            exposure_max: real.exposure_max,
+            exposure_adapt_s: real.exposure_adapt_s,
+            tone_start: real.tone_start,
+            tone_desaturate: real.tone_desaturate,
             candle_min: 0.25,
             candle_period_s: 8.0,
             emit_fade_s: 2.0,
@@ -1434,6 +1510,15 @@ impl Default for LightConfig {
             fog_flow: cubarium_gpu::weather::FOG_FLOW_DEFAULT,
         }
     }
+}
+
+/// `[light] model` (REAL-LIGHT): today's lean light or the real light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightModelConfig {
+    #[default]
+    Lean,
+    Real,
 }
 
 /// `[light] bloom_style`: how the emitters' halo is made.
@@ -3187,6 +3272,8 @@ mod water_config_indep_tests;
 /// NIGHT-LIGHT: `[light] night_*` reach the renderer.
 #[cfg(test)]
 mod night_light_config_tests;
+#[cfg(test)]
+mod real_light_config_tests;
 /// NIGHT-LIGHT-TESTS: `[light] night_*` through `load_config`, checked independently.
 #[cfg(test)]
 mod night_light_config_independent;
