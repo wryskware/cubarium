@@ -36,8 +36,9 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
   cloud voxels in a layer above the sim volume, several layers thick, drawn as translucent cubes; a thicker cloud
   is more layers. Wrysk's first feeling was that this layer is simulated too, though it need not be voxel by
   voxel, and if it is, its voxels have nothing to simulate but the cloud and the atmosphere.
-- **They are seen, and block the view when the camera zooms out far enough**, as Wrysk first felt it. On a 512
-  map the zoom available before the clouds hide the camera is enough. Not showing them could also be a
+- **They are seen, and block the view when the camera zooms out far enough**, as Wrysk first felt it, not
+  sure it would work: it depends on how it looks when cloudy and whether it really blocks the camera. On the
+  world tried, the zoom available before the clouds hide the camera seems sufficient. Not showing them could also be a
   convenience the player chooses.
 - **Cube bodies, smooth shadows (partly a reading).** Wrysk likes the blocky clouds for the vibes, but the ground
   shadows look far better off solid shapes; shadows from the blocky clouds look confusing and glitchy. Claude's
@@ -52,7 +53,7 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 - **Sunset glow on the clouds** (an idea to consider). At a low sun the clouds themselves are shaded warm on the
   sun's side; no light need be cast on the world. The glow reaches in by thickness: thin clouds glow through,
   thick ones keep a cooler core, with a reach setting up to all the way through (Wrysk felt some clouds glow with
-  colour all the way through). The default reach is the middle one above.
+  colour all the way through, though unsure). The default reach is the middle one above.
 - **Curtains under the clouds, a look trial** (a feeling, not decided). Translucent sheets hang from the clouds
   along the light, strongest at the cloud and fading as they come down, gone by about half to three quarters of
   the way to the ground, with an uneven lower end. They can be faked with translucent low-poly surface meshes that
@@ -68,7 +69,7 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
   The demo's version: `design/colony.md`, "The dry season's coming has no read-out".
 - **Rain thins into it.** Into the dry season it rains less often, gradually, on the three time scales above;
   the start need not be a switch.
-- **A watchful player notices it**; subtle is fine. The principle behind this: see the pointers below.
+- **A watchful player should be able to notice it**; subtle is fine. The principle behind this: see the pointers below.
 - Not settled: any numbers, how unpredictable the start is, and whether the dry season's length is shown once it
   is plainly under way.
 
@@ -88,7 +89,8 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 
 ### What drives the year
 
-- **The year shows in the sun and in other bodies in the sky**, drawing on the Setting, an asteroid belt of micro
+- **The year shows in the sun and in other bodies in the sky** (the forms of both were left open, and are
+  settled below), drawing on the Setting, an asteroid belt of micro
   worlds round a red dwarf (see the pointers below).
 - **The sun changes two ways over the orbit, each with its own strength setting**: by tilt (day length and noon
   height) and by distance (the red sun swells and brightens, then shrinks and dims). Both, even at the risk of
@@ -117,7 +119,8 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
   `/build/scratch/YEAR-SUN/year-sheet.png`.
 - **Sunlight is real light, and it is the default.** A face is lit by the sun's colour times its strength times
   how squarely the face meets it, plus the sky's soft light; the palette colours are the surfaces' own, and an
-  exposure step follows. Night is not compensated for now: Wrysk wants a feel for the baseline. Sheets (save
+  exposure step follows. Night is not compensated for now: Wrysk wants a feel for the baseline (Wrysk had expected exposure to be
+  normalised, night about as bright as day but for the sky). Sheets (save
   "World 6 kept"): `/build/scratch/REAL-LIGHT/light-sheet.png`, `light-close.png` and `sun-colour.png`, then
   `/build/scratch/REAL-LIGHT/r2/light-sheet.png`.
 - **The noon sun is near-white**, so the palette shows as painted. The air reddens it toward dusk (a low sun
@@ -127,19 +130,19 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 
 ### The night sky
 
-- **Both the belt and neighbour worlds, the belt first.** A big neighbour adds visible glow at night. The looks
+- **Both the belt and neighbour worlds**, the arc first (said of the arc, before the belt became a cloud). A big neighbour adds visible glow at night. The looks
   of the belt, the neighbours and the big neighbour's glow are Wrysk's to pick from pictures.
 - **The belt is a cloud we are inside, not an arc.** The sky is seen from inside a cloud of micro worlds round
   the star; no thin arc (even the Milky Way is not one). Every look in the arc round is out
   (`/build/scratch/SKY/arc-r1/sky-arc-r1-sheet.png`).
 - **The target**: "something between milkyway / saturns rings / asteroid belt, but done in a obviously Cubarium
   style", made of worlds that look to varying degrees like ours, living ones with different biomes and rocky
-  ones. The second round, worlds scattered in every direction, chose nothing; its A, D and E (a big red-lit
+  ones (like the purple glow rock world shown). The second round, worlds scattered in every direction, chose nothing; its A, D and E (a big red-lit
   neighbour, dusk, crowded rocks) were the usable ones and B (a big neighbour veined with cyan and magenta
   life-glow) the one to argue about (`/build/scratch/SKY/cloud-r1/sky-cloud-r1-sheet.png`).
-- **Round 4 has the direction right** (`/build/scratch/SKY/belt-r4/sky-belt-r4-sheet.png`): A (an overhead world
-  river), D (a receding rubble sheet) and E (a living rubble neighbour) carry forward; F and G repeat them from a
-  lower camera. B, C and H were not named.
+- **Round 4 was much better**, closer to what Wrysk imagined (`/build/scratch/SKY/belt-r4/sky-belt-r4-sheet.png`):
+  A (an overhead world river), D (a receding rubble sheet) and E (a living rubble neighbour), and F and G (the
+  same from a lower camera) all have decent parts. B, C and H were not named.
 - **No moon** (a leaning): "moonlight" should maybe always come from the neighbour worlds.
 - **How dark a night with nothing in the sky is** (not decided): a leaning to truly dark nights with stars only,
   since the glowing plants light them and the player has time to light the colonists' night paths, to be judged
@@ -152,7 +155,7 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
   and the camera may tilt up to the horizon and a little past it, so the belt shows above the land in normal
   play. The land ends probably in a curve with haze, dropping away like a small world (shown haze, curve, deep
   curve and curve with haze: `/build/scratch/HORIZON/horizon-sheet.png`).
-- **Nothing needs drawing beyond a 3x3 tile of map copies**: haze lets you see about 1 to 1.5 map widths away,
+- **Nothing on screen needs drawing beyond a 3x3 tile of map copies** (sun shadows excepted, below): haze lets you see about 1 to 1.5 map widths away,
   and the horizon bends away.
 - **The view distance is fixed, not a share of the map.** The haze is full at 96 m from the eye, on any map size
   and at any voxel size. Where the haze starts and how fast it ramps: `design/renderer-look.md`, "Effects".
