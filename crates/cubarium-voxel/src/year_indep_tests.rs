@@ -369,7 +369,9 @@ fn a_world_saved_mid_year_continues_its_season_and_the_hold_is_not_saved() {
     // 1,500 ticks: year 1, a quarter through.
     assert_eq!(twin.year().unwrap().number, 1);
     let clock_season = twin.season().unwrap();
-    held.hold_year(Some(Year { number: 3, phase: 0.8 }));
+    // Year 3.4 puts the orbit at 0.72 of its round (t (1 - precession)) against the clock's
+    // 0.0 (nearest), so the hold's sun is visibly smaller.
+    held.hold_year(Some(Year { number: 3, phase: 0.4 }));
     let held_season = held.season().unwrap();
     assert!((held_season.size - clock_season.size).abs() > 0.05, "the hold must move the season for this test to mean anything");
     let bytes = held.save();
