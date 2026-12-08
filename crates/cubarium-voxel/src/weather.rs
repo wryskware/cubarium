@@ -2327,13 +2327,45 @@ impl World {
                 .capacity_m3(self.ledger.expected_total(), self.weather.temp_c)
     }
 
-    /// The simulation's daylight, 0..1 — what plants and animals live by. Always 1 with
-    /// the day clock off, whatever the picture shows.
+    /// The simulation's daylight, 0..1 — the amount of light plants (and a drying body)
+    /// live by; the animals wake and sleep by [`World::drawn_daylight`] (WAKE-SUN). Always 1
+    /// with the day clock off, whatever the picture shows.
     pub fn life_daylight(&self) -> f64 {
         if self.config.day.mode == DayMode::Off {
             1.0
         } else {
             self.weather.sun.daylight
+        }
+    }
+
+    /// **The sun in the sky** (WAKE-SUN; Wrysk 2026-12-07, `design/direction.md` "Animals
+    /// wake and sleep by the drawn sun"): the sun the picture draws for the sim's clock, the
+    /// season's whole sun whatever [`crate::year::YearSky::life_effect`] says. What decides
+    /// **when** an animal is active (waking, sleeping, the activity windows, the lure, dusk)
+    /// and what it sees of the light. Amounts of light and energy (plant growth, drying,
+    /// temperature) keep the life sun ([`World::life_daylight`]). Derived from the world's sun
+    /// and the settings, never saved; the world's sun itself with no season. Read it with the day clock
+    /// on: with it off the readers take noon themselves.
+    ///
+    /// It is the drawn season's sun **at the life sun's moment of the day** (its phase): the
+    /// world's sun is set at the start of a tick's step and read after the tick counter has
+    /// moved, so the two stay one moment, and with no tilt or distance season the drawn sun
+    /// is the life sun exactly.
+    pub fn drawn_sun(&self) -> Sun {
+        let suns = crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold);
+        match suns.season {
+            Some(season) => season.sun_at_phase(&self.config.day, self.weather.sun.phase),
+            None => self.weather.sun,
+        }
+    }
+
+    /// The daylight of [`World::drawn_sun`], 0..1: what animals wake, sleep and see by.
+    /// Always 1 with the day clock off, as [`World::life_daylight`].
+    pub fn drawn_daylight(&self) -> f64 {
+        if self.config.day.mode == DayMode::Off {
+            1.0
+        } else {
+            self.drawn_sun().daylight
         }
     }
 

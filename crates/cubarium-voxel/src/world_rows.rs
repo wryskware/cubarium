@@ -234,7 +234,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("year.precession", "fraction of a year per year", Range::closed(0.0, 0.5), "how far the tilt season slips against the orbit each year (0: in step); the great year is 1 / this")
             .search(0.0, 0.5)
             .prov("decision (a fast precession; the amount a placeholder)"),
-        p("year.life_effect", "fraction", Range::fraction(), "how much of the season's change the sim's readers of the sun see (0: today's sun exactly; 1: the season's); the drawn sun always follows the season")
+        p("year.life_effect", "fraction", Range::fraction(), "how much of the season's change the amounts of light and energy see (plant light, the plant night rule, the day's temperature, drying; 0: today's sun exactly; 1: the season's); the drawn sun, and the animals' waking, sleeping and hunting by it, always follow the season")
             .prov("decision (effect on life starts at zero)"),
         // The climate.
         p("climate.weather_speed", "x nature", positive, "how much faster than nature the weather runs, when fixed (\"auto\" otherwise)")

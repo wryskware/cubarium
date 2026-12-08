@@ -59,7 +59,7 @@ fn plain_raining(seed: u64, rain: bool) -> World {
 }
 
 fn sky(day: bool) -> Sky {
-    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: true, daylight: if day { 1.0 } else { 0.0 } }
+    Sky { downpour: false, rain_m_per_s: 0.0, clock_on: true, daylight: if day { 1.0 } else { 0.0 }, life_daylight: if day { 1.0 } else { 0.0 } }
 }
 
 fn dryness(fauna: &Fauna, id: u64) -> f64 {

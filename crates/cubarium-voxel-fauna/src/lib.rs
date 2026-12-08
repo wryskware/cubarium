@@ -5729,7 +5729,8 @@ pub struct FaunaCore {
     /// the identity a loader compares against.
     #[serde(with = "crate::keys::by_founder")]
     policy_digest: [u64; Founder::COUNT],
-    /// The world's `life_daylight` on the last tick stepped, so a tick can tell **dusk**
+    /// The drawn sun's daylight (WAKE-SUN, `World::drawn_daylight`) on the last tick stepped,
+    /// so a tick can tell **dusk**
     /// — daylight falling below [`LifeConfig::day_line`] — for the egg bank's trigger
     /// (§2.13). `None` before the first tick.
     last_daylight: Option<f64>,

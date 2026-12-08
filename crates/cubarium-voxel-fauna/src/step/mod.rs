@@ -202,7 +202,12 @@ pub(crate) struct Sky {
     /// The rain rate now, m/s (the shower cost's numerator).
     pub rain_m_per_s: f64,
     pub clock_on: bool,
+    /// The drawn sun's daylight (WAKE-SUN, [`cubarium_voxel::World::drawn_sun`]): what the
+    /// animals wake, sleep, hunt and see by.
     pub daylight: f64,
+    /// The life sun's daylight ([`cubarium_voxel::World::life_daylight`]): the amounts only,
+    /// today the drying of a body ashore. Equal to `daylight` at a life effect of 1.
+    pub life_daylight: f64,
 }
 use cubarium_voxel::organism::{Budget, build_from, tissue_funded};
 use cubarium_voxel::pro_rata;
@@ -704,6 +709,9 @@ mod plant_spread_indep_tests;
 #[cfg(test)]
 #[path = "../lure_dusk_tests.rs"]
 mod lure_dusk_tests;
+#[cfg(test)]
+#[path = "../wake_sun_tests.rs"]
+mod wake_sun_tests;
 
 #[cfg(test)]
 #[path = "../ground_response_tests.rs"]
