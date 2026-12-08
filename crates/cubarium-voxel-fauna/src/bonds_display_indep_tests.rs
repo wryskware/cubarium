@@ -176,7 +176,6 @@ fn a_hound_killed_at_its_display_never_reads_displaying() {
 /// the meeting ends at A's next decision that sees the other dead (`tactics`: "Over: the other
 /// went, seen turned away or dead"), and a decision comes at least once a controller period.
 #[test]
-#[ignore = "TESTS-DISPLAY finding: A never sees B's remains (its percept lists no carcass), so its meeting holds at the display for rival_keep_s (3 s) facing the dead rival; the view reports that memory faithfully"]
 fn a_hound_whose_rival_died_at_the_display_stops_displaying_within_a_decision() {
     let mut ended = None;
     let mut bound = 0;
