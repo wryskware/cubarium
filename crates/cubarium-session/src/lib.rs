@@ -58,7 +58,7 @@ pub use hook::{HookClock, LoopHook};
 pub use founding::FoundingInfo;
 pub use session::{
     CandidateInfo, CandidateSource, LoopStage, LoopStages, Notice, Prepared, Session, SessionOptions, SessionStop, Status, colony_edit_value,
-    prepare_loaded, prepare_loaded_metered, prepare_new,
+    load_note, prepare_loaded, prepare_loaded_metered, prepare_new,
 };
 pub use load_meter::{LoadMeter, LoadProgress, REBUILD_STEPS, RebuildStep};
 pub use replies::{Lost, Reply};

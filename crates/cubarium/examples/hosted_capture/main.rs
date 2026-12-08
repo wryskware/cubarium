@@ -224,6 +224,11 @@ struct Args {
     /// layer): a save whose animals' schema this build refuses still shows its land and plants.
     #[arg(long)]
     no_fauna: bool,
+    /// SAVE-REFOUND: a save whose animals this build cannot read loads anyway, its animals
+    /// re-founded on a fresh layer of the default animal config (the report on stderr).
+    /// Without it such a save is refused, as before.
+    #[arg(long)]
+    refound: bool,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
     /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
     /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
@@ -354,12 +359,27 @@ fn load_without_fauna(dir: &Path) -> Result<(World, Flora, Fauna)> {
     Ok((world, flora, Fauna::new(cubarium_voxel_fauna::FaunaConfig::default())))
 }
 
-fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
+fn load(dir: &Path, refound: bool) -> Result<(World, Flora, Fauna)> {
+    let fresh = cubarium_voxel_fauna::FaunaConfig::default();
+    let say = |r: Option<&cubarium_voxel_sim::refound::Refounded>| {
+        if let Some(r) = r {
+            eprintln!("hosted_capture: {}: {}", dir.display(), cubarium_session::load_note(r));
+        }
+    };
     if dir.join("world.voxel").is_file() {
-        let s = cubarium_voxel_sim::saved::load(dir, &[]).map_err(anyhow::Error::msg)?;
+        let s = if refound {
+            let (s, report) = cubarium_voxel_sim::saved::load_refounding(dir, &[], &fresh).map_err(anyhow::Error::msg)?;
+            say(report.as_ref());
+            s
+        } else {
+            cubarium_voxel_sim::saved::load(dir, &[]).map_err(anyhow::Error::msg)?
+        };
         Ok((s.world, s.flora, s.fauna))
     } else {
-        let s = cubarium_session::store::load_save(dir)?;
+        use cubarium_session::store::{OnAnimals, load_save_metered};
+        let animals = if refound { OnAnimals::Refound(&fresh) } else { OnAnimals::Refuse };
+        let s = load_save_metered(dir, &Default::default(), animals)?;
+        say(s.refounded.as_ref());
         Ok((s.world, s.flora, s.fauna))
     }
 }
@@ -1010,7 +1030,7 @@ fn main() -> Result<()> {
         return found(&args, &root);
     }
     let save = args.save.as_ref().context("--save DIR is required")?;
-    let (mut world, flora, fauna) = if args.no_fauna { load_without_fauna(save)? } else { load(save)? };
+    let (mut world, flora, fauna) = if args.no_fauna { load_without_fauna(save)? } else { load(save, args.refound)? };
     if let Some(name) = &args.stand_sites {
         let view = world.view();
         let (w, d) = (i64::from(view.config.width), i64::from(view.config.depth));

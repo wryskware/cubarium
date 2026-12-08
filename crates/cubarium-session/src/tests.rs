@@ -339,7 +339,7 @@ fn the_metadata_is_read_without_loading_the_world() {
     let other = saves.join("two");
     std::fs::create_dir_all(&other).unwrap();
     let mut old = serde_json::to_value(&meta).unwrap();
-    old["schema"]["fauna"] = json!(0);
+    old["schema"]["flora"] = json!(0);
     std::fs::write(other.join(store::META_FILE), serde_json::to_vec(&old).unwrap()).unwrap();
     std::fs::write(other.join("world-1.voxel"), b"").unwrap();
     let slots = store::list_saves(&saves);

@@ -129,7 +129,8 @@ pub struct Prepared {
 /// Something a reader is told: a console reply, a save landing or failing, a load.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
-    /// `console`, `saved`, `save_failed`, `loaded`, `load_failed`, `closed`.
+    /// `console`, `saved`, `save_failed`, `loaded`, `load_note` (what a load re-founded, right
+    /// after `loaded`), `load_failed`, `closed`.
     pub kind: String,
     pub text: String,
     pub path: Option<String>,
@@ -1769,16 +1770,28 @@ pub fn prepare_loaded(exec: &SimParams, dir: &Path) -> Result<Prepared, String> 
 /// [`prepare_loaded`], telling `meter` how far it has got ([`store::load_save_metered`], then
 /// [`RebuildStep::LivingWorld`]).
 pub fn prepare_loaded_metered(exec: &SimParams, dir: &Path, meter: &LoadMeter) -> Result<Prepared, String> {
-    prepare_loaded_edited(exec, dir, meter, None)
+    prepare_loaded_edited(exec, dir, meter, None).map(|(p, _)| p)
 }
 
-fn prepare_loaded_edited(exec: &SimParams, dir: &Path, meter: &LoadMeter, edit: Option<LoadWorldEdit>) -> Result<Prepared, String> {
-    let mut loaded = store::load_save_metered(dir, meter).map_err(|e| e.to_string())?;
+/// [`prepare_loaded_metered`] with a world edit applied after the load, and the load note
+/// ([`load_note`]) when the animals were re-founded: a save whose animal layer this build
+/// cannot read loads with fresh animals from this session's animal config.
+fn prepare_loaded_edited(
+    exec: &SimParams,
+    dir: &Path,
+    meter: &LoadMeter,
+    edit: Option<LoadWorldEdit>,
+) -> Result<(Prepared, Option<String>), String> {
+    let p = exec.resolve_sets(&[]).map_err(|e| format!("{e:#}"))?;
+    let mut loaded = store::load_save_metered(dir, meter, store::OnAnimals::Refound(&p.fauna)).map_err(|e| e.to_string())?;
+    let note = loaded.refounded.as_ref().map(load_note);
+    if let Some(note) = &note {
+        eprintln!("cubarium: {}: {note}", dir.display());
+    }
     if let Some(edit) = edit {
         edit(&mut loaded.world).map_err(|e| format!("{e:#}"))?;
     }
     meter.rebuild(RebuildStep::LivingWorld);
-    let p = exec.resolve_sets(&[]).map_err(|e| format!("{e:#}"))?;
     let recipes = founder_recipes(&[], &[]).map_err(|e| format!("{e:#}"))?;
     let (world, flora, fauna) = create::populate(
         loaded.world,
@@ -1794,7 +1807,66 @@ fn prepare_loaded_edited(exec: &SimParams, dir: &Path, meter: &LoadMeter, edit: 
         },
     )
     .map_err(|e| format!("{e:#}"))?;
-    Ok(Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec: exec.clone() })
+    Ok((Prepared { world, flora, fauna, label: format!("loaded {}", dir.display()), exec: exec.clone() }, note))
+}
+
+/// **The load note**: one line telling the player what a re-founding load did, the lineages
+/// by their player labels ([`cubarium_observatory::query::lineage_label`]).
+pub fn load_note(r: &cubarium_voxel_sim::refound::Refounded) -> String {
+    use cubarium_observatory::query::lineage_label;
+    use cubarium_voxel_sim::refound::Source;
+    let reads = cubarium_voxel_fauna::SCHEMA;
+    let schema = match r.found_schema {
+        Some(found) => format!("schema {found}; it reads {reads}"),
+        None => format!("its schema does not read; this build reads {reads}"),
+    };
+    let placed: Vec<String> = r
+        .lineages
+        .iter()
+        .filter(|(_, _, placed, _)| *placed > 0)
+        .map(|(f, _, placed, _)| format!("{placed} {}", lineage_label(*f)))
+        .collect();
+    let mut out = format!("This build can't read the saved animals ({schema}), so they were put in fresh");
+    match r.source {
+        Source::Summary => out.push_str(" near their old places"),
+        Source::MetaCounts => {}
+        Source::Nothing => out.push_str(" as a new world gets them"),
+    }
+    if placed.is_empty() {
+        out.push('.');
+    } else {
+        out.push_str(&format!(": {}.", placed.join(", ")));
+    }
+    out.push_str(" Bonds, families, ages, pregnancies and what they had eaten are gone, and the world's totals moved.");
+    let moved: Vec<(u64, u64)> = r.colonists.iter().filter_map(|(old, new)| new.map(|n| (*old, n))).collect();
+    if !moved.is_empty() {
+        let list = |ids: Vec<String>| ids.join(", ");
+        let (word, verb) = if moved.len() == 1 { ("Colonist", "is") } else { ("Colonists", "are") };
+        out.push_str(&format!(
+            " {word} {} {verb} now {}.",
+            list(moved.iter().map(|(o, _)| o.to_string()).collect()),
+            list(moved.iter().map(|(_, n)| n.to_string()).collect()),
+        ));
+    }
+    let unplaced: Vec<String> = r.colonists.iter().filter(|(_, new)| new.is_none()).map(|(old, _)| old.to_string()).collect();
+    if !unplaced.is_empty() {
+        let word = if unplaced.len() == 1 { "Colonist" } else { "Colonists" };
+        out.push_str(&format!(" {word} {} found no place; what they carried was set down where they stood.", unplaced.join(", ")));
+    }
+    if r.colony_lost.is_some() {
+        out.push_str(" The colony could not be read and was lost");
+        match r.landed {
+            0 => out.push('.'),
+            n => out.push_str(&format!("; a landing party of {n} came down.")),
+        }
+    }
+    if !r.skipped.is_empty() {
+        out.push_str(&format!(" Not in this build, left out: {}.", r.skipped.join(", ")));
+    }
+    if r.source == Source::MetaCounts {
+        out.push_str(" (This save has no animal summary; counts came from its metadata.)");
+    }
+    out
 }
 
 // --- The loop ---------------------------------------------------------------------------
@@ -2305,10 +2377,13 @@ impl Loop {
                 let made = prepare_loaded_edited(&self.options.exec, &dir, &self.shared.load, edit);
                 self.shared.loading.store(false, Ordering::SeqCst);
                 let result = match made {
-                    Ok(p) => {
+                    Ok((p, note)) => {
                         self.install_at(p, 1, home);
                         self.shared.load.finish();
                         self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("loaded", "loaded") });
+                        if let Some(note) = note {
+                            self.notice(Notice { path: Some(dir.display().to_string()), ..Notice::say("load_note", note) });
+                        }
                         Ok(())
                     }
                     Err(e) => {
