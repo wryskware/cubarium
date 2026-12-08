@@ -71,6 +71,12 @@ pub mod herding;
 pub use herding::{HerdTally, Herding};
 pub mod bowel;
 pub mod thirst;
+/// THIRST-B: a wild animal's thirst ([`wild_thirst`]).
+pub mod wild_thirst;
+#[cfg(test)]
+mod wild_thirst_independent_tests;
+#[cfg(test)]
+mod wild_thirst_tests;
 pub use bowel::Bowel;
 mod groom;
 pub use groom::Grooming;
@@ -1379,6 +1385,12 @@ pub struct Animal {
     /// before it.
     #[serde(default)]
     pub thirst_m3: f64,
+    /// **THIRST-B: going to drink**, a latch ([`crate::wild_thirst`]): set when its wild
+    /// thirst reaches `fauna.wild_thirst.seek_days` of its need, cleared at `stop_days`. Read by
+    /// the drinking behaviour (plan package D). False for a body without wild thirst, and in a
+    /// save from before it.
+    #[serde(default)]
+    pub drinking: bool,
     /// Ticks since it was born or introduced. Also its step phase: an animal steps on the
     /// ticks where `age_ticks` is a multiple of its species' step period, so two animals
     /// born on different ticks do not step in lockstep.
@@ -3104,6 +3116,10 @@ pub struct FaunaConfig {
     /// hunting and nests.
     #[serde(default)]
     pub skewgaze: skewgaze::SkewgazeConfig,
+    /// **THIRST-B: a wild animal's thirst** ([`wild_thirst::WildThirstConfig`]): the switch, the
+    /// thresholds and the water in food. Off by default until animals can drink.
+    #[serde(default)]
+    pub wild_thirst: wild_thirst::WildThirstConfig,
 }
 
 fn default_route_clearance_m() -> f64 {
@@ -3225,6 +3241,7 @@ impl FaunaConfig {
             route_line_clearance_m: 0.03,
             rimling: pods::RimlingConfig::default(),
             skewgaze: skewgaze::SkewgazeConfig::derived(clocks),
+            wild_thirst: wild_thirst::WildThirstConfig::default(),
         }
     }
 
@@ -3885,6 +3902,10 @@ pub struct FaunaLedger {
     /// RS-SKEWGAZE: the skewgaze's books ([`skewgaze::SkewgazeBooks`]).
     #[serde(default)]
     pub skewgaze: skewgaze::SkewgazeBooks,
+    /// THIRST-B: the wild thirst's books ([`wild_thirst::ThirstBooks`]): water from food, water
+    /// drunk, deaths of thirst, by lineage.
+    #[serde(default)]
+    pub thirst: wild_thirst::ThirstBooks,
     /// Organic matter, mineral and energy taken out of the plant layer by
     /// [`cubarium_voxel_flora::Flora::take_foliage`], cumulative over every bite. The
     /// sum of the [`cubarium_voxel_flora::Taken`]s the withdrawals returned, to the bit,
@@ -8629,6 +8650,7 @@ impl Fauna {
             bowel: Taken::default(),
             bowel_since: 0,
             thirst_m3: 0.0,
+            drinking: false,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
             state: State::Resting,
@@ -9610,6 +9632,7 @@ impl live::Apply<'_> {
             bowel: Taken::default(),
             bowel_since: 0,
             thirst_m3: 0.0,
+            drinking: false,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,
