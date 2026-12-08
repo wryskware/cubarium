@@ -24,6 +24,9 @@
 //! (the bands at the run's lowest head), and `run-summary.md`. The run ends one dry season's end
 //! plus `extra_days` world days after it starts, or at `max_days` world days.
 //!
+//! `fauna=empty` loads the save's world and plants with no animals (a save whose fauna schema
+//! this build does not read); the run log says so.
+//!
 //! `world=FILE` in place of `load=` reads only the world layer (`World::load`) and writes `start.*`.
 
 use std::collections::BinaryHeap;
@@ -34,7 +37,10 @@ use std::time::Instant;
 use cubarium_observatory::query;
 use cubarium_session::{SimParams, create, prepare_loaded};
 use cubarium_voxel::{DT, Material, TICK_HZ, Topology, World};
+use cubarium_voxel_fauna::{Fauna, Founder};
+use cubarium_voxel_flora::Flora;
 use cubarium_voxel_sim::Sim;
+use cubarium_voxel_sim::found::LayerConfig;
 use serde_json::json;
 
 const STANDING_M: f32 = 0.05;
@@ -50,13 +56,48 @@ fn num<T: std::str::FromStr>(args: &[String], k: &str, default: T) -> T {
     arg(args, k).map_or(default, |s| s.parse().unwrap_or_else(|_| panic!("bad {k}{s}")))
 }
 
-fn load(dir: &Path, threads: usize) -> Sim {
+fn load(dir: &Path, threads: usize, empty_fauna: bool) -> Sim {
     let exec = SimParams { threads, ..SimParams::default() };
-    let p = prepare_loaded(&exec, dir).unwrap_or_else(|e| panic!("load {}: {e}", dir.display()));
-    let mut sim = create::ready_sim(p.world, p.flora, p.fauna, exec.sim_config());
+    let (world, flora, fauna) = if empty_fauna {
+        load_without_fauna(&exec, dir)
+    } else {
+        let p = prepare_loaded(&exec, dir).unwrap_or_else(|e| panic!("load {}: {e}", dir.display()));
+        (p.world, p.flora, p.fauna)
+    };
+    let mut sim = create::ready_sim(world, flora, fauna, exec.sim_config());
     sim.flora_mut().apply_play_speed(1.0);
     create::set_water_every(&mut sim, exec.water_every);
     sim
+}
+
+/// `fauna=empty`: the save's own world and plant layers, read as `store::load_save` reads them,
+/// and an empty animal layer in place of the saved one (a save whose fauna schema this build no
+/// longer reads). Installed through `create::populate` as `prepare_loaded` installs a save.
+/// Animals' drinking is negligible against the aquifer, so the table's course is the world's.
+fn load_without_fauna(exec: &SimParams, dir: &Path) -> (World, Flora, Fauna) {
+    let (tick, _) = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            Some((cubarium_session::store::parse_voxel_tick(p.file_name()?.to_str()?)?, p))
+        })
+        .max_by_key(|(t, _)| *t)
+        .expect("no world-N.voxel in the save");
+    let (flora_file, _) = cubarium_session::store::layer_files(dir, tick);
+    let world_file = dir.join(format!("world-{tick}.voxel"));
+    let read = |p: &Path| {
+        let b = std::fs::read(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        cubarium_voxel::savefile::decompress(&b).expect("decompress").into_owned()
+    };
+    let world = World::load(&read(&world_file)).expect("World::load");
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read(&flora_file), &world).expect("flora decode");
+    let p = exec.resolve_sets(&[]).expect("params");
+    let (_, fauna) = LayerConfig::new(&p, world.config().voxel_m).layers();
+    let recipes = cubarium_session::founders::founder_recipes(&[], &[]).expect("recipes");
+    let how = create::Populate { recipes: &recipes, introductions: &[], empty: true, founder_counts: [0; Founder::COUNT], no_egg_bank: false };
+    let out = create::populate(world, true, Some(create::StartLayers::Restored(flora, fauna)), &p, &how).expect("populate");
+    println!("LOAD fauna=empty: world tick {tick} and its plants from the save, no animals (their drinking is negligible against the aquifer)");
+    out
 }
 
 /// Per column (index `z * width + x`): ground top face (m; NaN with no natural solid), standing
@@ -528,7 +569,8 @@ fn main() {
     cubarium_voxel::water::prepare_pool(threads);
     println!("RUN threads={threads} CUBARIUM_WATER_GPU={:?} CUBARIUM_GPU={:?}", std::env::var("CUBARIUM_WATER_GPU").ok(), std::env::var("CUBARIUM_GPU").ok());
     let at = Instant::now();
-    let mut sim = load(&save, threads);
+    let empty_fauna = arg(&args, "fauna=").is_some_and(|v| v == "empty");
+    let mut sim = load(&save, threads, empty_fauna);
     println!("LOAD {} in {:.1}s", save.display(), at.elapsed().as_secs_f64());
     let (start, start_head) = snapshot(&sim, &out, "start", "WATER TABLE DEPTH - WORLD 6 KEPT, AT THE SAVE");
     if !run {
@@ -537,20 +579,30 @@ fn main() {
     let c = sim.world().config().clone();
     let day_s = c.day.day_s();
     let tick_s = 1.0 / f64::from(TICK_HZ);
-    let sample = ((sample_game_min * 60.0 / (24.0 * 60.0) * day_s) / tick_s).round().max(1.0) as u64;
+    let sample = ((sample_game_min / (24.0 * 60.0) * day_s) / tick_s).round().max(1.0) as u64;
     let day_ticks = (day_s / tick_s).round() as u64;
     let start_tick = sim.world().tick();
     let max_tick = start_tick + (max_days * day_ticks as f64) as u64;
     let mut csv = std::io::BufWriter::new(std::fs::File::create(out.join("table.csv")).unwrap());
-    writeln!(csv, "tick,world_days,day,time_of_day,season,cycle,days_in,dry_level,in_dry,aquifer_m3,head_m,head_cells,gpu_ran,wall_s").unwrap();
+    writeln!(csv, "tick,world_days,day,time_of_day,season,cycle,days_in,dry_level,in_dry,aquifer_m3,head_m,head_cells,lake_area_m2,lake_surface_mean_m,lake_depth_max_m,gpu_ran,wall_s").unwrap();
     let row = |sim: &Sim, csv: &mut std::io::BufWriter<std::fs::File>, wall: f64| {
         let w = sim.world();
         let k = query::clock(w);
         let (state, cycle, days_in, _, level) = season(w);
         let head = c.aquifer_head_m(w.view().aquifer_m3);
+        // The lake (every standing-water column): its area, its mean surface height, its deepest.
+        let cols = read_cols(w, head);
+        let (mut n, mut surf, mut deep) = (0usize, 0.0f64, 0.0f32);
+        for i in 0..cols.w * cols.d {
+            if !cols.ground[i].is_nan() && cols.standing[i] >= STANDING_M {
+                n += 1;
+                surf += (cols.ground[i] + cols.standing[i]) as f64;
+                deep = deep.max(cols.standing[i]);
+            }
+        }
         writeln!(
             csv,
-            "{},{:.4},{},{},{},{},{:.4},{:.4},{},{:.3},{:.5},{:.3},{:?},{:.0}",
+            "{},{:.4},{},{},{},{},{:.4},{:.4},{},{:.3},{:.5},{:.3},{:.2},{:.4},{:.3},{:?},{:.0}",
             w.tick(),
             w.tick() as f64 * DT / day_s,
             k.day,
@@ -563,6 +615,9 @@ fn main() {
             w.view().aquifer_m3,
             head,
             head / c.voxel_m,
+            n as f64 * c.voxel_m * c.voxel_m,
+            if n > 0 { surf / n as f64 } else { f64::NAN },
+            deep,
             sim.water_backend().ran,
             wall
         )
@@ -578,6 +633,10 @@ fn main() {
     let mut snap_head = f64::INFINITY;
     let mut dry_spans: Vec<(u64, u64)> = Vec::new();
     let mut dry_from = saw_dry.then_some(start_tick);
+    let (mut next_sample, mut samples) = (start_tick + sample, 0u64);
+    let tick_before = sim.world().tick();
+    sim.step();
+    println!("STEP advances {} ticks; a sample every {sample} ticks", sim.world().tick() - tick_before);
     while sim.world().tick() < max_tick && end_at.is_none_or(|e| sim.world().tick() < e) {
         sim.step();
         let tick = sim.world().tick();
@@ -596,7 +655,10 @@ fn main() {
                 }
             }
         }
-        if (tick - start_tick) % sample == 0 {
+        // `step` may advance several ticks: sample at the first tick past each mark.
+        if tick >= next_sample {
+            next_sample += sample * ((tick - next_sample) / sample + 1);
+            samples += 1;
             let head = row(&sim, &mut csv, began.elapsed().as_secs_f64());
             if head < min_head {
                 min_head = head;
@@ -606,7 +668,7 @@ fn main() {
                 snap_head = head;
                 deepest = Some(snapshot(&sim, &out, "deepest", "WATER TABLE DEPTH - WORLD 6 KEPT, DEEPEST POINT OF THE RUN"));
             }
-            if (tick - start_tick) % (sample * 8) == 0 {
+            if samples % 8 == 0 {
                 println!("T tick={tick} day={:.3} head={head:.4} dry={dry} wall={:.0}s", tick as f64 * DT / day_s, began.elapsed().as_secs_f64());
             }
         }
