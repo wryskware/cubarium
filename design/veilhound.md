@@ -166,8 +166,15 @@ drive their young out: that is tough parenting, not forgetting.
 - **Veilhounds arrive as one pair** on the 512 map, as new ground is settled by a dispersing pair rather than a
   whole pack (the wolf case as remembered, not checked against the reference). Later packs come from their grown
   young leaving. Two packs arriving at once grew fast and ate out the herd (`/build/scratch/ECO-READ/report.md`).
-- **Founders arrive as young adults** just past the age of independence, like a dispersing pair.
-- **Founders ageing out together is accepted**: a pack that raises no young in about 90 world days should end.
+- **About a third of founders arrive old, the rest as young adults** (Wrysk 2026-12-08, replacing "founders
+  arrive as young adults" of 12-05): each founder has a one-in-three chance of arriving aged 60-80 world days of
+  its about 120, maned, counting as an old hound in meetings and dying of old age 40-60 days in; the rest arrive
+  just past the age of independence (20-30 days), like a dispersing pair.
+- **Young founders ageing out together is accepted**: a pack that raises no young in about 90 world days should
+  end.
+- **The mane grows through adulthood in steps** (Wrysk 2026-12-08: "we are supposed to have in-between manes
+  too"): none in adolescence and young adulthood, then the model's mane 0.33, 0.66 and full. A hound is drawn by
+  its age since birth, a founder's included.
 - **A hunter's arrival counts only prey at breeding size** (the agent's call, fixing a rule that counted every
   living body, so a hatch of young prey brought the hounds in far too early).
 
