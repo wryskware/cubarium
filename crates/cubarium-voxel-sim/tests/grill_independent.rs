@@ -49,12 +49,16 @@ fn set(world: &mut World, [x, y, z]: Cell, material: Material) {
 }
 
 fn yard(cfg: FaunaConfig) -> Sim {
+    yard_at_scale(cfg, V)
+}
+
+fn yard_at_scale(cfg: FaunaConfig, voxel_m: f64) -> Sim {
     let day = DayClock { mode: DayMode::Cycle, length_min: 1e6, start_hour: 12.0, ..DayClock::default() };
     let mut world = World::empty(Config {
         width: 24,
-        height: 12,
+        height: (12.0 * V / voxel_m).ceil() as u32,
         depth: 12,
-        voxel_m: V,
+        voxel_m,
         day,
         water_backend: WaterBackend::Cpu,
         evaporation_m_per_s: 0.0,
@@ -112,7 +116,8 @@ fn store(sim: &mut Sim) -> u64 {
 
 /// Use the grant API to book the fixture stock, then place that lot inside the store.
 fn stock_store(sim: &mut Sim, store: u64, stock: Stock) -> u64 {
-    let id = colony::place_item(sim.fauna_mut(), stock, ground(STORE)).expect("grant stock");
+    let at = colony::state(sim.fauna()).stores.get(store).expect("the store").at;
+    let id = colony::place_item(sim.fauna_mut(), stock, at).expect("grant stock");
     let mut s = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
     let item = s.items.take(id).expect("the grant");
     let lots = &mut s.stores.get_mut(store).expect("the store").lots;
@@ -240,16 +245,23 @@ fn colonist_builds_the_grills_stone_ring() {
     cfg.settlement.edit_period_s = 0.05;
     cfg.settlement.dig.build_s = 0.1;
     cfg.settlement.dig.walls.stone.work_s_per_unit = 0.1;
-    let mut sim = yard(cfg);
-    let store = store(&mut sim);
+    // At the app's scale with stone stock beside the grill, all sixteen trips fit in the probe.
+    let v = 0.125;
+    let mut sim = yard_at_scale(cfg, v);
+    let [x, y, z] = [GRILL[0] + 2, TOP, GRILL[2] - 2];
+    let stock_at = [(f64::from(x) + 0.5) * v, f64::from(y + 1) * v, (f64::from(z) + 0.5) * v];
+    let store = colony::place_store(sim.fauna_mut(), stock_at, v, 1e4).unwrap();
     stock_store(&mut sim, store, Stock::cells(Material::Rock, 32));
-    worker(&mut sim, WORKER, 1.0);
+    worker(&mut sim, [x, y, z], 1.0);
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Grill, GRILL, &sim.world().view());
     let grill = colony::blueprints::place(sim.fauna_mut(), bp).expect("order grill construction");
     assert!(!building(&sim, grill).complete, "the grill starts as a building order");
     let built = advance(&mut sim, ROUND_TRIPS, |s| building(s, grill).complete);
     let b = building(&sim, grill);
-    assert!(built, "colonists finish building the grill: {} of {} cells built", b.cells.iter().filter(|c| c.built).count(), b.cells.len());
+    assert!(built, "colonists finish building the grill: {} of {} cells built ({:?})",
+        b.cells.iter().filter(|c| c.built).count(), b.cells.len(),
+        colony::state(sim.fauna()).designations.list);
+    assert_eq!(b.cells.len(), 16);
     let view = sim.world().view();
     let stones: Vec<_> = building(&sim, grill)
         .cells
