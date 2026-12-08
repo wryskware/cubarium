@@ -136,7 +136,9 @@ pub(super) fn dry_tick(config: &crate::FaunaConfig, view: &VoxelView<'_>, day: D
     } else {
         let mut rate = amph.drying_per_s(body::ground_moisture(view, x, y, z));
         if day.dries {
-            rate *= amph.day_drying_factor;
+            // A near sun dries harder (SEASONS-YEAR, `WeatherView::life_heat`: 1 at a heat
+            // effect of 0).
+            rate *= amph.day_drying_factor * f64::from(view.weather.life_heat);
         }
         if raining {
             rate *= amph.rain_drying_factor;

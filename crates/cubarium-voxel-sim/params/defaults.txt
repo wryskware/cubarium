@@ -9375,6 +9375,8 @@ world.water_sleep.still_speed_m_per_s	0.001
 world.water_sleep.wake_factor	2.0
 world.water_substeps	4
 world.width	128
+world.year.distance_heat_effect	0.0
+world.year.distance_light_effect	0.0
 world.year.distance_strength	1.0
 world.year.eccentricity	0.2
 world.year.life_effect	0.0
