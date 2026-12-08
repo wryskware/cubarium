@@ -37,8 +37,9 @@
 //!   patch (the plants coming into view hand over from their coarse cells, those leaving hand
 //!   back), pulls back to 480 voxels across (every plant hands back) and pushes in again
 //!   (`handover-at-play-distance.mp4`).
-//! - `candle OUT`: FINE-PLANTS-4: a ripe glowcap (its lip lit) up close, fine, two stills at the
-//!   candle's brightest and dimmest of a few seconds (`glowcap-candle-bright.png`, `-dim.png`).
+//! - `candle OUT`: FINE-PLANTS-4: a ripe glowcap (its lip lit) up close, coarse then fine
+//!   (FINE-PLANTS-6), two stills each at the candle's brightest and dimmest of a few seconds
+//!   (`glowcap-candle-coarse-bright.png`, `-coarse-dim.png`, `-fine-bright.png`, `-fine-dim.png`).
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
@@ -1049,8 +1050,11 @@ fn handover(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     Ok(())
 }
 
-/// A ripe glowcap (its lip lit) up close, drawn fine: the frames of a few seconds, and the two
-/// whose lit pixels are brightest and dimmest (the candle) kept.
+/// A ripe glowcap (its lip lit) up close, coarse then fine: the frames of a few seconds, the
+/// mean luma of the lip's pixels in each (FINE-PLANTS-6: the cyan ones, whose green and blue
+/// both stand 60 levels above their red, so a dim candle's lip still counts), and each side's
+/// brightest and dimmest frame kept. The log gives the candle's own brightness for the stand
+/// over the same frames (`cubarium::voxel::candle`), what both sides should follow.
 fn candle(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     let species = Species::Glowcap;
     let fc = FloraConfig::default();
@@ -1064,45 +1068,55 @@ fn candle(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
     let ground = base.site.y as f32 + 1.0;
     let size = (1280u32, 1080u32);
     let view = camera([side as f32 / 2.0 + 0.5, ground + 0.6 * h.max(1.0), side as f32 / 2.0 + 0.5], 5.0, size);
-    let mut d = open(&s, &[ripe], true)?;
-    for i in 0..2000 {
-        d.frame(0.0, &view, size, i == 0)?;
-        if i >= 30 && !d.building() {
-            break;
-        }
-    }
-    d.film0 = Instant::now();
-    // The lit pixels: those whose brightest channel is past 200 in the first settled frame.
     let luma = |p: &[u8]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
-    let mut lit: Vec<usize> = Vec::new();
-    let (mut best, mut worst): (Option<(f64, f64, Vec<u8>)>, Option<(f64, f64, Vec<u8>)>) = (None, None);
+    let lip = |p: &[u8]| i32::from(p[1]) > i32::from(p[0]) + 60 && i32::from(p[2]) > i32::from(p[0]) + 60;
     let frames = 4 * FPS as usize;
-    for f in 0..frames {
-        let t = 1.0 + f as f64 / f64::from(FPS);
-        let frame = d.frame(t, &view, size, f == 0)?;
-        if f == 0 {
-            lit = frame.rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[0].max(p[1]).max(p[2]) > 200).map(|(i, _)| i).collect();
-            if lit.is_empty() {
-                // Nothing that bright: the brightest half percent of the frame instead.
-                let mut by: Vec<(f64, usize)> = frame.rgba.chunks_exact(4).enumerate().map(|(i, p)| (luma(p), i)).collect();
-                by.sort_by(|a, b| b.0.total_cmp(&a.0));
-                lit = by.iter().take(by.len() / 200).map(|x| x.1).collect();
-                run.note("  candle: no pixel past 200: the brightest half percent taken as the lit ones");
+    let curve = cubarium::voxel::candle::Candle::of(&cfg.light);
+    let at = |f: usize| 1.0 + f as f64 / f64::from(FPS);
+    let wants: Vec<f32> = (0..frames).map(|f| curve.brightness(base.id, TICK0 as f64 / HZ + at(f))).collect();
+    let (lo, hi) = wants.iter().fold((f32::MAX, f32::MIN), |(a, b), &w| (a.min(w), b.max(w)));
+    run.note(format!("  candle: the stand's own brightness over these frames {lo:.2} .. {hi:.2} (candle_min {}, period {} s)", cfg.light.candle_min, cfg.light.candle_period_s));
+    for fine in [false, true] {
+        let name = if fine { "fine" } else { "coarse" };
+        let mut d = open(&s, &[ripe], fine)?;
+        for i in 0..2000 {
+            d.frame(0.0, &view, size, i == 0)?;
+            if i >= 30 && !d.building() {
+                break;
             }
         }
-        let mean = lit.iter().map(|&i| luma(&frame.rgba[4 * i..4 * i + 4])).sum::<f64>() / lit.len() as f64;
-        if best.as_ref().is_none_or(|b| mean > b.0) {
-            best = Some((mean, t, frame.rgba.clone()));
+        d.film0 = Instant::now();
+        let (mut best, mut worst): (Option<(f64, f64, usize, Vec<u8>)>, Option<(f64, f64, usize, Vec<u8>)>) = (None, None);
+        // Each tick staged as the game stages it (the candle's light follows at the tick).
+        let mut last_tick = u64::MAX;
+        for f in 0..frames {
+            let t = at(f);
+            let k = (t * HZ).floor() as u64;
+            let upload = k != last_tick;
+            if upload {
+                d.stage(&s, &[ripe], k)?;
+                last_tick = k;
+            }
+            let frame = d.frame(t, &view, size, upload)?;
+            let px: Vec<f64> = frame.rgba.chunks_exact(4).filter(|p| lip(p)).map(luma).collect();
+            if px.is_empty() {
+                continue;
+            }
+            let mean = px.iter().sum::<f64>() / px.len() as f64;
+            if best.as_ref().is_none_or(|b| mean > b.0) {
+                best = Some((mean, t, px.len(), frame.rgba.clone()));
+            }
+            if worst.as_ref().is_none_or(|w| mean < w.0) {
+                worst = Some((mean, t, px.len(), frame.rgba.clone()));
+            }
         }
-        if worst.as_ref().is_none_or(|w| mean < w.0) {
-            worst = Some((mean, t, frame.rgba.clone()));
+        let (best, worst) = (best.context("no lip pixels")?, worst.context("no lip pixels")?);
+        for (which, (mean, t, n, rgba)) in [("bright", &best), ("dim", &worst)] {
+            let path = run.out.join(format!("glowcap-candle-{name}-{which}.png"));
+            png(&path, size, rgba)?;
+            let want = wants[((t - 1.0) * f64::from(FPS)).round() as usize];
+            run.note(format!("  candle {name} {which}: the lip's mean luma {mean:.1} at {t:.2} s ({n} lip pixels; the candle {want:.2}) -> {}", path.display()));
         }
-    }
-    let (best, worst) = (best.context("frames")?, worst.context("frames")?);
-    for (name, (mean, t, rgba)) in [("bright", &best), ("dim", &worst)] {
-        let path = run.out.join(format!("glowcap-candle-{name}.png"));
-        png(&path, size, rgba)?;
-        run.note(format!("  candle {name}: the lit pixels' mean luma {mean:.1} at {t:.2} s ({} lit pixels) -> {}", lit.len(), path.display()));
     }
     Ok(())
 }
