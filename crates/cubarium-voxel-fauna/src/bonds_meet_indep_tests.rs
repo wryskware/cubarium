@@ -681,7 +681,15 @@ fn sate(f: &mut Fauna, id: u64) {
 /// fauna, the survivor and the dead, and whether a strike was started by a hound whose hunger
 /// latch (`eating`) was off.
 fn fight_to_death(seed: u64) -> (World, Flora, Fauna, u64, u64, bool) {
-    let (w, mut f, a, b) = standoff(seed, |t, _, _| t.resolve_wound_half = 1.0e6);
+    fight_to_death_with(seed, |_| {})
+}
+
+/// [`fight_to_death`] with the case's own edit of the tactics on top.
+fn fight_to_death_with(seed: u64, edit: impl FnOnce(&mut Tactics)) -> (World, Flora, Fauna, u64, u64, bool) {
+    let (w, mut f, a, b) = standoff(seed, |t, _, _| {
+        t.resolve_wound_half = 1.0e6;
+        edit(t);
+    });
     animal_mut(&mut f, b).wound = 0.9;
     sate(&mut f, a);
     sate(&mut f, b);
@@ -743,6 +751,30 @@ fn a_hound_killed_in_a_contest_is_left() {
     assert!(hungry, "fixture: the survivor is hungry");
     assert_eq!(f.ledger.eaten_carrion_by_founder_prey[VH.index()][VH.index()], of_hound0, "no Veilhound eats a hound's body");
     assert_eq!(f.ledger.eaten_carrion_by_founder[VH.index()], eaten0, "no Veilhound eats carrion at all (the dead hound is the only carcass)");
+}
+
+/// **DEAD-RIVAL: a hound whose rival died in its fight sees it dead and its meeting ends within a
+/// decision.** After [`fight_to_death`] the dead hound lies where it fell, in touch of the
+/// survivor (inside `meet_m`), and is no meal to it (hounds leave their own dead). Seeing the body
+/// is not losing track of a rival that slipped away: the meeting ends within one controller period
+/// of the Veilhound and two ticks, well inside `rival_keep_s` (set here to 10 s so that a hold
+/// could not pass for an end), and no tie to the dead is written (the kill forgot it).
+#[test]
+fn a_hound_whose_rival_died_in_their_fight_ends_its_meeting_within_a_decision() {
+    let (w, mut flora, mut f, survivor, dead, _) = fight_to_death_with(372, |t| t.rival_keep_s = 10.0);
+    let at = f.view().remains.iter().find(|r| r.id == dead).map(|r| (r.pose.x, r.pose.z)).expect("the dead hound lies as remains");
+    assert!(dist(at, pos(&f, survivor)) <= 3.0, "fixture: the body lies inside meet_m of the survivor");
+    let bound = (f.config.manifest(VH).controller_period_s / DT).ceil() as usize + 2;
+    let mut ended = None;
+    for n in 0..=bound {
+        if meet(&f, survivor).rival.is_none() {
+            ended = Some(n);
+            break;
+        }
+        f.step_with(&w, &mut flora, 1);
+    }
+    assert!(ended.is_some(), "the survivor's meeting ends within {bound} ticks of its rival's death (still {:?})", meet(&f, survivor));
+    assert_eq!(kind_of(&f, survivor, dead), None, "no tie to the dead hound");
 }
 
 // ------------------------------------------------------------------ 8, 9. who never contests
