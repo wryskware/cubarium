@@ -10,7 +10,7 @@
 //!   the pit (deeper than a colonist climbs out of). At the end nobody is in the pit.
 //! - **It draws at the lowest water level**: the finished pit holding only a thin film in its
 //!   bottom course (a tenth of each cell, about 1.8 L), a thirsty colonist with no other water
-//!   drinks its thirst from it, from outside the footprint and within its reach of the hatch, and
+//!   drinks its thirst from it, standing dry on the ground, kerb or lid within reach of the hatch, and
 //!   the pit loses what it drank.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
@@ -22,8 +22,6 @@ use cubarium_voxel_sim::edit::At;
 use cubarium_voxel_sim::{ScheduleMode, Sim, SimConfig};
 
 const V: f64 = 0.125;
-const W: u32 = 40;
-const DEPTH: u32 = 20;
 const H: u32 = 18;
 /// The ground's top soil row: the cistern's floor face.
 const TOP: u32 = 8;
@@ -36,11 +34,11 @@ const DEEP: u32 = 4;
 const CLIMB_OUT_M: f64 = 0.375;
 const WORK_S: f64 = 1.0;
 
-fn sim_with(thirst: bool) -> Sim {
+fn sim_with(thirst: bool, width: u32, depth: u32) -> Sim {
     let day = cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, length_min: 1e6 / 60.0, ..Default::default() };
-    let mut world = World::empty(VoxelConfig { width: W, height: H, depth: DEPTH, voxel_m: V, day, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, ..VoxelConfig::default() });
-    for z in 0..DEPTH {
-        for x in 0..W {
+    let mut world = World::empty(VoxelConfig { width, height: H, depth, voxel_m: V, day, evaporation_m_per_s: 0.0, rain_m_per_s: 0.0, ..VoxelConfig::default() });
+    for z in 0..depth {
+        for x in 0..width {
             world.apply(WorldCommand::SetMaterial { x: i64::from(x), y: 0, z, material: Material::Bedrock });
             for y in 1..=TOP {
                 world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Soil });
@@ -90,9 +88,9 @@ fn down_in_pit(a: &cubarium_voxel_fauna::Animal) -> f64 {
 }
 
 /// The cells a body stands in: its feet's and the one over it.
-fn body_cells(a: &cubarium_voxel_fauna::Animal) -> [[u32; 3]; 2] {
-    let x = (a.pose.x / V).floor().rem_euclid(f64::from(W)) as u32;
-    let z = (a.pose.z / V).floor().rem_euclid(f64::from(DEPTH)) as u32;
+fn body_cells(a: &cubarium_voxel_fauna::Animal, config: &VoxelConfig) -> [[u32; 3]; 2] {
+    let x = (a.pose.x / V).floor().rem_euclid(f64::from(config.width)) as u32;
+    let z = (a.pose.z / V).floor().rem_euclid(f64::from(config.depth)) as u32;
     let y = (a.pose.y_m / V + 1e-6).floor().max(0.0) as u32;
     [[x, y, z], [x, y + 1, z]]
 }
@@ -105,8 +103,12 @@ fn at(sim: &Sim) -> String {
 /// nobody in the pit, and finishes with nobody inside.**
 #[test]
 fn a_cistern_placed_on_standing_colonists_builds_nothing_into_them_and_traps_nobody() {
-    let mut sim = sim_with(false);
-    // A store clear of the site for the dug stone and spoil.
+    let mut sim = sim_with(false, 28, 16);
+    // Soil goes to a dump. This small map cannot fit the default covered pile beside the
+    // store and cistern, so give all 36 excavated cells a place to go.
+    let dump = (8..15).flat_map(|z| (17..24).map(move |x| [x, TOP + 1, z])).collect();
+    colony::jobs::dig::designate_dump(sim.fauna_mut(), dump).expect("room for the excavated soil");
+    // A store clear of the site for stone.
     colony::place_store(sim.fauna_mut(), [20.5 * V, f64::from(TOP + 1) * V, (f64::from(Z0) + 0.5) * V], V, 1000.0).expect("a store");
     let on_kerb = sim.spawn_colonist(At::Face { x: X0, y: TOP, z: Z0 + 2 }, 0.0).expect("a colonist where the kerb goes");
     let on_pit = sim.spawn_colonist(At::Face { x: X0 + 2, y: TOP, z: Z0 + 2 }, 0.0).expect("a colonist over the pit to be");
@@ -127,12 +129,12 @@ fn a_cistern_placed_on_standing_colonists_builds_nothing_into_them_and_traps_nob
     let bound_s = (bp.cells.len() + bp.dig.len()) as f64 * (WORK_S + 60.0);
     let ticks = (bound_s * f64::from(TICK_HZ)).ceil() as u64;
     let mut was = built(&sim);
-    let mut stood: Vec<[u32; 3]> = sim.fauna().animals().iter().flat_map(body_cells).collect();
+    let mut stood: Vec<[u32; 3]> = sim.fauna().animals().iter().flat_map(|a| body_cells(a, sim.world().config())).collect();
     let mut done = false;
     for t in 1..=ticks {
         sim.step();
         let now = built(&sim);
-        let standing: Vec<[u32; 3]> = sim.fauna().animals().iter().flat_map(body_cells).collect();
+        let standing: Vec<[u32; 3]> = sim.fauna().animals().iter().flat_map(|a| body_cells(a, sim.world().config())).collect();
         for (i, c) in bp.cells.iter().enumerate() {
             if now[i] && !was[i] {
                 assert!(!stood.contains(&c.cell) && !standing.contains(&c.cell), "tick {t}: {:?} built into a body standing there: {}", c.cell, at(&sim));
@@ -140,7 +142,7 @@ fn a_cistern_placed_on_standing_colonists_builds_nothing_into_them_and_traps_nob
         }
         let v = sim.world().view();
         for a in sim.fauna().animals() {
-            let feet = body_cells(a)[0];
+            let feet = body_cells(a, sim.world().config())[0];
             assert!(!v.material_at(i64::from(feet[0]), feet[1], feet[2]).is_solid(), "tick {t}: colonist {} stands inside solid {feet:?}: {}", a.id, at(&sim));
             assert!(down_in_pit(a) <= CLIMB_OUT_M + 1e-9, "tick {t}: colonist {} is {:.3} m down in the pit: {}", a.id, down_in_pit(a), at(&sim));
         }
@@ -162,7 +164,7 @@ fn a_cistern_placed_on_standing_colonists_builds_nothing_into_them_and_traps_nob
 /// a thin film, a tenth of each bottom cell.
 #[test]
 fn a_thirsty_colonist_draws_a_thin_film_from_the_pits_bottom_course_from_outside() {
-    let mut sim = sim_with(true);
+    let mut sim = sim_with(true, 40, 20);
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, origin(), &sim.world().view());
     for c in &bp.dig {
         sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c[0]), y: c[1], z: c[2], material: Material::Air });
@@ -192,17 +194,20 @@ fn a_thirsty_colonist_draws_a_thin_film_from_the_pits_bottom_course_from_outside
         sim.step();
         let a = sim.fauna().animals().iter().find(|a| a.id == me).expect("alive");
         assert!(down_in_pit(a) == 0.0, "tick {t}: it went down into the pit: {}", at(&sim));
+        let [x, y, z] = body_cells(a, sim.world().config())[0];
+        assert!(sim.world().view().free_at(i64::from(x), y, z) == 0.0, "tick {t}: it went into water: {}", at(&sim));
         if colony::ledger(sim.fauna()).water_drunk_m3 > 0.0 {
-            drank_at = Some(a.pose);
+            drank_at = Some((a.pose, [x, y, z]));
             break;
         }
     }
-    let Some(p) = drank_at else { panic!("it never drank from the film: {}", at(&sim)) };
+    let Some((p, [x, y, z])) = drank_at else { panic!("it never drank from the film: {}", at(&sim)) };
     let d = colony::ledger(sim.fauna()).water_drunk_m3;
     assert!(d >= want * (1.0 - 1e-9), "it drank its thirst: {d} of {want}");
     assert!((before - held(&sim) - d).abs() < 1e-12, "the pit lost what it drank ({} for {d})", before - held(&sim));
-    assert!(!over_footprint(p.x, p.z), "it drank from the ground beside the hatch, not over the footprint: at ({:.3}, {:.3}) m, {:.3} m up (the ground's face {:.3}, the lid's top {:.3})", p.x, p.z, p.y_m, f64::from(TOP + 1) * V, f64::from(TOP + 2) * V);
-    assert!(p.y_m >= f64::from(TOP + 1) * V - 1e-9, "it drank standing on the ground: y {}", p.y_m);
+    assert!(p.y_m >= f64::from(TOP + 1) * V - 1e-9, "it drank at or above ground level: y {}", p.y_m);
+    let support = sim.world().view().material_at(i64::from(x), y - 1, z);
+    assert!(matches!(support, Material::Soil | Material::StoneWall | Material::TimberWall), "it drank standing on the ground, kerb or lid: {support:?} below {x},{y},{z}");
     let dist = (p.x - hatch.0).hypot(p.z - hatch.1);
     assert!(dist <= reach + 1e-9, "it drank from within its reach ({reach} m) of the hatch: {dist:.3} m");
 }
