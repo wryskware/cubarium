@@ -698,3 +698,70 @@ fn fine_plants_indep_only_stands_whose_fine_level_would_show_are_near() {
     let away = PlantSlot { root: [2, 1, 2], ..stand };
     assert!(!near_at(4.0, false, &away) && !near_at(4.0, true, &away), "a stand out of view is never near");
 }
+
+// --- PLANT-CAP: the fine budget over frames ----------------------------------------------------
+
+/// One app frame of the PLANT-CAP wiring (`sink/gpu/voxel.rs`): each stand takes its copies in
+/// view as the fine pass last counted them (`copies_drawn`, for a stand it drew last frame: one
+/// with an instance), one for a stand it did not draw; the budget picks the stands drawn fine;
+/// the plants step. Returns each stand's `fine_now` after the step.
+fn plant_cap_frame(p: &mut FinePlants, list: &[PlantSlot], now: f64, d2: &dyn Fn(u64) -> f32, copies_drawn: &dyn Fn(u64) -> u32, budget: u32) -> Vec<bool> {
+    let drawn: FxHashSet<u64> = p.instances(0, 2.0, false, now, &|_, _| 1.0).iter().map(stand_of).collect();
+    let copies = |s: &PlantSlot| if drawn.contains(&s.stand) { copies_drawn(s.stand) } else { 1 };
+    let fine = crate::sink::gpu::voxel::plant_fine_budget(list, &|_, _| true, &|id| p.fine_now(id), &|s| d2(s.stand), &copies, budget);
+    p.step(list, now, &|s, _| fine.contains(&s.stand));
+    list.iter().map(|s| p.fine_now(s.stand)).collect()
+}
+
+/// **A stand at the fine budget's edge settles under a still camera** (PLANT-CAP requirement
+/// 3: stands at the edge of the budget do not flicker frame to frame). Two near stands, the
+/// camera still: stand 1 nearest with 2 copies in view, stand 2 behind it with 3; a budget of 4
+/// entries holds either alone, not both. Stand 1 is fine every frame; after a settling second,
+/// stand 2 stays fine or stays coarse: it does not switch back and forth while nothing moves.
+#[test]
+fn plant_cap_indep_a_stand_at_the_budgets_edge_settles_under_a_still_camera() {
+    let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, timing());
+    let list = [slot(1, draw(0)), slot(2, draw(1))];
+    let d2 = |id: u64| if id == 1 { 1.0 } else { 4.0 };
+    let copies = |id: u64| if id == 1 { 2 } else { 3 };
+    let dt = 1.0 / 60.0;
+    let states: Vec<Vec<bool>> = (0..300).map(|i| plant_cap_frame(&mut p, &list, f64::from(i) * dt, &d2, &copies, 4)).collect();
+    assert!(states.iter().all(|s| s[0]), "the nearest stand, which fits alone, is fine every frame");
+    let flips: Vec<usize> = (61..states.len()).filter(|&i| states[i][1] != states[i - 1][1]).collect();
+    assert!(flips.is_empty(), "camera still: stand 2 switched between fine and coarse {} times in 4 s (frames {:?}...)", flips.len(), &flips[..flips.len().min(8)]);
+}
+
+/// **Stands at the budget's edge hold while the camera wobbles, and one leaving the budget
+/// hands back eased** (PLANT-CAP requirement 3). Room for one stand; two stands whose squared
+/// distances trade places every frame by two hundredths (a wobbling camera): exactly one is
+/// fine each frame and it never changes. Then the camera moves on, the other stand far nearer:
+/// it comes in, and the stand that was fine hands back over frames (a share between fine and
+/// coarse on some frame, never rising) before it is let go, never dropped at once.
+#[test]
+fn plant_cap_indep_stands_at_the_budgets_edge_hold_under_a_wobble_and_hand_back_eased() {
+    let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, timing());
+    let list = [slot(1, draw(0)), slot(2, draw(1))];
+    let dt = 1.0 / 60.0;
+    let mut states = Vec::new();
+    for i in 0..120 {
+        let w: f32 = if i % 2 == 0 { 1.02 } else { 0.98 };
+        let d2 = move |id: u64| if id == 1 { 100.0 * w } else { 100.0 * (2.0 - w) };
+        states.push(plant_cap_frame(&mut p, &list, f64::from(i) * dt, &d2, &|_| 1, 1));
+    }
+    assert!(states.iter().all(|s| s.iter().filter(|&&f| f).count() == 1), "room for one: one stand fine each frame");
+    let flips = states.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(flips, 0, "a wobble of two hundredths switched the fine stand {flips} times in 2 s");
+    let (kept, other) = if states[0][0] { (1u64, 2u64) } else { (2, 1) };
+    let d2 = move |id: u64| if id == kept { 1600.0 } else { 25.0 };
+    let mut shares = Vec::new();
+    for i in 120..180 {
+        let now = f64::from(i) * dt;
+        plant_cap_frame(&mut p, &list, now, &d2, &|_| 1, 1);
+        shares.push(handover(&p, kept, now));
+    }
+    assert!(p.fine_now(other) && !p.fine_now(kept), "the nearer stand takes the room");
+    assert!(shares.iter().flatten().any(|&h| h > 0.0 && h < 1.0), "the stand leaving the budget hands back over frames: {shares:?}");
+    let held: Vec<f32> = shares.iter().map_while(|h| *h).collect();
+    assert!(held.windows(2).all(|w| w[1] <= w[0] + 1e-6), "handing back, its fine share never rises: {held:?}");
+    assert!(shares.last().unwrap().is_none(), "and it is let go once handed back");
+}
