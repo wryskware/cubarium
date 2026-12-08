@@ -1399,6 +1399,8 @@ fn sys_warm_wild_drinkers(w: Res<VoxelWorld>, mut fauna: FaunaParam, colony: Opt
 fn sys_wild_drink_commit(ecs: &mut World) {
     let core = ecs.resource::<cubarium_voxel_fauna::FaunaCore>();
     if !core.has_drink_claims() { return; }
+    #[cfg(feature = "profile")]
+    let _spot = cubarium_voxel::profile::spot::start("drinking.commit");
     let protected = ecs.get_resource::<cubarium_voxel_colony::ColonyState>().map(|c| {
         cubarium_voxel_colony::cistern_cells_in(c, &ecs.resource::<VoxelWorld>().0.view(), &core.config().settlement)
     }).unwrap_or_default();

@@ -17,8 +17,7 @@
 //!   room) × its food's litres per dry kg ([`FoodWater`]), at most the shortfall
 //!   ([`credit_food`]). Leaf bitten off a cured stand or field cell carries the cured value.
 //!   Food carried for others (a bill load) credits nothing until it is swallowed.
-//! - **Off** (`fauna.wild_thirst.on`, when switched off): nothing ticks, nothing is
-//!   credited, nothing slows or dies; every function returns at its first test.
+//! - **Off**: the wild clock, goal and water credits are disabled.
 //!
 //! Water is not body mass: nothing here moves matter, and the mass ledgers are untouched. The
 //! books are [`ThirstBooks`] (`FaunaLedger::thirst`).
@@ -269,21 +268,12 @@ fn take_off(fauna: &mut crate::live::Cx<'_>, i: usize, took: f64) {
     me.drinking = after.drinking;
 }
 
-/// **A drink** (package D's call, in its serial commit): body `i` drank `m3` of water; its
-/// shortfall falls by what it could take (at most the shortfall), booked drunk, and the latch
-/// follows. Returns the water taken off the shortfall (0 for a body without wild thirst).
-pub(crate) fn drink(fauna: &mut crate::live::Cx<'_>, i: usize, m3: f64) -> f64 {
-    let Some(a) = fauna.animals.get(i) else { return 0.0 };
-    if !applies(&fauna.config, a) || !(m3 > 0.0) {
-        return 0.0;
-    }
-    let Some(f) = a.founder else { return 0.0 };
-    let took = m3.min(a.thirst_m3.max(0.0));
-    take_off(fauna, i, took);
-    if took > 0.0 {
-        fauna.ledger_mut().thirst.drunk_m3[f.index()] += took;
-    }
-    took
+/// Book the measured withdrawal. The commit caps its request at the live shortfall;
+/// the world reports the actual change in cell volume, including rounding at the surface.
+pub(crate) fn drink(fauna: &mut crate::live::Cx<'_>, i: usize, m3: f64) {
+    let f = fauna.animals[i].founder.expect("a wild drink claimant has a lineage");
+    take_off(fauna, i, m3);
+    fauna.ledger_mut().thirst.drunk_m3[f.index()] += m3;
 }
 
 /// A sleeping drinker must get up when its shortfall reaches the weakness threshold.
@@ -355,8 +345,6 @@ pub(crate) fn sip(config: &FaunaConfig, a: &Animal) -> Option<Sip> {
 }
 
 pub(crate) fn commit(cx: &mut crate::live::Cx<'_>, world: &mut World, protected: &FxHashSet<WaterCell>) {
-    #[cfg(feature = "profile")]
-    let _spot = cubarium_voxel::profile::spot::start("drinking.commit");
     let mut claims = std::mem::take(&mut cx.drink_claims);
     // The pre-act roster is in id order. Deaths and colony commits can intervene.
     for claim in claims.drain(..) {

@@ -341,3 +341,32 @@ fn old_saved_off_switch_moves_and_a_new_explicit_off_is_kept() {
     let (loaded, _) = cubarium_voxel::savedoc::take_snapshot_defaults(old, &base, reg, &explicit).unwrap();
     assert!(!loaded.wild_thirst.on);
 }
+
+#[test]
+fn a_saved_or_departed_claimant_cannot_spend_a_sip() {
+    use crate::maps::drinking::DrinkRoute;
+    let mut w = plain(16);
+    let mut fauna = Fauna::new(config(true));
+    let id = introduce(&mut fauna, &w, Founder::Browser, 4);
+    let a = animal(&fauna, id);
+    let cell = [a.site.x, a.site.y + 1, a.site.z];
+    let volume = 0.01;
+    w.apply(WorldCommand::AddWater { x: i64::from(cell[0]), y: cell[1], z: cell[2], volume_m3: volume });
+    {
+        let mut a = fauna.body_mut(id);
+        a.thirst_m3 = 0.001;
+        a.drinking = true;
+        a.drink_goal = Some(DrinkRoute::Drink { cell });
+    }
+    let claim = crate::wild_thirst::sip(fauna.config(), &animal(&fauna, id)).unwrap();
+    fauna.core_mut().drink_claims.push(claim);
+    let loaded = Fauna::load(&fauna.save()).unwrap();
+    assert!(animal(&loaded, id).drinking);
+    assert!(animal(&loaded, id).drink_goal.is_none() && !loaded.has_drink_claims());
+
+    assert!(fauna.apply(&w, Command::Remove { x: i64::from(cell[0]), z: cell[2] }));
+    crate::ecs::commit_wild_drinks(fauna.ecs_mut(), &mut w, &Default::default());
+    assert!(!fauna.has_drink_claims());
+    assert_eq!(w.view().free_at(i64::from(cell[0]), cell[1], cell[2]), volume);
+    assert_eq!(fauna.view().ledger.thirst.drunk_m3[Founder::Browser.index()], 0.0);
+}
