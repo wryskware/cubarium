@@ -30,9 +30,28 @@ struct List {
 // kept everywhere else.
 @group(0) @binding(4) var waterIn: texture_2d<f32>;
 
+// HDR-OUTPUT: display output parameters for `resolve_hdr`:
+// x = paper_white_nits, y = peak_nits, z = peak_linear (peak / paper_white >= 1), w = enabled.
+@group(1) @binding(0) var<uniform> hdr: vec4<f32>;
+
 fn toSrgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3(0.0), vec3(1.0));
     return select(1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3(0.0031308));
+}
+
+// HDR-OUTPUT: hue-preserving shoulder mapping linear Rec.709 scene colour to display-referred
+// linear Rec.709 (1.0 = paper white, bounded by `peak_linear`). Mirrors `render_core::hdr::tone_hdr_rgb`.
+fn toneHdr(raw: vec3<f32>, peak_linear: f32) -> vec3<f32> {
+    let c = max(raw, vec3(0.0));
+    let peak = max(peak_linear, 1.0);
+    let knee = min(0.8, peak * 0.8);
+    let l = max(c.r, max(c.g, c.b));
+    let headroom = max(peak - knee, 1e-4);
+    let d = max(l - knee, 0.0);
+    let shoulder = knee + headroom * d / (d + headroom);
+    let mapped = select(shoulder, l, l <= knee);
+    let scale = select(0.0, mapped / max(l, 1e-6), l > 0.0);
+    return c * scale;
 }
 
 @compute @workgroup_size(8, 8)
@@ -64,4 +83,11 @@ fn flag(@builtin(global_invocation_id) gid: vec3<u32>) {
 @fragment
 fn resolve(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4(textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb, 1.0);
+}
+
+// HDR-OUTPUT: linear Rec.709 HDR resolve into an Rgba16Float target (1.0 = paper white).
+@fragment
+fn resolve_hdr(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f32> {
+    let scene = textureLoad(colourIn, vec2<i32>(fragCoord.xy), 0).rgb;
+    return vec4(toneHdr(scene, hdr.z), 1.0);
 }

@@ -109,7 +109,7 @@ impl Headless {
 }
 
 pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
-    let mut ring = ReadbackRing::new(gpu, (texture.width(), texture.height()), 1)?;
+    let mut ring = ReadbackRing::new_for_format(gpu, (texture.width(), texture.height()), 1, texture.format())?;
     ring.submit(gpu, gpu.encoder("headless readback"), texture, 0)?;
     let mut bytes = Vec::new();
     ring.drain_rows(gpu, |_, pixels| pixels.copy_into(&mut bytes))?;

@@ -1106,22 +1106,44 @@ pub struct ReadbackRing {
     slot_bytes: u64,
     flight: VecDeque<usize>,
     size: (u32, u32),
+    bytes_per_pixel: u32,
     stride: u32,
     tight: Vec<u8>,
     /// FRAME-HANDOFF: where frames go instead of (or, verifying, as well as) the read-back.
     handoff: Option<Arc<dyn crate::handoff::FrameHandoff>>,
 }
 
+/// Bytes per pixel for a texture format supported by [`ReadbackRing`] (`4` for RGBA8, `8` for
+/// `Rgba16Float`).
+pub fn readback_bytes_per_pixel(format: wgpu::TextureFormat) -> Result<u32> {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => Ok(4),
+        wgpu::TextureFormat::Rgba16Float => Ok(8),
+        other => anyhow::bail!("readback expects RGBA8 or RGBA16F texture, got {other:?}"),
+    }
+}
+
+/// Aligned row stride in bytes for `width` pixels of `bytes_per_pixel` bytes each.
+pub fn readback_stride(width: u32, bytes_per_pixel: u32) -> Result<u32> {
+    let row = width.checked_mul(bytes_per_pixel).context("readback row overflow")?;
+    Ok(row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
 impl ReadbackRing {
     /// The ring's buffers are made as frames are read back (VRAM), not here.
-    pub fn new(_gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
+    pub fn new(gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
+        Self::new_for_format(gpu, size, slots, wgpu::TextureFormat::Rgba8UnormSrgb)
+    }
+
+    /// HDR-OUTPUT: a readback ring sized for `format` (`Rgba8Unorm`/`Rgba8UnormSrgb` at 4 B/px,
+    /// or `Rgba16Float` at 8 B/px). Buffers are allocated lazily on first CPU readback.
+    pub fn new_for_format(_gpu: &Gpu, size: (u32, u32), slots: usize, format: wgpu::TextureFormat) -> Result<Self> {
         ensure!(
             size.0 > 0 && size.1 > 0 && slots > 0,
             "readback requires a nonempty extent and ring"
         );
-        let row = size.0.checked_mul(4).context("readback row overflow")?;
-        let stride =
-            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let bytes_per_pixel = readback_bytes_per_pixel(format)?;
+        let stride = readback_stride(size.0, bytes_per_pixel)?;
         let slots = (0..slots)
             .map(|_| ReadbackSlot {
                 buffer: None,
@@ -1139,6 +1161,7 @@ impl ReadbackRing {
             slot_bytes: u64::from(stride) * u64::from(size.1),
             flight: VecDeque::new(),
             size,
+            bytes_per_pixel,
             stride,
             tight: Vec::new(),
             handoff: None,
@@ -1298,11 +1321,10 @@ impl ReadbackRing {
             "readback texture extent changed"
         );
         ensure!(
-            matches!(
-                texture.format(),
-                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
-            ),
-            "readback expects RGBA8 texture"
+            readback_bytes_per_pixel(texture.format()).is_ok_and(|bpp| bpp == self.bytes_per_pixel),
+            "readback expects a {}-byte-per-pixel texture, got {:?}",
+            self.bytes_per_pixel,
+            texture.format()
         );
         let i = (0..self.slots.len())
             .find(|i| !self.flight.contains(i))
@@ -1425,7 +1447,7 @@ impl ReadbackRing {
             if slot.handoff.as_ref().is_some_and(|t| !t.done()) {
                 break;
             }
-            let row_bytes = self.size.0 as usize * 4;
+            let row_bytes = self.size.0 as usize * self.bytes_per_pixel as usize;
             let delivered = if slot.read_back {
                 let Some(result) = slot.ready.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                     break;

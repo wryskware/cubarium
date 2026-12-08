@@ -59,10 +59,43 @@ use wgpu::hal::api::Vulkan;
 use crate::handoff::{HandedCopy, InUse, Owner, QueueMarks, ThreadBound};
 use crate::wgpu_backend::Gpu;
 
-/// The shared images' format: what Godot's `ImageTexture` of `FORMAT_RGBA8` uses, and what a
+/// The shared images' SDR format: what Godot's `ImageTexture` of `FORMAT_RGBA8` uses, and what a
 /// copy from the renderer's `Rgba8Unorm`/`Rgba8UnormSrgb` frame keeps bit for bit.
 pub const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+/// The shared images' HDR format: linear half-float RGBA (`Image.FORMAT_RGBAH` / `Rgba16Float`).
+pub const FORMAT_HDR: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
+
+/// Pixel format of a shared handoff generation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SharedFormat {
+    /// 8-bit sRGB-encoded SDR (`VK_FORMAT_R8G8B8A8_UNORM`, 4 bytes/pixel).
+    #[default]
+    Rgba8,
+    /// 16-bit linear float HDR (`VK_FORMAT_R16G16B16A16_SFLOAT`, 8 bytes/pixel).
+    Rgba16Float,
+}
+
+impl SharedFormat {
+    pub const fn vk_format(self) -> vk::Format {
+        match self {
+            Self::Rgba8 => FORMAT,
+            Self::Rgba16Float => FORMAT_HDR,
+        }
+    }
+
+    pub const fn from_wgpu(format: wgpu::TextureFormat) -> Option<Self> {
+        match format {
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => Some(Self::Rgba8),
+            wgpu::TextureFormat::Rgba16Float => Some(Self::Rgba16Float),
+            _ => None,
+        }
+    }
+
+    pub const fn is_hdr(self) -> bool {
+        matches!(self, Self::Rgba16Float)
+    }
+}
 
 fn usage() -> vk::ImageUsageFlags {
     // Our copy writes it, Godot's copies read it (and clear it once, arming); SAMPLED is
@@ -70,10 +103,10 @@ fn usage() -> vk::ImageUsageFlags {
     vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED
 }
 
-fn image_info<'a>(size: (u32, u32), external: &'a mut vk::ExternalMemoryImageCreateInfo<'a>) -> vk::ImageCreateInfo<'a> {
+fn image_info<'a>(size: (u32, u32), format: vk::Format, external: &'a mut vk::ExternalMemoryImageCreateInfo<'a>) -> vk::ImageCreateInfo<'a> {
     vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
-        .format(FORMAT)
+        .format(format)
         .extent(vk::Extent3D { width: size.0, height: size.1, depth: 1 })
         .mip_levels(1)
         .array_layers(1)
@@ -111,9 +144,12 @@ pub struct Probe {
     pub semaphore_fd_enabled: bool,
     /// Timeline semaphores (Vulkan 1.2's `vkGetSemaphoreCounterValue` resolves).
     pub timeline_enabled: bool,
-    /// The shared image's format with opaque fds: exportable here, importable here.
+    /// The shared image's SDR format with opaque fds: exportable here, importable here.
     pub exportable: bool,
     pub importable: bool,
+    /// HDR-OUTPUT: `R16G16B16A16_SFLOAT` with opaque fds: exportable here, importable here.
+    pub exportable_hdr: bool,
+    pub importable_hdr: bool,
     pub ids: Option<DeviceIds>,
     /// Godot's device only: its main queue's family, and the family its transfer workers'
     /// queue is in ([`godot_transfer_family`]).
@@ -130,6 +166,7 @@ pub struct Exported {
     allocation: u64,
     memory_type: u32,
     pub size: (u32, u32),
+    pub format: SharedFormat,
     /// The device that made it, and its GPU and driver (an import checks them).
     owner: Owner,
     ids: Option<DeviceIds>,
@@ -180,9 +217,12 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice, device: Option<
             out.memory_fd_listed = has(ash::khr::external_memory_fd::NAME);
             out.semaphore_fd_listed = has(ash::khr::external_semaphore_fd::NAME);
         }
-        let features = external_features(instance, physical);
+        let features = external_features(instance, physical, FORMAT);
         out.exportable = features.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE);
         out.importable = features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE);
+        let features_hdr = external_features(instance, physical, FORMAT_HDR);
+        out.exportable_hdr = features_hdr.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE);
+        out.importable_hdr = features_hdr.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE);
         if let Some(d) = device {
             let resolves = |name: &CStr| instance.get_device_proc_addr(d, name.as_ptr()).is_some();
             out.memory_fd_enabled = resolves(c"vkGetMemoryFdKHR");
@@ -197,10 +237,10 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice, device: Option<
 ///
 /// # Safety
 /// `physical` is a physical device of the live `instance`.
-unsafe fn external_features(instance: &ash::Instance, physical: vk::PhysicalDevice) -> vk::ExternalMemoryFeatureFlags {
+unsafe fn external_features(instance: &ash::Instance, physical: vk::PhysicalDevice, format: vk::Format) -> vk::ExternalMemoryFeatureFlags {
     let mut external_info = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(HANDLE);
     let info = vk::PhysicalDeviceImageFormatInfo2::default()
-        .format(FORMAT)
+        .format(format)
         .ty(vk::ImageType::TYPE_2D)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(usage())
@@ -282,15 +322,23 @@ impl OurDevice {
         })
     }
 
-    /// A shared image of `size` on our device, its memory exported.
+    /// A shared SDR RGBA8 image of `size` on our device, its memory exported.
     pub fn export(&self, size: (u32, u32)) -> Result<Exported> {
+        self.export_format(size, SharedFormat::Rgba8)
+    }
+
+    /// HDR-OUTPUT: a shared image of `size` and `format` on our device, its memory exported.
+    pub fn export_format(&self, size: (u32, u32), format: SharedFormat) -> Result<Exported> {
         ensure!(size.0 > 0 && size.1 > 0, "an empty shared image");
+        if format.is_hdr() {
+            ensure!(self.probe.exportable_hdr, "our device cannot export RGBA16F images through opaque fds");
+        }
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(HANDLE);
-        let info = image_info(size, &mut external);
-        // SAFETY: a valid create info (format and usage checked exportable in `new`) on our
+        let info = image_info(size, format.vk_format(), &mut external);
+        // SAFETY: a valid create info (format and usage checked exportable in `new` / above) on our
         // live device; the image is ours until `destroy`, or destroyed below on failure.
         let image = unsafe { self.device.create_image(&info, None) }.context("create the shared image")?;
-        match self.bind_exported(image, size) {
+        match self.bind_exported(image, size, format) {
             Ok(e) => Ok(e),
             Err(e) => {
                 // SAFETY: the image was just made, never bound to memory that outlives it and
@@ -301,7 +349,7 @@ impl OurDevice {
         }
     }
 
-    fn bind_exported(&self, image: vk::Image, size: (u32, u32)) -> Result<Exported> {
+    fn bind_exported(&self, image: vk::Image, size: (u32, u32), format: SharedFormat) -> Result<Exported> {
         let mut dedicated_req = vk::MemoryDedicatedRequirements::default();
         let mut reqs = vk::MemoryRequirements2::default().push_next(&mut dedicated_req);
         // SAFETY: `image` is a live image of this device; the out-chain is valid.
@@ -334,6 +382,7 @@ impl OurDevice {
                     allocation: req.size,
                     memory_type,
                     size,
+                    format,
                     owner: self.owner,
                     ids: self.probe.ids,
                     in_use: Arc::new(AtomicU32::new(0)),
@@ -370,9 +419,10 @@ impl OurDevice {
         ensure!(gpu.id() == self.gpu_id, "the frame handoff's device is not the renderer's");
         self.owner.check(to.owner, "the shared image")?;
         ensure!(
-            matches!(from.format(), wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb),
-            "the frame is {:?}, not RGBA8",
-            from.format()
+            SharedFormat::from_wgpu(from.format()) == Some(to.format),
+            "the frame is {:?}, not {:?}",
+            from.format(),
+            to.format
         );
         ensure!(from.width() == size.0 && from.height() == size.1, "the frame is not {size:?}");
         ensure!(size.0 <= to.size.0 && size.1 <= to.size.1, "the frame does not fit the shared image");
@@ -598,9 +648,12 @@ impl GodotDevice {
     /// its fd (taken from `e`; an image is imported once).
     pub fn import(&self, e: &mut Exported) -> Result<Imported> {
         ensure!(e.ids.is_some() && e.ids == self.probe.ids, "the shared image was made on another GPU or driver");
+        if e.format.is_hdr() {
+            ensure!(self.probe.importable_hdr, "Godot's device cannot import RGBA16F images through opaque fds");
+        }
         let fd = e.fd.take().context("the shared image was imported already")?;
         let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(HANDLE);
-        let info = image_info(e.size, &mut external);
+        let info = image_info(e.size, e.format.vk_format(), &mut external);
         // SAFETY: a valid create info (the exporter's, checked importable) on Godot's live
         // device (this type's contract); the image is ours until `destroy`, or destroyed
         // below on failure, and Godot never sees it before this returns.
@@ -877,5 +930,17 @@ mod tests {
         assert!(!same_gpu(&a, &other_driver));
         let unknown = Probe { ids: None, ..a.clone() };
         assert!(!same_gpu(&unknown, &unknown.clone()), "no ids: never the same");
+    }
+
+    #[test]
+    fn shared_format_maps_sdr_and_hdr_wgpu_formats() {
+        assert_eq!(SharedFormat::from_wgpu(wgpu::TextureFormat::Rgba8Unorm), Some(SharedFormat::Rgba8));
+        assert_eq!(SharedFormat::from_wgpu(wgpu::TextureFormat::Rgba8UnormSrgb), Some(SharedFormat::Rgba8));
+        assert_eq!(SharedFormat::from_wgpu(wgpu::TextureFormat::Rgba16Float), Some(SharedFormat::Rgba16Float));
+        assert_eq!(SharedFormat::from_wgpu(wgpu::TextureFormat::R32Float), None);
+        assert_eq!(SharedFormat::Rgba8.vk_format(), vk::Format::R8G8B8A8_UNORM);
+        assert_eq!(SharedFormat::Rgba16Float.vk_format(), vk::Format::R16G16B16A16_SFLOAT);
+        assert!(!SharedFormat::Rgba8.is_hdr());
+        assert!(SharedFormat::Rgba16Float.is_hdr());
     }
 }
