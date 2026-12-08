@@ -3,7 +3,11 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
 
 ## Decided, not shipped
 - A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
-  orders since 79b472d7a; the app has no control for them). Status: not started; a mock-up first.
+  orders since 79b472d7a; the app has no control for them): one crafting panel for every crafting building,
+  each with its own recipes. Wrysk 2026-12-08. Status: HTML mock-up in progress (design/ui/round7-crafting/).
+- The ship's stock is counted: plastic film (the cistern's liner) and scrap metal (the grill's grate; a generic
+  metal that other early buildings and crafts can need too) come in the landing's store, building uses them up,
+  and later crafting makes more. Wrysk 2026-12-08. Status: not started (today both are free).
 - The workbench's water carrier (maybe a yoke for two jugs). Wrysk 2026-12-07. Status: waits.
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
 - Colonist models at x32: base body with thin undergarments, clothes as generated layers, two builds (man, woman)
