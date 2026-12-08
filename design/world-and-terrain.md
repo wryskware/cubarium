@@ -105,9 +105,7 @@ Earlier plans this page rests on: `design/terrain-generation-plan-2026-09-21.md`
 - The torus is meant to stand for the whole planetoid, so why the whole world shares one season and weather at
   once is unexplained so far: `design/weather-and-year.md`, "The Core's dry and wet cycle over the game".
 - The Map Editor (generated terrain stays primary; terrain, then water, then populate; founding checks):
-  `design/map-editor-plan-2026-10-24.md`, and `design/direction.md`, Ideas, "Map editor" (to move to
-  `design/backlog.md`).
+  `design/map-editor-plan-2026-10-24.md`, and `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The Map Editor".
 - An automatic ambient camera (drone sweeps) for torus worlds, and worlds that warp back into a sphere when zoomed
-  far out: `design/direction.md`, Ideas, "Ambient drone-sweep camera" and "Spherical worlds" (to move to
-  `design/backlog.md`).
+  far out: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "Ambient mode and the camera" and "The world".
 - The spring and the water cycle: `design/water.md`.

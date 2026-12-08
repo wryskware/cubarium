@@ -253,8 +253,7 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 - The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, and the bellwings too):
   `design/rimling-bird-bellwing-2026-12-03.md`, and `design/direction.md`, "Pest review, first answers" (to
   move to that document).
-- The party-mode idea: `design/direction.md`, "Colonist party mode" (to move to `design/backlog.md`).
-- The anthropomorphic-colonist idea: `design/direction.md`, "Anthropomorphic colonist species" (to move to
-  `design/backlog.md`).
+- The party-mode idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
+- The anthropomorphic-colonist idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
 - The colonist look and the earlier calls on colonist models: `design/direction.md`, "Colonist look" and
   "Colonist models" (to move to `design/art-direction/standing-picks.md`).
