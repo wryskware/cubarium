@@ -31,6 +31,8 @@ fn year(life_effect: f64) -> YearSky {
         eccentricity: 0.0,
         precession: 0.0,
         life_effect,
+        distance_light_effect: 0.0,
+        distance_heat_effect: 0.0,
     }
 }
 

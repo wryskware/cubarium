@@ -53,6 +53,8 @@ fn seasonal(year_phase: f64, phase: f64) -> World {
             eccentricity: 0.0,
             precession: 0.0,
             life_effect: 0.0,
+            distance_light_effect: 0.0,
+            distance_heat_effect: 0.0,
         },
         ..VoxelConfig::default()
     });
