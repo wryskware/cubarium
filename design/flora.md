@@ -95,6 +95,14 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   deep middle of a lake stays bare.
 - **It should definitely die when it dries out.**
 
+## Siphonreed
+
+- **A rootstock that outlives the water's coming and going** (Wrysk 2026-12-08, for the lake that falls in the dry
+  season): under each reed is a rootstock that survives both dry mud and deep water. Shoots die back when the
+  water leaves them and come up again wherever the water is right. Runners lay rootstock across the lake bed, so
+  over a few cycles a green fringe follows the waterline down and back. Not built; the plan is
+  `design/lake-drawdown-plan-2026-12-08.md`.
+
 ## Ground cover looks
 
 - **In general.** Tufts are placed whole, by each face's own density, with no blending window over neighbouring

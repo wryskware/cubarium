@@ -69,15 +69,19 @@ When the Core restarts, the water rises back through the lake's floor.
    season); the tarn's feed paused in the dry season so the
    fall stops. All are settings or small changes to code that exists. No save-format change is expected, to
    be checked; World 6 kept must keep loading.
-5. **The shore.** Up to about 0.3 m most reeds keep their water and the shore can be left to regrow from
-   the stands still wet, runners and banked seed. Past 0.4 m no reed keeps its water, so the reed has to
-   live through the season where it stands. Suggested, after real reeds and cattails, which sit out a
-   seasonal drawdown on their rootstock in wet mud: a reed establishes only at standing water, as today, but
-   an established stand keeps living while the water table is within reach of its roots. Other ways: die
-   back and return from banked seed alone (cheapest, but the bed is bare each wet season until it regrows),
-   or a dormant rootstock with its own reserve and a rewetting rule. Film returns from the wet middle. Land
-   seedlings may take the mud and drown when the water returns. Whichever way, run two full cycles on the
-   game's settings and count reeds, film and snails.
+5. **The shore: the reed gets a rootstock.** Wrysk 2026-12-08. Every reed stands on the 0.4 m shelf, so a
+   0.6 m fall leaves the whole bed on mud, and reeds spread too slowly to chase the water (a front of about
+   0.3 m a game day against a shore moving 1.4). So under each reed is a rootstock that survives dry mud and
+   deep water. Shoots die back when the water leaves them or drowns them and come up again where the water
+   is right; runners lay rootstock across the bed even where no shoot can stand yet. Over a few cycles a
+   green fringe follows the waterline down and back. In the code's terms: for this species, no water and too
+   much water end the foliage, not the stand; a stand without foliage costs little; its reserve pays for the
+   new shoots.
+6. **The rest of the shore is measured, not redesigned.** Film returns from the wet middle. Velvetpad moss
+   does not use the water table; it will probably take the damp mud and drown when the lake returns.
+   Umbrellafronds do depend on the table: the shallow-rooted ones stop earning for the season and live on
+   reserve, and whether they come through is not known. Run two full cycles on the game's settings and count
+   reeds, film, snails and umbrellafronds before changing anything else.
 
 ## Consequences
 
@@ -107,7 +111,6 @@ When the Core restarts, the water rises back through the lake's floor.
 
 ## Choices still open (Wrysk's)
 
-- How the reeds live through it: on their rootstock while the table is in reach, from seed alone, or dormant.
 - Whether the falling lake is in the first demo or after it.
 - Standing water going bad as a second gate.
 
@@ -118,11 +121,7 @@ Its report: `/home/wrysk/.cache/codex-lane/cx-mxf9d6qlxcpw/last.md` (local, may 
 - **Return speed.** Astra spreads the return over the whole wet season. This plan refills in about two game
   days, so the shore has a long steady high water to regrow in; Wrysk chose about two days.
 - **Reeds.** Astra starts with seed and runners alone and adds dormancy only if two cycles show the need.
-  The picture shows no reed keeps its water past 0.4 m, so this plan lets an established reed live on its
-  rootstock from the start.
-- **Demo.** Astra includes the retreat in the first demo once colonists can reach the moving bank. This plan
-  leans after the demo.
-- **Depth.** Astra suggests half a metre first and a metre only for a failing Core; this plan takes the same
-  shape and leaves the numbers to the picture.
+  The picture shows no reed keeps its water past 0.4 m, so this plan gives the reed its rootstock from the
+  start, which Wrysk chose.
 - Taken from Astra: pausing the tarn's feed, sizing the floor link from the wet area at low water, and
   testing a save made in mid-drought through reload and recovery.
