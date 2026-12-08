@@ -808,6 +808,10 @@ struct Track {
     /// The chain model asked for a pending state, and that state (it joins when its model is
     /// built, if no newer one's is by then).
     asked: Option<(Key, Option<Drawn>)>,
+    /// FINE-PLANTS-8: the state it wants that cannot be drawn fine (its model cannot be built,
+    /// or a gone stand's leaving model has no slot): the stand hands back to its coarse cells
+    /// and is let go once the hand-over is done.
+    stuck: Option<Option<Drawn>>,
     place: crate::sink::gpu::voxel::PlantSlot,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
@@ -841,7 +845,7 @@ impl Track {
     fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
         let mut all = [NO_LINK; STATES];
         all[..links.len()].copy_from_slice(links);
-        Track { links: all, n: links.len(), pending: None, asked: None, place, hand }
+        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, hand }
     }
 
     fn chain(&self) -> &[Link] {
@@ -888,6 +892,12 @@ impl Track {
             self.pending = None;
         }
         self.asked = None;
+        self.stuck = None;
+    }
+
+    /// FINE-PLANTS-8: whether its hand-back to its coarse cells is done (it is let go).
+    fn handed_back(&self, now: f64, hand_s: f32) -> bool {
+        self.hand.to == 0.0 && now - self.hand.t0 >= f64::from(hand_s)
     }
 
     /// Whether it shows nothing and nothing is under way (a stand gone that has shrunk out).
@@ -1145,20 +1155,48 @@ impl FinePlants {
             }
             best.map(|b| b.1)
         })?;
+        self.put_in(free, key);
+        Some(free)
+    }
+
+    /// Built model `key` into slot `free` (what it held let go), counted against the frame's
+    /// put budget and owed to the device.
+    fn put_in(&mut self, free: usize, key: Key) {
         if let Some(old) = self.slots[free].take()
             && let Some(e) = self.models.get_mut(&old)
         {
             e.slot = None;
         }
         self.slots[free] = Some(key);
+        let frame = self.frame;
         let e = self.models.get_mut(&key).expect("asked");
         e.slot = Some(free);
+        e.used = frame;
         let bytes = if let State::Ready(b) = &e.state { b.bytes() } else { 0 };
         self.put_left = self.put_left.saturating_sub(bytes);
         self.put_count += 1;
         self.stats.put_bytes += bytes;
-        self.owed.push(free);
-        Some(free)
+        if !self.owed.contains(&free) {
+            self.owed.push(free);
+        }
+    }
+
+    /// **FINE-PLANTS-8: a stand's next model in its own slot**: when every slot is in use, the
+    /// built model `key` its chain moves to takes the slot of the model it draws now, if no other
+    /// stand draws that one (within the frame's put budget). So a stand never waits on a full
+    /// set of slots for its own next change (a stand gone shrinks out in the slot it held).
+    fn own_slot(&mut self, t: &Track, key: Key) -> Option<usize> {
+        let cur = t.key()?;
+        if cur == key || self.stands.iter().any(|(&id, o)| id != t.place.stand && o.key() == Some(cur)) {
+            return None;
+        }
+        let s = self.models.get(&cur)?.slot?;
+        let State::Ready(b) = &self.models.get(&key)?.state else { return None };
+        if !self.put_any && self.put_count > 0 && b.bytes() > self.put_left {
+            return None;
+        }
+        self.put_in(s, key);
+        Some(s)
     }
 
     /// **One frame's step**: `list` the fine stands this frame (each with what it draws), `now`
@@ -1212,8 +1250,8 @@ impl FinePlants {
                 if let Some(mut t) = self.stands.get(&s.stand).copied() {
                     t.place = *s;
                     t.hand = t.hand.toward(0.0, now, hand_s);
-                    let gone = !self.advance(&mut t, Some(target), now);
-                    if gone || (t.hand.to == 0.0 && now - t.hand.t0 >= f64::from(hand_s)) {
+                    self.advance(&mut t, Some(target), now);
+                    if t.handed_back(now, hand_s) {
                         self.stands.remove(&s.stand);
                     } else {
                         self.stands.insert(s.stand, t);
@@ -1240,11 +1278,16 @@ impl FinePlants {
                 }
                 Some(mut t) => {
                     t.place = *s;
-                    t.hand = t.hand.toward(1.0, now, hand_s);
-                    if self.advance(&mut t, Some(target), now) {
-                        self.stands.insert(s.stand, t);
-                    } else {
+                    self.advance(&mut t, Some(target), now);
+                    // FINE-PLANTS-8: a stand whose wanted model cannot be built hands back to
+                    // its coarse cells (which draw its new step) and is let go; it is drawn fine
+                    // again once a model it wants builds.
+                    let to = if t.stuck.is_some() { 0.0 } else { 1.0 };
+                    t.hand = t.hand.toward(to, now, hand_s);
+                    if t.handed_back(now, hand_s) {
                         self.stands.remove(&s.stand);
+                    } else {
+                        self.stands.insert(s.stand, t);
                     }
                 }
             }
@@ -1254,11 +1297,17 @@ impl FinePlants {
             self.first = list.is_empty();
         }
         self.born_at.retain(|id, _| here.contains(id));
-        // The stands gone: each shrinks out, then is dropped.
+        // The stands gone: each shrinks out, then is dropped. FINE-PLANTS-8: one whose leaving
+        // model cannot be built or slotted fades out (hands back to its coarse cells, which are
+        // gone) and is dropped, so a gone stand always leaves within a hand-over or a change.
         let gone: Vec<u64> = self.stands.keys().copied().filter(|id| !here.contains(id)).collect();
         for id in gone {
             let mut t = self.stands[&id];
-            if self.advance(&mut t, None, now) && !t.spent(now, landed) {
+            self.advance(&mut t, None, now);
+            if t.stuck.is_some() {
+                t.hand = t.hand.toward(0.0, now, hand_s);
+            }
+            if !t.spent(now, landed) && !t.handed_back(now, hand_s) {
                 self.stands.insert(id, t);
             } else {
                 self.stands.remove(&id);
@@ -1297,65 +1346,64 @@ impl FinePlants {
     /// **FINE-PLANTS-4: a stand's chain moves on** toward `want` (what it shows now; `None`:
     /// gone): the states whose change is over leave its front; a state it does not hold yet
     /// becomes its pending one (replacing any older) and joins, its change beginning now, once
-    /// the chain has room and the model of the chain with it is in a slot. A full chain waits
-    /// for its oldest change to end; the last free place waits a third of a change's length
-    /// after the newest began, so changes that come faster than that share the chain's places
-    /// rather than filling it (they join at most a third of a change late). One chain model is
-    /// built for a stand at a time: one asked for an older state joins when it lands, if none
-    /// for the newest is built by then. `false`: a gone stand whose model cannot be built (it
-    /// is dropped).
-    fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) -> bool {
+    /// the chain has room and the model of the chain with it is in a slot (FINE-PLANTS-8: when
+    /// every slot is in use, the slot of the model it draws now, if it alone draws that). A full
+    /// chain waits for its oldest change to end; the last free place waits a third of a change's
+    /// length after the newest began, so changes that come faster than that share the chain's
+    /// places rather than filling it (they join at most a third of a change late). One chain
+    /// model is built for a stand at a time.
+    ///
+    /// FINE-PLANTS-8: only the state the stand wants now ever joins: a model asked for an older
+    /// one that lands after the stand moved on is not used, and the newest is asked for then. A
+    /// state whose model cannot be built, or (a stand gone) whose built model gets no slot, is
+    /// [`Track::stuck`]: the stand hands back to its coarse cells rather than show a stale step.
+    fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) {
         let landed = self.timing.landed();
         t.expire(now, landed);
+        if t.stuck != Some(want) {
+            t.stuck = None;
+        }
         if t.last() == want {
             t.pending = None;
             t.asked = None;
-            return true;
+            t.stuck = None;
+            return;
         }
         t.pending = Some(want);
         let room = STATES - t.n;
         let gap = landed / (STATES - 1) as f64;
         if room == 0 || (room == 1 && now - t.links[t.n - 1].t0 < gap) {
-            return true;
+            return;
         }
-        let Some((newest, _)) = t.key_with(Some(want)) else { return true };
-        match self.built(&newest) {
-            Some(true) => {
-                if self.want(newest).is_some() {
-                    t.join(want, now);
-                }
-                return true;
+        let Some((newest, _)) = t.key_with(Some(want)) else { return };
+        if self.built(&newest).is_none()
+            && let Some((k, _)) = t.asked
+        {
+            if self.built(&k).is_none() && self.models.contains_key(&k) {
+                // Still building: the stand waits for it.
+                let _ = self.want(k);
+                return;
             }
+            // Landed (or let go): an older state's is not used; the newest is asked for.
+            t.asked = None;
+        }
+        if self.want(newest).or_else(|| self.own_slot(t, newest)).is_some() {
+            t.join(want, now);
+            return;
+        }
+        match self.built(&newest) {
             Some(false) => {
-                // It cannot be built: the stand shows what it does (one gone is dropped).
+                t.stuck = Some(want);
                 t.pending = None;
                 t.asked = None;
-                return want.is_some();
             }
-            None => {}
-        }
-        if let Some((k, to)) = t.asked {
-            match self.built(&k) {
-                // Still building: the stand waits for it.
-                None if self.models.contains_key(&k) => {
-                    let _ = self.want(k);
-                    return true;
+            Some(true) => {
+                if want.is_none() {
+                    t.stuck = Some(want);
                 }
-                Some(true) if t.key_with(Some(to)).map(|x| x.0) == Some(k) => {
-                    if self.want(k).is_some() {
-                        t.join(to, now);
-                    }
-                    return true;
-                }
-                _ => t.asked = None,
             }
+            None => t.asked = Some((newest, want)),
         }
-        if self.want(newest).is_some() {
-            t.join(want, now);
-        } else {
-            t.asked = Some((newest, want));
-        }
-        true
     }
 
     /// FINE-PLANTS-3: every slot whose model no stand drew this frame is let go, so the
@@ -1810,6 +1858,25 @@ mod tests {
         assert_eq!(p.stands[&1].last().map(|d| d.req.shape.step), Some(4));
         p.step(&[slot(1, draw(5))], 3.05, &|_, _| true);
         assert_eq!(p.stands[&1].last().map(|d| d.req.shape.step), Some(5), "joined once a place came free");
+    }
+
+    /// FINE-PLANTS-8: a state asked for and still building (here: marked building, as another
+    /// thread's would be) that the stand no longer wants does not join when it lands; the
+    /// state it wants then does.
+    #[test]
+    fn a_model_landing_for_a_state_no_longer_wanted_does_not_join() {
+        let mut p = plants(8);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        let old = Key::of(&[Some(Req::of(&draw(0))), Some(Req::of(&draw(1)))]).unwrap().0;
+        p.models.insert(old, Entry { state: State::Pending, slot: None, used: 0 });
+        p.step(&[slot(1, draw(1))], 1.0, &|_, _| true);
+        p.step(&[slot(1, draw(2))], 1.1, &|_, _| true);
+        assert_eq!(p.stands[&1].n, 1, "fixture: waiting on the building model");
+        let built = (p.builder)(&old);
+        p.landed(old, built);
+        p.step(&[slot(1, draw(2))], 1.2, &|_, _| true);
+        let steps: Vec<Option<u16>> = p.stands[&1].chain().iter().map(|l| l.drawn.map(|d| d.req.shape.step)).collect();
+        assert_eq!(steps, vec![Some(0), Some(2)], "only the state wanted now joins");
     }
 
     /// FINE-PLANTS-4: the colours' shares are layered as the changes are: each newer state
