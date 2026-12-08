@@ -47,6 +47,8 @@ art/gen/runs/bird-candidates-2026-12-04/ (untracked; working copies /build/scrat
   cobalt; bellwing-blush-sheet.png, blush_bellwing.py).
 - Ask: siphon built 8 cm vs the picture's 5.8. The in-game bellwing model and sim body were NOT changed then.
 - The 256-voxel model limit is face packing (crates/cubarium-gpu/src/fine.rs:49), raisable.
+- Sip distance, Wrysk 2026-12-08: leave it (0.4-0.7 m off the plant's root) and accept the size clash with block
+  flowers until flowers get detailed models; then the bellwing should sip at the flower itself.
 
 ## Bellwing pigment: proposal ready to put to Wrysk (not yet said, not decided)
 Pigment 0..1 per body. Only BLOOMCROWN nectar carries it (hot-pink vanes, the main nectar plant: nectar_per_s
