@@ -8498,6 +8498,11 @@ render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
 render.fine.normal_px	4.0
+render.fine.plant_build_threads	2
+render.fine.plant_cache_mb	768
+render.fine.plant_first_build_s	10.0
+render.fine.plant_put_mb	4.0
+render.fine.plant_slots	768
 render.fine.rigs.bellwing.howl_loops	1
 render.fine.rigs.bellwing.levels	7
 render.fine.rigs.bellwing.offset.0	0.0

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (805 rows)
+**`world.*`** (807 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -9313,6 +9313,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
+| `render.fine.plant_build_threads` | 2 | threads | [1, inf) | fine plants: threads building plant models off the frame |
+| `render.fine.plant_cache_mb` | 768 | MB | [0, inf) | fine plants: built plant models kept in memory for reuse |
+| `render.fine.plant_first_build_s` | 10.0 | s | [0, inf) | fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long |
+| `render.fine.plant_put_mb` | 4.0 | MB a frame | [0, inf) | fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs) |
+| `render.fine.plant_slots` | 768 | models | [1, inf) | fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model) |
 | `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.bellwing.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.bellwing.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
