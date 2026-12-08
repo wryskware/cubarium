@@ -130,7 +130,9 @@ fn inside(b: &Building, wrap: cubarium_voxel::Wrap, s: Site) -> bool {
 
 /// **Whether a body of radius `r` and height `h` standing at `(x, y0, z)` (metres) is in the
 /// way of building `b`**: in one of its unbuilt cells that a body blocks (a wall or roof cell;
-/// a door cell lets a colonist through), by the flush's occupancy rule (DIG-SHELTER).
+/// a door cell lets a colonist through), by the flush's occupancy rule (DIG-SHELTER), or in a
+/// rising cistern's pit (CISTERN-5, [`pit`]: so nobody stands to build there, and an idle body
+/// in it steps out).
 pub(crate) fn in_the_way(f: &Frozen<'_>, b: &Building, (x, y0, z): (f64, f64, f64), r: f64, h: f64) -> bool {
     let (v, w) = (f.voxel_m, i64::from(f.world.config.width));
     let wrap = f.world.config.wrap();
@@ -149,13 +151,39 @@ pub(crate) fn in_the_way(f: &Frozen<'_>, b: &Building, (x, y0, z): (f64, f64, f6
             }
         }
     }
-    false
+    pit(f.knobs, f.world.config, b).into_iter().any(|c| crate::jobs::dig::overlaps(c, v, f.wrap, (x, y0, z), r, h))
 }
 
 /// Its body's disc radius and height, metres.
 fn dims(f: &Frozen<'_>, body: &Animal) -> Option<(f64, f64)> {
     let b = f.config.founder(body.founder?).body_at(body.body);
     Some((b.footprint_radius(), b.height_m))
+}
+
+/// **CISTERN-5: a cistern's pit while its walls rise**: the cells of its inside's lowest course
+/// (over its floor, inside its ring: a body standing on the floor stands in them), from when its
+/// first course (the floor and the ring's foot) is laid until it is finished; none for any other
+/// building, a cistern still laying its first course, or a finished one. The floor is laid
+/// standing on it (`stand`); the walls rise from outside with nobody in the pit, so nobody is
+/// walled in: a body in it is in the way ([`in_the_way`]: nobody stands there to build, an idle
+/// body in it steps out, `step_off`) and holds the next course's ops ([`walls_in`]) as a body in
+/// the cell does.
+pub(crate) fn pit(k: &SettlementConfig, wc: &cubarium_voxel::Config, b: &Building) -> Vec<Cell> {
+    let first = b.origin[1] + 1;
+    if b.kind != crate::buildings::BuildingKind::Cistern || b.complete || b.cells.iter().any(|c| c.cell[1] == first && !c.built) {
+        return Vec::new();
+    }
+    crate::blueprints::cistern_inside(k, b.origin, wc).into_iter().filter(|c| c[1] == first + 1).collect()
+}
+
+/// CISTERN-5: whether Build op `op`, turning its cell to `to`, raises a cistern's wall while a
+/// body stands in its pit ([`pit`]): the flush waits on it, then refuses it, as on a body in
+/// the cell (`Occupied`).
+pub(crate) fn walls_in(cx: &CommitCx<'_>, op: &Op, to: Material) -> bool {
+    let Request::Build { blueprint, .. } = op.request else { return false };
+    let Some(b) = cx.state.buildings.get(blueprint) else { return false };
+    let wc = cx.world.config();
+    pit(cx.knobs(), wc, b).into_iter().any(|c| cx.bodies.occupied(c, wc.voxel_m, wc.wrap_m(), to))
 }
 
 /// Whether `body`, as it stands, is in the way of building `b` ([`in_the_way`]).
@@ -181,7 +209,8 @@ fn on_face(s: Site, v: f64) -> (f64, f64, f64) {
 /// were refused until both let go, and the one left idle there blocked the course).
 /// CISTERN-3: a cistern's floor is a floor: its first course's laid stones are ground to lay the
 /// rest of that course from (the middle of a wide floor is out of reach from outside the tank);
-/// its higher courses are built from outside, so nobody is walled into the pit.
+/// its higher courses are built from outside, and nobody stays in the pit while they rise
+/// (CISTERN-5, [`pit`]).
 fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Site> {
     use crate::buildings::BuildingKind;
     let wrap = f.world.config.wrap();
@@ -203,7 +232,8 @@ fn stand(f: &Frozen<'_>, body: &Animal, b: &Building, c: &SiteCell) -> Option<Si
 }
 
 /// **Where an idle colonist in the way of a blueprint steps to** (DIG-SHELTER): when `body`
-/// stands in an unbuilt wall or roof cell of an unfinished building, the nearest face by
+/// stands in an unbuilt wall or roof cell of an unfinished building, or in a rising cistern's
+/// pit (CISTERN-5, [`pit`]), the nearest face by
 /// walking steps (`field`: steps from its own node) that is its column's top (a walk's goal),
 /// on none of a building's cells, and clear of every unfinished building's unbuilt cells by an
 /// arrival's slack. `None` when it is in no one's way (or no such face is in its field).

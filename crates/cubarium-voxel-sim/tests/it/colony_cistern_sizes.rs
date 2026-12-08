@@ -159,3 +159,58 @@ fn a_part_built_tank_whose_corner_wall_stands_is_taken_up_and_finished() {
         all_built(&sim, inner, depth);
     }
 }
+
+/// Whether a body stands in the tank's pit: over its floor (feet at the floor's top, give or
+/// take a cell) and inside its ring's inner faces.
+fn in_pit(a: &cubarium_voxel_fauna::Animal, inner: (u32, u32)) -> bool {
+    let (lo_x, hi_x) = (f64::from(X0 + 1) * V, f64::from(X0 + 1 + inner.0) * V);
+    let (lo_z, hi_z) = (f64::from(Z0 + 1) * V, f64::from(Z0 + 1 + inner.1) * V);
+    let floor = f64::from(TOP + 2) * V;
+    a.pose.x > lo_x && a.pose.x < hi_x && a.pose.z > lo_z && a.pose.z < hi_z && (a.pose.y_m - floor).abs() < V
+}
+
+/// **CISTERN-5: nobody is walled in.** A 5x5 tank four courses deep whose first course (floor
+/// and the ring's foot) already stands, one colonist standing on its floor and three outside:
+/// the one in the pit steps out before the walls close over it (they will stand three cells over
+/// the floor, past a colonist's step), no wall course is laid while a body stands in the pit, and
+/// the tank is finished with nobody inside.
+#[test]
+fn a_colonist_on_a_tanks_floor_steps_out_before_its_walls_rise() {
+    let (inner, depth) = ((5, 5), 4);
+    let mut sim = sim_with(inner, depth);
+    let full = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Cistern, [X0, TOP, Z0], &sim.world().view());
+    for c in full.cells.iter().filter(|c| c.cell[1] == TOP + 1) {
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(c.cell[0]), y: c.cell[1], z: c.cell[2], material: c.material });
+    }
+    let pit_one = sim.spawn_colonist(At::Face { x: X0 + 3, y: TOP + 1, z: Z0 + 3 }, 0.0).expect("a colonist on the floor");
+    colonists(&mut sim);
+    let (id, cells) = place(&mut sim);
+    let walls = |sim: &Sim| {
+        let view = sim.world().view();
+        full.cells.iter().filter(|c| c.cell[1] > TOP + 1 && view.material_at(i64::from(c.cell[0]), c.cell[1], c.cell[2]) == Material::StoneWall).count()
+    };
+    let anyone_in = |sim: &Sim| sim.fauna().animals().iter().any(|a| in_pit(a, inner));
+    assert!(sim.fauna().animals().iter().any(|a| a.id == pit_one && in_pit(a, inner)), "it starts in the pit");
+    let bound = cells as f64 * (WORK_S + WALK_S);
+    let ticks = (bound * f64::from(TICK_HZ)).ceil() as u64;
+    let (mut out_at, mut done) = (None, false);
+    let (mut before, mut in_before) = (walls(&sim), anyone_in(&sim));
+    for t in 1..=ticks {
+        sim.step();
+        let (now, in_now) = (walls(&sim), anyone_in(&sim));
+        assert!(!(now > before && in_before && in_now), "a wall course was laid at tick {t} with a body in the pit: {}", left(&sim, id));
+        if out_at.is_none() && !sim.fauna().animals().iter().any(|a| a.id == pit_one && in_pit(a, inner)) {
+            out_at = Some(t);
+        }
+        (before, in_before) = (now, in_now);
+        if colony::cisterns(sim.fauna(), &sim.world().view())[0].complete {
+            done = true;
+            break;
+        }
+    }
+    let Some(out_at) = out_at else { panic!("the colonist on the floor stepped out: {}", left(&sim, id)) };
+    assert!(out_at <= u64::from(30 * TICK_HZ), "it stepped out within 30 s: {} s", out_at / u64::from(TICK_HZ));
+    assert!(done, "the tank was finished in {bound} s: {}", left(&sim, id));
+    all_built(&sim, inner, depth);
+    assert!(!anyone_in(&sim), "nobody inside the finished tank");
+}

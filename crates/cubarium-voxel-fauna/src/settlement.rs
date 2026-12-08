@@ -121,8 +121,9 @@ pub struct SettlementConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct CisternKnobs {
     /// **The tank's inside along x, cells** (at least one). 2 (0.25 m at the 0.125 m voxel).
-    /// CISTERN-2: 3 would hold a dry season's drinking again now the floor takes a course, but
-    /// today's build job leaves a 5-wide tank's top back-wall course unbuilt (`NoProgress`).
+    /// CISTERN-2: 3 would hold a dry season's drinking again now the floor takes a course;
+    /// CISTERN-3: the build job finishes wider tanks too (5 × 5 and 7 × 3, a wide floor laid
+    /// standing on its laid stones).
     pub inner_x: u32,
     /// **The tank's inside along z, cells** (at least one). 2.
     pub inner_z: u32,
@@ -132,8 +133,7 @@ pub struct CisternKnobs {
     /// capacity is the interior's volume, `inner_x × inner_z × (depth − 1)` cells (0.0234 m³
     /// with these defaults: 4.5 days of three colonists' drinking at
     /// [`ThirstKnobs::drink_m3_per_day`], short of a six-day dry season's 0.031 m³, before
-    /// evaporation). A fifth course is not built by today's build job (its back wall's top
-    /// cells stay `NoProgress`), so a deeper tank waits on that.
+    /// evaporation). CISTERN-3: the build job finishes a fifth course too.
     pub depth: u32,
     /// **Water one trip carries without a water carrier, m³**. 0.0005 (half a litre: a bottle
     /// from the ship's kit, well under a carrier's share of its body,
