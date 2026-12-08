@@ -2,11 +2,9 @@
 The colony, its colonists, buildings and the demo scenario. Format and rules: design/tasks/README.md.
 
 ## Decided, not shipped
-- Grill the colonists build (ring of stones, ship's metal grate), cooking as its ordered job, each meal using wood
-  and water; raw meat eaten when hungry enough, feeding less. Wrysk 2026-12-07/08. Status: in progress.
-  Detail: design/demo-loop-checklist-2026-12-07.md row 15.
-- Workbench makes a spear (wooden, rock attached); bare hands a weak strike, so a spear is needed for enough food.
-  Wrysk 2026-12-07. Status: in progress (with the grill). The water carrier waits (maybe a yoke for two jugs).
+- A way for the player to order meals at the grill and spears at the workbench in the app (the sim takes the
+  orders since 79b472d7a; the app has no control for them). Status: not started; a mock-up first.
+- The workbench's water carrier (maybe a yoke for two jugs). Wrysk 2026-12-07. Status: waits.
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
 - Colonist models at x32: base body with thin undergarments, clothes as generated layers, two builds (man, woman)
   first, hair and beards own pieces, held items separate. Wrysk 2026-12-07. Status: not built; face method not
