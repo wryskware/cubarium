@@ -1,5 +1,6 @@
 //! **TEST-PASS (independent), WEATHER-TIMING**: rain on three time scales (Wrysk 2026-12-07,
-//! `design/direction.md`, Water and weather, "The dry season is not announced; rain thins into
+//! `design/weather-and-year.md`, "The weather", "The dry season's arrival": "The dry season is not
+//! announced; rain thins into
 //! it, on three time scales"). Written apart from the implementer's `weather_timing_tests.rs`,
 //! covering what it leaves open: the shifted schedule read tick by tick over many seeds against
 //! a schedule summed here by hand; the Core pump, the weather's warmth and the fauna's view

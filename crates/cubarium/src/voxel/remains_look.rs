@@ -1,11 +1,11 @@
 //! **REMAINS-DRAW: a dead body's drawing moves with its decay** (`[render.remains]`;
-//! `design/direction.md`, "A dead body stays a body", 2026-12-03: "carcases can just be like
+//! `design/fauna.md`, "Dead bodies", 2026-12-03: "carcases can just be like
 //! desaturated versions of the existing models or something like that which get more greyed
 //! and washed out as they decay? maybe shrink too").
 //!
 //! Interim, until decayed bodies have models of their own. A dead body is drawn as its
 //! lineage's own model lying on its side (REMAINS-MODEL, [`super::remains_model`];
-//! `design/direction.md`, "Dead bodies are drawn as the animal's own model", 2026-12-03). Its
+//! `design/art-direction/standing-picks.md`, "Dead bodies", 2026-12-03). Its
 //! colours leave their saturation and are pulled toward one grey as the record's decay
 //! fraction ([`cubarium_voxel_fauna::Remains::decay_fraction`]) goes from 0 (fresh: the living
 //! model's colours exactly) to 1 (where an uneaten body ends), its glowing parts go dark

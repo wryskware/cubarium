@@ -1,4 +1,5 @@
-//! **Arrival by capacity** (Wrysk, 2026-12-03, `design/direction.md` "Arrival by capacity
+//! **Arrival by capacity** (Wrysk, 2026-12-03, `design/ecology-balance.md`,
+//! "Populations and carrying capacity": "Arrival by capacity
 //! is how the roster is set"): a lineage arrives when the level below it can carry its
 //! smallest viable group; a world too small to carry a lineage does not get it.
 //!

@@ -1,4 +1,5 @@
-//! **BW-COVER, independent checks** (Wrysk 2026-11-04, design/direction.md "Bellwings and
+//! **BW-COVER, independent checks** (Wrysk 2026-11-04, design/archive/direction-2026-12-08.md,
+//! "Bellwings and
 //! snails": "cover in thick foliage: larvae deep in a dense crown are harder for predators to
 //! find, and larvae on a thin or stripped crown are easy to find").
 //!

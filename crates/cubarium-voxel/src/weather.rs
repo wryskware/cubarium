@@ -2532,7 +2532,8 @@ impl World {
         crate::year::suns(&self.config, self.tick, self.weather.wall_clock_s, self.weather.year_hold).heat
     }
 
-    /// **The sun in the sky** (WAKE-SUN; Wrysk 2026-12-07, `design/direction.md` "Animals
+    /// **The sun in the sky** (WAKE-SUN; Wrysk 2026-12-07, `design/weather-and-year.md`,
+    /// "The seasons are real": "Animals
     /// wake and sleep by the drawn sun"): the sun the picture draws for the sim's clock, the
     /// season's whole sun whatever [`crate::year::YearSky::life_effect`] says. What decides
     /// **when** an animal is active (waking, sleeping, the activity windows, the lure, dusk)
