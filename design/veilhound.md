@@ -9,8 +9,8 @@ decision_refs: []
 The Veilhound is the world's pack hunter. This page is Wrysk's direction for how it lives: its pack, kin, dens,
 litters, hunting and meetings with other packs. It was moved from `design/direction.md`; a leaning, like the rest
 of this page. Nothing here is decided by the ledger. Rules marked "the agent's call" were made by an agent on
-Wrysk's standing go ("just do your recommendation", 2026-12-06) and reported to Wrysk at the time; none was asked
-as a question.
+Wrysk's standing go ("just do your recommendation", 2026-12-06, and on 2026-12-07 "do the remaining veilhound
+tasks"); none was asked as a question.
 
 ## Follow the wolves
 
@@ -22,14 +22,14 @@ drive their young out: that is tough parenting, not forgetting.
 
 - **Scent first, memory on top.** A hound knows its pack by a pack odour it carries, knows its kin for life from
   the family tree, and remembers its dealings with others on top of that. Wrysk's leaning for the bond model as
-  a whole: extend or adapt it where it falls short rather than make exceptions or workarounds. The design is
+  a whole: it might want extending or adapting rather than exceptions or workarounds. The design is
   option A of `design/handoffs/veilhound-scent-bonds-proposal-2026-12-06.md`.
 - **A pack is every hound that shares the pack's odour**, however many breeding pairs it holds: helpers who pair
   while still sharing the parents' den and hunts stay in the pack.
-- **Every hound has an odour.** A hound placed alone gets one of its own (the agent's call).
-- **Odour changes only by sleeping beside others.** A hound's odour moves toward that of the hounds it sleeps
-  beside, over a set number of days (a knob); it moves only while the hound rests lightly beside a sleeping hound
-  (the agent's call on the detail). A hound that leaves keeps its odour, so a relative who comes home alone still
+- **Every hound has an odour**, and a hound placed alone gets one of its own (the agent's call).
+- **Odour changes only by sleeping beside packmates.** A hound's odour moves toward that of the packmates it
+  sleeps beside, over a set number of days (a knob). The agent's call on the detail: it moves while the hound
+  rests lightly beside any sleeping hound. A hound that leaves keeps its odour, so a relative who comes home alone still
   smells of home.
 - **A howl is read by the caller's odour.** A howl counts as "ours" if the caller carries our odour: a
   simplification, a voice heard treated as a smell known.
@@ -50,6 +50,10 @@ drive their young out: that is tough parenting, not forgetting.
 - **Littermates keep their memory of each other** (the agent's call).
 - **A relative who comes back can be taken back into its family.** Once it belongs to another pack, meetings
   between the two packs run the full ladder of display, chase and fight, as related wolf packs still fight.
+- **Grown young stay until a place opens.** A grown pup stays with the pack until a place opens, and leaves only
+  if the pack is still full once it is fully grown. A pup with no place living on as a loner and starting a new
+  pack where there is room is wanted too. The 512 map and larger is more than likely room enough for several packs
+  (`design/ecology-balance.md`, "Room for packs").
 - **Parents turn intolerant in lean times.** When food is short, parents stop sharing kills with their grown young
   and warn them off, so the young leave.
 - **Siblings and parent and young never pair**: no pairing at relatedness 0.5 or more, ever. Lesser kin
@@ -75,7 +79,9 @@ drive their young out: that is tough parenting, not forgetting.
 
 - **Breeding follows the dry season** (a leaning): a litter is conceived after a dry season ends, and a pack has
   one litter a year at most. It is not after every dry season: a dry-season cycle is shorter than the year.
-- A second litter in one pack, from a helper pair, needs real abundance ("Dens and litters" above).
+- A second litter in one pack, from a helper pair, needs real abundance ("Dens and litters" above). That rule is
+  newer than the once-a-year limit, and whether the limit is per pack or per breeding pair is not settled
+  (asked of Wrysk, 2026-12-08).
 
 ## Hunting and feeding
 
@@ -124,7 +130,8 @@ drive their young out: that is tough parenting, not forgetting.
   rival off does not yield mid-chase; a winner that runs the loser down bites it, without assessing again, and
   cannot yield to the hound it beat (a chase begun on a yield from before this meeting still assesses); a winner
   whose chase is over ends its meeting once the loser is turned away or keeping off.
-- **Hounds should keep off other packs' ground unless the risk is worth it**, as wolves do.
+- **Wrysk's concern: hounds should keep off other packs' ground unless the risk is worth it**, as wolves do. How
+  a hound weighs that is open beyond the two rules below.
   - A patrol turns back at fresh foreign marks and crosses only in real need, when its reserve is low (a knob).
   - A walk to a howl or a cue keeps off other packs' marked ground, where the hound stands or where the call came
     from, except near its own den or when its own dependent young are sensed at the call's place (the agent's
@@ -157,27 +164,25 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Ideas
 
+- **Packs fight over territory when Veilhounds are too many** (later): "if theres over population of veilhounds,
+  packs should fight over territory." The meeting rules above already carry much of it.
+- **Starving Veilhounds grow bolder and attack colonists**, a failure chain Wrysk likes:
+  `design/ecology-balance.md`, "Failure scenarios".
 - **Show an animal's size in the game, some day** (a note, not scheduled): size is shown nowhere today; model
   variants could correspond to physical size or to the amount of reserves.
 
 ## Pointers to direction that lives elsewhere
 
-- The Veilhound's numbers (the solver's meat and Veilhound defaults; young and room for packs on larger maps):
-  `design/direction.md`, "The solver's meat and Veilhound numbers are the defaults" and "Veilhound young and room
-  for packs" (to move to `design/ecology-balance.md`).
-- The doubt about the metabolism and reserve model: `design/direction.md`, "The metabolism and reserve model feels
-  off" (to move to `design/ecology-balance.md`).
-- How the roster arrives, and that numbers track the world with no hard caps: `design/direction.md`, "Arrival by
-  capacity is how the roster is set" and "Numbers track the world, no hard caps" (to move to
-  `design/ecology-balance.md`). The later one-pair arrival above replaces the latter's "512 might only want to
-  start with 2 packs".
+- The Veilhound's numbers (the solver's meat and Veilhound defaults, room for packs), the doubt about the
+  metabolism and reserve model, how the roster arrives, and that numbers track the world with no hard caps:
+  `design/ecology-balance.md`. The one-pair arrival above replaces "512 might only want to start with 2 packs".
 - The bonded-groups calls the pack rests on (loners stay and found new packs; fights wound through the normal wound
   system; pups are not attacked and orphans can be taken in; any two adults may pair, the better-fed one carrying,
   with no sexes for now; a widowed breeder has no new litter until it pairs again; one litter per den; no limit on
   pack size; hounds do not eat hounds; a population that cannot breed may die out, a leaning):
   `design/direction.md`, "Bonded groups review, decision 1: marks and calls carry identity" (to move to
   `design/fauna.md`). For the Veilhound, that entry's marks carrying the individual are replaced by "Scent marks
-  carry the pack's odour" above, and its "relatedness is a preference" for close kin by "Siblings and parent and
+  carry the pack's odour" above, its calls carrying the individual by "A howl is read by the caller's odour", and its "relatedness is a preference" for close kin by "Siblings and parent and
   young never pair".
 - The Veilhound's look and model, and the howl that opens a display at a meeting (howl first, then the display):
   `design/direction.md`, "Veilhound: a little design rework before the high-detail rigged model" (to move to
