@@ -322,9 +322,10 @@ impl fmt::Display for Range {
     }
 }
 
-/// A numeric save value, retaining every bit of integer knobs and their log entries.
+/// A number or switch in a save, retaining every bit of integer knobs and their log entries.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum KnobNumber {
+    Bool(bool),
     Integer(i128),
     Float(f64),
 }
@@ -332,6 +333,7 @@ pub enum KnobNumber {
 impl KnobNumber {
     pub(crate) fn from_cbor(v: &ciborium::Value) -> Option<Self> {
         match v {
+            ciborium::Value::Bool(b) => Some(Self::Bool(*b)),
             ciborium::Value::Integer(i) => Some(Self::Integer((*i).into())),
             ciborium::Value::Float(x) => Some(Self::Float(*x)),
             _ => None,
@@ -340,6 +342,8 @@ impl KnobNumber {
 
     pub(crate) fn matches(self, other: Self) -> bool {
         match (self, other) {
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Bool(_), _) | (_, Self::Bool(_)) => false,
             (Self::Integer(a), Self::Integer(b)) => a == b,
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             // Previously integer defaults were declared as floats. Convert only in the
@@ -355,6 +359,7 @@ impl KnobNumber {
 impl std::fmt::Display for KnobNumber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Bool(b) => write!(f, "{b}"),
             Self::Integer(i) => write!(f, "{i}"),
             Self::Float(x) => write!(f, "{x}"),
         }
@@ -470,7 +475,7 @@ impl Row {
     /// the decimal array index for an unnamed element). Calls accumulate past defaults.
     pub fn retired_at<T: Copy + Into<ciborium::Value>>(mut self, keys: &'static [&'static str], old_defaults: &[T]) -> Row {
         for &v in old_defaults {
-            let number = KnobNumber::from_cbor(&v.into()).expect("retired defaults must be numbers");
+            let number = KnobNumber::from_cbor(&v.into()).expect("retired defaults must be numbers or switches");
             self.retired.push((keys, number));
         }
         self
@@ -1105,7 +1110,8 @@ impl Registry {
                 continue;
             }
             let prior = was.parse::<i128>().map(KnobNumber::Integer).ok()
-                .or_else(|| was.parse::<f64>().ok().map(KnobNumber::Float));
+                .or_else(|| was.parse::<f64>().ok().map(KnobNumber::Float))
+                .or_else(|| was.parse::<bool>().ok().map(KnobNumber::Bool));
             let retired = row.wildcards() == 0 && prior.is_some_and(|v| row.was_default(&row.path, v));
             out.push(format!(
                 "`{}`: the defaults record shows {was}, the code's default is now {now}: {} then regenerate both outputs \
