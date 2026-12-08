@@ -15,6 +15,7 @@ art/gen/runs/NAME-rig):
   rig/              FRIG1 (`crates/cubarium-gpu/src/frig.rs`): what the fine pass loads. The
                     engine makes the level chain from it (`fine_skin::model`, `per_world` and
                     `levels` in rig.json); its finest level is stage 1's model, voxel for voxel
+                    (a row's `finest` k: its cells of 2^k voxels, per_world stage 1's over 2^k)
   today/            today's coarse model and its `.rig` clips in the same form (FRIG1, one bone
                     a cell), for drawing the two side by side (`org_rig_sheets.py`)
   report.json       what was measured (grooves, limbs), the bones, each clip's checks (bones
@@ -82,6 +83,10 @@ ORGANISMS = {
         # Wrysk's pick, 2026-11-29: "littershredder walk B, cropping A"
         "plain": {"walk": "b", "cropping": "a"},
         "today_rig": "assets/voxel-models/125/littershredder.rig",
+        # FINE-SIZE (Wrysk 2026-12-07: "i dont think littershredder needs to be x64.. that seems
+        # like a lot of data for a small wormy thing"): the rig's finest mesh is the fine model's
+        # cells of 2 x 2 x 2 voxels (per_world 32, not stage 1's 64); see `finest` in main.
+        "finest": 1,
         "seal": 3,
         # the back, as seed A has it: the head plate (plough), four plates, the tail
         "plates": 6,
@@ -762,13 +767,13 @@ def top4(Wd):
 
 def corner_weights(body, ids, W, corners):
     """A lattice corner's weights: the mean of the body cells round it (the 8 that touch it;
-    where none is body, the 64 or 512 round it)."""
+    where none is body, the 64, 512 or 4096 round it: the last for a mesh of 8-voxel cells)."""
     from scipy import sparse
     n = len(corners)
     out = sparse.csr_matrix((n, W.shape[1]))
     todo = np.arange(n)
     gc = corners + body.off
-    for r in (1, 2, 4):
+    for r in (1, 2, 4, 8):
         if not len(todo):
             break
         rows, cols = [], []
@@ -1208,12 +1213,16 @@ def main():
                 clips.append((nm, loop, speed_m, M, {**note, "same_as": cname}))
                 glb_clips.append((nm, speed_m, poses))
         log(f"clip {cname}: {frames} frames, pulled apart at worst {tear['max_over_clip']:.2f} voxels, {tear['frames_with_pairs_over_2']} frames with a pair over 2")
-    meshes = [(nm, mesh_of(body, ids, W, lv), rgb) for nm, lv in (("full", 0), ("half", 1), ("quarter", 2))]
+    # The row's `finest` (default 0): the full mesh is the model's cells of 2^finest voxels and
+    # the rig's per_world is stage 1's over 2^finest; half and quarter are the next two levels.
+    finest = int(o.get("finest", 0))
+    assert per >> finest >= 1 and (per >> finest) << finest == per, (per, finest)
+    meshes = [(nm, mesh_of(body, ids, W, finest + k), rgb) for k, nm in enumerate(("full", "half", "quarter"))]
     log("meshes: " + ", ".join(f"{nm} {len(m['p'])} vertices {len(m['t'])} triangles" for nm, m, _ in meshes))
     length_m = float((cells[:, 0].max() + 1 - cells[:, 0].min()) * unit)
     bones = [(rig.names[k], rig.parent[k], rig.head[k], rig.tail[k]) for k in range(len(rig))]
     write_frig(out / "rig", a.name, unit, length_m, bones, meshes, clips,
-               {"per_world": per, "levels": int(math.log2(per)) + 1, "organism": a.name, "seed": seed, "plain_names": plain})
+               {"per_world": per >> finest, "levels": int(math.log2(per >> finest)) + 1, "organism": a.name, "seed": seed, "plain_names": plain})
     rep["frig"] = validate(out / "rig", len(rig))
     size = write_glb(out / f"{a.name}-rigged.glb", a.name, unit, rig, meshes[0][1], rgb, glb_clips)
     rep["glb_bytes"] = size

@@ -443,19 +443,19 @@
   "meshes": [
     {
       "name": "Frondgrazer full",
-      "vertices": 1041288,
+      "vertices": 247181,
       "triangles": 347096,
       "file": "full.bin"
     },
     {
       "name": "lod100k",
-      "vertices": 300000,
+      "vertices": 84806,
       "triangles": 100000,
       "file": "lod100k.bin"
     },
     {
       "name": "lod20k",
-      "vertices": 56448,
+      "vertices": 9995,
       "triangles": 20000,
       "file": "lod20k.bin"
     }

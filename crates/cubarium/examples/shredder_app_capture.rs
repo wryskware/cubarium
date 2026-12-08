@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
+//! shredder_app_capture speeds|film|close|cost|smoke|size|poses|rig-compare|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -33,6 +33,12 @@
 //!   fine off (the coarse figure, the far level of detail), followed close: 4 s of it walking,
 //!   then hunkered, up, asleep and awake (`poses_film`); `NAME.mkv` for the caller to set side
 //!   by side (`art/gen/runs/size-true-2026-11-30/options-films.sh`).
+//! - `rig-compare OUT --species S --name NAME --before-rig DIR [--before-per-world N]
+//!   [--before-levels N] [--span S]` (FINE-SIZE 2026-12-07): one body of the species standing
+//!   and walking, drawn with the rig in DIR (before) and the shipped entry (after), the same
+//!   ticks and poses, at the closest zoom on the body's middle and cropped to the body's box,
+//!   the game's 45-degree pitch, four samples a pixel; the pictures for a sheet and the
+//!   device's bytes by label per arm ([`rig_compare`]).
 //!
 //! Films: x264 yuv444p crf 12, 60 fps, a header band over each side with its label.
 #![forbid(unsafe_code)]
@@ -837,6 +843,345 @@ fn sheet(out: &Path, sides: &[(PathBuf, String)], moments: &[(f64, String, u32)]
     Ok(())
 }
 
+// --- FINE-SIZE: one species' rig before and after, the same body, tick and pose -------------
+
+/// The game's camera pitch (the comparison's, not the films' [`PITCH`]).
+const GAME_PITCH: f32 = 45.0;
+/// The closest the app's camera comes (`ZOOM_MIN`, eye to focus, world voxels).
+const CLOSEST: f32 = cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+/// A body walking: its ground speed (m/s) at least this, not cropping or eating.
+const WALKING_M_S: f64 = 0.15;
+/// A body standing: its ground speed (m/s) at most this.
+const STILL_M_S: f64 = 0.02;
+/// Film seconds drawn before each shot's moment, the camera on the body: the pose driver
+/// steps its clip and its fades, and the levels settle, as in the app.
+const LEAD_S: f64 = 1.5;
+/// A walk the capture gives a standing body when no body walked in the span: the ground speed
+/// (m/s, the sim's walkers' median, SHREDDER-APP) and how long before the moment drawn (s).
+const WALK_SCRIPT_M_S: f64 = 0.32;
+const WALK_SCRIPT_S: f64 = 1.2;
+/// Open ground: no plant stand within this many world voxels of the body's support face (a
+/// velvetpad's cushion covered faces a voxel from its stand; a body two from one drew whole).
+const OPEN_REACH: u32 = 2;
+
+/// One moment the comparison draws: `hero` at tick `k`, why it was picked.
+struct Shot {
+    name: &'static str,
+    hero: u64,
+    k: usize,
+    why: String,
+}
+
+/// `rig-compare OUT --species S --name NAME --before-rig DIR [--before-per-world N]
+/// [--before-levels N] [--count N] [--warm S] [--span S] [--litter KG]` (FINE-SIZE 2026-12-07,
+/// FINE-SIZE-2): `N` (6) bodies of the species alone on the patch (`--litter`, 0.06 kg, on a
+/// littered face), `--warm` (20) s of the sim, then `--span`
+/// (30) s recorded. Two moments of one body on open ground (no plant stand within
+/// [`OPEN_REACH`] voxels, no step over a voxel round it): **standing** (its ground speed under
+/// [`STILL_M_S`], not eating where it can be) and **walking** (1.2 s into its longest walk of at
+/// least 1 s at [`WALKING_M_S`] or more, or the walk's end); two bodies where no one body has
+/// both; where no body walked at all, the standing body is walked by the capture 2 s after its
+/// standing moment ([`WALK_SCRIPT_M_S`] for [`WALK_SCRIPT_S`], straight, on the first of eight
+/// headings from its own whose path is open ground), so the app draws its walk clip as for a
+/// sim walker. Each is drawn with the
+/// species' entry pointed at the rig in DIR at its own scale (before) and as shipped (after),
+/// the same ticks and presenter clock in each arm: [`LEAD_S`] of frames up to the moment with
+/// the camera on the body's middle at the closest zoom ([`CLOSEST`]), the game's 45-degree
+/// pitch, turned to see the body from its front quarter, 1920 x 1080, the app's look with four
+/// samples a pixel (`light.antialiasing = four_samples`). Writes, under `parts-NAME/`,
+/// `{before,after}-{stand,walk}.png` (the frame) and `-body.png` (the frame cropped to the
+/// body's own box projected, padded, 16:9; where that is the whole frame, half the frame round
+/// the box's middle), `NAME-{before,after}-memory.txt` (the device's
+/// allocations by label), and logs the moments, the body's box on screen and how many pixels
+/// the arms differ by. Diagnostics (not for the sheet): `{arm}-tick0-yaw25.png`, the first
+/// version's view (the body nearest the group's middle at the first tick, yaw 25, the clock
+/// from 0), and `{arm}-tick0-side.png`, that body from the side and low.
+#[allow(clippy::too_many_arguments)]
+fn rig_compare(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &str, warm_s: f64, span_s: f64, litter: f64, before_dir: &Path, before_per: Option<u32>, before_levels: Option<u32>) -> Result<()> {
+    let species = if grazer { "frondgrazer" } else { "littershredder" };
+    let shipped = cfg.render.fine.rig_entries();
+    let mut before = shipped.clone();
+    {
+        let e = before.get_mut(species).context("no entry for the species")?;
+        e.dir = before_dir.to_path_buf();
+        if let Some(p) = before_per {
+            e.per_world = p;
+        }
+        if let Some(l) = before_levels {
+            e.levels = l;
+        }
+    }
+    let (be, ae) = (&before[species], &shipped[species]);
+    run.note(format!("before: {} per_world {} levels {}; after: {} per_world {} levels {}", be.dir.display(), be.per_world, be.levels, ae.dir.display(), ae.per_world, ae.levels));
+    // The body's rest box (the shipped rig's mesh, metres; the offset in world voxels).
+    let rig = cubarium_gpu::frig::read(&ae.dir)?;
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in &rig.meshes[0].positions {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    run.note(format!("rig rest box {lo:?}..{hi:?} m, {} long", rig.length_m));
+    let mut f = if grazer { fixture_of(cfg, 0, n, PATCH as f64 - 1.0, litter, run)? } else { fixture_of(cfg, n, 0, 0.0, litter, run)? };
+    record(&mut f, (warm_s * HZ) as usize);
+    let mut ticks = record(&mut f, ((span_s * HZ) as usize).max(2));
+    let v = f.sim.world().config().voxel_m;
+    for a in ticks[0].iter().filter(|a| f.subjects.contains(&a.id)) {
+        let near: Vec<String> = f.sim.flora().view().stands.iter()
+            .filter(|st| st.site.x.abs_diff(a.site.x) <= OPEN_REACH && st.site.z.abs_diff(a.site.z) <= OPEN_REACH)
+            .map(|st| format!("{:?} at ({}, {}, {})", st.species, st.site.x, st.site.y, st.site.z)).collect();
+        run.note(format!("tick 0: body {} {:?} eating {} speed {:.3} m/s at ({:.2}, {:.2}, {:.2}) heading {:.0} deg; stands within {OPEN_REACH} voxels {near:?}", a.id, a.state, a.eating, a.speed_m_s, a.pose.x / v, a.pose.y_m / v, a.pose.z / v, a.pose.heading_rad.to_degrees()));
+    }
+    // The shots, picked on the recorded ticks; a walk the capture scripts when no body walked.
+    let mut script: Option<(u64, usize, f64)> = None;
+    let mut shots = {
+        let of = |k: usize, id: u64| ticks[k].iter().find(|a| a.id == id);
+        // Open ground (FINE-SIZE-2): a body among plants is drawn inside them (a velvetpad mat's
+        // cushion is a world voxel tall and hid all but the top of the first version's body), so
+        // the shots want one with no stand within OPEN_REACH voxels of its support face (a
+        // mat's cushion reaches past its own column) and no step of more than a voxel round it.
+        let fv = f.sim.flora().view();
+        let wv = f.sim.world().view();
+        let open = |k: usize, id: u64| of(k, id).is_some_and(|a| {
+            let s = a.site;
+            let clear = !fv.stands.iter().any(|st| st.site.x.abs_diff(s.x) <= OPEN_REACH && st.site.z.abs_diff(s.z) <= OPEN_REACH);
+            let level = (-1i64..=1).all(|dz| (-1i64..=1).all(|dx| wv.surface_y(i64::from(s.x) + dx, (i64::from(s.z) + dz) as u32).is_some_and(|y| y <= s.y + 1)));
+            clear && level
+        });
+        let walking = |k: usize, id: u64| of(k, id).is_some_and(|a| a.speed_m_s >= WALKING_M_S && a.state != State::Cropping && !a.eating);
+        let lead = (LEAD_S * HZ).ceil() as usize;
+        // Each subject's walks of a second or more whose moment (1.2 s in, or the walk's end) is on
+        // open ground: (body, first tick, length, moment), the longest first.
+        let mut walks: Vec<(u64, usize, usize, usize)> = Vec::new();
+        for &id in &f.subjects {
+            let mut k = lead;
+            while k < ticks.len() {
+                if !walking(k, id) {
+                    k += 1;
+                    continue;
+                }
+                let k0 = k;
+                while k < ticks.len() && walking(k, id) {
+                    k += 1;
+                }
+                let len = k - k0;
+                let kw = k0 + (len - 1).min((1.2 * HZ) as usize);
+                if len as f64 >= HZ && open(kw, id) {
+                    walks.push((id, k0, len, kw));
+                }
+            }
+        }
+        walks.sort_by(|a, b| b.2.cmp(&a.2));
+        for &id in &f.subjects {
+            let moving = (0..ticks.len()).filter(|&k| walking(k, id)).count();
+            let top = (0..ticks.len()).filter_map(|k| of(k, id)).map(|a| a.speed_m_s).fold(0.0, f64::max);
+            run.note(format!("body {id}: walking {:.1} s of {:.1} s, top speed {top:.2} m/s; walks of a second on open ground {}", moving as f64 / HZ, ticks.len() as f64 / HZ, walks.iter().filter(|w| w.0 == id).count()));
+        }
+        let still_at = |id: u64, fed: bool| (lead..ticks.len()).find(|&k| open(k, id) && of(k, id).is_some_and(|a| a.speed_m_s <= STILL_M_S && (fed || (!a.eating && a.state != State::Cropping))));
+        // The hero: the longest walker on open ground that also stands on open ground (not
+        // eating, else eating); failing that, the standing and walking bodies apart.
+        let both = [false, true].into_iter().find_map(|fed| walks.iter().find_map(|&w| still_at(w.0, fed).map(|ks| (w, ks, fed))));
+        let mut shots = Vec::new();
+        let stand_why = |fed: bool| format!("standing on open ground{}", if fed { " (eating: no body stood without)" } else { "" });
+        let walk_why = |k0: usize, len: usize, kw: usize| format!("walking on open ground, {:.2} s into a walk of {:.1} s", (kw - k0) as f64 / HZ, len as f64 / HZ);
+        match both {
+            Some(((id, k0, len, kw), ks, fed)) => {
+                shots.push(Shot { name: "stand", hero: id, k: ks, why: stand_why(fed) });
+                shots.push(Shot { name: "walk", hero: id, k: kw, why: walk_why(k0, len, kw) });
+            }
+            None => {
+                run.note("no one body both walks and stands on open ground in the span: two bodies");
+                let stand = [false, true].into_iter().find_map(|fed| f.subjects.iter().find_map(|&id| still_at(id, fed).map(|ks| (id, ks, fed))));
+                let (id, ks, fed) = stand.context("no body stands on open ground in the span (a longer --span)")?;
+                shots.push(Shot { name: "stand", hero: id, k: ks, why: stand_why(fed) });
+                if walks.is_empty() {
+                    // No body walked: the standing body is walked by the capture (below).
+                    let a = of(ks, id).context("the hero")?;
+                    let start = [a.pose.x / v, a.pose.z / v];
+                    let reach = WALK_SCRIPT_M_S * WALK_SCRIPT_S / v + 0.5 * f64::from(rig.length_m) / v + 0.5;
+                    let clear_at = |p: [f64; 2]| {
+                        let (x, z) = (p[0].floor() as i64, p[1].floor() as i64);
+                        wv.surface_y(x, z as u32) == Some(a.site.y)
+                            && !fv.stands.iter().any(|st| i64::from(st.site.x).abs_diff(x) <= u64::from(OPEN_REACH) && i64::from(st.site.z).abs_diff(z) <= u64::from(OPEN_REACH))
+                    };
+                    let dir = (0..8).map(|i| a.pose.heading_rad + f64::from(i) * std::f64::consts::FRAC_PI_4).find(|&h| {
+                        (0..=(reach * 4.0) as usize).all(|j| {
+                            let d = j as f64 * 0.25;
+                            clear_at([start[0] + h.sin() * d, start[1] + h.cos() * d])
+                        })
+                    });
+                    let k0 = ks + (2.0 * HZ) as usize;
+                    match dir {
+                        Some(h) if k0 + ((WALK_SCRIPT_S + 0.5) * HZ) as usize <= ticks.len() => script = Some((id, k0, h)),
+                        _ => run.note("no walking shot: no clear path, or the span ends too soon after the standing moment (a longer --span)"),
+                    }
+                }
+                if let Some(&(wid, k0, len, kw)) = walks.first() {
+                    shots.push(Shot { name: "walk", hero: wid, k: kw, why: walk_why(k0, len, kw) });
+                }
+            }
+        }
+        shots
+    };
+    if let Some((id, k0, h)) = script {
+        let k1 = k0 + (WALK_SCRIPT_S * HZ).round() as usize;
+        let a0 = ticks[k0].iter().find(|a| a.id == id).cloned().context("the hero")?;
+        for (k, tick) in ticks.iter_mut().enumerate().skip(k0) {
+            let Some(a) = tick.iter_mut().find(|a| a.id == id) else { continue };
+            let d = WALK_SCRIPT_M_S * ((k.min(k1 + 1) - k0) as f64 / HZ);
+            a.pose.x = a0.pose.x + h.sin() * d;
+            a.pose.z = a0.pose.z + h.cos() * d;
+            a.pose.heading_rad = h;
+            a.site.x = (a.pose.x / v).floor() as u32;
+            a.site.z = (a.pose.z / v).floor() as u32;
+            let moving = k <= k1;
+            a.speed_m_s = if moving { WALK_SCRIPT_M_S } else { 0.0 };
+            a.state = if moving { State::Walking } else { State::Resting };
+            a.eating = false;
+        }
+        shots.push(Shot { name: "walk", hero: id, k: k1, why: format!("walked by the capture at {WALK_SCRIPT_M_S} m/s for {WALK_SCRIPT_S} s from tick {k0}, heading {:.0} deg, on open ground (no body walked in the span)", h.to_degrees()) });
+    }
+    let ticks = ticks;
+    let of = |k: usize, id: u64| ticks[k].iter().find(|a| a.id == id);
+    shots.sort_by_key(|s| s.k);
+    for s in &shots {
+        let a = of(s.k, s.hero).context("the hero")?;
+        run.note(format!("shot {}: body {} at tick {} ({:.2} s), {}; {:?} eating {} speed {:.3} m/s heading {:.0} deg", s.name, s.hero, s.k, s.k as f64 / HZ, s.why, a.state, a.eating, a.speed_m_s, a.pose.heading_rad.to_degrees()));
+    }
+    let size = (1920u32, 1080u32);
+    // The body's middle and the corners of its box at film time `t` (between ticks).
+    let lerp = |t: f64, id: u64| -> Option<([f32; 3], f32)> {
+        let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+        let (a, b) = (of(k, id)?, of(k + 1, id).or(of(k, id))?);
+        let w = (t * HZ - k as f64).clamp(0.0, 1.0);
+        let pos = |p: &Animal| [p.pose.x / v, p.pose.y_m / v, p.pose.z / v];
+        let (pa, pb) = (pos(a), pos(b));
+        let mut dh = b.pose.heading_rad - a.pose.heading_rad;
+        dh -= std::f64::consts::TAU * (dh / std::f64::consts::TAU).round();
+        Some((std::array::from_fn(|j| (pa[j] + (pb[j] - pa[j]) * w) as f32), (a.pose.heading_rad + dh * w) as f32))
+    };
+    let unit = v as f32;
+    let corners = |anchor: [f32; 3], h: f32| -> Vec<[f32; 3]> {
+        let (fwd, side) = ([h.sin(), 0.0, h.cos()], [h.cos(), 0.0, -h.sin()]);
+        let mut out = Vec::new();
+        for i in 0..8 {
+            let m = [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }].map(|x| x / unit);
+            out.push(std::array::from_fn(|j| anchor[j] + ae.offset[j] + fwd[j] * m[0] + [0.0, 1.0, 0.0][j] * m[1] + side[j] * m[2]));
+        }
+        out
+    };
+    let middle = |anchor: [f32; 3], h: f32| -> [f32; 3] {
+        let c = corners(anchor, h);
+        std::array::from_fn(|j| c.iter().map(|p| p[j]).sum::<f32>() / c.len() as f32)
+    };
+    // The game's camera on the body's middle, from its front quarter.
+    let view_at = |t: f64, id: u64, yaw: f32, dist: f32| -> Option<(CoreView, [f32; 3], f32)> {
+        let (p, h) = lerp(t, id)?;
+        let m = middle(p, h);
+        Some((CoreCamera::perspective(m, yaw, GAME_PITCH, free_cam::FOV_Y_DEG, dist).view(size), p, h))
+    };
+    let shot_yaw = |s: &Shot| of(s.k, s.hero).map_or(YAW, |a| (a.pose.heading_rad.to_degrees() as f32 + 120.0).rem_euclid(360.0));
+    // The first version's view: the body nearest the group's middle at tick 0.
+    let m0 = median_of(&f, &ticks[0]);
+    let near = |id: &u64| body_at(&f, &ticks[0], *id).map_or(f32::MAX, |p| (p[0] - m0[0]).hypot(p[2] - m0[2]));
+    let old_hero = f.subjects.iter().copied().min_by(|a, b| near(a).total_cmp(&near(b))).context("no body")?;
+    let old_p = body_at(&f, &ticks[0], old_hero).context("the old hero")?;
+    run.note(format!("first version's body: {old_hero} at {old_p:?}"));
+    let mut look = free_cam::app_look();
+    cfg.light.apply_antialiasing(&mut look, cubarium_voxel::registry::Antialiasing::FourSamples, cfg.light.taa_render_ratio);
+    let parts = run.out.join(format!("parts-{name}"));
+    std::fs::create_dir_all(&parts)?;
+    let crop = |rgba: &[u8], r: [u32; 4]| -> Vec<u8> {
+        let mut out = Vec::with_capacity((r[2] * r[3] * 4) as usize);
+        for y in r[1]..r[1] + r[3] {
+            let o = ((y * size.0 + r[0]) * 4) as usize;
+            out.extend_from_slice(&rgba[o..o + (r[2] * 4) as usize]);
+        }
+        out
+    };
+    let mut pics: Vec<Vec<Vec<u8>>> = Vec::new();
+    for (arm, rigs) in [("before", before.clone()), ("after", shipped.clone())] {
+        let mut arm_cfg = cfg.clone();
+        arm_cfg.render.fine.rigs = rigs;
+        let mut sink = new_sink(&arm_cfg, &f)?;
+        stage(&mut sink, &f, &ticks[0], 1000)?;
+        warm(&mut sink, &f, &ticks, run)?;
+        fresh(&mut sink, &f, &ticks, true)?;
+        // The first version's view, as it was drawn: 40 frames on tick 0, the clock from 0.
+        {
+            let view = CoreCamera::perspective(old_p, YAW, GAME_PITCH, free_cam::FOV_Y_DEG, CLOSEST).view(size);
+            let film0 = Instant::now();
+            let (mut last, mut fr) = (None, None);
+            for i in 0..40 {
+                fr = Some(frame_with_look(&mut sink, &f, &ticks[..1], &mut last, film0, f64::from(i) / f64::from(FPS), &view, size, look)?);
+            }
+            let mut fr = fr.context("no frame")?;
+            run.note(format!("{arm} tick0-yaw25: fine {:?}", sink.fine_stats().map(|s| s.per_level)));
+            cubarium_gpu::target::write_png(&parts.join(format!("{arm}-tick0-yaw25.png")), size.0, size.1, &fr.rgba)?;
+            // The same body from the side and low (12 degrees), 6 voxels off: where it stands.
+            let side = CoreCamera::perspective(old_p, YAW + 90.0, 12.0, free_cam::FOV_Y_DEG, 6.0).view(size);
+            for i in 40..60 {
+                fr = frame_with_look(&mut sink, &f, &ticks[..1], &mut last, film0, f64::from(i) / f64::from(FPS), &side, size, look)?;
+            }
+            cubarium_gpu::target::write_png(&parts.join(format!("{arm}-tick0-side.png")), size.0, size.1, &fr.rgba)?;
+        }
+        // The shots, in time order on one presenter clock.
+        let film0 = Instant::now();
+        let mut last = None;
+        let mut shots_rgba = Vec::new();
+        for s in &shots {
+            let yaw = shot_yaw(s);
+            let t1 = s.k as f64 / HZ;
+            let t0 = (t1 - LEAD_S).max(0.0);
+            let steps = ((t1 - t0) * f64::from(FPS)).round() as usize;
+            let mut fr = None;
+            for i in 0..=steps {
+                let t = t0 + (t1 - t0) * i as f64 / steps.max(1) as f64;
+                let (view, _, _) = view_at(t, s.hero, yaw, CLOSEST).context("the hero")?;
+                fr = Some(frame_with_look(&mut sink, &f, &ticks, &mut last, film0, t, &view, size, look)?);
+            }
+            let fr = fr.context("no frame")?;
+            let (view, p, h) = view_at(t1, s.hero, yaw, CLOSEST).context("the hero")?;
+            // The body's box on screen, padded by a quarter of its size each side, widened to 16:9.
+            let q: Vec<[f32; 3]> = corners(p, h).into_iter().filter_map(|c| view.project(c, size)).collect();
+            ensure!(q.len() == 8, "the body's box is not all in front of the eye");
+            let (x0, x1) = (q.iter().map(|c| c[0]).fold(f32::MAX, f32::min), q.iter().map(|c| c[0]).fold(f32::MIN, f32::max));
+            let (y0, y1) = (q.iter().map(|c| c[1]).fold(f32::MAX, f32::min), q.iter().map(|c| c[1]).fold(f32::MIN, f32::max));
+            let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+            let (mut w, mut hgt) = (1.5 * (x1 - x0), 1.5 * (y1 - y0));
+            if w < hgt * 16.0 / 9.0 { w = hgt * 16.0 / 9.0 } else { hgt = w * 9.0 / 16.0 }
+            let (mut w, mut hgt) = (w.min(size.0 as f32), hgt.min(size.1 as f32));
+            // A body that fills the frame (at the closest zoom it does): half the frame each
+            // way round the body's middle, so the panel enlarges it 2x.
+            if w >= 0.9 * size.0 as f32 {
+                (w, hgt) = (0.5 * size.0 as f32, 0.5 * size.1 as f32);
+            }
+            let r = [
+                (cx - 0.5 * w).clamp(0.0, size.0 as f32 - w) as u32,
+                (cy - 0.5 * hgt).clamp(0.0, size.1 as f32 - hgt) as u32,
+                w as u32,
+                hgt as u32,
+            ];
+            run.note(format!("{arm} {}: fine {:?}; the body's box on screen x {x0:.0}..{x1:.0} y {y0:.0}..{y1:.0} px (middle {cx:.0}, {cy:.0}); crop {r:?}", s.name, sink.fine_stats().map(|s| s.per_level)));
+            cubarium_gpu::target::write_png(&parts.join(format!("{arm}-{}.png", s.name)), size.0, size.1, &fr.rgba)?;
+            cubarium_gpu::target::write_png(&parts.join(format!("{arm}-{}-body.png", s.name)), r[2], r[3], &crop(&fr.rgba, r))?;
+            shots_rgba.push(fr.rgba);
+        }
+        let report = sink.renderer_parts().0.memory_report();
+        let text = report.as_ref().map_or_else(|| "(no memory report)\n".to_string(), |r| format!("allocated {} bytes, reserved {}\n{}", r.allocated, r.reserved, r.table(60)));
+        std::fs::write(run.out.join(format!("{name}-{arm}-memory.txt")), &text)?;
+        run.note(format!("{arm}: device allocated {:?} bytes; the fine labels:\n{}", report.as_ref().map(|r| r.allocated), text.lines().filter(|l| l.contains("fine") || l.contains("live")).collect::<Vec<_>>().join("\n")));
+        pics.push(shots_rgba);
+    }
+    for (i, s) in shots.iter().enumerate() {
+        let (a, b) = (&pics[0][i], &pics[1][i]);
+        let differ = a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x[..3] != y[..3]).count();
+        run.note(format!("{}: {differ} of {} pixels differ between before and after", s.name, a.len() / 4));
+    }
+    Ok(())
+}
+
 // --- SIZE-OPTIONS: one frondgrazer walking, hunkered and asleep at the far level -------------
 
 /// The poses film's script, film seconds each: walking as the sim moves it, then held where it
@@ -1215,7 +1560,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses|rig-compare|taa-walk|taa-rain|saved-walk OUT --config TOML [--root DIR] [--save DIR --cameras JSON] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR --stills --before-rig DIR --before-per-world N --before-levels N]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1271,6 +1616,18 @@ fn main() -> Result<()> {
             let before = rooted(Path::new(&flag("--before-models").context("--before-models DIR (the coarse models before SIZE-TRUE)")?));
             let fine_off = argv.iter().any(|a| a == "--fine-off");
             size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
+        }
+        "rig-compare" => {
+            let species = flag("--species").unwrap_or_else(|| "littershredder".into());
+            ensure!(species == "littershredder" || species == "frondgrazer", "--species littershredder|frondgrazer");
+            let name = flag("--name").context("--name NAME")?;
+            let before = rooted(Path::new(&flag("--before-rig").context("--before-rig DIR (the rig before)")?));
+            let per = flag("--before-per-world").map(|s| s.parse()).transpose()?;
+            let levels = flag("--before-levels").map(|s| s.parse()).transpose()?;
+            let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+            let span_s = flag("--span").map_or(Ok(30.0), |s| s.parse())?;
+            let litter = flag("--litter").map_or(Ok(0.06), |s| s.parse())?;
+            rig_compare(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(6), |s| s.parse())?, &name, warm_s, span_s, litter, &before, per, levels)?
         }
         "poses" => {
             let models = flag("--models").map(|m| rooted(Path::new(&m)));

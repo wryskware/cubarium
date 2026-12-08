@@ -583,20 +583,20 @@
  "meshes": [
   {
    "name": "full",
-   "vertices": 523597,
-   "triangles": 353948,
+   "vertices": 99907,
+   "triangles": 61508,
    "file": "full.bin"
   },
   {
    "name": "half",
-   "vertices": 99907,
-   "triangles": 61508,
+   "vertices": 20710,
+   "triangles": 11976,
    "file": "half.bin"
   },
   {
    "name": "quarter",
-   "vertices": 20710,
-   "triangles": 11976,
+   "vertices": 4244,
+   "triangles": 2364,
    "file": "quarter.bin"
   }
  ],
@@ -692,8 +692,8 @@
    "same_as": "walk.b"
   }
  ],
- "per_world": 64,
- "levels": 7,
+ "per_world": 32,
+ "levels": 6,
  "organism": "littershredder",
  "seed": "A",
  "plain_names": {
