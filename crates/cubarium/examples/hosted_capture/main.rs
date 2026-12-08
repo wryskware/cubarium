@@ -119,6 +119,9 @@ struct Args {
     sun_shadows: Option<cubarium_voxel::registry::SunShadows>,
     #[arg(long)]
     antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
+    /// PLANT-CAP: the Settings page's fine detail (`normal` or `fine`) over the config's.
+    #[arg(long, value_parser = ["normal", "fine"])]
+    fine_detail: Option<String>,
     #[arg(long, value_parser = ["100", "67", "50"])]
     render_scale: Option<String>,
     /// Wait for the visible vine bricks and record their actual submitted work.
@@ -1041,6 +1044,9 @@ fn main() -> Result<()> {
     let mut live = Live::open(&config, &root, size, world, flora, fauna, !args.no_warm)?;
     live.host.set_fine_enabled(args.fine);
     if let Some(mode) = args.antialiasing { live.host.set_antialiasing(mode); }
+    if let Some(d) = &args.fine_detail {
+        live.host.set_fine_detail(if d == "fine" { cubarium::voxel::FineDetail::Fine } else { cubarium::voxel::FineDetail::Normal });
+    }
     if let Some(scale) = &args.render_scale {
         live.host.set_render_ratio(match scale.as_str() { "100" => 1., "50" => 2., _ => 1.5 });
     }
