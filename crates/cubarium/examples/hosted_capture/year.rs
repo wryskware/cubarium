@@ -97,6 +97,74 @@ fn still(live: &mut Live, out: &Path, sky: &Sky, label: &str, s: &Season, phase:
     Ok(())
 }
 
+/// DUSK-SHADOWS (`--dusk`): the sun setting, from the app's opening camera at the game's
+/// 45-degree pitch: one still per `--dusk-deg` (the simulation's sun height, degrees; negative
+/// after sunset, the moon rising), at the equinox of year `--year-number`, each taken once the
+/// cached sun map has caught up; with `--dusk-wide` above 0, each again from the same camera
+/// zoomed out that many times (`wide`: more land, so lit ground and long shadows show even when
+/// the opening view lies in a hill's shade). `OUT/dusk-<i>-<up|down><deg>[-wide]/000000.png`,
+/// `OUT/dusk.json` (each still's light as the renderer holds it: direction, height, strength).
+pub(super) fn dusk(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, cfg: &cubarium_voxel::Config) -> Result<()> {
+    let start = start.context("--dusk needs the opening camera (--start)")?;
+    ensure!(cfg.day.mode == cubarium_voxel::weather::DayMode::Cycle, "--dusk needs a cyclic day clock, not {:?}", cfg.day.mode);
+    let ys = cfg.year;
+    let light = cubarium::voxel::LightConfig::default();
+    let len = light.sun.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let s = ys.season_at(&cfg.day, ys.when_tilt(args.year_number as f64, 0.25));
+    let sky = Sky {
+        day: cfg.day,
+        day_min: s.daylight,
+        az0: cubarium_gpu::weather::noon_azimuth(light.sun),
+        noon_el: if len > 0.0 { (light.sun[1] / len).asin() } else { 0.0 },
+        tilt: light.camera_pitch_min_deg,
+    };
+    let cam = CoreCamera { pitch_deg: super::night::PITCH_DEG, ..start };
+    let mut views = vec![("", cam)];
+    if args.dusk_wide > 0.0 {
+        let zoom = (cam.zoom * args.dusk_wide).clamp(cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN,
+            cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX);
+        views.push(("-wide", CoreCamera { zoom, ..cam }));
+    }
+    let mut shown = BTreeMap::new();
+    for (i, &deg) in args.dusk_deg.iter().enumerate() {
+        // The first phase past noon at which the sun stands at or under `deg`.
+        let phase = (0..=20_000)
+            .map(|k| 0.5 + 0.5 * f64::from(k) / 20_000.0)
+            .find(|&p| s.sun_at_phase(&sky.day, p).elevation.to_degrees() <= f64::from(deg))
+            .context("the sun never sinks that low")?;
+        let side = if deg < 0.0 { "down" } else { "up" };
+        for (suffix, cam) in &views {
+            let label = format!("dusk-{:02}-{side}{}{suffix}", i + 1, deg.abs());
+            still(live, out, &sky, &label, &s, phase, cam, &mut shown)?;
+            // The cached sun map rebuilds over frames after the clock jumps: take it again
+            // once it owes nothing.
+            for _ in 0..40 {
+                if !live.host.with_frozen_free_frame(|_, _, core, _| Ok(core.shadow_work_pending()))? { break; }
+                live.settled(Duration::from_millis(300), Duration::from_millis(200), Duration::from_secs(8))?;
+            }
+            still(live, out, &sky, &label, &s, phase, cam, &mut shown)?;
+            // The light the renderer drew this still under (the world uniform's `sunK`).
+            let (dir, strength) = live.host.with_frozen_free_frame(|_, r, _, _| {
+                let l = r.look();
+                Ok((l.sun, l.sun_strength))
+            })?;
+            let len = dir.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if let Some(rec) = shown.get_mut(&label) {
+                rec["light"] = json!({
+                    "dir": dir, "strength": strength,
+                    "deg": if len > 0.0 { (dir[1] / len).asin().to_degrees() } else { f32::NAN },
+                });
+            }
+        }
+    }
+    live.host.free_edit_look(|look| {
+        look.capture_day = None;
+        look.capture_year = None;
+    });
+    std::fs::write(out.join("dusk.json"), serde_json::to_string_pretty(&json!({"stills": shown}))?)?;
+    Ok(())
+}
+
 pub(super) fn year(args: &Args, live: &mut Live, out: &Path, start: Option<CoreCamera>, cfg: &cubarium_voxel::Config,
     clips: &mut BTreeMap<String, serde_json::Value>) -> Result<()> {
     let start = start.context("--year needs the opening camera (--start)")?;

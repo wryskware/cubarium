@@ -86,7 +86,7 @@ fn the_sun_arcs_through_the_front_hemisphere() {
                 "phase {}: behind the scene",
                 k as f32 / 200.0
             );
-            assert!(l.sun[1] >= MIN_SHADOW_DEG.to_radians().sin() - 1e-4);
+            assert!(l.sun[1] > 0.0, "phase {}: lit from under the horizon", k as f32 / 200.0);
         }
     }
     // Morning sun from the left, evening from the right.
@@ -416,3 +416,88 @@ fn the_distance_season_sizes_the_disc_and_scales_the_light() {
 /// The independent test pass (YEAR-SUN-TESTS).
 #[path = "year_indep_tests.rs"]
 mod year_indep;
+
+/// DUSK-SHADOWS: `look` with the sun at `deg` degrees of the simulation's height on the
+/// setting side (the phase found on the test clock), the disc drawn.
+fn setting(deg: f32) -> Look {
+    let p = VoxelParams { sun_disc: 1.0, ..params() };
+    let phase = (0..=20_000)
+        .map(|k| 0.5 + 0.335 * k as f32 / 20_000.0)
+        .find(|&ph| clock(ph).0.to_degrees() <= deg)
+        .unwrap();
+    look(&at(phase, 0.0), &p)
+}
+
+#[test]
+fn the_light_comes_from_the_drawn_sun_whenever_it_lights_anything() {
+    // Every lit moment of the day the light's direction is the disc's: no floor, no hold,
+    // so the shadows stand where the sun in the sky casts them.
+    let p = VoxelParams { sun_disc: 1.0, ..params() };
+    let mut lit = 0;
+    for k in 0..4000 {
+        let l = look(&at(k as f32 / 4000.0, 0.0), &p);
+        if l.sun_strength > 0.0 && l.sun_height > 0.0 {
+            lit += 1;
+            for i in 0..3 {
+                assert!((l.sun[i] - l.sun_disc[i]).abs() < 1e-4,
+                    "phase {}: light toward {:?}, the disc toward {:?}", k as f32 / 4000.0, l.sun, l.sun_disc);
+            }
+        }
+    }
+    assert!(lit > 1000, "only {lit} lit moments");
+}
+
+#[test]
+fn setting_sun_shadows_lengthen_to_the_horizon_and_fade_with_its_light() {
+    // Down the last 20° in hundredths of a degree: while the sun lights anything, every step
+    // lowers the light (longer shadows) and never brightens it; at the horizon it is gone.
+    let mut last: Option<Look> = None;
+    let mut lit_under_12 = 0;
+    for k in (0..=2000).rev() {
+        let deg = k as f32 * 0.01;
+        let l = setting(deg);
+        if let Some(prev) = &last
+            && l.sun_strength > 0.0
+        {
+            assert!(l.sun[1] < prev.sun[1], "{deg}°: the light rose or held ({} after {})", l.sun[1], prev.sun[1]);
+            assert!(l.sun_strength <= prev.sun_strength, "{deg}°: the light brightened");
+            if deg < 12.0 {
+                lit_under_12 += 1;
+            }
+        }
+        if l.sun_strength == 0.0 {
+            assert_eq!(l.sun, [0.0; 3], "{deg}°: a light of no strength keeps a direction");
+            assert_eq!(l.sun_tint, 0.0, "{deg}°: a light of no strength still tints");
+        }
+        last = Some(l);
+    }
+    // Lit, and moving, through the whole last 12° (the old floor held it still there).
+    assert!(lit_under_12 > 1100, "lit for {lit_under_12} steps under 12°");
+    // A quarter of a degree up the light is next to nothing but still comes from that low sun.
+    let tail = setting(0.25);
+    assert!(tail.sun_strength > 0.0 && tail.sun_strength < 0.01 && tail.sun[1] < 0.25f32.to_radians().sin());
+    // On the horizon the sun's light is gone (the moon, rising opposite, not yet anything).
+    assert!(setting(0.0).sun_strength < 1e-6);
+}
+
+#[test]
+fn the_rising_moon_lights_from_its_own_height() {
+    // After sunset the moon rises opposite: while it lights anything its light stands at the
+    // moon's own drawn height (the sun's depth under the horizon, on the drawn path's scale).
+    let p = params();
+    let noon_el = (2.0 / 6f32.sqrt()).asin();
+    let mut low = 0;
+    for k in 0..2000 {
+        let phase = (0.835 + 0.33 * k as f32 / 2000.0).rem_euclid(1.0);
+        let e = at(phase, 0.0);
+        let l = look(&e, &p);
+        if e.sun_elevation < 0.0 && l.sun_strength > 0.0 {
+            let moon = (-e.sun_elevation * noon_el / NOON_ELEVATION_DEG.to_radians()).min(noon_el);
+            assert!((l.sun[1] - moon.sin()).abs() < 1e-4, "phase {phase}: moonlight from {} for a moon at {}", l.sun[1], moon.sin());
+            if moon.to_degrees() < 12.0 {
+                low += 1;
+            }
+        }
+    }
+    assert!(low > 50, "the moon lit only {low} moments under 12°");
+}

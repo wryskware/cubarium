@@ -428,13 +428,9 @@ fn grazing_wall_keeps_contact_and_its_top_sees_open_sky() {
             let at = floor_at(&f.view, &soft, x, 11.5, "down-sun of the wall");
             let full = lum(&light, at) - lum(&exact, at);
             let faded = lum(&light, at) - lum(&soft, at);
-            if sy < 0.08 {
-                assert_eq!((full, faded), (0, 0), "sun below the cutoff");
-            } else if sy < 0.16 {
-                assert!(0 < faded && faded < full, "horizon fade at {x}: {faded} out of {full}");
-            } else {
-                assert!(full > 0 && faded == full, "contact leak at x={x}: filtered {faded}, hard {full}");
-            }
+            // DUSK-SHADOWS (Wrysk, 2026-12-07): no cut-off and no fade of the map's own at a low
+            // sun: the shadow keeps its contact at every height (the light dims it, not the map).
+            assert!(full > 0 && faded == full, "contact leak at x={x}, sun Y={sy}: filtered {faded}, hard {full}");
         }
     }
     f.rig.no_errors();
@@ -501,7 +497,8 @@ fn night_ends_pending_daylight_work_on_a_paused_view() {
     set_sun(&mut f.rig, [0.5, 1., 0.]);
     f.frame(look);
     assert!(f.core.shadow_work_pending());
-    set_sun(&mut f.rig, [1., 0.01, 0.]);
+    // DUSK-SHADOWS: night is a sun set (on the horizon or under it); one a hair up still casts.
+    set_sun(&mut f.rig, [1., 0., 0.]);
     f.frame(look);
     assert!(!f.core.shadow_work_pending(), "the hosted presenter would keep submitting a night frame for disabled shadows");
 }

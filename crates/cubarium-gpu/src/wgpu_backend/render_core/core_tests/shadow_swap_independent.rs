@@ -300,7 +300,8 @@ fn night_stops_rebuilds_and_day_resumes_with_current_casters() {
     f.frame(look);
     assert!(f.core.shadow_rebuild().started && f.core.shadow_work_pending());
 
-    for sun in [[0.9, 0.01, 0.], [0.3, -0.5, 0.], [-0.9, 0.01, 0.]] {
+    // DUSK-SHADOWS: suns set on the horizon or under it (one a hair up still casts).
+    for sun in [[0.9, 0., 0.], [0.3, -0.5, 0.], [-0.9, 0., 0.]] {
         set_sun(&mut f.rig, sun);
         f.frame(look);
         assert_eq!(f.core.shadow_rebuild(), Default::default());

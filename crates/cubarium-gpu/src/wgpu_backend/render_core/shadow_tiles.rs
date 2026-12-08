@@ -384,7 +384,7 @@ impl Cache {
         &mut self,
         gpu: &Gpu,
         enc: &mut wgpu::CommandEncoder,
-        renderer: &VoxelRenderer,
+        _renderer: &VoxelRenderer,
         world: &wgpu::BindGroup,
         life: &Life,
         view: &CoreView,
@@ -553,10 +553,8 @@ impl Cache {
         counts.rebuild = ShadowRebuild { started, in_progress, swapped: swap };
         if filtered {
             frame.mode = 4;
-            frame.window.as_mut().unwrap().strength = ((renderer.world_sun()[1]
-                - fine_sun::LOW_SUN)
-                / (fine_sun::LOW_SUN_FULL - fine_sun::LOW_SUN))
-                .clamp(0., 1.);
+            // DUSK-SHADOWS: full weight at any sun height; the light's own strength fades it.
+            frame.window.as_mut().unwrap().strength = 1.;
         }
         Ok((frame, front.map.clone(), counts))
     }
