@@ -119,6 +119,8 @@ pub const SAVE_NAME: &str = "colony";
 /// none): not a bump.
 /// PLAN-LAYER (on 7): the plan and a designation's `plan` are `#[serde(default)]` fields (none,
 /// none), and the plan building a new building kind: not a bump.
+/// CISTERN (on 7): the cistern a new building kind (its store a store record like any), the fetch
+/// a new job kind and the draw a new request, each by name: not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
