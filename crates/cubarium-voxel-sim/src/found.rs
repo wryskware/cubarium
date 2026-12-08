@@ -61,13 +61,13 @@ impl LayerConfig {
     pub fn new(params: &Params, voxel_m: f64) -> LayerConfig {
         LayerConfig {
             flora: params.flora.clone().rescaled_to(voxel_m),
-            fauna: params.fauna,
+            fauna: params.fauna.clone(),
         }
     }
 
     /// Fresh, empty plant and animal layers on these configs.
     pub fn layers(&self) -> (Flora, Fauna) {
-        (Flora::new(self.flora.clone()), Fauna::new(self.fauna))
+        (Flora::new(self.flora.clone()), Fauna::new(self.fauna.clone()))
     }
 }
 

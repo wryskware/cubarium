@@ -155,7 +155,7 @@ fn step_until(sim: &mut Sim, max: u32, mut done: impl FnMut(&Sim) -> bool) -> bo
 
 /// Whether a colonist of bold `bold` (the fixture's amplitude) accepts danger `d` at normal dots.
 fn accepts(sim: &Sim, bold: f64, d: f64) -> bool {
-    let config = *sim.fauna().config();
+    let config = sim.fauna().config().clone();
     let mut body = *sim.fauna().view().animals.iter().find(|a| a.founder == Some(Founder::Colonist)).expect("a colonist");
     body.temperament = Temperament { bold, ..Temperament::NEUTRAL };
     let orders = &config.settlement.orders;

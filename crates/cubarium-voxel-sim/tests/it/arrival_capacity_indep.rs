@@ -118,7 +118,7 @@ fn arrival_day(cfg: FaunaConfig, step: f64, days: u32) -> Option<u32> {
 #[test]
 fn the_default_parameters_found_no_roster_lineage_and_at_founding_places_them() {
     let defaults = cubarium_voxel_sim::params::Params::defaults().fauna;
-    let (_, _, by, seeded_by) = found(defaults);
+    let (_, _, by, seeded_by) = found(defaults.clone());
     let mut at_cfg = defaults;
     at_cfg.founding.arrival.mode = cubarium_voxel_fauna::ArrivalMode::AtFounding;
     let (_, _, at, seeded_at) = found(at_cfg);
@@ -147,7 +147,7 @@ fn the_default_parameters_found_no_roster_lineage_and_at_founding_places_them() 
 #[test]
 fn a_plant_eater_arrives_once_a_share_of_the_days_growth_covers_its_groups_take() {
     let cfg = shredder_config(4, 0.2, 0.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let day = day_s(&world);
     let year = world.config().ecology_clocks().bio_year_s;
     let star = threshold(&cfg, 4, 0.2, day);
@@ -209,7 +209,7 @@ fn standing_leaf_that_does_not_grow_admits_no_plant_eater() {
 #[test]
 fn readiness_must_hold_for_the_sustain_time_and_a_failed_check_resets_the_wait() {
     let cfg = shredder_config(3, 0.2, 2.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let day = day_s(&world);
     let founded = fauna.arrivals().founded_s;
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day);
@@ -237,7 +237,7 @@ fn readiness_must_hold_for_the_sustain_time_and_a_failed_check_resets_the_wait()
 #[test]
 fn an_arrived_lineage_is_not_topped_up_and_without_rearrival_stays_gone() {
     let cfg = shredder_config(3, 0.2, 0.0, false);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day_s(&world));
     check_after_a_day(&mut world, &mut flora, &mut fauna, plenty);
     let n = bodies_of(&fauna, SHREDDER);
@@ -261,7 +261,7 @@ fn an_arrived_lineage_is_not_topped_up_and_without_rearrival_stays_gone() {
 #[test]
 fn with_rearrival_a_lineage_that_died_out_waits_and_passes_readiness_again() {
     let cfg = shredder_config(3, 0.2, 1.0, true);
-    let (mut world, mut flora, mut fauna, _) = found(cfg);
+    let (mut world, mut flora, mut fauna, _) = found(cfg.clone());
     let plenty = 10.0 * threshold(&cfg, 3, 0.2, day_s(&world));
     check_after_a_day(&mut world, &mut flora, &mut fauna, plenty);
     assert_eq!(bodies_of(&fauna, SHREDDER), 0, "sustain one day: not on the first ready check");
@@ -415,7 +415,7 @@ fn in_a_plain_run_checks_run_themselves_and_a_lineage_never_ready_stays_pending(
     let cfg = live_config();
     let hound = cfg.founder(Founder::Chorister);
     assert!(hound.hunter.as_ref().is_some_and(|h| h.prey[Founder::Browser.index()]), "fixture: the Veilhound hunts frondgrazers");
-    let mut sim = live_sim(cfg);
+    let mut sim = live_sim(cfg.clone());
     let clocks = sim.world().config().ecology_clocks();
     let b = arrival::budget(Founder::Browser, cfg.founder(Founder::Browser), &clocks, &cfg.founding.arrival);
     let birth_body = cfg.founder(Founder::Browser).core.birth_body;

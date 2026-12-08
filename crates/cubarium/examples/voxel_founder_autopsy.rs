@@ -312,7 +312,7 @@ fn main() {
         let seeded = habitat::seed_with_founder_counts(&mut world, &mut flora, &mut fauna, counts);
         (world, flora, fauna, seeded, label)
     };
-    let fauna_cfg = *fauna.config();
+    let fauna_cfg = fauna.config().clone();
     eprintln!("scene: {scene_label}; founder counts {counts:?}");
     eprintln!(
         "seeded: stands={} logs={} litter_tiles={} founders={:?}",

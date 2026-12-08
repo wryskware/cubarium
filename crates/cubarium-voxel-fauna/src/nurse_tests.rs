@@ -123,9 +123,9 @@ fn nurse(f: &mut Fauna, w: &World) {
 #[test]
 fn a_dependent_young_in_reach_gains_what_its_mother_loses_less_the_respired_share() {
     let (w, mut f, m, y) = pair(|_| {}, 0.2, 10.0);
-    let (m0, y0, l0) = (animal(&f, m), animal(&f, y), f.ledger);
+    let (m0, y0, l0) = (animal(&f, m), animal(&f, y), **f.ledger);
     nurse(&mut f, &w);
-    let (m1, y1, l1) = (animal(&f, m), animal(&f, y), f.ledger);
+    let (m1, y1, l1) = (animal(&f, m), animal(&f, y), **f.ledger);
     let given = m0.reserve - m1.reserve;
     let received = y1.reserve - y0.reserve;
     assert!(given > 0.0 && received > 0.0, "she loses reserve ({given}) and it gains ({received})");
@@ -360,9 +360,9 @@ fn a_mother_still_nursed_passes_on_what_she_takes_in_a_tick_later() {
     assert!(g < m && m < c, "fixture: ids in generation order");
     assert!(animal(&f, m).reserve <= FLOOR * cap(&f, m), "fixture: M starts at her floor");
     assert!(crate::nurse::dependent(&f, f.animals().iter().position(|a| a.id == m).unwrap()), "fixture: M is still nursed");
-    let (g0, m0, c0, l0) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    let (g0, m0, c0, l0) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, **f.ledger);
     nurse(&mut f, &w);
-    let (g1, m1, c1, l1) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, f.ledger);
+    let (g1, m1, c1, l1) = (animal(&f, g).reserve, animal(&f, m).reserve, animal(&f, c).reserve, **f.ledger);
     let given = g0 - g1;
     assert!(given > 0.0, "G nurses M ({given})");
     assert_eq!(c1, c0, "C gets nothing the tick M is at her floor and receives from G");

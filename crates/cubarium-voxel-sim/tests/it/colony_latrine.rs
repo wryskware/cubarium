@@ -394,7 +394,7 @@ fn daily_due_backs_up_from_the_deadline() {
     let mut a = body(&sim, me);
     a.bowel.mineral = 0.01;
     a.bowel_since = 1000;
-    let mut config = *sim.fauna().config();
+    let mut config = sim.fauna().config().clone();
     config.settlement.latrine.urgent_after_s = 2.0; // game seconds
     config.settlement.latrine.hold_s = 3.0; // game seconds
     let day_s = 10.0; // game seconds

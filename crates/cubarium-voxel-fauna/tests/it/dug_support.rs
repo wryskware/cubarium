@@ -53,7 +53,7 @@ fn set(w: &mut World, x: u32, ys: impl IntoIterator<Item = u32>, z: u32, m: Mate
 
 /// The layer without controllers (the document carries none), its config put back on.
 fn bare(fauna: Fauna) -> Fauna {
-    let config = *fauna.config();
+    let config = fauna.config().clone();
     let doc = serde_json::to_value(&fauna).expect("the layer as a document");
     let mut fauna: Fauna = serde_json::from_value(doc).expect("the document reads");
     *fauna.config_mut() = config;

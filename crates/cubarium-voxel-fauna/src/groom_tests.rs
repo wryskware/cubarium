@@ -206,11 +206,11 @@ fn grooming_rejects_other_lineages_and_self() {
         if self_host {
             animal_mut(&mut fauna, r).attached = Some(Attachment { host: a });
         }
-        let before = fauna.ledger;
+        let before = **fauna.ledger;
         let n = duration(&fauna);
         advance(&world, &mut flora, &mut fauna, 2 * n);
         assert!(fauna.view().animal(r).is_some());
-        assert_eq!(fauna.ledger, before);
+        assert_eq!(**fauna.ledger, before);
     }
 }
 
@@ -321,10 +321,10 @@ fn grooming_off_and_inapplicable_tables_leave_the_step_unchanged() {
     // RS-SEAMS: a counted lineage (the rimling) never has a body.
     for f in Founder::ALL.into_iter().filter(|f| *f != SP && *f != Founder::Colony && !on.config.founder(*f).counted()) {
         let (w, mut fl, mut fauna, _, _, r) = scene(f, f, true);
-        let before = fauna.ledger;
+        let before = **fauna.ledger;
         advance(&w, &mut fl, &mut fauna, 20);
         assert!(fauna.view().animal(r).is_some());
-        assert_eq!(fauna.ledger, before);
+        assert_eq!(**fauna.ledger, before);
     }
     let (w, mut fl, mut fauna, _, _, r) = scene(SP, SP, false);
     advance(&w, &mut fl, &mut fauna, 20);

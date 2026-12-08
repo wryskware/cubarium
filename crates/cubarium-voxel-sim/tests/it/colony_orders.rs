@@ -59,7 +59,7 @@ fn colony_sim(at: &[(u32, u32)], k: SettlementConfig) -> (Sim, Vec<u64>) {
     let world = flat_world(32);
     let flora = Flora::new(FloraConfig::default());
     let config = FaunaConfig { settlement: k, ..FaunaConfig::default() };
-    let mut fauna = Fauna::new(config);
+    let mut fauna = Fauna::new(config.clone());
     let mut ids = Vec::new();
     for &(x, z) in at {
         let spec = BodySpec { fullness: Some(1.0), ..BodySpec::default() };

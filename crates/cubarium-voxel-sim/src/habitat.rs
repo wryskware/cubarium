@@ -4274,7 +4274,7 @@ mod tests {
         let stock = food.values().map(|f| f.stock).sum::<f64>();
         assert!(stock > 0.0, "the fixture holds edible stock");
         let upkeep = founding_upkeep_per_hour(phys);
-        let mut cfg = *fauna.config();
+        let mut cfg = fauna.config().clone();
         cfg.founding.reference_land_m2 = 0.0;
         cfg.founding.accept_founder_hours = if upkeep > 0.0 { stock / (2.0 * 4.0 * upkeep) } else { 1.0 };
         fauna = Fauna::new(at_founding(cfg));

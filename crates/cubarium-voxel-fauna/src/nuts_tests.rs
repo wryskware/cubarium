@@ -245,7 +245,7 @@ fn a_nut_bite_moves_the_mineral_share_and_its_energy_from_the_stand_into_the_eat
     assert_eq!(perched_on(&f, id), Some(site), "fixture: perched on the crown");
     let sc = flora.config().species(Plant::Vaulttree).clone();
     let s0 = *flora.view().stand_at(site).expect("the stand");
-    let l0 = f.ledger;
+    let l0 = **f.ledger;
     first_bite(&mut f, &w, &mut flora, 400);
     let s1 = *flora.view().stand_at(site).expect("the stand");
     let took = s0.fruit - s1.fruit;

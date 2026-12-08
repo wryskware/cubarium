@@ -53,7 +53,7 @@ fn apply_one(prepared: &mut Prepared, assignment: &str) -> Result<(String, Value
             let loaded = Params::over_loaded(
                 prepared.world.config().clone(),
                 prepared.flora.config(),
-                *prepared.fauna.config(),
+                prepared.fauna.config().clone(),
                 &[assignment.to_string()],
             ).map_err(anyhow::Error::msg)?;
             if root == "flora" {

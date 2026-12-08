@@ -302,7 +302,7 @@ fn a_heuristic_walker_in_the_world_stops_and_goes() {
         fauna.step_with(&world, &mut flora, 1);
         held.push(animal(&fauna, id).founder_state.held.forward);
     }
-    let l = fauna.ledger;
+    let l = **fauna.ledger;
     assert!(l.paced_ticks_by_founder[GRAZER.index()] > 0, "its search is paced");
     assert!(l.paused_ticks_by_founder[GRAZER.index()] > 0, "and it pauses");
     let mut moving: Vec<i64> = held.iter().filter(|&&f| f > 0.0).map(|f| (f * 1e6).round() as i64).collect();
