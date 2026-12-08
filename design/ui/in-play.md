@@ -7,14 +7,14 @@ decision_refs: []
 # The interface in play
 
 Wrysk's calls on how the game is played through the interface: the top bar, the weather readout, picking and
-the camera, moved from `design/direction.md`. Each is a leaning unless it says otherwise. The look of every
-screen is D-0006, in `design/ui/design-language.md`.
+the camera, moved from `design/direction.md`. Each is a leaning unless it says otherwise. The look of the
+app's screens is D-0006, in `design/ui/design-language.md`.
 
 - **A top bar shows with every world** (a leaning, Wrysk 2026-12-07), at the top right, whether or not the world
   has colonists (the colony HUD, which holds the clock, shows only with colonists). It holds the sim speed
   controls, the time of day, and other facts such as the season, to the extent the game has them. The speeds are
-  1x, 2x and 3x. Until the colony senses weather (below), the player's bar shows the day, the time and the speed,
-  and the season and weather sit behind the dev switch. The wording, the icons and which facts sit in the bar
+  1x, 2x and 3x (Wrysk's pick). Until the colony has sensed them (see below), the player's bar shows the day, the
+  time and the speed; the season and weather sit behind the dev switch. The wording, the icons and which facts sit in the bar
   are still Wrysk's to pick.
 - **The dev panel shows the sim's tick speed and its ms** (the same leaning). A dev setting probably shows the
   full season and weather, in place of the limited information the colony has sensed.
@@ -30,7 +30,7 @@ screen is D-0006, in `design/ui/design-language.md`.
   - Panning: "panning should feel 1:1 with the mouse movement at all zoom levels", by drag and by the movement
     keys. The movement keys' panning needs no other adjustment.
   - The orbit (free) camera is always the world default. The fixed camera is a setting, not a key: the checkbox
-    "Lock the view", with a note that it is for ambient mode. The settings' other checkbox words: "Show the zoom
+    "Lock the view", perhaps with a note that it is for ambient mode. The settings' other checkbox words: "Show the zoom
     scope", "Use fine models".
   - The camera's focus is kept on the ground, so the wheel zooms toward what is seen.
   - A wrapping world opens on a closer view, so the opening view does not show the world twice.
