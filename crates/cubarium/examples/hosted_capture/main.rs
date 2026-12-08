@@ -216,6 +216,10 @@ struct Args {
     /// standing water), then exit; no GPU. For framing a camera on a stand by the water.
     #[arg(long)]
     stand_sites: Option<String>,
+    /// NEAREST-COPY: load the save's terrain and plants with no animals (an empty animal
+    /// layer): a save whose animals' schema this build refuses still shows its land and plants.
+    #[arg(long)]
+    no_fauna: bool,
     /// NIGHT-LIGHT: after the cameras, the night previews ([`night`]): four views at 45
     /// degrees, each at every level of the night's sky light, `OUT/frames/<view>-<level>.png`.
     /// Pair it with `--light midnight` (deep night); `--cameras far` keeps the named
@@ -327,6 +331,23 @@ struct Args {
     /// beside the middle of the picture, where the opening view's landform stands).
     #[arg(long, default_value_t = 22.0, allow_negative_numbers = true)]
     cloud_sheet_sun_off: f32,
+}
+
+/// NEAREST-COPY: a save's newest `world-N.voxel` and its `flora-N.bin`, with an empty animal
+/// layer (`--no-fauna`): no schema check of the animals, which are not read.
+fn load_without_fauna(dir: &Path) -> Result<(World, Flora, Fauna)> {
+    let tick = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("world-")?.strip_suffix(".voxel")?.parse::<u64>().ok())
+        .max()
+        .with_context(|| format!("no world-N.voxel in {}", dir.display()))?;
+    let read = |name: String| -> Result<Vec<u8>> {
+        let bytes = std::fs::read(dir.join(&name)).with_context(|| name.clone())?;
+        Ok(cubarium_voxel::savefile::decompress(&bytes)?.into_owned())
+    };
+    let world = World::load(&read(format!("world-{tick}.voxel"))?)?;
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read(format!("flora-{tick}.bin"))?, &world)?;
+    Ok((world, flora, Fauna::new(cubarium_voxel_fauna::FaunaConfig::default())))
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -985,7 +1006,7 @@ fn main() -> Result<()> {
         return found(&args, &root);
     }
     let save = args.save.as_ref().context("--save DIR is required")?;
-    let (mut world, flora, fauna) = load(save)?;
+    let (mut world, flora, fauna) = if args.no_fauna { load_without_fauna(save)? } else { load(save)? };
     if let Some(name) = &args.stand_sites {
         let view = world.view();
         let (w, d) = (i64::from(view.config.width), i64::from(view.config.depth));
