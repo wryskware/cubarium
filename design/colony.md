@@ -167,6 +167,11 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
   - the dry season made harder or easier by what the colony took from the world (felling too many trees,
     hunting out the grazers, killing off the Veilhounds), and
   - a short list of staged goals leading up to it.
+- **The first dry season is a gate the player must prepare for: everything comes to the water.** Once animals
+  must drink, the lake is the only water left, so prey gathers at its edge and the Veilhound pack drinks there
+  too; fruit stops as the rain thins. The cistern is safe water in camp, the food store covers the missing
+  fruit, and the spear is for the gathered prey. The pressure comes from the world, not from a meter. Beside a
+  full lake the water itself never runs short, so the cistern's goal is not worded as running out.
 - **The goals**, each shown once the one before is done (the list works for now):
   1. build a store and a cistern;
   2. build a grill;
