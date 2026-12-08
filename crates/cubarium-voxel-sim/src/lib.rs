@@ -535,6 +535,8 @@ impl Sim {
         // GPU-WATER-D: the water backend's state (empty until `water_backend = "gpu"` asks).
         ecs.init_resource::<WaterBackendState>();
         ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
+        // A restored world can open paused, before the colony's first Commit.
+        cubarium_voxel_colony::marks::publish(ecs, &world.view());
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);

@@ -304,7 +304,7 @@ fn a_saved_three_by_three_grill_loads_and_cooks_its_order() {
 
     let mut loaded = reload(&sim);
     assert_eq!(building(&loaded, grill).cells, ring);
-    let marks = colony::marks::of(loaded.fauna().ecs(), &loaded.world().view());
+    let marks = loaded.colony_marks();
     let standing = marks.standing.iter().find(|m| m.id == grill).unwrap();
     assert_eq!(standing.kind, colony::marks::StandingKind::Grill);
     assert!(standing.built);
