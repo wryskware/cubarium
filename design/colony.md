@@ -138,8 +138,8 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 - **A filter may be required** (a "might"): a component installed in the cistern and replaced periodically, with
   a stock of filters from the ship until the colony has the crafting tech to make them.
 - Open: whether a filter is required, what an unfiltered or spent-filter cistern does, how long a filter lasts,
-  how many the ship brings, what the cistern's walls are made of, and how water travels from a collector to
-  the cistern (to be settled before any collector).
+  how many the ship brings, and how water travels from a collector to the cistern (to be settled before any
+  collector).
 - **Wells** are separate from cisterns (pinned, not in the demo).
   - A well reaches the water table, and might be built outside camp, on lower ground. The colony has no fixed
     starting place, so where a well works is a property of the whole map.
@@ -243,7 +243,7 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
   motif: the game rewards watching the world" (to move to `design/game-pillars.md`).
 - How the dry season arrives: `design/direction.md`, "The dry season is not announced; rain thins into it, on
   three time scales" (to move to `design/weather-and-year.md`).
-- The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, maybe bellwings too):
+- The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, and the bellwings too):
   `design/rimling-bird-bellwing-2026-12-03.md`, and `design/direction.md`, "Pest review, first answers" (to
   move to that document).
 - The party-mode idea: `design/direction.md`, "Colonist party mode" (to move to `design/backlog.md`).
