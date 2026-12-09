@@ -327,6 +327,7 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
     // The walkers cross the view: 5 s of scene, looped by the clock.
     let ticks = ticks(f, 5.0);
     let mut base = 100_000u64;
+    let mut last: Option<(String, cubarium_gpu::wgpu_backend::memory::MemoryReport)> = None;
     for arm in ["off", "on", "off", "on"] {
         set_arm(sink, cfg, arm)?;
         warm(sink, f, base, run)?;
@@ -351,6 +352,24 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
             gpu.len(), size.0, size.1, pct(&mut gpu.clone(), 0.5), pct(&mut gpu, 0.95), pct(&mut figures, 0.5), pct(&mut wall, 0.5),
             st.map(|s| s.instances), pct(&mut faces, 0.5), st.map(|s| s.model_bytes), sink.fine_buffer_bytes(), sink.device_bytes(), levels(sink, f)
         ));
+        // What the device holds, by label, and what changed from the arm before (over 1 MiB).
+        if let Some(now) = sink.memory_report() {
+            run.note(format!("memory {arm}:\n{}", now.table(12)));
+            if let Some((was_arm, was)) = &last {
+                let mut labels: Vec<&str> = now.labels.iter().chain(&was.labels).map(|l| l.label.as_str()).collect();
+                labels.sort_unstable();
+                labels.dedup();
+                let mut rows: Vec<(i64, String)> = labels
+                    .iter()
+                    .map(|&l| (now.bytes_of(l) as i64 - was.bytes_of(l) as i64, format!("{l} ({}x, was {}x)", now.count_of(l), was.count_of(l))))
+                    .filter(|(d, _)| d.unsigned_abs() > 1 << 20)
+                    .collect();
+                rows.sort_by_key(|r| -r.0.abs());
+                let lines: Vec<String> = rows.iter().map(|(d, l)| format!("{:>+10.1} MiB  {l}", *d as f64 / 1048576.0)).collect();
+                run.note(format!("memory {was_arm} -> {arm}: {:+.1} MiB allocated\n{}", (now.allocated as i64 - was.allocated as i64) as f64 / 1048576.0, lines.join("\n")));
+            }
+            last = Some((arm.to_string(), now));
+        }
     }
     Ok(())
 }
