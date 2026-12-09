@@ -138,3 +138,39 @@ fn a_dormant_rootstock_draws_nothing_and_draws_again_when_it_sprouts() {
         assert!(!draw(Stand { cured: false, ..dormant }).is_empty(), "sprouted, it draws, incremental {incremental}");
     }
 }
+
+/// REED-ROOTSTOCK, independent pass: a dormant rootstock is hidden for being dormant, not
+/// for being leafless (one that kept some of its shoots' foliage still draws nothing), and
+/// a dormant stand of a species without a rootstock draws as before — the same reed with
+/// its rootstock switched off, and another species.
+#[test]
+fn only_a_rootstock_hides_when_dormant_whatever_foliage_it_kept() {
+    let world = world();
+    let reed = Species::Siphonreed;
+    let frond = Species::Umbrellafrond;
+    let mut with = FloraConfig::default();
+    with.species_mut(reed).cure_shed = 0.5;
+    assert!(with.species(reed).rootstock_after_s > 0.0, "fixture: the reed has a rootstock");
+    assert_eq!(with.species(frond).rootstock_after_s, 0.0, "fixture: the frond has none");
+    let mut without = with.clone();
+    without.species_mut(reed).rootstock_after_s = 0.0;
+    for (config, rootstock) in [(with, true), (without, false)] {
+        let mut flora = Flora::new(config.clone());
+        for (x, sp) in [(7, reed), (20, frond)] {
+            let wood = config.species(sp).wood_max;
+            assert!(flora.apply(&world, Command::Seed { x, z: 1, species: sp, wood }));
+        }
+        let green = |sp: Species| *flora.view().stands.iter().find(|s| s.species == sp).expect("seeded");
+        let (r, f) = (green(reed), green(frond));
+        let half = Stand { cured: true, foliage: 0.5 * r.foliage, ..r };
+        for incremental in [false, true] {
+            let mut stands = Stands::empty(32, 16, 4);
+            stands.set_incremental(incremental);
+            let mut draw = |s: Stand| drawn(&mut stands, &world, &flora, None, s);
+            assert!(!draw(r).is_empty(), "the green reed draws, rootstock {rootstock}");
+            assert_eq!(draw(half).is_empty(), rootstock, "a dormant reed that kept half its foliage, rootstock {rootstock}, incremental {incremental}");
+            assert!(!draw(Stand { cured: false, ..half }).is_empty(), "awake again it draws, incremental {incremental}");
+            assert!(!draw(Stand { cured: true, ..f }).is_empty(), "a dormant frond draws as before, incremental {incremental}");
+        }
+    }
+}
