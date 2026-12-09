@@ -22,8 +22,8 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   bodies are the base (Wrysk 2026-12-08: "still terrible but lets move on"; /build/scratch/BODY-ART/round-4/);
   skin: option C, five tones c8a797 b28f7b 9b7760 7d5942 5b3e30 with regional colour and per-voxel variation
   (Wrysk 2026-12-08; /build/scratch/SKIN-TONE/). Drawn in the game since ef97ac96b (plan step 2, BODY-DRAW):
-  the two bodies with stand-in heads, 1.00 m, rest and walk, behind render.fine.colonist_bodies (off; asked
-  Wrysk whether to switch on). Next in the plan: FIT-LOOK (clothes generated over the bodies). Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
+  the two bodies with stand-in heads, 1.00 m, rest and walk; on by default since 02cbdaca6 (Wrysk 2026-12-08;
+  render.fine.colonist_bodies false keeps the old figure). Next in the plan: FIT-LOOK (clothes generated over the bodies). Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
   better face is still open. Detail: design/colonist-pieces-plan-2026-12-07.md (all eight choices answered); row 31.
 
 ## Planned
