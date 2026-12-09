@@ -6,9 +6,9 @@ onto other bodies; made here on the woman and the heavy body, it is the hand-fit
 Colours and shapes are from art/gen/runs/colonist-look-2026-12-07/r4/cartographer-m-*.png (round 4): a cream knit
 shirt, grey-brown trousers with a turned cuff at the ankle, a teal coat to the knee, open at the front, with a cream
 stand-up collar, cream front edges, cream hem band and cream sleeve cuffs; and his boots (Wrysk 2026-12-09, card
-20261209-jzg24 C): dark plum, a chunky sole with orange caps at toe and heel, a cream vamp with plum lace bars and a
-plum toe, a cream band round the ankle, a strap with an orange buckle at the front, an orange-brown top, worn under
-the trouser cuffs. Left out (later packages): the scarf, straps, pouches, gloves, goggles and held things, and the
+20261209-jzg24 C): dark plum, a chunky sole with orange caps at toe and heel, cream lace bars across the vamp, a
+cream band round the ankle, a strap with an orange buckle at the front, an orange-brown top, worn under the trouser
+cuffs. Left out (later packages): the scarf, straps, pouches, gloves, goggles and held things, and the
 coat's shoulder patches.
 
 How the boots meet the ground: the sole is one row of cells under the foot (y = -1), sunk into the ground. The rig and
@@ -145,7 +145,7 @@ def shells(body, layers):
 def boots(body, layers, lm, P, bn):
     """The boots, a shell over each foot and the ankle up under the trousers' cuff. Heights in rows over the ground
     (the body's scale): the sole rows 0 to 2 and the one row under the foot, orange at the toe's last 5 cells and the
-    heel's first 4; above it plum, the vamp in front of the ankle cream with two plum lace bars and a plum toe; a cream
+    heel's first 4; above it plum, with two cream lace bars 2 cells wide across the vamp in front of the ankle; a cream
     band at rows 10 and 11, the strap at rows 13 to 16 with an orange buckle 5 cells wide at the front, and the
     orange-brown top from row 18 (hidden under the cuff above row 21)."""
     x, y, z = P.T
@@ -167,10 +167,8 @@ def boots(body, layers, lm, P, bn):
         rel = (x - heel) / body.scale                # cells from the heel
         tip = (toe - x) / body.scale                 # cells from the toe
         m = np.full(len(P), M['boot'], np.uint8)
-        vamp = (x > front + 1) & (h >= 3)
-        m[vamp] = M['boot-cream']
-        lace = vamp & np.isin(np.floor((x - front) / body.scale).astype(int), [6, 7, 11, 12])
-        m[lace | (vamp & (tip < 4))] = M['boot']
+        vamp = (x > front + 1) & (h >= 3) & (tip >= 4)
+        m[vamp & np.isin(np.floor((x - front) / body.scale).astype(int), [4, 5, 9, 10])] = M['boot-cream']
         m[(h >= 10) & (h < 12)] = M['boot-cream']
         strap = (h >= 13) & (h < 17)
         m[strap] = M['boot-strap']
