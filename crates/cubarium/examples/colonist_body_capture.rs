@@ -21,8 +21,13 @@
 //! - `stills OUT`: per arm, the frame at 1.5 s at four zooms, 16, 32, 64 and 128 voxels across
 //!   (2, 4, 8 and 16 m), 1280 x 720: `OUT/<arm>-<across>.png`.
 //! - `timing OUT`: per arm, twice, off on off on, 240 frames of the scene at 3840 x 2160 at 64
-//!   voxels across, after 60 settling frames: the GPU frame's and the fine pass's milliseconds
-//!   (median, 95th percentile), the fine pass's faces and bytes and the device's allocation.
+//!   voxels across, after the scene's start held for 9 s (past layer B's release after the
+//!   warm-up's level change) and 60 settling frames: the GPU frame's and the fine pass's
+//!   milliseconds (median, 95th percentile), the fine pass's faces and bytes, the device's
+//!   allocation by label and what changed between arms, and a frame trace of the fine pass's
+//!   fading and layer B's size.
+//!   And `OUT/on-close.png`: the two standing (a man and a woman, facing the camera) at the
+//!   closest zoom, aimed at their chests, at 0.5 s.
 //! - `smoke OUT`: the `on` stills at 320 x 180.
 //!
 //! `OUT/log.txt` says which colonist is which, the fine level each was drawn at, and the
@@ -56,6 +61,11 @@ const ZOOMS: [f32; 4] = [16.0, 32.0, 64.0, 128.0];
 /// The timing's zoom: voxels across.
 const TIMING_ACROSS: f32 = 64.0;
 const SWAP: f64 = 1.0;
+/// The timing's hold before its scene, seconds (BODY-DRAW-2: past layer B's release).
+const HOLD_S: f64 = 9.0;
+/// The close still: its moment, and how far above the group's aim it looks (world voxels).
+const CLOSE_S: f64 = 0.5;
+const CLOSE_RISE: f32 = 2.0;
 
 struct Run {
     out: PathBuf,
@@ -234,16 +244,16 @@ fn stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, f: &Fixture, animals: &[Anim
     }
 }
 
-/// Plays `ticks` from scene time `from_s` for `seconds` at `across` voxels, the camera on the
-/// group, calling `each` with every frame; `clock` is (presenter seconds, tick base, last
+/// Plays `ticks` from scene time `from_s` for `seconds` at `across` voxels, the camera on
+/// `centre` (world voxels), calling `each` with every frame; `clock` is (presenter seconds, tick base, last
 /// tick staged), so ticks keep increasing across plays.
 #[allow(clippy::too_many_arguments)]
 fn play<T: SinkTarget>(
-    sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], from_s: f64, seconds: f64, across: f32, size: (u32, u32), film0: Instant,
+    sink: &mut VoxelGpuSink<T>, f: &Fixture, ticks: &[Vec<Animal>], from_s: f64, seconds: f64, across: f32, centre: [f32; 3], size: (u32, u32), film0: Instant,
     clock: &mut (f64, u64, Option<u64>), mut each: impl FnMut(&free_cam::FreeFrame, &VoxelGpuSink<T>),
 ) -> Result<free_cam::FreeFrame> {
     let frames = (seconds * f64::from(FPS)).round().max(1.0) as usize;
-    let view: CoreView = CoreCamera::framing(f.centre, YAW, PITCH, free_cam::FOV_Y_DEG, across, size).view(size);
+    let view: CoreView = CoreCamera::framing(centre, YAW, PITCH, free_cam::FOV_Y_DEG, across, size).view(size);
     let mut last = None;
     for i in 0..frames {
         let local = from_s + i as f64 / f64::from(FPS);
@@ -307,11 +317,22 @@ fn stills(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ar
         base += 100;
         for across in ZOOMS {
             let mut clock = (0.0, base, None);
-            let fr = play(sink, f, &ticks, 0.0, STILL_S, across, size, Instant::now(), &mut clock, |_, _| {})?;
+            let fr = play(sink, f, &ticks, 0.0, STILL_S, across, f.centre, size, Instant::now(), &mut clock, |_, _| {})?;
             base += ticks.len() as u64 + 10;
             let name = format!("{arm}-{across:.0}.png");
             cubarium_gpu::target::write_png(&run.out.join(&name), size.0, size.1, &fr.rgba)?;
             run.note(format!("{name}: fine levels (walker A, walker B, stander A, stander B) {:?}; fine instances {:?}", levels(sink, f), sink.fine_stats().map(|s| s.instances)));
+        }
+        // The two standing (a man and a woman) facing the camera, close: the closest zoom on
+        // them at chest height, at 0.5 s (the walkers still well off to the sides).
+        if arm == "on" {
+            let mut clock = (0.0, base, None);
+            let at = [f.centre[0], f.centre[1] + CLOSE_RISE, f.centre[2]];
+            let fr = play(sink, f, &ticks, 0.0, CLOSE_S, ZOOMS[0], at, size, Instant::now(), &mut clock, |_, _| {})?;
+            base += ticks.len() as u64 + 10;
+            let name = format!("{arm}-close.png");
+            cubarium_gpu::target::write_png(&run.out.join(&name), size.0, size.1, &fr.rgba)?;
+            run.note(format!("{name}: {} across on the standers, fine levels (walker A, walker B, stander A, stander B) {:?}", ZOOMS[0], levels(sink, f)));
         }
     }
     Ok(())
@@ -347,9 +368,15 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
             }
             frame_no += 1;
         };
-        play(sink, f, &ticks, 0.0, 1.0, TIMING_ACROSS, size, Instant::now(), &mut clock, |_, s| watch(s))?;
+        // BODY-DRAW-2: first the scene held at its start for `HOLD_S` at the timing's size: the
+        // jump from the warm-up's tiny view makes the fine bodies change level, and that
+        // cross-fade takes the animals' layer B at full screen (the planner's rect covers the
+        // fading bodies' spheres with a 2 m margin), which the planner keeps for two quiet
+        // windows (2 x 240 frames). Held past that, the memory read is the steady state's.
+        play(sink, f, &ticks[..2], 0.0, HOLD_S, TIMING_ACROSS, f.centre, size, Instant::now(), &mut clock, |_, s| watch(s))?;
+        play(sink, f, &ticks, 0.0, 1.0, TIMING_ACROSS, f.centre, size, Instant::now(), &mut clock, |_, s| watch(s))?;
         let (mut gpu, mut figures, mut faces, mut wall) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        play(sink, f, &ticks, 1.0, 4.0, TIMING_ACROSS, size, Instant::now(), &mut clock, |fr, s| {
+        play(sink, f, &ticks, 1.0, 4.0, TIMING_ACROSS, f.centre, size, Instant::now(), &mut clock, |fr, s| {
             watch(s);
             if let Some(t) = fr.times {
                 gpu.push(t.frame());
@@ -367,7 +394,7 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
             gpu.len(), size.0, size.1, pct(&mut gpu.clone(), 0.5), pct(&mut gpu, 0.95), pct(&mut figures, 0.5), pct(&mut wall, 0.5),
             st.map(|s| s.instances), pct(&mut faces, 0.5), st.map(|s| s.model_bytes), sink.fine_buffer_bytes(), sink.device_bytes(), levels(sink, f)
         ));
-        run.note(format!("trace {arm} (60 settling frames, then the timed 240):\n{}", trace.join("\n")));
+        run.note(format!("trace {arm} ({:.0} frames held, 60 settling, then the timed 240):\n{}", HOLD_S * f64::from(FPS), trace.join("\n")));
         // What the device holds, by label, and what changed from the arm before (over 1 MiB).
         if let Some(now) = sink.memory_report() {
             run.note(format!("memory {arm}:\n{}", now.table(12)));
