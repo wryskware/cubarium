@@ -322,7 +322,17 @@ pub struct FreeRig {
     /// drawn under (the frame shown's; [`Self::bend`] is only a gesture's); `None`: no limit.
     /// Set by the app each frame, taken on each framed frame ([`Self::advance_framed`]).
     pub cloud_floor: Option<(f32, Bend)>,
+    /// DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): the camera is flown like a first-person
+    /// drone. A turn, dragged or keyed, pivots on the eye, so the view turns in place and the
+    /// eye stays put ([`Self::drone_turn`]); the keys fly the eye ([`Self::drone_fly`]); the
+    /// focus is held [`DRONE_REACH`] ahead of the eye. Perspective and unlocked only.
+    pub drone: bool,
 }
+
+/// DRONE: how far ahead of the eye the focus is held while flying, voxels. Short, so the
+/// focus (which the bend, the haze and the torus's zoom limit are measured from) stays with
+/// the drone and never reaches past a world's limit.
+pub const DRONE_REACH: f32 = 48.0;
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
 /// asked focus's lap); `None` when the press found no point (its ray never comes down to the
@@ -361,6 +371,88 @@ impl FreeRig {
             drawn: None,
             bend: Bend::default(),
             cloud_floor: None,
+            drone: false,
+        }
+    }
+
+    /// DRONE: fly the camera like a drone (`true`) or orbit it as ever (`false`). Turned on,
+    /// each camera keeps its eye and its look and brings its focus in to [`DRONE_REACH`] ahead
+    /// of the eye (a nearer one stays), so the picture does not move. Refused (returns
+    /// `false`) while locked or orthographic.
+    pub fn set_drone(&mut self, on: bool) -> bool {
+        if on && (self.lock.is_some() || !matches!(self.target.projection, Projection::Perspective { .. })) {
+            return false;
+        }
+        if on == self.drone {
+            return true;
+        }
+        self.drone = on;
+        self.pivot = None;
+        self.pan = None;
+        if on {
+            let was = self.current;
+            for cam in [&mut self.target, &mut self.current] {
+                if cam.zoom > DRONE_REACH {
+                    let (eye, f) = (cam.eye(), cam.basis().0);
+                    cam.zoom = DRONE_REACH;
+                    cam.focus = std::array::from_fn(|i| eye[i] + f[i] * DRONE_REACH);
+                }
+            }
+            // CAM-COLLIDE: the clearance's offset still applies to the camera it was drawn on.
+            if self.drawn == Some(was) {
+                self.drawn = Some(self.current);
+            }
+        } else {
+            // Back to the orbit camera: a look above its lowest tilt comes down to it, turning
+            // in place about the eye as the drone did.
+            let (eye, lowest) = (self.target.eye(), self.lowest());
+            if self.target.pitch_deg < lowest {
+                self.target.orbit_about_within(eye, 0.0, 0.0, lowest);
+                self.pivot = Some(Pivot { at: eye, held: false, world: eye });
+            }
+        }
+        true
+    }
+
+    /// DRONE: turn by `dyaw` and tilt by `dpitch` degrees about the asked eye: it stays where it
+    /// is and the view turns in place, up to [`PITCH_FLOOR`](cubarium_gpu::wgpu_backend::render_core::camera::PITCH_FLOOR)
+    /// above the horizon. The drawn camera eases about the same point, so it turns in place too.
+    /// `held`: a drag (kept until let go) rather than the keys' turn (let go once landed).
+    pub fn drone_turn(&mut self, dyaw: f32, dpitch: f32, held: bool) {
+        use cubarium_gpu::wgpu_backend::render_core::camera::PITCH_FLOOR;
+        let eye = self.target.eye();
+        self.target.orbit_about_within(eye, dyaw, dpitch, PITCH_FLOOR);
+        let held = held || self.pivot.is_some_and(|p| p.held);
+        self.pivot = Some(Pivot { at: eye, held, world: eye });
+    }
+
+    /// DRONE: fly the asked eye `right` (level, as the camera faces), `up` (straight up) and
+    /// `forward` (along the look) voxels. `clear` (CAM-COLLIDE's rule) keeps it out of the
+    /// terrain, sliding along what it meets; while clouds are drawn it rises no higher than
+    /// a voxel under their floor.
+    pub fn drone_fly(&mut self, right: f32, up: f32, forward: f32, clear: Option<&Clearance<'_>>) {
+        if ![right, up, forward].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let (f, r, _) = self.target.basis();
+        let from = self.target.eye();
+        let mut to: [f32; 3] = std::array::from_fn(|i| from[i] + r[i] * right + f[i] * forward);
+        to[1] += up;
+        if let Some((floor, _)) = self.cloud_floor {
+            to[1] = to[1].min((floor - 1.0).max(from[1]));
+        }
+        if let Some(c) = clear {
+            to = c.sweep(from, to);
+        }
+        let d: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+        for i in 0..3 {
+            self.target.focus[i] += d[i];
+        }
+        if let Some(p) = &mut self.pivot {
+            for i in 0..3 {
+                p.at[i] += d[i];
+                p.world[i] += d[i];
+            }
         }
     }
 
@@ -394,7 +486,9 @@ impl FreeRig {
     /// about the focus (the keys' turn). Locked, the camera keeps its side and tilt
     /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
-        if self.lock.is_none() {
+        if self.drone {
+            self.drone_turn(dyaw, dpitch, false);
+        } else if self.lock.is_none() {
             let lowest = self.lowest();
             self.target.orbit_within(dyaw, dpitch, lowest);
         }
@@ -416,6 +510,10 @@ impl FreeRig {
     /// DRAWN, voxels: HORIZON's bend lowers far land; `None`, sky: about the focus), taken on
     /// the lap nearest the asked focus. Locked: no orbit, no pivot.
     pub fn grab(&mut self, pivot: Option<[f32; 3]>, wraps: impl Into<Wraps>) {
+        if self.drone {
+            // DRONE: a drag turns about the eye ([`Self::drone_turn`]), never a point pressed on.
+            return;
+        }
         let wraps = wraps.into();
         let bend = self.bend.centred([self.target.focus[0], self.target.focus[2]]);
         self.pivot = pivot
@@ -451,6 +549,10 @@ impl FreeRig {
         if self.lock.is_some() {
             return;
         }
+        if self.drone {
+            self.drone_turn(dyaw, dpitch, true);
+            return;
+        }
         let lowest = self.lowest();
         match self.pivot() {
             Some(p) => {
@@ -483,6 +585,7 @@ impl FreeRig {
         match &mut self.lock {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
+                self.drone = false;
                 self.pivot = None;
                 self.set_perspective(false);
                 let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
@@ -893,7 +996,10 @@ impl FreeRig {
             None => need,
         };
         self.held = (height > base[1] + 1e-4).then_some(height);
-        let height = low_eye_floor(&eased).map_or(height, |floor| height.max(floor));
+        // HORIZON's floor keeps an orbit's eye from swinging down behind its focus; a drone's
+        // eye stays where it was flown, whatever it looks at (DRONE).
+        let floor = if self.drone { None } else { low_eye_floor(&eased) };
+        let height = floor.map_or(height, |floor| height.max(floor));
         let want = [offset[0] * (1.0 - k), offset[1] + (height - base[1] - offset[1]) * k, offset[2] * (1.0 - k)];
         let to = std::array::from_fn(|i| base[i] + want[i]);
         let at = rule.sweep(before.eye(), to);
@@ -906,6 +1012,9 @@ impl FreeRig {
     /// Draw in perspective (the FREE-CAM study's, at [`FOV_Y_DEG`]) or orthographic, the
     /// picture at the focus kept the same height.
     pub fn set_perspective(&mut self, perspective: bool) {
+        if !perspective {
+            self.set_drone(false);
+        }
         for c in [&mut self.target, &mut self.current] {
             let h = c.picture_height();
             let th = (FOV_Y_DEG.to_radians() * 0.5).tan();

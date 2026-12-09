@@ -117,6 +117,19 @@ const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
 const FREE_EDGE_PX := 6.0
+## DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): this key flies the free camera like a
+## first-person drone and back. Flying, a right or middle drag turns the view in place about
+## the eye (the pointer hidden and held while it drags), Q/E turn in place, WASD fly along the
+## look, Space and Ctrl fly straight up and down, Shift flies faster, and the wheel sets the
+## speed. Home goes back to the orbit camera's opening view.
+const DRONE_KEY := KEY_V
+## DRONE: flying speed, voxels a second: the start, the wheel's step per notch, the limits,
+## and what Shift multiplies it by.
+const DRONE_SPEED_START := 24.0
+const DRONE_SPEED_STEP := 1.25
+const DRONE_SPEED_MIN := 2.0
+const DRONE_SPEED_MAX := 800.0
+const DRONE_BOOST := 4.0
 ## A plain map-editor overview, steered through the normal free-camera controls.
 const MAP_YAW := 45.0
 const MAP_PITCH := 45.0
@@ -220,6 +233,11 @@ var frame_free := false
 ## down) rather than free ([method set_camera_locked]). CAM: free by default; the shell sets
 ## it from the Settings page's Fixed Camera.
 var camera_locked := false
+## DRONE: whether the free camera is flown like a drone ([constant DRONE_KEY]).
+var drone := false
+var drone_speed := DRONE_SPEED_START
+## DRONE: where a look drag was pressed: the pointer comes back there when it is let go.
+var _drone_look_at := Vector2(-1, -1)
 var _orbiting := false
 ## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
 ## drags, so the renderer can read the surface it turns about.
@@ -758,6 +776,7 @@ func show_view(view: Dictionary) -> void:
 
 func reset_framing() -> void:
 	_map_pending = not _map_info.is_empty()
+	drone = false
 	if free_camera and renderer != null:
 		renderer.free_reset()
 	stop_follow()
@@ -1119,6 +1138,8 @@ func _apply_motion() -> void:
 
 
 func follow(id: int) -> void:
+	if id >= 0:
+		set_drone(false)
 	following = id
 	if free_camera and renderer != null:
 		renderer.free_follow(id)
@@ -1153,10 +1174,30 @@ func free_only() -> bool:
 ## at the fixed view's elevation) or free it where it looks (the Settings page's Fixed Camera,
 ## through the shell). Kept for every world after.
 func set_camera_locked(on: bool) -> void:
+	if on:
+		set_drone(false)
 	camera_locked = on
 	_end_orbit()
 	if free_camera and renderer != null and renderer.has_method("free_set_locked"):
 		renderer.free_set_locked(on)
+
+
+## DRONE: fly the free camera like a drone (true) or orbit it as ever. Refused while locked,
+## orthographic or before the first free frame. Returns whether it is now as asked.
+func set_drone(on: bool) -> bool:
+	if on == drone:
+		return true
+	if not (free_camera and renderer != null and renderer.has_method("free_set_drone")):
+		return not on
+	if on and locked_view():
+		return false
+	_end_orbit()
+	if not renderer.free_set_drone(on):
+		return false
+	drone = on
+	if on:
+		stop_follow()
+	return true
 
 
 ## Whether the free camera is drawn locked: asked so, by a renderer that has the locked view.
@@ -1936,7 +1977,11 @@ func _gui_input(event: InputEvent) -> void:
 func _free_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
-		if event.alt_pressed:
+		if drone:
+			# DRONE: the wheel sets the flying speed.
+			drone_speed = clampf(drone_speed * pow(DRONE_SPEED_STEP, direction * maxf(event.factor, 1.0)),
+					DRONE_SPEED_MIN, DRONE_SPEED_MAX)
+		elif event.alt_pressed:
 			renderer.free_step_slice(int(direction))
 		else:
 			var factor := pow(ZOOM_WHEEL_STEP, -direction * maxf(event.factor, 1.0))
@@ -1959,8 +2004,12 @@ func _free_gui_input(event: InputEvent) -> void:
 		# Locked, the view keeps its side and tilt: no orbit.
 		if event.pressed and not locked_view():
 			_orbiting = true
-			# ORBIT-PIVOT: the drag turns about the surface under the press.
-			_orbit_at = _screen_to_picture(event.position)
+			# ORBIT-PIVOT: the drag turns about the surface under the press. DRONE: about the
+			# eye, with the pointer hidden and held so the look can turn as far as it likes.
+			_orbit_at = Vector2(-1, -1) if drone else _screen_to_picture(event.position)
+			if drone:
+				_drone_look_at = event.position
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			if renderer.has_method("free_orbit_begin"):
 				renderer.free_orbit_begin(_orbit_at)
 		else:
@@ -2024,6 +2073,10 @@ func wheel_gesture_held() -> bool:
 
 
 func _end_orbit() -> void:
+	if _drone_look_at.x >= 0.0:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		get_viewport().warp_mouse(get_global_transform_with_canvas() * _drone_look_at)
+		_drone_look_at = Vector2(-1, -1)
 	var was := _orbiting
 	_orbiting = false
 	_orbit_at = Vector2(-1, -1)
@@ -2102,6 +2155,13 @@ func _input_pan(delta: float) -> void:
 func _free_input_pan(delta: float) -> void:
 	if not _input_allowed():
 		return
+	if drone and renderer.has_method("free_drone") and not renderer.free_drone():
+		# A camera framed afresh (a new world) orbits again.
+		drone = false
+		_end_orbit()
+	if drone:
+		_drone_fly(delta)
+		return
 	var dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
 		dir.x -= 1.0
@@ -2137,6 +2197,38 @@ func _free_input_pan(delta: float) -> void:
 			turn -= 1.0
 		if Input.is_key_pressed(KEY_E):
 			turn += 1.0
+	if turn != 0.0:
+		renderer.free_orbit(turn * FREE_TURN_PER_S * delta, 0.0)
+
+
+## DRONE: the keys fly the eye: WASD (or the arrows, or the left stick) along the look and
+## sideways, Space and Ctrl straight up and down, Shift faster; Q/E turn in place.
+func _drone_fly(delta: float) -> void:
+	var dir := Vector3.ZERO
+	if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
+		dir.x -= 1.0
+	if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
+		dir.x += 1.0
+	if Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W):
+		dir.z += 1.0
+	if Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S):
+		dir.z -= 1.0
+	if Input.is_key_pressed(KEY_SPACE):
+		dir.y += 1.0
+	if Input.is_key_pressed(KEY_CTRL):
+		dir.y -= 1.0
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	if stick.length() > STICK_DEADZONE:
+		dir += Vector3(stick.x, 0.0, -stick.y)
+	if dir != Vector3.ZERO:
+		var step := drone_speed * delta * (DRONE_BOOST if Input.is_key_pressed(KEY_SHIFT) else 1.0)
+		var d := dir.limit_length(1.0) * step
+		renderer.free_fly(d.x, d.y, d.z)
+	var turn := 0.0
+	if Input.is_key_pressed(KEY_Q):
+		turn -= 1.0
+	if Input.is_key_pressed(KEY_E):
+		turn += 1.0
 	if turn != 0.0:
 		renderer.free_orbit(turn * FREE_TURN_PER_S * delta, 0.0)
 
@@ -2178,6 +2270,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if event.physical_keycode == KEY_HOME:
 		reset_framing()
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == DRONE_KEY and free_camera and renderer != null:
+		set_drone(not drone)
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode in [SIDE_PREV_KEY, SIDE_NEXT_KEY] and locked_view():
 		renderer.free_turn_side(-1 if event.physical_keycode == SIDE_PREV_KEY else 1)
