@@ -18,6 +18,13 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
+- Turf struggles on thin soil, so the stonecushion has its own niche. Wrysk 2026-12-08: "turf should not be
+  able to grow without like close to a voxel of soil". Plainly: springturf needs most of its root box to be soil
+  to start (a minimum soil share, the mirror of the stonecushion's maximum), and turf on a thin pocket browns
+  off and thins in dry spells. Evidence: on the rocky terrarium (main 9302ae962) about 300 turf stands sit on
+  thin soil on rock and the stonecushion stalls at 29 stands from minute ~100 to 336
+  (/build/scratch/STONECUSHION-2/summary-table.md, sites/save.txt). For the rebalance to build and tune.
+  Status: not started. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Stonecushion".
 - Bellwing numbers for the rebalance (a balance dial, not Wrysk's pick). The decline fix (7cabe525b: flight legs
   climb and descend; nectar booked) holds them: at world day 16 on the planned 512 world, 18 alive against 11
   before, 9 broods against 6, 8 fledged against 3, no floater starved (4 before); the peak was 23 at day 10, then
