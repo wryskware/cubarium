@@ -112,6 +112,7 @@ mod remains_world_contract;
 mod rs_seams_arrival_indep;
 mod rock_founding_indep;
 mod founder_shade_places_all;
+mod stonecushion_founding_indep;
 mod sight_push_workers;
 
 mod wild_drinking;
