@@ -6513,6 +6513,9 @@ mod runner_support_tests;
 #[cfg(test)]
 #[path = "rootstock_tests.rs"]
 mod rootstock_tests;
+#[cfg(test)]
+#[path = "rootstock_indep_tests.rs"]
+mod rootstock_indep_tests;
 
 #[cfg(test)]
 #[path = "gc_perf_drink_tests.rs"]
