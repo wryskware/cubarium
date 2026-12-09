@@ -461,6 +461,12 @@ struct LevelGpu {
     spans: [u32; 7],
     /// FINE-DIRS: its box, voxels (what an entry's directions are told from).
     dims: [u32; 3],
+    /// QUAD-MERGE: its first quad word in the face buffer counted in words (two a face slot,
+    /// after its faces), its quads (0: none) and where each direction's start, from
+    /// `quad_first` ([`fine::quad_spans`]).
+    quad_first: u32,
+    quads: u32,
+    quad_spans: [u32; 7],
 }
 
 struct ModelGpu {
@@ -594,6 +600,9 @@ struct Draw {
     b: bool,
     /// FINE-PLANTS-3: a grown plant's, drawn into the plant pass's layer (never A or B).
     plant: bool,
+    /// QUAD-MERGE: a grown plant's level drawn from its quads: `first_face`, `faces` and
+    /// `spans` count quad words ([`LevelGpu::quad_first`]).
+    quads: bool,
     first_face: u32,
     faces: u32,
     skin: i32,
@@ -607,9 +616,13 @@ struct Draw {
 }
 
 impl Draw {
-    /// A draw of level `l`'s faces for entries `first..first + count`, every direction.
+    /// A draw of level `l`'s faces for entries `first..first + count`, every direction;
+    /// QUAD-MERGE: a grown plant's (`plant`) of its quads when it has them.
     fn of(l: &LevelGpu, b: bool, plant: bool, first: u32, count: u32) -> Draw {
-        Draw { b, plant, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
+        if plant && l.quads > 0 {
+            return Draw { b, plant, quads: true, first_face: l.quad_first, faces: l.quads, skin: l.skin, first, count, spans: l.quad_spans, dims: l.dims, dirs: fine::ALL_DIRS };
+        }
+        Draw { b, plant, quads: false, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
     }
 
     /// FINE-DIRS: the runs of its level's faces it submits (from `first_face`).
@@ -1373,15 +1386,36 @@ fn level_table(m: &Model, first: u32) -> Vec<LevelGpu> {
     let mut at = first;
     m.levels.iter().map(|l| {
         let level = level_gpu(l, at, -1);
-        at += l.faces.len() as u32;
+        at += level_slots(l);
         level
     }).collect()
+}
+
+/// QUAD-MERGE: the face slots level `l` takes: its faces, then its quads two a slot.
+fn level_slots(l: &fine::Level) -> u32 {
+    (l.faces.len() + l.quad_slots()) as u32
+}
+
+/// QUAD-MERGE: level `l`'s face slots as written: its faces, then its quad words (two a slot,
+/// the last slot's second word 0 for an odd count).
+fn level_words(l: &fine::Level) -> impl Iterator<Item = [u32; 2]> + '_ {
+    l.faces.iter().copied().chain(l.quads.chunks(2).map(|q| [q[0], q.get(1).copied().unwrap_or(0)]))
 }
 
 /// Level `l` on the device, its faces from `first`, its skin from `skin` (-1: none).
 fn level_gpu(l: &fine::Level, first: u32, skin: i32) -> LevelGpu {
     debug_assert!(fine::by_direction(&l.faces), "a level's faces are kept by direction");
-    LevelGpu { first, faces: l.faces.len() as u32, skin, spans: fine::direction_spans(&l.faces), dims: l.dims }
+    let faces = l.faces.len() as u32;
+    LevelGpu {
+        first,
+        faces,
+        skin,
+        spans: fine::direction_spans(&l.faces),
+        dims: l.dims,
+        quad_first: 2 * (first + faces),
+        quads: l.quads.len() as u32,
+        quad_spans: fine::quad_spans(&l.faces, &l.quads),
+    }
 }
 
 fn model_bounds(m: &Model) -> Vec<super::vine_bounds::ModelBounds> {
@@ -1414,11 +1448,11 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
             ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
             let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
             levels.push(level_gpu(l, entry_slots() + faces.len() as u32, first_skin));
-            faces.extend_from_slice(&l.faces);
+            faces.extend(level_words(l));
             skin.extend_from_slice(&l.skin);
         }
         let bounds = None;
-        let face_room = levels.iter().map(|l| l.faces).sum();
+        let face_room = m.levels.iter().map(level_slots).sum();
         let face_at = (entry_slots() + faces.len() as u32).saturating_sub(face_room);
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
@@ -2056,7 +2090,7 @@ impl FinePipelines {
                 "core fine plant visibility",
                 &[Some(world_layout), Some(&data_layout), Some(&cam_layout)],
                 32,
-                (&module, "rcFineVert", &constants),
+                (&module, "rcFinePlantVert", &constants),
                 (&module, "rcFinePlantVis", &constants),
                 &[Some(wgpu::ColorTargetState { format: F::Rg32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 true,
@@ -2256,7 +2290,7 @@ impl FinePass {
         if model.levels.iter().any(|l| !l.skin.is_empty()) {
             return Ok(false);
         }
-        let faces: u32 = model.levels.iter().map(|l| l.faces.len() as u32).sum();
+        let faces: u32 = model.levels.iter().map(level_slots).sum();
         let colours = model.palette.len() as u32;
         // Room first, on a copy of the slots, so a refusal changes nothing (the old model's slots
         // counted as free when it gives them up); the arena grows when the copy finds none.
@@ -2283,6 +2317,12 @@ impl FinePass {
                 gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&l.faces));
             }
             at += l.faces.len() as u64;
+            // QUAD-MERGE: its quads after its faces.
+            if !l.quads.is_empty() {
+                let words: Vec<[u32; 2]> = level_words(l).skip(l.faces.len()).collect();
+                gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&words));
+            }
+            at += l.quad_slots() as u64;
         }
         let rows = palette_rows(&model);
         if !rows.is_empty() {
@@ -2332,6 +2372,7 @@ impl FinePass {
             let shift = i64::from(at) - i64::from(m.face_at);
             for l in &mut m.levels {
                 l.first = (i64::from(l.first) + shift).max(0) as u32;
+                l.quad_first = (i64::from(l.quad_first) + 2 * shift).max(0) as u32;
             }
             m.face_at = at;
             at += m.face_room;
@@ -3319,7 +3360,8 @@ impl FinePass {
                             k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: if grown { [0.0, 0.0, span[0], span[1]] } else { [0.0; 4] },
                             grown: grown_of(m),
-                            face: [face_of(m, level), 0, 0, 0],
+                            // QUAD-MERGE: 1 when the plant layer draws it from its level's quads.
+                            face: [face_of(m, level), u32::from(grown && self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).is_some_and(|l| l.quads > 0)), 0, 0],
                         };
                     // PLANT-CAP: a grown plant's entries carry its slot, so the cap keeps or
                     // leaves out the plant whole and its coarse cells show where it is left out.
@@ -3357,9 +3399,10 @@ impl FinePass {
             let (m, level, b) = Cands::unpack(key);
             let plant = Cands::is_plant(key);
             let lg = &self.models[m].levels[level as usize];
+            let next = Draw::of(lg, b, plant, i as u32, 1);
             match draws.last_mut() {
-                Some(dr) if dr.b == b && dr.plant == plant && dr.first_face == lg.first && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(Draw::of(lg, b, plant, i as u32, 1)),
+                Some(dr) if dr.b == b && dr.plant == plant && dr.quads == next.quads && dr.first_face == next.first_face && dr.first + dr.count == i as u32 => dr.count += 1,
+                _ => draws.push(next),
             }
         }
         // FINE-PLANTS-3: a grown plant's entry past what its samples can name is not drawn
@@ -4249,7 +4292,7 @@ mod tests {
         for j in 0..6 {
             spans[j + 1] = spans[j] + counts[j];
         }
-        LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2] }
+        LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2], quad_first: 0, quads: 0, quad_spans: [0; 7] }
     }
 
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
