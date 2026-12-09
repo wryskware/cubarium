@@ -3690,7 +3690,7 @@ fn lake_area_m2(w: &World) -> f64 {
 /// every floor cell, so a lake standing `lag` over the table passes `k · lag · wet share`,
 /// and its wet area falls `wet share · area · rate`: the lag is `area · rate / k`, however
 /// much of the bed is dry. No link (zero) stays none.
-fn lake_link_m2_per_s(w: &World) -> f64 {
+pub fn lake_link_m2_per_s(w: &World) -> f64 {
     let k = w.config.lake_drain_m2_per_s;
     let core = w.config.core;
     if !(k > 0.0 && core.lake_lag_m > 0.0) || Drawdown::of(w).is_none() {

@@ -553,6 +553,10 @@ fn snapshot_world(world: &World, gpu_ran: &str, out: &Path, tag: &str, title: &s
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if arg(&args, "drawdown=").is_some_and(|v| v == "1") {
+        drawdown_main(&args);
+        return;
+    }
     let out = PathBuf::from(arg(&args, "out=").expect("out=DIR"));
     if let Some(list) = arg(&args, "outlines=") {
         let drops: Vec<f64> = list.split(',').map(|s| s.parse().unwrap_or_else(|_| panic!("bad drop {s}"))).collect();
@@ -1093,4 +1097,461 @@ fn render_outlines(cols: &Cols, lake: &[bool], other: &[bool], wet_at: &[Vec<boo
     im.text(lx, y + 24, "GROUND: TOP OF TOP SOIL/ROCK CELL. WATER: STANDING >= 5 CM.", 2, dim);
     im.text(lx, y + 48, "STILL WET AT DROP D: BED >= 5 CM BELOW (SURFACE - D).", 2, dim);
     im.save(path);
+}
+
+// ---- drawdown mode (LAKE-WATER, 2026-12-08) ----
+//
+// `drawdown=1 load=SAVE out=DIR [arms=drawdown,off] [threads=8] [sample_game_min=15]
+// [extra_days=3] [max_days=12]`: the save's **world layer only** (no plants, no animals: empty
+// layers, so the tick is the water's), stepped from the save's tick through the next dry season,
+// then `extra_days` world days, once per arm, one after the other in this process so the tick
+// times compare. `drawdown` is the world as it loads (the Core's drawdown at its defaults);
+// `off` sets `world.core.drawdown = false` (the Core before it). Every `sample_game_min` game
+// minutes a row in `<arm>.csv`: the lake (the world's lake-floor columns with 5 cm or more of
+// standing water: their area and mean surface), the table, the reservoir, the aquifer, all
+// water and the ledger's closure, the sleeping water's awake columns (CPU water only: the GPU
+// has no sleep), and the window's tick time (mean and p95 of `Sim::step`, per tick). Pictures
+// (drawdown arm): `lake-start.png`, `lake-lowest.png`, `lake-end.png`, and `levels.png` (both
+// arms against game time); `summary.json`.
+
+/// The lake as the world names it: its floor columns (`World::lake_drain`) with standing water.
+struct Lake {
+    wet: Vec<bool>,
+    n: usize,
+    surface_m: f64,
+}
+
+fn lake_now(world: &World) -> Lake {
+    let c = world.config();
+    let v = world.view();
+    let mut wet = vec![false; c.width as usize * c.depth as usize];
+    let (mut n, mut sum) = (0usize, 0.0f64);
+    for &(x, y, z) in world.lake_drain() {
+        if y == 0 {
+            continue;
+        }
+        // The drain cell is the void over the bed: the bed is the cell under it, unless the
+        // ground has risen into the drain cell (then that cell is the bed).
+        let bed = if v.material_at(x as i64, y, z).is_solid() { y } else { y - 1 };
+        let s = v.standing_depth_m(x as i64, bed, z);
+        if s >= f64::from(STANDING_M) {
+            wet[z as usize * c.width as usize + x as usize] = true;
+            n += 1;
+            sum += (bed + 1) as f64 * c.voxel_m + s;
+        }
+    }
+    Lake { wet, n, surface_m: if n > 0 { sum / n as f64 } else { f64::NAN } }
+}
+
+fn load_world_only(dir: &Path) -> (World, u64) {
+    let (tick, _) = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let p = e.ok()?.path();
+            Some((cubarium_session::store::parse_voxel_tick(p.file_name()?.to_str()?)?, p))
+        })
+        .max_by_key(|(t, _)| *t)
+        .expect("no world-N.voxel in the save");
+    let b = std::fs::read(dir.join(format!("world-{tick}.voxel"))).expect("read world");
+    let world = World::load(&cubarium_voxel::savefile::decompress(&b).expect("decompress")).expect("World::load");
+    (world, tick)
+}
+
+fn water_only_sim(world: World, threads: usize) -> Sim {
+    let exec = SimParams { threads, ..SimParams::default() };
+    let p = exec.resolve_sets(&[]).expect("params");
+    let recipes = cubarium_session::founders::founder_recipes(&[], &[]).expect("recipes");
+    let how = create::Populate { recipes: &recipes, introductions: &[], empty: true, founder_counts: [0; Founder::COUNT], no_egg_bank: false };
+    let (world, flora, fauna) = create::populate(world, true, None, &p, &how).expect("populate");
+    let mut sim = create::ready_sim(world, flora, fauna, exec.sim_config());
+    sim.flora_mut().apply_play_speed(1.0);
+    create::set_water_every(&mut sim, exec.water_every);
+    sim
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Sample {
+    tick: u64,
+    days: f64,
+    season: String,
+    in_dry: bool,
+    lake_surface_m: f64,
+    head_m: f64,
+    lake_area_m2: f64,
+    lake_share: f64,
+    reservoir_m3: f64,
+    aquifer_m3: f64,
+    total_m3: f64,
+    residual_m3: f64,
+    reservoir_residual_m3: f64,
+    awake_cols: f64,
+    tick_ms_mean: f64,
+    tick_ms_p95: f64,
+    ticks_timed: usize,
+}
+
+fn render_lake(cols: &Cols, start: &[bool], now: &[bool], vm: f64, title: &str, sub: &str, path: &Path) {
+    const S: u32 = 2;
+    const M: u32 = 60;
+    let bg = [24, 18, 58];
+    let ink = [235, 232, 250];
+    let (w, d) = (cols.w as u32, cols.d as u32);
+    let (wu, du) = (cols.w, cols.d);
+    let top = 150;
+    let legend_w = 700;
+    let mut im = Img::new(M + w * S + M + legend_w, top + d * S + 120, bg);
+    im.text(M, 30, title, 4, ink);
+    im.text(M, 85, sub, 3, [190, 185, 225]);
+    let lake_c = [30, 90, 200];
+    let bed_c = [235, 175, 70];
+    let shore_c = [255, 255, 255];
+    let other_c = [70, 120, 135];
+    for z in 0..d {
+        for x in 0..w {
+            let i = (z * w + x) as usize;
+            let g = cols.ground[i];
+            let mut c = if g.is_nan() {
+                [0, 0, 0]
+            } else if now[i] {
+                lake_c
+            } else if start[i] {
+                bed_c
+            } else if cols.standing[i] >= STANDING_M {
+                other_c
+            } else {
+                let h = ((g as f64 - 2.0) / 6.0).clamp(0.0, 1.0);
+                let l = (85.0 + 50.0 * h) as u8;
+                [l, l, l.saturating_add(6)]
+            };
+            if !g.is_nan() {
+                let xl = (z * w + (x + w - 1) % w) as usize;
+                let zu = (z.saturating_sub(1) * w + x) as usize;
+                let s = (1.0 + 2.0 * ((g - cols.ground[xl]) + (g - cols.ground[zu])) as f64).clamp(0.8, 1.15);
+                c = c.map(|v| (v as f64 * s).clamp(0.0, 255.0) as u8);
+            }
+            let (xu, zz) = (x as usize, z as usize);
+            if !start[i] && [zz * wu + (xu + wu - 1) % wu, zz * wu + (xu + 1) % wu, ((zz + du - 1) % du) * wu + xu, ((zz + 1) % du) * wu + xu].iter().any(|&j| start[j]) {
+                c = shore_c;
+            }
+            im.rect(M + x * S, top + z * S, S, S, c);
+        }
+    }
+    let bar_px = (10.0 / vm) as u32 * S;
+    let by = top + d * S + 40;
+    im.rect(M, by, bar_px, 14, ink);
+    im.text(M + bar_px + 20, by - 6, &format!("10 M   (MAP {:.0} X {:.0} M)", w as f64 * vm, d as f64 * vm), 4, ink);
+    let lx = M + w * S + M;
+    let mut y = top;
+    for (c, s) in [(lake_c, "LAKE NOW (>= 5 CM)"), (bed_c, "BARE BED (LAKE AT THE START)"), (shore_c, "SHORE AT THE START"), (other_c, "OTHER WATER (STREAM, TARN)")] {
+        im.rect(lx, y, 50, 34, c);
+        im.text(lx + 70, y + 6, s, 3, ink);
+        y += 50;
+    }
+    im.save(path);
+}
+
+/// A line plot: `panels` of (title, unit, series of (label, colour, points)), x in game days,
+/// the dry season spans shaded.
+#[allow(clippy::type_complexity)]
+fn render_plot(panels: &[(&str, Vec<(String, [u8; 3], Vec<(f64, f64)>)>)], dry: &[(f64, f64)], title: &str, path: &Path) {
+    let (pw, ph, m, gap) = (1800u32, 420u32, 140u32, 90u32);
+    let top = 110;
+    let h = top + panels.len() as u32 * (ph + gap) + 40;
+    let mut im = Img::new(pw + 2 * m + 520, h, [24, 18, 58]);
+    let ink = [235, 232, 250];
+    let dim = [150, 145, 190];
+    im.text(m, 30, title, 4, ink);
+    let all: Vec<f64> = panels.iter().flat_map(|(_, s)| s.iter().flat_map(|(_, _, p)| p.iter().map(|q| q.0))).collect();
+    let (x0, x1) = (all.iter().copied().fold(f64::INFINITY, f64::min), all.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    for (k, (name, series)) in panels.iter().enumerate() {
+        let py = top + k as u32 * (ph + gap) + 30;
+        let ys: Vec<f64> = series.iter().flat_map(|(_, _, p)| p.iter().map(|q| q.1)).filter(|v| v.is_finite()).collect();
+        let (mut y0, mut y1) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        if !(y1 > y0) {
+            y0 -= 0.5;
+            y1 += 0.5;
+        }
+        let pad = (y1 - y0) * 0.05;
+        let (y0, y1) = (y0 - pad, y1 + pad);
+        let px = |x: f64| m + ((x - x0) / (x1 - x0).max(1e-9) * f64::from(pw)) as u32;
+        let pyf = |y: f64| py + ph - (((y - y0) / (y1 - y0)) * f64::from(ph)).clamp(0.0, f64::from(ph)) as u32;
+        for &(a, b) in dry {
+            let (a, b) = (px(a.max(x0)), px(b.min(x1)));
+            if b > a {
+                im.rect(a, py, b - a, ph, [52, 40, 40]);
+            }
+        }
+        im.rect(m, py, pw, 2, dim);
+        im.rect(m, py + ph, pw, 2, dim);
+        im.rect(m, py, 2, ph, dim);
+        im.text(m, py - 34, name, 3, ink);
+        for t in 0..=4 {
+            let v = y0 + (y1 - y0) * f64::from(t) / 4.0;
+            let yy = pyf(v);
+            im.rect(m - 10, yy, 10, 2, dim);
+            im.text(4, yy.saturating_sub(8), &format!("{v:9.3}"), 2, dim);
+        }
+        let mut d = x0.ceil();
+        while d <= x1 {
+            im.rect(px(d), py + ph, 2, 10, dim);
+            im.text(px(d).saturating_sub(10), py + ph + 16, &format!("{d:.0}"), 2, dim);
+            d += 1.0;
+        }
+        for (j, (label, c, pts)) in series.iter().enumerate() {
+            for p in pts.windows(2) {
+                if !(p[0].1.is_finite() && p[1].1.is_finite()) {
+                    continue;
+                }
+                let (ax, ay, bx, by) = (px(p[0].0) as i64, pyf(p[0].1) as i64, px(p[1].0) as i64, pyf(p[1].1) as i64);
+                let n = (bx - ax).abs().max((by - ay).abs()).max(1);
+                for s in 0..=n {
+                    let x = ax + (bx - ax) * s / n;
+                    let y = ay + (by - ay) * s / n;
+                    im.rect(x as u32, y as u32, 3, 3, *c);
+                }
+            }
+            im.rect(m + pw + 30, py + 20 + j as u32 * 40, 40, 6, *c);
+            im.text(m + pw + 80, py + 12 + j as u32 * 40, label, 2, ink);
+        }
+    }
+    im.text(m, h - 30, "GAME DAYS SINCE THE WORLD BEGAN. SHADED: DRY SEASON.", 2, dim);
+    im.save(path);
+}
+
+fn p95(v: &mut [f64]) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    v.sort_by(f64::total_cmp);
+    v[((v.len() as f64 - 1.0) * 0.95).round() as usize]
+}
+
+#[allow(clippy::type_complexity)]
+fn drawdown_arm(save: &Path, arm: &str, out: &Path, threads: usize, sample_game_min: f64, extra_days: f64, max_days: f64) -> (Vec<Sample>, Vec<(f64, f64)>, serde_json::Value) {
+    let at = Instant::now();
+    let (mut world, save_tick) = load_world_only(save);
+    if arm == "off" {
+        let r = world.set_loaded_knob("world.core.drawdown", cubarium_voxel::registry::toml::Value::Boolean(false));
+        println!("ARM off: world.core.drawdown -> {r:?}");
+    }
+    let link = cubarium_voxel::water::lake_link_m2_per_s(&world);
+    let mut sim = water_only_sim(world, threads);
+    let c = sim.world().config().clone();
+    println!(
+        "ARM {arm}: loaded tick {save_tick} in {:.1}s; backend {:?}; core {:?}; lake drain {} m2/s set, link {link} m2/s; lake floor cells {}; datum {:?}",
+        at.elapsed().as_secs_f64(),
+        c.water_backend,
+        c.core,
+        c.lake_drain_m2_per_s,
+        sim.world().lake_drain().len(),
+        sim.world().lake_datum_y(),
+    );
+    let day_s = c.day.day_s();
+    let sample = ((sample_game_min / (24.0 * 60.0) * day_s) * f64::from(TICK_HZ)).round().max(1.0) as u64;
+    let day_ticks = (day_s * f64::from(TICK_HZ)).round() as u64;
+    let start_tick = sim.world().tick();
+    let max_tick = start_tick + (max_days * day_ticks as f64) as u64;
+    let start_lake = lake_now(sim.world());
+    let mut csv = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{arm}.csv"))).unwrap());
+    writeln!(csv, "tick,world_days,season,in_dry,lake_surface_m,head_m,lake_area_m2,lake_share_of_start,reservoir_m3,aquifer_m3,total_water_m3,ledger_residual_m3,reservoir_residual_m3,awake_cols,tick_ms_mean,tick_ms_p95,ticks_timed,gpu_ran").unwrap();
+    let mut rows: Vec<Sample> = Vec::new();
+    let mut take = |sim: &Sim, times: &mut Vec<f64>, sleep0: &mut (u64, u64, u64)| -> Sample {
+        let w = sim.world();
+        let l = lake_now(w);
+        let (state, ..) = season(w);
+        let st = w.water_sleep_stats();
+        let st = (st.substeps, st.wet, st.asleep);
+        let subs = st.0.saturating_sub(sleep0.0);
+        let awake = if subs > 0 { st.1.saturating_sub(sleep0.1).saturating_sub(st.2.saturating_sub(sleep0.2)) as f64 / subs as f64 } else { f64::NAN };
+        *sleep0 = st;
+        let mean = if times.is_empty() { f64::NAN } else { times.iter().sum::<f64>() / times.len() as f64 };
+        let n = times.len();
+        let s = Sample {
+            tick: w.tick(),
+            days: w.tick() as f64 / f64::from(TICK_HZ) / day_s,
+            season: state,
+            in_dry: w.in_dry_season(),
+            lake_surface_m: l.surface_m,
+            head_m: c.aquifer_head_m(w.view().aquifer_m3),
+            lake_area_m2: l.n as f64 * c.cell_area(),
+            lake_share: l.n as f64 / start_lake.n.max(1) as f64,
+            reservoir_m3: w.view().reservoir_m3,
+            aquifer_m3: w.view().aquifer_m3,
+            total_m3: w.view().total_water_m3(),
+            residual_m3: w.view().total_residual(),
+            reservoir_residual_m3: w.view().reservoir_residual(),
+            awake_cols: awake,
+            tick_ms_mean: mean,
+            tick_ms_p95: p95(times),
+            ticks_timed: n,
+        };
+        times.clear();
+        writeln!(
+            csv,
+            "{},{:.4},{},{},{:.4},{:.4},{:.2},{:.4},{:.3},{:.3},{:.4},{:.3e},{:.3e},{:.0},{:.3},{:.3},{},{:?}",
+            s.tick, s.days, s.season, s.in_dry as u8, s.lake_surface_m, s.head_m, s.lake_area_m2, s.lake_share, s.reservoir_m3, s.aquifer_m3, s.total_m3, s.residual_m3, s.reservoir_residual_m3, s.awake_cols, s.tick_ms_mean, s.tick_ms_p95, s.ticks_timed, sim.water_backend().ran
+        )
+        .unwrap();
+        csv.flush().unwrap();
+        s
+    };
+    let mut times: Vec<f64> = Vec::new();
+    let mut sleep0 = {
+        let st = sim.world().water_sleep_stats();
+        (st.substeps, st.wet, st.asleep)
+    };
+    rows.push(take(&sim, &mut times, &mut sleep0));
+    let pics = arm == "drawdown";
+    let cols0 = read_cols(sim.world(), rows[0].head_m);
+    let sub = |s: &Sample| format!("TICK {} DAY {:.2} {}  LAKE {:.3} M  TABLE {:.3} M  AREA {:.0}%", s.tick, s.days, s.season.replace('_', " ").to_uppercase(), s.lake_surface_m, s.head_m, s.lake_share * 100.0);
+    if pics {
+        render_lake(&cols0, &start_lake.wet, &start_lake.wet, c.voxel_m, "THE LAKE AT THE SAVE - WORLD 6 KEPT, WATER ONLY", &sub(&rows[0]), &out.join("lake-start.png"));
+    }
+    let mut lowest = rows[0].lake_surface_m;
+    let mut lowest_pic = lowest;
+    let mut dry_spans: Vec<(f64, f64)> = Vec::new();
+    let mut dry_from = sim.world().in_dry_season().then(|| rows[0].days);
+    let mut end_at: Option<u64> = None;
+    let mut next = start_tick + sample;
+    let began = Instant::now();
+    while sim.world().tick() < max_tick && end_at.is_none_or(|e| sim.world().tick() < e) {
+        let t0 = sim.world().tick();
+        let at = Instant::now();
+        sim.step();
+        let ms = at.elapsed().as_secs_f64() * 1e3;
+        let tick = sim.world().tick();
+        let k = (tick - t0).max(1);
+        for _ in 0..k {
+            times.push(ms / k as f64);
+        }
+        let dry = sim.world().in_dry_season();
+        let days = tick as f64 / f64::from(TICK_HZ) / day_s;
+        if dry && dry_from.is_none() {
+            dry_from = Some(days);
+            println!("ARM {arm}: DRY starts tick={tick} day={days:.3}");
+        }
+        if !dry && let Some(f) = dry_from.take() {
+            dry_spans.push((f, days));
+            println!("ARM {arm}: DRY ends tick={tick} day={days:.3}");
+            if end_at.is_none() {
+                end_at = Some(tick + (extra_days * day_ticks as f64) as u64);
+            }
+        }
+        if tick >= next {
+            next += sample * ((tick - next) / sample + 1);
+            let s = take(&sim, &mut times, &mut sleep0);
+            if s.lake_surface_m < lowest {
+                lowest = s.lake_surface_m;
+            }
+            if pics && s.lake_surface_m < lowest_pic - 0.01 {
+                lowest_pic = s.lake_surface_m;
+                let cols = read_cols(sim.world(), s.head_m);
+                let now = lake_now(sim.world());
+                render_lake(&cols, &start_lake.wet, &now.wet, c.voxel_m, "THE LAKE AT ITS LOWEST - WORLD 6 KEPT, WATER ONLY", &sub(&s), &out.join("lake-lowest.png"));
+            }
+            if rows.len() % 16 == 0 {
+                println!(
+                    "ARM {arm}: tick={tick} day={days:.3} dry={dry} lake={:.4} head={:.4} res={:.1} share={:.3} ms={:.2}/{:.2} wall={:.0}s",
+                    s.lake_surface_m, s.head_m, s.reservoir_m3, s.lake_share, s.tick_ms_mean, s.tick_ms_p95, began.elapsed().as_secs_f64()
+                );
+            }
+            rows.push(s);
+        }
+    }
+    if let Some(f) = dry_from {
+        dry_spans.push((f, sim.world().tick() as f64 / f64::from(TICK_HZ) / day_s));
+    }
+    let last = take(&sim, &mut times, &mut sleep0);
+    rows.push(last.clone());
+    if pics {
+        let cols = read_cols(sim.world(), last.head_m);
+        let now = lake_now(sim.world());
+        render_lake(&cols, &start_lake.wet, &now.wet, c.voxel_m, "THE LAKE AFTER THE RETURN - WORLD 6 KEPT, WATER ONLY", &sub(&last), &out.join("lake-end.png"));
+    }
+    // Per phase: before the dry season, inside it, the two days after, and the rest.
+    let phase = |s: &Sample| -> &'static str {
+        match dry_spans.first() {
+            Some(&(a, _)) if s.days < a => "wet_before",
+            Some(&(a, b)) if s.days >= a && s.days < b => "dry",
+            Some(&(_, b)) if s.days < b + 2.0 => "return_2_days",
+            Some(_) => "after",
+            None => "wet_before",
+        }
+    };
+    let mut phases = serde_json::Map::new();
+    for ph in ["wet_before", "dry", "return_2_days", "after"] {
+        let sel: Vec<&Sample> = rows.iter().filter(|s| s.ticks_timed > 0 && phase(s) == ph).collect();
+        let ticks: usize = sel.iter().map(|s| s.ticks_timed).sum();
+        let mean = sel.iter().map(|s| s.tick_ms_mean * s.ticks_timed as f64).sum::<f64>() / ticks.max(1) as f64;
+        let worst_p95 = sel.iter().map(|s| s.tick_ms_p95).fold(f64::NAN, f64::max);
+        let awake = sel.iter().map(|s| s.awake_cols).filter(|v| v.is_finite()).fold(f64::NAN, f64::max);
+        phases.insert(ph.into(), json!({"ticks": ticks, "tick_ms_mean": mean, "window_p95_ms_worst": worst_p95, "awake_cols_max": awake}));
+    }
+    let gap = rows.iter().map(|s| s.lake_surface_m - s.head_m).filter(|v| v.is_finite());
+    let (gap_min, gap_max) = gap.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    let low = rows.iter().min_by(|a, b| a.lake_surface_m.total_cmp(&b.lake_surface_m)).unwrap();
+    let back = dry_spans.first().and_then(|&(_, b)| rows.iter().find(|s| s.days >= b && s.lake_surface_m >= rows[0].lake_surface_m - 0.02).map(|s| s.days - b));
+    let summary = json!({
+        "arm": arm, "save_tick": save_tick, "end_tick": sim.world().tick(), "backend": format!("{:?}", c.water_backend),
+        "gpu_ran_last": format!("{:?}", sim.water_backend().ran),
+        "core": format!("{:?}", c.core), "lake_drain_m2_per_s_setting": c.lake_drain_m2_per_s, "lake_link_m2_per_s": link,
+        "lake_floor_cells": sim.world().lake_drain().len(), "lake_datum_y": sim.world().lake_datum_y(),
+        "dry_spans_days": dry_spans,
+        "start": {"lake_surface_m": rows[0].lake_surface_m, "head_m": rows[0].head_m, "lake_area_m2": rows[0].lake_area_m2, "reservoir_m3": rows[0].reservoir_m3, "total_m3": rows[0].total_m3},
+        "lowest": {"days": low.days, "lake_surface_m": low.lake_surface_m, "head_m": low.head_m, "lake_share": low.lake_share, "reservoir_m3": low.reservoir_m3, "fall_m": rows[0].lake_surface_m - low.lake_surface_m},
+        "end": {"days": last.days, "lake_surface_m": last.lake_surface_m, "head_m": last.head_m, "lake_share": last.lake_share, "reservoir_m3": last.reservoir_m3, "total_m3": last.total_m3},
+        "days_after_dry_to_within_2cm_of_start": back,
+        "lake_minus_table_m": {"min": gap_min, "max": gap_max},
+        "ledger_residual_max_abs_m3": rows.iter().map(|s| s.residual_m3.abs()).fold(0.0, f64::max),
+        "reservoir_residual_max_abs_m3": rows.iter().map(|s| s.reservoir_residual_m3.abs()).fold(0.0, f64::max),
+        "total_water_change_m3": last.total_m3 - rows[0].total_m3,
+        "phases": phases,
+        "wall_s": began.elapsed().as_secs_f64(),
+    });
+    println!("ARM {arm} SUMMARY {}", serde_json::to_string(&summary).unwrap());
+    (rows, dry_spans, summary)
+}
+
+fn drawdown_main(args: &[String]) {
+    let out = PathBuf::from(arg(args, "out=").expect("out=DIR"));
+    let save = PathBuf::from(arg(args, "load=").expect("load=SAVE_DIR"));
+    let threads: usize = num(args, "threads=", 8);
+    let sample_game_min: f64 = num(args, "sample_game_min=", 15.0);
+    let extra_days: f64 = num(args, "extra_days=", 3.0);
+    let max_days: f64 = num(args, "max_days=", 12.0);
+    let arms: Vec<String> = arg(args, "arms=").unwrap_or("drawdown,off").split(',').map(String::from).collect();
+    std::fs::create_dir_all(&out).unwrap();
+    cubarium_voxel::set_thread_override(threads);
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    cubarium_voxel::water::prepare_pool(threads);
+    println!("DRAWDOWN threads={threads} arms={arms:?} CUBARIUM_WATER_GPU={:?} CUBARIUM_GPU={:?}", std::env::var("CUBARIUM_WATER_GPU").ok(), std::env::var("CUBARIUM_GPU").ok());
+    let mut runs = Vec::new();
+    for arm in &arms {
+        runs.push((arm.clone(), drawdown_arm(&save, arm, &out, threads, sample_game_min, extra_days, max_days)));
+    }
+    let colour = |arm: &str, k: usize| -> [u8; 3] {
+        match (arm, k) {
+            ("drawdown", 0) => [90, 170, 255],
+            ("drawdown", 1) => [120, 235, 160],
+            ("drawdown", _) => [255, 200, 80],
+            (_, 0) => [120, 120, 170],
+            (_, 1) => [110, 150, 120],
+            (_, _) => [170, 140, 90],
+        }
+    };
+    let series = |f: &dyn Fn(&Sample) -> f64, k: usize, what: &str| -> Vec<(String, [u8; 3], Vec<(f64, f64)>)> {
+        runs.iter().map(|(arm, (rows, _, _))| (format!("{} {what}", arm.to_uppercase()), colour(arm, k), rows.iter().map(|s| (s.days, f(s))).collect())).collect()
+    };
+    let mut levels = series(&|s| s.lake_surface_m, 0, "LAKE");
+    levels.extend(series(&|s| s.head_m, 1, "TABLE"));
+    let panels = vec![
+        ("LAKE SURFACE AND WATER TABLE (M ABOVE Y=0)", levels),
+        ("CORE RESERVOIR (M3)", series(&|s| s.reservoir_m3, 2, "RESERVOIR")),
+        ("TICK TIME, MEAN PER 15 GAME MIN (MS)", series(&|s| s.tick_ms_mean, 0, "MS")),
+    ];
+    let dry = runs.first().map(|(_, (_, d, _))| d.clone()).unwrap_or_default();
+    render_plot(&panels, &dry, "THE LAKE THROUGH A DRY SEASON - WORLD 6 KEPT, WATER ONLY", &out.join("levels.png"));
+    let all: serde_json::Map<String, serde_json::Value> = runs.iter().map(|(a, (_, _, s))| (a.clone(), s.clone())).collect();
+    std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&all).unwrap()).unwrap();
+    println!("DRAWDOWN done -> {}", out.display());
 }
