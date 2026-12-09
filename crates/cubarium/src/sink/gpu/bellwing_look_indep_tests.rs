@@ -388,7 +388,7 @@ fn a_real_bellwings_own_pigment_picks_its_drawn_lip_and_the_override_only_when_s
         offset: l.offset,
         driver: PoseDriver::with_clips(&l.rig, unit_m, [None, None], &l.clips),
         tints: Some(t),
-        old: None,
+        stages: Vec::new(),
         upright_intents: Vec::new(),
         perched: None,
     }];

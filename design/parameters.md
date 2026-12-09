@@ -826,7 +826,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1284 rows)
+**`flora.*`** (1302 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -886,6 +886,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.stress_rate_per_s` | 0.2 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.bloomcrown.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.bloomcrown.establish_saturated_max` | 0.25 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.bloomcrown.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.bloomcrown.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.bloomcrown.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.bloomcrown.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -947,6 +948,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.founder_per_m2` | 0.6 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.bloomcrown.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.bloomcrown.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.bloomcrown.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.bloomcrown.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.bloomcrown.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.bloomcrown.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1016,6 +1018,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.stress_rate_per_s` | 0.01 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.umbrellafrond.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.umbrellafrond.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.umbrellafrond.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.umbrellafrond.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.umbrellafrond.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.umbrellafrond.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1077,6 +1080,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.founder_per_m2` | 0.3 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.umbrellafrond.founder_colony` | 3 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.umbrellafrond.founder_cap` | 100 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.umbrellafrond.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.umbrellafrond.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.umbrellafrond.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.umbrellafrond.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1146,6 +1150,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.stress_rate_per_s` | 0.2 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.springturf.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.springturf.establish_saturated_max` | 0.05 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.springturf.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.springturf.drown_depth_m` | 0.03 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.springturf.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.springturf.hop` | 3 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1207,6 +1212,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.founder_per_m2` | 6.4 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.springturf.founder_colony` | 32 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.springturf.founder_cap` | 2200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.springturf.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.springturf.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.springturf.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.springturf.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1238,7 +1244,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
-| `flora.stonecushion.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
+| `flora.stonecushion.reserve_cap` | 1.0 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
 | `flora.stonecushion.maintenance` | 0.000032369626538411804 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.stonecushion.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.stonecushion.foliage_rate` | 0.004905236438002297 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
@@ -1262,24 +1268,25 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.assimilation` | 0.0019194403453052465 | organic/s per unit foliage | [0, inf) | yes | B | placeholder | g: gross fixation at full light and moisture |
 | `flora.stonecushion.nutrient_half` | 0.5 | mineral units | [0, inf) | 0.1–2 log | C | placeholder | K_N: mineral half-saturation |
 | `flora.stonecushion.nutrient_draw_max` | 0.01 | /s per unit site mineral | [0, inf) | 0.003–0.1 log | D | placeholder | f_max: rate cap on income from the site's mineral |
-| `flora.stonecushion.light_half` | 0.3 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
+| `flora.stonecushion.light_half` | 1.0 | fraction of open sky | [0, inf) | 0.05–1.5 | B | placeholder | light response half-saturation |
 | `flora.stonecushion.specific_leaf_area_m2_per_kg` | 8.0 | m2 leaf per kg leaf dry mass | (0, inf) | 4–40 log | B | literature: Wright et al. 2004 GLOPNET; Poorter et al. 2009 LMA by growth form | SLA: leaf area per leaf mass; LAI = SLA * foliage_kg_per_unit * stock / disc area |
 | `flora.stonecushion.foliage_kg_per_unit` | 1.0 | kg leaf dry mass per org-unit of foliage | (0, inf) | 0.001–1 log | C | derived: Asner et al. 2003 biome LAI of a closed stand of the real analog | stock-to-mass map: LAI_ref * A_closed / (SLA * alpha * W_max), A_closed the crown disc (one face for a ground cover) |
 | `flora.stonecushion.rooting_depth` | 2 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | root box depth below the support |
 | `flora.stonecushion.rooting_radius` | 1 | reference voxels (0.25 m) | [0, inf) |  | C | placeholder | root box half-width |
 | `flora.stonecushion.wilt_water` | 0.0 | available water (0 wp, 1 fc) | (-inf, inf) | yes | B | measured | mu = 0 at and below |
 | `flora.stonecushion.full_water` | 0.2 | available water | (-inf, inf) | yes | B | measured | mu = 1 at and above |
-| `flora.stonecushion.transpiration_m_per_s` | 0.000006666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
+| `flora.stonecushion.transpiration_m_per_s` | 0.0000016666666666666667 | m/s over closed canopy | [0, inf) |  | D | derived: 48 mm per game day | depth drawn per square metre of covered ground at full moisture and air demand |
 | `flora.stonecushion.establish_water_min` | 0.05 | available water | (-inf, inf) | yes | B | placeholder | germination moisture gate |
-| `flora.stonecushion.establish_light_min` | 0.4 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
+| `flora.stonecushion.establish_light_min` | 0.6 | sky visibility | (-inf, inf) | yes | C | placeholder | germination light gate |
 | `flora.stonecushion.saturated_pore` | 0.95 | pore fraction of capacity | (-inf, inf) | 0.8–1 | B | placeholder | a root voxel at or above this is saturated |
 | `flora.stonecushion.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.stonecushion.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.stonecushion.establish_saturated_max` | 0.4 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
-| `flora.stonecushion.drown_depth_m` | 0.02 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
+| `flora.stonecushion.establish_soil_share_max` | 0.3 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
+| `flora.stonecushion.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.stonecushion.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.stonecushion.hop` | 1 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
-| `flora.stonecushion.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
+| `flora.stonecushion.clonal_share` | 0.8 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.stonecushion.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
 | `flora.stonecushion.seed_mass` | 1 | minimum packages | [1, inf) | yes | D | placeholder | seed size and lottery weight |
 | `flora.stonecushion.fellable` | false | role (true / false) | (-inf, inf) |  | N | decision: FELLABLE-FLAG, HUD owner's interim role call, 2026-10-22 | standing stands may receive colony fell orders |
@@ -1288,7 +1295,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.crown_height_m.*` | 0.125, 0.1875 | m | [0, inf) | yes | B | placeholder | crown top above the support [min, max] |
 | `flora.stonecushion.crown_radius_m.*` | 0.125, 0.15625 | m | [0, inf) | yes | B | placeholder | crown half-width [min, max] |
 | `flora.stonecushion.graze_refuge` | 0.4 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
-| `flora.stonecushion.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
+| `flora.stonecushion.defence_per_bite` | 0.0045 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.stonecushion.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
 | `flora.stonecushion.nectar_per_s` | 0.0 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
 | `flora.stonecushion.nectar_cap` | 0.0 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
@@ -1324,19 +1331,20 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.burr_pickup` | 0.0 | probability per contact at coat 1 | [0, 1] | 0–0.5 | - | placeholder | burrs: a donor's seed latches onto an animal stepping onto its face |
 | `flora.stonecushion.burr_retention_mean_m` | 0.0 | m walked | [0, inf) | 0.5–16 log | - | placeholder | burrs: mean distance a seed rides before it falls off (Weibull) |
 | `flora.stonecushion.burr_retention_shape` | 1.0 | - | (0, inf) | 0.3–2 | - | placeholder | burrs: Weibull shape k of the retention curve (1 exponential, < 1 a falling detachment rate) |
-| `flora.stonecushion.cure_water` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–0.5 | - | placeholder | curing: the root box counts as dry below this |
-| `flora.stonecushion.cure_after_s` | 0.0 | s (0 = never cures) | [0, inf) | 0–7200 | - | placeholder | curing: dry this long, the stand drops its foliage and goes dormant |
-| `flora.stonecushion.cure_shed` | 0.0 | fraction of foliage | [0, 1] | 0–1 | - | placeholder | curing: share of the foliage dropped to the litter at once |
-| `flora.stonecushion.cure_upkeep` | 1.0 | fraction of maintenance | [0, 1] | 0–1 | - | placeholder | curing: a dormant stand's maintenance against its waking rate |
-| `flora.stonecushion.cure_resume_water` | 0.0 | available water | [0, inf) | 0–1 | - | placeholder | curing: a dormant stand wakes and reflushes at and above this |
+| `flora.stonecushion.cure_water` | 0.05 | available water (0 wp, 1 fc) | [0, inf) | 0–0.5 | - | placeholder | curing: the root box counts as dry below this |
+| `flora.stonecushion.cure_after_s` | 3600.0 | s (0 = never cures) | [0, inf) | 0–7200 | - | placeholder | curing: dry this long, the stand drops its foliage and goes dormant |
+| `flora.stonecushion.cure_shed` | 0.2 | fraction of foliage | [0, 1] | 0–1 | - | placeholder | curing: share of the foliage dropped to the litter at once |
+| `flora.stonecushion.cure_upkeep` | 0.1 | fraction of maintenance | [0, 1] | 0–1 | - | placeholder | curing: a dormant stand's maintenance against its waking rate |
+| `flora.stonecushion.cure_resume_water` | 0.1 | available water | [0, inf) | 0–1 | - | placeholder | curing: a dormant stand wakes and reflushes at and above this |
 | `flora.stonecushion.cure_max_s` | 0.0 | s (0 = no limit) | [0, inf) | 0–86400 | - | placeholder | curing: dormant this long, the drought kills the stand |
-| `flora.stonecushion.cure_cover` | 0.0 | cover ratio (0 = off) | [0, inf) | 0–2 | - | placeholder | curing: below the wake water, a stand whose usable income covers less than this of its upkeep counts as dry |
+| `flora.stonecushion.cure_cover` | 1.0 | cover ratio (0 = off) | [0, inf) | 0–2 | - | placeholder | curing: below the wake water, a stand whose usable income covers less than this of its upkeep counts as dry |
 | `flora.stonecushion.cured_srgb` | 0 | sRGB 0x00RRGGBB (look, 0 = the species' palette) | [0, inf) |  | N | decision | the plain-voxel colour of a cured stand's crown |
 | `flora.stonecushion.foliage_state_below.*` | (absent) | fraction of total foliage capacity (descending) | [0, 1] |  | N | decision | presentation: the total foliage fraction below which each reduced foliage state of the baked model is drawn |
 | `flora.stonecushion.foliage_state_hysteresis` | 0.05 | fraction of total foliage capacity | [0, 1] |  | N | decision | presentation: how far above a state's threshold a stand must regrow to return to the fuller state |
 | `flora.stonecushion.founder_per_m2` | 1.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
-| `flora.stonecushion.founder_colony` | 8 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
+| `flora.stonecushion.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.stonecushion.founder_cap` | 350 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.stonecushion.founder_spread` | 1.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.stonecushion.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.stonecushion.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.stonecushion.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1406,6 +1414,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.velvetpad.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.velvetpad.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.velvetpad.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.velvetpad.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.velvetpad.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.velvetpad.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1467,6 +1476,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.founder_per_m2` | 2.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.velvetpad.founder_colony` | 16 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.velvetpad.founder_cap` | 700 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.velvetpad.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.velvetpad.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.velvetpad.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.velvetpad.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1536,6 +1546,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.glowcap.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.glowcap.establish_saturated_max` | 0.5 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.glowcap.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.glowcap.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.glowcap.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.glowcap.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1597,6 +1608,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.founder_per_m2` | 1.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.glowcap.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.glowcap.founder_cap` | 200 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.glowcap.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.glowcap.dark_sky_max` | 0.45 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.glowcap.dark_sky_full` | 0.1 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.glowcap.dark_uptake_per_s` | 0.008 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1666,6 +1678,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.stress_rate_per_s` | 0.005 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.vaulttree.relax_rate_per_s` | 0.02 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.vaulttree.establish_saturated_max` | 0.2 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.vaulttree.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.vaulttree.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.vaulttree.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.vaulttree.hop` | 4 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1727,6 +1740,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.founder_per_m2` | 0.1 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.vaulttree.founder_colony` | 1 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.vaulttree.founder_cap` | 12 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.vaulttree.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.vaulttree.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.vaulttree.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.vaulttree.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1796,6 +1810,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.stress_rate_per_s` | 0.1 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.lanternberry.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.lanternberry.establish_saturated_max` | 0.5 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.lanternberry.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.lanternberry.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.lanternberry.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.lanternberry.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1857,6 +1872,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.founder_per_m2` | 0.5 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.lanternberry.founder_colony` | 4 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.lanternberry.founder_cap` | 140 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.lanternberry.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.lanternberry.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.lanternberry.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.lanternberry.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -1926,6 +1942,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.stress_rate_per_s` | 0.01 | /s fraction of gap | [0, inf) | 0.001–0.2 log | D | placeholder | aeration stress rise |
 | `flora.siphonreed.relax_rate_per_s` | 0.05 | /s fraction of gap | [0, inf) | yes | B | placeholder | aeration stress recovery |
 | `flora.siphonreed.establish_saturated_max` | 1.0 | fraction of root box saturated | (-inf, inf) | yes | C | placeholder | germination ceiling and adult stress onset |
+| `flora.siphonreed.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.siphonreed.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.siphonreed.water_depth_min_m` | 0.1 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
 | `flora.siphonreed.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
@@ -1987,6 +2004,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.founder_per_m2` | 4.0 | founders per m2 of habitat | [0, inf) | 0–10 | - | placeholder | founding: stands per square metre of ground the species' own gates pass on |
 | `flora.siphonreed.founder_colony` | 6 | stands | [1, inf) | 1–64 | - | placeholder | founding: the size of one founder colony |
 | `flora.siphonreed.founder_cap` | 160 | stands | [0, inf) | 0–4000 | - | placeholder | founding: the cap a world puts on this species' founders |
+| `flora.siphonreed.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.siphonreed.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.siphonreed.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
 | `flora.siphonreed.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
@@ -2115,7 +2133,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8474 rows)
+**`fauna.*`** (8517 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2593,6 +2611,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.littershredder.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.littershredder.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.littershredder.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.littershredder.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.littershredder.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.littershredder.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.littershredder.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.littershredder.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -2715,7 +2736,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.littershredder.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.littershredder.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.littershredder.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.littershredder.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.littershredder.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.littershredder.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.littershredder.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -3205,6 +3226,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.frondgrazer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.frondgrazer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.frondgrazer.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.frondgrazer.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.frondgrazer.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.frondgrazer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.frondgrazer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.frondgrazer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -3327,7 +3351,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.frondgrazer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.frondgrazer.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.frondgrazer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.frondgrazer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.frondgrazer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.frondgrazer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.frondgrazer.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -3817,6 +3841,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.lanternjaw.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.lanternjaw.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.lanternjaw.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.lanternjaw.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.lanternjaw.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.lanternjaw.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.lanternjaw.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.lanternjaw.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -3939,7 +3966,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.lanternjaw.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.lanternjaw.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.lanternjaw.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.lanternjaw.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.lanternjaw.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.lanternjaw.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.lanternjaw.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -4429,6 +4456,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.capgnawer.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.capgnawer.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.capgnawer.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.capgnawer.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.capgnawer.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.capgnawer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.capgnawer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.capgnawer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -4551,7 +4581,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.capgnawer.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.capgnawer.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.capgnawer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.capgnawer.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.capgnawer.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.capgnawer.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.capgnawer.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -5041,6 +5071,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.loftstrider.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.loftstrider.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.loftstrider.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.loftstrider.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.loftstrider.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.loftstrider.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.loftstrider.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.loftstrider.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5163,7 +5196,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.loftstrider.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.loftstrider.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.loftstrider.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.loftstrider.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.loftstrider.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.loftstrider.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.loftstrider.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -5653,6 +5686,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.ripple-snail.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.ripple-snail.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.ripple-snail.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.ripple-snail.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.ripple-snail.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.ripple-snail.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.ripple-snail.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.ripple-snail.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5775,7 +5811,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.ripple-snail.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.ripple-snail.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.ripple-snail.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.ripple-snail.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.ripple-snail.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.ripple-snail.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.ripple-snail.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -6265,6 +6301,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.bellwing.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.bellwing.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.bellwing.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.bellwing.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.bellwing.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.bellwing.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.bellwing.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.bellwing.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6387,7 +6426,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.bellwing.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.bellwing.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.bellwing.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.bellwing.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.bellwing.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.bellwing.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.bellwing.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -6877,6 +6916,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.seedporter.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.seedporter.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.seedporter.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.seedporter.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.seedporter.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.seedporter.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.seedporter.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.seedporter.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6999,7 +7041,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.seedporter.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.seedporter.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.seedporter.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.seedporter.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.seedporter.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.seedporter.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.seedporter.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -7489,6 +7531,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.independence_age_s` | 14400.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.chorister.pack.founder_age_min` | 1.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.chorister.pack.founder_age_max` | 1.5 | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.chorister.pack.founder_old_share` | 0.3333333333333333 | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.chorister.pack.founder_old_age_min` | 3.0 | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.chorister.pack.founder_old_age_max` | 4.0 | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.chorister.pack.provision_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.chorister.pack.provision_rate_per_s` | 0.00010016025641025642 | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.chorister.pack.provision_efficiency` | 0.7 | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -7611,7 +7656,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.resolve_meat` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.chorister.pack.tactics.resolve_ally` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.chorister.pack.tactics.resolve_old` | 0.5 | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.chorister.pack.tactics.old_age` | 4.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.chorister.pack.tactics.old_age` | 4.0 | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.chorister.pack.tactics.resolve_wound_half` | 0.5 | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.chorister.pack.tactics.rival_factor` | 0.5 | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.chorister.pack.tactics.rival_keep_s` | 3.0 | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -8101,6 +8146,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colony.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.colony.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.colony.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.colony.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.colony.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.colony.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colony.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colony.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -8223,7 +8271,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.colony.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.colony.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.colony.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.colony.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.colony.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.colony.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.colony.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -8713,6 +8761,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colonist.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.colonist.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.colonist.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.colonist.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.colonist.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -8835,7 +8886,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.colonist.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.colonist.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.colonist.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.colonist.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.colonist.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.colonist.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.colonist.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -9325,6 +9376,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.rimling.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.rimling.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.rimling.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.rimling.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.rimling.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.rimling.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.rimling.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.rimling.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -9447,7 +9501,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.rimling.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.rimling.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.rimling.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.rimling.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.rimling.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.rimling.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.rimling.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -9937,6 +9991,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.skewgaze.pack.founder_age_min` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: a grown founder (the world's stock or a later arrival) is at least this many times independence_age_s old when it arrives (young adults like a dispersing pair, Wrysk 2026-12-05) |
 | `fauna.founders.skewgaze.pack.founder_age_max` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-FOUNDERS: ...and at most this many times; its age is uniform between the two, its remaining life the newborn lifespan draw less that age |
+| `fauna.founders.skewgaze.pack.founder_old_share` | (absent) | fraction | [0, 1] |  | - | decision | VH-AGES: the chance a grown founder arrives old, its age in the founder_old_age band in place of the young one (about a third, Wrysk 2026-12-08) |
+| `fauna.founders.skewgaze.pack.founder_old_age_min` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: an old founder is at least this many times independence_age_s old when it arrives (maned; old in meetings once past pack.tactics.old_age) |
+| `fauna.founders.skewgaze.pack.founder_old_age_max` | (absent) | x independence age | [0, inf) |  | - | decision | VH-AGES: ...and at most this many times; its whole lifespan the newborn draw given it has lived to that age, its remaining life that less its age |
 | `fauna.founders.skewgaze.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.skewgaze.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | derived | the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4) |
 | `fauna.founders.skewgaze.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -10059,7 +10116,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.pack.tactics.resolve_meat` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RIVAL-MEAT: resolve added with its mouth on the meat (a usable carcass under its mouth from where it stands, facing it; eating now or not); unlike the den it shows, so it also counts on the other side for an opponent that sees it so (whoever is back on the meat first holds it) |
 | `fauna.founders.skewgaze.pack.tactics.resolve_ally` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: resolve added for the hound itself and per grown packmate sensed (a packmate x its length over the hound's, BONDS-BATCH3); also each grown opponent's weight in the other side's apparent strength (where it stands does not count) |
 | `fauna.founders.skewgaze.pack.tactics.resolve_old` | (absent) | resolve | [0, inf) |  | - | placeholder | BONDS-RESOLVE: an old grown hound (itself, a packmate or an opponent) counts this much more than resolve_ally on its side |
-| `fauna.founders.skewgaze.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (an arrival's age read from pack.founder_age_min at its arrival) |
+| `fauna.founders.skewgaze.pack.tactics.old_age` | (absent) | x independence age | [0, inf) |  | - | placeholder | BONDS-RESOLVE: a grown hound is old from this many times pack.independence_age_s of age (its age since birth: its age on arrival and its time here) |
 | `fauna.founders.skewgaze.pack.tactics.resolve_wound_half` | (absent) | wound | (0, inf) |  | - | placeholder | BONDS P4: resolve x 0.5^(own wound / this) |
 | `fauna.founders.skewgaze.pack.tactics.rival_factor` | (absent) | fraction | [0, 1] |  | - | placeholder | BONDS P4: resolve x (1 + this) against a rival it beat, x (1 - this) against one it lost to |
 | `fauna.founders.skewgaze.pack.tactics.rival_keep_s` | (absent) | s | [0, inf) |  | - | placeholder | BONDS-RIVAL: a hound in a meeting it has not yielded that no longer senses its rival keeps the meeting this long from when it last sensed it, standing and turning to face where it last sensed it (its eating waits); a placeholder (0: the meeting ends at once) |
@@ -10169,6 +10226,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.landing.party` | 3 | colonists | (0, inf) |  | N | placeholder | LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3) |
 | `fauna.settlement.landing.provisions_days` | 5.0 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
+| `fauna.settlement.landing.film_sheets` | 2 | sheets | [0, inf) |  | N | placeholder | CRAFT-SIM: sheets of plastic film (the ship's goods) the landing brings in its store with the food; a cistern's liner uses them |
+| `fauna.settlement.landing.scrap_metal_pieces` | 6 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal (the ship's goods) the landing brings in its store with the food; a grill's grate uses them |
 | `fauna.settlement.stations.rack_keep_days` | 3.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
 | `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
@@ -10200,6 +10259,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the courses of water the lined pit holds, all below the ground face it is placed on (its liner floor lies one course lower) |
 | `fauna.settlement.cistern.load_m3` | 0.005 | m3 | [0, inf) |  | N | placeholder | CISTERN-3: water one fetch trip carries (a 5 L jug from the ship's stock) |
 | `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
+| `fauna.settlement.cistern.film_sheet_m2` | 1.0 | m2 per sheet | [0, inf) |  | N | placeholder | CRAFT-SIM: liner area one sheet of film covers; a cistern needs its liner's area over this, rounded up, in sheets (0: no film) |
 | `fauna.settlement.thirst.drink_m3_per_day` | 0.003 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-3: what one colonist drinks in a world day, its thirst's rate (Wrysk 2026-12-08: about 3 l, a working colonist in the heat) |
 | `fauna.settlement.thirst.drink_days` | 0.13 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day) |
 | `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
@@ -10279,6 +10339,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.spear_stone` | 1 | cells | (0, inf) |  | N | placeholder | Rock cells in one spear head |
 | `fauna.settlement.wood_meat.spear_s` | 20.0 | s | (0, inf) |  | N | placeholder | Workbench time per spear |
 | `fauna.settlement.wood_meat.spear_power` | 0.5 | wound per hit | (0, inf) |  | N | placeholder | Power of a hit with a held spear |
+| `fauna.settlement.wood_meat.grate_scrap` | 2 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal in a grill's grate, brought to its site before its stones go up (0: none) |
 | `fauna.settlement.wood_meat.strike.power` | 0.018 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
 | `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |
@@ -10746,7 +10807,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.bellwing.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.bellwing.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.bellwing.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
-| `render.fine.rigs.bellwing.old_at` | 0.6 | share of lifespan | [0, 1] | a species' rig: the share of its drawn lifespan past which a body draws from old_dir |
 | `render.fine.rigs.bellwing.per_world` | 64 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.bellwing.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
 | `render.fine.rigs.bellwing.run_min_bl_s` | 1.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |
@@ -10754,6 +10814,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.bellwing.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.bellwing.walk_rate_max` | 1.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.bellwing.walk_rate_min` | 1.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.chorister.age_stages.0.from` | 0.4 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
+| `render.fine.rigs.chorister.age_stages.1.from` | 0.5 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
+| `render.fine.rigs.chorister.age_stages.2.from` | 0.6 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
 | `render.fine.rigs.chorister.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.chorister.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.chorister.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10761,7 +10824,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.chorister.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.chorister.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
-| `render.fine.rigs.chorister.old_at` | 0.6 | share of lifespan | [0, 1] | a species' rig: the share of its drawn lifespan past which a body draws from old_dir |
 | `render.fine.rigs.chorister.per_world` | 16 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.chorister.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
 | `render.fine.rigs.chorister.run_min_bl_s` | 0.4 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |
@@ -10776,7 +10838,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.frondgrazer.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.frondgrazer.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.frondgrazer.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
-| `render.fine.rigs.frondgrazer.old_at` | 0.6 | share of lifespan | [0, 1] | a species' rig: the share of its drawn lifespan past which a body draws from old_dir |
 | `render.fine.rigs.frondgrazer.per_world` | 32 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.frondgrazer.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
 | `render.fine.rigs.frondgrazer.run_min_bl_s` | 1.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |
@@ -10791,7 +10852,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.littershredder.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.offset.1` | 0.01600000075995922 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.littershredder.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
-| `render.fine.rigs.littershredder.old_at` | 0.6 | share of lifespan | [0, 1] | a species' rig: the share of its drawn lifespan past which a body draws from old_dir |
 | `render.fine.rigs.littershredder.per_world` | 32 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.littershredder.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
 | `render.fine.rigs.littershredder.run_min_bl_s` | 1.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |
@@ -10806,7 +10866,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.skewgaze.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.skewgaze.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
 | `render.fine.rigs.skewgaze.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
-| `render.fine.rigs.skewgaze.old_at` | 0.6 | share of lifespan | [0, 1] | a species' rig: the share of its drawn lifespan past which a body draws from old_dir |
 | `render.fine.rigs.skewgaze.per_world` | 64 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
 | `render.fine.rigs.skewgaze.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
 | `render.fine.rigs.skewgaze.run_min_bl_s` | 1.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |

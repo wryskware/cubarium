@@ -1043,6 +1043,7 @@ mod tests {
             energy: 2.0 * body,
             age_ticks: 0,
             lifespan_ticks: 0,
+            arrival_age_ticks: 0,
             gut: cubarium_voxel_flora::Taken::default(),
             n_pool: 0.0,
             bowel: cubarium_voxel_flora::Taken::default(),

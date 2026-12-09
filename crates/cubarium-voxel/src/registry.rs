@@ -2031,12 +2031,11 @@ pub struct FineRig {
     /// The held intents (names in the lineage's menu, `cubarium_voxel_fauna::intent`) that
     /// read as alert for `upright_clip`. Empty: only the strike, the hit and the guard do.
     pub upright_intents: Vec<String>,
-    /// VEILHOUND-FINE: a second rig folder (the same skeleton) old individuals draw from,
-    /// relative to the checkout's root as `dir`. Empty: not used (every body draws `dir`).
-    pub old_dir: std::path::PathBuf,
-    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
-    /// body draws from `old_dir` (at the share it is old, a tick before young).
-    pub old_at: f64,
+    /// VH-AGES (VEILHOUND-FINE's old rig, Wrysk 2026-12-08: "the mane grows through adulthood
+    /// in steps"): the rigs a body draws as it ages, in order, each from a share of its whole
+    /// lifespan since birth ([`FineAgeStage`]); `dir` is drawn before the first. Empty: not
+    /// used (every body draws `dir`).
+    pub age_stages: Vec<FineAgeStage>,
     /// VEILHOUND-CLIPS: the clip a still body plays, looping, while it stands at a meeting's
     /// display (VEILHOUND-DISPLAY: the sim's `MeetPhase::Display`, read from its tactical
     /// memory by `FaunaView::displaying`). Empty: not used.
@@ -2067,6 +2066,25 @@ pub struct FineRig {
     /// landed body draws its mesh, from touchdown until it starts to take off. Relative to the
     /// checkout's root as `dir`. Empty: not used (a landed body draws `dir`'s mesh folded).
     pub perched_dir: std::path::PathBuf,
+}
+
+/// VH-AGES: one age stage of a species' rig (`[[render.fine.rigs.<lineage>.age_stages]]`): a
+/// second rig folder of the same skeleton, drawn from a share of a body's life on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FineAgeStage {
+    /// The rig folder, relative to the checkout's root as the entry's `dir`.
+    pub dir: std::path::PathBuf,
+    /// The share of its whole drawn lifespan since birth (its age since birth over its age
+    /// on arrival plus its drawn lifespan) from which a body draws this stage: at the share it
+    /// draws it, a tick before the stage before. Stages are in order of it.
+    pub from: f64,
+}
+
+impl FineAgeStage {
+    pub fn new(dir: &str, from: f64) -> FineAgeStage {
+        FineAgeStage { dir: dir.into(), from }
+    }
 }
 
 /// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
@@ -2110,8 +2128,7 @@ impl Default for FineRig {
             asleep_clip: String::new(),
             upright_clip: String::new(),
             upright_intents: Vec::new(),
-            old_dir: std::path::PathBuf::new(),
-            old_at: 0.6,
+            age_stages: Vec::new(),
             display_clip: String::new(),
             howl_clip: String::new(),
             howl_calls: Vec::new(),
@@ -2285,8 +2302,14 @@ impl FineRig {
             asleep_clip: "asleep".into(),
             upright_clip: "upright".into(),
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
-            old_dir: "assets/fine-rigs/veilhound/old".into(),
-            old_at: 0.6,
+            // VH-AGES: no mane through adolescence and young adulthood, then a third of the
+            // mane, two thirds and the full (old) mane: with a lifespan of 120 world days,
+            // about days 48, 60 and 72.
+            age_stages: vec![
+                FineAgeStage::new("assets/fine-rigs/veilhound/mane-033", 0.40),
+                FineAgeStage::new("assets/fine-rigs/veilhound/mane-066", 0.50),
+                FineAgeStage::new("assets/fine-rigs/veilhound/old", 0.60),
+            ],
             display_clip: "display".into(),
             howl_clip: "howl".into(),
             howl_calls: vec!["regroup_howl".into()],
@@ -2358,7 +2381,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
         Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
-        Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
+        Row::new("render.fine.rigs.*.age_stages.*.from", "share of lifespan", Range::fraction(), "a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it)"),
         Row::new("render.fine.rigs.*.land_s", "s", Range::positive(), "a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off"),
         Row::new("render.fine.rigs.*.landed_s", "s", Range::positive(), "a species' rig: one loop of its landed clip"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
@@ -2925,8 +2948,8 @@ mod assets_home_tests {
         let mut paths = vec![("render.fine.models_dir".to_string(), c.models_dir.clone())];
         for (name, r) in c.rig_entries() {
             paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
-            if !r.old_dir.as_os_str().is_empty() {
-                paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            for (k, st) in r.age_stages.iter().enumerate() {
+                paths.push((format!("render.fine.rigs.{name}.age_stages.{k}.dir"), st.dir.clone()));
             }
             if !r.perched_dir.as_os_str().is_empty() {
                 paths.push((format!("render.fine.rigs.{name}.perched_dir"), r.perched_dir.clone()));

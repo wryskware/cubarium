@@ -115,6 +115,8 @@ fn hound(f: &mut Fauna, w: &World, x: f64, heading: f64) -> u64 {
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(VH, teachers));
     f.body_mut(id).temperament = crate::Temperament::NEUTRAL;
+    // VH-AGES: arrivals read at age 0 here (its age is its time here).
+    f.body_mut(id).arrival_age_ticks = 0;
     put(f, id, (x, LANE_Z), heading);
     id
 }

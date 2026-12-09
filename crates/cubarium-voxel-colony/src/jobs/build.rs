@@ -24,6 +24,12 @@
 //!    stock (booked `cells_built`); with every cell built the building is complete and its
 //!    designations done.
 //!
+//! **Parts first** (CRAFT-SIM, `crate::buildings::SitePart`): a building with parts (a cistern's
+//! liner film, a grill's grate of scrap metal, the ship's goods) builds no cell until every part
+//! is at its site. Until then each cell lacks the first short part ([`lacks`]): the crew fetches
+//! it from a store like any cost and supplies it at the cell it would build (the `Supply` commit
+//! hands it to the part), and with none stored the site waits (`MissingMaterials`).
+//!
 //! A refused op counts against the job; after `refusals_max` in a row it lets the designation
 //! go. Cancelling a blueprint (`blueprints::cancel`) sets its supplied stock down loose.
 //!
@@ -290,9 +296,9 @@ pub(crate) fn next_cell(f: &Frozen<'_>, me: u64, held: Option<LotKey>, body: &An
     // Supplied cells first (a surplus waits in them for the next), then the short ones whose
     // lot it holds or a store holds (PLAN-LAYER: a plan piece mixes costs; a soil fill waiting
     // for spoil never stops a stone one), then the rest (`MissingMaterials`).
-    let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| short(&f.world, c).is_none());
+    let (ready, short_ones): (Vec<&SiteCell>, Vec<&SiteCell>) = cells.into_iter().partition(|c| lacks(&f.world, b, c).is_none());
     let fetchable = |c: &&SiteCell| {
-        short(&f.world, c).is_some_and(|(key, _)| held == Some(key) || fetchable_lot(f, body, key))
+        lacks(&f.world, b, c).is_some_and(|(key, _)| held == Some(key) || fetchable_lot(f, body, key))
     };
     let (can, cannot): (Vec<&SiteCell>, Vec<&SiteCell>) = short_ones.into_iter().partition(fetchable);
     let pick = |list: &[&SiteCell]| {
@@ -360,6 +366,12 @@ pub fn work_s(knobs: &SettlementConfig, c: &SiteCell) -> f64 {
         Some(w) => knobs.dig.walls.of(w).work_s_per_unit.max(0.0) * c.need.map_or(0.0, |(_, q)| q.max(0.0)),
         None => knobs.dig.build_s,
     }
+}
+
+/// **What cell `c` of `b` lacks before it is built** (module note, parts first): `b`'s first
+/// short part, else the cell's own cost still short ([`short`]).
+pub(crate) fn lacks(view: &VoxelView<'_>, b: &Building, c: &SiteCell) -> Option<(LotKey, f64)> {
+    b.part_short().or_else(|| short(view, c))
 }
 
 /// What a cell still lacks of its cost, in the cost's unit (none: supplied), in `view`'s world.
@@ -462,7 +474,7 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
     let sc = b.cell(cell).expect("chosen from it");
     let carry = me.carry.load.as_ref();
     let mut next = Job { target: Some(Target::Site(cell)), dest: None, progress: 0.0, op: None, ..job };
-    match short(&f.world, sc) {
+    match lacks(&f.world, b, sc) {
         None => {
             if carry.is_some_and(|h| sc.need.is_none_or(|(k, _)| h.stock.key() != k)) {
                 return set_down(f, next, out);
@@ -497,6 +509,10 @@ fn decide(f: &Frozen<'_>, me: &Seat, body: &Animal, job: Job, out: &mut Vec<Out>
 
 /// How much of `key` to fetch: a load, at most what the blueprint's unbuilt cells still lack.
 fn fetch_want(f: &Frozen<'_>, b: &Building, key: LotKey) -> f64 {
+    // CRAFT-SIM: a part's goods, what it lacks, whole.
+    if let Some(p) = b.parts.iter().find(|p| p.need.0 == key) {
+        return p.short().map_or(1.0, |(_, q)| q.ceil().max(1.0));
+    }
     // What its unbuilt cells cost of the lot, less what they hold of it (a cell's surplus moves
     // on to the next when it is built).
     let need: f64 = b.cells.iter().filter(|c| !c.built).filter_map(|c| c.need_now(in_place(&f.world, c))).filter(|(k, _)| *k == key).map(|(_, q)| q).sum();
@@ -522,7 +538,7 @@ fn travel(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     if mode(&job) == FETCHING {
         let Some(dest @ Dest::Store(store)) = job.dest else { return decide(f, me, body, job, out) };
         let Some(goal) = crate::jobs::haul::dest_goal(f, dest) else { return decide(f, me, body, job, out) };
-        let Some((key, _)) = short(&f.world, sc) else { return decide(f, me, body, job, out) };
+        let Some((key, _)) = lacks(&f.world, b, sc) else { return decide(f, me, body, job, out) };
         return match arrive(f, body, &goal, f.knobs.reach_m, Spot::Point(goal.at)) {
             Travel::Arrived => {
                 out.push(Out::Hold(Actions::REST));
@@ -618,7 +634,7 @@ fn work(f: &Frozen<'_>, me: &Seat, body: &Animal, out: &mut Vec<Out>) {
     }
     let Some(b) = blueprint_of(f, &job).and_then(|id| f.state.buildings.get(id)) else { return decide(f, me, body, job, out) };
     let Some(Target::Site(cell)) = job.target else { return decide(f, me, body, job, out) };
-    let Some(sc) = b.cell(cell).filter(|c| !c.built && short(&f.world, c).is_none()) else { return decide(f, me, body, job, out) };
+    let Some(sc) = b.cell(cell).filter(|c| !c.built && lacks(&f.world, b, c).is_none()) else { return decide(f, me, body, job, out) };
     if !open_in(&f.world, sc) || f.state.pending.by_cell.contains_key(&cell) {
         return decide(f, me, body, job, out);
     }
@@ -690,7 +706,7 @@ pub(crate) fn shape(cx: &CommitCx<'_>, op: &Op) -> Result<Shape, Reject> {
         return Err(Reject::TargetGone);
     }
     let view = cx.world.view();
-    if c.material != material || !material.is_solid() || short(&view, c).is_some() {
+    if c.material != material || !material.is_solid() || lacks(&view, b, c).is_some() {
         return Err(Reject::WrongStock);
     }
     if !cx.in_reach(op.colonist, cell_point(cell, cx.world.config().voxel_m)) {

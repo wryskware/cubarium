@@ -5,6 +5,8 @@ mod beacons_indep;
 mod brush_reason;
 mod brush_reason_indep;
 mod brush_target;
+mod craft_window;
+mod craft_window_indep;
 mod brush_target_indep;
 mod cancel_indep;
 mod eco_dials_session_indep;

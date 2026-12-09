@@ -76,7 +76,12 @@ shows a few tight cushions on rock ledges, not lone plants dotted about. (Branch
 the spread today, a placeholder; founders are single.)
 Wrysk 2026-12-08, founder shade: fixed for every ground cover, so new worlds start with the founders each plant
 asks for (turf asked 242 and got 92 on the trial); the starting balance of every new world shifts. Being built
-with the clumps on branch stonecushion-2.
+with the clumps on branch stonecushion-2. Both merged 9302ae962.
+Wrysk 2026-12-08, the stonecushion's niche: it stalled at 29 stands because turf takes the thin soil on rock
+ledges. Answer: "B ... makes more sense. ... turf should not be able to grow without like close to a voxel of
+soil." So turf struggles on thin soil (browns off and thins there in dry spells) and the stonecushion wins its
+niche; the ecology rebalance tunes it. In this sim "thin" is the share of soil cells in a plant's root box (a
+crack or pocket in rock), not depth: one voxel of soil is already 25 cm.
 
 ## Set aside by the balance thread (agent's own list, not Wrysk-parked)
 Loftstrider pair; bellwing boom (who eats them?); recruitment run; independent tests for the pyramid tool

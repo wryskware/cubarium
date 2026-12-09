@@ -7,7 +7,12 @@
 //! - [`Stock::Meal`]: a list of class lots and a cooked flag (only J-CRAFT makes one);
 //! - [`Stock::Cells`]: stone or spoil counted in cells, with the dug faces' life
 //!   ([`DugParcel`]s, FLORA-TAKE's `excavate`) riding with it;
-//! - [`Stock::Water`]: cubic metres (the last P1 item).
+//! - [`Stock::Water`]: cubic metres (the last P1 item);
+//! - [`Stock::Spears`]: whole spears, each with the wood and stone it was made of;
+//! - [`Stock::Goods`] (CRAFT-SIM): the ship's goods, counted whole ([`Goods`]: plastic film in
+//!   sheets, scrap metal in pieces). They land in the landing's store with the party's food and
+//!   are used up by building (`crate::buildings::SitePart`); they carry no organic matter,
+//!   mineral or energy, and a store counts them in its cells room as it does spears.
 //!
 //! **One owner each** ([`Owner`]): a carry, a loose item, a store lot, a blueprint cell's
 //! supplied stock, a built cell's embodied stock, or a pending op. The owners hold their stocks
@@ -78,6 +83,35 @@ pub struct Spear {
     pub parcels: Vec<DugParcel>,
 }
 
+/// **CRAFT-SIM: the ship's goods**, counted whole (Wrysk, 2026-12-08: the grill uses "some like
+/// scrap metal ... make sure the metal item is generic enough that other buildings or crafting
+/// might require it early on. plastic film i think is already generic enough").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Goods {
+    /// Plastic film, in sheets (a cistern's liner).
+    Film,
+    /// Scrap metal, in pieces (a grill's grate).
+    ScrapMetal,
+}
+
+impl Goods {
+    pub fn item(self) -> Item {
+        match self {
+            Goods::Film => Item::Film,
+            Goods::ScrapMetal => Item::ScrapMetal,
+        }
+    }
+
+    /// The unit one is counted in, as the colony window shows it.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Goods::Film => "sheet",
+            Goods::ScrapMetal => "piece",
+        }
+    }
+}
+
 /// **A stock** (module note).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +126,8 @@ pub enum Stock {
     /// Water, cubic metres.
     Water { m3: f64 },
     Spears(Vec<Spear>),
+    /// CRAFT-SIM: `count` whole sheets or pieces of the ship's goods.
+    Goods { goods: Goods, count: u32 },
 }
 
 /// What stocks merge: one key, one lot.
@@ -104,6 +140,7 @@ pub enum LotKey {
     Cells(u8),
     Water,
     Spear,
+    Goods(Goods),
 }
 
 /// **What a store's room is counted in** for a stock (FOOD-STAPLE): its own unit
@@ -132,10 +169,15 @@ pub enum Item {
     Spoil,
     Water,
     Spear,
+    /// CRAFT-SIM: plastic film, sheets.
+    Film,
+    /// CRAFT-SIM: scrap metal, pieces. Named as the colony window shows it.
+    #[serde(rename = "scrap metal")]
+    ScrapMetal,
 }
 
 impl Item {
-    pub const ALL: [Item; 8] = [Item::Fruit, Item::Wood, Item::Stone, Item::Meat, Item::Meal, Item::Spoil, Item::Water, Item::Spear];
+    pub const ALL: [Item; 10] = [Item::Fruit, Item::Wood, Item::Stone, Item::Meat, Item::Meal, Item::Spoil, Item::Water, Item::Spear, Item::Film, Item::ScrapMetal];
 
     /// How much stock one of this item is (the display knob, [`ItemUnits`]): the UI's counts
     /// only (FOOD-STAPLE).
@@ -148,7 +190,7 @@ impl Item {
             Item::Meal => units.meal,
             Item::Spoil => units.spoil,
             Item::Water => units.water,
-            Item::Spear => 1.0,
+            Item::Spear | Item::Film | Item::ScrapMetal => 1.0,
         }
     }
 
@@ -162,6 +204,8 @@ impl Item {
             Item::Spoil => "spoil",
             Item::Water => "water",
             Item::Spear => "spear",
+            Item::Film => "film",
+            Item::ScrapMetal => "scrap metal",
         }
     }
 }
@@ -189,6 +233,8 @@ pub enum Owner {
     Supplied { building: u64, cell: Cell },
     /// A built cell's embodied stock.
     Embodied { building: u64, cell: Cell },
+    /// CRAFT-SIM: a building's part (`crate::buildings::SitePart`), supplied or embodied.
+    Part { building: u64, key: LotKey },
     /// A pending op ([`crate::ops::Op`]).
     Op(u64),
 }
@@ -231,6 +277,11 @@ impl Stock {
         Stock::Cells { material, count, parcels: Vec::new() }
     }
 
+    /// CRAFT-SIM: `count` of the ship's `goods`.
+    pub fn goods(goods: Goods, count: u32) -> Stock {
+        Stock::Goods { goods, count }
+    }
+
     pub fn key(&self) -> LotKey {
         match self {
             Stock::Bio { food, .. } => LotKey::Bio(*food),
@@ -238,6 +289,7 @@ impl Stock {
             Stock::Cells { material, .. } => LotKey::Cells(*material as u8),
             Stock::Spears(_) => LotKey::Spear,
             Stock::Water { .. } => LotKey::Water,
+            Stock::Goods { goods, .. } => LotKey::Goods(*goods),
         }
     }
 
@@ -250,6 +302,7 @@ impl Stock {
             Stock::Cells { .. } => Item::Stone,
             Stock::Spears(_) => Item::Spear,
             Stock::Water { .. } => Item::Water,
+            Stock::Goods { goods, .. } => goods.item(),
         }
     }
 
@@ -261,6 +314,7 @@ impl Stock {
             Stock::Cells { count, .. } => f64::from(*count),
             Stock::Spears(s) => s.len() as f64,
             Stock::Water { m3 } => *m3,
+            Stock::Goods { count, .. } => f64::from(*count),
         }
     }
 
@@ -269,7 +323,7 @@ impl Stock {
         match self {
             Stock::Bio { .. } | Stock::Meal { .. } => Measure::Organic,
             Stock::Cells { .. } => Measure::Cells,
-            Stock::Spears(_) => Measure::Cells,
+            Stock::Spears(_) | Stock::Goods { .. } => Measure::Cells,
             Stock::Water { .. } => Measure::M3,
         }
     }
@@ -288,6 +342,7 @@ impl Stock {
             Stock::Cells { count, parcels, .. } => *count == 0 && parcels.is_empty(),
             Stock::Spears(s) => s.is_empty(),
             Stock::Water { m3 } => *m3 <= 0.0,
+            Stock::Goods { count, .. } => *count == 0,
         }
     }
 
@@ -308,7 +363,7 @@ impl Stock {
                     }
                 }
             },
-            Stock::Water { .. } => {}
+            Stock::Water { .. } | Stock::Goods { .. } => {}
         }
         t
     }
@@ -370,6 +425,11 @@ impl Stock {
                 Stock::Cells { material: *material, count: k, parcels: moved }
             }
             Stock::Spears(s) => Stock::Spears(s.drain(..(want as usize).min(s.len())).collect()),
+            Stock::Goods { goods, count } => {
+                let k = (want.floor().min(f64::from(*count))) as u32;
+                *count -= k;
+                Stock::Goods { goods: *goods, count: k }
+            }
             Stock::Water { m3 } => {
                 let part = want.min(*m3);
                 *m3 -= part;
@@ -404,6 +464,7 @@ impl Stock {
             }
             (Stock::Spears(a), Stock::Spears(b)) => a.extend(b),
             (Stock::Water { m3 }, Stock::Water { m3: m }) => *m3 += m,
+            (Stock::Goods { count, .. }, Stock::Goods { count: c, .. }) => *count += c,
             _ => unreachable!("one key, one variant"),
         }
         Ok(())

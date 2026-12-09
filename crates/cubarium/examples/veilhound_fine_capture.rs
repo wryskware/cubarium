@@ -234,7 +234,7 @@ fn ticks(f: &Fixture, segments: &[(Doing, f64)], old: bool) -> Vec<Vec<Animal>> 
             // The call: its record's executed call for a decision sample's length (the sim's
             // 0.25 s controller period); `stage` dates the sample at the tick it stages.
             a.intent.executed.call = if doing == Doing::Howl && t - begins[at] < 0.25 { regroup } else { 0 };
-            (a.age_ticks, a.lifespan_ticks) = if old { (900_000, 1_000_000) } else { (0, 1_000_000) };
+            (a.age_ticks, a.lifespan_ticks, a.arrival_age_ticks) = if old { (900_000, 1_000_000, 0) } else { (0, 1_000_000, 0) };
             animals
         })
         .collect()
@@ -524,8 +524,8 @@ fn main() -> Result<()> {
     let mut rigs = cfg.render.fine.rig_entries();
     for r in rigs.values_mut() {
         r.dir = rooted(&r.dir);
-        if !r.old_dir.as_os_str().is_empty() {
-            r.old_dir = rooted(&r.old_dir);
+        for st in &mut r.age_stages {
+            st.dir = rooted(&st.dir);
         }
     }
     cfg.render.fine.rigs = rigs;

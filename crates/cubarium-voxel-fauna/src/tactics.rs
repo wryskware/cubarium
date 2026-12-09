@@ -3666,14 +3666,11 @@ fn yielded_in(om: &Meeting, id: u64, since: u64) -> bool {
 }
 
 /// **Whether grown hound `b` is old** (BONDS-RESOLVE, [`Tactics::old_age`]): its age at or
-/// past `old_age` × `independence_age_s` of the pack table `pk`. Its age is the time it has
-/// lived in this world (`age_ticks`) and, for an arrival (no real mother: a founder, whose
-/// drawn age is carried only as a shortened `lifespan_ticks`), the least age a grown founder
-/// arrives at, `founder_age_min` × `independence_age_s` ([`crate::draw_banded_lifespan_ticks`]),
-/// so an arrival reads at most `founder_age_max − founder_age_min` independence ages young.
-fn old_hound(pk: &Pack, tac: &Tactics, b: &Animal) -> bool {
-    let arrived = if crate::mother_body(b).is_none() { pk.founder_age_min.max(0.0) * pk.independence_age_s } else { 0.0 };
-    b.age_ticks as f64 * DT + arrived >= tac.old_age * pk.independence_age_s
+/// past `old_age` × `independence_age_s` of the pack table `pk`. Its age is its age since
+/// birth (VH-AGES, [`Animal::age_since_birth_ticks`]): a founder's age on arrival and its time
+/// here.
+pub(crate) fn old_hound(pk: &Pack, tac: &Tactics, b: &Animal) -> bool {
+    b.age_since_birth_ticks() as f64 * DT >= tac.old_age * pk.independence_age_s
 }
 
 /// **A yield** ([`meeting`]): home to its den by its way home, else (no den, or at it) off the

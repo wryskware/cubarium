@@ -253,8 +253,8 @@ fn main() -> Result<()> {
     let mut rigs = cfg.render.fine.rig_entries();
     for r in rigs.values_mut() {
         r.dir = rooted(&r.dir);
-        if !r.old_dir.as_os_str().is_empty() {
-            r.old_dir = rooted(&r.old_dir);
+        for st in &mut r.age_stages {
+            st.dir = rooted(&st.dir);
         }
         if !r.perched_dir.as_os_str().is_empty() {
             r.perched_dir = rooted(&r.perched_dir);

@@ -50,9 +50,9 @@ use cubarium_voxel::{Material, VoxelView};
 use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig, WallMaterial};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 
-use crate::buildings::{Building, BuildingKind, SiteCell, Store};
+use crate::buildings::{Building, BuildingKind, SiteCell, SitePart, Store};
 use crate::designate::{Designation, DesignationKind};
-use crate::stock::{BioFood, Cell, LotKey};
+use crate::stock::{BioFood, Cell, Goods, LotKey};
 use crate::{ColonyState, PLACEHOLDER_COLONY};
 
 /// The lot a cost is paid in.
@@ -331,13 +331,17 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
     let crews = fauna.config().settlement.dig.crews.max(1);
     let knobs = fauna.config().settlement;
     let tick = fauna.tick();
+    let voxel_m = if bp.kind == BuildingKind::Cistern { crate::geometry(fauna)?.voxel_m } else { 0.0 };
+    let parts = parts(&knobs, bp.kind, &bp.cells, voxel_m);
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     if bp.cells.windows(2).any(|w| w[0].cell == w[1].cell) {
         return Err("a blueprint lists a cell twice".into());
     }
     let id = state.ids.take();
     let complete = bp.cells.is_empty();
-    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None, craft: Default::default() };
+    // CRAFT-SIM: a building with nothing to build needs no parts either.
+    let parts = if complete { Vec::new() } else { parts };
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None, craft: Default::default(), parts };
     if bp.kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
@@ -358,6 +362,31 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
         open_build(&mut state, id, crews, dots, tick);
     }
     Ok(id)
+}
+
+/// **CRAFT-SIM: the parts a building of `kind` with these cells needs** (`crate::buildings::SitePart`):
+/// a cistern its liner's film, `⌈liner cells × voxel_m² / cistern.film_sheet_m2⌉` sheets (each
+/// liner cell lines one face of the pit); a grill its grate, `wood_meat.grate_scrap` pieces of
+/// scrap metal. None for any other kind, or a knob of 0. In key order.
+pub fn parts(k: &cubarium_voxel_fauna::SettlementConfig, kind: BuildingKind, cells: &[SiteCell], voxel_m: f64) -> Vec<SitePart> {
+    let mut out = Vec::new();
+    match kind {
+        BuildingKind::Cistern => {
+            let liner = cells.iter().filter(|c| c.material == Material::Liner).count() as f64;
+            let per = k.cistern.film_sheet_m2;
+            if per > 0.0 && liner > 0.0 {
+                // A hair under a whole sheet's area is that sheet (rounding of voxel_m²).
+                let sheets = (liner * voxel_m * voxel_m / per - 1e-9).ceil().max(1.0);
+                out.push(SitePart::new(LotKey::Goods(Goods::Film), sheets));
+            }
+        }
+        BuildingKind::Grill if k.wood_meat.grate_scrap > 0 => {
+            out.push(SitePart::new(LotKey::Goods(Goods::ScrapMetal), f64::from(k.wood_meat.grate_scrap)));
+        }
+        _ => {}
+    }
+    out.sort_by_key(|p| p.need.0);
+    out
 }
 
 /// **Open building `id`'s Build orders**: `crews` of them at `dots` from `tick` (one colonist
@@ -531,7 +560,7 @@ pub fn supported(view: &VoxelView<'_>, c: Cell) -> bool {
     side(1, 0) || side(-1, 0) || side(0, 1) || side(0, -1)
 }
 
-/// **Dev op: supply every unbuilt cell of `building` with its cost**, granted (booked
+/// **Dev op: supply every unbuilt cell of `building` with its cost** (and every part, CRAFT-SIM), granted (booked
 /// `granted_in`, cells `cells_granted_in`: a god tool's stock, never gameplay; the cost readout
 /// and tests). Between ticks only.
 pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
@@ -555,6 +584,16 @@ pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
         }
         let id = state.ids.take();
         state.buildings.get_mut(building).expect("found").cells[k].stock = Some(crate::Held { id, stock });
+        supplied += 1;
+    }
+    // CRAFT-SIM: its parts too (the ship's goods carry no organic matter, mineral or energy).
+    let parts = state.buildings.get(building).expect("found").parts.len();
+    for k in 0..parts {
+        let p = &state.buildings.get(building).expect("found").parts[k];
+        let (Some((LotKey::Goods(goods), _)), None) = (p.short(), p.stock.as_ref()) else { continue };
+        let count = p.need.1.ceil() as u32;
+        let id = state.ids.take();
+        state.buildings.get_mut(building).expect("found").parts[k].stock = Some(crate::Held { id, stock: crate::Stock::goods(goods, count) });
         supplied += 1;
     }
     Ok(supplied)

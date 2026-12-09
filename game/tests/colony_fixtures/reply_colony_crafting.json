@@ -1,0 +1,328 @@
+{
+  "orders": {
+    "levels": 5,
+    "normal": 3
+  },
+  "colonists": [
+    {
+      "id": 9001,
+      "job": "haul",
+      "phase": "deliver",
+      "blocked": null,
+      "carry": {
+        "id": 61,
+        "item": "wood",
+        "items": 1.5
+      },
+      "hunger": 0.25,
+      "rest": 0.0,
+      "fear": 0.0,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
+      ],
+      "relieve": 0.25,
+      "relieved": {
+        "how": "latrine",
+        "tick": 71000
+      }
+    },
+    {
+      "id": 9002,
+      "job": "dig",
+      "phase": "travel",
+      "blocked": "unreachable",
+      "carry": null,
+      "hunger": 0.5,
+      "rest": 0.0,
+      "fear": 0.5,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": [],
+      "relieve": 1.0,
+      "relieved": null
+    }
+  ],
+  "designations": [
+    {
+      "id": 57,
+      "at": [
+        63.875,
+        9.0,
+        0.125
+      ],
+      "kind": "dig",
+      "status": "claimed",
+      "by": 9002,
+      "cells": 30,
+      "blocked": null,
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": {
+        "designation": 57,
+        "by": 9002,
+        "cause": "fled",
+        "since": 71990
+      },
+      "refused": []
+    },
+    {
+      "id": 58,
+      "at": [
+        19.375,
+        8.375,
+        10.375
+      ],
+      "kind": "fell",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": "no_colonist_free",
+      "priority": 3,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": []
+    },
+    {
+      "id": 59,
+      "at": [
+        17.5,
+        5.25,
+        12.0
+      ],
+      "kind": "hunt",
+      "status": "open",
+      "by": null,
+      "cells": 1,
+      "blocked": null,
+      "priority": 2,
+      "not_delivered": null,
+      "interrupted": null,
+      "refused": [
+        {
+          "designation": 59,
+          "by": 9001,
+          "why": "danger",
+          "since": 71900,
+          "last": 72010
+        }
+      ]
+    },
+    {
+      "id": 60,
+      "at": [
+        18.5,
+        5.25,
+        12.0
+      ],
+      "kind": "gather",
+      "status": "open",
+      "by": null,
+      "cells": 4,
+      "blocked": null,
+      "priority": 4,
+      "not_delivered": {
+        "reason": "en_route",
+        "eta_tick": 72040,
+        "eta_s": 1.0,
+        "from": [
+          17.5,
+          5.25,
+          12.0
+        ],
+        "launched_tick": 71960
+      },
+      "interrupted": null,
+      "refused": []
+    }
+  ],
+  "stores": [
+    {
+      "id": 12,
+      "building": 11,
+      "capacity": 40.0,
+      "held_items": 7.0,
+      "lots": [
+        {
+          "id": 30,
+          "item": "fruit",
+          "items": 4.0
+        },
+        {
+          "id": 31,
+          "item": "stone",
+          "items": 3.0
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "building": 13,
+      "capacity": 40.0,
+      "held_items": 13.5,
+      "lots": [
+        {
+          "id": 32,
+          "item": "meat",
+          "items": 2.0
+        },
+        {
+          "id": 33,
+          "item": "meal",
+          "items": 1.0
+        },
+        {
+          "id": 34,
+          "item": "wood",
+          "items": 6.5
+        },
+        {
+          "id": 35,
+          "item": "fruit",
+          "items": 2.0
+        },
+        {
+          "id": 36,
+          "item": "wood",
+          "items": 1.0
+        },
+        {
+          "id": 37,
+          "item": "meal",
+          "items": 1.0
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "building": 15,
+      "capacity": 40.0,
+      "held_items": 6.0,
+      "lots": [
+        {
+          "id": 38,
+          "item": "film",
+          "items": 4.0
+        },
+        {
+          "id": 39,
+          "item": "scrap metal",
+          "items": 2.0
+        }
+      ]
+    }
+  ],
+  "loose": [
+    {
+      "id": 64,
+      "item": "spoil",
+      "items": 0.375
+    }
+  ],
+  "backlog": {
+    "ops": 3,
+    "next_flush_tick": 72020
+  },
+  "stations": [],
+  "crafting": [
+    {
+      "id": 7,
+      "kind": "grill",
+      "built": true,
+      "recipes": [
+        {
+          "key": "meal",
+          "work_min": 24.0,
+          "takes": [
+            {
+              "item": "meat",
+              "amount": 1.0,
+              "unit": "item"
+            },
+            {
+              "item": "wood",
+              "amount": 0.03,
+              "unit": "item"
+            },
+            {
+              "item": "water",
+              "amount": 0.8,
+              "unit": "l"
+            }
+          ]
+        }
+      ],
+      "order": {
+        "recipe": "meal",
+        "mode": "make",
+        "count": 3,
+        "made": 1,
+        "remaining": 2
+      },
+      "making": {
+        "colonist": 9001,
+        "progress": 0.4
+      },
+      "waiting": null,
+      "inputs_held": [
+        "meat",
+        "wood"
+      ]
+    },
+    {
+      "id": 9,
+      "kind": "workbench",
+      "built": true,
+      "recipes": [
+        {
+          "key": "spear",
+          "work_min": 40.0,
+          "takes": [
+            {
+              "item": "wood",
+              "amount": 1.0,
+              "unit": "item"
+            },
+            {
+              "item": "stone",
+              "amount": 1.0,
+              "unit": "cell"
+            }
+          ]
+        }
+      ],
+      "order": {
+        "recipe": "spear",
+        "mode": "make",
+        "count": 5,
+        "made": 2,
+        "remaining": 3
+      },
+      "making": null,
+      "waiting": "no_stone",
+      "inputs_held": [
+        "wood"
+      ]
+    }
+  ]
+}
