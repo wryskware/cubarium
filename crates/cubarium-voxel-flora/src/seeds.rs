@@ -321,10 +321,17 @@ fn ensure_wheel(flora: &mut Flora) {
 /// species' runners lay rootstock its shoots cannot use yet
 /// ([`SpeciesConfig::rootstock_depth_m`]). A cache of the world's floor list, rebuilt when
 /// that list changes (its length or ends); not state.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LakeBed {
     key: (usize, Option<(u32, u32, u32)>, Option<(u32, u32, u32)>),
     faces: Vec<usize>,
+}
+
+/// A count, not the tens of thousands of faces a lake has.
+impl std::fmt::Debug for LakeBed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LakeBed({} faces)", self.faces.len())
+    }
 }
 
 impl LakeBed {

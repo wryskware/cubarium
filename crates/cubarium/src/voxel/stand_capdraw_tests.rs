@@ -114,3 +114,27 @@ fn a_plant_draws_by_its_own_wood_whatever_its_leaves() {
     let mut stands = Stands::empty(32, 16, 4);
     assert!(!drawn(&mut stands, &world, &flora, None, Stand { foliage: 0.0, ..stand }).is_empty(), "a leafless plant still draws");
 }
+
+/// REED-ROOTSTOCK: a dormant rootstock (a cured stand of a species with
+/// `rootstock_after_s`) is all below ground and draws nothing, on the full and the
+/// change-only rebuild; awake, the same stand draws again.
+#[test]
+fn a_dormant_rootstock_draws_nothing_and_draws_again_when_it_sprouts() {
+    let config = FloraConfig::default();
+    let world = world();
+    let mut flora = Flora::new(config.clone());
+    let sp = Species::Siphonreed;
+    let sc = config.species(sp).clone();
+    assert!(sc.rootstock_after_s > 0.0, "fixture: the reed has a rootstock");
+    assert!(flora.apply(&world, Command::Seed { x: 7, z: 1, species: sp, wood: sc.wood_max }));
+    let green = *flora.view().stands.iter().find(|s| s.species == sp).expect("seeded");
+    let dormant = Stand { cured: true, foliage: 0.0, layer_stock: [0.0; MAX_FOLIAGE_LAYERS], ..green };
+    for incremental in [false, true] {
+        let mut stands = Stands::empty(32, 16, 4);
+        stands.set_incremental(incremental);
+        let mut draw = |s: Stand| drawn(&mut stands, &world, &flora, None, s);
+        assert!(!draw(green).is_empty(), "the green reed draws, incremental {incremental}");
+        assert!(draw(dormant).is_empty(), "the dormant rootstock draws nothing, incremental {incremental}");
+        assert!(!draw(Stand { cured: false, ..dormant }).is_empty(), "sprouted, it draws, incremental {incremental}");
+    }
+}
