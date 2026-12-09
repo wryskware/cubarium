@@ -965,6 +965,8 @@ fn lanternberry_fine_indep_is_listed_and_its_model_loads_with_glowing_lanterns()
                 }
             }
         }
+    }
+}
 
 // --- QUAD-MERGE-TESTS: what a grown plant's quads may join -----------------------------------
 
