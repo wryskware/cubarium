@@ -1062,3 +1062,117 @@ fn quad_merge_indep_a_plant_quad_joins_only_whole_faces_of_one_world_voxel_and_o
         }
     }
 }
+
+// --- FINE-GLOW-TESTS: the fine glow's fade is the far model's, `colour_fade_s` ------------------
+//
+// Requirement (Wrysk, 2026-12-08, "4 s for both"): a fine plant's glow comes on, and goes off,
+// over `[light] colour_fade_s`, linearly, as the far model's colour row (emission included)
+// blends; a change is held until its glow has eased. The plant shade reads a state's glow share
+// as `since / fade` clamped to 0..1 (whole at once when the fade is 0), from the morph's
+// `since` and the pass timing's `glow_fade_s` (`rcore_plant_fine.wgsl`, `plantFineShade`; the
+// device tests in `cubarium-gpu`'s `fine_glow_indep` check that reading). These tests check
+// what the stand side hands it. The shape's fade (0.5 s) and the colour's (3 s) are set apart,
+// so a glow eased over the wrong one is seen.
+
+/// The glow share of a state `since` seconds into its change, as the plant shade reads it.
+fn fine_glow_indep_share(since: f32, fade: f32) -> f32 {
+    if fade > 0.0 { (since / fade).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// A shape fade of 0.5 s and a colour fade of `colour` seconds.
+fn fine_glow_indep_timing(colour: f32) -> Timing {
+    Timing { fade_s: 0.5, grow_s: 0.2, jitter: 0.0, colour_fade_s: colour, centre_out: false, hand_s: 0.4 }
+}
+
+fn fine_glow_indep_ripe() -> FineDraw {
+    use crate::sink::gpu::voxel::encode::pack_look;
+    FineDraw { look: pack_look(0, 0, false, true) as u8, ..draw(0) }
+}
+
+fn fine_glow_indep_morph(p: &FinePlants, now: f64) -> PlantMorph {
+    let list = p.instances(0, 2.0, false, now, &|_, _| 1.0);
+    assert_eq!(list.len(), 1, "at {now}: one stand drawn fine");
+    morph_of(&list[0])
+}
+
+/// **A ripening's glow comes on over exactly `colour_fade_s`, linearly** (requirement 1): with
+/// the shape's fade 0.5 s and the colour's 3 s, the new state's glow share is 0 at the change,
+/// a quarter at 0.75 s, a half at 1.5 s, whole at 3 s and after; at every moment it equals the
+/// new state's colour weight (the far model blends colour and glow together); once the change
+/// has landed the ripe state stands alone (its glow whole). Rejects a glow eased over the shape's
+/// fade (whole by 0.5 s), the grow or hand-over time, or a share that lags the colour's.
+#[test]
+fn fine_glow_indep_a_ripening_glows_in_linearly_over_colour_fade_s() {
+    let t = fine_glow_indep_timing(3.0);
+    let fade = t.pass().glow_fade_s;
+    let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, t);
+    p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+    let unripe_row = fine_glow_indep_morph(&p, 0.0).states[0].look;
+    p.step(&[slot(1, fine_glow_indep_ripe())], 1.0, &|_, _| true);
+    let m = fine_glow_indep_morph(&p, 1.0);
+    assert_eq!(m.count, 2, "fixture: the ripening plays");
+    let ripe_row = m.states[1].look;
+    assert_ne!(ripe_row, unripe_row, "fixture: the ripening changes the look row");
+    for (dt, want) in [(0.0f64, 0.0f32), (0.75, 0.25), (1.5, 0.5), (2.25, 0.75), (3.0, 1.0), (4.5, 1.0)] {
+        let now = 1.0 + dt;
+        if dt < 3.0 {
+            p.step(&[slot(1, fine_glow_indep_ripe())], now, &|_, _| true);
+        }
+        let m = fine_glow_indep_morph(&p, now);
+        assert_eq!(m.count, 2, "{dt} s in: the change still plays");
+        let share = fine_glow_indep_share(m.states[1].since, fade);
+        assert!((share - want).abs() < 1e-4, "{dt} s into a 3 s colour fade the glow share is {want}, not {share}");
+        assert!((m.states[1].weight - share).abs() < 1e-4, "{dt} s in: the glow ({share}) keeps pace with the colour ({})", m.states[1].weight);
+    }
+    p.step(&[slot(1, fine_glow_indep_ripe())], 4.5, &|_, _| true);
+    let m = fine_glow_indep_morph(&p, 4.5);
+    assert_eq!((m.count, m.states[0].look), (1, ripe_row), "landed: the ripe state stands alone, its glow whole");
+}
+
+/// **A glow switched off eases out over `colour_fade_s`, and the change is held until then**
+/// (requirements 2 and 3): a ripe stand turning unripe keeps its old (glowing) state past the
+/// shape's 0.5 s fade, its glow share half gone at 1.5 s and a quarter left at 2.25 s, still
+/// held at 2.9 s, and lets it go after 3 s. Rejects a change landed on the shape's fade alone
+/// (the glow cut at 0.5 s) or an old glow dropped faster than the new colour arrives.
+#[test]
+fn fine_glow_indep_a_glow_switched_off_eases_out_and_is_held_over_colour_fade_s() {
+    let t = fine_glow_indep_timing(3.0);
+    let fade = t.pass().glow_fade_s;
+    let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, t);
+    p.step(&[slot(1, fine_glow_indep_ripe())], 0.0, &|_, _| true);
+    let ripe_row = fine_glow_indep_morph(&p, 0.0).states[0].look;
+    p.step(&[slot(1, draw(0))], 1.0, &|_, _| true);
+    assert_eq!(fine_glow_indep_morph(&p, 1.0).count, 2, "fixture: the change plays");
+    for (dt, left) in [(1.5f64, 0.5f32), (2.25, 0.25), (2.9, 0.1 / 3.0)] {
+        p.step(&[slot(1, draw(0))], 1.0 + dt, &|_, _| true);
+        let m = fine_glow_indep_morph(&p, 1.0 + dt);
+        assert_eq!(m.count, 2, "{dt} s in (past the shape's 0.5 s fade): the glowing state is held");
+        assert_eq!(m.states[0].look, ripe_row, "{dt} s in: the old state is the ripe one");
+        let old = 1.0 - fine_glow_indep_share(m.states[1].since, fade);
+        assert!((old - left).abs() < 1e-4, "{dt} s into a 3 s fade {left} of the old glow is left, not {old}");
+    }
+    p.step(&[slot(1, draw(0))], 4.1, &|_, _| true);
+    let m = fine_glow_indep_morph(&p, 4.1);
+    assert_eq!(m.count, 1, "the glow has eased out: the old state goes");
+    assert_ne!(m.states[0].look, ripe_row, "the unripe state stands alone");
+}
+
+/// **`colour_fade_s = 0` switches the glow at once** (requirement 4): the new state's glow and
+/// colour are whole from the change's first moment, and the change is held only for the
+/// shape's fade. Rejects a zero fade read as "never" (a share of 0, or NaN from 0 / 0) or one
+/// that still holds the change past the shape's fade.
+#[test]
+fn fine_glow_indep_colour_fade_zero_switches_the_glow_at_once() {
+    let t = Timing { fade_s: 1.0, ..fine_glow_indep_timing(0.0) };
+    let fade = t.pass().glow_fade_s;
+    assert_eq!(fade, 0.0, "a zero colour fade is a zero glow fade");
+    let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, t);
+    p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+    p.step(&[slot(1, fine_glow_indep_ripe())], 1.0, &|_, _| true);
+    let m = fine_glow_indep_morph(&p, 1.0);
+    assert_eq!(m.count, 2, "the shape's fade still plays");
+    assert_eq!(fine_glow_indep_share(m.states[1].since, fade), 1.0, "the glow is whole at once");
+    assert_eq!((m.states[0].weight, m.states[1].weight), (0.0, 1.0), "the colour is whole at once");
+    p.step(&[slot(1, fine_glow_indep_ripe())], 2.1, &|_, _| true);
+    assert_eq!(fine_glow_indep_morph(&p, 2.1).count, 1, "landed with the shape's 1 s fade");
+}
