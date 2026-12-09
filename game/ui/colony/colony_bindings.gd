@@ -25,6 +25,9 @@ const KEYS := {
 	"plan_view": [KEY_TAB],
 	"build": [KEY_1],
 	"beacon": [KEY_2],
+	# COLONY-WINDOW: opens or closes the colony window (Crafting and Inventory), round 7's
+	# proposed key (after Build 1 and Beacon 2); the HUD's Crafting row's keycap.
+	"colony_window": [KEY_3],
 	# Opens or folds the AI log (the mockup's proposal, L; Wrysk hasn't chosen the key).
 	"log": [KEY_L],
 	"size_down": [KEY_BRACKETLEFT],
@@ -82,6 +85,9 @@ const ROWS := [
 	["left click / drag", "plan view, a tool armed", "place it (a plan piece: drag a box)"],
 	["+ / -", "plan view", "the picked tool's, beacon's or order's priority dots"],
 	["Esc, right click", "plan view", "let the tool go, else unpick, else leave the plan view"],
+	["3, or the HUD's Crafting row", "colony mode", "open / close the colony window (Crafting and Inventory tabs)"],
+	["left click on a crafting building or a store", "colony mode, no animal under it", "open the colony window on its panel"],
+	["Esc, or the window's Close", "colony window open", "close it"],
 	["L, or a click on the log's line", "colony mode", "open / fold the AI log"],
 	["a click on a rail row, a colonist's log line, or the colonist in the world", "colony mode", "follow it and slide the rail out to the full table; Esc folds it"],
 	["` (backquote)", "colony mode", "dev menu (box tool, spawn, instant delivery)"],
