@@ -145,6 +145,12 @@ mod figure_sight_indep_tests;
 #[path = "bellwing_wall_indep_tests.rs"]
 mod bellwing_wall_indep_tests;
 
+/// BODY-DRAW-TESTS: colonists drawn as the two base bodies, their switch, poses, skin tone and
+/// stand-in pick across a load (independent pass).
+#[cfg(test)]
+#[path = "colonist_bodies_indep_tests.rs"]
+mod colonist_bodies_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
