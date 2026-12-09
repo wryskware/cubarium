@@ -4004,7 +4004,7 @@ fn place_colonies(
             continue;
         }
         anchors.push(anchor);
-        // Grow the colony: a breadth-first walk over the pool's own adjacency.
+        // Grow the colony: a depth-first walk (the queue is a stack) over the pool's own adjacency, so a clump runs along its ledge.
         let mut queue = vec![i];
         let mut grown = 0;
         taken[i] = true;
@@ -4241,7 +4241,7 @@ mod tests {
                 continue;
             }
             anchors.push(anchor);
-            // Grow the colony: a breadth-first walk over the pool's own adjacency.
+            // Grow the colony: a depth-first walk (the queue is a stack) over the pool's own adjacency, so a clump runs along its ledge.
             let mut queue = vec![i];
             let mut grown = 0;
             taken[i] = true;
