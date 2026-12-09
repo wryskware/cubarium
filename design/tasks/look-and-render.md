@@ -13,16 +13,14 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 ## Planned
 - Build the year: how the time of year shows in the sky, light and life, after Wrysk settles the disc look, the
   two cycles' strengths and the darkest night. Status: planned. Detail: design/weather-and-year.md "The year".
-- The bloomcrown with a fruit is broken in the fine model: a big ball on the ground. Wrysk 2026-12-07. Status:
-  seen in a film; not checked since the fine-plants merge. Detail: this entry.
 - Rerun the default anti-aliasing choice with FXAA, SMAA and FSR. Wrysk (noted for later, 2026-12-07).
   Status: not started. Detail: design/renderer-look.md "Antialiasing and upscaling".
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.
-- Fine glow matches the far model: a ripe fruit's seam glow fades in over the far model's 4 s, and the fine
-  glowcap's lip brightness and light pool equal the far one's (measured on the new glowcap). Wrysk 2026-12-08.
-  Status: not started.
+- The fine glowcap's glow haze is about half the far model's (same light on the ground; the far model's whole
+  corner blocks glow). Wrysk 2026-12-08 asked that the two match. Status: waiting on Wrysk's choice (raise the near
+  haze, leave it, or lower the far). Detail: art/gen/runs/fine-glow-2026-12-08/candle-before/.
 - Forest-floor litter and wood cover (fallen logs and the like) as models: "something we should think about doing
   soon". Wrysk 2026-12-08. Status: not started; to plan with Wrysk.
 - When nectar flowers get detailed models, move the bellwing's sip point onto the flower (today it hovers
