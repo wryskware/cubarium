@@ -7926,3 +7926,7 @@ mod lake_seepage_indep_tests;
 #[cfg(test)]
 #[path = "lake_drawdown_tests.rs"]
 mod lake_drawdown_tests;
+
+#[cfg(test)]
+#[path = "lake_drawdown_indep_tests.rs"]
+mod lake_drawdown_indep_tests;
