@@ -93,6 +93,9 @@ pub struct ColonySave {
     pub piles: Vec<crate::pile::Pile>,
     #[serde(default, skip_serializing_if = "zero_tick")]
     pub pile_next_try: u64,
+    /// GOAL-LINE: the staged goals (a save without them: goal 1, checked again at once).
+    #[serde(default)]
+    pub goals: crate::goals::Goals,
 }
 
 fn zero_tick(tick: &u64) -> bool { *tick == 0 }
@@ -162,6 +165,7 @@ impl ColonySave {
             plan: state.plan.pieces.clone(),
             piles: state.piles.list.clone(),
             pile_next_try: state.piles.next_try,
+            goals: state.goals,
             bodies,
         }
     }
@@ -472,6 +476,9 @@ impl ColonySave {
         if !finite {
             return Err("its ledger is not finite".into());
         }
+        if self.goals.done > crate::goals::COUNT {
+            return Err(format!("its goals count {} done of {}", self.goals.done, crate::goals::COUNT));
+        }
         Ok(())
     }
 
@@ -498,6 +505,7 @@ impl ColonySave {
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
             piles: crate::pile::Piles { list: self.piles, next_try: self.pile_next_try },
+            goals: self.goals,
         };
         (state, self.bodies)
     }

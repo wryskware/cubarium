@@ -164,7 +164,7 @@ mod keys;
 pub mod ecs;
 /// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
 pub mod settlement;
-pub use settlement::{BeaconKnobs, CisternKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
+pub use settlement::{BeaconKnobs, CisternKnobs, GoalKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
