@@ -20,15 +20,23 @@ def verify(build):
     assert float(data['voxel_m'])==PITCH and np.array_equal(b!=255,g!=0)
     assert [par[-2],par[-1]]==[names.index('arm.hand.'+s) for s in ('R','L')]
     for i in (21,22):assert b[tuple(np.floor(J[i]/PITCH).astype(int)-lo)]==par[i]
-    assert 4 not in b and not np.any((b>=17)&(b<255))
+    piece=data['piece'];head=names.index('head')
+    # The head and hair are the head bone's, and only they are.
+    assert np.array_equal(b==head,piece) and not np.any((b>=17)&(b<255))
     occ=g!=0
-    assert np.array_equal(voxkit.main_piece(occ,np.argwhere(b==0)[0]),occ)
+    # Every cell is joined face to face to the pelvis but loose hair (a piece's own cells).
+    loose=occ&~voxkit.main_piece(occ,np.argwhere(b==0)[0])
+    assert not np.any(loose&~piece) and int(loose.sum())==int(data['loose_cells'])
+    # A piece's every corner: those vertices are weighted wholly to the head bone.
+    whole=np.zeros(np.array(g.shape)+1,bool)
+    for o in np.ndindex(2,2,2):
+        whole[tuple(slice(k,k+n) for k,n in zip(o,g.shape))]|=piece
     inner=occ.copy();pad=np.pad(occ,1)
     for d in range(3):
         for off in (0,2):
             sl=[slice(1,-1)]*3;sl[d]=slice(off,off+g.shape[d])
             inner&=pad[tuple(sl)]
-    assert np.all(g[inner]!=3) and np.array_equal(label==1,g==3) and np.array_equal(label>1,(g==1)|(g==2))
+    assert np.all(g[inner]!=3) and np.array_equal(label==1,g==3) and np.array_equal(label>1,(g==1)|(g==2)|(g==4))
     raw=path.with_suffix('.glb').read_bytes();magic,ver,total,jl,kind=struct.unpack_from('<4sIII4s',raw)
     assert (magic,ver,total,kind)==(b'glTF',2,len(raw),b'JSON')
     doc=json.loads(raw[20:20+jl]);start=28+jl
@@ -52,6 +60,8 @@ def verify(build):
         assert np.allclose(w.sum(axis=1),1) and np.all(w>=0) and np.max(j)<len(jn)
         pos=read(at['POSITION'])*[1,1,-1]/PITCH-lo
         assert np.allclose(pos,np.rint(pos))
+        hv=whole[tuple(np.rint(pos).astype(int).T)]
+        assert np.all(j[hv,0]==head) and np.allclose(w[hv,0],1),"a head vertex not wholly the head bone's"
         normals=read(at['NORMAL'])*[1,1,-1]
         idx=read(p['indices']).reshape(-1,6)
         assert np.array_equal(idx[:,0],idx[:,3]) and np.array_equal(idx[:,2],idx[:,4])
@@ -93,7 +103,7 @@ def verify(build):
                 phase=(times[:-1]/times[-1]+si*.5)%1
                 support=phase<.54-1/(len(times)-1)
                 assert np.allclose(v[support,si],[-1,0,0],atol=4e-5)
-    print(build,'bind W/D/H',g.shape[::-1][0],g.shape[0],g.shape[1], 'occupied',occ.sum(),'surface',(occ&~inner).sum(),
+    print(build,'bind W/D/H',g.shape[::-1][0],g.shape[0],g.shape[1],'height',int(lo[1]+np.flatnonzero(occ.any((0,2))).max()+1),'cells (to the crown)','occupied',occ.sum(),'loose hair',int(loose.sum()),'surface',(occ&~inner).sum(),
           'paint',np.sum(g==3),'faces',seen.sum(),'measured stance 1.000 m/s')
 if __name__=='__main__':
     import sys;verify(sys.argv[1])

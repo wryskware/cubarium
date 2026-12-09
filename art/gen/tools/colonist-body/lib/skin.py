@@ -47,8 +47,9 @@ def skin_faces(g):
     return np.concatenate(cells), np.concatenate(normals)
 
 
-def srgb8(lab):
-    return np.clip(np.round(C.to_srgb(C.lab_lin(lab)) * 255), 0, 255).astype(int)
+def srgb8(lab, ratio=1.0):
+    """sRGB bytes of CIELAB `lab`, its linear RGB first scaled by `ratio` (a head's drawn shading)."""
+    return np.clip(np.round(C.to_srgb(np.clip(C.lab_lin(lab) * ratio, 0, 1)) * 255), 0, 255).astype(int)
 
 
 def bins(srgb):
@@ -56,29 +57,45 @@ def bins(srgb):
     return np.minimum(((np.asarray(srgb) >> 2) << 2) + 2, 255)
 
 
-def paint(g, b, lo, names, joints, pal):
-    """(label grid, colours, skin doc, counts): label 0 empty, 1 the undergarments, 2.. the skin classes;
-    colours[label - 1] the sRGB hex the mesh carries."""
+def open_faces(occ, sel, d, sign):
+    """Cells of `sel` whose face toward `sign` along axis `d` is open (no cell of `occ` beyond it)."""
+    n = np.roll(occ, -sign, axis=d)
+    end = [slice(None)] * 3
+    end[d] = -1 if sign == 1 else 0
+    n[tuple(end)] = False
+    return np.argwhere(sel & ~n)
+
+
+def paint(g, b, lo, names, joints, pal, heads):
+    """(label grid, colours, skin doc, counts): label 0 empty, 1 the undergarments, 2.. the kept colours (the head's
+    features and hair, `heads['kept_colours']`, lib/heads.py), then the skin classes; colours[label - 1] the sRGB
+    hex the mesh carries. Head cells (`heads['head']`) are the head part of the rules, their colour scaled by their
+    drawn shading (`heads['ratio']`)."""
     idx, normal = skin_faces(g)
     cell = (idx + lo)[:, ORDER]
-    f = dict(cell=cell, normal=normal[:, ORDER], bone=np.array(names)[b[tuple(idx.T)]], part=np.full(len(idx), 'body'),
+    head = heads['head'][tuple(idx.T)]
+    # The face's drawn features facing forward (the rules place the cheeks, nose and ears by the eyes and mouth).
+    feat = open_faces(g != 0, heads['feature'], 0, 1)
+    f = dict(cell=cell, normal=normal[:, ORDER], bone=np.array(names)[b[tuple(idx.T)]], part=np.where(head, 'head', 'body'),
              cavity=cavity(g != 0, idx), kind=np.where(g[tuple(idx.T)] == 2, 'shade', 'skin'),
-             joints={n: np.asarray(j, float)[ORDER] for n, j in zip(names, joints)}, features=np.zeros((0, 3)))
+             joints={n: np.asarray(j, float)[ORDER] for n, j in zip(names, joints)}, features=(feat + lo)[:, ORDER])
     w = P.regions(f)
-    # The head's regions (cheek, nose, ear) are none on a body that ends at the neck.
     for k in pal['rules'].get('regions', {}):
         w.setdefault(k, np.zeros(len(idx)))
     # One colour a voxel (regions gives every face of a voxel the voxel's weights; the jitter is by cell).
     flat = np.ravel_multi_index(idx.T, g.shape)
     vox, first = np.unique(flat, return_index=True)
     tones = pal['tones']
-    per_tone = [bins(srgb8(P.paint(f, w, np.asarray(t['lab'], float), pal['rules'])[first])) for t in tones]
+    ratio = heads['ratio'][tuple(idx[first].T)]
+    per_tone = [bins(srgb8(P.paint(f, w, np.asarray(t['lab'], float), pal['rules'])[first], ratio)) for t in tones]
     stack = np.stack(per_tone, 1)                                  # voxels x tones x 3
     classes, cls = np.unique(stack.reshape(len(vox), -1), axis=0, return_inverse=True)
     classes = classes.reshape(len(classes), len(tones), 3)
     drawn = [t['name'] for t in tones].index(pal['drawn'])
-    cloth = tuple(bins(np.array([int(pal['underwear'][i:i + 2], 16) for i in (0, 2, 4)])))
-    used = {cloth}
+    rgb = lambda h: np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
+    kept = heads['kept_colours']
+    # No key shares a game palette bin with a colour every tone keeps (the game would swap it too).
+    used = {tuple(int(v) for v in bins(rgb(c))) for c in [pal['underwear']] + kept}
     keys = []
     # Most voxels first, so the common classes keep their drawn colour.
     count = np.bincount(cls.ravel(), minlength=len(classes))
@@ -97,20 +114,25 @@ def paint(g, b, lo, names, joints, pal):
         key_of[int(c)] = k
     keys = [key_of[c] for c in range(len(classes))]
     label = np.where(g == 3, 1, 0).astype(np.int32)
+    label[heads['kept'] > 0] = 1 + heads['kept'][heads['kept'] > 0]
     skin_any = (g == 1) | (g == 2)
+    first_class = 2 + len(kept)
     # Voxels inside (no open face) take the commonest class: they are never seen, and the game fills its
     # inside from the nearest surface colour anyway.
-    label[skin_any] = 2 + int(np.argmax(count))
-    label.ravel()[vox] = 2 + cls.ravel()
+    label[skin_any] = first_class + int(np.argmax(count))
+    label.ravel()[vox] = first_class + cls.ravel()
     hexes = ['%02x%02x%02x' % k for k in keys]
-    colours = [pal['underwear']] + hexes
+    colours = [pal['underwear']] + kept + hexes
     doc = dict(format='SKIN1',
                about='Skin tones: each colonist is drawn in one tone, every key colour (drawn) replaced by its class\'s colour in that tone.',
                tones_from='SKIN-TONE option C (art/gen/tools/colonist-body/skin-palette.json)',
                drawn=hexes,
+               kept=dict(about='Drawn the same in every tone: the undergarments, and the head\'s features (eyes, brows, mouth) and hair.',
+                         colours=[pal['underwear']] + kept),
                tones=[dict(name=t['name'], base=t['hex'], colours=['%02x%02x%02x' % tuple(int(v) for v in classes[c, k]) for c in range(len(classes))])
                       for k, t in enumerate(tones)])
     moved = sum(1 for c in range(len(classes)) if keys[c] != tuple(int(v) for v in classes[c, drawn]))
-    counts = dict(skin_voxels_seen=int(len(vox)), classes=int(len(classes)),
+    counts = dict(skin_voxels_seen=int(len(vox)), head_skin_voxels_seen=int(heads['head'].ravel()[vox].sum()),
+                  feature_faces_forward=int(len(feat)), kept_colours=len(kept), classes=int(len(classes)),
                   colours_per_tone=[int(len(np.unique(p, axis=0))) for p in per_tone], keys_moved=moved)
     return label, colours, doc, counts

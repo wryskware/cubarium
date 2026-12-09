@@ -1,14 +1,14 @@
 {
   "format": "FRIG1",
   "units": "m",
-  "length_m": 0.14453125,
+  "length_m": 0.3125,
   "vertex_stride": 32,
   "voxel_m": 0.00390625,
   "per_world": 32,
   "levels": 6,
   "box_voxels": [
-    37,
-    207,
+    80,
+    256,
     94
   ],
   "bones": [
@@ -223,8 +223,8 @@
   "meshes": [
     {
       "name": "colonist-woman-surface",
-      "vertices": 130942,
-      "triangles": 80028,
+      "vertices": 190929,
+      "triangles": 121284,
       "file": "colonist-woman-surface.bin"
     }
   ],

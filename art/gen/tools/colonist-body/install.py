@@ -26,9 +26,11 @@ BUILDS = ('man', 'woman')
 def stage(run, build, pal):
     names, parents, joints, mesh, clips, unit = V.read_rigged_glb(run / f'colonist-body-{build}.glb')
     assert abs(unit - 1 / 256) < 1e-9, f'{build}: voxel {unit} m, not 1/256'
-    # The mesh carries exactly the skin's key colours and the undergarments' (the game finds the tones by them).
+    # The mesh carries exactly the skin's key colours and the colours every tone keeps (the undergarments', and the
+    # head's features and hair): the game finds the tones by the keys.
     skin = json.loads((run / f'skin-{build}.json').read_text())
-    want = {c.lower() for c in skin['drawn'] + [pal['underwear']]}
+    assert pal['underwear'] in skin['kept']['colours']
+    want = {c.lower() for c in skin['drawn'] + skin['kept']['colours']}
     got = {'%02x%02x%02x' % tuple(int(v) for v in c[:3]) for c in np.unique(mesh['c'], axis=0)}
     assert got == want, f'{build}: {len(got - want)} mesh colours not in skin.json, {len(want - got)} keys not in the mesh'
     assert set(clips) == {'rest', 'walk'} and clips['walk']['speed_mps'] == 1, f'{build}: clips {list(clips)}'

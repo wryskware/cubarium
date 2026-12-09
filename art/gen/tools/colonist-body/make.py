@@ -2,8 +2,8 @@
 
   python make.py man|woman RUN
 Writes RUN/colonist-body-<build>.glb and .bones.npz, and RUN/measure-<build>.json. The anatomy is lib/sculpt4.py's
-BUILDS; the skeleton skeleton-<build>.json; the skin, painted in every tone, skin-palette.json (lib/skin.py), which
-also writes RUN/skin-<build>.json, the tones the game draws.
+BUILDS; the skeleton skeleton-<build>.json; the head and hair, joined in, heads/ (lib/heads.py); the skin, painted in
+every tone, skin-palette.json (lib/skin.py), which also writes RUN/skin-<build>.json, the tones the game draws.
 """
 import os, sys, json
 from pathlib import Path
@@ -18,6 +18,7 @@ from rig import J, NAMES, PARENTS, PITCH, DONOR
 from build import write_glb, CLOTH, voxkit
 import sculpt4 as S
 import skin
+import heads
 
 
 def measure(g, b, lo):
@@ -101,20 +102,26 @@ def main():
         i = np.floor(J[NAMES.index('hold.' + s)]).astype(int) - lo
         assert b[tuple(i)] == NAMES.index('arm.hand.' + s), 'socket outside the palm'
         assert np.any(b[:, 0, :] == NAMES.index('leg.foot.' + s))
+    body_cells = int(occ.sum())
+    g, b, lo, hd = heads.join(build, g, b, lo, NAMES.index('head'))
+    occ = g != 0
+    loose = int(occ.sum() - voxkit.main_piece(occ, np.argwhere(b == NAMES.index('pelvis'))[0]).sum())
+    print(build, 'head', hd['pieces'], 'shift', hd['shift'], 'cells', int(hd['piece'].sum()), 'joined', int(occ.sum()) - body_cells,
+          'not joined face to face to the body', loose)
     stem = RUN / f'colonist-body-{build}'
     pal = json.loads((HERE / 'skin-palette.json').read_text())
-    label, colours, skin_doc, counts = skin.paint(g, b, lo, NAMES, J, pal)
+    label, colours, skin_doc, counts = skin.paint(g, b, lo, NAMES, J, pal, hd)
     print(build, 'skin', json.dumps(counts))
     (RUN / f'skin-{build}.json').write_text(json.dumps(skin_doc, indent=1) + '\n')
-    faces = write_glb(stem.with_suffix('.glb'), label, b, lo, colours)
-    head = {'man': [0, 0, -2], 'woman': [0, 0, 0]}[build]
+    faces = write_glb(stem.with_suffix('.glb'), label, b, lo, colours, whole=hd['piece'])
+    head = hd['shift']
     np.savez_compressed(stem.with_suffix('.bones.npz'), bone=b, lo=lo, voxel_m=PITCH, names=NAMES, parents=PARENTS,
                         joints_m=J * PITCH, matrices=np.tile(np.eye(4), (len(J), 1, 1)), material=g,
-                        material_names=['empty', 'skin', 'skin-shade', 'underwear'], label=label,
-                        label_srgb=colours, head_offset_cells=np.array(head))
+                        material_names=['empty', 'skin', 'skin-shade', 'underwear', 'kept'], label=label,
+                        label_srgb=colours, head_offset_cells=np.array(head), piece=hd['piece'], loose_cells=loose)
     m = measure(g, b, lo)
     m.update(skin=counts, stray_cells_dropped=stray, quads=int(faces), paint=int(np.sum(g == 3)), skeleton=DONOR,
-             head_offset_cells=head)
+             head_offset_cells=head, head_pieces=hd['pieces'], head_cells=int(hd['piece'].sum()), loose_cells=loose)
     (RUN / f'measure-{build}.json').write_text(json.dumps(m, indent=1))
     print(build, json.dumps(m))
     import verify
