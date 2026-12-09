@@ -298,6 +298,8 @@ enum PlanViewRead {
     BlueprintPreview { kind: colony::BuildingKind, at: [i64; 3], face: [i8; 3], wall: Option<cubarium_voxel_fauna::settlement::WallMaterial> },
     Buildings,
     OrderCells(u64),
+    /// CRAFT-SIM: `building_at` `{cell: [x,y,z]}`: the building whose cells or footprint hold it.
+    BuildingAt([i64; 3]),
 }
 
 impl PlanViewRead {
@@ -315,6 +317,10 @@ impl PlanViewRead {
             }),
             "buildings" => Ok(PlanViewRead::Buildings),
             "order_cells" => args.get("id").and_then(Value::as_u64).map(PlanViewRead::OrderCells).ok_or_else(|| "`order_cells` wants {\"id\": N}".into()),
+            "building_at" => {
+                let cell = args.get("cell").cloned().ok_or("`building_at` wants {cell: [x,y,z]}")?;
+                serde_json::from_value::<[i64; 3]>(cell).map(PlanViewRead::BuildingAt).map_err(|e| format!("invalid building_at cell: {e}"))
+            }
             _ => Err(format!("no plan view read {name}")),
         }
     }
@@ -1338,7 +1344,7 @@ impl Session {
                 self.send(ToSim::PlanQuery(chunks, tx));
             }
             // PLAN-VIEW: the plan view's reads.
-            "blueprint_preview" | "buildings" | "order_cells" => self.send(ToSim::PlanView(PlanViewRead::parse(name, args)?, tx)),
+            "blueprint_preview" | "buildings" | "order_cells" | "building_at" => self.send(ToSim::PlanView(PlanViewRead::parse(name, args)?, tx)),
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1557,13 +1563,13 @@ impl Session {
     /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" | "blueprint_preview" | "buildings" | "order_cells" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" | "blueprint_preview" | "buildings" | "order_cells" | "building_at" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
                 let what = match name {
                     "jobs_at" => "jobs_at",
                     "readiness" => "readiness",
                     "plan" => "plan",
-                    "blueprint_preview" | "buildings" | "order_cells" => name,
+                    "blueprint_preview" | "buildings" | "order_cells" | "building_at" => name,
                     _ => "colony",
                 };
                 return rx
@@ -1651,7 +1657,7 @@ impl Session {
             other => {
                 return Err(format!(
                     "unknown query `{other}`; known: summary clock environment populations run \
-                     snapshot animals animal history counts vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at readiness"
+                     snapshot animals animal history counts vitals guide species status candidates founding spec saves presets pick patch colony colonist jobs_at readiness building_at"
                 ));
             }
         })
@@ -3270,6 +3276,15 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             colony::jobs::craft::order(sim.fauna_mut(), building, count)?;
             Ok((Some(building), count, Vec::new()))
         }
+        // CRAFT-SIM: the colony window's keep-N order and its cancel.
+        ColonyEdit::CraftKeep { building, count } => {
+            colony::jobs::craft::keep(sim.fauna_mut(), building, count)?;
+            Ok((Some(building), count, Vec::new()))
+        }
+        ColonyEdit::CraftCancel { building } => {
+            colony::jobs::craft::cancel(sim.fauna_mut(), building)?;
+            Ok((Some(building), 0, Vec::new()))
+        }
         ColonyEdit::Blueprint { kind, at, face, wall, priority } => {
             let bp = colony_blueprint(sim, kind, at, face, wall)?;
             let id = colony::blueprints::place_at_dots(sim.fauna_mut(), bp, priority)?;
@@ -3373,6 +3388,8 @@ fn colony_plan_view(sim: &Sim, read: PlanViewRead) -> Result<Value, String> {
     let state = colony_state_ref(sim.fauna());
     match read {
         PlanViewRead::BlueprintPreview { .. } => unreachable!("answered above"),
+        // CRAFT-SIM: null, or the building's id, kind and whether it crafts or stores.
+        PlanViewRead::BuildingAt(cell) => Ok(to(&colony::query::building_at(&state, sim.fauna().config(), sim.world().config(), cell))),
         PlanViewRead::Buildings => {
             let voxel_m = sim.world().config().voxel_m;
             // Each building's Build orders, indexed once (not a scan of every order per building).
@@ -3705,6 +3722,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         plan: colony_plan(sim, &state, false, None).pieces,
         // DIRT-PILE: each pile's footprint and how full it is.
         piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
+        // CRAFT-SIM: each grill's and workbench's recipe, order, maker and wait.
+        crafting: colony::jobs::craft::rows(fauna, &sim.world().view()),
         // GOAL-LINE: the staged goal shown now.
         goal: Some(colony::query::goal_row(&state)),
     }))

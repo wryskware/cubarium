@@ -104,7 +104,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         ids: ColonyIds { next: 10 },
         items: Items(vec![LooseItem { stock: Held { id: 1, stock: bio(BioFood::Fruit, 0.5) }, at: [1.0, 0.75, 1.0] }]),
         stores: Stores(vec![store]),
-        buildings: Buildings(vec![Building { id: 2, colony: PLACEHOLDER_COLONY, kind: BuildingKind::Store, origin: [8, 3, 4], cells: Vec::new(), complete: true, store: Some(3), craft: Default::default() }]),
+        buildings: Buildings(vec![Building { id: 2, colony: PLACEHOLDER_COLONY, kind: BuildingKind::Store, origin: [8, 3, 4], cells: Vec::new(), complete: true, store: Some(3), craft: Default::default(), parts: Vec::new() }]),
         claims: vec![(Target::Item(1), ids[1])],
         reservations: Vec::new(),
         designations: Vec::new(),
@@ -120,6 +120,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         plan: Default::default(),
         piles: Default::default(),
         pile_next_try: 93,
+        ship_goods_landed: Some(true),
         goals: Default::default(),
     }
 }

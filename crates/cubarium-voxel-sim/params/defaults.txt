@@ -8249,6 +8249,7 @@ fauna.settlement.beacons.stale_s	30.0
 fauna.settlement.blocked_after_s	30.0
 fauna.settlement.cistern.depth	4
 fauna.settlement.cistern.fill_s	4.0
+fauna.settlement.cistern.film_sheet_m2	1.0
 fauna.settlement.cistern.inner_x	3
 fauna.settlement.cistern.inner_z	3
 fauna.settlement.cistern.load_m3	0.005
@@ -8295,6 +8296,7 @@ fauna.settlement.gather.wood_s_per_org	25.0
 fauna.settlement.gather.wood_yield	1.0
 fauna.settlement.goals.dry_share	0.5
 fauna.settlement.goals.spears_per_colonist	1.0
+fauna.settlement.landing.film_sheets	2
 fauna.settlement.landing.party	3
 fauna.settlement.landing.provisions_days	5.0
 fauna.settlement.landing.ready.born_share	0.5
@@ -8306,6 +8308,7 @@ fauna.settlement.landing.ready.prey_share	0.5
 fauna.settlement.landing.ready.prey_take	0.25
 fauna.settlement.landing.ready.reach_m	30.0
 fauna.settlement.landing.ready.site_step_m	4.0
+fauna.settlement.landing.scrap_metal_pieces	6
 fauna.settlement.latrine.away_m	10.0
 fauna.settlement.latrine.hold_s	30.0
 fauna.settlement.latrine.max_hold_days	1.0
@@ -8364,6 +8367,7 @@ fauna.settlement.wood_meat.carcass_search_cells	4
 fauna.settlement.wood_meat.chase_forward	1.0
 fauna.settlement.wood_meat.cook_s	12.0
 fauna.settlement.wood_meat.fell_s	30.0
+fauna.settlement.wood_meat.grate_scrap	2
 fauna.settlement.wood_meat.hunt_give_up_s	300.0
 fauna.settlement.wood_meat.hunt_kin_radius_m	10.0
 fauna.settlement.wood_meat.meal_water_m3	0.0008

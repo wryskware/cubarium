@@ -2115,7 +2115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8474 rows)
+**`fauna.*`** (8478 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10169,6 +10169,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.landing.party` | 3 | colonists | (0, inf) |  | N | placeholder | LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3) |
 | `fauna.settlement.landing.provisions_days` | 5.0 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
+| `fauna.settlement.landing.film_sheets` | 2 | sheets | [0, inf) |  | N | placeholder | CRAFT-SIM: sheets of plastic film (the ship's goods) the landing brings in its store with the food; a cistern's liner uses them |
+| `fauna.settlement.landing.scrap_metal_pieces` | 6 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal (the ship's goods) the landing brings in its store with the food; a grill's grate uses them |
 | `fauna.settlement.stations.rack_keep_days` | 3.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
 | `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
@@ -10200,6 +10202,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the courses of water the lined pit holds, all below the ground face it is placed on (its liner floor lies one course lower) |
 | `fauna.settlement.cistern.load_m3` | 0.005 | m3 | [0, inf) |  | N | placeholder | CISTERN-3: water one fetch trip carries (a 5 L jug from the ship's stock) |
 | `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
+| `fauna.settlement.cistern.film_sheet_m2` | 1.0 | m2 per sheet | [0, inf) |  | N | placeholder | CRAFT-SIM: liner area one sheet of film covers; a cistern needs its liner's area over this, rounded up, in sheets (0: no film) |
 | `fauna.settlement.thirst.drink_m3_per_day` | 0.003 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-3: what one colonist drinks in a world day, its thirst's rate (Wrysk 2026-12-08: about 3 l, a working colonist in the heat) |
 | `fauna.settlement.thirst.drink_days` | 0.13 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day) |
 | `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
@@ -10279,6 +10282,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.spear_stone` | 1 | cells | (0, inf) |  | N | placeholder | Rock cells in one spear head |
 | `fauna.settlement.wood_meat.spear_s` | 20.0 | s | (0, inf) |  | N | placeholder | Workbench time per spear |
 | `fauna.settlement.wood_meat.spear_power` | 0.5 | wound per hit | (0, inf) |  | N | placeholder | Power of a hit with a held spear |
+| `fauna.settlement.wood_meat.grate_scrap` | 2 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal in a grill's grate, brought to its site before its stones go up (0: none) |
 | `fauna.settlement.wood_meat.strike.power` | 0.018 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
 | `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |

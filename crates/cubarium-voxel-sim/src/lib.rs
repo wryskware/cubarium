@@ -531,6 +531,8 @@ impl Sim {
             fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>()
                 .map_or(initial, |saved| Senses::restore(saved, &world.view(), fauna.config().cue))
         });
+        // CRAFT-SIM: a colony saved before the ship's goods gets them once.
+        cubarium_voxel_colony::land_missing_ship_goods(&mut fauna);
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
