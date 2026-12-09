@@ -840,6 +840,23 @@ mod tests {
         }
     }
 
+    /// BODY-DRAW-2: each colonist body has its head (joined in its model): at its finest level,
+    /// in the rig's bind, it stands 1.00 m (8 world voxels of 0.125 m) from its soles to its
+    /// crown, within a finest voxel (1/256 m), the sim's colonist's height.
+    #[test]
+    fn each_colonist_body_stands_a_metre_to_its_crown() {
+        let root = crate::manifest_dir().join("../..");
+        let entry = super::super::FineRig::colonist();
+        for dir in std::iter::once(&entry.dir).chain(&entry.bodies) {
+            let e = super::super::FineRig { dir: root.join(dir), bodies: Vec::new(), ..entry.clone() };
+            let l = super::load_rig("colonist", &e, 0.125).unwrap_or_else(|err| panic!("{}: {err:#}", dir.display()));
+            let (lo, hi, size) = level_boxes(&l.model)[0];
+            assert_eq!(size, 1.0 / 32.0, "{}: the finest level", dir.display());
+            let tall = hi[1] - lo[1];
+            assert!((tall - 8.0).abs() <= size + 1e-4, "{}: {tall} world voxels tall, not 8 (1.00 m)", dir.display());
+        }
+    }
+
     #[test]
     fn disabled_fine_needs_no_models() {
         let config = super::super::FineConfig { enabled: false, normal_px: f32::NAN, ..Default::default() };
