@@ -120,6 +120,7 @@ fn valid(ids: &[u64]) -> ColonySave {
         plan: Default::default(),
         piles: Default::default(),
         pile_next_try: 93,
+        ship_goods_landed: true,
     }
 }
 
