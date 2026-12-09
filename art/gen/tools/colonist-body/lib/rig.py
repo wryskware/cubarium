@@ -29,15 +29,24 @@ def rot(deg,axis=2):
     return m
 def piv(name):
     return J[NAMES.index(name)]
-def arms(s):
+# How far out from the body each arm hangs at rest (and through the walk, which swings it fore and aft about this):
+# the upper arm's and the forearm's sideways lean, as sideways over down. The hands were sculpted for SCULPT_HANG
+# (handframe; it sets the hold socket and the hand's shape in the bind pose). Each build hangs its arms out just far
+# enough that its hands clear the coat (DRESS-INSTALL; the colonist-fit tool's glb.py checks it): the woman's wider
+# hips and skirt need more than the man's. glb.py sets `hang` per body.
+SCULPT_HANG=(.14,.025)
+HANG={'man':(.22,.04),'woman':(.32,.1)}
+hang=HANG.get(DONOR,HANG['man'])
+def arms(s,h=None):
     side=1 if s=='L' else -1
+    uz,lz=h or hang
     u,e,w=[piv('arm.'+part+'.'+s) for part in ('upper','lower','hand')]
-    upper=align(e-u,[.015,-1,.14*side])
-    lower=align(w-e,[.19,-1,.025*side])
+    upper=align(e-u,[.015,-1,uz*side])
+    lower=align(w-e,[.19,-1,lz*side])
     return upper,lower
 def handframe(s):
     side=1 if s=='L' else -1
-    lower=arms(s)[1]
+    lower=arms(s,SCULPT_HANG)[1]
     down=unit([.035,-1,-.065*side])
     fore=unit([1,.035,0])
     across=unit(np.cross(down,fore))*side

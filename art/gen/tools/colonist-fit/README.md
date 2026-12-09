@@ -2,7 +2,8 @@
 
 The art-time generator of `design/colonist-pieces-plan-2026-12-07.md`, section 2 (package 3, FIT-LOOK), and the
 cartographer's shirt, trousers and coat (round 4 pictures, `art/gen/runs/colonist-look-2026-12-07/r4/cartographer-m-*`)
-made on the man's base body to test it. It writes piece files; it installs nothing (the engine package after it does).
+made on the man's base body to test it. It writes piece files. The game's colonists wear what its `game` stage makes
+(the man and the woman alone, bodies to dressed GLBs), which the colonist-body tool installs (its rebuild.sh `dress`).
 
 ```sh
 # from the checkout root, as labd jobs; RUN is a scratch folder (not under art/ or /tmp)
@@ -22,7 +23,11 @@ Stages (each one script; `rebuild.sh RUN STAGE ...` runs them; every one stays u
   with `palette.json` and `garments.json` (made-on build, stacking order, free parts and their anchor addresses);
   lifted from those files and generated onto every body (`RUN/gen/<body>/`); made directly on the woman and the heavy
   body as hand-fitted references (`RUN/hand/<body>/`); stacked (`RUN/dressed/`); measured (`RUN/numbers.json`).
-- `glb.py RUN`: each dressed body as a skinned GLB (the colonist-body tool's writer; rest and walk).
+- `glb.py RUN [NAME ...]`: each dressed body as a skinned GLB (the colonist-body tool's writer; rest and walk, each body
+  hanging its arms as its build does), and how far its hands and forearms sink into the rest of it at rest and through
+  the walk (`lib/clear.py`); on man-gen and woman-gen a hand may not sink at all.
+- `game` (rebuild.sh): `bodies.py RUN man woman`, `make.py RUN man woman`, `glb.py RUN man-gen woman-gen`. `make.py`
+  checks that `lib/design.py` PALETTE is the colonist-body tool's `skin-palette.json` `clothes`.
 - `render.sh RUN NAME[:views|close] ...`: background Blender, Cycles on the CPU (`studio.py`), into `RUN/renders/`.
 - `sheet.py RUN OUT.png`: the review sheet.
 
