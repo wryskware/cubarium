@@ -3872,6 +3872,8 @@ impl Hosted {
             let Some(r) = fs.rig.as_mut() else { return };
             r.bend = bend;
             let found = match at {
+                // DRONE: the drag turns about the eye; no pivot to wait for.
+                _ if r.drone => Some(None),
                 Some(at) if !fixed && r.lock.is_none() => pick.and_then(|p| p.pivot_for(at)),
                 _ => Some(None),
             };
@@ -3879,6 +3881,41 @@ impl Hosted {
             if let (None, Some(at)) = (found, at) {
                 fs.grab = Some(GrabWait { at, since: Instant::now(), owed: (0.0, 0.0) });
             }
+        });
+    }
+
+    /// DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): fly the free camera like a first-person
+    /// drone (`true`: turns pivot on the eye, [`Self::free_fly`] moves it) or orbit it as ever.
+    /// Stops following. Returns whether the camera is now as asked: `false` while there is no
+    /// framed camera yet, or it is locked or orthographic.
+    pub fn free_set_drone(&self, on: bool) -> bool {
+        let mut done = false;
+        self.with_free(|fs| {
+            fs.grab = None;
+            if let Some(r) = fs.rig.as_mut() {
+                done = r.set_drone(on);
+                if done && on {
+                    fs.follow = None;
+                }
+            }
+        });
+        done
+    }
+
+    /// DRONE: fly the eye `right`, `up` and `forward` voxels (right level as the camera faces,
+    /// up straight up, forward along the look), kept out of the terrain by the eye's clearance
+    /// (CAM-COLLIDE). Off drone mode it does nothing.
+    pub fn free_fly(&self, right: f32, up: f32, forward: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
+        let map = self.pick_map();
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut().filter(|r| r.drone) else { return };
+            let rule = match (fs.collide, map.as_deref()) {
+                (Collide::Clear { clearance }, Some(m)) if clearance > 0.0 => Some(free_cam::clear::Clearance::new(
+                    Some(m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(r.target.slice, m.height))),
+                _ => None,
+            };
+            r.drone_fly(right, up, forward, rule.as_ref());
         });
     }
 
@@ -4376,6 +4413,12 @@ impl Hosted {
     /// The camera asked for (`None` while off or not framed yet).
     pub fn free_camera(&self) -> Option<CoreCamera> {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
+    }
+
+    /// DRONE: whether the free camera is flown like a drone ([`Self::free_set_drone`]); a
+    /// camera framed afresh (a new world, [`Self::free_reset`]) is not.
+    pub fn free_drone(&self) -> bool {
+        self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_some_and(|r| r.drone)))
     }
 
     /// CLOUDS-R2: the furthest zoom the free camera allows camera `cam` while it stays under the

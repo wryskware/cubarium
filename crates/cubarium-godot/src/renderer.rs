@@ -445,6 +445,28 @@ impl WorldRenderer {
         }
     }
 
+    /// DRONE: fly the free camera like a first-person drone (turns pivot on the eye; `free_fly`
+    /// moves it) or orbit it as ever. Whether it is now as asked (not while locked or
+    /// orthographic).
+    #[func]
+    fn free_set_drone(&self, on: bool) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_set_drone(on))
+    }
+
+    /// DRONE: whether the free camera is flown like a drone (a camera framed afresh is not).
+    #[func]
+    fn free_drone(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_drone())
+    }
+
+    /// DRONE: fly the eye `right` (level), `up` and `forward` (along the look) voxels.
+    #[func]
+    fn free_fly(&self, right: f64, up: f64, forward: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_fly(right as f32, up as f32, forward as f32);
+        }
+    }
+
     /// ORBIT-PIVOT: the orbit drag is let go.
     #[func]
     fn free_orbit_end(&self) {
@@ -809,6 +831,7 @@ impl WorldRenderer {
         d.set("locked", lock.is_some());
         d.set("side", lock.map_or(-1, |l| i64::from(l.side)));
         d.set("top", lock.is_some_and(|l| l.top));
+        d.set("drone", self.hosted.as_ref().is_some_and(|h| h.free_drone()));
         if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
             d.set("drawn_zoom", f64::from(shown.zoom));
             d.set("drawn_yaw", f64::from(shown.yaw_deg));
