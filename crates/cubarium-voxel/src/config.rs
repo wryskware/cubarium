@@ -447,8 +447,12 @@ impl Default for Pipes {
 ///   seep keeps running, up to the reservoir's capacity, and that is the season's draw on the
 ///   water table (the lake stands on it).
 ///
+/// - **The drawdown** ([`Core::drawdown`], LAKE-DRAWDOWN): the dry season's seep is a steady
+///   draw that lowers the table and the lake to a low-water floor, and outside the season the
+///   Core returns that store to the aquifer while its pump runs.
+///
 /// Every rate and volume is in units of the stream's base flow, so one table fits every
-/// preset. Off (or a sky-fed or zero stream) is the stream exactly as before. Booked as
+/// preset; the drawdown's are in metres of water table a game day, the units of the fall. Off (or a sky-fed or zero stream) is the stream exactly as before. Booked as
 /// [`crate::Ledger::core_seep`] and [`crate::Ledger::core_pumped`]: internal to the in-world
 /// stores, so the closed identity is untouched and the reservoir has its own.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -469,7 +473,38 @@ pub struct Core {
     pub surge_per_pump: f64,
     pub surge_band_s: f64,
     /// The pump inside a dry season, a share of its wet-season flow (0: the spring stops).
+    /// With the drawdown it is also the share the raised lakes' feeds run at in a dry season.
     pub dry_pump_share: f64,
+    /// **The dry season's drawdown** (LAKE-DRAWDOWN, Wrysk 2026-12-08;
+    /// `design/lake-drawdown-plan-2026-12-08.md`): in a dry season the Core pumps groundwater
+    /// into its reservoir at a steady rate, so the water table and the lake standing on it
+    /// fall, down to a low-water floor; outside one, while its pump runs, it pushes what it
+    /// stored over its set point back into the aquifer at a steady rate, and the lake rises
+    /// back through its floor. The raised lakes' feeds pause with the pump. Nothing leaves
+    /// the world. Acts only on a world whose lake has a datum ([`crate::World::lake_datum_y`],
+    /// the planned maps and map files), the floor's reference; anywhere else, and off, the
+    /// Core is the one before it (the season's seep `seep_per_pump` up to `reservoir_cap_s`).
+    pub drawdown: bool,
+    /// The drawdown's draw, metres of water table a game day: the steady rate the Core takes
+    /// groundwater at in a dry season, converted at the table's storage with the lake full
+    /// (the aquifer's pore space per metre plus the lake's area at its datum). As the lake
+    /// shrinks the same volume lowers the table a little faster (about a sixth faster at
+    /// 0.6 m down on the 512 map). 0.24: about 0.6 m in the first 2.5-day dry season.
+    pub dry_draw_m_per_day: f64,
+    /// The low-water floor, metres under the lake's wet-season level (its datum): the dry
+    /// season's draw stops when the table reaches it, so a long dry season falls no further.
+    pub low_water_m: f64,
+    /// The return, metres of water table a game day, at the same storage as the draw: while
+    /// the pump runs outside a dry season the Core pushes its reservoir's water above its set
+    /// point back into the aquifer at this rate. 0.3: a 0.6 m fall comes back in two game
+    /// days; a wet season too short for the whole store leaves the rest for the next.
+    pub return_m_per_day: f64,
+    /// How far the lake may stand off the water table while the drawdown moves it, metres:
+    /// sizes the lake's floor link ([`Config::lake_drain_m2_per_s`]) at the faster of the
+    /// draw and the return. The link runs at the larger of that setting and the lake's area
+    /// times the rate over this lag (the lag does not depend on how much of the bed is wet,
+    /// as the link is shared over every floor cell). 0.125: within a voxel on the 512 map.
+    pub lake_lag_m: f64,
 }
 
 impl Default for Core {
@@ -482,6 +517,11 @@ impl Default for Core {
             surge_per_pump: 1.5,
             surge_band_s: 300.0,
             dry_pump_share: 0.0,
+            drawdown: true,
+            dry_draw_m_per_day: 0.24,
+            low_water_m: 1.0,
+            return_m_per_day: 0.3,
+            lake_lag_m: 0.125,
         }
     }
 }

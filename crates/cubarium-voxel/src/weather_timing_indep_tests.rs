@@ -231,6 +231,7 @@ fn core_world(seed: u64) -> World {
             surge_per_pump: 0.0,
             surge_band_s: 3.0,
             dry_pump_share: 0.0,
+            ..Core::default()
         },
         day: day120(),
         climate: still_seasons(),

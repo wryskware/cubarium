@@ -3346,19 +3346,32 @@ fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
 }
 
 /// [`raised_feed`] through `deliver` (GPU-WATER-D: the GPU backend records the wants instead).
+///
+/// **With the Core's drawdown** ([`crate::Core::drawdown`]) the feeds run with the Core's pump:
+/// at [`crate::Core::dry_pump_share`] of their rate in a dry season (none by default, so the
+/// tarn's outflow and its fall stop), and down to the drawdown's low-water floor rather than
+/// the stream's, so they restart with the pump while the table is still coming back.
 fn raised_feed_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let mut placed = 0.0;
+    if w.config.raised_lakes.is_empty() {
+        return placed;
+    }
+    let drawdown = Drawdown::of(w);
+    let share = match drawdown {
+        Some(_) if w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick) => w.config.core.dry_pump_share,
+        _ => 1.0,
+    };
+    let floor = drawdown.map_or_else(|| w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m), |d| d.floor_m3);
     for k in 0..w.config.raised_lakes.len() {
         let lake = w.config.raised_lakes[k];
-        if !(lake.feed_m3_per_s > 0.0) {
+        if !(lake.feed_m3_per_s * share > 0.0) {
             continue;
         }
-        let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
         let spare = w.aquifer_m3 - floor;
         if !(spare > 0.0) {
             break;
         }
-        let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
+        let want = (lake.feed_m3_per_s * share * w.water_dt() * frac).min(spare);
         let got = deliver(w, lake.cell(), want, cols);
         w.aquifer_m3 -= got;
         placed += got;
@@ -3583,11 +3596,19 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     let season = w.config.climate.in_dry_season(&w.config.day, w.config.seed, w.tick);
     let set = core.reservoir_set_s * base;
     let cap = core.reservoir_cap_s.max(core.reservoir_set_s) * base;
+    let drawdown = Drawdown::of(w);
 
-    // The seep, out of the aquifer above the stream's floor.
-    let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
-    let room = (if season { cap } else { set }) - w.reservoir_m3;
-    let seep = (core.seep_per_pump * base * dt).min(room).min(w.aquifer_m3 - floor);
+    // The seep. With the drawdown a dry season's is the steady draw down to the low-water
+    // floor; otherwise out of the aquifer above the stream's floor, up to the set point (and
+    // in a dry season up to the capacity).
+    let seep = match drawdown {
+        Some(d) if season => (d.draw_m3_per_s * dt).min(w.aquifer_m3 - d.floor_m3),
+        _ => {
+            let floor = w.config.aquifer_volume_for_head(w.config.reentry_floor_head_m);
+            let room = (if season { cap } else { set }) - w.reservoir_m3;
+            (core.seep_per_pump * base * dt).min(room).min(w.aquifer_m3 - floor)
+        }
+    };
     if seep > 0.0 {
         w.aquifer_m3 -= seep;
         w.reservoir_m3 += seep;
@@ -3596,6 +3617,22 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
 
     // The pump.
     let rate = core_pump_rate(w);
+
+    // The drawdown's return: while the pump runs outside a dry season, the store over the
+    // set point goes back into the aquifer at a steady rate. Booked as negative seep, so
+    // `core_seep` is the net flow into the reservoir and its identity holds.
+    if let Some(d) = drawdown
+        && !season
+        && rate > 0.0
+    {
+        let back = (d.return_m3_per_s * dt).min(w.reservoir_m3 - set);
+        if back > 0.0 {
+            w.reservoir_m3 -= back;
+            w.aquifer_m3 += back;
+            w.ledger.core_seep -= back;
+        }
+    }
+
     let want = (rate * dt).min(w.reservoir_m3);
     if !(want > 0.0) {
         return 0.0;
@@ -3604,6 +3641,63 @@ fn core_pump(w: &mut World, cell: (u32, u32, u32), frac: f64, cols: &mut Vec<usi
     w.reservoir_m3 -= got;
     w.ledger.core_pumped += got;
     got
+}
+
+/// **The Core's drawdown** in force on this world ([`crate::Core::drawdown`]), its rates in
+/// m³/s and its floor as an aquifer volume. `None` where it does not act: the Core or the
+/// drawdown off, a stream not fed from the aquifer, or a lake with no datum to measure the
+/// floor from.
+#[derive(Clone, Copy, Debug)]
+struct Drawdown {
+    /// The aquifer store at the low-water floor.
+    floor_m3: f64,
+    /// The dry season's draw.
+    draw_m3_per_s: f64,
+    /// The return.
+    return_m3_per_s: f64,
+}
+
+impl Drawdown {
+    fn of(w: &World) -> Option<Drawdown> {
+        let c = &w.config;
+        let core = c.core;
+        if !(core.enabled && core.drawdown && c.reentry_from_aquifer) {
+            return None;
+        }
+        let datum = w.lake_datum_y?;
+        let per_s = table_m3_per_m(w) / c.day.day_s();
+        Some(Drawdown {
+            floor_m3: c.aquifer_volume_for_head(f64::from(datum) * c.voxel_m - core.low_water_m),
+            draw_m3_per_s: core.dry_draw_m_per_day.max(0.0) * per_s,
+            return_m3_per_s: core.return_m_per_day.max(0.0) * per_s,
+        })
+    }
+}
+
+/// The water a metre of the table holds with the lake full: the aquifer's pore space and the
+/// lake's area at its datum (every floor cell of [`World::lake_drain`]), m³ per metre.
+fn table_m3_per_m(w: &World) -> f64 {
+    w.config.aquifer_volume_for_head(1.0) + lake_area_m2(w)
+}
+
+fn lake_area_m2(w: &World) -> f64 {
+    w.lake_drain.len() as f64 * w.config.cell_area()
+}
+
+/// The lake's floor link, m³/s per metre of head: [`crate::Config::lake_drain_m2_per_s`], or
+/// with the Core's drawdown at least what keeps the lake within [`crate::Core::lake_lag_m`]
+/// of a table moving at the faster of the draw and the return. The link is shared over
+/// every floor cell, so a lake standing `lag` over the table passes `k · lag · wet share`,
+/// and its wet area falls `wet share · area · rate`: the lag is `area · rate / k`, however
+/// much of the bed is dry. No link (zero) stays none.
+fn lake_link_m2_per_s(w: &World) -> f64 {
+    let k = w.config.lake_drain_m2_per_s;
+    let core = w.config.core;
+    if !(k > 0.0 && core.lake_lag_m > 0.0) || Drawdown::of(w).is_none() {
+        return k;
+    }
+    let rate = core.dry_draw_m_per_day.max(core.return_m_per_day).max(0.0) / w.config.day.day_s();
+    k.max(lake_area_m2(w) * rate / core.lake_lag_m)
 }
 
 /// The Core's instantaneous pump rate, shared by live delivery and the geometric pour.
@@ -3688,7 +3782,7 @@ fn stream_m3_per_s(w: &World) -> f64 {
 /// public phases. Internal both ways, so the ledger has nothing to book.
 fn lake_drain(w: &mut World, dt: f64) {
     let n = w.lake_drain.len();
-    let k = w.config.lake_drain_m2_per_s;
+    let k = lake_link_m2_per_s(w);
     if n == 0 || k <= 0.0 {
         return;
     }
@@ -7828,3 +7922,7 @@ mod sky_band_tests {
 #[cfg(test)]
 #[path = "lake_seepage_indep_tests.rs"]
 mod lake_seepage_indep_tests;
+
+#[cfg(test)]
+#[path = "lake_drawdown_tests.rs"]
+mod lake_drawdown_tests;

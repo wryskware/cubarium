@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (817 rows)
+**`world.*`** (822 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -57,6 +57,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.core.surge_per_pump` | 1.5 | x the base flow | [0, inf) | 0.5–4 | C | budget:CORE-SEASON (returns a season's store in ~1 h) | the Core: the return surge added outside a season while the reservoir stands over its set point |
 | `world.core.surge_band_s` | 300.0 | s of base flow | (0, inf) |  | N | numerics | the Core: the surge is full this far over the set point, in proportion below |
 | `world.core.dry_pump_share` | 0.0 | fraction of the wet flow | [0, inf) | 0–0.3 | C | decision (Wrysk: 'stream could maybe trickle but doesn't have to') | the Core: the pump inside a dry season (0: the spring stops; a trickle above) |
+| `world.core.drawdown` | true | bool | [0, 1] |  | - | decision (Wrysk 2026-12-08: the lake falls about 0.6 m in the dry season and comes back in about two game days) | the Core's drawdown: a dry season draws the table and the lake down to a low-water floor, and the pump's return brings them back (off: the Core before it) |
+| `world.core.dry_draw_m_per_day` | 0.24 | m of table / game day | [0, inf) | 0.1–0.4 | C | decision (Wrysk 2026-12-08: about 0.6 m in the first 2.5-day dry season, ~0.24 m a game day) | the Core's drawdown: its dry-season draw on the water table (and the lake on it), at the table's storage with the lake full |
+| `world.core.low_water_m` | 1.0 | m under the lake's datum | [0, inf) | 0.5–1.5 | C | decision (Wrysk 2026-12-08: a floor near 1 m below the wet-season level) | the Core's drawdown: the low-water floor; the dry season's draw stops when the table reaches it |
+| `world.core.return_m_per_day` | 0.3 | m of table / game day | [0, inf) | 0.15–0.6 | C | decision (Wrysk 2026-12-08: the lake comes back in about two game days) | the Core's drawdown: the return of its store over the set point into the aquifer while its pump runs outside a dry season |
+| `world.core.lake_lag_m` | 0.125 | m | (0, inf) |  | N | budget:LAKE-DRAWDOWN (within a voxel of 0.125 m) | the Core's drawdown: how far the lake may stand off the moving table; sizes the lake's floor link (area x rate / lag, at least lake_drain_m2_per_s) |
 | `world.spring_offset_fraction` | 0.125 | fraction of the ring | [0, 1] | 0.05–0.5 | - | design | where the spring stands, along the ring from the lowest ground |
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
@@ -10832,6 +10837,20 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.chorister.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.chorister.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.colonist.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
+| `render.fine.rigs.colonist.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
+| `render.fine.rigs.colonist.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
+| `render.fine.rigs.colonist.levels` | 6 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
+| `render.fine.rigs.colonist.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.colonist.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.colonist.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.colonist.per_world` | 32 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.rigs.colonist.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.colonist.run_min_bl_s` | 1.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it) |
+| `render.fine.rigs.colonist.scale` | 1.0 | x rig size | (0, inf) | a species' rig: drawn this many times its own size (mesh, bones, clip moves and walk speed), to match its coarse model |
+| `render.fine.rigs.colonist.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
+| `render.fine.rigs.colonist.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
+| `render.fine.rigs.colonist.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.rigs.frondgrazer.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.frondgrazer.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.frondgrazer.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10880,6 +10899,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
 | `render.fine.bellwing_perch` | "folded" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
+| `render.fine.colonist_bodies` | false | bool | [0, 1] | colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
