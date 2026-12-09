@@ -206,6 +206,7 @@ mod tests {
             voxels: 1,
             faces: vec![[0; 2]],
             skin: vec![[0x0100, 0x7f80, 0, 0]],
+            quads: Vec::new(),
         };
         let model = ModelBounds::fine(&level);
         let size = (120, 120);

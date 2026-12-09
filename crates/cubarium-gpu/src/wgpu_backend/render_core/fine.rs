@@ -461,6 +461,12 @@ struct LevelGpu {
     spans: [u32; 7],
     /// FINE-DIRS: its box, voxels (what an entry's directions are told from).
     dims: [u32; 3],
+    /// QUAD-MERGE: its first quad word in the face buffer counted in words (two a face slot,
+    /// after its faces), its quads (0: none) and where each direction's start, from
+    /// `quad_first` ([`fine::quad_spans`]).
+    quad_first: u32,
+    quads: u32,
+    quad_spans: [u32; 7],
 }
 
 struct ModelGpu {
@@ -594,6 +600,9 @@ struct Draw {
     b: bool,
     /// FINE-PLANTS-3: a grown plant's, drawn into the plant pass's layer (never A or B).
     plant: bool,
+    /// QUAD-MERGE: a grown plant's level drawn from its quads: `first_face`, `faces` and
+    /// `spans` count quad words ([`LevelGpu::quad_first`]).
+    quads: bool,
     first_face: u32,
     faces: u32,
     skin: i32,
@@ -607,9 +616,13 @@ struct Draw {
 }
 
 impl Draw {
-    /// A draw of level `l`'s faces for entries `first..first + count`, every direction.
+    /// A draw of level `l`'s faces for entries `first..first + count`, every direction;
+    /// QUAD-MERGE: a grown plant's (`plant`) of its quads when it has them.
     fn of(l: &LevelGpu, b: bool, plant: bool, first: u32, count: u32) -> Draw {
-        Draw { b, plant, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
+        if plant && l.quads > 0 {
+            return Draw { b, plant, quads: true, first_face: l.quad_first, faces: l.quads, skin: l.skin, first, count, spans: l.quad_spans, dims: l.dims, dirs: fine::ALL_DIRS };
+        }
+        Draw { b, plant, quads: false, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
     }
 
     /// FINE-DIRS: the runs of its level's faces it submits (from `first_face`).
@@ -995,7 +1008,7 @@ struct PrepKey {
     /// Whether the frame marks screen tiles; the pass's switches (shadows, shadow plants,
     /// indexed, indirect, debug levels, tiles, tile, appear time, style, LIVE handed).
     marks: bool,
-    switches: ([bool; 7], [u32; 2], FineStyle, bool),
+    switches: ([bool; 7], [u32; 3], FineStyle, bool),
 }
 
 impl PartialEq for PrepKey {
@@ -1353,6 +1366,8 @@ pub(super) struct FinePass {
     forgot: bool,
     /// FINE-PLANTS: how a grown plant's voxels change ([`Self::set_plant_timing`]).
     plant_timing: PlantTiming,
+    /// FAR-LOOKS: output pixels per world voxel below which far cover bricks use coarser 1-voxel blocks (`0` off).
+    pub(super) cover_far_px: f32,
 }
 
 /// The device buffers of a list of models: faces, palette, skin, each model's table and the
@@ -1371,15 +1386,36 @@ fn level_table(m: &Model, first: u32) -> Vec<LevelGpu> {
     let mut at = first;
     m.levels.iter().map(|l| {
         let level = level_gpu(l, at, -1);
-        at += l.faces.len() as u32;
+        at += level_slots(l);
         level
     }).collect()
+}
+
+/// QUAD-MERGE: the face slots level `l` takes: its faces, then its quads two a slot.
+fn level_slots(l: &fine::Level) -> u32 {
+    (l.faces.len() + l.quad_slots()) as u32
+}
+
+/// QUAD-MERGE: level `l`'s face slots as written: its faces, then its quad words (two a slot,
+/// the last slot's second word 0 for an odd count).
+fn level_words(l: &fine::Level) -> impl Iterator<Item = [u32; 2]> + '_ {
+    l.faces.iter().copied().chain(l.quads.chunks(2).map(|q| [q[0], q.get(1).copied().unwrap_or(0)]))
 }
 
 /// Level `l` on the device, its faces from `first`, its skin from `skin` (-1: none).
 fn level_gpu(l: &fine::Level, first: u32, skin: i32) -> LevelGpu {
     debug_assert!(fine::by_direction(&l.faces), "a level's faces are kept by direction");
-    LevelGpu { first, faces: l.faces.len() as u32, skin, spans: fine::direction_spans(&l.faces), dims: l.dims }
+    let faces = l.faces.len() as u32;
+    LevelGpu {
+        first,
+        faces,
+        skin,
+        spans: fine::direction_spans(&l.faces),
+        dims: l.dims,
+        quad_first: 2 * (first + faces),
+        quads: l.quads.len() as u32,
+        quad_spans: fine::quad_spans(&l.faces, &l.quads),
+    }
 }
 
 fn model_bounds(m: &Model) -> Vec<super::vine_bounds::ModelBounds> {
@@ -1412,11 +1448,11 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
             ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
             let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
             levels.push(level_gpu(l, entry_slots() + faces.len() as u32, first_skin));
-            faces.extend_from_slice(&l.faces);
+            faces.extend(level_words(l));
             skin.extend_from_slice(&l.skin);
         }
         let bounds = None;
-        let face_room = levels.iter().map(|l| l.faces).sum();
+        let face_room = m.levels.iter().map(level_slots).sum();
         let face_at = (entry_slots() + faces.len() as u32).saturating_sub(face_room);
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
@@ -1557,6 +1593,7 @@ pub(super) struct CoverLook<'a> {
     wrap_z: bool,
     focal: f32,
     debug: bool,
+    cover_far_px: f32,
 }
 
 impl Cands {
@@ -1594,7 +1631,7 @@ impl Cands {
                 let (dx, dz) = lap_shift(pos, look.period, look.wrap_z, look.laps[lap as usize]);
                 let face = look.gpu_models.get(i.model).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| l.first);
                 cover_entry(&look.models[i.model], level, [pos[0] + dx, pos[1], pos[2] + dz], still, look.focal, local as i32,
-                    look.pal_of[i.model], look.debug, face)
+                    look.pal_of[i.model], look.debug, face, look.cover_far_px)
             }
         }
     }
@@ -1815,15 +1852,15 @@ fn eye_dist2(eye: [f32; 3], q: [f32; 3]) -> f32 {
     (0..3).map(|k| (q[k] - eye[k]).powi(2)).sum::<f32>()
 }
 
-/// A layered level's band by its voxel edge (fine, middle, coarse: the levels' debug colours).
+/// A layered level's band by its voxel edge (fine, middle, coarse, far: the levels' debug colours).
 fn band(size: f32) -> usize {
-    if size < 0.25 { 0 } else if size < 0.5 { 1 } else { 2 }
+    if size < 0.25 { 0 } else if size < 0.5 { 1 } else if size < 1.0 { 2 } else { 3 }
 }
 
 /// FINE-MOVE: **a layered (cover) entry**: level `level` of `lm` at `at`, upright, its
 /// distance blend over the bands ([`super::meadow::BANDS`]) at `focal` (px times clip w).
 #[allow(clippy::too_many_arguments)]
-fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, local: i32, pal: i32, debug: bool, face: u32) -> EntryGpu {
+fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, local: i32, pal: i32, debug: bool, face: u32, cover_far_px: f32) -> EntryGpu {
     let lv = &lm.levels[level as usize];
     let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
     EntryGpu {
@@ -1832,7 +1869,7 @@ fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, loc
         ay: [0.0, 1.0, 0.0, 0.0],
         az: [0.0, 0.0, 1.0, 0.0],
         origin: v(lv.origin, lm.top),
-        sway: [focal, f32::from(u8::from(still)), -2.0, 0.0],
+        sway: [focal, f32::from(u8::from(still)), -2.0, cover_far_px],
         k: [-1, local, pal, if debug { band(lv.size) as i32 + 1 } else { 0 }],
         cast: super::meadow::BANDS,
         grown: [[0; 4]; GROWN_WORDS],
@@ -2053,7 +2090,7 @@ impl FinePipelines {
                 "core fine plant visibility",
                 &[Some(world_layout), Some(&data_layout), Some(&cam_layout)],
                 32,
-                (&module, "rcFineVert", &constants),
+                (&module, "rcFinePlantVert", &constants),
                 (&module, "rcFinePlantVis", &constants),
                 &[Some(wgpu::ColorTargetState { format: F::Rg32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL })],
                 true,
@@ -2177,6 +2214,7 @@ impl FinePass {
             appear_s: 0.0,
             forgot: false,
             plant_timing: PlantTiming::default(),
+            cover_far_px: 0.0,
         })
     }
 
@@ -2252,7 +2290,7 @@ impl FinePass {
         if model.levels.iter().any(|l| !l.skin.is_empty()) {
             return Ok(false);
         }
-        let faces: u32 = model.levels.iter().map(|l| l.faces.len() as u32).sum();
+        let faces: u32 = model.levels.iter().map(level_slots).sum();
         let colours = model.palette.len() as u32;
         // Room first, on a copy of the slots, so a refusal changes nothing (the old model's slots
         // counted as free when it gives them up); the arena grows when the copy finds none.
@@ -2279,6 +2317,12 @@ impl FinePass {
                 gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&l.faces));
             }
             at += l.faces.len() as u64;
+            // QUAD-MERGE: its quads after its faces.
+            if !l.quads.is_empty() {
+                let words: Vec<[u32; 2]> = level_words(l).skip(l.faces.len()).collect();
+                gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&words));
+            }
+            at += l.quad_slots() as u64;
         }
         let rows = palette_rows(&model);
         if !rows.is_empty() {
@@ -2328,6 +2372,7 @@ impl FinePass {
             let shift = i64::from(at) - i64::from(m.face_at);
             for l in &mut m.levels {
                 l.first = (i64::from(l.first) + shift).max(0) as u32;
+                l.quad_first = (i64::from(l.quad_first) + 2 * shift).max(0) as u32;
             }
             m.face_at = at;
             at += m.face_room;
@@ -2531,7 +2576,7 @@ impl FinePass {
             marks: tiles.is_some(),
             switches: (
                 [self.shadows, self.shadow_plants, self.indexed, self.indirect, self.debug_levels, self.tiles, self.dirs_cull],
-                [self.tile.to_bits(), self.appear_s.to_bits()],
+                [self.tile.to_bits(), self.appear_s.to_bits(), self.cover_far_px.to_bits()],
                 self.style,
                 self.live_handed,
             ),
@@ -2731,6 +2776,7 @@ impl FinePass {
                 side: view_side(view),
                 needs: tiles.is_some(),
                 on: self.cover_walk,
+                cover_far_px: self.cover_far_px,
             };
             match &self.helpers {
                 Some(pool) if chunks.len() > 1 => pool.install(|| {
@@ -3277,7 +3323,7 @@ impl FinePass {
                     let model = &self.scene.models[inst.model];
                     // FINE-MOVE: its entries made once the cap has kept them ([`Cands::entry_at`]).
                     for (level, lv) in model.levels.iter().enumerate() {
-                        if !super::meadow::visible(lv.size, min_px, max_px) { continue; }
+                        if !super::meadow::visible_with_far(lv.size, min_px, max_px, self.cover_far_px) { continue; }
                         stats.per_level[band(lv.size)] += 1;
                         keyed.push_cover(Cands::pack((inst.model, level as u8, false)), eye_dist2(eye, p),
                             Src::Cover { inst: index as u32, local: local as u32, lap: lap as u16, level: level as u8 });
@@ -3314,7 +3360,8 @@ impl FinePass {
                             k: [bone_base, local, pal(m), if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                             cast: if grown { [0.0, 0.0, span[0], span[1]] } else { [0.0; 4] },
                             grown: grown_of(m),
-                            face: [face_of(m, level), 0, 0, 0],
+                            // QUAD-MERGE: 1 when the plant layer draws it from its level's quads.
+                            face: [face_of(m, level), u32::from(grown && self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).is_some_and(|l| l.quads > 0)), 0, 0],
                         };
                     // PLANT-CAP: a grown plant's entries carry its slot, so the cap keeps or
                     // leaves out the plant whole and its coarse cells show where it is left out.
@@ -3352,9 +3399,10 @@ impl FinePass {
             let (m, level, b) = Cands::unpack(key);
             let plant = Cands::is_plant(key);
             let lg = &self.models[m].levels[level as usize];
+            let next = Draw::of(lg, b, plant, i as u32, 1);
             match draws.last_mut() {
-                Some(dr) if dr.b == b && dr.plant == plant && dr.first_face == lg.first && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(Draw::of(lg, b, plant, i as u32, 1)),
+                Some(dr) if dr.b == b && dr.plant == plant && dr.quads == next.quads && dr.first_face == next.first_face && dr.first + dr.count == i as u32 => dr.count += 1,
+                _ => draws.push(next),
             }
         }
         // FINE-PLANTS-3: a grown plant's entry past what its samples can name is not drawn
@@ -3400,6 +3448,7 @@ impl FinePass {
                 wrap_z: p.wrap_z,
                 focal: meadow_projection.map_or(0.0, |m| m.0),
                 debug: self.debug_levels,
+                cover_far_px: self.cover_far_px,
             };
             entries.resize(order.len(), EntryGpu::default());
             const RUN: usize = 2048;
@@ -3649,6 +3698,11 @@ mod move_indep;
 /// DIRS-TESTS: an independent pass over the cull by direction (no device).
 #[cfg(test)]
 mod dirs_indep;
+
+/// FAR-TESTS: the far cover level's weights and cull against their laws (no device).
+#[cfg(test)]
+#[path = "fine_far_indep.rs"]
+mod far_indep;
 
 #[cfg(test)]
 mod tests {
@@ -4238,7 +4292,7 @@ mod tests {
         for j in 0..6 {
             spans[j + 1] = spans[j] + counts[j];
         }
-        LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2] }
+        LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2], quad_first: 0, quads: 0, quad_spans: [0; 7] }
     }
 
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
@@ -4281,5 +4335,82 @@ mod tests {
         let mut steps = Vec::new();
         plan_steps(&skinned, |_| true, &mut Vec::new(), &mut steps);
         assert_eq!(steps, [Step::Direct(0)]);
+    }
+
+    /// FAR-LOOKS: with `cover_far_px = 0`, a 4-level cover brick (0.125..1.0) emits the exact
+    /// same candidates and entry bytes as a 3-level brick (0.125..0.5); with `cover_far_px > 0`,
+    /// a far brick switches to level 3 (1.0) while a near brick keeps its finer levels.
+    #[test]
+    fn far_cover_walk_leaves_off_identical_and_picks_one_voxel_level_when_far() {
+        use crate::fine::{Colour, Fill, Grid, ModelSpec};
+        let m4 = Model::build(
+            &ModelSpec { name: "cover".into(), finest: 0.125, anchor: [0.0; 3], levels: 4, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..8).flat_map(|x| (0..8).map(move |z| ([x, 0, z], 0u16, 0)))),
+            vec![Colour { base: [0.2, 0.7, 0.3], emit: None }],
+        ).unwrap();
+        assert_eq!(m4.levels.len(), 4);
+        let mut m3 = m4.clone();
+        m3.levels.truncate(3);
+        let size = (2560, 1440);
+        // Level camera inside a 4096x4096 world so near (80 vox) and far (1200 vox) bricks sit in view.
+        let cam = super::super::camera::CoreCamera::perspective([2000.0, 10.0, 2000.0], 0.0, 0.0, 35.0, 60.0);
+        let view = cam.view(size);
+        let (focal, depth_scale) = meadow_projection_of(&view, size);
+        let near_pos = [view.eye[0] + view.forward[0] * 80.0, 10.0, view.eye[2] + view.forward[2] * 80.0];
+        let far_pos = [view.eye[0] + view.forward[0] * 1200.0, 10.0, view.eye[2] + view.forward[2] * 1200.0];
+        let run_walk = |models: &[Model], far_px: f32| -> (Vec<cover::CoverCand>, Vec<EntryGpu>) {
+            let instances = vec![
+                FineInstance { key: 1, model: 0, place: FinePlace::Meadow { pos: near_pos, layered: true, still: false } },
+                FineInstance { key: 2, model: 0, place: FinePlace::Meadow { pos: far_pos, layered: true, still: false } },
+            ];
+            let mut grid = MeadowGrid::default();
+            let mut dirty = GridDirty { all: true, ..GridDirty::default() };
+            grid.refresh(&instances, models, (4096.0, 4096.0), 64.0, &mut dirty);
+            let swaps: FxHashMap<u64, ModelSwap> = instances.iter().map(|i| (i.key, ModelSwap::new(i.model))).collect();
+            let tile_seen = vec![u64::MAX; grid.boxes.len()];
+            let walk = cover::CoverWalk {
+                instances: &instances,
+                models,
+                gpu_models: &[],
+                grid: &grid,
+                swaps: &swaps,
+                tile_seen: &tile_seen,
+                tiles: false,
+                view: &view,
+                size,
+                lod_size: size,
+                laps: &[(0, 0)],
+                period: (4096.0, 4096.0),
+                wrap_z: false,
+                target_px: 2.0,
+                eye: view.eye,
+                focal,
+                depth_scale,
+                side: view_side(&view),
+                needs: false,
+                on: true,
+                cover_far_px: far_px,
+            };
+            let mut chunk = cover::CoverChunk::default();
+            walk.run(&[0, 1], &mut chunk);
+            let entries: Vec<EntryGpu> = chunk.cands.iter().enumerate().map(|(i, c)| {
+                let inst = if i == 0 { 0 } else { 1 };
+                let FinePlace::Meadow { pos, still, .. } = instances[inst].place else { unreachable!() };
+                cover_entry(&models[0], c.level, pos, still, focal, inst as i32, 0, false, 0, far_px)
+            }).collect();
+            (chunk.cands, entries)
+        };
+        let (c3_off, e3_off) = run_walk(&[m3], 0.0);
+        let (c4_off, e4_off) = run_walk(&[m4.clone()], 0.0);
+        assert_eq!(c3_off.len(), c4_off.len(), "off: same candidate count");
+        for (a, b) in c3_off.iter().zip(&c4_off) {
+            assert_eq!((a.key, a.lap, a.level), (b.key, b.lap, b.level), "off: identical draw list");
+        }
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&e3_off), bytemuck::cast_slice::<_, u8>(&e4_off), "off: byte-identical entries");
+
+        let (c4_on, _) = run_walk(&[m4], 4.5);
+        assert!(c4_off.iter().any(|c| c.level == 2) && c4_off.iter().all(|c| c.level != 3), "off uses 0.5, never 1.0");
+        assert!(c4_on.iter().any(|c| c.level == 3), "on uses 1.0 level for the far brick");
+        assert!(c4_on.iter().all(|c| c.level != 2), "on drops 0.5 level for the far brick");
     }
 }

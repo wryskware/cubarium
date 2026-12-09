@@ -8293,6 +8293,8 @@ fauna.settlement.gather.carry_body_fraction	0.2
 fauna.settlement.gather.fruit_s_per_org	500.0
 fauna.settlement.gather.wood_s_per_org	25.0
 fauna.settlement.gather.wood_yield	1.0
+fauna.settlement.goals.dry_share	0.5
+fauna.settlement.goals.spears_per_colonist	1.0
 fauna.settlement.landing.party	3
 fauna.settlement.landing.provisions_days	5.0
 fauna.settlement.landing.ready.born_share	0.5
@@ -9779,6 +9781,7 @@ light.exposure_key	1.600000023841858
 light.exposure_max	4.0
 light.exposure_min	0.25
 light.figure_sun_per_cube	false
+light.fine_sun	"hardware"
 light.horizon	"curve-haze"
 light.horizon_band_m	32.0
 light.horizon_curve_m	128.0
@@ -9984,6 +9987,7 @@ render.fine.rigs.skewgaze.walk_rate_max	1.0
 render.fine.rigs.skewgaze.walk_rate_min	1.0
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
+render.meadow.cover_far_px	0.0
 render.meadow.cover_looks	true
 render.meadow.sheen	0.800000011920929
 render.meadow.sheen_ceiling	0.8999999761581421

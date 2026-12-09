@@ -74,6 +74,9 @@ planned: gravel and sand as kinds of ground between rock and soil.
 Wrysk 2026-12-08, spread: clumps. Founders are placed in small groups and most spread is by runners, so a world
 shows a few tight cushions on rock ledges, not lone plants dotted about. (Branch rock-trial: runners are half
 the spread today, a placeholder; founders are single.)
+Wrysk 2026-12-08, founder shade: fixed for every ground cover, so new worlds start with the founders each plant
+asks for (turf asked 242 and got 92 on the trial); the starting balance of every new world shifts. Being built
+with the clumps on branch stonecushion-2.
 
 ## Set aside by the balance thread (agent's own list, not Wrysk-parked)
 Loftstrider pair; bellwing boom (who eats them?); recruitment run; independent tests for the pyramid tool

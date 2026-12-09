@@ -74,6 +74,12 @@ struct Args {
     shadows: Option<String>,
     #[arg(long)]
     aa: Option<String>,
+    /// FAR-LOOKS: output pixels per world voxel below which ground cover uses coarser 1-voxel blocks (0 off).
+    #[arg(long)]
+    cover_far_px: Option<f32>,
+    /// FAR-LOOKS: fine-pass direct sun under traced shadows (`march` or `hardware`).
+    #[arg(long)]
+    fine_sun: Option<String>,
     #[arg(long)]
     json: Option<PathBuf>,
     /// The last camera picture, a PNG.
@@ -316,6 +322,12 @@ fn main() -> Result<()> {
     }
     if let Some(a) = &args.aa {
         host.set_antialiasing(a.parse().map_err(anyhow::Error::msg)?);
+    }
+    if let Some(px) = args.cover_far_px.or_else(|| std::env::var("CUBARIUM_COVER_FAR_PX").ok().and_then(|v| v.parse().ok())) {
+        host.set_cover_far_px(px);
+    }
+    if let Some(s) = args.fine_sun.clone().or_else(|| std::env::var("CUBARIUM_FINE_SUN").ok()) {
+        host.set_fine_sun(s.parse().map_err(anyhow::Error::msg)?);
     }
     let placement = cubarium_session::HostedCpus::current(reserve);
     let session = Session::with_placement(SessionOptions { worker_reserve: reserve, feed: false, paused: true, ..SessionOptions::default() }, placement);

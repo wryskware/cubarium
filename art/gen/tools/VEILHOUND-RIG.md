@@ -5,7 +5,7 @@ Set TMPDIR to an existing scratch directory. The model input stays read-only.
 
 ```sh
 export TMPDIR=/build/scratch/veilhound-rig   # make it first
-MODEL=/home/wrysk/wryskware/cubarium/art/gen/runs/veilhound-model-2026-12-07/round-5
+MODEL=/home/wrysk/wryskware/cubarium/art/gen/runs/veilhound-model-2026-12-07/mane-steps/model
 RUN=/home/wrysk/wryskware/cubarium/art/gen/runs/veilhound-rig-2026-12-06
 tool=art/gen/tools/veilhound_rig.py
 timeout 270 uv run "$tool" "$MODEL" "$RUN"
@@ -16,12 +16,17 @@ done
 timeout 270 uv run "$tool" --verify "$RUN"
 ```
 
-The build writes young/rig and old/rig, both rigged GLBs and report.json.
+The build writes one rig per age, `<age>/rig` and `veilhound-<age>-rigged.glb`, and report.json. The ages are
+the mane steps young (mane 0), mane-033, mane-066 and old (mane 1). Young and old are required; a mane step is
+built when the model folder holds `veilhound-<age>-standing` and `-upright` (`.glb` and `.bones.npz`). The
+round-5 folder holds young and old only; `mane-steps/model` holds round 5's young and old files and the two
+steps, built with round 5's `build.py` `Body(pose, mane, 0, 2)` (its `mane-033-*` and `mane-066-*` variants).
+Every age past young finds its mane voxels against young's and rigs them as fringe, as old's.
 
-The game loads nothing from `art/` (AGENTS.md). Install a picked rig into its tracked game folders, `assets/fine-rigs/veilhound/young` and `old` (`FineRig::veilhound()`), and commit them with the change. The copy takes each rig.json and the files it names:
+The game loads nothing from `art/` (AGENTS.md). Install a picked rig into its tracked game folders, `assets/fine-rigs/veilhound/young`, `mane-033`, `mane-066` and `old` (`FineRig::veilhound()`), and commit them with the change. The copy takes each rig.json and the files it names:
 
 ```sh
-for age in young old
+for age in young mane-033 mane-066 old
 do
   python3 -c 'import sys, pathlib; sys.path.insert(0, "art/gen/tools"); import org_rig; org_rig.install_frig(pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))' \
     "$RUN/$age/rig" "assets/fine-rigs/veilhound/$age"

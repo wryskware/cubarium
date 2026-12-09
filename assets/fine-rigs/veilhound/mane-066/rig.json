@@ -1,0 +1,670 @@
+{
+  "format": "FRIG1",
+  "units": "m",
+  "length_m": 2.203125,
+  "vertex_stride": 32,
+  "voxel_m": 0.0078125,
+  "per_world": 16,
+  "levels": 5,
+  "box_voxels": [
+    282,
+    122,
+    70
+  ],
+  "bones": [
+    {
+      "name": "root",
+      "parent": -1,
+      "head": [
+        -0.48,
+        0.538,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.1",
+      "parent": 0,
+      "head": [
+        -0.325,
+        0.533,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.2",
+      "parent": 1,
+      "head": [
+        -0.17,
+        0.522,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.3",
+      "parent": 2,
+      "head": [
+        -0.0738,
+        0.527,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.4",
+      "parent": 3,
+      "head": [
+        0.025,
+        0.519,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.5",
+      "parent": 4,
+      "head": [
+        0.1133,
+        0.5366,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.6",
+      "parent": 5,
+      "head": [
+        0.2,
+        0.555,
+        0.0
+      ]
+    },
+    {
+      "name": "spine.7",
+      "parent": 6,
+      "head": [
+        0.307,
+        0.481,
+        0.0
+      ]
+    },
+    {
+      "name": "chest.1",
+      "parent": 7,
+      "head": [
+        0.378,
+        0.59,
+        0.0
+      ]
+    },
+    {
+      "name": "chest.2",
+      "parent": 8,
+      "head": [
+        0.4653,
+        0.5848,
+        0.0
+      ]
+    },
+    {
+      "name": "neck.1",
+      "parent": 9,
+      "head": [
+        0.5,
+        0.655,
+        0.0
+      ]
+    },
+    {
+      "name": "neck.2",
+      "parent": 10,
+      "head": [
+        0.567,
+        0.6276,
+        0.0
+      ]
+    },
+    {
+      "name": "neck.3",
+      "parent": 11,
+      "head": [
+        0.595,
+        0.699,
+        0.0
+      ]
+    },
+    {
+      "name": "neck.4",
+      "parent": 12,
+      "head": [
+        0.6498,
+        0.649,
+        0.0
+      ]
+    },
+    {
+      "name": "head",
+      "parent": 13,
+      "head": [
+        0.655,
+        0.723,
+        0.0
+      ]
+    },
+    {
+      "name": "veil.R",
+      "parent": 14,
+      "head": [
+        0.74,
+        0.8075,
+        0.05
+      ]
+    },
+    {
+      "name": "veil.petal.R",
+      "parent": 14,
+      "head": [
+        0.64,
+        0.7225,
+        0.1
+      ]
+    },
+    {
+      "name": "veil.L",
+      "parent": 14,
+      "head": [
+        0.74,
+        0.8075,
+        -0.05
+      ]
+    },
+    {
+      "name": "veil.petal.L",
+      "parent": 14,
+      "head": [
+        0.64,
+        0.7225,
+        -0.1
+      ]
+    },
+    {
+      "name": "lip.up",
+      "parent": 14,
+      "head": [
+        0.82,
+        0.6485000000000001,
+        0.0
+      ]
+    },
+    {
+      "name": "lip.R",
+      "parent": 14,
+      "head": [
+        0.82,
+        0.6485000000000001,
+        0.0
+      ]
+    },
+    {
+      "name": "lip.down",
+      "parent": 14,
+      "head": [
+        0.82,
+        0.6485000000000001,
+        0.0
+      ]
+    },
+    {
+      "name": "lip.L",
+      "parent": 14,
+      "head": [
+        0.82,
+        0.6485000000000001,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.base",
+      "parent": 0,
+      "head": [
+        -0.48,
+        0.538,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.1",
+      "parent": 23,
+      "head": [
+        -0.604,
+        0.506,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.2",
+      "parent": 24,
+      "head": [
+        -0.741,
+        0.52,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.3",
+      "parent": 25,
+      "head": [
+        -0.884,
+        0.536,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.4",
+      "parent": 26,
+      "head": [
+        -1.037,
+        0.567,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.5",
+      "parent": 27,
+      "head": [
+        -1.177,
+        0.576,
+        0.0
+      ]
+    },
+    {
+      "name": "tail.6",
+      "parent": 28,
+      "head": [
+        -1.295,
+        0.585,
+        0.0
+      ]
+    },
+    {
+      "name": "front.girdle.R",
+      "parent": 10,
+      "head": [
+        0.248,
+        0.707,
+        0.05265
+      ]
+    },
+    {
+      "name": "front.upper.R",
+      "parent": 30,
+      "head": [
+        0.4348587011946751,
+        0.574433692863386,
+        0.117
+      ]
+    },
+    {
+      "name": "front.lower.R",
+      "parent": 31,
+      "head": [
+        0.42218000974333725,
+        0.3801137227545941,
+        0.148
+      ]
+    },
+    {
+      "name": "front.foot.R",
+      "parent": 32,
+      "head": [
+        0.48869906201517477,
+        0.183911745993766,
+        0.152
+      ]
+    },
+    {
+      "name": "front.paw.R",
+      "parent": 33,
+      "head": [
+        0.467999773406877,
+        0.06799997156549498,
+        0.158
+      ]
+    },
+    {
+      "name": "front.toes.R",
+      "parent": 34,
+      "head": [
+        0.5799997734068769,
+        0.06299997156549497,
+        0.158
+      ]
+    },
+    {
+      "name": "front.girdle.L",
+      "parent": 10,
+      "head": [
+        0.248,
+        0.707,
+        -0.05265
+      ]
+    },
+    {
+      "name": "front.upper.L",
+      "parent": 36,
+      "head": [
+        0.4145905411125821,
+        0.5497181141649902,
+        -0.117
+      ]
+    },
+    {
+      "name": "front.lower.L",
+      "parent": 37,
+      "head": [
+        0.30449463218737316,
+        0.38909466992993436,
+        -0.148
+      ]
+    },
+    {
+      "name": "front.foot.L",
+      "parent": 38,
+      "head": [
+        0.3239860843608145,
+        0.18284219529709392,
+        -0.152
+      ]
+    },
+    {
+      "name": "front.paw.L",
+      "parent": 39,
+      "head": [
+        0.2979998879684954,
+        0.06800005321911008,
+        -0.158
+      ]
+    },
+    {
+      "name": "front.toes.L",
+      "parent": 40,
+      "head": [
+        0.4099998879684954,
+        0.06300005321911006,
+        -0.158
+      ]
+    },
+    {
+      "name": "mid.girdle.R",
+      "parent": 2,
+      "head": [
+        0.112,
+        0.668,
+        0.0486
+      ]
+    },
+    {
+      "name": "mid.upper.R",
+      "parent": 42,
+      "head": [
+        0.01859527349321799,
+        0.49515452836075446,
+        0.108
+      ]
+    },
+    {
+      "name": "mid.lower.R",
+      "parent": 43,
+      "head": [
+        0.09540391183045657,
+        0.37684378042642996,
+        0.132
+      ]
+    },
+    {
+      "name": "mid.foot.R",
+      "parent": 44,
+      "head": [
+        -0.02036524744396495,
+        0.22792936956940912,
+        0.141
+      ]
+    },
+    {
+      "name": "mid.paw.R",
+      "parent": 45,
+      "head": [
+        0.023000273336389154,
+        0.053999982726792226,
+        0.139
+      ]
+    },
+    {
+      "name": "mid.girdle.L",
+      "parent": 2,
+      "head": [
+        0.112,
+        0.668,
+        -0.0486
+      ]
+    },
+    {
+      "name": "mid.upper.L",
+      "parent": 47,
+      "head": [
+        -0.027858509384633988,
+        0.5300159525426644,
+        -0.108
+      ]
+    },
+    {
+      "name": "mid.lower.L",
+      "parent": 48,
+      "head": [
+        -0.036749253874991526,
+        0.3892396950898995,
+        -0.132
+      ]
+    },
+    {
+      "name": "mid.foot.L",
+      "parent": 49,
+      "head": [
+        -0.14257168238222462,
+        0.2330999704045026,
+        -0.141
+      ]
+    },
+    {
+      "name": "mid.paw.L",
+      "parent": 50,
+      "head": [
+        -0.14999986233089702,
+        0.05399993650542664,
+        -0.139
+      ]
+    },
+    {
+      "name": "hind.girdle.R",
+      "parent": 0,
+      "head": [
+        -0.4849999999999999,
+        0.655,
+        0.04725
+      ]
+    },
+    {
+      "name": "hind.upper.R",
+      "parent": 52,
+      "head": [
+        -0.5265678893943867,
+        0.5287418890870925,
+        0.105
+      ]
+    },
+    {
+      "name": "hind.lower.R",
+      "parent": 53,
+      "head": [
+        -0.5821829959697755,
+        0.39082539289969614,
+        0.136
+      ]
+    },
+    {
+      "name": "hind.foot.R",
+      "parent": 54,
+      "head": [
+        -0.7497493781133708,
+        0.2134599295893138,
+        0.131
+      ]
+    },
+    {
+      "name": "hind.paw.R",
+      "parent": 55,
+      "head": [
+        -0.8050001194616447,
+        0.05300010414859438,
+        0.127
+      ]
+    },
+    {
+      "name": "hind.girdle.L",
+      "parent": 0,
+      "head": [
+        -0.485,
+        0.655,
+        -0.04725
+      ]
+    },
+    {
+      "name": "hind.upper.L",
+      "parent": 57,
+      "head": [
+        -0.415,
+        0.542,
+        -0.105
+      ]
+    },
+    {
+      "name": "hind.lower.L",
+      "parent": 58,
+      "head": [
+        -0.4075688633356739,
+        0.39347802112860175,
+        -0.136
+      ]
+    },
+    {
+      "name": "hind.foot.L",
+      "parent": 59,
+      "head": [
+        -0.581468570811396,
+        0.22231759421905506,
+        -0.131
+      ]
+    },
+    {
+      "name": "hind.paw.L",
+      "parent": 60,
+      "head": [
+        -0.5699998639443685,
+        0.05299993783674448,
+        -0.127
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "name": "veilhound-surface",
+      "vertices": 201071,
+      "triangles": 177896,
+      "file": "veilhound-surface.bin"
+    }
+  ],
+  "clips": [
+    {
+      "name": "rest",
+      "frames": 180,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-0.bin"
+    },
+    {
+      "name": "walk",
+      "frames": 54,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-1.bin",
+      "speed_mps": 0.4949357901714216
+    },
+    {
+      "name": "run",
+      "frames": 36,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-2.bin",
+      "speed_mps": 1.38641652066091
+    },
+    {
+      "name": "graze",
+      "frames": 108,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-3.bin"
+    },
+    {
+      "name": "asleep",
+      "frames": 216,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-4.bin"
+    },
+    {
+      "name": "lie-down",
+      "frames": 91,
+      "fps": 60,
+      "loop": false,
+      "file": "veilhound-motion-5.bin"
+    },
+    {
+      "name": "get-up",
+      "frames": 91,
+      "fps": 60,
+      "loop": false,
+      "file": "veilhound-motion-6.bin"
+    },
+    {
+      "name": "upright",
+      "frames": 168,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-7.bin"
+    },
+    {
+      "name": "rise",
+      "frames": 91,
+      "fps": 60,
+      "loop": false,
+      "file": "veilhound-motion-8.bin"
+    },
+    {
+      "name": "settle",
+      "frames": 91,
+      "fps": 60,
+      "loop": false,
+      "file": "veilhound-motion-9.bin"
+    },
+    {
+      "name": "display",
+      "frames": 108,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-10.bin"
+    },
+    {
+      "name": "howl",
+      "frames": 144,
+      "fps": 60,
+      "loop": true,
+      "file": "veilhound-motion-11.bin"
+    }
+  ]
+}
