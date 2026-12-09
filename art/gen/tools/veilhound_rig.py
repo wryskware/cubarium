@@ -212,8 +212,9 @@ def standing_model(folder, age):
     return names, parents, mesh, pitch, owner, lo, ids, weights
 
 
-def write_rig(folder, names, parents, joints, mesh, clips, pitch):
-    """The optional 1/64-voxel face inset resolves nearest-triangle half-voxel ties."""
+def write_rig(folder, names, parents, joints, mesh, clips, pitch, stem="veilhound"):
+    """The optional 1/64-voxel face inset resolves nearest-triangle half-voxel ties. `stem` names the files
+    (BODY-DRAW: the colonist bodies are written by this too)."""
     require(0 < len(names) <= 64 and len(parents) == len(names) and
             all(-1 <= parent < i for i, parent in enumerate(parents)), "Invalid skeleton")
     require(np.isfinite(mesh["p"]).all() and np.isfinite(mesh["n"]).all(), "Invalid geometry")
@@ -236,7 +237,7 @@ def write_rig(folder, names, parents, joints, mesh, clips, pitch):
     v = np.zeros(len(p), org_rig.VERTEX)
     v["p"] = p - mesh["n"] * (pitch * org_rig.EPS)
     v["c"], v["j"], v["w"] = mesh["c"], mesh["j"], mesh["w"]
-    face_file = "veilhound-surface.bin"
+    face_file = f"{stem}-surface.bin"
     triangles = mesh["t"].astype("<u4")
     with (folder / face_file).open("wb") as f:
         v.tofile(f)
@@ -244,11 +245,11 @@ def write_rig(folder, names, parents, joints, mesh, clips, pitch):
     doc = dict(format="FRIG1", units="m", length_m=float(np.ptp(p[:, 0])), vertex_stride=v.itemsize,
                voxel_m=pitch, per_world=per, levels=per.bit_length(), box_voxels=box.tolist(),
                bones=[dict(name=n, parent=int(i), head=h.tolist()) for n, i, h in zip(names, parents, joints)],
-               meshes=[dict(name="veilhound-surface", vertices=len(p), triangles=len(triangles), file=face_file)],
+               meshes=[dict(name=f"{stem}-surface", vertices=len(p), triangles=len(triangles), file=face_file)],
                clips=[])
     for index, (name, clip) in enumerate(clips.items()):
         m = clip["matrices"]
-        file = f"veilhound-motion-{index}.bin"
+        file = f"{stem}-motion-{index}.bin"
         np.ascontiguousarray(m.transpose(0, 1, 3, 2), dtype="<f4").tofile(folder / file)
         metadata = dict(name=name, frames=len(m), fps=clip["fps"], loop=clip["loop"], file=file)
         if clip.get("speed_mps") is not None:

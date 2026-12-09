@@ -1,0 +1,35 @@
+{
+ "format": "SKIN1",
+ "about": "Skin tones: each colonist is drawn with one tone in place of the drawn colours, slot by slot.",
+ "slots": [
+  "skin",
+  "skin-shade"
+ ],
+ "drawn": [
+  "b08c68",
+  "a8825d"
+ ],
+ "tones": [
+  {
+   "name": "Light",
+   "colours": [
+    "bba58f",
+    "b99e85"
+   ]
+  },
+  {
+   "name": "Medium",
+   "colours": [
+    "b08c68",
+    "a8825d"
+   ]
+  },
+  {
+   "name": "Deep",
+   "colours": [
+    "915e40",
+    "825335"
+   ]
+  }
+ ]
+}

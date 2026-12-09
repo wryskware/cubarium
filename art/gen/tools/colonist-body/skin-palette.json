@@ -1,0 +1,11 @@
+{
+ "about": "The bodies' skin tones (round 2's, kept in round 4) and the undergarment colour, sRGB. The mesh is painted in `drawn`; each tone replaces skin and skin-shade per colonist in the game (install.py writes it into each body's skin.json).",
+ "slots": ["skin", "skin-shade"],
+ "drawn": "Medium",
+ "tones": [
+  {"name": "Light", "colours": ["bba58f", "b99e85"]},
+  {"name": "Medium", "colours": ["b08c68", "a8825d"]},
+  {"name": "Deep", "colours": ["915e40", "825335"]}
+ ],
+ "underwear": "68677d"
+}
