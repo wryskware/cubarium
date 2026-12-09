@@ -133,8 +133,9 @@ fn plantFineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f3
 // FINE-PLANTS-6: a glowing row lights as a coarse cell's emitting texel does (`rcGlyphFace` with
 // GLOW-EASE's `entryEmit`): the glow `e` (each glowing state's, by its share, times the candle)
 // plus the lit pigment times what the glow has not taken over (`1 - on`), where a state's glow
-// share eases in over `[light] emit_fade_s` (the entry's word [2].y) from its change's start,
-// layered as the colour shares are over `colour_fade_s`.
+// share eases in over the entry's word [2].y from its change's start, layered as the colour
+// shares are. FINE-GLOW: that is `[light] colour_fade_s`, over which the stand's coarse cells
+// blend their glow (`life_rows.wgsl`'s `blendRows`), so the two models' glows keep pace.
 fn plantFineShade(cell1: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f32>>) -> bool {
     RC_EMIT = vec3(0.0);
     let f = plantFineFace(cell1, texel);

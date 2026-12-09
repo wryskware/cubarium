@@ -54,7 +54,7 @@ fn shape_cells(list: &[ModelCell], per: u16, thins: bool) -> Cells {
 }
 
 fn timing() -> Timing {
-    Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, emit_fade_s: 2.0, centre_out: false, hand_s: 0.4 }
+    Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, centre_out: false, hand_s: 0.4 }
 }
 
 fn draw(step: u16) -> FineDraw {
@@ -403,14 +403,14 @@ fn fine_plants_indep_ripe_seams_and_a_lit_lip_emit_and_nothing_does_with_emissio
     assert!(rows_of(&dark, pack_look(0, 2, false, false) as u8, [1, 6, 0], lo).iter().all(Option::is_none), "emission off: the lip does not glow");
 }
 
-/// **A change is held until its glow has eased** (`emit_fade_s`, as the coarse cell's emit
-/// fades): with the glow's fade longer than the shape's and colour's, a stand's ripening
-/// (a look change) keeps both states past the colour fade and lets the old one go only once
-/// the glow's fade is over, so the glow never jumps.
+/// **A change is held until its glow has eased** (FINE-GLOW: over `colour_fade_s`, as the
+/// stand's coarse cells blend their glow): with the colour's fade longer than the shape's, a
+/// stand's ripening (a look change) keeps both states past the shape's fade and lets the old
+/// one go only once the colour and glow have eased, so the glow never jumps.
 #[test]
 fn fine_plants_indep_a_change_is_held_until_its_glow_has_eased() {
     use crate::sink::gpu::voxel::encode::pack_look;
-    let t = Timing { fade_s: 1.0, grow_s: 0.2, jitter: 0.0, colour_fade_s: 1.0, emit_fade_s: 3.0, centre_out: false, hand_s: 0.4 };
+    let t = Timing { fade_s: 1.0, grow_s: 0.2, jitter: 0.0, colour_fade_s: 3.0, centre_out: false, hand_s: 0.4 };
     let mut p = FinePlants::with_builder(column_builder(), 8, 0, 64, t);
     let ripe = FineDraw { look: pack_look(0, 0, false, true) as u8, ..draw(0) };
     let count = |p: &FinePlants, now: f64| morph_of(&p.instances(0, 2.0, false, now, &|_, _| 1.0)[0]).count;
@@ -418,7 +418,7 @@ fn fine_plants_indep_a_change_is_held_until_its_glow_has_eased() {
     p.step(&[slot(1, ripe)], 1.0, &|_, _| true);
     assert_eq!(count(&p, 1.0), 2, "fixture: the ripening plays");
     p.step(&[slot(1, ripe)], 2.6, &|_, _| true);
-    assert_eq!(count(&p, 2.6), 2, "past the colour fade, the glow still easing: both states held");
+    assert_eq!(count(&p, 2.6), 2, "past the shape's fade, the colour and glow still easing: both states held");
     p.step(&[slot(1, ripe)], 4.1, &|_, _| true);
     assert_eq!(count(&p, 4.1), 1, "the glow eased: the old state goes");
 }

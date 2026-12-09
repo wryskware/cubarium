@@ -771,10 +771,9 @@ pub struct Timing {
     pub fade_s: f32,
     pub grow_s: f32,
     pub jitter: f32,
+    /// `[light] colour_fade_s`: a change's look fades in over it, and (FINE-GLOW) its glow
+    /// comes on over it, as the stand's coarse cells blend their colours and glow.
     pub colour_fade_s: f32,
-    /// FINE-PLANTS-6: `[light] emit_fade_s`, over which a change's glow comes on (as the
-    /// coarse cells' does).
-    pub emit_fade_s: f32,
     pub centre_out: bool,
     /// FINE-PLANTS-2: seconds a stand's hand-over between its coarse cells and its fine model
     /// takes (the fine pass's change of level, `LodLook::fade_s`).
@@ -789,13 +788,13 @@ impl Timing {
             grow_s: self.grow_s.max(0.0),
             jitter: self.jitter,
             centre_out: self.centre_out,
-            emit_fade_s: self.emit_fade_s.max(0.0),
+            glow_fade_s: self.colour_fade_s.max(0.0),
         }
     }
 
     /// Seconds after its start a change has landed (`LifeTiming::window`).
     pub fn landed(&self) -> f64 {
-        f64::from(self.fade_s.max(self.colour_fade_s).max(self.emit_fade_s).max(self.grow_s).max(0.0))
+        f64::from(self.fade_s.max(self.colour_fade_s).max(self.grow_s).max(0.0))
     }
 }
 
@@ -1829,7 +1828,7 @@ mod tests {
             let sides: Vec<Option<&Cells>> = sides.iter().map(Option::as_ref).collect();
             build(Species::Siphonreed, 0, true, &sides, 0.125, false)
         });
-        FinePlants::with_builder(builder, slots, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, emit_fade_s: 2.0, centre_out: false, hand_s: 0.4 })
+        FinePlants::with_builder(builder, slots, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, centre_out: false, hand_s: 0.4 })
     }
 
     fn since(p: &FinePlants, now: f64) -> Vec<(u64, f32)> {
@@ -1955,7 +1954,7 @@ mod tests {
         assert!(a_put < a_all && b_put < b_all);
         let budget = a_put + b_put;
         assert!(budget < a_all + b_all, "the quads take the pair past the budget");
-        let mut p = FinePlants::with_builder(builder, 8, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, emit_fade_s: 2.0, centre_out: false, hand_s: 0.4 });
+        let mut p = FinePlants::with_builder(builder, 8, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, centre_out: false, hand_s: 0.4 });
         p.set_budget(budget, 0.0);
         // Stands 2 and 3 known from the first list but far, so near later they show their own
         // models (not a grow-in from nothing).
@@ -2163,6 +2162,19 @@ mod tests {
         p.step(&[slot(1, draw(2))], 1.2, &|_, _| true);
         let steps: Vec<Option<u16>> = p.stands[&1].chain().iter().map(|l| l.drawn.map(|d| d.req.shape.step)).collect();
         assert_eq!(steps, vec![Some(0), Some(2)], "only the state wanted now joins");
+    }
+
+    /// FINE-GLOW: a change's glow comes on over the colour fade, as the stand's coarse cells
+    /// blend their glow (Wrysk 2026-12-08: "4 s for both"), not over `emit_fade_s`; and a
+    /// change has landed once the longer of the shape's and the colour's fade is over.
+    #[test]
+    fn the_glow_eases_over_the_colour_fade() {
+        let t = Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 4.0, centre_out: false, hand_s: 0.4 };
+        assert_eq!(t.pass().glow_fade_s, 4.0);
+        assert_eq!(t.landed(), 4.0);
+        let short = Timing { colour_fade_s: 0.5, ..t };
+        assert_eq!(short.pass().glow_fade_s, 0.5);
+        assert_eq!(short.landed(), 2.0);
     }
 
     /// FINE-PLANTS-4: the colours' shares are layered as the changes are: each newer state

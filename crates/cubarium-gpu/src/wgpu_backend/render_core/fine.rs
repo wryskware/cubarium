@@ -179,14 +179,15 @@ pub struct PlantTiming {
     pub jitter: f32,
     /// Ranks out from the axis (true) or up from the root (false).
     pub centre_out: bool,
-    /// FINE-PLANTS-6: seconds a change's glow takes to come on (`[light] emit_fade_s`, the
-    /// coarse cells' GLOW-EASE): the plant shade eases each state's glow share over it.
-    pub emit_fade_s: f32,
+    /// FINE-PLANTS-6: seconds a change's glow takes to come on: the plant shade eases each
+    /// state's glow share over it. FINE-GLOW: the far model's `[light] colour_fade_s`, over
+    /// which a stand's coarse cells blend their glow (`life_rows.wgsl`'s `blendRows`).
+    pub glow_fade_s: f32,
 }
 
 impl Default for PlantTiming {
     fn default() -> PlantTiming {
-        PlantTiming { window: 1.65, grow_s: 0.35, jitter: 0.3, centre_out: false, emit_fade_s: 2.0 }
+        PlantTiming { window: 1.65, grow_s: 0.35, jitter: 0.3, centre_out: false, glow_fade_s: 4.0 }
     }
 }
 
@@ -422,7 +423,7 @@ fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u
         u32::from(t.centre_out) | glow_bits(m.glow) << 16,
     ];
     out[1] = [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), f(m.top)];
-    out[2] = [f(m.radius), f(t.emit_fade_s.max(0.0)), 0, 0];
+    out[2] = [f(m.radius), f(t.glow_fade_s.max(0.0)), 0, 0];
     for (k, s) in m.states.iter().take(n).enumerate() {
         let row = pal + if (s.look as usize) < palette { s.look as i32 } else { 0 };
         let weight = if n == 1 { 1.0 } else { s.weight.clamp(0.0, 1.0) };
@@ -3990,6 +3991,17 @@ mod tests {
             assert_eq!(w & 1, 1, "the order's bit kept");
         }
         assert_eq!(read(0), 1.0);
+    }
+
+    /// FINE-GLOW: the glow's fade the plant shade reads (word [2].y) is the timing's, never
+    /// below zero.
+    #[test]
+    fn a_grown_plants_glow_fade_rides_in_its_words() {
+        let morph = PlantMorph { id: 1, ..PlantMorph::standing(0, [0; 4]) };
+        for (s, want) in [(4.0f32, 4.0f32), (0.0, 0.0), (-1.0, 0.0)] {
+            let w = grown_words(&morph, 0, 0, &PlantTiming { glow_fade_s: s, ..PlantTiming::default() })[2][1];
+            assert_eq!(f32::from_bits(w), want, "{s}");
+        }
     }
 
     /// PIC-FINE: a range given back joins its free neighbours, and a model that outgrows its
