@@ -2193,6 +2193,12 @@ impl World {
         &self.lake_drain
     }
 
+    /// The row the lake stands in the rows below (its datum; the planned maps and map files),
+    /// if the world names one: its wet-season surface is `datum · voxel_m`.
+    pub fn lake_datum_y(&self) -> Option<u32> {
+        self.lake_datum_y
+    }
+
     pub fn spring_cell(&self) -> Option<(u32, u32, u32)> {
         self.spring_cell
     }
@@ -2448,7 +2454,7 @@ impl World {
                 | "film_retention_soil_m" | "film_hold_m" | "standing_support_fill"
                 | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
                 | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
-                | "reentry_floor_head_m" | "lake_drain_m2_per_s")
+                | "reentry_floor_head_m" | "lake_drain_m2_per_s" | "core")
         ) || matches!(
             name,
             // WEATHER-TIMING: the dry season's rain multiplier, read afresh at every rain

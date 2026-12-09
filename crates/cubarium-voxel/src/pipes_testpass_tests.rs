@@ -194,6 +194,7 @@ fn core_world(tick: u64) -> World {
         surge_per_pump: 1.5,
         surge_band_s: 3.0,
         dry_pump_share: 0.0,
+        ..Core::default()
     };
     c.day = DayClock { mode: DayMode::Off, length_min: 120.0, ..DayClock::default() };
     c.climate.dry_season = true;

@@ -536,6 +536,7 @@ fn core(seep: f64, set_s: f64, cap_s: f64, surge: f64, band_s: f64, dry: f64) ->
         surge_per_pump: surge,
         surge_band_s: band_s,
         dry_pump_share: dry,
+        ..Core::default()
     }
 }
 

@@ -46,7 +46,9 @@ pub struct RaisedLake {
     /// Whether the bed holds: water standing in the lake never infiltrates the ground under it.
     pub sealed: bool,
     /// The lake's own spring, m³/s out of the aquifer while it stands over the stream's floor:
-    /// what tops the lake runs out over its lip (0: rain and the lakes above feed it).
+    /// what tops the lake runs out over its lip (0: rain and the lakes above feed it). With
+    /// the Core's drawdown (`Core::drawdown`) it runs with the Core's pump (paused in a dry
+    /// season) and down to the drawdown's low-water floor.
     pub feed_m3_per_s: f64,
 }
 

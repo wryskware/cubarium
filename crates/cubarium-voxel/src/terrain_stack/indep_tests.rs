@@ -543,6 +543,9 @@ fn indep_the_tarn_feed_draws_only_over_the_stream_floor() {
     let steps = 300;
     let run = |r: StackRecipe, raise_floor: bool| {
         let mut w = World::new(config(seed, r));
+        // The stream's floor is the feed's with the Core's drawdown off; with it on the feed
+        // runs to the drawdown's low-water floor (LAKE-DRAWDOWN, `lake_drawdown_tests`).
+        w.config.core.drawdown = false;
         if raise_floor {
             let head = w.config.aquifer_head_m(w.aquifer_m3);
             w.config.reentry_floor_head_m = head + 1.0;
