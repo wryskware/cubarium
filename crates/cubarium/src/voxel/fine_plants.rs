@@ -56,6 +56,12 @@ pub fn species_of(config: &FineConfig) -> Vec<Species> {
     config.plants.iter().filter_map(|n| Species::ALL.iter().copied().find(|s| s.name() == n)).collect()
 }
 
+/// GLOW-HAZE: the glow strengths `render.fine.plant_glow_haze` gives, by species (names no
+/// species has are left out; a species not listed is 1).
+pub fn glow_haze_of(config: &FineConfig) -> FxHashMap<Species, f32> {
+    config.plant_glow_haze.iter().filter_map(|(n, &k)| Species::ALL.iter().copied().find(|s| s.name() == n).map(|s| (s, k))).collect()
+}
+
 /// **A baked model and the fruit dressed on it**: what a plant's geometry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Shape {
@@ -1015,6 +1021,8 @@ pub struct FinePlants {
     born_at: FxHashMap<u64, f64>,
     first_built: usize,
     first_build_ms: f64,
+    /// GLOW-HAZE: each species' glow strength in the bloom ([`glow_haze_of`]; 1 unlisted).
+    haze: FxHashMap<Species, f32>,
     pub stats: Stats,
 }
 
@@ -1052,6 +1060,7 @@ impl FinePlants {
             born_at: FxHashMap::default(),
             first_built: 0,
             first_build_ms: 0.0,
+            haze: FxHashMap::default(),
             stats: Stats::default(),
         }
     }
@@ -1061,6 +1070,12 @@ impl FinePlants {
     pub fn set_budget(&mut self, put_bytes: usize, first_build_s: f64) {
         self.put_budget = put_bytes;
         self.first_build_s = first_build_s.max(0.0);
+    }
+
+    /// GLOW-HAZE: each species' glow strength in the bloom ([`glow_haze_of`]): the bloom takes
+    /// its stands' glow times it, their faces drawn as before (a species not listed: 1).
+    pub fn set_glow_haze(&mut self, haze: FxHashMap<Species, f32>) {
+        self.haze = haze;
     }
 
     /// FINE-PLANTS-2: the first list's plain models, built now on every core (until
@@ -1587,6 +1602,7 @@ impl FinePlants {
                         top: b.top,
                         radius: b.reach,
                         glow: glow(id, p.species),
+                        haze: self.haze.get(&p.species).copied().unwrap_or(1.0),
                         handover: t.hand.at(now, self.timing.hand_s),
                     },
                 },
@@ -2175,6 +2191,27 @@ mod tests {
         let short = Timing { colour_fade_s: 0.5, ..t };
         assert_eq!(short.pass().glow_fade_s, 0.5);
         assert_eq!(short.landed(), 2.0);
+    }
+
+    /// GLOW-HAZE: a stand's glow strength in the bloom is its species' from
+    /// `render.fine.plant_glow_haze` (names no species has left out), 1 for a species not listed.
+    #[test]
+    fn a_stands_glow_haze_is_its_species() {
+        let cfg = FineConfig { plant_glow_haze: [("siphonreed".to_string(), 2.5), ("nothing".to_string(), 7.0)].into(), ..FineConfig::default() };
+        let haze = glow_haze_of(&cfg);
+        assert_eq!(haze.len(), 1);
+        assert_eq!(haze.get(&Species::Siphonreed), Some(&2.5));
+        let morph = |p: &FinePlants| match p.instances(0, 2.0, false, 1.0, &|_, _| 1.0)[0].place {
+            FinePlace::Grown { morph, .. } => morph,
+            _ => unreachable!(),
+        };
+        let mut p = plants(8);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        assert_eq!(morph(&p).haze, 1.0, "not set: 1");
+        p.set_glow_haze(haze);
+        assert_eq!(morph(&p).haze, 2.5);
+        p.set_glow_haze([(Species::Glowcap, 5.0)].into_iter().collect());
+        assert_eq!(morph(&p).haze, 1.0, "another species listed: 1");
     }
 
     /// FINE-PLANTS-4: the colours' shares are layered as the changes are: each newer state

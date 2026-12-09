@@ -1564,6 +1564,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 }));
                 let mut fp = crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing);
                 fp.set_budget((f64::from(c.plant_put_mb.max(0.0)) * 1048576.0) as usize, f64::from(c.plant_first_build_s));
+                fp.set_glow_haze(crate::voxel::fine_plants::glow_haze_of(c));
                 self.fine_plants = Some(fp);
             }
             if models.is_empty() {

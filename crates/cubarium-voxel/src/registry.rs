@@ -1904,6 +1904,12 @@ pub struct FineConfig {
     /// core before it is first drawn (so no plant switches from coarse to fine once shown); the
     /// models past it are built off the frame and switch when they land.
     pub plant_first_build_s: f32,
+    /// GLOW-HAZE: **a fine plant's glow haze**, by species name: the bloom takes its glow times
+    /// this (at least 1, at most about 8.9; a species not listed 1), its faces drawn as before.
+    /// The glowcap's fine model glows on a thin rim where its coarse model's corner blocks glow
+    /// whole, so its rim takes the strength that throws the coarse model's haze (Wrysk,
+    /// 2026-12-08: "Near glowcaps get more glow haze, raised to the far model's").
+    pub plant_glow_haze: std::collections::BTreeMap<String, f32>,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
     /// load) keeps its static fine model when it has one, else its coarse figure.
@@ -1956,6 +1962,11 @@ impl Default for FineConfig {
             plant_build_threads: 2,
             plant_put_mb: 4.0,
             plant_first_build_s: 10.0,
+            // GLOW-HAZE (2026-12-08, `fine_plants_capture candle`, night, bloom 0.3): the ground's
+            // luma the lip adds, fine against coarse, was 25.55 / 59.70 bright and 12.10 / 31.58
+            // dim at 1; 46.57 / 23.95 at 3.19, 58.32 / 30.90 at 4.875, and at 5 as the log in
+            // `art/gen/runs/fine-glow-2026-12-08/candle-after/` (the lip's own luma unchanged).
+            plant_glow_haze: std::collections::BTreeMap::from([("glowcap".to_string(), 5.0)]),
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
@@ -2407,6 +2418,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.plant_cache_mb", "MB", Range::nonneg(), "fine plants: built plant models kept in memory for reuse"),
         Row::new("render.fine.plant_build_threads", "threads", Range::at_least(1.0), "fine plants: threads building plant models off the frame"),
         Row::new("render.fine.plant_put_mb", "MB a frame", Range::nonneg(), "fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs)"),
+        Row::new("render.fine.plant_glow_haze.*", "x glow", Range::at_least(1.0), "fine plants: a species' glow in the bloom's haze is its glow times this (its faces drawn as before; a species not listed 1)"),
         Row::new("render.fine.plant_first_build_s", "s", Range::nonneg(), "fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),

@@ -58,7 +58,8 @@ struct FineEntry {
     // otherwise): [0] flags (1: a grown plant, 2: it thins by its fills, 4: handing over; bits
     // 4-7 its states, 8-11 its model's), its id (low, high), the order's bit (1: out from the
     // axis) with the glow's dimming above bit 16; [1] the pass's window, grow seconds and
-    // jitter, its top; [2].x its reach (f32 bits); [3 + k] state k's seconds since its change
+    // jitter, its top; [2].x its reach (f32 bits), .y the glow's ease, .z the glow's strength in the bloom
+    // (GLOW-HAZE, `rcore_plant_fine.wgsl`'s `plantFineHaze`); [3 + k] state k's seconds since its change
     // began, colour share, look's first palette row and model state; [7 + k] its fills (24 bits).
     grown: array<vec4<u32>, 11>,
     // FINE-PLANTS-3: x, the entry's level's first face in `fineFaces` (a grown plant's sample in

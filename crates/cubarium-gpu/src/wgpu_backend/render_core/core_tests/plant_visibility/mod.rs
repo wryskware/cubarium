@@ -71,6 +71,8 @@ mod fine_dirs_plants_indep;
 mod quad_merge_plants;
 // QUAD-MERGE-TESTS: the independent pass: quads tile faces; turns, dither, change, arena moves.
 mod quad_merge_indep;
+// GLOW-HAZE-TESTS: a fine plant's glow strength in the bloom, dry and under water.
+mod glow_haze_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 

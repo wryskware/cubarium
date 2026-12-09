@@ -147,6 +147,10 @@ pub struct PlantMorph {
     /// FINE-PLANTS-2: what its glow is multiplied by this frame, 0..1 (a glowcap's candle,
     /// `cubarium::voxel::candle`; 1 steady).
     pub glow: f32,
+    /// GLOW-HAZE: its glow's strength in the bloom, at least 1 (its species'
+    /// `render.fine.plant_glow_haze`; 1 for every species not listed): the bloom takes its glow
+    /// times this, its faces drawn as before.
+    pub haze: f32,
     /// FINE-PLANTS-2: how far its hand-over from its coarse cells has gone, 0..1 (1: fine
     /// alone). Below 1 it is drawn at that opacity over its coarse cells, which stay drawn, and
     /// only the terrain hides it (not its own coarse cells).
@@ -158,7 +162,7 @@ impl PlantMorph {
     pub fn standing(look: u32, fill: [u32; 4]) -> PlantMorph {
         let mut states = [MorphState::default(); MORPH_STATES];
         states[0] = MorphState { look, weight: 1.0, model_state: 0, fill, since: 1.0e6 };
-        PlantMorph { states, count: 1, stride: 1, thins: false, id: 0, top: 1.0, radius: 1.0, glow: 1.0, handover: 1.0 }
+        PlantMorph { states, count: 1, stride: 1, thins: false, id: 0, top: 1.0, radius: 1.0, glow: 1.0, haze: 1.0, handover: 1.0 }
     }
 
     /// Its newest state.
@@ -408,7 +412,8 @@ const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
 /// FINE-PLANTS-4: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): [0] its
 /// flags (1 grown, 2 thins, 4 handing over; bits 4-7 its states, 8-11 its model's), its id (low,
 /// high), the order's bit with the glow's dimming above bit 16; [1] the pass's window, grow
-/// seconds and jitter, and its top; [2] its reach and the glow's ease (FINE-PLANTS-6); [3 + k] state k's seconds since its change
+/// seconds and jitter, and its top; [2] its reach, the glow's ease (FINE-PLANTS-6) and the glow's
+/// strength in the bloom (GLOW-HAZE, at least 1); [3 + k] state k's seconds since its change
 /// began, colour weight, look's first palette row (absolute: `pal` and the state's look row,
 /// past the model's palette `pal` alone) and model state; [7 + k] state k's fills.
 fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u32; 4]; GROWN_WORDS] {
@@ -423,7 +428,7 @@ fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u
         u32::from(t.centre_out) | glow_bits(m.glow) << 16,
     ];
     out[1] = [f(t.window.max(0.0)), f(t.grow_s.max(0.0)), f(t.jitter.clamp(0.0, 1.0)), f(m.top)];
-    out[2] = [f(m.radius), f(t.glow_fade_s.max(0.0)), 0, 0];
+    out[2] = [f(m.radius), f(t.glow_fade_s.max(0.0)), f(if m.haze > 1.0 { m.haze } else { 1.0 }), 0];
     for (k, s) in m.states.iter().take(n).enumerate() {
         let row = pal + if (s.look as usize) < palette { s.look as i32 } else { 0 };
         let weight = if n == 1 { 1.0 } else { s.weight.clamp(0.0, 1.0) };
@@ -4002,6 +4007,17 @@ mod tests {
             let w = grown_words(&morph, 0, 0, &PlantTiming { glow_fade_s: s, ..PlantTiming::default() })[2][1];
             assert_eq!(f32::from_bits(w), want, "{s}");
         }
+    }
+
+    /// GLOW-HAZE: the glow's strength in the bloom the plant shade reads (word [2].z) is the
+    /// plant's, never below 1 (a standing plant's is 1).
+    #[test]
+    fn a_grown_plants_glow_haze_rides_in_its_words() {
+        let words = |haze| grown_words(&PlantMorph { haze, id: 1, ..PlantMorph::standing(0, [0; 4]) }, 0, 0, &PlantTiming::default())[2][2];
+        for (s, want) in [(5.0f32, 5.0f32), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (f32::NAN, 1.0)] {
+            assert_eq!(f32::from_bits(words(s)), want, "{s}");
+        }
+        assert_eq!(PlantMorph::standing(0, [0; 4]).haze, 1.0);
     }
 
     /// PIC-FINE: a range given back joins its free neighbours, and a model that outgrows its

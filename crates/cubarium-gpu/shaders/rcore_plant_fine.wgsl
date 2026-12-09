@@ -111,6 +111,14 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
     return out;
 }
 
+// GLOW-HAZE: the glow strength of the grown plant sample `cell1` names (`fine.rs`'s
+// `grown_words` [2].z: its species' `render.fine.plant_glow_haze`, at least 1): the bloom takes
+// its glow times it, the face itself drawn as before.
+fn plantFineHaze(cell1: u32) -> f32 {
+    let e = min(cell1 >> 10u, PF_MAX_ENTRIES - 1u);
+    return max(bitcast<f32>(pfEntry(e, PF_GROWN + 2u).z), 1.0);
+}
+
 // `rcore_fine.wgsl`'s `fineLit`.
 fn plantFineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     let c = vec3<i32>(floor(p + n * PF_LIFT));

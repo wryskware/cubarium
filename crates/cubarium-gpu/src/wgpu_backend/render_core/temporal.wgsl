@@ -123,7 +123,8 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     let z = depthOf(s);
     let sky = z >= SKY_SEEN;
     let kind = (s.y >> 11u) & 3u;
-    let water = (s.w >> 24u) != 0u;
+    // The wet flag (`rcore.wgsl`'s `rcWet`: the high byte's other bits are a glow strength).
+    let water = (s.w >> 31u) != 0u;
     var figure = 0.0;
     if (u.jitter.z != 0.0) {
         figure = textureLoad(coverage, low, 0).r;
