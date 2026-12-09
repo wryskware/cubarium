@@ -7,8 +7,8 @@ decision_refs: []
 # The AI's screen: the drone HUD and the waking (a plan to start from, 2026-12-09)
 
 Nothing here is decided or built. Wrysk raised both ideas as a "maybe" (card 20261209-sd56m). The look of every
-part is Wrysk's call and is asked with options side by side. "CubeOS" is the stand-in name used below; the name
-is open (decision 1).
+part is Wrysk's call and is asked with options side by side. The system's name is CubeOS (Wrysk's pick,
+2026-12-09, card 20261209-pvbdw).
 
 ## What it plainly is
 
@@ -105,7 +105,10 @@ play without a new look.
 
 ## Decisions for Wrysk, in the order they come up
 
-1. The system's name: CubeOS or another (asked 2026-12-09).
+1. The system's name. Picked 2026-12-09 (card 20261209-pvbdw): CubeOS, from CubeOS, Cubarium OS, cubOS, VoxOS and
+   deciding on the mock-ups. It is the plain factory label the opening's joke needs, and it gives Cube (the AI),
+   Cubarium (the world it keeps) and Core (the old machine). Known: a few small real projects share the name, and
+   spoken it sounds like Qubes OS; to check again if it ever becomes a marketing name.
 2. How far it reaches: the drone view only, every view in play, or the menus too as named parts of the system.
 3. What the drone view shows and where: the table above, as three layouts side by side.
 4. A pinned tag on the picked thing, or the side panel as today.
