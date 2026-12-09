@@ -40,6 +40,7 @@ const ROCK: LotKey = LotKey::Cells(Material::Rock as u8);
 /// **A building's order and its inputs** (module note). A save from before CRAFT-SIM holds only
 /// `remaining` and `inputs`: a make order of `remaining` (none made yet).
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "OrderSaved")]
 pub struct Order {
     /// A make order's products still to make (0 for a keep order).
     pub remaining: u32,
@@ -58,6 +59,27 @@ pub struct Order {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+/// An [`Order`] as saved. A save from before CRAFT-SIM has no `count`: its make order of
+/// `remaining` reads with that N, so it stays shown as made once it finishes, as a new one does.
+#[derive(Deserialize)]
+struct OrderSaved {
+    remaining: u32,
+    inputs: Vec<Held>,
+    #[serde(default)]
+    count: u32,
+    #[serde(default)]
+    keep: bool,
+    #[serde(default)]
+    made: u32,
+}
+
+impl From<OrderSaved> for Order {
+    fn from(s: OrderSaved) -> Order {
+        let count = if s.count == 0 && !s.keep { s.remaining } else { s.count };
+        Order { remaining: s.remaining, inputs: s.inputs, count, keep: s.keep, made: s.made }
+    }
 }
 
 impl Order {
