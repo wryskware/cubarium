@@ -8531,6 +8531,7 @@ flora.bloomcrown.energy_density	2.0
 flora.bloomcrown.establish_light_margin	1.0
 flora.bloomcrown.establish_light_min	0.6
 flora.bloomcrown.establish_saturated_max	0.25
+flora.bloomcrown.establish_soil_share_max	1.0
 flora.bloomcrown.establish_substrate_min	0.0
 flora.bloomcrown.establish_water_min	0.1
 flora.bloomcrown.fellable	true
@@ -8542,6 +8543,7 @@ flora.bloomcrown.foliage_state_hysteresis	0.05
 flora.bloomcrown.founder_cap	200
 flora.bloomcrown.founder_colony	4
 flora.bloomcrown.founder_per_m2	0.6
+flora.bloomcrown.founder_spread	0.0
 flora.bloomcrown.fruit_cap	0.20248546400090464
 flora.bloomcrown.fruit_cost	2.0
 flora.bloomcrown.fruit_drop_s	27000.0
@@ -8695,6 +8697,7 @@ flora.glowcap.energy_density	2.0
 flora.glowcap.establish_light_margin	1.0
 flora.glowcap.establish_light_min	0.0
 flora.glowcap.establish_saturated_max	0.5
+flora.glowcap.establish_soil_share_max	1.0
 flora.glowcap.establish_substrate_min	0.000312
 flora.glowcap.establish_water_min	0.2
 flora.glowcap.fellable	false
@@ -8706,6 +8709,7 @@ flora.glowcap.foliage_state_hysteresis	0.05
 flora.glowcap.founder_cap	200
 flora.glowcap.founder_colony	6
 flora.glowcap.founder_per_m2	1.5
+flora.glowcap.founder_spread	0.0
 flora.glowcap.fruit_cap	0.0
 flora.glowcap.fruit_cost	1.0
 flora.glowcap.fruit_drop_s	0.0
@@ -8830,6 +8834,7 @@ flora.lanternberry.energy_density	2.0
 flora.lanternberry.establish_light_margin	1.0
 flora.lanternberry.establish_light_min	0.35
 flora.lanternberry.establish_saturated_max	0.5
+flora.lanternberry.establish_soil_share_max	1.0
 flora.lanternberry.establish_substrate_min	0.0
 flora.lanternberry.establish_water_min	0.4
 flora.lanternberry.fellable	true
@@ -8841,6 +8846,7 @@ flora.lanternberry.foliage_state_hysteresis	0.05
 flora.lanternberry.founder_cap	140
 flora.lanternberry.founder_colony	4
 flora.lanternberry.founder_per_m2	0.5
+flora.lanternberry.founder_spread	0.0
 flora.lanternberry.fruit_cap	0.049608938680221634
 flora.lanternberry.fruit_cost	2.5
 flora.lanternberry.fruit_drop_s	1800.0
@@ -9023,6 +9029,7 @@ flora.siphonreed.energy_density	2.0
 flora.siphonreed.establish_light_margin	1.0
 flora.siphonreed.establish_light_min	0.6
 flora.siphonreed.establish_saturated_max	1.0
+flora.siphonreed.establish_soil_share_max	1.0
 flora.siphonreed.establish_substrate_min	0.0
 flora.siphonreed.establish_water_min	1.2
 flora.siphonreed.fellable	false
@@ -9034,6 +9041,7 @@ flora.siphonreed.foliage_state_hysteresis	0.05
 flora.siphonreed.founder_cap	160
 flora.siphonreed.founder_colony	6
 flora.siphonreed.founder_per_m2	4.0
+flora.siphonreed.founder_spread	0.0
 flora.siphonreed.fruit_cap	0.0
 flora.siphonreed.fruit_cost	1.0
 flora.siphonreed.fruit_drop_s	0.0
@@ -9154,6 +9162,7 @@ flora.springturf.energy_density	2.0
 flora.springturf.establish_light_margin	1.0
 flora.springturf.establish_light_min	0.75
 flora.springturf.establish_saturated_max	0.05
+flora.springturf.establish_soil_share_max	1.0
 flora.springturf.establish_substrate_min	0.0
 flora.springturf.establish_water_min	0.3
 flora.springturf.fellable	false
@@ -9165,6 +9174,7 @@ flora.springturf.foliage_state_hysteresis	0.05
 flora.springturf.founder_cap	2200
 flora.springturf.founder_colony	32
 flora.springturf.founder_per_m2	6.4
+flora.springturf.founder_spread	0.0
 flora.springturf.fruit_cap	0.0
 flora.springturf.fruit_cost	1.0
 flora.springturf.fruit_drop_s	0.0
@@ -9258,16 +9268,16 @@ flora.stonecushion.burr_retention_mean_m	0.0
 flora.stonecushion.burr_retention_shape	1.0
 flora.stonecushion.cap_flush_dry	0.0
 flora.stonecushion.cap_flush_wet	0.0
-flora.stonecushion.clonal_share	0.0
+flora.stonecushion.clonal_share	0.8
 flora.stonecushion.crown_height_m.*	0.125, 0.1875
 flora.stonecushion.crown_radius_m.*	0.125, 0.15625
-flora.stonecushion.cure_after_s	0.0
-flora.stonecushion.cure_cover	0.0
+flora.stonecushion.cure_after_s	3600.0
+flora.stonecushion.cure_cover	1.0
 flora.stonecushion.cure_max_s	0.0
-flora.stonecushion.cure_resume_water	0.0
-flora.stonecushion.cure_shed	0.0
-flora.stonecushion.cure_upkeep	1.0
-flora.stonecushion.cure_water	0.0
+flora.stonecushion.cure_resume_water	0.1
+flora.stonecushion.cure_shed	0.2
+flora.stonecushion.cure_upkeep	0.1
+flora.stonecushion.cure_water	0.05
 flora.stonecushion.cured_srgb	0
 flora.stonecushion.dark_damp	0.0
 flora.stonecushion.dark_establish_min	0.0
@@ -9277,16 +9287,17 @@ flora.stonecushion.dark_sky_max	0.0
 flora.stonecushion.dark_spore_bias	0.0
 flora.stonecushion.dark_uptake_per_s	0.0
 flora.stonecushion.defence_half_life_s	1200.0
-flora.stonecushion.defence_per_bite	0.003
+flora.stonecushion.defence_per_bite	0.0045
 flora.stonecushion.dieback	1.0
 flora.stonecushion.dispersal	"Wind"
 flora.stonecushion.donor_min	0.0052
 flora.stonecushion.donor_reserve_floor	0.5
-flora.stonecushion.drown_depth_m	0.02
+flora.stonecushion.drown_depth_m	0.05
 flora.stonecushion.energy_density	2.0
 flora.stonecushion.establish_light_margin	1.0
-flora.stonecushion.establish_light_min	0.4
+flora.stonecushion.establish_light_min	0.6
 flora.stonecushion.establish_saturated_max	0.4
+flora.stonecushion.establish_soil_share_max	0.3
 flora.stonecushion.establish_substrate_min	0.0
 flora.stonecushion.establish_water_min	0.05
 flora.stonecushion.fellable	false
@@ -9296,8 +9307,9 @@ flora.stonecushion.foliage_rate	0.004905236438002297
 flora.stonecushion.foliage_state_below.*	(absent)
 flora.stonecushion.foliage_state_hysteresis	0.05
 flora.stonecushion.founder_cap	350
-flora.stonecushion.founder_colony	8
+flora.stonecushion.founder_colony	4
 flora.stonecushion.founder_per_m2	1.0
+flora.stonecushion.founder_spread	1.0
 flora.stonecushion.fruit_cap	0.0
 flora.stonecushion.fruit_cost	1.0
 flora.stonecushion.fruit_drop_s	0.0
@@ -9311,7 +9323,7 @@ flora.stonecushion.fruit_sight_m	0.0
 flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
-flora.stonecushion.light_half	0.3
+flora.stonecushion.light_half	1.0
 flora.stonecushion.maintenance	0.000032369626538411804
 flora.stonecushion.mycelium_graze_fraction	0.0
 flora.stonecushion.n_tissue	0.025
@@ -9340,7 +9352,7 @@ flora.stonecushion.propagule_rate	0.0000052
 flora.stonecushion.propagule_split.*	0.4, 0.4, 0.2
 flora.stonecushion.reflush_below	0.25
 flora.stonecushion.relax_rate_per_s	0.02
-flora.stonecushion.reserve_cap	0.5
+flora.stonecushion.reserve_cap	1.0
 flora.stonecushion.reserve_share	0.2
 flora.stonecushion.rooting_depth	2
 flora.stonecushion.rooting_radius	1
@@ -9370,7 +9382,7 @@ flora.stonecushion.sun_cap_wet_shelter	0.0
 flora.stonecushion.sun_dark_shelter	0.0
 flora.stonecushion.sun_mycelium_loss_per_s	0.0
 flora.stonecushion.sun_shade_max	0.0
-flora.stonecushion.transpiration_m_per_s	0.000006666666666666667
+flora.stonecushion.transpiration_m_per_s	0.0000016666666666666667
 flora.stonecushion.wald_mean_m	0.0
 flora.stonecushion.wald_shape_m	0.0
 flora.stonecushion.water_depth_min_m	0.0
@@ -9419,6 +9431,7 @@ flora.umbrellafrond.energy_density	2.0
 flora.umbrellafrond.establish_light_margin	1.0
 flora.umbrellafrond.establish_light_min	0.1
 flora.umbrellafrond.establish_saturated_max	1.0
+flora.umbrellafrond.establish_soil_share_max	1.0
 flora.umbrellafrond.establish_substrate_min	0.0
 flora.umbrellafrond.establish_water_min	1.2
 flora.umbrellafrond.fellable	true
@@ -9430,6 +9443,7 @@ flora.umbrellafrond.foliage_state_hysteresis	0.05
 flora.umbrellafrond.founder_cap	100
 flora.umbrellafrond.founder_colony	3
 flora.umbrellafrond.founder_per_m2	0.3
+flora.umbrellafrond.founder_spread	0.0
 flora.umbrellafrond.fruit_cap	0.0
 flora.umbrellafrond.fruit_cost	1.0
 flora.umbrellafrond.fruit_drop_s	0.0
@@ -9550,6 +9564,7 @@ flora.vaulttree.energy_density	2.0
 flora.vaulttree.establish_light_margin	1.0
 flora.vaulttree.establish_light_min	0.9
 flora.vaulttree.establish_saturated_max	0.2
+flora.vaulttree.establish_soil_share_max	1.0
 flora.vaulttree.establish_substrate_min	0.0
 flora.vaulttree.establish_water_min	0.2
 flora.vaulttree.fellable	true
@@ -9561,6 +9576,7 @@ flora.vaulttree.foliage_state_hysteresis	0.05
 flora.vaulttree.founder_cap	12
 flora.vaulttree.founder_colony	1
 flora.vaulttree.founder_per_m2	0.1
+flora.vaulttree.founder_spread	0.0
 flora.vaulttree.fruit_cap	0.9676890771219959
 flora.vaulttree.fruit_cost	2.0
 flora.vaulttree.fruit_drop_s	14400.0
@@ -9680,6 +9696,7 @@ flora.velvetpad.energy_density	2.0
 flora.velvetpad.establish_light_margin	1.0
 flora.velvetpad.establish_light_min	0.05
 flora.velvetpad.establish_saturated_max	1.0
+flora.velvetpad.establish_soil_share_max	1.0
 flora.velvetpad.establish_substrate_min	0.0
 flora.velvetpad.establish_water_min	0.4
 flora.velvetpad.fellable	false
@@ -9691,6 +9708,7 @@ flora.velvetpad.foliage_state_hysteresis	0.05
 flora.velvetpad.founder_cap	700
 flora.velvetpad.founder_colony	16
 flora.velvetpad.founder_per_m2	2.0
+flora.velvetpad.founder_spread	0.0
 flora.velvetpad.fruit_cap	0.0
 flora.velvetpad.fruit_cost	1.0
 flora.velvetpad.fruit_drop_s	0.0

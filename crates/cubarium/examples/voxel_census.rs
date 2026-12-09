@@ -55,7 +55,9 @@
 //! spec's rates, books every amount as an export, and writes one `harvest.csv` row.
 //!
 //! `save=<dir>` [`save_min=<m>`] writes the whole run once, at sim minute `m` (default:
-//! the run's last whole minute), as the three layers' own always-fresh envelopes —
+//! the run's last whole minute); each `save_also=<dir>@<m>` beside it (repeatable) writes
+//! one more, at minute `m`, into its own directory. Each is written as the three layers'
+//! own always-fresh envelopes —
 //! `world.bin`, `flora.bin`, `fauna.bin` — plus `minute`: the same directory
 //! `voxel_dense` writes and reads. `load=<dir>` starts from such a directory instead of
 //! founding a world: the founders' drivers are re-installed and the senses re-settled,
@@ -234,8 +236,8 @@ const FIELD_PATCH_COVER_MIN: f64 = 0.5;
 /// carries the world). A bare word matches exactly; `k=` matches a prefix.
 const FOUNDING_ONLY: &[&str] = &[
     "preset=", "config=", "seed=", "generated", "closed", "nofauna", "set=", "eggbank=", "introduce=", "world=",
-    "gap=", "night=", "still", "save=", "save_min=", "params=", "genome=", "gene=", "expand=", "edit=",
-    "grown_cache=", "refound=",
+    "gap=", "night=", "still", "save=", "save_min=", "save_also=", "params=", "genome=", "gene=", "expand=",
+    "edit=", "grown_cache=", "refound=",
 ];
 
 /// The arguments the grown-world cache allows besides `HOURS`: the colony quicks' own. Any
@@ -681,6 +683,27 @@ fn main() {
             seeded.land_scale,
             seeded.wanted,
             seeded.shortfall,
+        );
+        // ROCK-FOUNDERS: each plant's habitat at founding (faces its gates pass), the part of
+        // it still free on its turn, the founders it asked for (STONECUSHION-2) and the
+        // founders placed.
+        eprintln!(
+            "founding by species (eligible/free/asked/founders): {}",
+            cubarium_voxel_flora::Species::ALL
+                .iter()
+                .map(|s| {
+                    let i = s.index();
+                    format!(
+                        "{} {}/{}/{}/{}",
+                        s.name(),
+                        seeded.eligible_by_species[i],
+                        seeded.pool_by_species[i],
+                        seeded.asked_by_species[i],
+                        seeded.stands_by_species[i]
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         // `water_report` (FOUNDING-FAST-B): the founded water in one line, both founding
         // modes alike. Reads every pool, which is slow on the large worlds; off by default.
@@ -1303,10 +1326,8 @@ fn run(
                     }
                 }
             }
-            if let Some(s) = save
-                && save_min == Some(tick / TICKS_PER_MIN)
-            {
-                s.write(sim, tick / TICKS_PER_MIN);
+            if let Some(s) = save {
+                s.at_minute(sim, tick / TICKS_PER_MIN, save_min);
             }
             since = std::time::Instant::now();
             if let Some(r) = runner.as_mut()
@@ -1909,26 +1930,49 @@ fn reach_report(reach: &[habitat::Reach; Founder::COUNT], tag: &str, dir: Option
 struct SaveAt {
     dir: std::path::PathBuf,
     minute: Option<u64>,
+    /// `save_also=<dir>@<m>`: further saves, each at its own minute.
+    also: Vec<(std::path::PathBuf, u64)>,
 }
 
 impl SaveAt {
     fn from_args(args: &[String]) -> Option<SaveAt> {
         let arg = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
         let minute = arg("save_min=").map(|m| m.parse().expect("save_min=<sim minute>"));
+        let also: Vec<(std::path::PathBuf, u64)> = args
+            .iter()
+            .filter_map(|a| a.strip_prefix("save_also="))
+            .map(|v| {
+                let (dir, m) = v.rsplit_once('@').expect("save_also=<dir>@<sim minute>");
+                (dir.into(), m.parse().expect("save_also=<dir>@<sim minute>"))
+            })
+            .collect();
         let Some(dir) = arg("save=") else {
             assert!(minute.is_none(), "save_min= needs save=<dir>");
+            assert!(also.is_empty(), "save_also= needs save=<dir>");
             return None;
         };
         Some(SaveAt {
             dir: dir.into(),
             minute,
+            also,
         })
     }
 
+    /// `save=` at its minute and every `save_also=` whose minute this is.
+    fn at_minute(&self, sim: &Sim, minute: u64, save_min: Option<u64>) {
+        if save_min == Some(minute) {
+            Self::write(&self.dir, sim, minute);
+        }
+        for (dir, m) in &self.also {
+            if *m == minute {
+                Self::write(dir, sim, minute);
+            }
+        }
+    }
+
     /// The three layers' own envelopes and the minute, as `voxel_dense` lays them out.
-    fn write(&self, sim: &Sim, minute: u64) {
+    fn write(d: &std::path::Path, sim: &Sim, minute: u64) {
         let (world, flora, fauna) = sim.layers();
-        let d = &self.dir;
         std::fs::create_dir_all(d).unwrap_or_else(|e| panic!("save dir {}: {e}", d.display()));
         let put = |name: &str, bytes: Vec<u8>| {
             std::fs::write(d.join(name), bytes)

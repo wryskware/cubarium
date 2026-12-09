@@ -402,6 +402,7 @@ fn knobs(w: &World) -> FloraConfig {
         s.rooting_radius = 0;
         s.establish_water_min = 0.0;
         s.establish_saturated_max = 1.0;
+        s.establish_soil_share_max = 1.0;
         s.establish_light_min = 0.0;
         s.establish_light_margin = 0.0;
         s.establish_substrate_min = 0.0;

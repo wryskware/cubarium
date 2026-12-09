@@ -187,6 +187,9 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
         r("relax_rate_per_s", "/s fraction of gap", nonneg, "aeration stress recovery").evolve().grade("B"),
         r("establish_saturated_max", "fraction of root box saturated", finite, "germination ceiling and adult stress onset")
             .evolve().grade("C"),
+        r("establish_soil_share_max", "fraction of root box cells that are soil (1 = no gate)", fraction,
+            "thin-soil germination gate: a seed starts only where soil is at most this share of its root box")
+            .grade("N").prov("decision"),
         r("drown_depth_m", "m of water", nonneg, "standing water over the support that kills the stand")
             .evolve().grade("D").prov("tuned"),
         r("water_depth_min_m", "m of settled standing water", nonneg, "needed on or beside the site").evolve().grade("B"),
@@ -300,6 +303,9 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
             .search(0.0, 10.0),
         r("founder_colony", "stands", Range::at_least(1.0), "founding: the size of one founder colony").search(1.0, 64.0),
         r("founder_cap", "stands", nonneg, "founding: the cap a world puts on this species' founders").search(0.0, 4000.0),
+        r("founder_spread", "fraction (0 = colonies from the front of the habitat's order)", fraction,
+            "founding: how evenly the colony anchors are spread over the species' ordered habitat")
+            .grade("N").prov("decision"),
         r("dark_sky_max", "sky visibility (0 = no dark habitat)", fraction, "dark habitat: a site at or above this sky is not dark")
             .search(0.0, 0.8),
         r("dark_sky_full", "sky visibility", fraction, "dark habitat: a site at or below this sky is fully dark")
@@ -408,12 +414,40 @@ fn vine_rows() -> Vec<Row> {
     ]
 }
 
+/// SAVE-DEFAULTS (Wrysk 2026-11-30: "yes existing saves take new defaults"): a species'
+/// past defaults, so a save holding one loads at today's ([`Row::retired`]).
+/// - Stonecushion, SUCCULENT (2026-12-05): its water, store, light, defence and curing.
+/// - Stonecushion, STONECUSHION-ROCK (2026-12-05): its drowning depth.
+/// - Stonecushion, ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): its clonal
+///   share.
+fn retire_species_defaults(species: Species, row: Row) -> Row {
+    let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
+        (Species::Stonecushion, "light_half") => &[0.3],
+        (Species::Stonecushion, "reserve_cap") => &[0.5],
+        (Species::Stonecushion, "transpiration_m_per_s") => &[0.048 / 7200.0],
+        (Species::Stonecushion, "defence_per_bite") => &[0.003],
+        (Species::Stonecushion, "establish_light_min") => &[0.4],
+        (Species::Stonecushion, "cure_water" | "cure_after_s" | "cure_shed" | "cure_resume_water" | "cure_cover") => &[0.0],
+        (Species::Stonecushion, "cure_upkeep") => &[1.0],
+        // STONECUSHION-ROCK (2026-12-05): its drowning depth. Its thin-soil gate is a new
+        // knob (a save without it takes the default by serde), so it has no retired value.
+        (Species::Stonecushion, "drown_depth_m") => &[0.02],
+        // ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): mostly offsets (0.8),
+        // from all wind seed (0, main's old default) and the trial branch's half (0.5).
+        // Its founder colony and spread are read only at founding, which a loaded save is
+        // past, so neither is retired.
+        (Species::Stonecushion, "clonal_share") => &[0.0, 0.5],
+        _ => return row,
+    };
+    row.retired(old)
+}
+
 fn rows() -> Vec<Row> {
     let mut rows = Vec::new();
     for s in Species::ALL {
         let at = format!("flora.{}", s.name());
         let gc = FloraConfig::default().species(s).ground_cover;
-        rows.extend(species_rows(gc).into_iter().map(|row| row.under(&at)));
+        rows.extend(species_rows(gc).into_iter().map(|row| retire_species_defaults(s, row.under(&at))));
     }
     rows.extend(vine_rows().into_iter().map(|row| row.under("flora.latticevine")));
     let nonneg = Range::nonneg();
