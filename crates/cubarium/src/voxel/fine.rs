@@ -1177,7 +1177,8 @@ mod tests {
     /// - no vertex of the body is inside the wall (past the face's plane by more than 1e-3
     ///   voxels), and the lip lies on the face (the body's nearest point within a finest
     ///   voxel, 1/64, of the plane);
-    /// - the bell sits on the face it clings to: all of the bell within that face's row;
+    /// - the bell sits on the face it clings to: no part of the body below that face's row
+    ///   (BELLWING-WALL-FIX), its axis within the row;
     /// - the landing turns it there with no jump (no frame moves a row more than three times
     ///   its even share of the way over the fold time), and taking off it is the flying body
     ///   again, frame for frame as one that never landed;
@@ -1238,10 +1239,14 @@ mod tests {
                         let deepest = pts.iter().map(|&w| depth(w)).fold(f32::NEG_INFINITY, f32::max);
                         assert!(deepest <= 1e-3, "{what} frame {f}: a vertex {deepest} voxels inside the wall");
                         assert!(deepest >= -fine, "{what} frame {f}: the nearest point {deepest} voxels off the face");
-                        let mesh = &l.rig.meshes[0];
-                        let bell = pts.iter().enumerate().filter(|(v, _)| mesh.joints[*v][0] == 0 && mesh.weights[*v][0] == 255).map(|(_, w)| w[1]);
-                        let (lo, hi) = bell.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
-                        assert!(lo >= cell[1] as f32 && hi <= cell[1] as f32 + 1.0, "{what} frame {f}: the bell spans y {lo:.3}..{hi:.3}, the face's row {}", cell[1]);
+                        // BELLWING-WALL-FIX: nothing below the floor of the face's row, and the
+                        // bell's axis no higher than the landed body's reach needs (a folded
+                        // body's vanes reach past half a voxel, so the bell may stand a little
+                        // above its row's top).
+                        let lo = pts.iter().map(|w| w[1]).fold(f32::INFINITY, f32::min);
+                        assert!(lo >= cell[1] as f32 - 1e-3, "{what} frame {f}: a vertex at y {lo:.3}, below the face's row {}", cell[1]);
+                        let axis = base + b[1][3];
+                        assert!(axis <= cell[1] as f32 + 1.0, "{what} frame {f}: the bell's axis at y {axis:.3}, above the face's row {}", cell[1]);
                     }
                     // Taking off: once the landing has run back and its fade is done, the
                     // flying body again.
