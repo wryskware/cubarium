@@ -23,7 +23,10 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   skin: option C, five tones c8a797 b28f7b 9b7760 7d5942 5b3e30 with regional colour and per-voxel variation
   (Wrysk 2026-12-08; /build/scratch/SKIN-TONE/). Drawn in the game since ef97ac96b (plan step 2, BODY-DRAW):
   the two bodies with stand-in heads, 1.00 m, rest and walk; on by default since 02cbdaca6 (Wrysk 2026-12-08;
-  render.fine.colonist_bodies false keeps the old figure). Next in the plan: FIT-LOOK (clothes generated over the bodies). Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
+  render.fine.colonist_bodies false keeps the old figure). Dressed since 82dfc9065 (Wrysk 2026-12-09): the
+  cartographer's shirt, trousers and coat made once on the man and fitted to each build at art time
+  (art/gen/tools/colonist-fit, then colonist-body's install). Next in the plan: LOOK-BUILD, fitting in the engine,
+  when heights or outfits vary by person. Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
   better face is still open. Detail: design/colonist-pieces-plan-2026-12-07.md (all eight choices answered); row 31.
 
 ## Planned
