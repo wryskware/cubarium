@@ -140,7 +140,7 @@ impl Scene {
             offset: l.offset,
             driver: cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, V as f32, [None, None], &l.clips),
             tints: None,
-            old: None,
+            stages: Vec::new(),
             upright_intents: Vec::new(),
             perched: None,
         }];
