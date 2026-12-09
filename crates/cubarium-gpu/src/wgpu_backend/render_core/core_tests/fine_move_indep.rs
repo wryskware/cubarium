@@ -536,7 +536,9 @@ fn the_device_holds_a_whole_uploads_entries_after_every_partial_upload() {
     let Some(mut rig) = rig() else { return };
     let scene = Scene::empty().floor();
     rig.load(&scene);
-    let models = vec![model(2, 1.0, 1, [0.9, 0.4, 0.3]), model(5, 0.5, 1, [0.3, 0.5, 0.9])];
+    // Both at the coarse cover band's half voxel: a layered level of a whole voxel or more is
+    // the far level (FAR-LOOKS), drawn only with `cover_far_px` on, so it would draw nothing here.
+    let models = vec![model(2, 0.5, 1, [0.9, 0.4, 0.3]), model(5, 0.5, 1, [0.3, 0.5, 0.9])];
     let mut list: Vec<FineInstance> =
         (0..48).map(|i| brick(7000 + i, (i % 2) as usize, 8.0 + (i % 8) as f32 * 3.0, 4.0 + (i / 8) as f32 * 3.0, i % 4 == 0)).collect();
     let view = perspective([18.0, G, 11.0], 25.0, 36.0);
