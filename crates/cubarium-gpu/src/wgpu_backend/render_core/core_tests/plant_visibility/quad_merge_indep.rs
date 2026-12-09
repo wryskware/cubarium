@@ -363,7 +363,7 @@ fn morph(s: u8, change: bool, handover: f32) -> PlantMorph {
 /// No jitter, a one-second window and grow: one second into the change a voxel at half the
 /// plant's height (rank 0.5) is half grown in or half shrunk out.
 fn change_timing() -> PlantTiming {
-    PlantTiming { window: 1.0, grow_s: 1.0, jitter: 0.0, centre_out: false, emit_fade_s: 0.0 }
+    PlantTiming { window: 1.0, grow_s: 1.0, jitter: 0.0, centre_out: false, glow_fade_s: 0.0 }
 }
 
 const ROOT: [f32; 3] = [20.0, 4.0, 10.0];

@@ -1064,7 +1064,7 @@ fn handover(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
 /// its cells: a second sink draws the same scene with `[light] emission` off, where the lip's
 /// cells are the cap's only cyan (the bake's `p2`, all lip), and the lip's luma is read
 /// there in both pictures. Each side also reports what the lip adds over the unlit picture.
-fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
+fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64, across: f32) -> Result<()> {
     let species = Species::Glowcap;
     let fc = FloraConfig::default();
     let sc = fc.species(species);
@@ -1076,7 +1076,7 @@ fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
     let ripe = scripted(base, &fc, Moment { wood: sc.wood_max, foliage: 1.0, moisture: 1.0, fruit: 1, fill: 1.0 });
     let ground = base.site.y as f32 + 1.0;
     let size = (1280u32, 1080u32);
-    let view = camera([side as f32 / 2.0 + 0.5, ground + 0.6 * h.max(1.0), side as f32 / 2.0 + 0.5], 5.0, size);
+    let view = camera([side as f32 / 2.0 + 0.5, ground + 0.6 * h.max(1.0), side as f32 / 2.0 + 0.5], across, size);
     let luma = |p: &[u8]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
     // The lip's cells in the unlit picture: green and blue both well above red (the cap's
     // violet and the ground's purple have red above green).
@@ -1091,6 +1091,9 @@ fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
         "  candle at {hour:.1} h: the stand's curve over these frames {:.2} .. {:.2} (candle_min {}, period {} s); brightest at {:.2} s, dimmest at {:.2} s",
         wants[f_lo], wants[f_hi], cfg.light.candle_min, cfg.light.candle_period_s, at(f_hi), at(f_lo)
     ));
+    run.note(format!("  camera {across} voxels across, {}x{}; bloom {}", size.0, size.1, cfg.light.bloom));
+    // FINE-GLOW: each side's kept frames (bright, dim: lit and unlit) for the pool below.
+    let mut sides: Vec<[(Vec<u8>, Vec<u8>); 2]> = Vec::new();
     for fine in [false, true] {
         let name = if fine { "fine" } else { "coarse" };
         let mut lit = open(&s, &[ripe], fine)?;
@@ -1138,6 +1141,7 @@ fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
             let (m_on, m_off) = (sum_on / n as f64, sum_off / n as f64);
             let path = run.out.join(format!("glowcap-candle-{name}-{which}.png"));
             png(&path, size, on)?;
+            png(&run.out.join(format!("glowcap-candle-{name}-{which}-emission-off.png")), size, off)?;
             run.note(format!(
                 "  candle {name} {which}: the lip's mean luma {m_on:.1} (with emission off {m_off:.1}) at {:.2} s ({n} lip pixels; the candle {:.2}) -> {}",
                 at(f),
@@ -1145,14 +1149,208 @@ fn candle(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
                 path.display()
             ));
         }
+        let [a, b] = kept;
+        sides.push([a.context("a kept frame")?, b.context("a kept frame")?]);
     }
+    // FINE-GLOW: the pool of light, read on the ground both sides show (pixels whose unlit luma
+    // the two sides agree on within 6 levels, neither side's lip): what the lip adds there (lit
+    // less unlit, the glow's light and its bloom), in total and by distance from the plants'
+    // middle (the middle of the pixels the sides do not share), with the radius holding half
+    // of it.
+    let (w, _) = (size.0 as usize, size.1 as usize);
+    for (slot, which) in [(0, "bright"), (1, "dim")] {
+        let (c_off, f_off) = (&sides[0][slot].1, &sides[1][slot].1);
+        let px = c_off.len() / 4;
+        let shared: Vec<bool> = (0..px)
+            .map(|i| {
+                let (p, q) = (&c_off[4 * i..4 * i + 4], &f_off[4 * i..4 * i + 4]);
+                (luma(p) - luma(q)).abs() < 6.0 && !lip_cell(p) && !lip_cell(q)
+            })
+            .collect();
+        let (mut cx, mut cy, mut cn) = (0.0f64, 0.0f64, 0.0f64);
+        for (i, &sh) in shared.iter().enumerate() {
+            if !sh {
+                cx += (i % w) as f64;
+                cy += (i / w) as f64;
+                cn += 1.0;
+            }
+        }
+        let (cx, cy) = (cx / cn.max(1.0), cy / cn.max(1.0));
+        for (k, name) in [(0usize, "coarse"), (1, "fine")] {
+            let (on, off) = &sides[k][slot];
+            let mut added: Vec<(f64, f64)> = Vec::new();
+            let mut rings = [0.0f64; 6];
+            let mut ring_n = [0usize; 6];
+            for i in 0..px {
+                if !shared[i] {
+                    continue;
+                }
+                let a = (luma(&on[4 * i..4 * i + 4]) - luma(&off[4 * i..4 * i + 4])).max(0.0);
+                let r = (((i % w) as f64 - cx).powi(2) + ((i / w) as f64 - cy).powi(2)).sqrt();
+                added.push((r, a));
+                let ring = ((r / 100.0) as usize).min(5);
+                rings[ring] += a;
+                ring_n[ring] += 1;
+            }
+            let total: f64 = added.iter().map(|x| x.1).sum();
+            added.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let mut acc = 0.0;
+            let r50 = added.iter().find(|x| {
+                acc += x.1;
+                acc >= 0.5 * total
+            });
+            let means: Vec<String> = rings.iter().zip(ring_n).map(|(s, n)| format!("{:.1}", s / n.max(1) as f64)).collect();
+            run.note(format!(
+                "  pool {name} {which}: the lip adds {:.0} luma over {} shared ground pixels (mean {:.2}); half of it within {:.0} px of the plants' middle; by 100 px ring: {}",
+                total,
+                added.len(),
+                total / added.len().max(1) as f64,
+                r50.map_or(f64::NAN, |x| x.0),
+                means.join(" ")
+            ));
+        }
+    }
+    let dir = run.out.join("parts-candle");
+    std::fs::create_dir_all(&dir)?;
+    for which in ["bright", "dim"] {
+        let out = run.out.join(format!("glowcap-lip-near-vs-far-{which}.png"));
+        side_by_side(
+            &out,
+            &[
+                (run.out.join(format!("glowcap-candle-coarse-{which}.png")), "glowcap far model (125 mm)".into()),
+                (run.out.join(format!("glowcap-candle-fine-{which}.png")), "glowcap fine model".into()),
+            ],
+            &format!("candle {which}, {hour:.0} h, {across} voxels across, four samples"),
+            &dir,
+        )?;
+        run.note(format!("  -> {}", out.display()));
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+/// FINE-GLOW (2026-12-08): a bloomcrown's fruit turning ripe, coarse then fine: the stand held
+/// swelling with its fruit full until [`FADE_T0`], ripe from the next tick, each side drawn at
+/// 60 fps in real time over [`FADE_LEN`] seconds. The fruit is masked on each side by the pixels
+/// the ripening brightens (more than 12 levels of luma between the last frame and the one before
+/// the switch), and each frame's mean luma there is read: `fruit-fade.csv` has both curves (raw,
+/// and from 0 at the switch to 1 at the end), and the log the moments each reaches 10, 50, 90
+/// and 98 % of its rise. Stills: `fruit-fade-{coarse,fine}-{before,1s,2s,3s,end}.png`.
+const FADE_T0: f64 = 1.0;
+const FADE_LEN: f64 = 6.0;
+
+fn fruit_fade(cfg: &VoxelConfig, run: &mut Run, hour: f64) -> Result<()> {
+    let species = Species::Bloomcrown;
+    let fc = FloraConfig::default();
+    let sc = fc.species(species);
+    let vm = cfg.sim.world.voxel_m;
+    let h = (sc.crown_height_m_at(sc.wood_max) / vm) as f32;
+    let side = 48u32;
+    let height = (h.ceil() as u32 + 12).max(24);
+    let s = scene_at(cfg, (side, height, side), &[(i64::from(side / 2), side / 2, species, sc.wood_max)], Some(hour))?;
+    let base = *s.flora.view().stands.first().context("the seeded stand")?;
+    let moment = |fruit| Moment { wood: sc.wood_max, foliage: 1.0, moisture: 1.0, fruit, fill: 1.0 };
+    let swelling = scripted(base, &fc, moment(2));
+    let ripe = scripted(base, &fc, moment(3));
+    let ground = base.site.y as f32 + 1.0;
+    let focus = [side as f32 / 2.0 + 0.5, ground + 0.8 * h.max(1.0), side as f32 / 2.0 + 0.5];
+    let size = (720u32, 720u32);
+    let view = camera(focus, 6.0, size);
+    let luma = |p: &[u8]| (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])) as u8;
+    let frames = (FADE_LEN * f64::from(FPS)).round() as usize;
+    let t_of = |f: usize| f as f64 / f64::from(FPS);
+    let k0 = (FADE_T0 * HZ).round() as u64;
+    run.note(format!(
+        "fruit-fade at {hour:.1} h: swelling (fruit full) until {FADE_T0} s, ripe from tick {k0}; {frames} frames at {FPS} fps; colour_fade_s {}, emit_fade_s {}",
+        cfg.light.colour_fade_s, cfg.light.emit_fade_s
+    ));
+    let mut curves: Vec<(String, Vec<f64>, Vec<f64>)> = Vec::new();
+    for fine in [false, true] {
+        let name = if fine { "fine" } else { "coarse" };
+        let stands_at = |k: u64| if k >= k0 { ripe } else { swelling };
+        let mut d = open(&s, &[swelling], fine)?;
+        for i in 0..2000 {
+            d.frame(0.0, &view, size, i == 0)?;
+            if i >= 30 && !d.building() {
+                break;
+            }
+        }
+        d.film0 = Instant::now();
+        let mut lumas: Vec<Vec<u8>> = Vec::with_capacity(frames + 1);
+        let mut last_tick = u64::MAX;
+        for f in 0..=frames {
+            let t = t_of(f);
+            let k = (t * HZ).floor() as u64;
+            let upload = k != last_tick;
+            if upload {
+                d.stage(&s, &[stands_at(k)], k)?;
+                last_tick = k;
+            }
+            let mut frame = d.frame(t, &view, size, upload)?;
+            if fine && d.building() {
+                // The ripe model is built off the frame: the clock holds until it is in.
+                let since = Instant::now();
+                while d.building() && since.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    frame = d.frame(t, &view, size, false)?;
+                }
+                d.film0 += since.elapsed();
+                run.note(format!("  {name}: held {:.2} s at {t:.2} s for a model", since.elapsed().as_secs_f64()));
+            }
+            for (at, tag) in [(FADE_T0 - 1.0 / f64::from(FPS), "before"), (FADE_T0 + 1.0, "1s"), (FADE_T0 + 2.0, "2s"), (FADE_T0 + 3.0, "3s"), (FADE_LEN, "end")] {
+                if (t - at).abs() < 0.5 / f64::from(FPS) + 1e-9 {
+                    png(&run.out.join(format!("fruit-fade-{name}-{tag}.png")), size, &frame.rgba)?;
+                }
+            }
+            lumas.push(frame.rgba.chunks_exact(4).map(luma).collect());
+        }
+        let before = (FADE_T0 * f64::from(FPS)).floor() as usize - 1;
+        let last = lumas.len() - 1;
+        let mask: Vec<usize> = (0..lumas[0].len()).filter(|&i| i32::from(lumas[last][i]) - i32::from(lumas[before][i]) > 12).collect();
+        ensure!(!mask.is_empty(), "{name}: the ripening brightens no pixel");
+        let raw: Vec<f64> = lumas.iter().map(|l| mask.iter().map(|&i| f64::from(l[i])).sum::<f64>() / mask.len() as f64).collect();
+        let (a, b) = (raw[before], raw[last]);
+        let norm: Vec<f64> = raw.iter().map(|&v| (v - a) / (b - a).max(1e-6)).collect();
+        let reach = |q: f64| (before..=last).find(|&f| norm[f] >= q).map_or(f64::NAN, |f| t_of(f) - FADE_T0);
+        let low = (before..=last).map(|f| norm[f]).fold(f64::INFINITY, f64::min);
+        run.note(format!(
+            "  {name}: {} fruit pixels, mean luma {a:.1} -> {b:.1}; from the switch it reaches 10 % at {:.3} s, 50 % at {:.3} s, 90 % at {:.3} s, 98 % at {:.3} s (lowest {low:.3})",
+            mask.len(),
+            reach(0.1),
+            reach(0.5),
+            reach(0.9),
+            reach(0.98)
+        ));
+        curves.push((name.into(), raw, norm));
+    }
+    let mut csv = String::from("t_from_switch_s,coarse_luma,fine_luma,coarse_share,fine_share\n");
+    for f in 0..=frames {
+        csv.push_str(&format!("{:.4},{:.2},{:.2},{:.4},{:.4}\n", t_of(f) - FADE_T0, curves[0].1[f], curves[1].1[f], curves[0].2[f], curves[1].2[f]));
+    }
+    let path = run.out.join("fruit-fade.csv");
+    std::fs::write(&path, csv)?;
+    let gap = (0..=frames).map(|f| (curves[0].2[f] - curves[1].2[f]).abs()).fold(0.0f64, f64::max);
+    run.note(format!("  the largest gap between the two shares: {gap:.3}; -> {}", path.display()));
+    Ok(())
+}
+
+/// `--set KEY=VALUE` lines (a dotted key, a TOML value) applied to the config's table.
+fn set_key(table: &mut toml::Table, line: &str) -> Result<()> {
+    let (key, value) = line.split_once('=').context("--set KEY=VALUE")?;
+    let value: toml::Value = format!("v = {}", value.trim()).parse::<toml::Table>()?.remove("v").context("a value")?;
+    let parts: Vec<&str> = key.trim().split('.').collect();
+    let mut t = table;
+    for p in &parts[..parts.len() - 1] {
+        t = t.entry(p.to_string()).or_insert_with(|| toml::Value::Table(toml::Table::new())).as_table_mut().context("a table")?;
+    }
+    t.insert(parts[parts.len() - 1].to_string(), value);
     Ok(())
 }
 
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke|fruit|handover|candle OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH] [--hour H]";
+    let usage = "fine_plants_capture films|cost|models|quads|stills|smoke|fruit|handover|candle|fruit-fade OUT --config TOML [--root DIR] [--species a,b] [--until S] [--frame WxH] [--hour H] [--across VOXELS] [--set KEY=VALUE]...";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -1160,7 +1358,13 @@ fn main() -> Result<()> {
     let mut run = Run { out: out.clone(), log: String::new(), t0: Instant::now() };
     let config = PathBuf::from(flag("--config").context(usage)?);
     let text = std::fs::read_to_string(&config).with_context(|| config.display().to_string())?;
-    let mut cfg: VoxelConfig = toml::Value::Table(text.parse::<toml::Table>()?).try_into()?;
+    let mut table = text.parse::<toml::Table>()?;
+    for (i, a) in argv.iter().enumerate() {
+        if a == "--set" {
+            set_key(&mut table, argv.get(i + 1).context("--set KEY=VALUE")?)?;
+        }
+    }
+    let mut cfg: VoxelConfig = toml::Value::Table(table).try_into()?;
     // The game files are tracked under the checkout's assets/: relative paths from `--root`.
     let root = PathBuf::from(flag("--root").unwrap_or_else(|| "/home/wrysk/wryskware/cubarium".into()));
     let rooted = |p: &Path| if p.is_relative() { root.join(p) } else { p.to_path_buf() };
@@ -1205,7 +1409,8 @@ fn main() -> Result<()> {
         "stills" => stills(&cfg, &mut run)?,
         "fruit" => fruit(&cfg, &mut run)?,
         "handover" => handover(&cfg, &mut run)?,
-        "candle" => candle(&cfg, &mut run, flag("--hour").map(|h| h.parse()).transpose()?.unwrap_or(CANDLE_HOUR))?,
+        "candle" => candle(&cfg, &mut run, flag("--hour").map(|h| h.parse()).transpose()?.unwrap_or(CANDLE_HOUR), flag("--across").map(|h| h.parse()).transpose()?.unwrap_or(5.0))?,
+        "fruit-fade" => fruit_fade(&cfg, &mut run, flag("--hour").map(|h| h.parse()).transpose()?.unwrap_or(CANDLE_HOUR))?,
         "smoke" => {
             film(&cfg, &mut run, Species::Glowcap, (320, 270), true, None)?;
             cost(&cfg, &mut run, (320, 180), true)?;
