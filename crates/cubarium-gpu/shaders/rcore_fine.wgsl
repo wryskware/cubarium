@@ -493,7 +493,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             let px = e.sway.x / max(0.0001, (life.viewProj * vec4(meadowRoot, 1.0)).w);
             let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
             let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
-            let weight = select(select(1.0-mid, mid-near, e.pos.w < 0.5), near, e.pos.w < 0.25);
+            let farHi = e.sway.w;
+            let far = select(1.0, smoothstep(farHi * 0.65, farHi, px), farHi > 0.0);
+            let baseWeight = select(select(1.0 - mid, mid - near, e.pos.w < 0.5), near, e.pos.w < 0.25);
+            let weight = select(baseWeight * far, 1.0 - far, e.pos.w >= 1.0);
             // Scale contiguous columns from the support. Only in their final
             // fraction of height do their caps contract, about a common tuft centre.
             let cap = smoothstep(0.0, 0.30, weight);
@@ -510,8 +513,9 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             var wind = vec2(0.0);
             if (!still) { wind = rcMeadowWind(foot); }
             let tier = f32(tag & 15u);
-            let bend = weight * vec2(fineMeadowBend(tier, h, e.pos.w, wind.x), fineMeadowBend(tier, h, e.pos.w, wind.y));
-            q = vec3(xz.x + bend.x, meadowRoot.y + weight*h, xz.y + bend.y);
+            let hDraw = h * select(1.0, select(0.75, 0.5, still), e.pos.w >= 1.0);
+            let bend = weight * vec2(fineMeadowBend(tier, hDraw, e.pos.w, wind.x), fineMeadowBend(tier, hDraw, e.pos.w, wind.y));
+            q = vec3(xz.x + bend.x, meadowRoot.y + weight*hDraw, xz.y + bend.y);
             gain = (1.0 + 0.10*length(wind)) * select(1.0, 0.79 + 0.21*max(fc.n.y, 0.0), e.pos.w >= 0.25);
             sheen = rcMeadowSheen(wind);
         } else {

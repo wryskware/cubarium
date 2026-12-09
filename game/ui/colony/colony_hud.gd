@@ -124,6 +124,8 @@ var overlay: Control
 var marks: Control
 var ring: Control
 var tools: Control
+## GOAL-LINE: the demo's goal line (ui/colony/goal_line.gd), 30 px under the tools.
+var goal_line: Control
 var brush_button: BaseButton
 ## PLAN-VIEW: the plan view (ui/colony/plan_view.tscn), where all building and beacon placing
 ## happens; its rows here open it (Build and Beacon on their tabs).
@@ -254,6 +256,7 @@ func reset() -> void:
 	_said = {}
 	_edit_read = {}
 	_held_log = []
+	goal_line.forget()
 	# Answers still to come belong to the old world; the session forgets them in time.
 	_colony_ticket = -1
 	_colony_read = 0
@@ -463,6 +466,8 @@ func _sync_hud_frames() -> void:
 	var out := not plan_open()
 	for f in [tools, marks, ring]:
 		f.visible = out and (f != ring or brush.state == Brush.State.RING)
+	goal_line.held_back = not out
+	goal_line.sync_visible()
 	# SHADE-LIVE: inside the plan view the dev menu (opened there) keeps only its plan shading
 	# row, under the plan view's menu; the pointer is the plan view's, so its world tools hide.
 	for c in _dev_world_only:
@@ -489,12 +494,12 @@ func set_log_open(on: bool) -> void:
 	_layout()
 
 
-## Where the animal panel's top goes: under the tools (and the dev menu when it shows), HUD
-## pixels.
+## Where the animal panel's top goes: under the tools, the goal line when it shows (GOAL-LINE,
+## placement A) and the dev menu when it shows, HUD pixels.
 func inspect_top() -> float:
 	if plan_open():
 		return plan.menu_bottom() + INSPECT_GAP
-	var bottom := tools.position.y + tools.size.y
+	var bottom := _left_bottom()
 	if dev_menu.visible:
 		bottom = dev_menu.position.y + dev_menu.size.y
 	return bottom + INSPECT_GAP
@@ -536,6 +541,7 @@ func _apply_colony(r) -> void:
 	_log_entries(Log.diff(reply, r, cancelled), r)
 	_forget_edits(r)
 	reply = r
+	goal_line.show_goal(r.get("goal"))
 	if picked >= 0 and _colonist(picked).is_empty():
 		picked = -1
 	_sync_marks()
@@ -619,6 +625,7 @@ func _process(delta: float) -> void:
 		_take_colony()
 	_poll_edits()
 	_slide(delta)
+	goal_line.advance(delta)
 	if _hint_left > 0.0:
 		_hint_left -= delta
 		hint_box.visible = _hint_left > 0.0
@@ -747,6 +754,7 @@ func _bind() -> void:
 	# plan view (PLAN-VIEW), Build and Beacon on their tabs; Hunter's rack and Latrine are in
 	# its Build tab.
 	tools = $Tools
+	goal_line = $GoalLine
 	brush_button = $Tools/Margin/List/Brush
 	brush_button.toggled.connect(func(on: bool):
 		if on != brush.armed:
@@ -885,7 +893,7 @@ func _build_dev_shading() -> Control:
 
 ## MODELS-WORLD: "Building models", then one chip a subject showing its candidate; a click
 ## steps it to the subject's next candidate (round to the first) for this session.
-const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon"]
+const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon", "grill"]
 var dev_models := {}  # subject -> its chip
 
 
@@ -966,7 +974,10 @@ func _dot_names() -> PackedStringArray:
 func _layout() -> void:
 	if rail == null:
 		return
-	dev_menu.position = Vector2(tools.position.x, tools.position.y + tools.size.y + FRAME_GAP)
+	# GOAL-LINE: the goal line 30 px under the tools frame as laid out now (its rows can change),
+	# and the dev menu under whichever is lowest.
+	goal_line.position = Vector2(tools.position.x, tools.position.y + tools.size.y + FRAME_GAP)
+	dev_menu.position = Vector2(tools.position.x, _left_bottom() + FRAME_GAP)
 	var full := _rail_t > 0.0 or picked >= 0
 	if full != _table_mode:
 		_table_mode = full
@@ -1001,6 +1012,14 @@ func _layout() -> void:
 	rail.offset_bottom = top + table_h + m[1] + m[3]
 	rail.size = Vector2(w, table_h + m[1] + m[3])
 	log_box.offset_top = -EDGE - LOG_OPEN_H
+
+
+## The left column's bottom edge: the tools frame's, or the goal line's while it shows.
+func _left_bottom() -> float:
+	var bottom := tools.position.y + tools.size.y
+	if goal_line.visible:
+		bottom = goal_line.position.y + goal_line.size.y
+	return bottom
 
 
 ## The rail's slide toward the table (a colonist picked) or back.

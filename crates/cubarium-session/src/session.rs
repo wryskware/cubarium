@@ -3705,6 +3705,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         plan: colony_plan(sim, &state, false, None).pieces,
         // DIRT-PILE: each pile's footprint and how full it is.
         piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
+        // GOAL-LINE: the staged goal shown now.
+        goal: Some(colony::query::goal_row(&state)),
     }))
 }
 

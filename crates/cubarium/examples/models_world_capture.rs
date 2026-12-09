@@ -127,6 +127,7 @@ fn place(sim: &mut Sim, subject: Subject, x: u32, z: u32) -> Result<u64> {
         Subject::Workbench => colony::BuildingKind::Workbench,
         Subject::Rack => colony::BuildingKind::HuntersRack,
         Subject::Latrine => colony::BuildingKind::Latrine,
+        Subject::Grill => colony::BuildingKind::Grill,
         Subject::Beacon => {
             let terms = colony::beacons::Terms { kind: colony::query::BrushKind::Fell, at: origin, radius: 4.0, crew: Some(1), until: None, dots: None };
             let id = colony::beacons::place(sim.fauna_mut(), terms, true).map_err(anyhow::Error::msg)?;
