@@ -657,6 +657,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (jobs > atomicLoad(&plantJobs.head.count)) { jobs = 0u; }
     var col = vec3(0.0);
     var em = vec3(0.0);
+    // GLOW-HAZE: the same light, each fine sample's times its plant's glow strength.
+    var emHaze = vec3(0.0);
     var cover = 0.0;
     var zNear = 3.0e38;
     var best = -1;
@@ -674,6 +676,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         }
         col += g.counts[e] * rgb;
         em += g.counts[e] * emit;
+        emHaze += g.counts[e] * emit * select(1.0, plantFineHaze(g.keys[e].x), plantIsFine(g.texel[e]));
         cover += g.counts[e];
         zNear = min(zNear, g.depths[e]);
         if (best < 0 || g.counts[e] > g.counts[best]) { best = e; }
@@ -706,8 +709,11 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         }
         var info = texel | (2u << 11u);
         if (FEED_LIFE) { info |= (slot + 1u) << PLANT_PICK_SHIFT; }
+        // GLOW-HAZE: the pixel's glow strength, its light's (1 where no fine sample has its own).
+        let lit = max(em.x, max(em.y, em.z));
+        let haze = select(1.0, max(emHaze.x, max(emHaze.y, emHaze.z)) / lit, lit > 0.0);
         textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
-            pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
+            pack4x8unorm(vec4(rcSrgb(em * inv), 0.0)) | rcHazeBits(haze)));
     }
     return out;
 }

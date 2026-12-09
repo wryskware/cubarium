@@ -263,7 +263,7 @@ fn mwsShade(gid: vec2<u32>) {
         textureStore(outFinal, p, covered);
         textureStore(outCentre, p, centreDry);
         textureStore(outWater, p, vec4(select(SKY_DEPTH, zs, visible), 0.0, 0.0, 0.0));
-        textureStore(outWetSurface, p, vec4(surf.xyz, surf.w | select(0u, 0xFF000000u, visible)));
+        textureStore(outWetSurface, p, vec4(surf.xyz, select(surf.w, rcSetWet(surf.w), visible)));
         return;
     }
     // The floor behind, along the ray: the mesh's terrain at the sample, else the frame's depth.
