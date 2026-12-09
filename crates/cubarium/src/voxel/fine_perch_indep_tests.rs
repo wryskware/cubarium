@@ -49,7 +49,8 @@ fn rooted(config: &FineConfig, keep: &dyn Fn(&str) -> bool) -> FineConfig {
     c.enabled = true;
     c.rigs = c.rigs.into_iter().filter(|(k, _)| keep(k)).map(|(k, e)| {
         let dir = root.join(&e.dir);
-        (k, FineRig { dir, ..e })
+        let bodies = e.bodies.iter().map(|d| root.join(d)).collect();
+        (k, FineRig { dir, bodies, ..e })
     }).collect();
     c
 }

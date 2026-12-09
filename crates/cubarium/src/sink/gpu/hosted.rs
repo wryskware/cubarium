@@ -3504,8 +3504,19 @@ impl Hosted {
         cfg.render.fine.rigs = cfg.render.fine.rig_entries();
         cfg.render.fine.rig_dir = None;
         cfg.render.fine.rig_per_world = None;
+        // Every folder a rig names, not just its own (the app runs in game/, so a relative one
+        // left alone is looked for there): its age stages', its perched rig's and its other
+        // bodies'. An empty folder means none and stays empty.
+        let rooted_some = |p: &Path| if p.as_os_str().is_empty() { p.to_path_buf() } else { rooted(p) };
         for rig in cfg.render.fine.rigs.values_mut() {
             rig.dir = rooted(&rig.dir);
+            rig.perched_dir = rooted_some(&rig.perched_dir);
+            for stage in &mut rig.age_stages {
+                stage.dir = rooted_some(&stage.dir);
+            }
+            for body in &mut rig.bodies {
+                *body = rooted_some(body);
+            }
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
