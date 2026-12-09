@@ -1,7 +1,7 @@
 # PACING: how fast colony sims' clocks run, and when their first gates land in real time
 
 2026-12-02. Research only (exploration, no design_status). For Wrysk's direction of the same day
-(`design/direction.md`, "Clocks scaled to a play sitting, tested against milestone scenarios").
+(`design/ecology-balance.md`, "Clocks and pace").
 Companion to `colony-progression-2026-10-19.md`, which covers the same games' progression systems.
 Gathered by a web-search pass; "(unverified)" marks a figure from one weak source or from arithmetic
 on an assumption. All times are real time at the game's normal (1x) speed unless marked.

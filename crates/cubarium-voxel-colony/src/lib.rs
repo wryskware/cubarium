@@ -26,7 +26,8 @@
 //! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
-//! - [`boundary`]: the colony boundary, one point of every driver's tick.
+//! - [`boundary`]: the colony boundary, one point of every driver's tick;
+//! - [`goals`]: the demo's staged goals (GOAL-LINE), advanced between ticks.
 //!
 //! **The tick** (§2.1): the boundary (after the animals' reads, before their act) assigns,
 //! plans and applies; every write beyond claims, carries and held actions is a request,
@@ -46,6 +47,7 @@ pub mod buildings;
 pub mod codec;
 pub mod commit;
 pub mod designate;
+pub mod goals;
 pub mod jobs;
 pub mod ledger;
 pub mod marks;
@@ -121,6 +123,8 @@ pub const SAVE_NAME: &str = "colony";
 /// none), and the plan building a new building kind: not a bump.
 /// CISTERN (on 7): the cistern a new building kind (its store a store record like any), the fetch
 /// a new job kind and the draw a new request, each by name: not a bump.
+/// GOAL-LINE (on 7): the staged goals a `#[serde(default)]` field (goal 1, nothing seen, checked
+/// again at once): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -345,12 +349,21 @@ pub struct ColonyState {
     /// so its next cistern or grill does not wait for a landing that will not come.
     #[serde(default)]
     pub ship_goods_landed: bool,
+    /// CRAFT-SIM: loaded from a save from before the ship's goods (no record of them): owed them
+    /// once ([`land_missing_ship_goods`]). Never saved; a new colony is owed nothing (its landing
+    /// brings them).
+    #[serde(skip)]
+    pub ship_goods_owed: bool,
+    /// **GOAL-LINE: the demo's staged goals** (`crate::goals`).
+    #[serde(default)]
+    pub goals: goals::Goals,
 }
 
 impl ColonyState {
-    /// Whether it holds nothing at all (a world with no colony).
+    /// Whether it holds nothing at all (a world with no colony). The staged goals alone are no
+    /// colony (GOAL-LINE: a world whose colonists left with nothing else kept saves none).
     pub fn is_empty(&self) -> bool {
-        *self == ColonyState::default()
+        *self == ColonyState { goals: self.goals, ..ColonyState::default() }
     }
 
     /// Lay `held` loose at `at`.
@@ -889,11 +902,16 @@ fn land_ship_goods(state: &mut ColonyState, store: u64, landing: &cubarium_voxel
 }
 
 /// **CRAFT-SIM: a colony saved before the ship's goods gets them once** (Sim::new, on load): into
-/// its first store (the landing's), as its landing would have brought them. Nothing for a world
-/// with no colony or no store yet (its landing brings them), or a colony that has had them.
+/// its first store (the landing's), as its landing would have brought them. Only a colony loaded
+/// from such a save is owed them (`ship_goods_owed`); nothing for a new world, a colony whose save
+/// records them, or a colony with no store yet.
 pub fn land_missing_ship_goods(fauna: &mut Fauna) {
     let landing = fauna.config().settlement.landing;
     let Some(mut state) = fauna.ecs_mut().get_resource_mut::<ColonyState>() else { return };
+    if !state.ship_goods_owed {
+        return;
+    }
+    state.ship_goods_owed = false;
     if state.ship_goods_landed {
         return;
     }

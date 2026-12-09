@@ -55,9 +55,10 @@ impl Meadow {
     }
 
     /// A split quarter-voxel crown at mid distance, a single half-voxel tuft
-    /// in the denser patches at far. Both grow from the same root as the sickles.
+    /// in the denser patches at far, or a one-voxel block at very far range (`scale == 1`).
+    /// All grow from the same root as the sickles.
     pub fn clump(&self, f: &FaceIn, scale: i32, out: &mut Vec<Cell>) {
-        debug_assert!(matches!(scale, 2 | 4));
+        debug_assert!(matches!(scale, 1 | 2 | 4));
         if f.cover <= 0.0 || f.size <= 0.0 { return; }
         let seed = face_hash(f.site, 709);
         let rank = unit(mix(seed ^ 0x652c));
@@ -73,6 +74,12 @@ impl Meadow {
         // roots and the spaces between tips. Give it their average colour.
         let tip_share = if mid { 0.12 } else { 0.05 };
         let cap = blend(paint, tip, tip_share * (0.7 + 0.3 * field));
+        if scale == 1 {
+            if 0.08 + rank * 1.36 >= density { return; }
+            let rgb = blend(step(paint, -0.14), cap, 0.75);
+            out.push(Cell { at: [0, 0, 0], rgb });
+            return;
+        }
         let columns = if mid { 2 } else { 1 };
         let turn = ((seed >> 13) & 3) as usize;
         let sides = [(1,0), (0,1), (-1,0), (0,-1)];

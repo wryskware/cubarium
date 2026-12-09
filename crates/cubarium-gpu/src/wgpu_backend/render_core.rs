@@ -245,6 +245,9 @@ pub struct CoreLook {
     pub shadow_swap_painted: bool,
     /// How the body-cube raster samples direct sun. Fine models have their own raster.
     pub figure_sun: FigureSun,
+    /// FAR-LOOKS: how fine models (ground cover, animals) and body cubes query direct sun when
+    /// traced shadows are active (`March`: today's software march; `Hardware`: hardware ray).
+    pub fine_sun: FineSun,
     /// GRASS-5: the painted meadow's weather-driven wind strength and light sheen.
     pub meadow: meadow::MeadowLook,
     /// ROCK-LOOK: how bare rock is drawn ([`rock_look::RockDraw`]): Wrysk's cap-grain by
@@ -261,6 +264,16 @@ pub enum FigureSun {
     March,
     /// Share a top-centre sun answer across each posed body cube.
     PerCube,
+}
+
+/// FAR-LOOKS: how fine models and animals query direct sun when traced shadows are active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FineSun {
+    /// Today's software march per fragment (`rcSun`).
+    #[default]
+    March,
+    /// Trace terrain with the hardware ray query, the way the terrain and plant passes do.
+    Hardware,
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
@@ -410,6 +423,7 @@ impl CoreLook {
             shadow_hold_tiles: true,
             shadow_swap_painted: false,
             figure_sun: FigureSun::March,
+            fine_sun: FineSun::March,
             meadow: meadow::MeadowLook::DEFAULT,
             rock: rock_look::RockDraw::DEFAULT,
             hdr: hdr::HdrOutput::OFF,
@@ -1041,6 +1055,9 @@ pub struct RenderCore {
     raster_cull: Option<life::raster_sun::PlantCull>,
     #[cfg(feature = "rtx")]
     raster_receivers: Option<life::raster_sun::Receivers>,
+    /// FAR-LOOKS: hardware-ray direct sun for fine models, live rigs and body-cube animals.
+    #[cfg(feature = "rtx")]
+    fine_hw_sun: Option<life::fine_hw_sun::FineHwSun>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -2116,6 +2133,8 @@ impl RenderCore {
             raster_cull: None,
             #[cfg(feature = "rtx")]
             raster_receivers: None,
+            #[cfg(feature = "rtx")]
+            fine_hw_sun: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -3829,6 +3848,7 @@ impl RenderCore {
             // keeps the old pick on the render target, for the bench alone).
             let lod_size = if self.levels_by_render_px { size } else { output_size };
             let centred = temporal.as_ref().map_or(*view, |t| *t.1);
+            f.cover_far_px = look.meadow.cover_far_px;
             let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_tips, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
@@ -3990,7 +4010,19 @@ impl RenderCore {
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let hybrid = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, look.figure_sun, look.indexed_plant_quads, look.far_cover,
+            #[cfg(feature = "rtx")]
+            let fine_hw = if hybrid.is_none() && self.hw.drawn && look.fine_sun == FineSun::Hardware {
+                let mr_sun = life::fine_hw_sun::mr_sun_for(CorePipelines::spec_of(&renderer.params()), look.sun);
+                if self.fine_hw_sun.as_ref().is_none_or(|p| !p.fits(renderer, mr_sun)) {
+                    self.fine_hw_sun = Some(life::fine_hw_sun::FineHwSun::new(gpu, renderer, &self.life, mr_sun)?);
+                }
+                self.fine_hw_sun.as_ref().zip(self.hw.rtx.as_ref()).map(|(pipes, rtx)| {
+                    life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch }
+                })
+            } else { None };
+            #[cfg(not(feature = "rtx"))]
+            let fine_hw = None;
+            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, fine_hw, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
             if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
                 self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
@@ -4584,7 +4616,10 @@ impl RenderCore {
         self.shadow_cache = None;
         self.raster_cull = None;
         #[cfg(feature = "rtx")]
-        { self.raster_receivers = None; }
+        {
+            self.raster_receivers = None;
+            self.fine_hw_sun = None;
+        }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),

@@ -8,7 +8,7 @@ decision_refs: []
 
 Wrysk's direction for the animals: how they move and sense the world, their daily rhythms, defence and hunts,
 young, food and water, the rules behind their behaviour, bonded groups and territory, and the bellwing, the pest
-and the new bird. It was moved from `design/direction.md`; a leaning, like the rest of this page. Nothing here is
+and the new bird. It was moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest of this page. Nothing here is
 decided by the ledger. The Veilhound's own rules are in `design/veilhound.md`; the numbers and how balance is done
 are in `design/ecology-balance.md`.
 
@@ -31,6 +31,8 @@ are in `design/ecology-balance.md`.
 
 ## Daily rhythms
 
+- Animals wake by the drawn sun, and the sun's distance acts through light and heat: `design/weather-and-year.md`,
+  "The seasons are real".
 - **Rhythms are leanings with random rests**, not on and off.
   - The littershredder is always active, at random, and just takes random breaks.
   - The capgnawer leans nocturnal.
@@ -239,8 +241,7 @@ wanted for the rimling).
 - **A dead body stays a body**, in a decomposing state (Wrysk's "maybe", given its go): every death leaves a
   remains record holding the body's stock and how long it has been dead; eating, butchering and dragging act on
   the record, and decomposition sheds to the ground under the footprint. How a carcass looks: the art picks
-  (`design/direction.md`, "Dead bodies are drawn as the animal's own model", to move to
-  `design/art-direction/standing-picks.md`).
+  (`design/art-direction/standing-picks.md`, "Dead bodies").
 
 ## Nothing leaves the world
 
@@ -249,11 +250,7 @@ wanted for the rimling).
 
 ## Pointers to direction that lives elsewhere
 
-- The new bird's look, its candidates and Wrysk's favourite: `design/direction.md`, "The new bird's look, first
-  reactions", "The new bird's look, round 2 reactions" and "Bird candidates kept; Slat-throat the favourite, its
-  throat to be reworked in concept art" (to move to `design/art-direction/standing-picks.md`).
+- The new bird's look, its candidates and Wrysk's favourite: `design/art-direction/standing-picks.md`, "The new bird, the skewgaze".
 - The new bird's name ("lets go with skewgaze for now"), and the bellwing's model, size and palette:
-  `design/direction.md`, "The bellwing is drawn too big; bring it down", "Bellwing model: lighter colours,
-  iridescent wings" and "Bellwing: redo the palette, do not lighten it" (to move to
-  `design/art-direction/standing-picks.md`).
+  `design/art-direction/standing-picks.md`, "The bellwing".
 - How bellwings set fruit on the lanternberry: `design/flora.md`, "Flowers, fruit and pollination".

@@ -135,6 +135,7 @@ fn a_colony_saved_before_the_ship_goods_gets_them_once_on_load() {
     let second = crate::place_store(&mut f, [2.0, 0.25, 2.0], 0.125, 1e4).unwrap();
     // As a save from before reads: a colony with stores and no record of the goods.
     assert!(!state(&f).ship_goods_landed);
+    f.ecs_mut().resource_mut::<ColonyState>().ship_goods_owed = true;
     crate::land_missing_ship_goods(&mut f);
     crate::land_missing_ship_goods(&mut f);
     let s = state(&f);
@@ -147,8 +148,14 @@ fn a_colony_saved_before_the_ship_goods_gets_them_once_on_load() {
     let mut f = fauna(&w, FaunaConfig::default());
     let store = crate::place_store(&mut f, [1.0, 0.25, 1.0], 0.125, 1e4).unwrap();
     crate::provision(&mut f, store, 3, 600.0).unwrap();
+    f.ecs_mut().resource_mut::<ColonyState>().ship_goods_owed = true;
     crate::land_missing_ship_goods(&mut f);
     assert_eq!(state(&f).stores.get(store).unwrap().lot(LotKey::Goods(Goods::Film)).map(|h| h.stock.qty()), Some(2.0));
+    // A new colony that never landed (a store placed by hand) is owed nothing on load.
+    let mut f = fauna(&w, FaunaConfig::default());
+    let store = crate::place_store(&mut f, [1.0, 0.25, 1.0], 0.125, 1e4).unwrap();
+    crate::land_missing_ship_goods(&mut f);
+    assert_eq!(state(&f).stores.get(store).unwrap().lot(LotKey::Goods(Goods::Film)), None);
     // No colony yet: nothing is installed or granted.
     let mut f = Fauna::new(FaunaConfig::default());
     crate::land_missing_ship_goods(&mut f);

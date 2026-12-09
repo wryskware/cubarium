@@ -6,7 +6,7 @@ decision_refs: []
 
 # Colony
 
-Wrysk's direction for the colony and for the first demo, moved from `design/direction.md`; a leaning, like the
+Wrysk's direction for the colony and for the first demo, moved from `design/archive/direction-2026-12-08.md`; a leaning, like the
 rest of this page. Nothing here is decided by the ledger.
 
 The colony sim is the active line. It supersedes the September 2026 order "ambient first, game later"; the
@@ -215,48 +215,17 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 - **Buildings.** Every demo building stands in the world as a voxel model, chosen by the material it is built
   from (see "Buildings and materials"). Open: models for the buildings that have none yet, the grill and the
   cistern.
-
-### The demo's colonist models
-
-- **The demo needs colonist 3D models**, made from the human variants of the concept art, for now. The reference
-  set is round 3 of the colonist looks (`art/gen/runs/colonist-look-2026-10-22/r3`: ten settler looks, each
-  drawn as a man and a woman, in `sheet-1-to-5.png` and `sheet-6-to-10.png`, originals under `gpt/`).
-- **Four colonists are modelled**: the cartographer (man), the botanist (woman), the redsun (woman) and the
-  lichenologist (man). They are picked for their outfits and characters, not their callings: the names label
-  the looks, not jobs. The cast should vary in how people look (skin, hair, features). The lichenologist is built
-  as round 3 drew him (a leaning); the other three as round 4 drew them
-  (`art/gen/runs/colonist-look-2026-12-07/r4/colonist-r4-sheet.png`), whose pictures are all good. A further
-  ChatGPT round is welcome for refinements, other angles or new characters.
-- **Scale.** Colonists match the other fine models in detail, at 32 fine voxels to a world voxel (3.9 mm, 256
-  tall), like the frondgrazer. Whether the game settles on one finest scale is open: the fine models use 16, 32
-  and 64.
-- **The base model holds nothing and wears only baseline undergarments** that add little or no volume. Held
-  things are separate, and clothes are probably separate models attached onto the body. The round 2 models
-  (`art/gen/runs/colonist-model-2026-12-07/round-2/`), built dressed and holding their props, stay as references
-  for the looks, not as base models; their faces came out wrong.
-- **Builds.** Two to start, a man's and a woman's. Later (a leaning): more builds, such as scrawny, fat and
-  muscular; a colonist's build may change with diet and activity, and heights may vary.
-- **Clothes** are layers generated over the body: each piece made once as a shell a few voxels thick that follows
-  the body, plus its own shapes (a collar, pockets, a hem), fitted to whatever build and height wears it; unless
-  that turns out to look bad.
-- **Hair is its own piece**, worn like clothing, so a hat can swap in a flattened version and hair can be cut or
-  grow. Beards too.
-- **Faces.** One head is to be built both ways, a smooth head with the face drawn on as pixel art and a head
-  sculpted in voxels, for Wrysk to compare. In the end, sculpted faces are meant to come from a 3D artist, so
-  what agents make stands in until then.
+- **The demo's colonist models** (the reference looks, the four colonists, their scale, base body, builds, clothes,
+  hair and faces): `design/art-direction/standing-picks.md`, "Colonists".
 
 ## Pointers to direction that lives elsewhere
 
-- The Core: `design/direction.md`, Setting, "The Core" (to move to `design/game-pillars.md`).
-- The subtlety principle behind the dry season's quiet arrival: `design/direction.md`, "Subtlety is a central
-  motif: the game rewards watching the world" (to move to `design/game-pillars.md`).
-- How the dry season arrives: `design/direction.md`, "The dry season is not announced; rain thins into it, on
-  three time scales" (to move to `design/weather-and-year.md`).
+- The Core: `design/game-pillars.md`, "The setting".
+- The subtlety principle behind the dry season's quiet arrival: `design/game-pillars.md`, "What the game is".
+- How the dry season arrives: `design/weather-and-year.md`, "The dry season's arrival".
 - The pest and pesticide loop (pest swarms eat crops; pesticide harms the birds, and the bellwings too):
-  `design/rimling-bird-bellwing-2026-12-03.md`, and `design/direction.md`, "Pest review, first answers" (to
-  move to that document).
-- The party-mode idea: `design/direction.md`, "Colonist party mode" (to move to `design/backlog.md`).
-- The anthropomorphic-colonist idea: `design/direction.md`, "Anthropomorphic colonist species" (to move to
-  `design/backlog.md`).
-- The colonist look and the earlier calls on colonist models: `design/direction.md`, "Colonist look" and
-  "Colonist models" (to move to `design/art-direction/standing-picks.md`).
+  `design/fauna.md`, "The bellwing, the pest and the new bird", and the plan
+  `design/rimling-bird-bellwing-2026-12-03.md`.
+- The party-mode idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
+- The anthropomorphic-colonist idea: `design/backlog.md`, "Ideas from Wrysk's direction log (not decided)", "The colonists".
+- The colonists' look and models: `design/art-direction/standing-picks.md`, "Colonists".

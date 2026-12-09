@@ -1,7 +1,7 @@
 # Veilhound bonds by scent first: a proposal (2026-12-06)
 
 A proposal only. Nothing here is built, and nothing in it binds until Wrysk chooses. It answers
-Wrysk's direction of 2026-12-06 (design/direction.md, "A Veilhound pup never runs from its own pack;
+Wrysk's direction of 2026-12-06 (design/veilhound.md, "The pack and its odour", "Pups": "A Veilhound pup never runs from its own pack;
 adapt the bond model toward scent"): "scent markers are more important for animals liek wolves,
 although they have memory of interactions too of course. we might want to extend or adapt the
 bonding model rather than making exceptions or workarounds". That is a leaning on the model; the
@@ -84,7 +84,7 @@ unchecked; the group-odour evidence I recall is stronger for badgers and hyenas 
 
 ## 3. Designs
 
-The decided rules any design must carry (design/direction.md): kin remembered for life; a returning
+The decided rules any design must carry (design/veilhound.md, "The pack and its odour", "Kin, grown young and pairing", "Meetings between packs and the chase"): kin remembered for life; a returning
 relative with no pack is taken back; one that belongs to another pack meets the full meeting ladder;
 parents cut grown young off from kills in lean times; no sibling pairing; a pup never runs from its
 own pack; a patrol keeps off other packs' ground unless in real need (already built,

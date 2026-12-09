@@ -7,7 +7,7 @@ decision_refs: []
 # The interface in play
 
 Wrysk's calls on how the game is played through the interface: the top bar, the weather readout, picking and
-the camera, moved from `design/direction.md`. Each is a leaning unless it says otherwise. The look of the
+the camera, moved from `design/archive/direction-2026-12-08.md`. Each is a leaning unless it says otherwise. The look of the
 app's screens is D-0006, in `design/ui/design-language.md`.
 
 - **A top bar shows with every world** (a leaning, Wrysk 2026-12-07), at the top right, whether or not the world
@@ -44,7 +44,6 @@ app's screens is D-0006, in `design/ui/design-language.md`.
 ## Pointers to direction that lives elsewhere
 
 - How the dry season arrives (not announced; rain thins into it, and whether its length is shown once it is
-  plainly under way is not settled): `design/direction.md`, "The dry season is not announced; rain thins into
-  it, on three time scales" (to move to `design/weather-and-year.md`).
+  plainly under way is not settled): `design/weather-and-year.md`, "The dry season's arrival".
 - How far the camera tilts up (to the world's horizon and a little past it, so the sky shows in normal play):
-  `design/direction.md`, "Showing a year pass" (to move to `design/weather-and-year.md`).
+  `design/weather-and-year.md`, "The horizon and how far the world is drawn".

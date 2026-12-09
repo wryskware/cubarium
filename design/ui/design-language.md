@@ -11,7 +11,7 @@ Wrysk's picks from UI rounds 1–3 (2026-10-08/09), for the Godot app's menus: t
 Recorded as D-0006, a living direction: when Wrysk changes something, update this page. The mockups are `round1/`, `round2/` and `round3/index.html`. `round2/godot/` draws the type in Godot.
 
 D-0006 decides the look. The layout picks from round 5 on are Wrysk's direction moved from
-`design/direction.md`: each keeps the strength Wrysk gave it, and a leaning is called one. The calls on play
+`design/archive/direction-2026-12-08.md`: each keeps the strength Wrysk gave it, and a leaning is called one. The calls on play
 (the top bar, the weather readout, picking, the camera) are leanings and live in `design/ui/in-play.md`.
 
 ## Direction

@@ -2,7 +2,7 @@
 //! living in bonded territorial pairs that hunt flying rimlings by day, fall back to fruit, and
 //! carry prey to chicks in a nest (plan `/build/scratch/RIMLING-PLAN/plan.md` §2 "Skewgaze",
 //! design note `design/rimling-bird-bellwing-2026-12-03.md`, the owner's "Pest review" and
-//! "Bonded groups review" in `design/direction.md`).
+//! "Bonded groups review" in `design/fauna.md`, "The new bird, the skewgaze" and "Bonded groups and territory").
 //!
 //! Plainly: ordinary individual animal bodies. Its eggs and chicks live inside the pair's nest
 //! record, one entry per chick ([`crate::nesting::Chick`]), until each fledges as a body (the

@@ -1,5 +1,5 @@
 extends SceneTree
-## No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): fails if any F1–F12 key is
+## No F keys (Wrysk 2026-11-26, design/ui/design-language.md, "Layout notes"): fails if any F1–F12 key is
 ## bound in the app's input map (project.godot plus the shell's actions, main.gd _actions),
 ## in the colony binding tables (ui/colony/colony_bindings.gd) or named as a KEY_F code in
 ## any app script outside tests/.

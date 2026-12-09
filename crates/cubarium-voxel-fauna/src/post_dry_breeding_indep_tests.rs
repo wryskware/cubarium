@@ -1,4 +1,5 @@
-//! ECO-TESTS (independent), **Veilhound breeding follows the dry season** (design/direction.md,
+//! ECO-TESTS (independent), **Veilhound breeding follows the dry season** (design/veilhound.md,
+//! "Breeding and the dry season";
 //! "Veilhound breeding follows the dry season": a pack conceives after a dry season ends, at
 //! most one litter a pack a year). A child of `step`, sharing the predation fixture.
 //!

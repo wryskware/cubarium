@@ -7,7 +7,7 @@ decision_refs: []
 # The Veilhound
 
 The Veilhound is the world's pack hunter. This page is Wrysk's direction for how it lives: its pack, kin, dens,
-litters, hunting and meetings with other packs. It was moved from `design/direction.md`; a leaning, like the rest
+litters, hunting and meetings with other packs. It was moved from `design/archive/direction-2026-12-08.md`; a leaning, like the rest
 of this page. Nothing here is decided by the ledger. Rules marked "the agent's call" were made by an agent on
 Wrysk's standing go ("just do your recommendation", 2026-12-06, and on 2026-12-07 "do the remaining veilhound
 tasks"); none was asked as a question.
@@ -112,6 +112,8 @@ drive their young out: that is tough parenting, not forgetting.
 
 ## Meetings between packs and the chase
 
+- **At a meeting a hound howls first, then displays** (a leaning). Whether it can howl while displaying was asked
+  about, not asked for.
 - **Meetings are decided the wolf way.** Resolve comes from numbers and from old, experienced hounds. Own ground
   does not count. The den and young nearby add resolve, and so does a hound's mouth on the meat (a knob), so that
   whichever hound gets back to a carcass first holds it and the other yields at the display.
@@ -164,8 +166,15 @@ drive their young out: that is tough parenting, not forgetting.
 - **Veilhounds arrive as one pair** on the 512 map, as new ground is settled by a dispersing pair rather than a
   whole pack (the wolf case as remembered, not checked against the reference). Later packs come from their grown
   young leaving. Two packs arriving at once grew fast and ate out the herd (`/build/scratch/ECO-READ/report.md`).
-- **Founders arrive as young adults** just past the age of independence, like a dispersing pair.
-- **Founders ageing out together is accepted**: a pack that raises no young in about 90 world days should end.
+- **About a third of founders arrive old, the rest as young adults** (Wrysk 2026-12-08, replacing "founders
+  arrive as young adults" of 12-05): each founder has a one-in-three chance of arriving aged 60-80 world days of
+  its about 120, maned, counting as an old hound in meetings and dying of old age 40-60 days in; the rest arrive
+  just past the age of independence (20-30 days), like a dispersing pair.
+- **Young founders ageing out together is accepted**: a pack that raises no young in about 90 world days should
+  end.
+- **The mane grows through adulthood in steps** (Wrysk 2026-12-08: "we are supposed to have in-between manes
+  too"): none in adolescence and young adulthood, then the model's mane 0.33, 0.66 and full. A hound is drawn by
+  its age since birth, a founder's included.
 - **A hunter's arrival counts only prey at breeding size** (the agent's call, fixing a rule that counted every
   living body, so a hatch of young prey brought the hounds in far too early).
 
@@ -188,6 +197,4 @@ drive their young out: that is tough parenting, not forgetting.
   groups and territory". For the Veilhound, the marks carrying the individual there are replaced by "Scent marks
   carry the pack's odour" above, calls carrying the individual by "A howl is read by the caller's odour", and
   "relatedness is a preference" for close kin by "Siblings and parent and young never pair".
-- The Veilhound's look and model, and the howl that opens a display at a meeting (howl first, then the display):
-  `design/direction.md`, "Veilhound: a little design rework before the high-detail rigged model" (to move to
-  `design/art-direction/standing-picks.md`). The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.
+- The Veilhound's look, model, rig and clips: `design/art-direction/standing-picks.md`, "The Veilhound". The fur is parked: `design/veilhound-fur-parked-2026-12-07.md`.

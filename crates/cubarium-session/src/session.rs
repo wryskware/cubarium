@@ -3724,6 +3724,8 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
         // CRAFT-SIM: each grill's and workbench's recipe, order, maker and wait.
         crafting: colony::jobs::craft::rows(fauna, &sim.world().view()),
+        // GOAL-LINE: the staged goal shown now.
+        goal: Some(colony::query::goal_row(&state)),
     }))
 }
 

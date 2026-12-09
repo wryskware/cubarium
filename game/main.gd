@@ -371,7 +371,7 @@ func _actions() -> void:
 		InputMap.add_action(a[0])
 		for e in a[1]:
 			InputMap.action_add_event(a[0], e)
-	# No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): drop Godot's own F-key
+	# No F keys (Wrysk 2026-11-26, design/ui/design-language.md, "Layout notes"): drop Godot's own F-key
 	# defaults too (ui_filedialog_refresh's F5), so nothing in the app answers to F1–F12.
 	var f_key := RegEx.create_from_string("^F([1-9]|1[0-2])$")
 	for action in InputMap.get_actions():
@@ -839,7 +839,7 @@ func open_map_editor() -> void:
 
 
 ## Leave the editor for the title (Back to title, Esc, the pad's Start or B). With unsaved map
-## work it asks first, as Quit does (Wrysk 2026-11-30, design/direction.md "Map Editor
+## work it asks first, as Quit does (Wrysk 2026-11-30, design/ui/design-language.md, "Layout notes": "Map Editor
 ## unsaved-changes prompt"); Cancel stays in the editor with everything as it was.
 func leave_map_editor() -> void:
 	if map_editor.ask_unsaved("Leave without saving?", "Leave without saving", close_map_editor):

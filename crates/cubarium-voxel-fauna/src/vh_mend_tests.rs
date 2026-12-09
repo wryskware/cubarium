@@ -1,4 +1,5 @@
-//! **VH-MEND tests** (Wrysk 2026-10-28, "yeah go ahead with C"; design/direction.md, "The pack
+//! **VH-MEND tests** (Wrysk 2026-10-28, "yeah go ahead with C"; design/veilhound.md,
+//! "Hunting and feeding": "The pack
 //! feeds a wounded hound"): a Veilhound lying up with its wound walks home by its route and
 //! lies up at its den whatever its reserve; packmates at the den feed it as they feed pups
 //! (pups first; a lean giver keeps its food); healed it hunts again; and starving

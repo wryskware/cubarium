@@ -659,6 +659,9 @@ pub struct ColonyReply {
     /// CRAFT-SIM: one row per crafting building, built or not (absent: none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crafting: Vec<CraftingRow>,
+    /// GOAL-LINE: the staged goals (absent: an older reply).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalRow>,
 }
 
 /// **CRAFT-SIM: one crafting building in `query("colony")`** (the colony window's contract,
@@ -727,6 +730,23 @@ pub struct BuildingAtReply {
     pub crafting: bool,
     /// It is a store.
     pub store: bool,
+}
+
+/// **GOAL-LINE: the staged goals in `query("colony")`** (`crate::goals`): how many are done in
+/// order, the one shown now by name (`crate::goals::Goal::name`; none once all five are done),
+/// and whether the goals have seen the colony's colonists yet (before the landing nothing is
+/// shown).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GoalRow {
+    pub done: u8,
+    pub current: Option<String>,
+    pub started: bool,
+}
+
+/// [`GoalRow`] of `state`'s goals.
+pub fn goal_row(state: &crate::ColonyState) -> GoalRow {
+    let g = state.goals;
+    GoalRow { done: g.done, current: g.current().map(|c| c.name().to_string()), started: g.started() }
 }
 
 /// **PLAN-LAYER: one plan piece in `query("colony")` and `query("plan")`** (`crate::plan`): its

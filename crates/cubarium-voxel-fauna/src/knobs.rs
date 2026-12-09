@@ -767,7 +767,8 @@ pub struct FoundingConfig {
     /// letting its placement fail (scenario maps, 2026-10-04).
     #[serde(default)]
     pub reference_land_m2: f64,
-    /// **Arrival by capacity** ([`ArrivalConfig`], Wrysk 2026-12-03, `design/direction.md`):
+    /// **Arrival by capacity** ([`ArrivalConfig`], Wrysk 2026-12-03, `design/ecology-balance.md`,
+    /// "Populations and carrying capacity"):
     /// whether the animal lineages are placed at founding or arrive when the level below
     /// can carry their smallest viable group.
     #[serde(default)]

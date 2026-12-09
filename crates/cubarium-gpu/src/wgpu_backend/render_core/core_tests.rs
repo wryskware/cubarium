@@ -2213,6 +2213,9 @@ mod fine_dirs_indep;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// FAR-TESTS: `light.fine_sun` draws the march picture without a traced sun, and agrees with it
+// on a fine model in a wall's shadow under the hardware sun.
+mod far_sun_indep;
 // PICK-GROUND: a pick on a fine model that follows no figure answers the ground under it.
 mod pick_ground;
 // SUN-MAP-OUT-TESTS: the sun's march skipping empty bricks answers what a walk of every cell does.

@@ -164,7 +164,7 @@ mod keys;
 pub mod ecs;
 /// COLONY P1 CONTRACT: the settler colony's knobs (`fauna.settlement.*`).
 pub mod settlement;
-pub use settlement::{BeaconKnobs, CisternKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
+pub use settlement::{BeaconKnobs, CisternKnobs, GoalKnobs, ItemUnits, LandingKnobs, OrderKnobs, PileKnobs, PlanKnobs, ReadyKnobs, SettlementConfig, StationKnobs, ThirstKnobs};
 // ECS-S8a: the serial applies' bodies (lanes).
 pub(crate) mod live;
 // ECS-S9: another crate's state saved with the bodies (the colony's).
@@ -387,7 +387,7 @@ pub use hunt::{FruitlessPatch, HuntMemory, HuntMode, accepts, attack_chance, att
 pub use pose::Pose;
 pub use flight::{flyer_fits_on_face, flyer_sheltered};
 pub use senses::{SavedSenses, Senses, UPDATE_TICKS, source_scan_ticks};
-pub use snapshot::{SCHEMA, exts_apart, read_trailer, trailer};
+pub use snapshot::{READS, SCHEMA, exts_apart, read_trailer, reads, trailer};
 
 /// **A founding mother id** (CONTRACTS, behaviour-AI §11.6): the high bit set over a family's
 /// or a pack's own number. Founders of one family are recorded as sisters, and of one pack as
@@ -5971,6 +5971,11 @@ pub struct FaunaCore {
     /// Not saved: the snapshot's route fields say which of the two a save was written in.
     #[serde(skip)]
     pub(crate) startup: Option<u64>,
+    /// SAVE-103: the lineages the save this layer was loaded from predates, so its arrival
+    /// roster holds no record for them ([`Fauna::added_since_save`]); empty otherwise. Not
+    /// saved: the sim admits them right after the load and clears it.
+    #[serde(skip)]
+    pub(crate) added_since_save: Vec<Founder>,
     /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
     /// deep nodes against a newer water read (one lineage a tick). Saved in the route history.
     #[serde(skip)]
@@ -7817,6 +7822,7 @@ impl FaunaCore {
             route_water: None,
             saved_routes: None,
             startup: Some(0),
+            added_since_save: Vec::new(),
             route_resolved: None,
             open_air: None,
             pack_paths: FxHashMap::default(),
@@ -8112,6 +8118,18 @@ impl FaunaCore {
     /// (`cubarium_voxel_sim::arrival`) advances it, between ticks.
     pub fn arrivals_mut(&mut self) -> &mut arrival::Arrivals {
         &mut self.arrivals
+    }
+
+    /// **SAVE-103**: the lineages the loaded save predates (a schema-103 world has no roster
+    /// record for the rimling and the skewgaze); empty for a layer founded or saved by this
+    /// build. `cubarium_voxel_sim::arrival::admit_added` puts them on the roster.
+    pub fn added_since_save(&self) -> &[Founder] {
+        &self.added_since_save
+    }
+
+    /// Take [`Fauna::added_since_save`], leaving it empty: the admission is done once.
+    pub fn take_added_since_save(&mut self) -> Vec<Founder> {
+        std::mem::take(&mut self.added_since_save)
     }
 
     /// **The rimling's pods** (RS-SEAMS, [`pods::PodField`]).
@@ -9747,7 +9765,7 @@ cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, seed_voids, pack_events, calls, remains, pod_catches]
+    vectors [anchored_aside, seed_voids, pack_events, calls, remains, pod_catches, added_since_save]
     maps [last_call]
     fields [config, larvae, eggs, pods, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent, marks,
