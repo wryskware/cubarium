@@ -333,9 +333,24 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
         warm(sink, f, base, run)?;
         base += 100;
         let mut clock = (0.0, base, None);
-        play(sink, f, &ticks, 0.0, 1.0, TIMING_ACROSS, size, Instant::now(), &mut clock, |_, _| {})?;
+        // Frame by frame: the fine pass's fading instances and layer B's size, logged where
+        // either changes.
+        let mut trace: Vec<String> = Vec::new();
+        let mut frame_no = 0u32;
+        let mut was: Option<(u32, u32, [u32; 8], Option<(u32, u32)>)> = None;
+        let mut watch = |s: &VoxelGpuSink<Offscreen>| {
+            let st = s.fine_stats();
+            let now = (st.map_or(0, |s| s.fading), st.map_or(0, |s| s.style_fading), st.map_or([0; 8], |s| s.per_level), s.layer_b().map(|b| b.1));
+            if was != Some(now) {
+                trace.push(format!("frame {frame_no}: fading {} (style {}), per level {:?}, layer B {:?}", now.0, now.1, now.2, now.3));
+                was = Some(now);
+            }
+            frame_no += 1;
+        };
+        play(sink, f, &ticks, 0.0, 1.0, TIMING_ACROSS, size, Instant::now(), &mut clock, |_, s| watch(s))?;
         let (mut gpu, mut figures, mut faces, mut wall) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         play(sink, f, &ticks, 1.0, 4.0, TIMING_ACROSS, size, Instant::now(), &mut clock, |fr, s| {
+            watch(s);
             if let Some(t) = fr.times {
                 gpu.push(t.frame());
                 figures.push(t.figures);
@@ -352,6 +367,7 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
             gpu.len(), size.0, size.1, pct(&mut gpu.clone(), 0.5), pct(&mut gpu, 0.95), pct(&mut figures, 0.5), pct(&mut wall, 0.5),
             st.map(|s| s.instances), pct(&mut faces, 0.5), st.map(|s| s.model_bytes), sink.fine_buffer_bytes(), sink.device_bytes(), levels(sink, f)
         ));
+        run.note(format!("trace {arm} (60 settling frames, then the timed 240):\n{}", trace.join("\n")));
         // What the device holds, by label, and what changed from the arm before (over 1 MiB).
         if let Some(now) = sink.memory_report() {
             run.note(format!("memory {arm}:\n{}", now.table(12)));

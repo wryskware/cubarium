@@ -1324,6 +1324,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
     }
 
+    /// The animals' layer B after the last frame (captures and logs): the screen pixel its
+    /// texel (0, 0) stood for, its size and its bytes (`None`: no render core or no frame yet).
+    pub fn layer_b(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.core.as_ref().and_then(|(core, _)| core.layer_b())
+    }
+
     /// RS-DRAW: the free camera's last frame's particle pass, the swarms' dots included
     /// (captures and logs; `None`: no render core).
     pub fn particle_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::particles::ParticleStats> {
