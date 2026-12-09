@@ -948,7 +948,7 @@ pub struct Pack {
     pub founder_old_share: f64,
     /// **VH-AGES**: an old founder is at least this many times `independence_age_s` old when it
     /// arrives. 3.0: with the shipped clocks 60 world days of a lifespan whose median is 120,
-    /// maned and old in meetings, with 40 to 60 days left.
+    /// maned, with 40 to 60 days left (old in meetings once past `tactics.old_age`).
     #[serde(default = "pack_founder_old_age_min")]
     pub founder_old_age_min: f64,
     /// **VH-AGES**: ...and at most this many times `independence_age_s`. 4.0: 80 world days.
