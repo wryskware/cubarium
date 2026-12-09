@@ -157,14 +157,16 @@ fn bits(c: [f32; 3]) -> [u32; 3] {
 
 // ------------------------------------------------------------------------------- the switch
 
-/// The switch: a config file that does not name it loads nothing of the colonist (its figure
-/// stays); `colonist_bodies = true` in `[render.fine]` loads both bodies, each a colonist rig
-/// with its own walk and rest. The key is a registered row the dev panel's row writes.
+/// The switch: `colonist_bodies = false` in `[render.fine]` loads nothing of the colonist (its
+/// figure stays); on, which a config file that does not name it is (Wrysk 12-08), loads both
+/// bodies, each a colonist rig with its own walk and rest. The key is a registered row the dev
+/// panel's row writes.
 #[test]
 fn the_switch_off_loads_no_colonist_body_and_on_loads_both() {
     let (man, woman) = shipped_dirs();
-    let off = app_config("");
-    assert!(!off.colonist_bodies, "off unless the file says so");
+    assert!(app_config("").colonist_bodies, "on unless the file says otherwise");
+    let off = app_config("colonist_bodies = false");
+    assert!(!off.colonist_bodies, "off when the file says so");
     assert!(load_rigs(&colonist_only(&off, &man, &woman), VOXEL_M).is_empty(), "off: no colonist rig is loaded");
     assert!(
         off.rig_entries().values().all(|e| !e.dir.starts_with("assets/fine-rigs/colonist") && e.bodies.is_empty()),

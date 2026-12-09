@@ -1942,9 +1942,9 @@ pub struct FineConfig {
     /// Seconds one drift of a landed bellwing's spread vanes takes (`idle`).
     pub bellwing_perch_idle_s: f64,
     /// BODY-DRAW: **colonists drawn as their base bodies** (the man's and the woman's, walking
-    /// and standing: `rigs.colonist`, [`FineRig::colonist`]) on the fine pass. False (the
-    /// default, until Wrysk has seen them): the colonist's figure as before, and its rig is not
-    /// loaded.
+    /// and standing: `rigs.colonist`, [`FineRig::colonist`]) on the fine pass. True (the default
+    /// since Wrysk switched them on, 12-08). False: the colonist's figure as before, and its rig
+    /// is not loaded.
     pub colonist_bodies: bool,
 }
 impl Default for FineConfig {
@@ -1985,7 +1985,7 @@ impl Default for FineConfig {
             bellwing_perch: BellwingPerch::Folded,
             bellwing_perch_fold_s: 0.35,
             bellwing_perch_idle_s: 4.0,
-            colonist_bodies: false,
+            colonist_bodies: true,
         }
     }
 }
@@ -2463,13 +2463,14 @@ mod fine_detail_tests {
         }
     }
 
-    /// BODY-DRAW: the colonists' bodies are in force only with their switch, which is off by
-    /// default and set in the file as `colonist_bodies`.
+    /// BODY-DRAW: the colonists' bodies are in force only with their switch, which is on by
+    /// default (Wrysk 12-08) and set off in the file as `colonist_bodies = false`.
     #[test]
     fn the_colonists_bodies_are_in_force_only_with_their_switch() {
-        assert!(!FineConfig::default().colonist_bodies);
-        assert!(!FineConfig::default().rig_entries().contains_key("colonist"));
-        let on: FineConfig = from_value(Value::Table("colonist_bodies = true".parse::<toml::Table>().unwrap())).unwrap();
+        assert!(FineConfig::default().colonist_bodies);
+        let off: FineConfig = from_value(Value::Table("colonist_bodies = false".parse::<toml::Table>().unwrap())).unwrap();
+        assert!(!off.rig_entries().contains_key("colonist"));
+        let on = FineConfig::default();
         let e = &on.rig_entries()["colonist"];
         assert_eq!((e.dir.as_path(), e.bodies.len()), (std::path::Path::new("assets/fine-rigs/colonist/man"), 1));
     }
