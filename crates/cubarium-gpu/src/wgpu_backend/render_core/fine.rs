@@ -1463,18 +1463,33 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
         models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
         palette.extend(palette_rows(m));
     }
-    ensure!(palette.len() < (1 << 20), "too many fine palette entries");
     let face_bytes = (faces.len() * 8) as u64;
     let pal_bytes = (palette.len() * 32) as u64;
-    let room = room / 8 * 8;
+    // PAL-LIMIT: what fits the arena is the only limit (an entry's first palette row is an
+    // `i32`, a face's colour a 12-bit index past it); a 2^20-row cap here refused a large
+    // world's meadow bricks (1.16 million rows) and the fine pass drew nothing more. The arena
+    // is bound whole, so the device's binding size bounds it, as `grow_arena` does a grown one.
+    let limits = gpu.device.limits();
+    let most = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size) / 8 * 8;
     // FINE-PLANTS-6: the entries' slots, the faces, then the palette rows (the room after them:
     // the faces' and a sixteenth of it for palette rows, as when each had its own buffer).
-    let pal_at = (entry_slots() + faces.len() as u32).next_multiple_of(PAL_ALIGN);
+    let pal_slots = u64::from(entry_slots()) + faces.len() as u64;
+    let pal_slots = pal_slots.next_multiple_of(u64::from(PAL_ALIGN));
+    let used = pal_slots + palette.len() as u64 * u64::from(PAL_ALIGN);
+    ensure!(
+        used * 8 <= most && used <= u64::from(u32::MAX >> 2),
+        "the fine models' faces and palette rows ({} MB) pass the device's largest storage binding ({} MB)",
+        used * 8 >> 20,
+        most >> 20
+    );
+    let (pal_at, used) = (pal_slots as u32, used as u32);
     for m in &mut models {
         m.palette += pal_at / PAL_ALIGN;
     }
-    let used = pal_at + palette.len() as u32 * PAL_ALIGN;
-    let arena = storage(gpu, "core fine arena", u64::from(used) * 8 + room + room / 16 / 32 * 32);
+    // The room for later puts is spare, so it shrinks to what the device binds (a put that
+    // finds none grows the arena or asks for the whole list again).
+    let room = (room / 8 * 8).min((most - u64::from(used) * 8) * 16 / 17 / 8 * 8);
+    let arena = storage(gpu, "core fine arena", (u64::from(used) * 8 + room + room / 16 / 32 * 32).min(most));
     let skin_bytes = (skin.len() * 16) as u64;
     let skin_buf = storage(gpu, "core fine skin", skin_bytes);
     if !skin.is_empty() {

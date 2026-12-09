@@ -2193,6 +2193,8 @@ mod torus_haze;
 
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
+// PAL-LIMIT: a model list whose palettes pass 2^20 rows goes up and draws.
+mod fine_pal_limit;
 
 // FINE-PREP: the fine pass's frame kept while nothing it is made from changes.
 mod fine_prep;
