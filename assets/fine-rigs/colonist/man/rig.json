@@ -1,15 +1,15 @@
 {
   "format": "FRIG1",
   "units": "m",
-  "length_m": 0.171875,
+  "length_m": 0.203125,
   "vertex_stride": 32,
   "voxel_m": 0.00390625,
   "per_world": 32,
   "levels": 6,
   "box_voxels": [
-    44,
+    52,
     256,
-    100
+    112
   ],
   "bones": [
     {
@@ -223,8 +223,8 @@
   "meshes": [
     {
       "name": "colonist-man-surface",
-      "vertices": 185807,
-      "triangles": 116268,
+      "vertices": 202532,
+      "triangles": 172772,
       "file": "colonist-man-surface.bin"
     }
   ],

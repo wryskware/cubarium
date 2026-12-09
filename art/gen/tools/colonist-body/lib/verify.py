@@ -103,6 +103,17 @@ def verify(build):
                 phase=(times[:-1]/times[-1]+si*.5)%1
                 support=phase<.54-1/(len(times)-1)
                 assert np.allclose(v[support,si],[-1,0,0],atol=4e-5)
+    # The clothes (skin-palette.json `clothes`) and every other kept colour keep their colour in every tone: none is a
+    # skin key, nor shares a key's game palette bin (the game swaps colours by bin), and skin.json lists them as kept.
+    pal=json.loads((Path(__file__).resolve().parents[1]/'skin-palette.json').read_text())
+    sk=json.loads((WORK/f'skin-{build}.json').read_text())
+    binof=lambda h:tuple(((int(h[i:i+2],16)>>2)<<2)+2 for i in (0,2,4))
+    keys={binof(k) for k in sk['drawn']}
+    clothes=pal['clothes']['colours']
+    assert set(clothes)<=set(sk['kept']['colours']),'a garment colour not kept in skin.json'
+    for c in sk['kept']['colours']:
+        assert c not in sk['drawn'] and binof(c) not in keys,f'{build}: kept colour {c} ({"a garment" if c in clothes else "not clothes"}) shares a skin key\'s palette bin'
+    print(build,'garment colours',len(clothes),'clear of the',len(keys),'skin keys\' bins')
     print(build,'bind W/D/H',g.shape[::-1][0],g.shape[0],g.shape[1],'height',int(lo[1]+np.flatnonzero(occ.any((0,2))).max()+1),'cells (to the crown)','occupied',occ.sum(),'loose hair',int(loose.sum()),'surface',(occ&~inner).sum(),
           'paint',np.sum(g==3),'faces',seen.sum(),'measured stance 1.000 m/s')
 if __name__=='__main__':

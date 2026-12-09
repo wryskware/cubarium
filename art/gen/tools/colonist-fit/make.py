@@ -1,8 +1,8 @@
 """Stage 2: the garments made on the man, lifted, generated onto every test body, hand-fitted on the woman and the
 heavy body, stacked, and measured.
 
-  python make.py RUN
-Reads RUN/bodies/<name>.npz (bodies.py). Writes:
+  python make.py RUN [BODY ...]
+BODY: the bodies to generate onto (TARGETS by default; the man always, as the made-on body). Reads RUN/bodies/<name>.npz (bodies.py). Writes:
   RUN/pieces/{shirt,trousers,coat}.fvx, palette.json, garments.json   the garments as made on the man (the pieces)
   RUN/gen/<body>/<garment>.fvx                                       generated onto each body
   RUN/hand/<body>/<garment>.fvx                                      made directly on the woman and the heavy body
@@ -23,7 +23,15 @@ import fvx
 
 RUN = Path(sys.argv[1]).resolve()
 TARGETS = ['man', 'woman', 'man-092', 'man-108', 'woman-092', 'woman-108', 'heavy']
-HAND = ['man', 'woman', 'heavy']
+if sys.argv[2:]:
+    assert set(sys.argv[2:]) <= set(TARGETS), f'unknown bodies {set(sys.argv[2:]) - set(TARGETS)}'
+    TARGETS = ['man'] + [n for n in TARGETS if n in sys.argv[2:] and n != 'man']
+HAND = [n for n in ['man', 'woman', 'heavy'] if n in TARGETS]
+# The clothes keep their colours in every skin tone: the body tool keeps skin keys out of their palette bins by its
+# list of them, which must be these.
+_SKIN = json.loads((HERE.parent / 'colonist-body' / 'skin-palette.json').read_text())
+assert sorted(_SKIN['clothes']['colours']) == sorted(D.PALETTE.values()), \
+    'colonist-body/skin-palette.json "clothes" is not lib/design.py PALETTE'
 
 
 def to_fvx(path, body, cells):

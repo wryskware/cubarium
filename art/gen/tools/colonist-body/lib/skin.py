@@ -94,8 +94,10 @@ def paint(g, b, lo, names, joints, pal, heads):
     drawn = [t['name'] for t in tones].index(pal['drawn'])
     rgb = lambda h: np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)])
     kept = heads['kept_colours']
-    # No key shares a game palette bin with a colour every tone keeps (the game would swap it too).
-    used = {tuple(int(v) for v in bins(rgb(c))) for c in [pal['underwear']] + kept}
+    # No key shares a game palette bin with a colour every tone keeps (the game would swap it too): the
+    # undergarments', the head's features and hair, and the clothes every colonist wears (`pal['clothes']`).
+    clothes = pal['clothes']['colours']
+    used = {tuple(int(v) for v in bins(rgb(c))) for c in [pal['underwear']] + kept + clothes}
     keys = []
     # Most voxels first, so the common classes keep their drawn colour.
     count = np.bincount(cls.ravel(), minlength=len(classes))
@@ -127,8 +129,8 @@ def paint(g, b, lo, names, joints, pal, heads):
                about='Skin tones: each colonist is drawn in one tone, every key colour (drawn) replaced by its class\'s colour in that tone.',
                tones_from='SKIN-TONE option C (art/gen/tools/colonist-body/skin-palette.json)',
                drawn=hexes,
-               kept=dict(about='Drawn the same in every tone: the undergarments, and the head\'s features (eyes, brows, mouth) and hair.',
-                         colours=[pal['underwear']] + kept),
+               kept=dict(about='Drawn the same in every tone: the undergarments, the head\'s features (eyes, brows, mouth) and hair, and the clothes.',
+                         colours=[pal['underwear']] + kept + clothes),
                tones=[dict(name=t['name'], base=t['hex'], colours=['%02x%02x%02x' % tuple(int(v) for v in classes[c, k]) for c in range(len(classes))])
                       for k, t in enumerate(tones)])
     moved = sum(1 for c in range(len(classes)) if keys[c] != tuple(int(v) for v in classes[c, drawn]))
