@@ -467,6 +467,13 @@ impl WorldRenderer {
         }
     }
 
+    /// DRONE-FEEL: the eye's height above the ground straight under it, voxels (above the
+    /// world's floor with no map yet; 0 with no framed camera). The drone flies faster higher up.
+    #[func]
+    fn free_drone_height(&self) -> f64 {
+        self.hosted.as_ref().map_or(0.0, |h| f64::from(h.free_drone_height()))
+    }
+
     /// ORBIT-PIVOT: the orbit drag is let go.
     #[func]
     fn free_orbit_end(&self) {

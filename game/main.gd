@@ -1050,6 +1050,7 @@ func _sync_top_bar() -> void:
 	if want and not top_bar.visible:
 		top_bar.sync()
 	top_bar.visible = want
+	top_bar.view = world_view
 	top_bar.right_inset = DevPanel.WIDTH + DevPanel.EDGE if dev_panel.visible and dev_panel.dock == "right" else 0.0
 
 

@@ -125,11 +125,25 @@ const FREE_EDGE_PX := 6.0
 const DRONE_KEY := KEY_V
 ## DRONE: flying speed, voxels a second: the start, the wheel's step per notch, the limits,
 ## and what Shift multiplies it by.
-const DRONE_SPEED_START := 24.0
+const DRONE_SPEED_START := 48.0
 const DRONE_SPEED_STEP := 1.25
 const DRONE_SPEED_MIN := 2.0
 const DRONE_SPEED_MAX := 800.0
 const DRONE_BOOST := 4.0
+## DRONE-FEEL (Wrysk 2026-12-09: "it moves way too slowly ... when its high up we're gonna want
+## to move it fast"): the speed is the wheel's base times the eye's height above the ground under
+## it over DRONE_HEIGHT_UNIT voxels, held to 1..DRONE_HEIGHT_MAX (slow and fine near the ground,
+## fast high up); times a hold ramp from 1 to DRONE_RAMP_MAX over DRONE_RAMP_S of any move key
+## held; times DRONE_BOOST with Shift; never over DRONE_SPEED_CAP voxels a second.
+const DRONE_HEIGHT_UNIT := 24.0
+const DRONE_HEIGHT_MAX := 8.0
+const DRONE_RAMP_MAX := 3.0
+const DRONE_RAMP_S := 1.5
+const DRONE_SPEED_CAP := 2000.0
+## DRONE-FEEL: the velocity eases toward the keys' (exponentially, these time constants, s):
+## about 95 % of the way in 0.25 s building up, in 0.12 s stopping. A tap is a small nudge.
+const DRONE_EASE_UP_S := 0.083
+const DRONE_EASE_STOP_S := 0.04
 ## A plain map-editor overview, steered through the normal free-camera controls.
 const MAP_YAW := 45.0
 const MAP_PITCH := 45.0
@@ -236,6 +250,10 @@ var camera_locked := false
 ## DRONE: whether the free camera is flown like a drone ([constant DRONE_KEY]).
 var drone := false
 var drone_speed := DRONE_SPEED_START
+## DRONE-FEEL: the eye's eased velocity (voxels a second: right, up, forward) and how long a move
+## key has been held (the hold ramp; 0 when none is).
+var drone_velocity := Vector3.ZERO
+var _drone_held_s := 0.0
 ## DRONE: where a look drag was pressed: the pointer comes back there when it is let go.
 var _drone_look_at := Vector2(-1, -1)
 var _orbiting := false
@@ -349,6 +367,8 @@ var _ease_s := PAN_EASE_S
 var _dragging := false
 var _drag_moved := false
 var _press_at := Vector2.ZERO
+## DRONE-FEEL: whether the left drag under way pans the free camera (not one begun flying).
+var _drag_pans := false
 var _mouse := Vector2(-1, -1)
 ## The newest frame as an Image: the CPU path's, or read back from the GPU texture on demand
 ## ([method frame_image]).
@@ -777,6 +797,7 @@ func show_view(view: Dictionary) -> void:
 func reset_framing() -> void:
 	_map_pending = not _map_info.is_empty()
 	drone = false
+	drone_velocity = Vector3.ZERO
 	if free_camera and renderer != null:
 		renderer.free_reset()
 	stop_follow()
@@ -1195,6 +1216,8 @@ func set_drone(on: bool) -> bool:
 	if not renderer.free_set_drone(on):
 		return false
 	drone = on
+	drone_velocity = Vector3.ZERO
+	_drone_held_s = 0.0
 	if on:
 		stop_follow()
 	return true
@@ -2021,8 +2044,10 @@ func _free_gui_input(event: InputEvent) -> void:
 			_dragging = true
 			_drag_moved = false
 			_press_at = event.position
-			# CAM: a drag holds the surface under the press under the cursor.
-			if renderer.has_method("free_pan_begin"):
+			# CAM: a drag holds the surface under the press under the cursor. DRONE-FEEL: not
+			# flying: a left drag never pans the drone (a click still picks).
+			_drag_pans = not drone
+			if _drag_pans and renderer.has_method("free_pan_begin"):
 				renderer.free_pan_begin(_picture_delta(event.position))
 		else:
 			if _dragging and not _drag_moved:
@@ -2030,9 +2055,10 @@ func _free_gui_input(event: InputEvent) -> void:
 				animal_clicked.emit(hovered)
 				var d: Dictionary = renderer.free_pick()
 				cell_clicked.emit(d.get("cell", Vector3i(-1, -1, -1)))
-			if _dragging and renderer.has_method("free_pan_end"):
+			if _dragging and _drag_pans and renderer.has_method("free_pan_end"):
 				renderer.free_pan_end()
 			_dragging = false
+			_drag_pans = false
 		accept_event()
 	elif event is InputEventMouseMotion:
 		_mouse = event.position
@@ -2049,8 +2075,9 @@ func _free_gui_input(event: InputEvent) -> void:
 			var first: bool = not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX
 			if first:
 				_drag_moved = true
-				stop_follow()
-			if not _drag_moved:
+				if _drag_pans:
+					stop_follow()
+			if not _drag_moved or not _drag_pans:
 				pass
 			elif renderer.has_method("free_pan_to"):
 				# CAM: the point pressed on goes under the cursor (the cursor's picture point, so
@@ -2158,6 +2185,7 @@ func _free_input_pan(delta: float) -> void:
 	if drone and renderer.has_method("free_drone") and not renderer.free_drone():
 		# A camera framed afresh (a new world) orbits again.
 		drone = false
+		drone_velocity = Vector3.ZERO
 		_end_orbit()
 	if drone:
 		_drone_fly(delta)
@@ -2220,9 +2248,18 @@ func _drone_fly(delta: float) -> void:
 	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	if stick.length() > STICK_DEADZONE:
 		dir += Vector3(stick.x, 0.0, -stick.y)
+	dir = dir.limit_length(1.0)
+	# DRONE-FEEL: the speed from the base, the height above the ground, the hold and Shift.
+	_drone_held_s = _drone_held_s + delta if dir != Vector3.ZERO else 0.0
+	var target := Vector3.ZERO
 	if dir != Vector3.ZERO:
-		var step := drone_speed * delta * (DRONE_BOOST if Input.is_key_pressed(KEY_SHIFT) else 1.0)
-		var d := dir.limit_length(1.0) * step
+		target = dir * drone_target_speed(Input.is_key_pressed(KEY_SHIFT))
+	var tau := DRONE_EASE_UP_S if dir != Vector3.ZERO else DRONE_EASE_STOP_S
+	drone_velocity += (target - drone_velocity) * (1.0 - exp(-delta / tau))
+	if dir == Vector3.ZERO and drone_velocity.length() < 0.05:
+		drone_velocity = Vector3.ZERO
+	if drone_velocity != Vector3.ZERO:
+		var d := drone_velocity * delta
 		renderer.free_fly(d.x, d.y, d.z)
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
@@ -2231,6 +2268,18 @@ func _drone_fly(delta: float) -> void:
 		turn += 1.0
 	if turn != 0.0:
 		renderer.free_orbit(turn * FREE_TURN_PER_S * delta, 0.0)
+
+
+## DRONE-FEEL: the speed the held keys fly at now, voxels a second: the wheel's base, times the
+## height factor (the eye's height above the ground under it), times the hold ramp, times
+## DRONE_BOOST when `boost`, capped at DRONE_SPEED_CAP.
+func drone_target_speed(boost: bool) -> float:
+	var height := 0.0
+	if renderer != null and renderer.has_method("free_drone_height"):
+		height = float(renderer.free_drone_height())
+	var high := clampf(height / DRONE_HEIGHT_UNIT, 1.0, DRONE_HEIGHT_MAX)
+	var ramp := 1.0 + (DRONE_RAMP_MAX - 1.0) * clampf(_drone_held_s / DRONE_RAMP_S, 0.0, 1.0)
+	return minf(drone_speed * high * ramp * (DRONE_BOOST if boost else 1.0), DRONE_SPEED_CAP)
 
 
 ## Pan by a scripted amount (view widths round the ring, view heights down), eased: the dev
