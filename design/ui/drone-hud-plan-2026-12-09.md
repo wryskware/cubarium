@@ -115,8 +115,15 @@ play without a new look.
 5. The waking: its place in the flow, what is named, the wording.
 6. Whether the system has a voice after the opening.
 
-## First step, on Wrysk's go
+## Round 8 (2026-12-09): the mock-ups, made on Wrysk's go
 
-UI round 8, `design/ui/round8-drone-hud/`: an HTML page in round 5's parts over a headless drone-view capture
-(`game/tests/drone_cam_shots.gd` takes them). Three layouts of stage 1, each at rest and busy, and the waking as
-a second page. No game code before the picks.
+`design/ui/round8-drone-hud/index.html` (its README lists the switches, the sample values and what was drawn as
+the plainest reading). Sheets, not in git: `art/gen/runs/ui-round8-2026-12-09/`. Nothing is picked yet.
+
+- Drone view, stage 1: A corner mark, B system strip, C viewfinder, each at rest and busy, over drone-view frames
+  of World 6 kept.
+- The picked animal: T1 a pinned tag, T2 today's animal panel.
+- The waking: W1 over the dimmed world, W2 a boot screen first. The three system lines before Wrysk's line are a
+  placeholder.
+- Found while drawing, for the build: the key hints need two rows; a mark round an animal larger than the clear
+  screen runs behind the frames; white brackets read weakly over bright cyan ground.
