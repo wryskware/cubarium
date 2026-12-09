@@ -48,8 +48,9 @@ SHEET_COLOURS = {
     "bloomcrown": {"bark": ("#2E035F", "#5C1EAF"), "leaf": ("#8B0251", "#FD48D1"),
                    "violet": ("#2E035F", "#5C1EAF"), "p0": ("#5D55C2", "#8582F3"),
                    "p2": ("#8B0251", "#FD48D1"), "p1": ("#FED9F2", "#FED9F2"), "ripe": "#FEAC42"},
-    "lanternberry": {"bark": ("#2E0944", "#4E178C"), "leaf": ("#013793", "#18ADFC"),
-                     "violet": ("#2E0944", "#4E178C"), "p1": ("#013793", "#18ADFC"), "ripe": "#FDA243"},
+    "lanternberry": {"bark": ("#481382", "#5A229D"), "leaf": ("#098AF6", "#18BDFF"),
+                     "violet": ("#481382", "#5A229D"), "p1": ("#098AF6", "#18BDFF"), "plum": ("#300740", "#390A49"),
+                     "ripe": "#FDCA79"},
     "siphonreed": {"leaf": ("#014B74", "#23A6BC"), "p1": ("#014B74", "#23A6BC"),
                    "lilac": ("#57C5C9", "#A5EED3"), "p2": ("#EB2189", "#FD4FB6")},
     "springturf": {"leaf": ("#037B7E", "#48F5BE"), "p2": ("#037B7E", "#48F5BE"),
@@ -62,7 +63,7 @@ SHEET_COLOURS = {
                   "p2": ("#4594F0", "#75F1F8"), "teal": ("#75F1F8", "#75F1F8")},
     "glowcap": {"bark": ("#554199", "#35256D"), "leaf": ("#4426A1", "#764BD7"),
                 "detritus": ("#554199", "#35256D"), "violet": ("#4426A1", "#764BD7"),
-                "p0": ("#291654", "#291654"), "lilac": ("#B078EF", "#B078EF"),
+                "p0": ("#291654", "#291654"), "lilac": ("#C697EC", "#DAADFB"),
                 "magenta": ("#F607FC", "#F607FC"), "p2": ("#2FB0E2", "#3FF9FC")},
 }
 

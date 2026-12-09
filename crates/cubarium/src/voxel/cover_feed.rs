@@ -631,7 +631,7 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     {
         model.levels.push(lv);
     } else {
-        model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+        model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
     }
     moss_crown_colours(&mut model);
     for (k, level) in model.levels.iter_mut().enumerate().skip(1) {

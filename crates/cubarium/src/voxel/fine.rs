@@ -1175,6 +1175,114 @@ mod tests {
         }
     }
 
+    /// Every vertex of the rig's finest mesh posed by `rows` (its weights blended): world
+    /// voxels from the rig's origin, in the rig's frame.
+    fn skinned(l: &super::LoadedRig, rows: &[cubarium_gpu::frig::Rows]) -> Vec<[f32; 3]> {
+        let mesh = &l.rig.meshes[0];
+        mesh.positions.iter().enumerate().map(|(v, p)| {
+            let p = p.map(|x| x / 0.125);
+            let mut q = [0.0f32; 3];
+            for i in 0..4 {
+                let w = f32::from(mesh.weights[v][i]) / 255.0;
+                if w > 0.0 {
+                    let r = &rows[usize::from(mesh.joints[v][i])];
+                    for k in 0..3 {
+                        q[k] += w * (r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + r[k][3]);
+                    }
+                }
+            }
+            q
+        }).collect()
+    }
+
+    /// BELLWING-WALL (Wrysk 2026-12-08: "turn the bell so its lip rests against the wall, like
+    /// a moth on a tree trunk"), on the bellwing's own rig, `folded` and `idle`, on each of the
+    /// four sides of a wall and at four headings, through the landing and a whole landed loop:
+    /// - landed, the bell's crown points straight out of the wall (its own up within 3 degrees
+    ///   of the face's outward normal), so its lip's normal points into the face;
+    /// - no vertex of the body is inside the wall (past the face's plane by more than 1e-3
+    ///   voxels), and the lip lies on the face (the body's nearest point within a finest
+    ///   voxel, 1/64, of the plane);
+    /// - the bell sits on the face it clings to: no part of the body below that face's row
+    ///   (BELLWING-WALL-FIX), its axis within the row;
+    /// - the landing turns it there with no jump (no frame moves a row more than three times
+    ///   its even share of the way over the fold time), and taking off it is the flying body
+    ///   again, frame for frame as one that never landed;
+    /// - a body landed on the ground beside it in the same driver is posed as one in a driver
+    ///   with no wall at all.
+    #[test]
+    fn a_bellwing_on_a_wall_lays_its_lip_on_the_face() {
+        use super::super::BellwingPerch as P;
+        use cubarium_gpu::fine_pose::{Cling, PoseDriver, Seen, States};
+        let fine = 1.0 / 64.0;
+        let (pos, base) = ([10.3f32, 4.6f32], 3.2f32);
+        for perch in [P::Folded, P::Idle] {
+            let l = perched_rig(perch);
+            for into in [[1i8, 0i8], [-1, 0], [0, 1], [0, -1]] {
+                for heading in [0.0f32, 0.7, 2.0, -2.5] {
+                    let cell = [
+                        (pos[0].floor() as i32 + i32::from(into[0])) as u32,
+                        3,
+                        (pos[1].floor() as i32 + i32::from(into[1])) as u32,
+                    ];
+                    let cling = Cling { cell, into, heading, base_m: base * 0.125 };
+                    let (ix, iz) = (f32::from(into[0]), f32::from(into[1]));
+                    // The face's plane along its axis and the body's coordinate there.
+                    let plane = if ix != 0.0 { if ix > 0.0 { cell[0] as f32 } else { cell[0] as f32 + 1.0 } } else if iz > 0.0 { cell[2] as f32 } else { cell[2] as f32 + 1.0 };
+                    let (sh, ch) = heading.sin_cos();
+                    let world = |q: [f32; 3]| [pos[0] + q[0] * sh - q[2] * ch, base + q[1], pos[1] + q[0] * ch + q[2] * sh];
+                    let depth = |w: [f32; 3]| if ix != 0.0 { ix * (w[0] - plane) } else { iz * (w[2] - plane) };
+                    let mut d = PoseDriver::with_clips(&l.rig, 0.125, [Some(160.0), None], &l.clips);
+                    let mut plain = PoseDriver::with_clips(&l.rig, 0.125, [Some(160.0), None], &l.clips);
+                    let mut now = 0.0;
+                    let mut frame = |d: &mut PoseDriver, plain: &mut PoseDriver, air: bool| {
+                        now += 1.0 / 60.0;
+                        let seen = [Seen { id: 7, pos, eating: false }, Seen { id: 8, pos: [pos[0] + 6.0, pos[1]], eating: false }];
+                        let flying: std::collections::HashSet<u64> = if air { [7, 8].into() } else { Default::default() };
+                        let states = States { flying: flying.clone(), clinging: if air { Default::default() } else { [(7, cling)].into() }, ..States::default() };
+                        d.step_states(now, &seen, &states, &PERCH_LOOK);
+                        plain.step_states(now, &seen, &States { flying, ..States::default() }, &PERCH_LOOK);
+                        let (a, b) = (d.rows(7, &PERCH_LOOK).unwrap(), d.rows(8, &PERCH_LOOK).unwrap());
+                        assert_eq!(b, plain.rows(8, &PERCH_LOOK).unwrap(), "the body on the ground beside it");
+                        (a, plain.rows(7, &PERCH_LOOK).unwrap())
+                    };
+                    let mut rows: Vec<_> = (0..45).map(|_| frame(&mut d, &mut plain, true).0).collect();
+                    // The landing (0.4 s) and its fade, then the idle's whole loop (2 s).
+                    let landed: Vec<_> = (0..60 + 121).map(|_| frame(&mut d, &mut plain, false).0).collect();
+                    let way = rows.iter().map(|r| row_gap(r, &landed[59])).fold(0.0, f32::max);
+                    rows.extend(landed.iter().cloned());
+                    let worst = rows.windows(2).map(|w| row_gap(&w[0], &w[1])).fold(0.0, f32::max);
+                    let share = way * (1.0 / 60.0) / 0.4;
+                    let what = format!("{} into {into:?} heading {heading}", perch.name());
+                    assert!(worst <= 3.0 * share, "{what}: a frame moved {worst}, its even share {share}");
+                    for (f, r) in landed.iter().enumerate().skip(30).step_by(10) {
+                        let b = &r[0];
+                        let up = world([b[0][1], b[1][1], b[2][1]]);
+                        let up = [up[0] - pos[0], up[1] - base, up[2] - pos[1]];
+                        let out = -(up[0] * ix + up[2] * iz) / (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt();
+                        assert!(out >= 3f32.to_radians().cos(), "{what} frame {f}: the crown is {:.1} degrees off the face's normal", out.clamp(-1.0, 1.0).acos().to_degrees());
+                        let pts: Vec<[f32; 3]> = skinned(&l, r).into_iter().map(world).collect();
+                        let deepest = pts.iter().map(|&w| depth(w)).fold(f32::NEG_INFINITY, f32::max);
+                        assert!(deepest <= 1e-3, "{what} frame {f}: a vertex {deepest} voxels inside the wall");
+                        assert!(deepest >= -fine, "{what} frame {f}: the nearest point {deepest} voxels off the face");
+                        // BELLWING-WALL-FIX: nothing below the floor of the face's row, and the
+                        // bell's axis no higher than the landed body's reach needs (a folded
+                        // body's vanes reach past half a voxel, so the bell may stand a little
+                        // above its row's top).
+                        let lo = pts.iter().map(|w| w[1]).fold(f32::INFINITY, f32::min);
+                        assert!(lo >= cell[1] as f32 - 1e-3, "{what} frame {f}: a vertex at y {lo:.3}, below the face's row {}", cell[1]);
+                        let axis = base + b[1][3];
+                        assert!(axis <= cell[1] as f32 + 1.0, "{what} frame {f}: the bell's axis at y {axis:.3}, above the face's row {}", cell[1]);
+                    }
+                    // Taking off: once the landing has run back and its fade is done, the
+                    // flying body again.
+                    let off: Vec<_> = (0..90).map(|_| frame(&mut d, &mut plain, true)).collect();
+                    assert!(off[60..].iter().all(|(a, b)| row_gap(a, b) < 1e-5), "{what}: flying again, as one that never landed");
+                }
+            }
+        }
+    }
+
     /// BELLWING-PERCH: a rig built before the landed looks (no `perch`, `settle` or `idle`
     /// clip) loads under `hover` and is refused by name under the other two; other species'
     /// rigs are not asked for the clips.

@@ -242,6 +242,7 @@ fn main() -> anyhow::Result<()> {
         beacons: Vec::new(),
         plan: Vec::new(),
         piles: Vec::new(),
+        crafting: Vec::new(),
         // GOAL-LINE: absent here; the HUD's goal tests write their own replies.
         goal: None,
     };

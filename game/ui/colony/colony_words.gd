@@ -190,6 +190,7 @@ const TOOLS := {
 	"plan_view": "Plan view",
 	"build": "Build",
 	"beacon": "Beacon",
+	"crafting": "Crafting",
 }
 ## GOAL-LINE: the goal line's chrome label and the five staged goals, by the sim's names
 ## (Wrysk 2026-12-08, wording S: short, no full stops).
@@ -361,6 +362,84 @@ const BUILDINGS := {
 	"latrine": "Latrine",
 	"workbench": "Workbench",
 	"dirt_pile": "Dirt pile",
+	"grill": "Grill",
+}
+## COLONY-WINDOW: the colony window (ui/colony/colony_window.gd), the centre-screen window with
+## the Crafting and Inventory tabs. Round 7's words (design/ui/round7-crafting/, option C, both
+## order modes); the rest are interim, for Wrysk to rewrite.
+const WINDOW := {
+	"tab_crafting": "Crafting",
+	"tab_inventory": "Inventory",
+	"note_crafting": "every crafting building",
+	"note_inventory": "every store",
+	"close": "Close",
+	"name": "{name} #{id}",
+	"not_built": "not built yet",
+	"none_crafting": "No crafting buildings yet.",
+	"none_stores": "No stores yet.",
+	# The picked building's panel.
+	"recipes": "Recipes",
+	"minutes": "{n} min",
+	"make": "Make",
+	"order": "Order",
+	"keep": "Keep",
+	"in_store": "in the store",
+	"queue": "Queue",
+	"store": "Store",
+	"cancel": "Cancel",
+	"nothing": "Nothing ordered.",
+	"ordered": "Ordered {count} · made {made}",
+	"making": "Making {item} {n} · {who}",
+	"waiting": "Waiting · {why}",
+	"all_made": "All {count} made.",
+	"carried": "They are carried to the store.",
+	"have": "{have} in the store · making {more} more",
+	"kept": "{count} {items} in the store.",
+	"kept_more": "More are made when it has fewer.",
+	# The crafting list's status lines.
+	"st_nothing": "nothing ordered",
+	"st_made": "{made} {items} of {count} made",
+	"st_all": "all {count} made",
+	"st_kept": "{count} in the store",
+	"st_more": "making {more} more",
+	"st_waiting": "waiting · {why}",
+	# The Inventory tab.
+	"overview": "Overview",
+	"overview_status": "{stores} stores · {held} held",
+	"overview_status_one": "1 store · {held} held",
+	"store_name": "Store #{id}",
+	"store_status": "{held} of {capacity} held",
+	"holds": "Holds",
+	"empty": "Nothing held.",
+	"loose": "With {n} lying loose outside the stores.",
+}
+## COLONY-WINDOW: why a crafting building waits (its row's `waiting`), round 7's words.
+const CRAFT_WAITING := {
+	"no_meat": "no raw meat in the store",
+	"no_wood": "no wood in the store",
+	"no_water": "no water in the cistern",
+	"no_stone": "no stone in the store",
+	"nobody_free": "nobody is free",
+	"store_full": "the store is full",
+}
+## COLONY-WINDOW: a recipe by its key: its name, one, many.
+const RECIPES := {
+	"meal": ["Meal", "meal", "meals"],
+	"spear": ["Spear", "spear", "spears"],
+}
+## COLONY-WINDOW: an item's name by the colony's (`Item::name()`); any other reads capitalised.
+## Round 7 calls the meat lot raw meat.
+const ITEMS := {
+	"meat": "Raw meat",
+	"scrap metal": "Scrap metal",
+}
+## COLONY-WINDOW: a recipe input's unit after its amount: [one, many] ("" for a plain count).
+const UNITS := {
+	"item": ["", ""],
+	"l": [" L", " L"],
+	"cell": [" cell", " cells"],
+	"sheet": [" sheet", " sheets"],
+	"piece": [" piece", " pieces"],
 }
 ## A beacon's Until, by job: what it stores and how a finished order reads.
 const UNTIL := {

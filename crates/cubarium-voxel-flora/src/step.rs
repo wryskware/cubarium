@@ -6272,6 +6272,15 @@ pub struct Gates {
     /// The site is natural ground, not a built wall or door ([`built_site`]): nothing
     /// establishes on a built cell (colony P1, MAT-BUILT).
     pub ground_ok: bool,
+    /// The share of the root box's cells that are soil: `soil_voxels` over the whole box,
+    /// `rooting_depth` × (2 · `rooting_radius` + 1)² cells, so a cell past the floor or a
+    /// wall counts as not soil, as rock would. Read only for a species with a thin-soil gate
+    /// (`establish_soil_share_max` below 1); zero, unread, for every other, and for a
+    /// species with no root box.
+    pub soil_share: f64,
+    /// `soil_share <= establish_soil_share_max` — and **always true** at the default
+    /// 1.0, which is no thin-soil gate.
+    pub soil_ok: bool,
 }
 
 impl Gates {
@@ -6291,6 +6300,7 @@ impl Gates {
             && self.substrate_ok
             && self.standing_ok
             && self.ground_ok
+            && self.soil_ok
     }
 }
 
@@ -6355,6 +6365,15 @@ pub fn establishment_gates_with_sky(
     } else {
         0.0
     };
+    // The thin-soil gate's reading: counted only for a species that sets the gate, zero
+    // (and unread) for every other.
+    let soil_share = if sc.establish_soil_share_max < 1.0 {
+        let side = f64::from(2 * sc.rooting_radius + 1);
+        let cells = f64::from(sc.rooting_depth) * side * side;
+        if cells > 0.0 { box_.len() as f64 / cells } else { 0.0 }
+    } else {
+        0.0
+    };
     Gates {
         soil_voxels: box_.len(),
         mean_water,
@@ -6385,6 +6404,8 @@ pub fn establishment_gates_with_sky(
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
         ground_ok: !built_site(view, site),
+        soil_share,
+        soil_ok: sc.establish_soil_share_max >= 1.0 || soil_share <= sc.establish_soil_share_max,
     }
 }
 

@@ -1,0 +1,176 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ui/colony/colony_window.gd" id="1_window"]
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="2_theme"]
+[ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="3_button"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="4_label"]
+
+[sub_resource type="ButtonGroup" id="ButtonGroup_tabs"]
+
+[node name="ColonyWindow" type="Control"]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme = ExtResource("2_theme")
+script = ExtResource("1_window")
+
+[node name="Frame" type="PanelContainer" parent="."]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -460.0
+offset_top = -320.0
+offset_right = 460.0
+offset_bottom = 320.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_type_variation = &"BracketFrame"
+
+[node name="Margin" type="MarginContainer" parent="Frame"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 22
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 22
+theme_override_constants/margin_bottom = 22
+
+[node name="Box" type="VBoxContainer" parent="Frame/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Head" type="HBoxContainer" parent="Frame/Margin/Box"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 18
+
+[node name="Tabs" type="HBoxContainer" parent="Frame/Margin/Box/Head"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"TabStrip"
+
+[node name="Crafting" type="BaseButton" parent="Frame/Margin/Box/Head/Tabs"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"Tab"
+toggle_mode = true
+action_mode = 0
+button_group = SubResource("ButtonGroup_tabs")
+script = ExtResource("3_button")
+button_pressed = true
+
+[node name="Label" type="Label" parent="Frame/Margin/Box/Head/Tabs/Crafting"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Crafting"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("4_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="Inventory" type="BaseButton" parent="Frame/Margin/Box/Head/Tabs"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"Tab"
+toggle_mode = true
+action_mode = 0
+button_group = SubResource("ButtonGroup_tabs")
+script = ExtResource("3_button")
+
+[node name="Label" type="Label" parent="Frame/Margin/Box/Head/Tabs/Inventory"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Inventory"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("4_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="Note" type="Label" parent="Frame/Margin/Box/Head"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallTextLabel"
+text = "every crafting building"
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Close" type="BaseButton" parent="Frame/Margin/Box/Head"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"SecondaryButton"
+action_mode = 0
+script = ExtResource("3_button")
+
+[node name="Content" type="HBoxContainer" parent="Frame/Margin/Box/Head/Close"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Text" type="Label" parent="Frame/Margin/Box/Head/Close/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = "Close"
+vertical_alignment = 1
+script = ExtResource("4_label")
+look = &"ButtonLabelSecondary"
+pressed_look = &"ButtonLabelSecondary"
+
+[node name="Body" type="HBoxContainer" parent="Frame/Margin/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+theme_override_constants/separation = 22
+
+[node name="List" type="ScrollContainer" parent="Frame/Margin/Box/Body"]
+custom_minimum_size = Vector2(320, 0)
+layout_mode = 2
+mouse_filter = 1
+horizontal_scroll_mode = 0
+
+[node name="Rows" type="VBoxContainer" parent="Frame/Margin/Box/Body/List"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Sep" type="Panel" parent="Frame/Margin/Box/Body"]
+custom_minimum_size = Vector2(3, 0)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Side" type="ScrollContainer" parent="Frame/Margin/Box/Body"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 1
+horizontal_scroll_mode = 0
+
+[node name="Pad" type="MarginContainer" parent="Frame/Margin/Box/Body/Side"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/margin_left = 0
+theme_override_constants/margin_top = 0
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 6
+
+[node name="Panel" type="VBoxContainer" parent="Frame/Margin/Box/Body/Side/Pad"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/separation = 8

@@ -193,6 +193,8 @@ var quit_called := false
 ## The view's frame generation when the picked world's founding began (UI-LOAD).
 var _found_frame = null
 var _hovered := -1
+## COLONY-WINDOW: the animal the last world click picked (−1 none), read by `_on_cell_clicked`.
+var _click_animal := -1
 
 
 func _ready() -> void:
@@ -225,6 +227,8 @@ func _ready() -> void:
 	world_view.attach(session)
 	world_view.animal_hovered.connect(_on_hovered)
 	world_view.animal_clicked.connect(_on_clicked)
+	if world_view.has_signal("cell_clicked"):
+		world_view.cell_clicked.connect(_on_cell_clicked)
 	_apply_stored_motion()
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
@@ -2144,6 +2148,7 @@ func _hover_off() -> void:
 
 
 func _on_clicked(id: int) -> void:
+	_click_animal = id
 	if overlay_open():
 		return
 	if id < 0:
@@ -2155,6 +2160,15 @@ func _on_clicked(id: int) -> void:
 	# A colonist picked in the world slides the HUD's rail out to the table on it.
 	if colony.active:
 		colony.pick_colonist(id)
+
+
+## COLONY-WINDOW: the voxel under a world click (the view emits it after `animal_clicked`). A
+## click that picked no animal asks the colony HUD which building is there: a crafting building
+## (or a store) opens the colony window on it. Animal picking is unchanged.
+func _on_cell_clicked(cell: Vector3i) -> void:
+	if _click_animal >= 0 or overlay_open() or not colony.active:
+		return
+	colony.pick_building_at(cell)
 
 
 func _on_inspect_closed() -> void:

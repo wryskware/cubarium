@@ -252,6 +252,8 @@ fn colonist_builds_the_grills_stone_ring() {
     let stock_at = [(f64::from(x) + 0.5) * v, f64::from(y + 1) * v, (f64::from(z) + 0.5) * v];
     let store = colony::place_store(sim.fauna_mut(), stock_at, v, 1e4).unwrap();
     stock_store(&mut sim, store, Stock::cells(Material::Rock, 32));
+    // CRAFT-SIM: its grate's scrap metal, from the ship's stock.
+    stock_store(&mut sim, store, Stock::goods(colony::Goods::ScrapMetal, 3));
     worker(&mut sim, [x, y, z], 1.0);
     let bp = colony::blueprints::plan(sim.fauna().config(), BuildingKind::Grill, GRILL, &sim.world().view());
     let grill = colony::blueprints::place(sim.fauna_mut(), bp).expect("order grill construction");
@@ -262,6 +264,8 @@ fn colonist_builds_the_grills_stone_ring() {
         b.cells.iter().filter(|c| c.built).count(), b.cells.len(),
         colony::state(sim.fauna()).designations.list);
     assert_eq!(b.cells.len(), 16);
+    assert_eq!(b.parts.iter().filter_map(|p| p.stock.as_ref()).map(|h| h.stock.qty()).sum::<f64>(), 2.0, "the grate's scrap metal stays in it");
+    close(stored_qty(&sim, store, LotKey::Goods(colony::Goods::ScrapMetal)), 1.0, "the grate took two pieces from the store");
     let view = sim.world().view();
     let stones: Vec<_> = building(&sim, grill)
         .cells

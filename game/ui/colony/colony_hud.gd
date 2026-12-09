@@ -46,6 +46,7 @@ const Dev := preload("res://ui/colony/colony_dev.gd")
 const Kit := preload("res://ui/colony/colony_kit.gd")
 const PickClicks := preload("res://ui/colony/pick_clicks.gd")
 const RowScene := preload("res://ui/colony/colony_table_row.tscn")
+const WindowScene := preload("res://ui/colony/colony_window.tscn")
 
 const REFRESH_S := 0.5
 const TICK_HZ := 20.0
@@ -132,6 +133,10 @@ var brush_button: BaseButton
 var plan: PlanView
 var plan_rows := {}
 var radius_label: Label
+## COLONY-WINDOW: the colony window (ui/colony/colony_window.tscn: Crafting and Inventory) and
+## the tools' Crafting row that opens it (key 3).
+var window: ColonyWindow
+var crafting_row: BaseButton
 ## TOP-BAR: the shell's top bar (`set_top_bar`; null in a fixture without one). The rail sits
 ## under it; the HUD neither shows nor hides it.
 var clock: Control
@@ -228,6 +233,7 @@ func set_active(on: bool) -> void:
 	visible = on
 	if not on:
 		set_plan_open(false)
+		set_window_open(false)
 		brush.disarm()
 		dev_box = ""
 		_picks.drop()
@@ -242,6 +248,8 @@ func set_active(on: bool) -> void:
 ## A new world (load or founding): forget the old one's orders and log.
 func reset() -> void:
 	set_plan_open(false)
+	if window != null:
+		window.forget()
 	if plan != null:
 		plan.forget()
 	reply = {}
@@ -284,6 +292,9 @@ func escape() -> bool:
 	if plan_open():
 		if not plan.escape():
 			set_plan_open(false)
+		return true
+	if window_open():
+		set_window_open(false)
 		return true
 	if brush.state == Brush.State.RING:
 		brush.cancel()
@@ -384,6 +395,9 @@ func tool_key(event: InputEventKey) -> bool:
 			_toggle_dev_menu()
 			return true
 		return false
+	if Bindings.is_key("colony_window", event):
+		set_window_open(not window_open())
+		return true
 	if Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
 		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
 		return true
@@ -442,6 +456,7 @@ func set_plan_open(on: bool, tab := "") -> void:
 	if on and not active:
 		return
 	if on:
+		set_window_open(false)
 		brush.disarm()
 		dev_box = ""
 		_picks.drop()
@@ -459,6 +474,34 @@ func set_plan_open(on: bool, tab := "") -> void:
 
 func plan_open() -> bool:
 	return plan != null and plan.is_open
+
+
+## COLONY-WINDOW: open the colony window on `tab` ("crafting", "inventory"; "" the last), or close
+## it. It and the plan view are never open together.
+func set_window_open(on: bool, tab := "") -> void:
+	if window == null:
+		return
+	if on and not active:
+		return
+	if on:
+		if plan_open():
+			set_plan_open(false)
+		window.open(tab)
+	else:
+		window.close()
+	_sync_controls()
+
+
+func window_open() -> bool:
+	return window != null and window.is_open()
+
+
+## COLONY-WINDOW: a world click that picked no animal, at world cell `cell` (main.gd): asks the
+## sim for the building there; a crafting building (or a store) opens the window on it.
+func pick_building_at(cell: Vector3i) -> void:
+	if not active or plan_open() or window == null or cell.x < 0:
+		return
+	window.ask_building_at(cell)
 
 
 ## The HUD's own frames show only outside the plan view (the drones' paths and the hint stay).
@@ -546,6 +589,9 @@ func _apply_colony(r) -> void:
 		picked = -1
 	_sync_marks()
 	_sync_rail()
+	# COLONY-WINDOW: the open window shows the new reply at once.
+	if window != null and window.visible:
+		window.poll()
 
 
 ## A landed stroke's reply: its orders are one edit for the log (`Log.group`).
@@ -624,6 +670,8 @@ func _process(delta: float) -> void:
 	else:
 		_take_colony()
 	_poll_edits()
+	if window != null:
+		window.poll()
 	_slide(delta)
 	goal_line.advance(delta)
 	if _hint_left > 0.0:
@@ -762,8 +810,11 @@ func _bind() -> void:
 	plan_rows = {"": $Tools/Margin/List/PlanView, "build": $Tools/Margin/List/Build, "beacons": $Tools/Margin/List/Beacon}
 	for tab in plan_rows:
 		plan_rows[tab].toggled.connect(func(_on: bool): set_plan_open(true, tab))
+	crafting_row = $Tools/Margin/List/Crafting
+	crafting_row.toggled.connect(func(on: bool): set_window_open(on))
 	for row in [[brush_button, "brush", "arm"], [plan_rows[""], "plan_view", "plan_view"],
-			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"]]:
+			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"],
+			[crafting_row, "crafting", "colony_window"]]:
 		row[0].set("text", Words.TOOLS[row[1]])
 		row[0].set("key", Bindings.key_label(row[2]))
 	plan = $PlanView
@@ -824,6 +875,12 @@ func _bind() -> void:
 	tip_label = $Tip/Margin/Text
 	hint_box = $Hint
 	hint_label = $Hint/Margin/Text
+	# COLONY-WINDOW: over the frames, under the hover line and the hint.
+	window = WindowScene.instantiate()
+	add_child(window)
+	move_child(window, tip.get_index())
+	window.setup(self)
+	avoid(window.get_node("Frame"))
 	_sync_log_line()
 	_sync_controls()
 
@@ -1621,6 +1678,7 @@ func _sync_controls() -> void:
 	brush_button.set_pressed_no_signal(brush.armed)
 	for tab in plan_rows:
 		plan_rows[tab].set_pressed_no_signal(false)
+	crafting_row.set_pressed_no_signal(window_open())
 	brush_button.set("text", Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"])
 	radius_label.text = Words.HUD["radius"].format({"r": brush.radius})
 	radius_label.visible = brush.armed
