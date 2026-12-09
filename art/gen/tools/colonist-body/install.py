@@ -4,7 +4,7 @@
 
 RUN is rebuild.sh's run folder: RUN/bodies holds make.py's bare bodies (colonist-body-<build>.glb) and their skin
 (skin-<build>.json), RUN/glb the colonist-fit tool's dressed bodies (<build>-gen.glb: the body wearing the
-cartographer's shirt, trousers and coat, generated onto it from the pieces made on the man). Each dressed GLB becomes
+cartographer's shirt, trousers, coat and boots, generated onto it from the pieces made on the man). Each dressed GLB becomes
 a FRIG1 folder, `DEST/<build>/` (default assets/fine-rigs/colonist), read by the game as its animals' rigs are
 (`FineRig::colonist()`): the mesh in its skin's key colours and the colours every tone keeps (the clothes, the head's
 features and hair), its rest and walk clips (60 Hz, the walk's feet planted at 1.000 m/s), and skin.json, each tone's
