@@ -18,8 +18,9 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
 - Colonist models at x32: base body with thin undergarments, clothes as generated layers, one man's and one
   woman's body (Wrysk 2026-12-08: "we only really need one male model"), anatomy first rather than the round-2
-  outfits' shapes; hair and beards own pieces, held items separate. Wrysk 2026-12-07/08. Status: base bodies in
-  round 4 (/build/scratch/BODY-ART/). Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
+  outfits' shapes; hair and beards own pieces, held items separate. Wrysk 2026-12-07/08. Status: round 4's two
+  bodies are the base (Wrysk 2026-12-08: "still terrible but lets move on"; /build/scratch/BODY-ART/round-4/);
+  the skin tones do not look natural (Wrysk 2026-12-08): a skin round is next. Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
   better face is still open. Detail: design/colonist-pieces-plan-2026-12-07.md (all eight choices answered); row 31.
 
 ## Planned
