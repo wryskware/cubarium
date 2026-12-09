@@ -1,0 +1,9 @@
+Clean drone-view frames (no interface) of a scratch copy of Wrysk's "World 6 kept (autosave)": 512x256x512,
+planned landform, day 6 at dusk, paused. Taken 2026-12-09 from main's build with four-sample antialiasing at
+1920x1080, the camera 5 m from its target at a 10-degree downward tilt, drone mode on.
+
+rest-riverside.jpg     At rest. No animal is picked. (Two small capgnawers stand at about 1300,820 and 1370,980.)
+busy-seedporter.jpg    Busy, the main picture. The picked animal is a seedporter, adult, resting. Its feet are at
+                       pixel 960,685 by the game's own projection; its body fills about x 870-1085, y 405-805.
+busy-loftstrider.jpg   Busy, a second picture: a large animal close to the camera, over bright ground. A
+                       loftstrider, adult, resting and feeding. Its body fills about x 675-1395, y 30-865.
