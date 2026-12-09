@@ -141,7 +141,10 @@ pub struct WoodMeatConfig {
     pub spear_s: f64,
     /// Power of a hit with a held spear.
     pub spear_power: f64,
-
+    /// **CRAFT-SIM: pieces of scrap metal in a grill's grate**, the ship's goods its blueprint
+    /// needs before its stones go up (Wrysk, 2026-12-08: "grill would use some like scrap
+    /// metal"). 2. 0: the grill takes none.
+    pub grate_scrap: u32,
 }
 
 impl Default for WoodMeatConfig {
@@ -167,7 +170,7 @@ impl Default for WoodMeatConfig {
             spear_stone: 1,
             spear_s: 20.0,
             spear_power: 0.5,
-
+            grate_scrap: 2,
         }
     }
 }

@@ -202,3 +202,41 @@ fn the_scene_puts_only_changed_and_new_bricks_and_reuses_a_gone_bricks_slot() {
     assert!(slot_of(&scene, 17).is_none(), "the gone brick is not drawn");
     assert_eq!(scene.puts(usize::MAX).len(), 0, "nothing left owed");
 }
+
+#[test]
+fn bricks_carry_a_coarser_one_voxel_level_with_fewer_faces() {
+    let config = FloraConfig::default();
+    let mut faces = Vec::new();
+    for (sp, x0) in [(Species::Springturf, 0u32), (Species::Velvetpad, 8), (Species::Stonecushion, 16)] {
+        let col = colours(&config, sp);
+        for dz in 0..8 {
+            for dx in 0..8 {
+                let face = FaceIn {
+                    site: Site { x: x0 + dx, y: 3, z: dz },
+                    species: sp,
+                    cover: 1.0,
+                    fill: 1.0,
+                    size: 1.0,
+                    cured: false,
+                    moisture: 1.0,
+                    defence: 0.0,
+                    stripped: false,
+                    parcel: 0.0,
+                    colours: col,
+                };
+                faces.push(CoverFace { face, solid: 0b111_111_111 });
+            }
+        }
+    }
+    let built = build(&CoverFaces { faces, width: 32, height: 12, depth: 8, wrap_z: false, tick: 0 }, &mut BrickCache::default()).expect("built");
+    assert_eq!(built.bricks.len(), 3);
+    for b in &built.bricks {
+        assert_eq!(b.model.levels.len(), 4, "brick {:?}: 0.125, 0.25, 0.5, 1.0", b.key);
+        assert_eq!(b.model.levels[2].size, 0.5);
+        assert_eq!(b.model.levels[3].size, 1.0);
+        assert!(!b.model.levels[3].faces.is_empty(), "brick {:?}: 1-voxel level has faces", b.key);
+        assert!(b.model.levels[3].faces.len() < b.model.levels[2].faces.len(),
+            "brick {:?}: 1-voxel level ({}) should have fewer faces than 0.5-voxel level ({})",
+            b.key, b.model.levels[3].faces.len(), b.model.levels[2].faces.len());
+    }
+}

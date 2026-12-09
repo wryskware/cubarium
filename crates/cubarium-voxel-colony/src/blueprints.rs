@@ -50,9 +50,9 @@ use cubarium_voxel::{Material, VoxelView};
 use cubarium_voxel_fauna::settlement::{BuildCost, BuildStock, DigBuildConfig, WallMaterial};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 
-use crate::buildings::{Building, BuildingKind, SiteCell, Store};
+use crate::buildings::{Building, BuildingKind, SiteCell, SitePart, Store};
 use crate::designate::{Designation, DesignationKind};
-use crate::stock::{BioFood, Cell, LotKey};
+use crate::stock::{BioFood, Cell, Goods, LotKey};
 use crate::{ColonyState, PLACEHOLDER_COLONY};
 
 /// The lot a cost is paid in.
@@ -78,7 +78,7 @@ pub struct Blueprint {
     /// floor face in front of its doorway, which its walls never cover.
     pub origin: Cell,
     pub cells: Vec<SiteCell>,
-    /// Where its store is worked from, metres (a store's footprint centre on the floor).
+    /// Where the building is worked from, metres (a store's footprint centre on the floor).
     pub at: [f64; 3],
     /// CISTERN-3: the cells to dig before its cells are built (a cistern's pit: its inside's
     /// cells still solid when it was planned), lowest last. Empty for every other building.
@@ -139,6 +139,9 @@ pub fn door_width(config: &FaunaConfig, voxel_m: f64) -> u32 {
     ((disc / voxel_m).ceil() as u32).max(1) + 1
 }
 
+/// The grill fits its fieldstone model: a one-course ring around a 3 × 3 open hearth.
+const GRILL_WIDTH: i64 = 5;
+
 /// **Plan a blueprint of `kind`** on floor face `origin` in the knobs' shelter wall material
 /// (`dig.shelter_wall`): [`plan_with`].
 pub fn plan(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &VoxelView<'_>) -> Blueprint {
@@ -189,18 +192,18 @@ pub fn plan_with(config: &FaunaConfig, kind: BuildingKind, origin: Cell, view: &
             }
         }
         BuildingKind::Grill => {
-            at = footprint(1, 1);
-            // One stone course around the fire. The centre is reserved for the ship's grate.
+            at = grill_at(origin, wc);
             let y = origin[1] + 1;
             let stone = WallMaterial::Stone;
-            for dz in 0..3 {
-                for dx in 0..3 {
-                    if dx == 1 && dz == 1 { continue; }
-                    let Some(z) = topo.z(i64::from(origin[2]) + dz) else { continue };
+            let inside = 1..GRILL_WIDTH - 1;
+            for dz in 0..GRILL_WIDTH {
+                let Some(z) = topo.z(i64::from(origin[2]) + dz) else { continue };
+                for dx in 0..GRILL_WIDTH {
+                    if inside.contains(&dx) && inside.contains(&dz) { continue; }
                     let x = wrap(i64::from(origin[0]) + dx);
                     if y < wc.height && !view.material_at(i64::from(x), y, z).is_solid() {
                         let need = nth_wall_need(&k, stone, v, cells.len() as u32);
-                        cells.push(SiteCell::new([x,y,z], stone.material(), need));
+                        cells.push(SiteCell::new([x, y, z], stone.material(), need));
                     }
                 }
             }
@@ -328,13 +331,17 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
     let crews = fauna.config().settlement.dig.crews.max(1);
     let knobs = fauna.config().settlement;
     let tick = fauna.tick();
+    let voxel_m = if bp.kind == BuildingKind::Cistern { crate::geometry(fauna)?.voxel_m } else { 0.0 };
+    let parts = parts(&knobs, bp.kind, &bp.cells, voxel_m);
     let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
     if bp.cells.windows(2).any(|w| w[0].cell == w[1].cell) {
         return Err("a blueprint lists a cell twice".into());
     }
     let id = state.ids.take();
     let complete = bp.cells.is_empty();
-    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None, craft: Default::default() };
+    // CRAFT-SIM: a building with nothing to build needs no parts either.
+    let parts = if complete { Vec::new() } else { parts };
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind: bp.kind, origin: bp.origin, cells: bp.cells, complete, store: None, craft: Default::default(), parts };
     if bp.kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
@@ -355,6 +362,31 @@ pub fn place_at_dots(fauna: &mut Fauna, bp: Blueprint, dots: Option<u8>) -> Resu
         open_build(&mut state, id, crews, dots, tick);
     }
     Ok(id)
+}
+
+/// **CRAFT-SIM: the parts a building of `kind` with these cells needs** (`crate::buildings::SitePart`):
+/// a cistern its liner's film, `⌈liner cells × voxel_m² / cistern.film_sheet_m2⌉` sheets (each
+/// liner cell lines one face of the pit); a grill its grate, `wood_meat.grate_scrap` pieces of
+/// scrap metal. None for any other kind, or a knob of 0. In key order.
+pub fn parts(k: &cubarium_voxel_fauna::SettlementConfig, kind: BuildingKind, cells: &[SiteCell], voxel_m: f64) -> Vec<SitePart> {
+    let mut out = Vec::new();
+    match kind {
+        BuildingKind::Cistern => {
+            let liner = cells.iter().filter(|c| c.material == Material::Liner).count() as f64;
+            let per = k.cistern.film_sheet_m2;
+            if per > 0.0 && liner > 0.0 {
+                // A hair under a whole sheet's area is that sheet (rounding of voxel_m²).
+                let sheets = (liner * voxel_m * voxel_m / per - 1e-9).ceil().max(1.0);
+                out.push(SitePart::new(LotKey::Goods(Goods::Film), sheets));
+            }
+        }
+        BuildingKind::Grill if k.wood_meat.grate_scrap > 0 => {
+            out.push(SitePart::new(LotKey::Goods(Goods::ScrapMetal), f64::from(k.wood_meat.grate_scrap)));
+        }
+        _ => {}
+    }
+    out.sort_by_key(|p| p.need.0);
+    out
 }
 
 /// **Open building `id`'s Build orders**: `crews` of them at `dots` from `tick` (one colonist
@@ -409,6 +441,17 @@ pub fn cancel(fauna: &mut Fauna, building: u64, voxel_m: f64) -> Result<(), Stri
         state.buildings.0.remove(k);
     }
     Ok(())
+}
+
+/// The standing face for cooking, centered one cell in front of the low-z edge.
+pub(crate) fn grill_at(origin: Cell, world: &cubarium_voxel::Config) -> [f64; 3] {
+    let [x, y, z] = origin;
+    let wrap = world.wrap();
+    let (x, z) = wrap.step(x, z, GRILL_WIDTH / 2, -1)
+        // Alongside the front corner when a ring world's boundary leaves no row in front.
+        .unwrap_or_else(|| (wrap.x(i64::from(x) - 1), z));
+    let v = world.voxel_m;
+    [(f64::from(x) + 0.5) * v, (f64::from(y) + 1.0) * v, (f64::from(z) + 0.5) * v]
 }
 
 /// **Where a cistern on floor face `origin` is worked from**, metres: on the ground one cell out
@@ -517,7 +560,7 @@ pub fn supported(view: &VoxelView<'_>, c: Cell) -> bool {
     side(1, 0) || side(-1, 0) || side(0, 1) || side(0, -1)
 }
 
-/// **Dev op: supply every unbuilt cell of `building` with its cost**, granted (booked
+/// **Dev op: supply every unbuilt cell of `building` with its cost** (and every part, CRAFT-SIM), granted (booked
 /// `granted_in`, cells `cells_granted_in`: a god tool's stock, never gameplay; the cost readout
 /// and tests). Between ticks only.
 pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
@@ -543,10 +586,48 @@ pub fn grant_supply(fauna: &mut Fauna, building: u64) -> Result<u32, String> {
         state.buildings.get_mut(building).expect("found").cells[k].stock = Some(crate::Held { id, stock });
         supplied += 1;
     }
+    // CRAFT-SIM: its parts too (the ship's goods carry no organic matter, mineral or energy).
+    let parts = state.buildings.get(building).expect("found").parts.len();
+    for k in 0..parts {
+        let p = &state.buildings.get(building).expect("found").parts[k];
+        let (Some((LotKey::Goods(goods), _)), None) = (p.short(), p.stock.as_ref()) else { continue };
+        let count = p.need.1.ceil() as u32;
+        let id = state.ids.take();
+        state.buildings.get_mut(building).expect("found").parts[k].stock = Some(crate::Held { id, stock: crate::Stock::goods(goods, count) });
+        supplied += 1;
+    }
     Ok(supplied)
 }
 
 /// The material with code `m` (`Material as u8`).
 fn material_of(m: u8) -> Material {
     Material::ALL.get(m as usize).copied().unwrap_or(Material::Rock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grill_plans_a_single_stone_course_around_a_clear_hearth() {
+        let config = FaunaConfig::default();
+        let v = 0.125;
+        let world = cubarium_voxel::World::empty(cubarium_voxel::Config {
+            width: 16, depth: 16, height: 8, voxel_m: v, ..Default::default()
+        });
+        let bp = plan(&config, BuildingKind::Grill, [5, 1, 6], &world.view());
+        assert_eq!(bp.origin, [5, 1, 6]);
+        assert_eq!(bp.at, [7.5 * v, 2.0 * v, 5.5 * v]);
+        assert!(bp.dig.is_empty());
+        let expected: Vec<_> = (5..10).flat_map(|x| {
+            (6..11).filter(move |&z| x == 5 || x == 9 || z == 6 || z == 10).map(move |z| [x, 2, z])
+        }).collect();
+        assert_eq!(bp.cells.iter().map(|c| c.cell).collect::<Vec<_>>(), expected);
+        assert!(bp.cells.iter().all(|c| c.material == Material::StoneWall));
+        let cost: f64 = bp.cells.iter().filter_map(|c| c.need).map(|(key, qty)| {
+            assert_eq!(key, LotKey::Cells(Material::Rock as u8));
+            qty
+        }).sum();
+        assert_eq!(cost, (16.0 * config.settlement.dig.walls.stone.per_m3).round());
+    }
 }

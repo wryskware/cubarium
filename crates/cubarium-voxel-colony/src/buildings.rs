@@ -105,6 +105,32 @@ impl SiteCell {
     }
 }
 
+/// **CRAFT-SIM: one of a building's parts**: a count of a lot that is no cell of it (a cistern's
+/// liner film, a grill's grate of scrap metal: the ship's goods), what it needs (a lot key and an
+/// amount in the stock's own unit) and the stock supplied for it. Builders bring every part to
+/// the site before they build any cell (`crate::jobs::build`), from the stores like stone; with
+/// none stored the site waits (`MissingMaterials`). Once supplied it stays with the building
+/// (embodied). A cancelled blueprint with no cell built sets it down loose at the site.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SitePart {
+    pub need: (LotKey, f64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<Held>,
+}
+
+impl SitePart {
+    pub fn new(key: LotKey, qty: f64) -> SitePart {
+        SitePart { need: (key, qty), stock: None }
+    }
+
+    /// What it still lacks, in its unit (none: supplied).
+    pub fn short(&self) -> Option<(LotKey, f64)> {
+        let (key, qty) = self.need;
+        let have = self.stock.as_ref().filter(|h| h.stock.key() == key).map_or(0.0, |h| h.stock.qty());
+        (have + 1e-12 < qty).then_some((key, qty - have))
+    }
+}
+
 /// **A building**, from blueprint to built (module note).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Building {
@@ -121,6 +147,10 @@ pub struct Building {
     pub store: Option<u64>,
     #[serde(default, skip_serializing_if = "crate::jobs::craft::Order::empty")]
     pub craft: crate::jobs::craft::Order,
+    /// CRAFT-SIM: its parts ([`SitePart`]), in key order; none for most buildings and for every
+    /// building placed before parts were counted (an old save's blueprints stay free of them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<SitePart>,
 }
 
 impl Building {
@@ -139,6 +169,11 @@ impl Building {
         self.cells.binary_search_by_key(&cell, |c| c.cell).ok().map(move |k| &mut self.cells[k])
     }
 
+    /// CRAFT-SIM: the first of its parts still short, and what it lacks (none: all supplied).
+    pub fn part_short(&self) -> Option<(LotKey, f64)> {
+        self.parts.iter().find_map(SitePart::short)
+    }
+
     /// The origin's centre, metres.
     pub fn at(&self, voxel_m: f64) -> [f64; 3] {
         let c = self.origin;
@@ -149,8 +184,15 @@ impl Building {
     /// cell's centre (metres) to set it down at. Built cells keep theirs.
     pub fn take_supplied(&mut self, voxel_m: f64) -> Vec<(Held, [f64; 3])> {
         let at = self.at(voxel_m);
-        self.craft.remaining = 0;
-        let mut out: Vec<_> = self.craft.inputs.drain(..).map(|h| (h, at)).collect();
+        let mut out: Vec<_> = std::mem::take(&mut self.craft).inputs.into_iter().map(|h| (h, at)).collect();
+        // CRAFT-SIM: parts go back only while no cell is built (they are embodied after).
+        if self.cells.iter().all(|c| !c.built) {
+            for p in self.parts.iter_mut() {
+                if let Some(h) = p.stock.take() {
+                    out.push((h, at));
+                }
+            }
+        }
         for c in self.cells.iter_mut().filter(|c| !c.built) {
             if let Some(h) = c.stock.take() {
                 let [x, y, z] = c.cell;

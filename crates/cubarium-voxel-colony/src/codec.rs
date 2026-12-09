@@ -93,6 +93,13 @@ pub struct ColonySave {
     pub piles: Vec<crate::pile::Pile>,
     #[serde(default, skip_serializing_if = "zero_tick")]
     pub pile_next_try: u64,
+    /// CRAFT-SIM: whether the colony has had the ship's goods. Always written; absent only in a save
+    /// from before them, whose colony `land_missing_ship_goods` gives them once on load.
+    #[serde(default)]
+    pub ship_goods_landed: Option<bool>,
+    /// GOAL-LINE: the staged goals (a save without them: goal 1, checked again at once).
+    #[serde(default)]
+    pub goals: crate::goals::Goals,
 }
 
 fn zero_tick(tick: &u64) -> bool { *tick == 0 }
@@ -162,6 +169,8 @@ impl ColonySave {
             plan: state.plan.pieces.clone(),
             piles: state.piles.list.clone(),
             pile_next_try: state.piles.next_try,
+            ship_goods_landed: Some(state.ship_goods_landed),
+            goals: state.goals,
             bodies,
         }
     }
@@ -238,6 +247,21 @@ impl ColonySave {
                     && !qty_ok(q)
                 {
                     return Err(format!("building {} cell {:?} needs {q}", b.id, c.cell));
+                }
+            }
+            // CRAFT-SIM: its parts, each lot once, in key order, holding only their own lot.
+            if b.parts.windows(2).any(|w| w[0].need.0 >= w[1].need.0) {
+                return Err(format!("building {}'s parts are not each once in order", b.id));
+            }
+            for p in &b.parts {
+                if !qty_ok(p.need.1) {
+                    return Err(format!("building {} part {:?} needs {}", b.id, p.need.0, p.need.1));
+                }
+                if let Some(h) = &p.stock {
+                    if h.stock.key() != p.need.0 {
+                        return Err(format!("building {}'s {:?} part holds {:?}", b.id, p.need.0, h.stock.key()));
+                    }
+                    stock(h, format!("building {} part {:?}", b.id, p.need.0), &mut record)?;
                 }
             }
             if b.complete != b.cells.iter().all(|c| c.built) {
@@ -472,6 +496,9 @@ impl ColonySave {
         if !finite {
             return Err("its ledger is not finite".into());
         }
+        if self.goals.done > crate::goals::COUNT {
+            return Err(format!("its goals count {} done of {}", self.goals.done, crate::goals::COUNT));
+        }
         Ok(())
     }
 
@@ -498,6 +525,11 @@ impl ColonySave {
             beacons: self.beacons,
             plan: crate::plan::Plan::from_pieces(self.plan),
             piles: crate::pile::Piles { list: self.piles, next_try: self.pile_next_try },
+            // CRAFT-SIM: a diagnostic, not saved; the next assignment pass refreshes it.
+            craft_dry: Default::default(),
+            ship_goods_landed: self.ship_goods_landed.unwrap_or(false),
+            ship_goods_owed: self.ship_goods_landed.is_none(),
+            goals: self.goals,
         };
         (state, self.bodies)
     }

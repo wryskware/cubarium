@@ -8,6 +8,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="6_dots"]
 [ext_resource type="PackedScene" path="res://ui/colony/plan_view.tscn" id="7_plan"]
 [ext_resource type="Script" path="res://ui/neon/neon_mark.gd" id="7_mark"]
+[ext_resource type="Script" path="res://ui/colony/goal_line.gd" id="8_goal"]
 
 [node name="ColonyHud" type="Control"]
 layout_mode = 3
@@ -90,6 +91,42 @@ layout_mode = 2
 glyph = "craft"
 text = "Crafting"
 key = "3"
+
+[node name="GoalLine" type="PanelContainer" parent="."]
+visible = false
+layout_mode = 0
+offset_left = 24.0
+offset_top = 228.0
+offset_right = 404.0
+offset_bottom = 286.0
+mouse_filter = 2
+theme_type_variation = &"BracketFrameDim"
+script = ExtResource("8_goal")
+
+[node name="Margin" type="MarginContainer" parent="GoalLine"]
+custom_minimum_size = Vector2(0, 58)
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_right = 20
+
+[node name="Row" type="HBoxContainer" parent="GoalLine/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="GoalLine/Margin/Row"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Goal"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Stack" type="Control" parent="GoalLine/Margin/Row"]
+custom_minimum_size = Vector2(300, 40)
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
 
 [node name="DevMenu" type="PanelContainer" parent="."]
 visible = false

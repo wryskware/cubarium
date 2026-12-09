@@ -2115,7 +2115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8472 rows)
+**`fauna.*`** (8478 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10169,6 +10169,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.sleep.go_below` | 0.6 | fraction | [0, 1] |  | N | placeholder | COLONY P1 J-GATHER: an idle colonist with a shelter heads there while its lineage's waking chance is below this |
 | `fauna.settlement.landing.party` | 3 | colonists | (0, inf) |  | N | placeholder | LANDING-PROVISIONS: colonists a landing brings unless told otherwise (Wrysk: start with 3) |
 | `fauna.settlement.landing.provisions_days` | 5.0 | world days | [0, inf) |  | N | placeholder | LANDING-PROVISIONS: world days (the day clock's day) of meals the landing's store holds for its party, meat sized from the colonist's awake upkeep |
+| `fauna.settlement.landing.film_sheets` | 2 | sheets | [0, inf) |  | N | placeholder | CRAFT-SIM: sheets of plastic film (the ship's goods) the landing brings in its store with the food; a cistern's liner uses them |
+| `fauna.settlement.landing.scrap_metal_pieces` | 6 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal (the ship's goods) the landing brings in its store with the food; a grill's grate uses them |
 | `fauna.settlement.stations.rack_keep_days` | 3.0 | world days per colonist | [0, inf) |  | N | placeholder | STATIONS-A: a new hunter's rack's keep-this-much-meat dial: its post is open while the stores hold less meat than this many days of a colonist's meat per standing colonist |
 | `fauna.settlement.stations.posts_per_level` | 1 | posts | (0, inf) |  | N | placeholder | STATIONS-A: posts each upgrade level of a station adds (a level-1 rack has this many) |
 | `fauna.settlement.stations.party_max` | 3 | colonists | (0, inf) |  | N | placeholder | HUNT-PARTY: the largest hunt party a rack's holder musters, itself included; it weighs each quarry at parties of 1 up to this, never more than the colonists free to come |
@@ -10200,11 +10202,14 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.cistern.depth` | 4 | cells | (0, inf) |  | N | placeholder | CISTERN-3: the courses of water the lined pit holds, all below the ground face it is placed on (its liner floor lies one course lower) |
 | `fauna.settlement.cistern.load_m3` | 0.005 | m3 | [0, inf) |  | N | placeholder | CISTERN-3: water one fetch trip carries (a 5 L jug from the ship's stock) |
 | `fauna.settlement.cistern.fill_s` | 4.0 | s | [0, inf) |  | N | placeholder | CISTERN: game seconds a colonist takes to fill its vessel at the water's edge |
+| `fauna.settlement.cistern.film_sheet_m2` | 1.0 | m2 per sheet | [0, inf) |  | N | placeholder | CRAFT-SIM: liner area one sheet of film covers; a cistern needs its liner's area over this, rounded up, in sheets (0: no film) |
 | `fauna.settlement.thirst.drink_m3_per_day` | 0.003 | m3 per colonist-day | [0, inf) |  | N | placeholder | CISTERN-3: what one colonist drinks in a world day, its thirst's rate (Wrysk 2026-12-08: about 3 l, a working colonist in the heat) |
 | `fauna.settlement.thirst.drink_days` | 0.13 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days of water short goes to drink at the nearest reachable water (about five hours of a person's day) |
 | `fauna.settlement.thirst.weak_days` | 0.67 | days of need | [0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water weakens (one Earth day at the 1.5x metabolic clock) |
 | `fauna.settlement.thirst.lethal_days` | 2.0 | days of need | (0, inf) |  | N | placeholder | CISTERN-2: a colonist this many days without water dies of thirst (three Earth days at the 1.5x metabolic clock) |
 | `fauna.settlement.thirst.weak_slow` | 0.5 | fraction | [0, 1] |  | N | placeholder | CISTERN-2: a colonist at the lethal point moves at 1 - this of its speed, rising from weak_days (a wound's wound_slow) |
+| `fauna.settlement.goals.spears_per_colonist` | 1.0 | spears per colonist | [0, inf) |  | N | placeholder | GOAL-LINE: spears the demo's third goal (make spears) asks for, per colonist at landing, rounded up |
+| `fauna.settlement.goals.dry_share` | 0.5 | fraction | [0, inf) |  | N | placeholder | GOAL-LINE: the demo's fourth goal fills the store and the cistern with the landing party's food and water for this share of the first dry season's days (Wrysk: about half) |
 | `fauna.settlement.stations.rack_cells` | 1 | cells | [0, inf) |  | N | placeholder | STATIONS-A: timber cells a hunter's rack blueprint stacks on its floor face, built like wall cells (its interim stand-in block; 0: complete at once) |
 | `fauna.settlement.landing.ready.reach_m` | 30.0 | m | [0, inf) |  | N | placeholder | SUMMON-READY: food within this horizontal distance of a landing site counts as in reach |
 | `fauna.settlement.landing.ready.days` | 5.0 | world days | [0, inf) |  | N | placeholder | SUMMON-READY: world days of the party's food (provisions not counted) the reach must hold for a summon to unlock |
@@ -10277,6 +10282,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.settlement.wood_meat.spear_stone` | 1 | cells | (0, inf) |  | N | placeholder | Rock cells in one spear head |
 | `fauna.settlement.wood_meat.spear_s` | 20.0 | s | (0, inf) |  | N | placeholder | Workbench time per spear |
 | `fauna.settlement.wood_meat.spear_power` | 0.5 | wound per hit | (0, inf) |  | N | placeholder | Power of a hit with a held spear |
+| `fauna.settlement.wood_meat.grate_scrap` | 2 | pieces | [0, inf) |  | N | placeholder | CRAFT-SIM: pieces of scrap metal in a grill's grate, brought to its site before its stones go up (0: none) |
 | `fauna.settlement.wood_meat.strike.power` | 0.018 | wound per hit | [0, inf) |  | N | placeholder | COLONY P1: a colonist's landed hit wounds power x (S_colonist / S_prey) x (1 - armour) |
 | `fauna.settlement.wood_meat.strike.reach_length_fraction` | 2.0 | x length | (0, inf) |  | N | placeholder | COLONY P1: a colonist's strike reach ahead of its hand |
 | `fauna.settlement.wood_meat.strike.band_height_fraction` | 0.9 | x height | (0, inf) |  | N | placeholder | COLONY P1: the colonist's strike band over its standing surface |
@@ -10863,6 +10869,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
 | `light.figure_sun_per_cube` | false | bool | [0, 1] | free camera: share one direct-sun sample across each animal body cube |
+| `light.fine_sun` | "hardware" | mode (march, hardware) | (-inf, inf) | free camera: how fine models and animals test direct sun under traced shadows (march: software march, hardware: terrain hardware ray query) |
 
 **`water.*`** (thin-water depth fade, both GPU cameras)
 
@@ -10891,6 +10898,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `render.meadow.cover_far_px` | 0.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
 | `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
 | `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
 | `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |

@@ -26,7 +26,8 @@
 //! - [`pile`]: covered dirt piles (DIRT-PILE): spare dug soil heaped, kept and taken back;
 //! - [`marks`], [`query`]: the renderer's DTO and the API's serde shapes;
 //! - [`jobs`]: the job table and the plan dispatch, with [`jobs::haul`] the reference job;
-//! - [`boundary`]: the colony boundary, one point of every driver's tick.
+//! - [`boundary`]: the colony boundary, one point of every driver's tick;
+//! - [`goals`]: the demo's staged goals (GOAL-LINE), advanced between ticks.
 //!
 //! **The tick** (§2.1): the boundary (after the animals' reads, before their act) assigns,
 //! plans and applies; every write beyond claims, carries and held actions is a request,
@@ -46,6 +47,7 @@ pub mod buildings;
 pub mod codec;
 pub mod commit;
 pub mod designate;
+pub mod goals;
 pub mod jobs;
 pub mod ledger;
 pub mod marks;
@@ -74,7 +76,7 @@ use serde::{Deserialize, Serialize};
 pub use assign::{Claims, Reservation, Reservations, Target};
 pub use beacons::{Beacon, Beacons, Until};
 pub use boundary::ColonyParam;
-pub use buildings::{Building, BuildingKind, Buildings, SiteCell, Store, Stores};
+pub use buildings::{Building, BuildingKind, Buildings, SiteCell, SitePart, Store, Stores};
 pub use designate::{Blocked, Delivery, Designation, DesignationKind, Designations, Interrupt, Interruption, Refusal, Refuse, Status, Undelivered};
 pub use jobs::{ARRIVE_VOXELS, Dest, Job, JobKind, Phase};
 pub use ledger::{ColonyLedger, Holdings};
@@ -82,7 +84,7 @@ pub use marks::ColonyMarks;
 pub use ops::{Amounts, ColonyRequests, CommitPass, Op, OpId, Ops, Outcome, PendingEdits, Receipt, Receipts, Reject, Request, WaterAt};
 pub use route::{RouteCache, RouteCounters};
 pub use stations::{Kit, Practice, Station, StationKind, Stations, Trade};
-pub use stock::{BioFood, Cell, Held, Item, Lot, LotKey, Owner, Stock, StockId};
+pub use stock::{BioFood, Cell, Goods, Held, Item, Lot, LotKey, Owner, Stock, StockId};
 
 /// The name the colony's state is saved under in the animal layer's snapshot.
 pub const SAVE_NAME: &str = "colony";
@@ -121,6 +123,8 @@ pub const SAVE_NAME: &str = "colony";
 /// none), and the plan building a new building kind: not a bump.
 /// CISTERN (on 7): the cistern a new building kind (its store a store record like any), the fetch
 /// a new job kind and the draw a new request, each by name: not a bump.
+/// GOAL-LINE (on 7): the staged goals a `#[serde(default)]` field (goal 1, nothing seen, checked
+/// again at once): not a bump.
 pub const COLONY_SCHEMA: u32 = 7;
 
 /// The colony a placeholder colonist joins ([`make_colonist`]).
@@ -334,12 +338,32 @@ pub struct ColonyState {
     /// **DIRT-PILE: the covered dirt piles** (`crate::pile`), by id.
     #[serde(default)]
     pub piles: pile::Piles,
+    /// **CRAFT-SIM: the crafting buildings short of water**: those whose last water search, by a
+    /// free colonist the assignment pass offered their work, found none it could reach (the
+    /// colony window's `no_water`). A diagnostic, refreshed by assignment; not saved (a load
+    /// starts it empty).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub craft_dry: std::collections::BTreeSet<u64>,
+    /// CRAFT-SIM: whether this colony has had the ship's goods (film, scrap metal). A colony saved
+    /// before they existed reads false and gets them once when loaded ([`land_missing_ship_goods`]),
+    /// so its next cistern or grill does not wait for a landing that will not come.
+    #[serde(default)]
+    pub ship_goods_landed: bool,
+    /// CRAFT-SIM: loaded from a save from before the ship's goods (no record of them): owed them
+    /// once ([`land_missing_ship_goods`]). Never saved; a new colony is owed nothing (its landing
+    /// brings them).
+    #[serde(skip)]
+    pub ship_goods_owed: bool,
+    /// **GOAL-LINE: the demo's staged goals** (`crate::goals`).
+    #[serde(default)]
+    pub goals: goals::Goals,
 }
 
 impl ColonyState {
-    /// Whether it holds nothing at all (a world with no colony).
+    /// Whether it holds nothing at all (a world with no colony). The staged goals alone are no
+    /// colony (GOAL-LINE: a world whose colonists left with nothing else kept saves none).
     pub fn is_empty(&self) -> bool {
-        *self == ColonyState::default()
+        *self == ColonyState { goals: self.goals, ..ColonyState::default() }
     }
 
     /// Lay `held` loose at `at`.
@@ -359,7 +383,8 @@ impl ColonyState {
         });
         let ops = self.ops.0.values().filter_map(|o| o.stock.as_ref().map(|h| (Owner::Op(o.id), h)));
         let inputs = self.buildings.0.iter().flat_map(|b| b.craft.inputs.iter().map(move |h| (Owner::Workshop { building: b.id, key: h.stock.key() }, h)));
-        loose.chain(lots).chain(cells).chain(ops).chain(inputs)
+        let parts = self.buildings.0.iter().flat_map(|b| b.parts.iter().filter_map(move |p| p.stock.as_ref().map(|h| (Owner::Part { building: b.id, key: h.stock.key() }, h))));
+        loose.chain(lots).chain(cells).chain(ops).chain(inputs).chain(parts)
     }
 }
 
@@ -418,7 +443,7 @@ pub struct ColonyPass {
 /// holds it, or when it is gone: an item no longer loose, an animal not standing.
 pub(crate) fn claim(state: &mut ColonyState, stands: &dyn Fn(u64) -> bool, target: Target, by: u64) -> bool {
     let there = match target {
-        Target::Workshop(b) => state.buildings.get(b).is_some_and(|b| b.complete && b.craft.remaining > 0),
+        Target::Workshop(b) => state.buildings.get(b).is_some_and(|b| b.complete && (b.craft.remaining > 0 || b.craft.keep)),
         Target::ArmAtStore(s) => state.stores.get(s).is_some(),
         Target::Item(id) => state.items.get(id).is_some(),
         Target::Animal(id) => stands(id),
@@ -767,7 +792,7 @@ pub fn place_building(fauna: &mut Fauna, kind: BuildingKind, origin: Cell, cells
         return Err("a blueprint lists a cell twice".into());
     }
     let complete = cells.iter().all(|c| c.built);
-    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind, origin, cells, complete, store: None, craft: Default::default() };
+    let mut b = Building { id, colony: PLACEHOLDER_COLONY, kind, origin, cells, complete, store: None, craft: Default::default(), parts: Vec::new() };
     if kind == BuildingKind::Store {
         let sid = state.ids.take();
         b.store = Some(sid);
@@ -861,21 +886,59 @@ pub(crate) fn cisterns_in(state: &ColonyState, k: &cubarium_voxel_fauna::Settlem
         .collect()
 }
 
+/// **CRAFT-SIM: the ship's goods into store `store`**: the landing's film sheets and scrap metal
+/// pieces, whole, at most the store's free cells room; the colony is marked as having had them.
+fn land_ship_goods(state: &mut ColonyState, store: u64, landing: &cubarium_voxel_fauna::LandingKnobs) {
+    let goods = [(stock::Goods::Film, landing.film_sheets), (stock::Goods::ScrapMetal, landing.scrap_metal_pieces)];
+    for (g, n) in goods {
+        let room = assign::store_room(state, store, None, stock::Measure::Cells).max(0.0).floor();
+        let n = f64::from(n).min(room) as u32;
+        if n > 0 {
+            let id = state.ids.take();
+            put_lot(state, store, Held { id, stock: Stock::goods(g, n) });
+        }
+    }
+    state.ship_goods_landed = true;
+}
+
+/// **CRAFT-SIM: a colony saved before the ship's goods gets them once** (Sim::new, on load): into
+/// its first store (the landing's), as its landing would have brought them. Only a colony loaded
+/// from such a save is owed them (`ship_goods_owed`); nothing for a new world, a colony whose save
+/// records them, or a colony with no store yet.
+pub fn land_missing_ship_goods(fauna: &mut Fauna) {
+    let landing = fauna.config().settlement.landing;
+    let Some(mut state) = fauna.ecs_mut().get_resource_mut::<ColonyState>() else { return };
+    if !state.ship_goods_owed {
+        return;
+    }
+    state.ship_goods_owed = false;
+    if state.ship_goods_landed {
+        return;
+    }
+    let Some(store) = state.stores.0.first().map(|s| s.id) else { return };
+    land_ship_goods(&mut state, store, &landing);
+}
+
 /// **LANDING-PROVISIONS: a landing's meals into store `store`** for a party of `party`
 /// colonists: `landing.provisions_days` world days of `day_s` seconds of
 /// [`provisions_per_colonist`], as meat (the colony's staple, FOOD-STAPLE) with the mineral and
 /// energy of the colonist lineage's own tissue (`n_tissue`, `energy_density`), at most the
 /// store's free organic room. It comes from off the world: booked `landed_in` (an import, apart
-/// from the dev grants). What it put in (zero for none). Between ticks only.
+/// from the dev grants). What it put in (zero for none). CRAFT-SIM: the ship's goods come with
+/// it, `landing.film_sheets` of film and `landing.scrap_metal_pieces` of scrap metal, whole, at
+/// most the store's free cells room (they carry no booked currency). Between ticks only.
 pub fn provision(fauna: &mut Fauna, store: u64, party: u32, day_s: f64) -> Result<cubarium_voxel_flora::Taken, String> {
     let config = fauna.config();
     let days = config.settlement.landing.provisions_days.max(0.0);
+    let landing = config.settlement.landing;
     let core = config.founder(cubarium_voxel_fauna::Founder::Colonist).core;
     let want = provisions_per_colonist(config, day_s) * days * f64::from(party);
     let mut state = state_mut(fauna)?;
     if state.stores.get(store).is_none() {
         return Err(format!("no store {store}"));
     }
+    // CRAFT-SIM: the ship's goods land with the food.
+    land_ship_goods(&mut state, store, &landing);
     let organic = want.min(assign::store_room(&state, store, None, stock::Measure::Organic).max(0.0));
     if !(organic > 0.0) {
         return Ok(cubarium_voxel_flora::Taken::default());
@@ -883,13 +946,17 @@ pub fn provision(fauna: &mut Fauna, store: u64, party: u32, day_s: f64) -> Resul
     let taken = cubarium_voxel_flora::Taken { organic, mineral: core.n_tissue.max(0.0) * organic, energy: core.energy_density.max(0.0) * organic };
     let id = state.ids.take();
     state.ledger.landed(taken);
-    let meat = Stock::bio(BioFood::Meat, taken);
-    let s = state.stores.get_mut(store).expect("checked");
-    match s.lots.binary_search_by_key(&meat.key(), |h| h.stock.key()) {
-        Ok(k) => s.lots[k].stock.merge(meat).expect("one key"),
-        Err(k) => s.lots.insert(k, Held { id, stock: meat }),
-    }
+    put_lot(&mut state, store, Held { id, stock: Stock::bio(BioFood::Meat, taken) });
     Ok(taken)
+}
+
+/// `held` into store `store`'s lot of its key (merged, or a new lot in key order).
+fn put_lot(state: &mut ColonyState, store: u64, held: Held) {
+    let s = state.stores.get_mut(store).expect("checked");
+    match s.lots.binary_search_by_key(&held.stock.key(), |h| h.stock.key()) {
+        Ok(k) => s.lots[k].stock.merge(held.stock).expect("one key"),
+        Err(k) => s.lots.insert(k, held),
+    }
 }
 
 /// **Dev op: a generic cell op with no job** (tests, the quick): `cell` (x wrapped) from
@@ -1098,3 +1165,6 @@ pub fn route_counters(fauna: &Fauna) -> RouteCounters {
 pub fn ticks(s: f64) -> u64 {
     cubarium_voxel_fauna::SettlementConfig::ticks(s, TICK_HZ)
 }
+
+#[cfg(test)]
+mod craft_sim_tests;

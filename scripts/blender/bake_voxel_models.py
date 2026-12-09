@@ -272,6 +272,9 @@ def build_plant(name, h, r, stage_i, stage, rng, vox, spec=None):
     else:
         fn(x, y, h, r, lineup_layers(stage), stage_i, rng)
     objs = [ob for ob in L.ORG if "fallen" not in ob]
+    if name in ("lanternberry", "glowcap"):
+        for ob in objs:
+            ob.data["closed_plant_solid"] = True
     if name == "stonecushion":
         # The lineup draws the rock lip it lives on and sits the cushion on its top. In
         # the world the stand's support face *is* that rock: drop the lip and set the
@@ -310,7 +313,10 @@ class BakeBVH:
     plane to the positive-side cell. No geometric epsilon or coordinate snapping.
     """
 
-    def __init__(self, vertices, mesh):
+    _solid_ray = Vector((0.87151, 0.31927, 0.37219)).normalized()
+
+    def __init__(self, vertices, mesh, closed_solid=False):
+        self.closed_solid = closed_solid
         faces = []
         for p in mesh.polygons:
             loop = tuple(p.vertices)
@@ -333,6 +339,25 @@ class BakeBVH:
             [hit, *hits], key=lambda h: (h[3], h[2], tuple(h[0])))
         return loc, nor, self.original[index], dist
 
+    def occupancy_distance(self, point):
+        """Inside wins (-1), otherwise the distance to the surface, in metres."""
+        if self.closed_solid:
+            # The nearest face normal can point inward relative to a point OUTSIDE
+            # a folded lip or the bore of an annulus. On a closed, outward-wound
+            # mesh the first forward ray hit is an exit precisely when inside.
+            _, _, _, distance = self.tree.find_nearest(point)
+            if distance is None:
+                return math.inf
+            if distance:
+                _, normal, _, _ = self.tree.ray_cast(point, self._solid_ray)
+                if normal is not None and normal.dot(self._solid_ray) > 0:
+                    return -1.0
+            return distance
+        loc, normal, _, distance = self.find_nearest(point)
+        if loc is None:
+            return math.inf
+        return -1.0 if (point - loc).dot(normal) < 0 else distance
+
 
 def voxelize(objs, vox, role_of):
     """{(i, j, k): material}: the lineup's rule, and accents as the module header says."""
@@ -346,7 +371,7 @@ def voxelize(objs, vox, role_of):
         vs = [v.co.copy() for v in me.vertices]
         if not vs:
             continue
-        bvh = BakeBVH(vs, me)
+        bvh = BakeBVH(vs, me, me.get("closed_plant_solid", False))
         lo = Vector(min(v[k] for v in vs) for k in range(3))
         hi = Vector(max(v[k] for v in vs) for k in range(3))
         (accents if role == "accent" else parts).append((bvh, lo, hi, mat))
@@ -366,10 +391,7 @@ def voxelize(objs, vox, role_of):
                     for bvh, plo, phi, mat in parts:
                         if any(c[a] < plo[a] - half or c[a] > phi[a] + half for a in range(3)):
                             continue
-                        loc, nor, _, dist = bvh.find_nearest(c)
-                        if loc is None:
-                            continue
-                        d = -1.0 if (c - loc).dot(nor) < 0 else dist
+                        d = bvh.occupancy_distance(c)
                         if d <= half and d < best_d:
                             best, best_d = mat, d
                     if best is not None:
@@ -380,8 +402,7 @@ def voxelize(objs, vox, role_of):
             for j in range(math.floor(plo[1] / vox), math.ceil(phi[1] / vox)):
                 for k in range(max(0, math.floor(plo[2] / vox)), math.ceil(phi[2] / vox)):
                     c = Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
-                    loc, nor, _, _ = bvh.find_nearest(c)
-                    if loc is not None and (c - loc).dot(nor) < 0:
+                    if bvh.occupancy_distance(c) < 0:
                         inside.append((i, j, k))
         if not inside:
             mid = (plo + phi) / 2
@@ -543,6 +564,18 @@ def bake_plant(sp, vox, out_dir):
                         spec = dict(spec, **{key: per[(v // copies) % len(per)]})
                 objs = build_plant(name, h, r, si, stage, random.Random(f"{name}:{v // copies}"), vox, spec)
                 cells = voxelize(objs, vox, role_of)
+
+                # At world resolution the tilted cap straddles both height cells.
+                # Keep its sampled footprint together above the sampled stipe so
+                # the underside does not turn the entire base into a solid block.
+                if name == "glowcap" and vox == 0.125 and max((k for _, _, k in cells), default=0) == 1:
+                    tiers = {}
+                    for (cx, cy, cz), mat in sorted(cells.items(), key=lambda item: item[0][2]):
+                        tier = 0 if mat == "detritus" else 1
+                        tiers[cx, cy, tier] = mat
+                    # The stipe is rooted at the centre of the anchor cell.
+                    tiers[0, 0, 0] = "detritus"
+                    cells = tiers
 
                 def tag_of(mat, k, h=h, stage=stage):
                     return plant_tag(role_of(mat), (k + 0.5) * vox, h, stage)

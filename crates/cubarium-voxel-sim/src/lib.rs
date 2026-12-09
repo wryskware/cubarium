@@ -531,6 +531,8 @@ impl Sim {
             fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>()
                 .map_or(initial, |saved| Senses::restore(saved, &world.view(), fauna.config().cue))
         });
+        // CRAFT-SIM: a colony saved before the ship's goods gets them once.
+        cubarium_voxel_colony::land_missing_ship_goods(&mut fauna);
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
@@ -538,6 +540,8 @@ impl Sim {
         // GPU-WATER-D: the water backend's state (empty until `water_backend = "gpu"` asks).
         ecs.init_resource::<WaterBackendState>();
         ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
+        // A restored world can open paused, before the colony's first Commit.
+        cubarium_voxel_colony::marks::publish(ecs, &world.view());
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
         ecs.insert_resource(config);
@@ -692,10 +696,13 @@ impl Sim {
         frozen.add_systems(sys_advance.in_set(TickPhase::Advance));
         ecs.add_schedule(frozen);
 
-        Sim {
+        let mut sim = Sim {
             fauna,
             mode: ScheduleMode::Live,
-        }
+        };
+        // GOAL-LINE: a loaded colony's goals checked at once (a save from before starts at goal 1).
+        sim.advance_goals();
+        sim
     }
 
     /// Construct the live receptors before the first tick. Founders and saves
@@ -864,6 +871,20 @@ impl Sim {
             ScheduleMode::Static => ecs.run_schedule(StaticTick),
             ScheduleMode::FrozenWater => ecs.run_schedule(FrozenWaterTick),
         }
+        self.advance_goals();
+    }
+
+    /// **GOAL-LINE: the demo's staged goals advanced** from what the colony holds now
+    /// ([`cubarium_voxel_colony::goals::advance`]). [`Sim::step`] runs it after every tick and a
+    /// new or loaded Sim once; a host calls it after a change between ticks it wants seen at once.
+    /// Whether they changed. Between ticks only.
+    pub fn advance_goals(&mut self) -> bool {
+        let ecs = self.fauna.ecs();
+        let open = ecs.get_resource::<cubarium_voxel_colony::ColonyState>().is_some_and(|s| s.goals.done < cubarium_voxel_colony::goals::COUNT);
+        if !open {
+            return false;
+        }
+        self.with_layers_mut(|world, _, fauna| cubarium_voxel_colony::goals::advance(fauna, &world.view()))
     }
 
     /// **One water-and-weather tick** (map editor 2 contract §1): exactly

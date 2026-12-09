@@ -20,8 +20,9 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.
-- Designed fine models for lanternberry (new) and glowcap (redone, without the concept art's log), made from their
-  concept art (art/gen/artbook/lanternberry-blue.png, glowcap-on-vaulttree.png). Wrysk 2026-12-08. Status: started.
+- Fine glow matches the far model: a ripe fruit's seam glow fades in over the far model's 4 s, and the fine
+  glowcap's lip brightness and light pool equal the far one's (measured on the new glowcap). Wrysk 2026-12-08.
+  Status: not started.
 - Forest-floor litter and wood cover (fallen logs and the like) as models: "something we should think about doing
   soon". Wrysk 2026-12-08. Status: not started; to plan with Wrysk.
 - When nectar flowers get detailed models, move the bellwing's sip point onto the flower (today it hovers
@@ -36,5 +37,9 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 - A Veilhound that lost a face-off keeps walking away for about 2 s after its rival dies (its keep-off record
   still names the dead hound). Wrysk 2026-12-08: leave it. Until Wrysk raises it. Detail: `sees_dead` in
   crates/cubarium-voxel-fauna/src/tactics.rs covers only the hound still facing off.
+- Light curtains under clouds (translucent sheets from cloud edges toward their shadows). Wrysk 2026-12-08:
+  park them. Until Wrysk raises it. The trial (on the old shader clouds, only read at dusk toward the sun) is
+  branch `cloud-curtains`, unmerged; it would need re-hanging from the cloud voxels.
+  Pictures: /build/scratch/CLOUD-CURTAINS/curtains-sheet.png.
 - Piecewise vaulttree and lanternberry groves, built from fine pieces. Wrysk 2026-12-07. Until Wrysk has decent
   piece models made. Detail: design/parked-piecewise-vaulttree-2026-12-07.md.

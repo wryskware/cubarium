@@ -175,6 +175,13 @@ pub struct LeadClips {
 /// - A body hanging under a roof ([`States::hanging`], [`PoseDriver::step_aloft`]'s `hanging`)
 ///   is lowered or raised as it lands so that the top of its root bone's own voxels meets the
 ///   roof.
+/// - BELLWING-WALL: a body clinging to a wall ([`States::clinging`], a [`Cling`]) is turned as
+///   it lands so the landed pose's base (its rig's `y = 0` plane: the bell's lip) lies flat on
+///   the wall's face and its up (the bell's crown) points out of the wall, the bell's axis at
+///   the middle of the face it clings to, raised (BELLWING-WALL-FIX) so its lowest point never
+///   dips below the floor of the face's row: by one fixed lift per landing (the largest reach of
+///   its landed frames, the landing clip and the whole idle loop, from the bell's axis in any
+///   direction across it), eased in with the turn, so an idle body does not bob.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PerchClips {
     pub land: String,
@@ -225,6 +232,74 @@ pub struct States {
     pub hanging: HashMap<u64, f32>,
     pub display: std::collections::HashSet<u64>,
     pub calling: std::collections::HashSet<u64>,
+    /// BELLWING-WALL: at rest on a wall's face, see [`PerchClips`] and [`Cling`].
+    pub clinging: HashMap<u64, Cling>,
+}
+
+/// BELLWING-WALL: **a body landed on a wall** (the sim's vine-face perch): the face it clings
+/// to, as the sim holds it, and the body's own heading and height, so its landed pose can be
+/// turned onto the face ([`PerchClips`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cling {
+    /// The solid world voxel whose side it clings to.
+    pub cell: [u32; 3],
+    /// The world `(dx, dz)` from the body into that voxel (one of the four sides): the face
+    /// looks the other way.
+    pub into: [i8; 2],
+    /// The body's heading (radians from +z toward +x: its rig's forward faces it).
+    pub heading: f32,
+    /// Its anchor's height (metres; the rig's origin is drawn there).
+    pub base_m: f32,
+}
+
+impl Cling {
+    /// `[R | t]` that turns a landed pose `s` of the way (0 none, 1 all) onto the wall from a
+    /// body seen at `pos` (world voxels, x and z), on a ring `wrap` (world voxels), in a rig of
+    /// `unit_m` metres to the world voxel. Fully turned: the rig's down (`-y`) points into the
+    /// wall, its `y = 0` plane lies on the face, its forward-up plane stays upright (the turn is
+    /// about the horizontal line along the wall), and its origin is at the height of the face's
+    /// middle, or `reach` (world voxels: the landed body's farthest point from its axis) above
+    /// the face's floor when that is higher, so no part of it is below its row.
+    fn turn(&self, s: f32, pos: [f32; 2], wrap: [Option<f32>; 2], unit_m: f32, reach: f32) -> Rows {
+        let [ix, iz] = self.into.map(f32::from);
+        // The face's plane along its axis, and the body's way to it (wrapped).
+        let (k, sign) = if ix != 0.0 { (0, ix) } else { (1, iz) };
+        let cell = [self.cell[0], self.cell[2]][k] as f32;
+        let plane = if sign > 0.0 { cell } else { cell + 1.0 };
+        let mut d = plane - pos[k];
+        if let Some(w) = wrap[k].filter(|w| *w > 0.0) {
+            d -= w * (d / w).round();
+        }
+        let gap = sign * d;
+        let rise = self.cell[1] as f32 + reach.max(0.5) - self.base_m / unit_m;
+        // Into the wall in the rig's frame: forward (sin h, 0, cos h), side (-cos h, 0, sin h).
+        let (sh, ch) = self.heading.sin_cos();
+        let (dx, dz) = (ix * sh + iz * ch, -ix * ch + iz * sh);
+        // A turn of s quarter turns about the axis (-dz, 0, dx), which takes -y to (dx, 0, dz).
+        let (sn, cs) = (s * std::f32::consts::FRAC_PI_2).sin_cos();
+        let a = [-dz, 0.0, dx];
+        let mut r: Rows = [[0.0; 4]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                let eye = if i == j { 1.0 } else { 0.0 };
+                // Rodrigues: cos I + sin [a]x + (1 - cos) a a^T.
+                let cross = match (i, j) {
+                    (0, 1) => -a[2],
+                    (0, 2) => a[1],
+                    (1, 0) => a[2],
+                    (1, 2) => -a[0],
+                    (2, 0) => -a[1],
+                    (2, 1) => a[0],
+                    _ => 0.0,
+                };
+                r[i][j] = cs * eye + sn * cross + (1.0 - cs) * a[i] * a[j];
+            }
+        }
+        r[0][3] = s * gap * dx;
+        r[1][3] = s * rise;
+        r[2][3] = s * gap * dz;
+        r
+    }
 }
 
 /// One body this frame: where it is drawn (world voxels, x and z) and whether the sim has it
@@ -268,6 +343,8 @@ struct Track {
     lead: f64,
     loop_t: f64,
     lift: f32,
+    /// BELLWING-WALL: the wall its landed pose is turned onto, as it lands ([`Cling`]).
+    cling: Option<Cling>,
     /// VEILHOUND-CLIPS: the lead's pose comes from its lead-out clip (else its lead-in).
     out_clip: bool,
     /// VEILHOUND-CLIPS: in `calling` last frame; a howl is due (a call not yet howled).
@@ -301,11 +378,14 @@ struct Lead {
 }
 
 /// A [`PerchClips`] found in a rig: its lead, and the top of the root bone's own voxels in the
-/// landed pose (world voxels above the origin).
+/// landed pose (world voxels above the origin), and BELLWING-WALL-FIX's reach: the farthest any
+/// vertex of the finest mesh lies from the rig's `y` axis over the landing and the idle loop
+/// (world voxels), which a body turned onto a wall reaches below its axis at most.
 #[derive(Clone, Debug)]
 struct Perch {
     lead: Lead,
     top: f32,
+    reach: f32,
 }
 
 /// Two poses meet when no row entry differs by more than this.
@@ -343,6 +423,8 @@ pub struct PoseDriver {
     perch: Option<Perch>,
     /// The box of the vertices the root bone alone moves (world voxels, rest pose).
     root_box: [[f32; 3]; 2],
+    /// The rig's finest mesh (BELLWING-WALL-FIX: a landing's reach is measured on it).
+    mesh: Option<crate::frig::Mesh>,
     /// The walk clip's rate: (scale, least, most), see [`PoseClips`].
     walk_rate: (f64, f64, f64),
     /// The ring's width and, when it wraps, depth (world voxels): a step across a seam is short.
@@ -439,6 +521,7 @@ impl PoseDriver {
             rest: rest.unwrap_or_else(|| vec![IDENTITY; bones]),
             perch: None,
             root_box: root_box(rig, unit_m),
+            mesh: rig.meshes.first().cloned(),
             walk_rate: (clips.walk_rate, clips.walk_rate_min, clips.walk_rate_max),
             wrap,
             tracks: HashMap::new(),
@@ -507,7 +590,24 @@ impl PoseDriver {
         };
         // The landed loop starts on the landing's last frame (its contract): no join fade.
         let lead = Lead { join: [false; 2], ..self.lead_of(land, None, Some(p.land_s), true, idle) };
-        self.perch = Some(Perch { lead, top });
+        // BELLWING-WALL-FIX: every pose the landed body holds (the landing's last frame and
+        // each frame of the idle loop), its farthest vertex from the axis. The landing's
+        // earlier frames are not counted: they are the flying pose, barely turned, and would
+        // lift a folded body half a voxel up its row.
+        let mut reach = 0.0f32;
+        if let Some(m) = &self.mesh {
+            let mut poses = vec![root];
+            if let Some((k, _)) = idle {
+                let c = &self.clips[k];
+                poses.extend((0..c.frames).map(|f| c.rows_at(f as f64 / f64::from(c.fps.max(1e-6)), self.bones, self.unit_m)));
+            }
+            for rows in &poses {
+                for v in crate::fine_live::skin(m, rows, self.unit_m) {
+                    reach = reach.max(v[0].hypot(v[2]));
+                }
+            }
+        }
+        self.perch = Some(Perch { lead, top, reach });
         Ok(())
     }
 
@@ -593,6 +693,20 @@ impl PoseDriver {
             if lift != 0.0 {
                 for r in &mut rows {
                     r[1][3] += lift;
+                }
+            }
+            if let Some(c) = &tr.cling {
+                let s = smooth(tr.lead) as f32;
+                if s > 0.0 {
+                    let reach = self.perch.as_ref().map_or(0.0, |p| p.reach);
+                    let w = c.turn(s, tr.last, self.wrap, self.unit_m, reach);
+                    for r in &mut rows {
+                        *r = std::array::from_fn(|i| {
+                            let mut row: [f32; 4] = std::array::from_fn(|j| (0..3).map(|k| w[i][k] * r[k][j]).sum());
+                            row[3] += w[i][3];
+                            row
+                        });
+                    }
                 }
             }
         }
@@ -684,12 +798,13 @@ impl PoseDriver {
                 // plays for a body coming into view); a landed one in its landed loop from its
                 // own phase.
                 let lead = if self.lead(act).is_some() { 1.0 } else { 0.0 };
-                let (loop_t, lift) = match &self.perch {
+                let (loop_t, lift, cling) = match &self.perch {
                     Some(p) if act == Act::Rest => (
                         p.lead.looped.map_or(0.0, |(k, _)| phase_of(s.id ^ 0x5bd1_e995) * self.clips[k].seconds()),
                         hanging.get(&s.id).map_or(0.0, |h| h / self.unit_m - p.top),
+                        states.clinging.get(&s.id).copied(),
                     ),
-                    _ => (0.0, 0.0),
+                    _ => (0.0, 0.0, None),
                 };
                 let walk_period = self.walk.map_or(1.0, |k| self.clips[k].seconds());
                 self.tracks.insert(s.id, Track {
@@ -702,6 +817,7 @@ impl PoseDriver {
                     lead,
                     loop_t,
                     lift,
+                    cling,
                     out_clip: false,
                     calling,
                     howl_due: act == Act::Howl,
@@ -792,6 +908,7 @@ impl PoseDriver {
                 if act == Act::Rest {
                     if let Some(p) = &self.perch {
                         tr.lift = hanging.get(&s.id).map_or(0.0, |h| h / self.unit_m - p.top);
+                        tr.cling = states.clinging.get(&s.id).copied();
                     }
                 }
                 let at = if fresh { 0.0 } else { tr.lead };

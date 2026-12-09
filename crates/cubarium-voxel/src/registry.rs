@@ -151,12 +151,16 @@ pub struct MeadowWindConfig {
     /// SC-4-large moss bricks and their mid and far levels, and their ground paint), fed from
     /// the live flora field, instead of today's tufts. Off: exactly today's picture.
     pub cover_looks: bool,
+    /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    pub cover_far_px: f32,
 }
 
 impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
-            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true }
+            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
+            cover_far_px: 0.0 }
     }
 }
 
@@ -172,6 +176,7 @@ pub fn meadow_wind() -> &'static Registry {
         Row::new("render.meadow.sheen_desaturate", "fraction", Range::fraction(), "the sheen's tone: this share toward the colour's grey"),
         Row::new("render.meadow.sheen_ceiling", "fraction", Range::fraction(), "the most sheen a lean past a unit-strength gust crest eases toward (soft knee)"),
         Row::new("render.meadow.cover_looks", "bool", Range::fraction(), "draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts"),
+        Row::new("render.meadow.cover_far_px", "px", Range::nonneg(), "output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off)"),
     ], vec![], vec![]))
 }
 
@@ -1939,7 +1944,7 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "assets/fine-models".into(),
-            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
+            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap", "lanternberry"].map(String::from).to_vec(),
             plants_dir: "assets/voxel-models/fine".into(),
             plant_slots: 768,
             plant_cache_mb: 768,
@@ -2557,6 +2562,37 @@ impl std::str::FromStr for SunShadows {
     }
 }
 
+/// FAR-LOOKS (`[light] fine_sun`): how fine models (ground cover, animals) ask whether the sun
+/// reaches a fragment when traced shadows are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FineSun {
+    /// The software march (`rcSun`), the only path before FAR-LOOKS.
+    March,
+    /// Trace the terrain with the hardware ray query, the way the terrain and plant passes do.
+    /// The default since FAR-LOOKS: the same picture as the march (a still at midday differs in
+    /// 76 of 3.7 M pixels by at most 16 of 255) at less card time.
+    #[default]
+    Hardware,
+}
+
+impl FineSun {
+    pub fn name(self) -> &'static str {
+        match self { Self::March => "march", Self::Hardware => "hardware" }
+    }
+}
+
+impl std::str::FromStr for FineSun {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "march" => Ok(Self::March),
+            "hardware" => Ok(Self::Hardware),
+            _ => Err(format!("fine sun must be march or hardware, got {value:?}")),
+        }
+    }
+}
+
 /// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
 /// The one-light budget uses the actual target pixel. Other budgets and the plant cap
@@ -2577,6 +2613,8 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows (`march` or `hardware`).
+    pub fine_sun: FineSun,
     /// Draw sub-voxel latticevine in the free camera.
     pub vine_fine: bool,
     /// Maximum submitted vine quads per frame, including visible copies and fades.
@@ -2637,6 +2675,7 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            fine_sun: FineSun::Hardware,
             vine_fine: true,
             vine_fine_quads: 500_000,
             vine_fine_bytes: 8 * 1024 * 1024,
@@ -2735,6 +2774,8 @@ pub fn shade_cap() -> &'static Registry {
             "true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
+        Row::new("light.fine_sun", "mode (march, hardware)", Range::any(),
+            "free camera: how fine models and animals test direct sun under traced shadows (march: software march, hardware: terrain hardware ray query)"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -2801,6 +2842,7 @@ mod shade_cap_tests {
             one_light_full_px: 0.75,
             one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
+            fine_sun: FineSun::Hardware,
             sun_shadows: SunShadows::Traced,
             shadow_growth_steps: 7,
             shadow_index_pages_per_frame: 72,
@@ -2819,16 +2861,22 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, and the
-        // fine latticevine's four.
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4);
+        // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
+        // fine latticevine's four, and the fine-pass sun mode.
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
+        assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
         table.check(&defaults).unwrap();
         assert!(defaults.shadow_hold_tiles);
         assert_eq!(defaults.sun_shadows, SunShadows::Map);
+        assert_eq!(defaults.fine_sun, FineSun::Hardware);
         assert!(toml::from_str::<ShadeCapConfig>("sun_shadows = \"other\"").is_err());
+        assert!(toml::from_str::<ShadeCapConfig>("fine_sun = \"other\"").is_err());
+        assert_eq!("march".parse::<FineSun>().unwrap(), FineSun::March);
+        assert_eq!("hardware".parse::<FineSun>().unwrap(), FineSun::Hardware);
+        assert!("bogus".parse::<FineSun>().is_err());
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {
@@ -2844,6 +2892,21 @@ mod shade_cap_tests {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
+        }
+    }
+
+    #[test]
+    fn meadow_wind_cover_far_px_round_trips_and_validates() {
+        let defaults: MeadowWindConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        assert_eq!(defaults.cover_far_px, 0.0);
+        let cfg = MeadowWindConfig { cover_far_px: 4.5, ..defaults };
+        let copy: MeadowWindConfig = from_value(to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(copy.cover_far_px, 4.5);
+        let wrapped = std::collections::BTreeMap::from([("meadow", copy)]);
+        meadow_wind().check(&wrapped).unwrap();
+        for bad in [-0.5, f32::NAN, f32::INFINITY] {
+            let w = std::collections::BTreeMap::from([("meadow", MeadowWindConfig { cover_far_px: bad, ..copy })]);
+            assert!(meadow_wind().check(&w).is_err());
         }
     }
 }

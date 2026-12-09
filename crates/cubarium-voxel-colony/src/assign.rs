@@ -625,7 +625,16 @@ fn candidates(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, fie
             });
         }
     }
-    for (job, goal, feeds) in crate::jobs::craft::candidates(f, state, routes, field, seat, food_only) {
+    let mut dry = Vec::new();
+    let crafts = crate::jobs::craft::candidates(f, state, routes, field, seat, food_only, &mut dry);
+    for (b, none) in dry {
+        if none {
+            state.craft_dry.insert(b);
+        } else {
+            state.craft_dry.remove(&b);
+        }
+    }
+    for (job, goal, feeds) in crafts {
         let claim = job.target.expect("a craft candidate has a station or store");
         if state.claims.holder(claim).is_none() {
             let id = match claim { Target::Workshop(id) | Target::ArmAtStore(id) => id, _ => unreachable!() };

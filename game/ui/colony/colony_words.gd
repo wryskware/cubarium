@@ -192,6 +192,16 @@ const TOOLS := {
 	"beacon": "Beacon",
 	"crafting": "Crafting",
 }
+## GOAL-LINE: the goal line's chrome label and the five staged goals, by the sim's names
+## (Wrysk 2026-12-08, wording S: short, no full stops).
+const GOALS := {
+	"title": "Goal",
+	"store_and_cistern": "Build a store and a cistern",
+	"grill": "Build a grill",
+	"spears": "Make spears",
+	"stocked": "Fill the store and cistern",
+	"dry_season": "Survive the dry season",
+}
 ## The colonist rail and table: its title, column heads, and the hint for its shortcut to
 ## the Colonists page.
 const TABLE := {
@@ -242,12 +252,13 @@ const HUD := {
 	"dev_models": "Building models",
 	"dev_model": "{subject}: {name}",
 	"dev_model_none": "{subject}: –",
-	"dev_model_hint": "Click for the next candidate model of this building (none is picked). For this session only; the lasting choice is in the config ([render.buildings]).",
+	"dev_model_hint": "Click for the next candidate model of this building. For this session only; the lasting choice is in the config ([render.buildings]).",
 	"dev_model_store": "Store",
 	"dev_model_workbench": "Workbench",
 	"dev_model_rack": "Hunter's rack",
 	"dev_model_latrine": "Latrine",
 	"dev_model_beacon": "Beacon",
+	"dev_model_grill": "Grill",
 }
 
 ## PLAN-VIEW: the plan view's words (round 5 option C's, design/ui/round5/index.html `cyC`).
