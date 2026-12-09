@@ -214,7 +214,7 @@ pub use step::{DrinkPlan, PlantStep};
 /// What one cell of ground offers a root: the scale `μ` and the establishment
 /// water gate read.
 pub use step::available_water;
-pub use step::{CureRead, CureStep, break_even_cover, cure_step, water_short};
+pub use step::{CureRead, CureStep, break_even_cover, cure_step, rootstock_step, water_short};
 
 /// The **stands** of the voxel ecology, each one a role: see the preset that carries its
 /// numbers ([`SpeciesConfig::bloomcrown`] and the five after it) for the sentence of
@@ -1452,8 +1452,33 @@ pub struct SpeciesConfig {
     /// reaches up to this site's support voxel — water *beside* the site, not a pool at
     /// the foot of a cliff (`step`'s `standing_water_beside`). A stand whose water has
     /// gone reads `μ = 0`: it earns nothing, pays its upkeep out of reserve and then
-    /// diebacks, which is what "stays healthy only there" means in this model.
+    /// diebacks, which is what "stays healthy only there" means in this model — unless the
+    /// species has a rootstock ([`SpeciesConfig::rootstock_after_s`]).
     pub water_depth_min_m: f64,
+    /// **The rootstock** (Wrysk 2026-12-08, the lake that falls in the dry season): seconds
+    /// a green stand may stand out of its **water band** — less than
+    /// [`SpeciesConfig::water_depth_min_m`] of standing water on or beside it, or more than
+    /// [`SpeciesConfig::drown_depth_m`] over its face — before its shoots die back to the
+    /// rootstock. **0: no rootstock** (every species but the siphonreed): such a stand
+    /// starves out of its water and drowns in deep water, as before.
+    ///
+    /// With a rootstock, no water and too much water end the foliage, not the stand: it
+    /// drops [`SpeciesConfig::cure_shed`] of its foliage and lies dormant as a cured stand
+    /// does (no income, [`SpeciesConfig::cure_upkeep`] of its maintenance out of its
+    /// reserve, dying only when reserve and wood run out or past
+    /// [`SpeciesConfig::cure_max_s`]); it never drowns. Back in its band it wakes at once
+    /// and its reserve pays for the new shoots (the ordinary reflush). Its runners also lay
+    /// rootstock on the lake bed where no shoot can stand yet
+    /// ([`SpeciesConfig::rootstock_depth_m`]).
+    pub rootstock_after_s: f64,
+    /// **Where runners lay rootstock**: the deepest standing water, metres over the face,
+    /// under which a rootstock species' runner roots on the **lake bed** (a face under the
+    /// lake at its high water, `World::lake_drain`) where its shoots cannot stand. The
+    /// daughter is laid dormant: its leaf share is kept as reserve, nothing shows above
+    /// ground, and it wakes when the water over it comes into its band. Off the lake bed a
+    /// runner still needs the species' gates. Read only with
+    /// [`SpeciesConfig::rootstock_after_s`] positive.
+    pub rootstock_depth_m: f64,
     /// **The fall**: at death this species' wood is laid
     /// as dead wood along a line of `round(crown_radius / voxel)` sites in a direction
     /// hashed from its site, each an equal share (`step`'s `fall_line`), so the log a
@@ -1768,10 +1793,13 @@ pub struct SpeciesConfig {
     /// (every species but springturf and stonecushion).
     pub cure_after_s: f64,
     /// The share of its foliage a curing stand drops to the litter at once (booked as
-    /// shed foliage). The rest stands as straw: no photosynthesis, no senescence.
+    /// shed foliage). The rest stands as straw: no photosynthesis, no senescence. Also the
+    /// share a rootstock species' shoots drop when they die back
+    /// ([`SpeciesConfig::rootstock_after_s`]).
     pub cure_shed: f64,
     /// A cured stand's maintenance, as a fraction of its waking rate: the root crowns
-    /// alive on the reserve. Its wood still diebacks on maintenance it cannot pay.
+    /// alive on the reserve. Its wood still diebacks on maintenance it cannot pay. Also a
+    /// dormant rootstock's ([`SpeciesConfig::rootstock_after_s`]).
     pub cure_upkeep: f64,
     /// Available water at and above which a cured stand wakes and regrows its foliage from
     /// its reserve (the ordinary reflush). Above `cure_water`: a passing shower is not
@@ -2321,6 +2349,8 @@ impl SpeciesConfig {
             cure_max_s: 0.0,
             cure_cover: 0.0,
             cured_srgb: 0,
+            rootstock_after_s: 0.0,
+            rootstock_depth_m: 0.0,
             // No founders: every preset that is seeded says so.
             founder_per_m2: 0.0,
             founder_colony: 1,
@@ -3571,6 +3601,11 @@ impl SpeciesConfig {
     /// - **Local paid spread**: `hop` 1, `wood_max` 0.3, `alive_min` 0.02, `donor_min`
     ///   0.15, `propagule_rate` 0.0003.
     /// - **Shape.** Crown `[0.75, 1.5]` m × `[0.0625, 0.125]` m, one porous column for life.
+    /// - **Rootstock** ([`SpeciesConfig::rootstock_after_s`] 360 s, `rootstock_depth_m`
+    ///   1.5): dry mud and deep water end its shoots, not the stand. They die back whole
+    ///   (`cure_shed` 1) and the rootstock waits at `cure_upkeep` 0.1 with no time limit;
+    ///   back in its band it sprouts from its reserve, and its runners lay rootstock on the
+    ///   lake bed where no shoot can stand yet.
     pub fn siphonreed() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 4.0,
@@ -3591,6 +3626,17 @@ impl SpeciesConfig {
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.5,
             water_depth_min_m: 0.1,
+            // The rootstock (Wrysk 2026-12-08; `design/lake-drawdown-plan-2026-12-08.md`
+            // item 5): half a game day out of its band and the shoots die back whole; the
+            // rootstock sleeps at a tenth of its upkeep (springturf's dormant rate, about
+            // what a dormant rhizome respires) with no time limit, and its runners lay
+            // rootstock on the lake bed under up to 1.5 m of water, three times what its
+            // shoots stand in: about the reach of a real reed bed's rhizomes, and deep
+            // enough for the bed under a metre's fall. Placeholders.
+            rootstock_after_s: 360.0,
+            rootstock_depth_m: 1.5,
+            cure_shed: 1.0,
+            cure_upkeep: 0.1,
             // Per-second rates derived from EcologyClocks + derive::photo_spec(Species::Siphonreed).
             n_tissue: 0.028,
             // Seeds: carried by **water** to a standing-water margin within a
@@ -6590,6 +6636,11 @@ pub struct Flora {
     /// `ground` and rebuilt from it whenever it is missing, so it is not saved.
     #[serde(skip)]
     pub(crate) bank_wheel: Vec<spread::SeedBucket>,
+    /// The lake bed's faces, where a rootstock species' runners may lay rootstock
+    /// (`seeds::LakeBed`): a cache of the world's floor list, built at the first spread
+    /// that needs it, so it is not saved.
+    #[serde(skip)]
+    pub(crate) lake_bed: Option<seeds::LakeBed>,
     /// Whether it was raining at the last seed-bank phase: the tick it stops is the
     /// shower's end, when every bank is tested at once.
     #[serde(default)]
@@ -6754,6 +6805,7 @@ impl Flora {
             sky_world: None,
             deliveries: Vec::new(),
             bank_wheel: Vec::new(),
+            lake_bed: None,
             was_raining: false,
             attempts: None,
             crowns: CrownCache::default(),
