@@ -3919,6 +3919,26 @@ impl Hosted {
         });
     }
 
+    /// DRONE-FEEL (Wrysk 2026-12-09): the eye's height above the first solid cell under it in
+    /// its own column, voxels ([`free_cam::clear::height_above`] over the terrain the clearance
+    /// reads, held under the visible top); above the world's floor with no map yet; 0 with no
+    /// framed camera. The view flies faster the higher it is.
+    pub fn free_drone_height(&self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
+        let map = self.pick_map();
+        let mut h = 0.0;
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_ref() else { return };
+            let eye = r.target.eye();
+            h = match map.as_deref() {
+                Some(m) => free_cam::clear::height_above(
+                    Some(m as &dyn free_cam::clear::EyeTerrain), eye, visible_top(r.target.slice, m.height)),
+                None => free_cam::clear::height_above(None, eye, 0),
+            };
+        });
+        h
+    }
+
     /// ORBIT-PIVOT: an orbit drag's turn by `dyaw` and tilt by `dpitch` degrees, about the
     /// pivot its press found ([`Self::free_orbit_begin`]), else about the focus.
     pub fn free_orbit_drag(&self, dyaw: f32, dpitch: f32) {

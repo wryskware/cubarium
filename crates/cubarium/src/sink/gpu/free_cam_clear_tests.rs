@@ -410,3 +410,26 @@ fn run_free(r: &mut FreeRig, frames: usize) {
         r.advance_over(FRAME, 1 << 14, CLEAR, mesa);
     }
 }
+
+/// DRONE-FEEL: the eye's height above the ground straight under it, worked from the column tops.
+#[test]
+fn height_above_reads_the_column_under_the_eye() {
+    use super::clear::height_above;
+    let m = Columns(mesa);
+    // Over flat ground (top face 8) at y 20: 12 above it.
+    assert_eq!(height_above(Some(&m), [10.5, 20.0, 5.5], 64), 12.0);
+    // Over the mesa (top face 30) at the same height: under it, so the scan starts inside the
+    // mesa and finds level 19 solid: 20 - 20 = 0 (never under 0).
+    assert_eq!(height_above(Some(&m), [45.5, 20.0, 5.5], 64), 0.0);
+    // Over the mesa, high: 50 - 30.
+    assert_eq!(height_above(Some(&m), [45.5, 50.0, 5.5], 64), 20.0);
+    // Above the map's top: the scan starts at the top level; still 50 - 30.
+    assert_eq!(height_above(Some(&m), [45.5, 50.0, 5.5], 40), 20.0);
+    // A slicer hiding levels from 20 up: the mesa's visible top is level 19's top face (20).
+    assert_eq!(height_above(Some(&m), [45.5, 50.0, 5.5], 20), 30.0);
+    // No terrain: the height above the world's floor.
+    assert_eq!(height_above(None, [45.5, 50.0, 5.5], 64), 50.0);
+    // An empty column: the floor too.
+    let none = Columns(|_x: i32, _z: i32| None::<f32>);
+    assert_eq!(height_above(Some(&none), [3.0, 7.5, 3.0], 64), 7.5);
+}

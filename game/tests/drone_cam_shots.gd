@@ -2,18 +2,22 @@ extends SceneTree
 ## DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): the drone camera through the real renderer
 ## and the view's own input, headless. Turns drone mode on with its key, turns the view by a right
 ## drag (the eye must stay put, asked and drawn), flies forward with W, sets the speed with the
-## wheel, and saves a picture at each step.
+## wheel, and saves a picture at each step. DRONE-FEEL (Wrysk 2026-12-09): the flight eases in
+## and ramps up with a held key, flies faster higher above the ground, a left drag no longer pans
+## it, and the top bar shows a Drone line while it flies.
 ##
 ##   godot --headless --path game --resolution 1920x1080 --script res://tests/drone_cam_shots.gd \
 ##     -- --out DIR [--config config/desktop/terrarium-wide.toml] [--seed 1]
 
 const View := preload("res://world/world_view.gd")
+const TopBarScene := preload("res://ui/top_bar.tscn")
 var failures := 0
 var out := "/tmp/cubarium-drone-cam"
 var config := "config/desktop/terrarium-wide.toml"
 var seed := "1"
 var session
 var view
+var bar
 
 
 func _initialize() -> void:
@@ -107,6 +111,68 @@ func mouse_move(rel: Vector2, at: Vector2) -> void:
 	view._free_gui_input(e)
 
 
+## The eye now (the asked camera's).
+func eye_now() -> Vector3:
+	return eye(view.renderer.free_camera())
+
+
+## One frame's step of the eye from `a` to `b` over `dt` seconds, voxels; 0 for a step longer
+## than the fastest flight allows (the ring's x wraps round: the eye crossed the seam).
+func frame_step(a: Vector3, b: Vector3, dt: float) -> float:
+	var d := a.distance_to(b)
+	return 0.0 if d > View.DRONE_SPEED_CAP * maxf(dt, 1.0 / 60.0) * 1.5 else d
+
+
+## Hold `code` for the last of `marks` seconds (real time) and give the eye's path length, frame
+## by frame, at each mark.
+func hold(code: Key, marks: Array) -> Array:
+	var at: Array = []
+	var path := 0.0
+	var p0 := eye_now()
+	key(code, true)
+	var t0 := Time.get_ticks_msec()
+	var last := t0
+	for m in marks:
+		while Time.get_ticks_msec() - t0 < int(float(m) * 1000.0):
+			await process_frame
+			var p1 := eye_now()
+			var now := Time.get_ticks_msec()
+			path += frame_step(p0, p1, (now - last) / 1000.0)
+			p0 = p1
+			last = now
+		at.append(path)
+	key(code, false)
+	return at
+
+
+## Wait for the eased flight to stop (the velocity back to rest), at most 3 s.
+func coast() -> void:
+	await until(func(): return view.drone_velocity == Vector3.ZERO, 3.0)
+	await settle()
+
+
+## Hold `code` until `done` says so (checked each frame) or `timeout_s` passes; then coast.
+func hold_until(code: Key, done: Callable, timeout_s: float) -> void:
+	key(code, true)
+	await until(done, timeout_s)
+	key(code, false)
+	await coast()
+
+
+func height() -> float:
+	return float(view.renderer.free_drone_height())
+
+
+## The height factor the rules give at height `h` (DRONE-FEEL: clamp(h / 24, 1, 8)).
+func height_factor(h: float) -> float:
+	return clampf(h / View.DRONE_HEIGHT_UNIT, 1.0, View.DRONE_HEIGHT_MAX)
+
+
+func line_shown() -> bool:
+	var line: Label = bar.get_node("Margin/Lines/Drone")
+	return line.is_visible_in_tree() and line.text.contains("V")
+
+
 func run() -> void:
 	DirAccess.make_dir_recursive_absolute(out)
 	root.size = Vector2i(1920, 1080)
@@ -127,6 +193,11 @@ func run() -> void:
 	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(view)
 	view.show_view(session.candidate_ref(0))
+	# The top bar, as the shell wires it (main.gd `_sync_top_bar`: `view` is the world view).
+	bar = TopBarScene.instantiate()
+	root.add_child(bar)
+	bar.setup(session, null)
+	bar.view = view
 	check(await until(func(): return view.frames_shown > 0 and view.lighting_ready, 180.0), "today's view drawn and lit")
 	var shown: int = view.frames_shown
 	view.set_free_camera(true)
@@ -137,6 +208,8 @@ func run() -> void:
 	save("a-orbit")
 	var c0: Dictionary = view.renderer.free_camera()
 	print("CAMERA orbit ", c0)
+	await process_frame
+	check(not line_shown(), "no Drone line while the camera orbits")
 
 	key(View.DRONE_KEY, true)
 	key(View.DRONE_KEY, false)
@@ -147,6 +220,8 @@ func run() -> void:
 	check(eye(c1).distance_to(eye(c0)) < 0.1, "turning drone on keeps the eye (%s vs %s)" % [eye(c1), eye(c0)])
 	check(look(c1).distance_to(look(c0)) < 1e-3, "and the look")
 	check(float(c1["zoom"]) <= 48.01, "the focus is brought in ahead of the eye (zoom %.1f)" % float(c1["zoom"]))
+	await process_frame
+	check(line_shown(), "the top bar shows the Drone line in drone mode (%s)" % bar.get_node("Margin/Lines/Drone").text)
 	save("b-drone-on")
 
 	# A right drag: right and up, so the view turns right and looks up past the horizon.
@@ -186,11 +261,103 @@ func run() -> void:
 	check(look(c3).distance_to(look(c2)) < 1e-3, "flying keeps the look")
 	save("d-drone-flown")
 
+	# DRONE-FEEL. Back to the starting base speed, and level the look so W flies level.
+	view.drone_speed = View.DRONE_SPEED_START
+	view.renderer.free_orbit(0.0, -float(view.renderer.free_camera()["pitch"]))
+	await coast()
+	print("LEVEL pitch %.2f height %.1f" % [float(view.renderer.free_camera()["pitch"]), height()])
+
+	# A left drag while flying leaves the eye where it was (no pan); the pointer moves far.
+	var e0 := eye_now()
+	mouse_button(MOUSE_BUTTON_LEFT, true, mid)
+	for i in 20:
+		mouse_move(Vector2(-15, 10), mid + Vector2(-15, 10) * (i + 1))
+		await process_frame
+	mouse_button(MOUSE_BUTTON_LEFT, false, mid + Vector2(-300, 200))
+	await settle()
+	check(eye_now().distance_to(e0) < 0.1, "a left drag in drone mode leaves the eye (moved %.2f)" % eye_now().distance_to(e0))
+	check(view.drone, "and the drone stays on")
+
+	# Down near the ground (under one height unit: the slowest flight).
+	await hold_until(KEY_CTRL, func(): return height() < View.DRONE_HEIGHT_UNIT * 0.8, 8.0)
+	var h_low := height()
+	print("LOW height %.1f" % h_low)
+	check(h_low < View.DRONE_HEIGHT_UNIT, "Ctrl brings the drone down near the ground (height %.1f)" % h_low)
+
+	# A tap: W for one short press (about 60 ms), then the coast.
+	var tap0 := eye_now()
+	key(KEY_W, true)
+	var tt := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tt < 60:
+		await process_frame
+	key(KEY_W, false)
+	await coast()
+	var tap := eye_now().distance_to(tap0)
+	print("TAP %.2f voxels" % tap)
+
+	# A quarter second of W near the ground (short, so the ground under it changes little).
+	var h_low_at := height()
+	var low: Array = await hold(KEY_W, [0.25])
+	await coast()
+	var dl: float = low[0]
+	var h_low_end := height()
+	print("HELD low: a quarter second %.1f voxels (height %.1f to %.1f)" % [dl, h_low_at, h_low_end])
+	check(dl > 5.0, "a held W flies near the ground (%.1f voxels)" % dl)
+	check(tap < dl * 0.5, "a tap moves much less than a held quarter second (%.2f vs %.1f)" % [tap, dl])
+	check(tap > 0.0, "a tap still nudges it (%.2f)" % tap)
+	save("f-drone-low")
+
+	# Up high: Space until the height factor is at its most, or as high as the sky lets it.
+	await hold_until(KEY_SPACE, func(): return height() > View.DRONE_HEIGHT_UNIT * View.DRONE_HEIGHT_MAX + 8.0, 10.0)
+	var h_high := height()
+	print("HIGH height %.1f" % h_high)
+	# The ratio from where the low hold began: ground falling away under it only makes the low
+	# hold faster, so the check below is on the safe side.
+	var ratio := height_factor(h_high) / height_factor(h_low_at)
+	check(ratio >= 2.0, "Space climbs far enough to compare (height %.1f, factor ratio %.2f)" % [h_high, ratio])
+	var high: Array = await hold(KEY_W, [0.25])
+	await coast()
+	var dh: float = high[0]
+	print("HELD high: a quarter second %.1f voxels (height %.1f; near the ground %.1f)" % [dh, h_high, dl])
+	# The same quarter second at `ratio` times the height factor: at least half that much farther.
+	check(dh > dl * maxf(1.5, 0.5 * ratio), "the same hold covers more ground high up (%.1f vs %.1f near the ground)" % [dh, dl])
+
+	# A held W for two seconds, high up (nothing to meet): the second second covers more than
+	# the first. Each frame's step is divided by the height factor the rules give for the height
+	# it began at, so a change of ground under the drone does not count; what is left is the
+	# base speed times the ease and the hold ramp: a mean factor of about 1.6 in the first
+	# second and 2.8 in the second, so more than 1.3 times as far.
+	var seconds := [0.0, 0.0]
+	var raw := [0.0, 0.0]
+	var p0 := eye_now()
+	var h0 := height()
+	key(KEY_W, true)
+	var held_at := Time.get_ticks_msec()
+	var last := held_at
+	while Time.get_ticks_msec() - held_at < 2000:
+		await process_frame
+		var p1 := eye_now()
+		var now := Time.get_ticks_msec()
+		var i := 0 if now - held_at <= 1000 else 1
+		var step := frame_step(p0, p1, (now - last) / 1000.0)
+		seconds[i] += step / height_factor(h0)
+		raw[i] += step
+		p0 = p1
+		last = now
+		h0 = height()
+	key(KEY_W, false)
+	await coast()
+	print("HELD 2 s: raw %.1f then %.1f voxels; over the height factor %.1f then %.1f" % [raw[0], raw[1], seconds[0], seconds[1]])
+	check(seconds[1] > seconds[0] * 1.3, "it speeds up: the second second covers more than the first (%.1f vs %.1f)" % [seconds[1], seconds[0]])
+	save("g-drone-high")
+
 	key(View.DRONE_KEY, true)
 	key(View.DRONE_KEY, false)
 	await settle()
 	var c4: Dictionary = view.renderer.free_camera()
 	check(not view.drone and not bool(c4.get("drone", true)), "the key turns drone mode off")
+	await process_frame
+	check(not line_shown(), "the Drone line goes when the drone does")
 	check(float(c4["pitch"]) >= 5.0 - 0.01 or float(c4["pitch"]) >= float(c3["pitch"]), "back to the orbit camera, the look comes down to its lowest tilt (%.1f)" % float(c4["pitch"]))
 	save("e-orbit-again")
 	finish()

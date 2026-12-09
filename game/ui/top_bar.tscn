@@ -72,3 +72,11 @@ custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
 theme_type_variation = &"SmallTextLabel"
 horizontal_alignment = 2
+
+[node name="Drone" type="Label" parent="Margin/Lines"]
+visible = false
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "Drone camera · V or Home to leave"
+horizontal_alignment = 2
