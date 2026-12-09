@@ -7,6 +7,7 @@
 //!     [census_min=2] [save_min=60] [max_wall_min=0] [threads=12] [check_load=1] [load=DIR]
 //!     [config=config/desktop/terrarium-512.toml] [terrain=terrain-stack] [size=512,256,512]
 //!     [seed=12185371085759828398] [log=PATH] [stop_at=LINEAGE:N]
+//!     [water_backend=cpu|gpu] [set=PATH=VALUE ...] [keep_at=M1,M2,...]
 //! ```
 //!
 //! `stop_at=bellwing:1000` ends the run at the first census with more than N of that lineage
@@ -28,12 +29,15 @@
 //!
 //! **Running**: the save is read back through `prepare_loaded` (what the app's Load runs) into a
 //! `Sim` built as the session installs one (`create::ready_sim`, play speed 1, the exec's water
-//! fidelity), stepped unpaced. A census every `census_min` world minutes (one text line on
+//! fidelity), stepped unpaced. A census every `census_min` world minutes (summary and lake lines on
 //! stdout, and the whole census as a JSON line in `log`, default `out/../census.jsonl`); a save
 //! into `out` every `save_min` world minutes (older snapshots pruned, so `out` holds one) and at
 //! the end. SIGTERM or SIGINT ends the run at the next tick and still writes the save; so does
 //! `max_wall_min` of stepping. With `check_load=1` the final save is read back again and its
 //! census compared with the census taken just before it was written.
+//! `minutes` is elapsed time from the starting save. `keep_at` names absolute world minutes
+//! since tick 0, with full saves in `out/keep-<minute>/` that are never pruned.
+//! Overrides are applied to the loaded layers before the first tick.
 //!
 //! Census columns (text line): `day`, world `min`, `tick`; per lineage `name=alive/adults/
 //! juveniles/pups/eggs`; Veilhounds: packs, pairs, loners and strays by the odour read-out
@@ -50,16 +54,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cubarium_observatory::query;
-use cubarium_session::{Session, SessionOptions, SimParams, WorldSpec, create, prepare_loaded, store};
-use cubarium_voxel::{DT, TICK_HZ};
+use cubarium_session::{Prepared, Session, SessionOptions, SimParams, WorldSpec, create, prepare_loaded, store};
+use cubarium_voxel::profile::{self, Phase};
+use cubarium_voxel::{DT, TICK_HZ, WaterBackend, registry};
 use cubarium_voxel_fauna::arrival::ArrivalState;
 use cubarium_voxel_fauna::{Departure, Founder};
-use cubarium_voxel_sim::Sim;
+use cubarium_voxel_flora::{DeathCause, Site, Species as Plant};
+use cubarium_voxel_sim::{Sim, params::Params, saved};
 use serde_json::{Value, json};
 
 /// World 5's terrain seed (its save's `meta.json`).
 const WORLD5_SEED: u64 = 12185371085759828398;
 const VH: Founder = Founder::Chorister;
+const TICKS_PER_MIN: u64 = 60 * TICK_HZ as u64;
+// The same wet-column cutoff as water_table's drawdown measurement.
+const STANDING_M: f64 = 0.05_f32 as f64;
 
 fn arg<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(k))
@@ -69,7 +78,7 @@ fn num<T: std::str::FromStr>(args: &[String], k: &str, default: T) -> T {
     arg(args, k).map_or(default, |s| s.parse().unwrap_or_else(|_| panic!("bad {k}{s}")))
 }
 
-/// Peak and current resident memory, MB (`/proc/self/status`).
+/// Peak and current resident memory, MiB (`/proc/self/status`).
 fn memory_mb() -> (f64, f64) {
     let text = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let field = |name: &str| {
@@ -85,8 +94,7 @@ fn lineage(name: &str) -> &str {
     if name == VH.name() { "veilhound" } else { name }
 }
 
-/// The census: what the brief lists, as JSON (no wall-clock fields, so two censuses of the
-/// same world compare equal) and as one text line.
+/// The census as JSON and a text summary. The lake's interval fields go in the run log.
 fn census(sim: &Sim) -> (Value, String) {
     let (world, flora, fauna) = sim.layers();
     let pops = query::populations(flora, fauna);
@@ -184,12 +192,151 @@ fn census(sim: &Sim) -> (Value, String) {
     }
     let eco = eco(sim);
     line.push_str(&format!(" | eco {}", eco_line(&eco)));
+    let lake = lake_census(sim, day, pops.animals[Founder::RippleSnail.index()].alive);
     let value = json!({
         "tick": tick, "minute": minute, "day": day, "clock": clock.time_of_day.clone(),
-        "populations": pops, "veilhound": vh, "eco": eco,
+        "populations": pops, "veilhound": vh, "eco": eco, "lake": lake,
         "roster": { "founded_s": roster.founded_s, "next_check_s": roster.next_check_s, "lineages": arrivals },
     });
     (value, line)
+}
+
+struct CensusWindow {
+    tick: u64,
+    stepping: Duration,
+    flora_nanos: u64,
+    frond_deaths: [u64; DeathCause::COUNT],
+}
+
+impl CensusWindow {
+    fn start(sim: &Sim) -> Self {
+        let ledger = sim.flora().view().ledger;
+        Self {
+            tick: sim.world().tick(),
+            stepping: Duration::ZERO,
+            flora_nanos: profile::nanos(Phase::FloraStep),
+            frond_deaths: ledger.deaths_by_cause.map(|by_species| by_species[Plant::Umbrellafrond.index()]),
+        }
+    }
+
+    fn report(&mut self, sim: &Sim, lake: &mut Value) {
+        let next = Self::start(sim);
+        let ticks = next.tick - self.tick;
+        lake["timing"] = json!({
+            "ticks": ticks,
+            "tick_ms_mean": (ticks > 0).then(|| self.stepping.as_secs_f64() * 1000.0 / ticks as f64),
+            "plant_ms_per_tick": (ticks > 0).then(|| (next.flora_nanos - self.flora_nanos) as f64 / 1e6 / ticks as f64),
+        });
+        let deaths: serde_json::Map<String, Value> = DeathCause::ALL.into_iter().map(|cause| {
+            let i = cause.index();
+            (cause.name().to_string(), json!(next.frond_deaths[i] - self.frond_deaths[i]))
+        }).collect();
+        lake["umbrellafrond"]["deaths"] = Value::Object(deaths);
+        *self = next;
+    }
+}
+
+fn lake_census(sim: &Sim, day: f64, snails: u32) -> Value {
+    let (world, flora, _) = sim.layers();
+    let view = world.view();
+    let fv = flora.view();
+    let cfg = world.config();
+    let mut lake_bed = rustc_hash::FxHashSet::default();
+    let (mut wet, mut surface_sum) = (0usize, 0.0);
+    // Match water_table: the drain cell is over the bed, unless it has filled with ground.
+    for &(x, y, z) in world.lake_drain() {
+        if y == 0 {
+            continue;
+        }
+        lake_bed.insert(Site { x, y: y - 1, z });
+        let bed = if view.material_at(i64::from(x), y, z).is_solid() { y } else { y - 1 };
+        let depth = view.standing_depth_m(i64::from(x), bed, z);
+        if depth >= STANDING_M {
+            wet += 1;
+            surface_sum += f64::from(bed + 1) * cfg.voxel_m + depth;
+        }
+    }
+
+    let reed_rootstock = fv.config.species(Plant::Siphonreed).rootstock_after_s > 0.0;
+    let (mut reeds, mut dormant, mut reed_foliage) = (0, 0, 0.0);
+    let (mut fronds, mut cured, mut frond_foliage, mut reserve) = (0, 0, 0.0, 0.0);
+    let (mut velvet_faces, mut velvet_bed_faces) = (0.0, 0.0);
+    for stand in fv.stands {
+        match stand.species {
+            Plant::Siphonreed => {
+                reeds += 1;
+                dormant += usize::from(stand.cured && reed_rootstock);
+                reed_foliage += stand.foliage;
+            }
+            Plant::Umbrellafrond => {
+                fronds += 1;
+                cured += usize::from(stand.cured);
+                frond_foliage += stand.foliage;
+                reserve += stand.reserve;
+            }
+            // With the field off, each ground-cover stand occupies one face.
+            Plant::Velvetpad => {
+                velvet_faces += 1.0;
+                if lake_bed.contains(&stand.site) {
+                    velvet_bed_faces += 1.0;
+                }
+            }
+            _ => {}
+        }
+    }
+    for cell in fv.field.sorted() {
+        if let Some(stock) = cell.stock(Plant::Velvetpad) {
+            let faces = stock.cover * f64::from(cell.faces);
+            velvet_faces += faces;
+            if lake_bed.contains(&cell.site) {
+                velvet_bed_faces += faces;
+            }
+        }
+    }
+
+    let (mut film_sites, mut film_biomass) = (0, 0.0);
+    let (mut wet_sites, mut wet_biomass) = (0, 0.0);
+    let (mut bed_sites, mut bed_biomass) = (0, 0.0);
+    for (site, film) in fv.film_sites() {
+        film_sites += 1;
+        film_biomass += film;
+        if view.standing_depth_m(i64::from(site.x), site.y, site.z) > 0.0 {
+            wet_sites += 1;
+            wet_biomass += film;
+        } else if lake_bed.contains(&site) {
+            bed_sites += 1;
+            bed_biomass += film;
+        }
+    }
+    json!({
+        "day": day, "in_dry_season": cfg.climate.in_dry_season(&cfg.day, cfg.seed, world.tick()),
+        "surface_m": (wet > 0).then(|| surface_sum / wet as f64), "area_m2": wet as f64 * cfg.cell_area(),
+        "head_m": cfg.aquifer_head_m(view.aquifer_m3), "reservoir_m3": world.reservoir_m3(),
+        "siphonreed": {"stands": reeds, "green": reeds - dormant, "dormant": dormant, "foliage": reed_foliage},
+        "umbrellafrond": {"stands": fronds, "foliage": frond_foliage, "reserve": reserve, "cured": cured},
+        "velvetpad": {"cover_faces": velvet_faces, "lake_bed_cover_faces": velvet_bed_faces},
+        "glassfilm": {
+            "sites": film_sites, "biomass": film_biomass,
+            "under_standing_water": {"sites": wet_sites, "biomass": wet_biomass},
+            "on_exposed_bed": {"sites": bed_sites, "biomass": bed_biomass},
+        },
+        "ripple_snail_alive": snails,
+    })
+}
+
+fn print_lake(lake: &Value) {
+    let number = |v: &Value, digits| v.as_f64().map_or_else(|| "-".to_string(), |n| format!("{n:.digits$}"));
+    println!(
+        "LAKE day={} dry={} surface_m={} area_m2={} head_m={} reservoir_m3={} reed={} green={} dormant={} frond={} cured={} velvet_faces={}/{} film_sites={}/{}/{} snail={} tick_ms={} plant_ms={}",
+        number(&lake["day"], 3), lake["in_dry_season"], number(&lake["surface_m"], 3),
+        number(&lake["area_m2"], 2), number(&lake["head_m"], 3), number(&lake["reservoir_m3"], 2),
+        lake["siphonreed"]["stands"], lake["siphonreed"]["green"], lake["siphonreed"]["dormant"],
+        lake["umbrellafrond"]["stands"], lake["umbrellafrond"]["cured"],
+        number(&lake["velvetpad"]["lake_bed_cover_faces"], 1), number(&lake["velvetpad"]["cover_faces"], 1),
+        lake["glassfilm"]["under_standing_water"]["sites"], lake["glassfilm"]["on_exposed_bed"]["sites"],
+        lake["glassfilm"]["sites"], lake["ripple_snail_alive"],
+        number(&lake["timing"]["tick_ms_mean"], 2), number(&lake["timing"]["plant_ms_per_tick"], 2),
+    );
 }
 
 /// **The ecology block** (BELLWING-LIFE's run summary; the same on both arms): what the
@@ -286,6 +433,7 @@ fn counts_only(v: &Value) -> Value {
     if let Some(o) = v["populations"].as_object_mut() {
         o.remove("ground");
     }
+    v.as_object_mut().unwrap().remove("lake");
     v
 }
 
@@ -351,21 +499,74 @@ fn found(args: &[String], out: &Path) -> f64 {
     founded_s
 }
 
+/// Use the same biological parameter resolution as voxel_census's load= path.
+fn apply_sets(p: &mut Prepared, args: &[String]) -> Result<Vec<Value>, String> {
+    let mut resolved = Vec::new();
+    let mut biology = Vec::new();
+    let mut paths = Vec::new();
+    for set in args.iter().filter_map(|a| a.strip_prefix("set=")) {
+        let (path, value) = registry::parse_set(set).map_err(|e| format!("set={set}: {e}"))?;
+        match path.split('.').next() {
+            Some("world") => {
+                let (old, new) = p.world.set_loaded_knob(&path, value).map_err(|e| format!("{path}: {e}"))?;
+                resolved.push(json!({"path": path, "old": old, "value": new}));
+            }
+            Some("flora" | "fauna") => {
+                biology.push(set.to_string());
+                paths.push(path);
+            }
+            _ => return Err(format!("unknown parameter `{path}`")),
+        }
+    }
+    if !biology.is_empty() {
+        let context = |e| format!("set={}: {e}", biology.join(", set="));
+        let loaded = Params::over_loaded(
+            p.world.config().clone(), p.flora.config(), p.fauna.config().clone(), &biology,
+        ).map_err(context)?;
+        for path in &paths {
+            let value = if path.starts_with("flora.") {
+                cubarium_voxel_flora::registry().get(&loaded.flora, path)
+            } else {
+                cubarium_voxel_fauna::registry().get(&loaded.params.fauna, path)
+            }.map_err(|e| format!("{path}: {e}"))?;
+            resolved.push(json!({"path": path, "value": value}));
+        }
+        if paths.iter().any(|p| p.starts_with("flora.")) {
+            p.flora.replace_config(loaded.flora).map_err(context)?;
+        }
+        if paths.iter().any(|p| p.starts_with("fauna.")) {
+            p.fauna.replace_config(loaded.params.fauna).map_err(context)?;
+            saved::restore(&mut p.fauna, &[]).map_err(context)?;
+        }
+    }
+    Ok(resolved)
+}
+
 /// Read `dir` as the app's Load does, and build the Sim as the session installs one.
-fn load(dir: &Path, threads: usize) -> Sim {
+fn load(dir: &Path, threads: usize, args: &[String]) -> (Sim, Vec<Value>) {
     let exec = SimParams { threads, ..SimParams::default() };
-    let p = prepare_loaded(&exec, dir).unwrap_or_else(|e| panic!("load {}: {e}", dir.display()));
+    let mut p = prepare_loaded(&exec, dir).unwrap_or_else(|e| panic!("load {}: {e}", dir.display()));
+    if let Some(backend) = arg(args, "water_backend=") {
+        p.world.set_water_backend(match backend {
+            "cpu" => WaterBackend::Cpu,
+            "gpu" => WaterBackend::Gpu,
+            _ => panic!("water_backend={backend} needs cpu or gpu"),
+        });
+    }
+    let sets = apply_sets(&mut p, args).unwrap_or_else(|e| panic!("{e}"));
     let mut sim = create::ready_sim(p.world, p.flora, p.fauna, exec.sim_config());
     sim.flora_mut().apply_play_speed(1.0);
     create::set_water_every(&mut sim, exec.water_every);
-    sim
+    (sim, sets)
 }
 
-fn save(sim: &Sim, out: &Path) {
+fn save(sim: &Sim, out: &Path, prune: bool) {
     let (world, flora, fauna) = sim.layers();
     let at = Instant::now();
     let meta = store::save_whole(out, world, flora, fauna).expect("save");
-    store::prune_voxel_snapshots(out, 1);
+    if prune {
+        store::prune_voxel_snapshots(out, 1);
+    }
     println!("SAVE {} tick={} day={} clock={} in {:.1}s", out.display(), meta.tick, meta.day, meta.time_of_day, at.elapsed().as_secs_f64());
 }
 
@@ -376,6 +577,10 @@ fn main() {
     let census_min: f64 = num(&args, "census_min=", 2.0);
     let save_min: f64 = num(&args, "save_min=", 60.0);
     let max_wall_min: f64 = num(&args, "max_wall_min=", 0.0);
+    let keep: BTreeSet<u64> = arg(&args, "keep_at=").into_iter().flat_map(|s| s.split(',')).map(|s| {
+        let minute: u64 = s.parse().unwrap_or_else(|_| panic!("bad keep_at minute: {s}"));
+        minute.checked_mul(TICKS_PER_MIN).unwrap_or_else(|| panic!("bad keep_at minute: {s}"))
+    }).collect();
     let check_load = arg(&args, "check_load=").is_some_and(|v| v == "1");
     let log_path = arg(&args, "log=").map_or_else(|| out.with_file_name("census.jsonl"), PathBuf::from);
     // Every pool at `threads` from the start: the session's founding builds the first Sim,
@@ -390,18 +595,19 @@ fn main() {
     }
     println!("RUN threads={threads} water_gpu={:?}", std::env::var("CUBARIUM_WATER_GPU").ok());
 
-    let founding_s = match arg(&args, "load=") {
-        Some(dir) => {
-            println!("RUN resuming from {dir}");
-            let sim = load(Path::new(dir), threads);
-            save(&sim, &out);
-            None
-        }
-        None => Some(found(&args, &out)),
+    let (load_dir, founding_s) = match arg(&args, "load=") {
+        Some(dir) => (Path::new(dir), None),
+        None => (out.as_path(), Some(found(&args, &out))),
     };
     let load_at = Instant::now();
-    let mut sim = load(&out, threads);
-    println!("LOAD {} in {:.1}s", out.display(), load_at.elapsed().as_secs_f64());
+    let (mut sim, sets) = load(load_dir, threads, &args);
+    println!("LOAD {} in {:.1}s backend={:?}", load_dir.display(), load_at.elapsed().as_secs_f64(), sim.world().config().water_backend);
+    for set in &sets {
+        println!("SET {set}");
+    }
+    if founding_s.is_none() {
+        save(&sim, &out, true);
+    }
     let clock = query::clock(sim.world());
     let day_ticks = clock.day_length_s * f64::from(TICK_HZ);
     println!(
@@ -417,13 +623,19 @@ fn main() {
         None => num(&args, "minutes=", 0.0),
     };
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).expect("census log");
-    let (first, line) = census(&sim);
+    let mut window = CensusWindow::start(&sim);
+    let (mut first, line) = census(&sim);
+    window.report(&sim, &mut first["lake"]);
     println!("{line}");
-    writeln!(log, "{}", json!({ "at": "founding", "census": first, "founding_s": founding_s })).unwrap();
+    print_lake(&first["lake"]);
+    writeln!(log, "{}", json!({ "at": "founding", "census": first, "founding_s": founding_s, "sets": sets })).unwrap();
     let (peak, rss) = memory_mb();
     println!("MEM after load: peak {peak:.0} MB, rss {rss:.0} MB");
 
     let start_tick = sim.world().tick();
+    if keep.contains(&start_tick) {
+        save(&sim, &out.join(format!("keep-{}", start_tick / TICKS_PER_MIN)), false);
+    }
     let end_tick = start_tick + (minutes * 60.0 * f64::from(TICK_HZ)).round() as u64;
     let census_every = ((census_min * 60.0 * f64::from(TICK_HZ)).round() as u64).max(1);
     let save_every = (save_min * 60.0 * f64::from(TICK_HZ)).round() as u64;
@@ -446,9 +658,14 @@ fn main() {
         }
         let at = Instant::now();
         sim.step();
-        stepping += at.elapsed();
+        let elapsed = at.elapsed();
+        stepping += elapsed;
+        window.stepping += elapsed;
         let tick = sim.world().tick();
         let done = tick - start_tick;
+        if keep.contains(&tick) {
+            save(&sim, &out.join(format!("keep-{}", tick / TICKS_PER_MIN)), false);
+        }
         // The roster's first check, told when it lands.
         let checks = Founder::ALL.iter().map(|&f| sim.fauna().arrivals().of(f).checks).max().unwrap_or(0);
         if checks != last_checks {
@@ -456,8 +673,9 @@ fn main() {
             let (v, _) = census(&sim);
             println!("ROSTER check {checks} at min {:.2}: {}", tick as f64 * DT / 60.0, v["roster"]);
         }
-        if done % census_every == 0 {
-            let (v, line) = census(&sim);
+        if done % census_every == 0 && tick < end_tick {
+            let (mut v, line) = census(&sim);
+            window.report(&sim, &mut v["lake"]);
             let s = stepping.as_secs_f64();
             let tps = done as f64 / s;
             println!(
@@ -466,6 +684,7 @@ fn main() {
                 tps * DT,
                 began.elapsed().as_secs_f64()
             );
+            print_lake(&v["lake"]);
             writeln!(log, "{}", json!({ "at": "interval", "census": v, "ticks_per_s": tps, "wall_s": began.elapsed().as_secs_f64() })).unwrap();
             if let Some((name, most)) = &stop_at
                 && let Some(f) = Founder::ALL.iter().find(|f| f.name() == name)
@@ -476,9 +695,16 @@ fn main() {
             }
         }
         if save_every > 0 && done % save_every == 0 && tick < end_tick {
-            save(&sim, &out);
+            save(&sim, &out, true);
         }
     }
+    let (before, line) = census(&sim);
+    let mut last = before.clone();
+    window.report(&sim, &mut last["lake"]);
+    println!("{line}");
+    print_lake(&last["lake"]);
+    writeln!(log, "{}", json!({ "at": "end", "census": last, "stopped_by": why })).unwrap();
+    save(&sim, &out, true);
     let done = sim.world().tick() - start_tick;
     let s = stepping.as_secs_f64();
     let tps = if s > 0.0 { done as f64 / s } else { f64::NAN };
@@ -490,19 +716,17 @@ fn main() {
         1000.0 / tps,
         tps * DT,
     );
-    let (before, line) = census(&sim);
-    println!("{line}");
-    writeln!(log, "{}", json!({ "at": "end", "census": before, "stopped_by": why })).unwrap();
-    save(&sim, &out);
     if check_load {
         drop(sim);
         let at = Instant::now();
-        let again = load(&out, threads);
-        let (after, line) = census(&again);
+        let (again, _) = load(&out, threads, &[]);
+        let (mut after, line) = census(&again);
         println!("LOADCHECK loaded again in {:.1}s", at.elapsed().as_secs_f64());
         println!("{line}");
         let counts = counts_only(&before) == counts_only(&after);
         let whole = before == after;
+        CensusWindow::start(&again).report(&again, &mut after["lake"]);
+        print_lake(&after["lake"]);
         println!("LOADCHECK counts_equal={counts} whole_census_equal={whole}");
         if !whole {
             println!("LOADCHECK before {}", counts_only(&before));

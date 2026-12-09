@@ -68,8 +68,9 @@ pub struct Ledger {
     pub cloud_rain: f64,
     /// **The Core** (CORE-SEASON): groundwater that seeped from the aquifer into the Core's
     /// reservoir ([`crate::World::reservoir_m3`]), cubic metres, the founding charge
-    /// included. Internal to the in-world stores; booked so the reservoir has its own
-    /// identity, [`Ledger::expected_reservoir`].
+    /// included, net of what the Core returned to the aquifer (the drawdown's return,
+    /// [`crate::Core::drawdown`]). Internal to the in-world stores; booked so the reservoir
+    /// has its own identity, [`Ledger::expected_reservoir`].
     pub core_seep: f64,
     /// What the Core's pump lifted out of its reservoir to the spring.
     pub core_pumped: f64,

@@ -160,6 +160,24 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 0.3)
             .grade("C")
             .prov("decision (Wrysk: 'stream could maybe trickle but doesn't have to')"),
+        // The drawdown (LAKE-DRAWDOWN), in metres of water table a game day.
+        p("core.drawdown", "bool", Range::fraction(), "the Core's drawdown: a dry season draws the table and the lake down to a low-water floor, and the pump's return brings them back (off: the Core before it)")
+            .prov("decision (Wrysk 2026-12-08: the lake falls about 0.6 m in the dry season and comes back in about two game days)"),
+        p("core.dry_draw_m_per_day", "m of table / game day", nonneg, "the Core's drawdown: its dry-season draw on the water table (and the lake on it), at the table's storage with the lake full")
+            .search(0.1, 0.4)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-08: about 0.6 m in the first 2.5-day dry season, ~0.24 m a game day)"),
+        p("core.low_water_m", "m under the lake's datum", nonneg, "the Core's drawdown: the low-water floor; the dry season's draw stops when the table reaches it")
+            .search(0.5, 1.5)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-08: a floor near 1 m below the wet-season level)"),
+        p("core.return_m_per_day", "m of table / game day", nonneg, "the Core's drawdown: the return of its store over the set point into the aquifer while its pump runs outside a dry season")
+            .search(0.15, 0.6)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-08: the lake comes back in about two game days)"),
+        p("core.lake_lag_m", "m", positive, "the Core's drawdown: how far the lake may stand off the moving table; sizes the lake's floor link (area x rate / lag, at least lake_drain_m2_per_s)")
+            .grade("N")
+            .prov("budget:LAKE-DRAWDOWN (within a voxel of 0.125 m)"),
         p("spring_offset_fraction", "fraction of the ring", Range::fraction(), "where the spring stands, along the ring from the lowest ground")
             .search(0.05, 0.5)
             .prov("design"),

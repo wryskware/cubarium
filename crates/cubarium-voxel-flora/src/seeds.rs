@@ -316,6 +316,81 @@ fn ensure_wheel(flora: &mut Flora) {
     flora.bank_wheel = wheel;
 }
 
+/// **The lake bed** ([`World::lake_drain`]): the support faces under the lake at its high
+/// water — each floor cell's voxel below it — as sorted voxel indices. Where a rootstock
+/// species' runners lay rootstock its shoots cannot use yet
+/// ([`SpeciesConfig::rootstock_depth_m`]). A cache of the world's floor list, rebuilt when
+/// that list changes (its length or ends); not state.
+#[derive(Clone, Default)]
+pub(crate) struct LakeBed {
+    key: (usize, Option<(u32, u32, u32)>, Option<(u32, u32, u32)>),
+    faces: Vec<usize>,
+}
+
+/// A count, not the tens of thousands of faces a lake has.
+impl std::fmt::Debug for LakeBed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LakeBed({} faces)", self.faces.len())
+    }
+}
+
+impl LakeBed {
+    fn key_of(drain: &[(u32, u32, u32)]) -> (usize, Option<(u32, u32, u32)>, Option<(u32, u32, u32)>) {
+        (drain.len(), drain.first().copied(), drain.last().copied())
+    }
+
+    pub(crate) fn of(world: &World) -> LakeBed {
+        let c = world.config();
+        let drain = world.lake_drain();
+        let mut faces: Vec<usize> = drain
+            .iter()
+            .filter(|&&(_, y, z)| y > 0 && z < c.depth)
+            .map(|&(x, y, z)| c.index(i64::from(x), y - 1, z))
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        LakeBed { key: Self::key_of(drain), faces }
+    }
+
+    /// A bed of these faces on `world`, kept as the world's own by [`ensure_bed`].
+    #[cfg(test)]
+    pub(crate) fn with_faces(world: &World, sites: &[Site]) -> LakeBed {
+        let c = world.config();
+        let mut faces: Vec<usize> = sites.iter().map(|s| c.index(i64::from(s.x), s.y, s.z)).collect();
+        faces.sort_unstable();
+        LakeBed { key: Self::key_of(world.lake_drain()), faces }
+    }
+
+    /// Whether `site` is a face of the lake bed.
+    pub(crate) fn holds(&self, view: &VoxelView<'_>, site: Site) -> bool {
+        let i = view.config.index(i64::from(site.x), site.y, site.z);
+        self.faces.binary_search(&i).is_ok()
+    }
+}
+
+/// Keep [`Flora::lake_bed`] for a layer with a rootstock species, and none for any other.
+fn ensure_bed(flora: &mut Flora, world: &World) {
+    if !Species::ALL.iter().any(|&s| flora.config.species(s).rootstock_after_s > 0.0) {
+        flora.lake_bed = None;
+        return;
+    }
+    let key = LakeBed::key_of(world.lake_drain());
+    if flora.lake_bed.as_ref().is_none_or(|b| b.key != key) {
+        flora.lake_bed = Some(LakeBed::of(world));
+    }
+}
+
+/// **Where a runner lays rootstock** ([`SpeciesConfig::rootstock_depth_m`]): for a
+/// rootstock species, a face of the lake bed outside its water band — dry mud, or water
+/// too deep for its shoots — under no more than `rootstock_depth_m` of water. The
+/// species' gates are not read: nothing comes up there until the water is right.
+pub(crate) fn lays_rootstock(view: &VoxelView<'_>, bed: Option<&LakeBed>, site: Site, sc: &SpeciesConfig) -> bool {
+    sc.rootstock_after_s > 0.0
+        && bed.is_some_and(|b| b.holds(view, site))
+        && !crate::step::in_water_band(view, site, sc)
+        && view.water_depth_m(i64::from(site.x), site.y, site.z) <= sc.rootstock_depth_m
+}
+
 /// Whether a site's bank holds anything to check: stand seed or latticevine seed.
 fn banked(g: &Ground) -> bool {
     !g.seeds.is_empty() || g.vine_seeds.is_some()
@@ -1364,7 +1439,7 @@ fn plan_propagation(
     daylight: f64,
     threads: usize,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
-    plan_propagation_with(config, view, ground, stands, donors, sky, tick, BodyTime::Fixed(dt), tick, daylight, threads, None)
+    plan_propagation_with(config, view, ground, stands, donors, sky, tick, BodyTime::Fixed(dt), tick, daylight, threads, None, None)
 }
 
 /// [`plan_propagation`] through the step's column index, when there is one.
@@ -1382,6 +1457,7 @@ fn plan_propagation_with(
     daylight: f64,
     threads: usize,
     cols: Option<&crate::columns::StandColumns>,
+    bed: Option<&LakeBed>,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
     // The reference the same-result tests hold the spore plans to: every spore read in the sweep.
     let spores_in_sweep = crate::step::serial_reference();
@@ -1432,7 +1508,7 @@ fn plan_propagation_with(
                         < sc.clonal_share;
                 let plan = if runner && sc.trophic == crate::Trophic::Photo {
                     PropagationPlan::Runner(plan_runner(
-                        view, config, sky, scratch, ground, stands, donor, daylight, cols,
+                        view, config, sky, scratch, ground, stands, donor, daylight, cols, bed,
                     ))
                 } else if runner || (spores_in_sweep && sc.dispersal == Dispersal::Spores) {
                     PropagationPlan::Serial
@@ -1653,6 +1729,7 @@ fn plan_runner(
     donor: &Stand,
     daylight: f64,
     cols: Option<&crate::columns::StandColumns>,
+    bed: Option<&LakeBed>,
 ) -> Vec<(Site, Establish)> {
     use crate::columns::find as find_in;
     let mut candidates = Vec::new();
@@ -1702,6 +1779,13 @@ fn plan_runner(
                 daylight,
                 cols,
             );
+            // A rootstock species' runner also roots on the lake bed where its shoots
+            // cannot stand yet; the daughter is laid dormant.
+            let verdict = if verdict == Establish::Gates && lays_rootstock(view, bed, site, sc) {
+                Establish::Yes
+            } else {
+                verdict
+            };
             candidates.push((site, verdict));
         }
     }
@@ -1771,6 +1855,7 @@ pub(crate) fn propagate_with(
     cols: Option<&crate::columns::StandColumns>,
 ) {
     ensure_wheel(flora);
+    ensure_bed(flora, world);
     let Flora {
         config,
         tick,
@@ -1782,8 +1867,10 @@ pub(crate) fn propagate_with(
         bank_wheel,
         death_log,
         spread_edits,
+        lake_bed,
         ..
     } = flora;
+    let bed = lake_bed.as_ref();
     let tick = *tick;
     let view = world.view();
     let world_seed = view.config.seed;
@@ -1794,7 +1881,7 @@ pub(crate) fn propagate_with(
     let donors = crate::spread::mine(act, spread_edits, stands);
     cubarium_voxel::voxel_seq!(spots, "propagate.plan");
     let plans = plan_propagation_with(
-        config, &view, ground, stands, &donors, sky, tick, time, cycle_start, daylight, threads, cols,
+        config, &view, ground, stands, &donors, sky, tick, time, cycle_start, daylight, threads, cols, bed,
     );
     let mut plans = plans.iter().flatten().peekable();
     cubarium_voxel::voxel_seq_next!(spots, "propagate.sweep");
@@ -1882,6 +1969,7 @@ pub(crate) fn propagate_with(
                     daylight,
                     &mut refused,
                     cols,
+                    bed,
                 )
             };
             ledger.runner_canopy_refused[slot] += refused;
@@ -2031,10 +2119,21 @@ pub(crate) fn propagate_with(
         }
         let mut b = newborn(config, ledger, d.site, d.species, d.organic, d.mineral);
         b.last_step_tick = tick;
-        // The parent feeds its daughter until it pays its own upkeep
-        // ([`SpeciesConfig::runner_support_s`], `step::support_runners`).
         let dsc = config.species(d.species);
-        if dsc.trophic == crate::Trophic::Photo && dsc.runner_support_s > 0.0 {
+        // Rootstock laid out of the water band ([`lays_rootstock`]) is born dormant: no
+        // shoot, its leaf share kept as reserve for the shoots it sends up when the water
+        // is right. A move inside the stand: no ledger line.
+        let dormant = dsc.rootstock_after_s > 0.0 && !crate::step::in_water_band(&view, d.site, dsc);
+        if dormant {
+            b.reserve += std::mem::replace(&mut b.foliage, 0.0);
+            b.layer_stock = [0.0; crate::MAX_FOLIAGE_LAYERS];
+            b.cured = true;
+            b.dry_s = 0.0;
+        }
+        // The parent feeds its daughter until it pays its own upkeep
+        // ([`SpeciesConfig::runner_support_s`], `step::support_runners`); a dormant one
+        // pays only its dormant upkeep, out of the reserve it was laid with.
+        if !dormant && dsc.trophic == crate::Trophic::Photo && dsc.runner_support_s > 0.0 {
             b.support = Some(crate::Support {
                 parent: d.donor,
                 parent_site: d.origin,
@@ -2096,6 +2195,7 @@ fn runner_target_with(
     daylight: f64,
     canopy_refused: &mut u64,
     cols: Option<&crate::columns::StandColumns>,
+    bed: Option<&LakeBed>,
 ) -> Option<Site> {
     use crate::columns::find as find_in;
     let sc = config.species(species);
@@ -2132,6 +2232,8 @@ fn runner_target_with(
                     *canopy_refused += 1;
                     continue;
                 }
+                // A rootstock species' runner lays dormant rootstock on the lake bed.
+                Establish::Gates if lays_rootstock(view, bed, site, sc) => {}
                 Establish::Gates => continue,
             }
             free.push(site);

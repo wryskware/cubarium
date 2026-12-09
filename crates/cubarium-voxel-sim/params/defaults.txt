@@ -8629,6 +8629,8 @@ flora.bloomcrown.reserve_cap	0.5
 flora.bloomcrown.reserve_share	0.2
 flora.bloomcrown.rooting_depth	2
 flora.bloomcrown.rooting_radius	1
+flora.bloomcrown.rootstock_after_s	0.0
+flora.bloomcrown.rootstock_depth_m	0.0
 flora.bloomcrown.runner_reach	1
 flora.bloomcrown.runner_support_s	3600.0
 flora.bloomcrown.runner_support_share	1.0
@@ -8795,6 +8797,8 @@ flora.glowcap.reserve_cap	0.5
 flora.glowcap.reserve_share	0.2
 flora.glowcap.rooting_depth	1
 flora.glowcap.rooting_radius	1
+flora.glowcap.rootstock_after_s	0.0
+flora.glowcap.rootstock_depth_m	0.0
 flora.glowcap.runner_reach	1
 flora.glowcap.runner_support_s	3600.0
 flora.glowcap.runner_support_share	1.0
@@ -8932,6 +8936,8 @@ flora.lanternberry.reserve_cap	0.5
 flora.lanternberry.reserve_share	0.2
 flora.lanternberry.rooting_depth	3
 flora.lanternberry.rooting_radius	1
+flora.lanternberry.rootstock_after_s	0.0
+flora.lanternberry.rootstock_depth_m	0.0
 flora.lanternberry.runner_reach	1
 flora.lanternberry.runner_support_s	3600.0
 flora.lanternberry.runner_support_share	1.0
@@ -9046,8 +9052,8 @@ flora.siphonreed.cure_after_s	0.0
 flora.siphonreed.cure_cover	0.0
 flora.siphonreed.cure_max_s	0.0
 flora.siphonreed.cure_resume_water	0.0
-flora.siphonreed.cure_shed	0.0
-flora.siphonreed.cure_upkeep	1.0
+flora.siphonreed.cure_shed	1.0
+flora.siphonreed.cure_upkeep	0.1
 flora.siphonreed.cure_water	0.0
 flora.siphonreed.cured_srgb	0
 flora.siphonreed.dark_damp	0.0
@@ -9127,6 +9133,8 @@ flora.siphonreed.reserve_cap	0.5
 flora.siphonreed.reserve_share	0.2
 flora.siphonreed.rooting_depth	2
 flora.siphonreed.rooting_radius	1
+flora.siphonreed.rootstock_after_s	360.0
+flora.siphonreed.rootstock_depth_m	1.5
 flora.siphonreed.runner_reach	1
 flora.siphonreed.runner_support_s	3600.0
 flora.siphonreed.runner_support_share	1.0
@@ -9260,6 +9268,8 @@ flora.springturf.reserve_cap	0.5
 flora.springturf.reserve_share	0.2
 flora.springturf.rooting_depth	2
 flora.springturf.rooting_radius	1
+flora.springturf.rootstock_after_s	0.0
+flora.springturf.rootstock_depth_m	0.0
 flora.springturf.runner_reach	2
 flora.springturf.runner_support_s	3600.0
 flora.springturf.runner_support_share	1.0
@@ -9395,6 +9405,8 @@ flora.stonecushion.reserve_cap	1.0
 flora.stonecushion.reserve_share	0.2
 flora.stonecushion.rooting_depth	2
 flora.stonecushion.rooting_radius	1
+flora.stonecushion.rootstock_after_s	0.0
+flora.stonecushion.rootstock_depth_m	0.0
 flora.stonecushion.runner_reach	1
 flora.stonecushion.runner_support_s	3600.0
 flora.stonecushion.runner_support_share	1.0
@@ -9529,6 +9541,8 @@ flora.umbrellafrond.reserve_cap	0.5
 flora.umbrellafrond.reserve_share	0.2
 flora.umbrellafrond.rooting_depth	4
 flora.umbrellafrond.rooting_radius	1
+flora.umbrellafrond.rootstock_after_s	0.0
+flora.umbrellafrond.rootstock_depth_m	0.0
 flora.umbrellafrond.runner_reach	1
 flora.umbrellafrond.runner_support_s	3600.0
 flora.umbrellafrond.runner_support_share	1.0
@@ -9662,6 +9676,8 @@ flora.vaulttree.reserve_cap	1.5
 flora.vaulttree.reserve_share	0.2
 flora.vaulttree.rooting_depth	6
 flora.vaulttree.rooting_radius	2
+flora.vaulttree.rootstock_after_s	0.0
+flora.vaulttree.rootstock_depth_m	0.0
 flora.vaulttree.runner_reach	1
 flora.vaulttree.runner_support_s	3600.0
 flora.vaulttree.runner_support_share	1.0
@@ -9794,6 +9810,8 @@ flora.velvetpad.reserve_cap	0.5
 flora.velvetpad.reserve_share	0.2
 flora.velvetpad.rooting_depth	2
 flora.velvetpad.rooting_radius	1
+flora.velvetpad.rootstock_after_s	0.0
+flora.velvetpad.rootstock_depth_m	0.0
 flora.velvetpad.runner_reach	1
 flora.velvetpad.runner_support_s	3600.0
 flora.velvetpad.runner_support_share	1.0
@@ -9962,6 +9980,7 @@ render.fine.bellwing_perch	"folded"
 render.fine.bellwing_perch_fold_s	0.35
 render.fine.bellwing_perch_idle_s	4.0
 render.fine.clip_fade_s	0.3
+render.fine.colonist_bodies	false
 render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
@@ -10003,6 +10022,20 @@ render.fine.rigs.chorister.scale	1.0
 render.fine.rigs.chorister.walk_rate	1.0
 render.fine.rigs.chorister.walk_rate_max	1000.0
 render.fine.rigs.chorister.walk_rate_min	0.0
+render.fine.rigs.colonist.howl_loops	1
+render.fine.rigs.colonist.land_s	0.35
+render.fine.rigs.colonist.landed_s	4.0
+render.fine.rigs.colonist.levels	6
+render.fine.rigs.colonist.offset.0	0.0
+render.fine.rigs.colonist.offset.1	0.0
+render.fine.rigs.colonist.offset.2	0.0
+render.fine.rigs.colonist.per_world	32
+render.fine.rigs.colonist.rest_at_s	0.0
+render.fine.rigs.colonist.run_min_bl_s	1.0
+render.fine.rigs.colonist.scale	1.0
+render.fine.rigs.colonist.walk_rate	1.0
+render.fine.rigs.colonist.walk_rate_max	1000.0
+render.fine.rigs.colonist.walk_rate_min	0.0
 render.fine.rigs.frondgrazer.howl_loops	1
 render.fine.rigs.frondgrazer.land_s	0.35
 render.fine.rigs.frondgrazer.landed_s	4.0
@@ -10173,9 +10206,14 @@ world.climate.temperature_c	26.0
 world.climate.weather_speed	"auto"
 world.climate.wet_trend_days	1.5
 world.climate.wet_trend_sd	0.5
+world.core.drawdown	true
+world.core.dry_draw_m_per_day	0.24
 world.core.dry_pump_share	0.0
+world.core.lake_lag_m	0.125
+world.core.low_water_m	1.0
 world.core.reservoir_cap_s	21600.0
 world.core.reservoir_set_s	1800.0
+world.core.return_m_per_day	0.3
 world.core.seep_per_pump	2.0
 world.core.surge_band_s	300.0
 world.core.surge_per_pump	1.5
