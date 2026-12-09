@@ -20,8 +20,9 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 - Renderer follow-ups (still-edge drift under Smooth, far-cover blocks once picked, VRAM-fit tests, others).
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.
-- Designed fine models for lanternberry (new) and glowcap (redone, without the concept art's log), made from their
-  concept art (art/gen/artbook/lanternberry-blue.png, glowcap-on-vaulttree.png). Wrysk 2026-12-08. Status: started.
+- Fine glow matches the far model: a ripe fruit's seam glow fades in over the far model's 4 s, and the fine
+  glowcap's lip brightness and light pool equal the far one's (measured on the new glowcap). Wrysk 2026-12-08.
+  Status: not started.
 - Forest-floor litter and wood cover (fallen logs and the like) as models: "something we should think about doing
   soon". Wrysk 2026-12-08. Status: not started; to plan with Wrysk.
 - When nectar flowers get detailed models, move the bellwing's sip point onto the flower (today it hovers

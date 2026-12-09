@@ -133,6 +133,12 @@ mod veilhound_display_indep_tests;
 #[path = "figure_sight_indep_tests.rs"]
 mod figure_sight_indep_tests;
 
+/// BELLWING-WALL-TESTS: a bellwing on a vine wall turned onto the face, from the sim's perch
+/// record to the drawn voxels (independent pass).
+#[cfg(test)]
+#[path = "bellwing_wall_indep_tests.rs"]
+mod bellwing_wall_indep_tests;
+
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
 pub mod hosted;
@@ -1225,6 +1231,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_plants.as_ref().map(|p| p.stats)
     }
 
+    /// QUAD-MERGE-2: whether a fine plant is on its way to being drawn as it asks (a model
+    /// building or waiting for a frame's put budget, a hand-over under way): the presenter
+    /// keeps drawing until none is, so they arrive on a still camera over a paused world too.
+    pub fn fine_plants_arriving(&self) -> bool {
+        self.fine_plants.as_ref().is_some_and(|p| p.stats.arriving > 0)
+    }
+
     /// FINE-PLANTS, for captures: this world's volume composed on the GPU as the hosted app's
     /// is ([`Self::open_feed`]), so its plants are the fed instances the fine plants follow.
     pub fn open_gpu_world(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
@@ -1682,6 +1695,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
         let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
         let mut grown = Vec::new();
+        // QUAD-MERGE-2: plants not stepped this frame owe nothing (their last count is stale).
+        if !plants_on && let Some(fp) = self.fine_plants.as_mut() {
+            fp.stats.arriving = 0;
+        }
         if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
         {
@@ -3732,7 +3749,7 @@ pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
 
 /// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it
 /// eating (`Cropping` on its bite's tick, or its controller holding a feed between bites).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FineAnimal {
     pub id: u64,
     pub founder: cubarium_voxel_fauna::Founder,
@@ -3770,12 +3787,15 @@ pub struct FineAnimal {
     /// BELLWING-PERCH: perched under a roof (a crown's underside, an overhang): the roof's
     /// height above its anchor, millimetres (its sim body's height: it hangs with its top there).
     pub hang_mm: Option<u16>,
+    /// BELLWING-WALL: perched on a wall's face (the sim's vine-face perch): the face and its
+    /// heading and height, which a rig with a landing turns its landed pose onto.
+    pub cling: Option<cubarium_gpu::fine_pose::Cling>,
 }
 
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None, cling: None }
     }
 
     /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
@@ -3826,8 +3846,27 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
                         && a.mobility.perch.is_some_and(|p| p.kind == cubarium_voxel_fauna::PerchKind::Underside))
                         .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
+                    cling: cling_of(a),
                 })
         }));
+}
+
+/// BELLWING-WALL: the wall body `a` clings to, when it is perched on a vine-covered side face
+/// (the sim's [`cubarium_voxel_fauna::PerchAnchor::Vine`]; an underside is a roof, not a wall).
+pub fn cling_of(a: &cubarium_voxel_fauna::Animal) -> Option<cubarium_gpu::fine_pose::Cling> {
+    use cubarium_voxel_flora::FaceDir;
+    if a.mobility.mode != cubarium_voxel_fauna::MobilityMode::Perched {
+        return None;
+    }
+    let cubarium_voxel_fauna::PerchAnchor::Vine(face) = a.mobility.perch?.anchor else { return None };
+    let into = match face.dir {
+        FaceDir::PosX => [-1, 0],
+        FaceDir::NegX => [1, 0],
+        FaceDir::PosZ => [0, -1],
+        FaceDir::NegZ => [0, 1],
+        FaceDir::Down => return None,
+    };
+    Some(cubarium_gpu::fine_pose::Cling { cell: [face.x, face.y, face.z], into, heading: a.pose.heading_rad as f32, base_m: a.pose.y_m as f32 })
 }
 
 /// VEILHOUND-CLIPS: the call body `a` made at its current decision sample, by kind name
@@ -3955,6 +3994,8 @@ fn pose_fine_animals(
             // with a display clip); VEILHOUND-CLIPS: the rig's own reading of the call.
             display: of().filter(|a| a.displaying).map(|a| a.id).collect(),
             calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
+            // BELLWING-WALL: perched on a wall's face.
+            clinging: of().filter_map(|a| Some((a.id, a.cling?))).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
         if let Some((model, at)) = r.old {
