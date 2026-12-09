@@ -91,18 +91,9 @@ fn retag_fauna_file(dir: &Path, tick: u64, fauna: &Fauna, schema: u32) {
     std::fs::write(fauna_file, savefile::compress(&retagged)).unwrap();
 }
 
-fn another_version_words(fauna_schema: u32) -> String {
-    let world = cubarium_voxel::snapshot::SCHEMA;
-    let flora = cubarium_voxel_flora::snapshot::SCHEMA;
-    let current_fauna = cubarium_voxel_fauna::SCHEMA;
-    format!(
-        "made by another version of Cubarium (schemas world {world} flora {flora} fauna {fauna_schema}; this build \
-         reads {world} {flora} {current_fauna}); it can't be loaded"
-    )
-}
-
 /// `SaveMeta::loadable`, `store::list_saves`, and `store::load_save` accept fauna schemas 103 and
-/// 104, refuse 102 and 105 as another version of the `fauna` layer, and on a 103 load put
+/// 104 with their own animals; 102 and 105 are listed as re-founding their animals and refused by
+/// a plain `load_save` as another version of the `fauna` layer; and on a 103 load put
 /// `Rimling` and `Skewgaze` onto the arrival roster with their hand-worked groups and ceilings.
 #[test]
 fn save_meta_list_saves_and_load_save_accept_fauna_103_and_104_and_refuse_102_and_105() {
@@ -128,15 +119,15 @@ fn save_meta_list_saves_and_load_save_accept_fauna_103_and_104_and_refuse_102_an
         let schema: u32 = slot.name[1..].parse().unwrap();
         match schema {
             103 | 104 => {
-                assert!(slot.loadable && slot.problem.is_none(), "fauna {schema} listed loadable: {slot:?}");
-            }
-            102 | 105 => {
-                assert!(!slot.loadable, "fauna {schema} listed not loadable: {slot:?}");
-                assert_eq!(
-                    slot.problem.as_deref(),
-                    Some(another_version_words(schema).as_str()),
-                    "fauna {schema} problem message",
+                assert!(
+                    slot.loadable && slot.problem.is_none() && !slot.refound,
+                    "fauna {schema} listed loadable with its own animals: {slot:?}"
                 );
+            }
+            // LOAD-WIRING (on main since this test was written): a save whose animals this build
+            // does not read is listed loadable only with its animals re-founded.
+            102 | 105 => {
+                assert!(slot.refound && slot.problem.is_none(), "fauna {schema} listed as re-founding its animals: {slot:?}");
             }
             _ => unreachable!(),
         }

@@ -687,6 +687,55 @@
    "bytes": 2156694
   },
   {
+   "name": "grill-stone-a",
+   "title": "Fieldstone grill",
+   "idea": "ten squat fieldstones carry a rectangular grate over split coals; assumes two straight ship-metal runners can rest on opposite stones",
+   "subject": "grill",
+   "make": "stone",
+   "letter": "a",
+   "parent": "new",
+   "lo": [
+    0,
+    0,
+    0
+   ],
+   "hi": [
+    80,
+    24,
+    80
+   ],
+   "size_voxels": [
+    80,
+    24,
+    80
+   ],
+   "size_m": [
+    0.625,
+    0.188,
+    0.625
+   ],
+   "world_cells": [
+    5,
+    2,
+    5
+   ],
+   "cells_lo": [
+    0,
+    0,
+    0
+   ],
+   "cells_hi": [
+    5,
+    2,
+    5
+   ],
+   "voxels": 73756,
+   "voxel_m": 0.0078125,
+   "per_world": 16,
+   "levels": 5,
+   "bytes": 663914
+  },
+  {
    "name": "beacon-a",
    "title": "Survey stake",
    "idea": "a slim fabricated stake with ground fins, a lit collar and a lit head under a cap; assumes a beacon is driven into the ground and reads as a point",
@@ -1342,6 +1391,16 @@
      },
      {
       "wood": "latrine-wood-b"
+     }
+    ]
+   },
+   {
+    "key": "grill",
+    "title": "Grill",
+    "footprint": "5 x 5 cells (a stone ring)",
+    "rows": [
+     {
+      "stone": "grill-stone-a"
      }
     ]
    }

@@ -381,6 +381,157 @@ pub fn direction_runs(spans: &[u32; 7], mask: u8) -> impl Iterator<Item = std::o
     })
 }
 
+/// QUAD-MERGE: bits of a quad word ([`pack_quad`]) naming its first face (in its level).
+pub const QUAD_FIRST_BITS: u32 = 22;
+/// QUAD-MERGE: the most voxels a quad spans along either of its face's axes.
+pub const QUAD_MAX: u32 = 32;
+
+/// **QUAD-MERGE: a quad's word**: its first face `first` (in its level's faces, under
+/// 2^[`QUAD_FIRST_BITS`]) and its span, `w` voxels along its face's U axis and `h` along its V
+/// (1..=[`QUAD_MAX`] each): `first | (w - 1) << 22 | (h - 1) << 27`. Its faces are the level's
+/// `first..first + w * h`, row by row along V, each row along U.
+pub fn pack_quad(first: u32, w: u32, h: u32) -> u32 {
+    first | (w - 1) << QUAD_FIRST_BITS | (h - 1) << (QUAD_FIRST_BITS + 5)
+}
+
+/// QUAD-MERGE: a quad word's first face and span ([`pack_quad`]).
+pub fn quad_parts(q: u32) -> (u32, u32, u32) {
+    (q & ((1 << QUAD_FIRST_BITS) - 1), (q >> QUAD_FIRST_BITS & 31) + 1, (q >> (QUAD_FIRST_BITS + 5)) + 1)
+}
+
+/// QUAD-MERGE: where each direction's quads start ([`direction_spans`] of the faces each quad
+/// begins with).
+pub fn quad_spans(faces: &[[u32; 2]], quads: &[u32]) -> [u32; 7] {
+    let firsts: Vec<[u32; 2]> = quads.iter().map(|&q| faces.get(quad_parts(q).0 as usize).copied().unwrap_or([0; 2])).collect();
+    direction_spans(&firsts)
+}
+
+impl Level {
+    /// **QUAD-MERGE: its faces merged into quads**, as any voxel game merges a mesh's faces:
+    /// faces of one direction in one plane that touch, and whose `key` is the same (`None`: the
+    /// face is never merged), into one rectangle each, greedily (each quad as wide along its
+    /// face's U axis as it goes, then as many whole rows along V). A quad never crosses a
+    /// multiple of `block` voxels on any axis (the box's first voxel is absolute voxel `min`),
+    /// nor [`QUAD_MAX`]; a side face's (normal along x or z) spans one row of one height (V is
+    /// up), a top or bottom face's both ways. The faces are put in their quads' order (each
+    /// quad's in a row, [`pack_quad`]), still by direction; a quad of one face is a quad too.
+    /// Nothing changes for a skinned level, one not by direction, or when no two faces merge.
+    pub fn merge_quads(&mut self, block: u32, min: [i32; 3], key: impl Fn([u32; 2]) -> Option<u32>) {
+        self.quads.clear();
+        let n = self.faces.len();
+        if n == 0 || !self.skin.is_empty() || !by_direction(&self.faces) || n >= 1 << QUAD_FIRST_BITS {
+            return;
+        }
+        // QUAD-MERGE-2: built where the plant models are built (off the frame, but on the
+        // path from a camera move to a plant drawn fine), so a dense lookup a plane at a time,
+        // each key once: the same quads as a map of every face, at a fraction of the cost.
+        let dims = self.dims.map(|d| d as usize);
+        if self.faces.iter().any(|f| {
+            let c = word_voxel(f[0]);
+            (0..3).any(|a| c[a] as usize >= dims[a])
+        }) {
+            return;
+        }
+        let block = i64::from(block.max(1));
+        let spans = direction_spans(&self.faces);
+        let keys: Vec<Option<u32>> = self.faces.iter().map(|&f| key(f)).collect();
+        let at = |i: usize| word_voxel(self.faces[i][0]).map(|x| x as usize);
+        let axis = |a: [i32; 3]| a.iter().position(|&x| x != 0).unwrap_or(0);
+        // One plane's faces of one direction by place (face + 1; 0: none), emptied after it.
+        let plane_cells = (0..3).map(|a| dims[(a + 1) % 3] * dims[(a + 2) % 3]).max().unwrap_or(0);
+        let mut plane = vec![0u32; plane_cells];
+        let mut order: Vec<u32> = Vec::with_capacity(n);
+        let mut quads: Vec<u32> = Vec::new();
+        let mut used = vec![false; n];
+        let mut sorted: Vec<u64> = Vec::new();
+        for j in 0..6 {
+            let f = DIR_ORDER[j] as usize;
+            let (ua, va, na) = (axis(U[f]), axis(V[f]), axis(N[f]));
+            let (us, vs) = (i64::from(U[f][ua]), i64::from(V[f][va]));
+            // By plane, then along V, then along U (each as its axis runs), as one word each:
+            // the plane, V and U places (9 bits each, past `MAX_DIM`), then the face (unique).
+            let flip = |x: usize, step: i64| if step > 0 { x as u64 } else { u64::from(MAX_DIM) - 1 - x as u64 };
+            sorted.clear();
+            sorted.extend((spans[j] as usize..spans[j + 1] as usize).map(|i| {
+                let c = at(i);
+                let place = (c[na] as u64) << (2 * COORD_BITS) | flip(c[va], vs) << COORD_BITS | flip(c[ua], us);
+                place << QUAD_FIRST_BITS | i as u64
+            }));
+            sorted.sort_unstable();
+            let face_mask = (1u64 << QUAD_FIRST_BITS) - 1;
+            let sorted: Vec<usize> = sorted.iter().map(|&x| (x & face_mask) as usize).collect();
+            // A top or bottom face's quad takes whole rows along V too; a side face's is one row.
+            let two_ways = f == 2 || f == 3;
+            let du = dims[ua];
+            // How many voxels on from `x` along axis `ax` (by `step`) stay in the box and the block.
+            let reach = |x: usize, ax: usize, step: i64| -> i64 {
+                let abs = i64::from(min[ax]) + x as i64;
+                let (in_box, in_block) = if step > 0 {
+                    (dims[ax] as i64 - 1 - x as i64, block - 1 - abs.rem_euclid(block))
+                } else {
+                    (x as i64, abs.rem_euclid(block))
+                };
+                in_box.min(in_block)
+            };
+            let mut s = 0;
+            while s < sorted.len() {
+                let depth = at(sorted[s])[na];
+                let e = s + sorted[s..].iter().take_while(|&&i| at(i)[na] == depth).count();
+                let faces = &sorted[s..e];
+                for &i in faces {
+                    let c = at(i);
+                    plane[c[va] * du + c[ua]] = i as u32 + 1;
+                }
+                for &i in faces {
+                    if used[i] {
+                        continue;
+                    }
+                    let c = at(i);
+                    let k = keys[i];
+                    let most_w = (reach(c[ua], ua, us) + 1).min(i64::from(QUAD_MAX));
+                    let most_h = if two_ways { (reach(c[va], va, vs) + 1).min(i64::from(QUAD_MAX)) } else { 1 };
+                    // The face at `c + a U + b V` when it joins this quad (within `most_w`, `most_h`).
+                    let join = |a: i64, b: i64| -> Option<usize> {
+                        k?;
+                        let (pu, pv) = ((c[ua] as i64 + a * us) as usize, (c[va] as i64 + b * vs) as usize);
+                        let o = plane[pv * du + pu].checked_sub(1)? as usize;
+                        (!used[o] && keys[o] == k).then_some(o)
+                    };
+                    let mut w = 1i64;
+                    while w < most_w && join(w, 0).is_some() {
+                        w += 1;
+                    }
+                    let mut h = 1i64;
+                    while h < most_h && (0..w).all(|a| join(a, h).is_some()) {
+                        h += 1;
+                    }
+                    quads.push(pack_quad(order.len() as u32, w as u32, h as u32));
+                    let start = order.len();
+                    for b in 0..h {
+                        for a in 0..w {
+                            let o = if a == 0 && b == 0 { i } else { join(a, b).expect("a face of the quad") };
+                            order.push(o as u32);
+                        }
+                    }
+                    for &o in &order[start..] {
+                        used[o as usize] = true;
+                    }
+                }
+                for &i in faces {
+                    let c = at(i);
+                    plane[c[va] * du + c[ua]] = 0;
+                }
+                s = e;
+            }
+        }
+        if quads.len() == n {
+            return;
+        }
+        self.faces = order.iter().map(|&i| self.faces[i as usize]).collect();
+        self.quads = quads;
+    }
+}
+
 /// One palette entry, linear light, and its glow if it emits.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Colour {
@@ -402,20 +553,30 @@ pub struct Level {
     /// FINE-RIG Arm SKIN: per face (empty when the level is not skinned) its voxel's skin,
     /// [`crate::fine_skin::SkinRecord`] packed: joints, weights, weight gradients, 0.
     pub skin: Vec<[u32; 4]>,
+    /// QUAD-MERGE: its faces merged into quads ([`Level::merge_quads`]; empty: none), a word
+    /// each ([`pack_quad`]), in [`DIR_ORDER`]. The plant layer draws a grown plant from these.
+    pub quads: Vec<u32>,
 }
 
 impl Level {
-    /// The bytes its faces (and their skin) take on the device.
+    /// The bytes its faces (their skin, and QUAD-MERGE its quads) take on the device.
     pub fn bytes(&self) -> usize {
-        self.faces.len() * 8 + self.skin.len() * 16
+        self.faces.len() * 8 + self.quad_slots() * 8 + self.skin.len() * 16
+    }
+
+    /// QUAD-MERGE: the face slots (two words each) its quads take, two to a slot.
+    pub fn quad_slots(&self) -> usize {
+        self.quads.len().div_ceil(2)
     }
 
     /// **FINE-DIRS: its faces put in [`DIR_ORDER`]**, each direction's in the order they had
-    /// (their skin records with them). Nothing moves when they already are.
+    /// (their skin records with them). Nothing moves when they already are; QUAD-MERGE: faces
+    /// that move drop the quads (which name them by place).
     pub fn sort_by_direction(&mut self) {
         if by_direction(&self.faces) {
             return;
         }
+        self.quads.clear();
         let rank = |f: &[u32; 2]| DIR_RANK[word_face(f[0]) as usize % 6];
         let mut order: Vec<u32> = (0..self.faces.len() as u32).collect();
         order.sort_by_key(|&i| rank(&self.faces[i as usize]));
@@ -503,7 +664,7 @@ impl Model {
             if k == 0 {
                 top = origin[1] + grid.dims[1] as f32 * size;
             }
-            let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() };
+            let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
             level.sort_by_direction();
             levels.push(level);
         }
@@ -978,6 +1139,7 @@ mod tests {
             format!("const FINE_COORD_BITS = {COORD_BITS}u;"),
             format!("const FINE_COORD_MASK = {}u;", MAX_DIM - 1),
             format!("const FINE_FACE_SHIFT = {FACE_SHIFT}u;"),
+            format!("const FINE_QUAD_FIRST_BITS = {QUAD_FIRST_BITS}u;"),
         ] {
             assert!(wgsl.contains(&line), "rcore_fine.wgsl lacks `{line}`");
         }
@@ -1222,7 +1384,7 @@ mod tests {
         assert!(!by_direction(&faces), "the fixture starts out of order");
         // A skin record naming its face (its first word), to see that it moves with it.
         let skin: Vec<[u32; 4]> = faces.iter().map(|f| [f[0], f[1], 7, 0]).collect();
-        let mut level = Level { size: 1.0, origin: [0.0; 3], dims: g.dims, voxels: 0, faces: faces.clone(), skin };
+        let mut level = Level { size: 1.0, origin: [0.0; 3], dims: g.dims, voxels: 0, faces: faces.clone(), skin, quads: Vec::new() };
         level.sort_by_direction();
         assert!(by_direction(&level.faces));
         let mut a = faces.clone();
@@ -1282,5 +1444,252 @@ mod tests {
             .collect();
         runs.sort_unstable();
         assert_eq!(runs, [1, 1, 2, 2]);
+    }
+
+    /// QUAD-MERGE: every face of a merged level once, each quad's faces those its word names
+    /// (one direction, one plane, the quad's rectangle, one key, one block).
+    fn check_quads(level: &Level, before: &[[u32; 2]], block: i64, min: [i32; 3], key: impl Fn([u32; 2]) -> Option<u32>) {
+        let mut a = before.to_vec();
+        let mut b = level.faces.clone();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b, "the same faces");
+        assert!(by_direction(&level.faces));
+        let mut next = 0;
+        for &q in &level.quads {
+            let (first, w, h) = quad_parts(q);
+            assert_eq!(first, next, "quads in their faces' order");
+            next += w * h;
+            let f0 = level.faces[first as usize];
+            let (d, c0) = (word_face(f0[0]) as usize, word_voxel(f0[0]).map(i64::from));
+            assert!(h == 1 || d == 2 || d == 3, "a side face's quad is one row");
+            for bb in 0..h {
+                for aa in 0..w {
+                    let f = level.faces[(first + bb * w + aa) as usize];
+                    assert_eq!(word_face(f[0]) as usize, d);
+                    let want = [0, 1, 2].map(|x| c0[x] + i64::from(aa) * i64::from(U[d][x]) + i64::from(bb) * i64::from(V[d][x]));
+                    assert_eq!(word_voxel(f[0]).map(i64::from), want, "row {bb}, place {aa} of the quad");
+                    if w * h > 1 {
+                        assert!(key(f).is_some() && key(f) == key(f0), "one key a quad");
+                    }
+                    let abs = |p: [i64; 3]| [0, 1, 2].map(|x| (i64::from(min[x]) + p[x]).div_euclid(block));
+                    assert_eq!(abs(want), abs(c0), "one block a quad");
+                }
+            }
+        }
+        assert_eq!(next as usize, level.faces.len(), "every face in a quad");
+        assert_eq!(quad_spans(&level.faces, &level.quads)[6] as usize, level.quads.len());
+    }
+
+    fn level_of(g: &Grid) -> Level {
+        let mut l = Level { size: 1.0, origin: [0.0; 3], dims: g.dims, voxels: 0, faces: g.faces(0.5, false).unwrap(), skin: Vec::new(), quads: Vec::new() };
+        l.sort_by_direction();
+        l
+    }
+
+    /// QUAD-MERGE, worked: a 4 x 1 x 4 slab's 48 faces are 6 quads (its top and bottom 4 x 4,
+    /// each side a row of 4); in blocks of 2 each 4 x 4 is four 2 x 2 and each row two, 16.
+    #[test]
+    fn a_slab_merges_into_a_quad_a_side_and_blocks_cut_them() {
+        let g = Grid::from_cells((0..4).flat_map(|x| (0..4).map(move |z| ([x, 0, z], 0u16, 0u8))));
+        for (block, want) in [(4u32, 6usize), (2, 16)] {
+            let mut l = level_of(&g);
+            let before = l.faces.clone();
+            assert_eq!(before.len(), 48);
+            l.merge_quads(block, g.min, |_| Some(0));
+            assert_eq!(l.quads.len(), want, "block {block}");
+            check_quads(&l, &before, i64::from(block), g.min, |_| Some(0));
+        }
+    }
+
+    /// QUAD-MERGE: a column's side faces stand at four heights, so nothing merges and the level
+    /// keeps no quads; nor does a face whose key is `None`, nor two of different keys.
+    #[test]
+    fn faces_at_two_heights_or_without_a_shared_key_stay_apart() {
+        let column = Grid::from_cells((0..4).map(|y| ([0, y, 0], 0u16, 0u8)));
+        let mut l = level_of(&column);
+        let before = l.faces.clone();
+        l.merge_quads(16, column.min, |_| Some(0));
+        assert!(l.quads.is_empty() && l.faces == before, "a column of one voxel's width merges nothing");
+        let g = Grid::from_cells((0..4).flat_map(|x| (0..4).map(move |z| ([x, 0, z], (x % 2) as u16, 0u8))));
+        let by_colour = |f: [u32; 2]| Some(f[1] & 0xFFF);
+        let mut l = level_of(&g);
+        let before = l.faces.clone();
+        l.merge_quads(4, g.min, by_colour);
+        check_quads(&l, &before, 4, g.min, by_colour);
+        // Columns of colour along x: the top and bottom each a 1 x 4 strip a colour column (along
+        // their V, z), and each side row of four splits where its colour does.
+        assert!(l.quads.len() > 6);
+        let none_for_odd = |f: [u32; 2]| (f[1] & 1 == 0).then_some(0);
+        let mut l = level_of(&g);
+        l.merge_quads(4, g.min, none_for_odd);
+        check_quads(&l, &before, 4, g.min, none_for_odd);
+        for &q in &l.quads {
+            let (first, w, h) = quad_parts(q);
+            if w * h > 1 {
+                assert!((first..first + w * h).all(|i| l.faces[i as usize][1] & 1 == 0), "a face keyed None stays alone");
+            }
+        }
+    }
+
+    /// QUAD-MERGE: a box that is not on the blocks' grid (its first voxel at -3) is cut where
+    /// the absolute voxels cross a multiple of the block, and a quad word round-trips.
+    #[test]
+    fn blocks_are_counted_in_absolute_voxels() {
+        let g = Grid::from_cells((-3..5).flat_map(|x| (0..2).map(move |z| ([x, 0, z], 0u16, 0u8))));
+        assert_eq!(g.min[0], -3);
+        let mut l = level_of(&g);
+        let before = l.faces.clone();
+        l.merge_quads(4, g.min, |_| Some(0));
+        check_quads(&l, &before, 4, g.min, |_| Some(0));
+        // Along x the box spans absolute -3..5: blocks -4..0, 0..4, 4..8, so the top is 3 quads.
+        let top = quad_spans(&l.faces, &l.quads);
+        let j = DIR_RANK[3] as usize;
+        assert_eq!(top[j + 1] - top[j], 3);
+        assert_eq!(quad_parts(pack_quad(123_456, 32, 7)), (123_456, 32, 7));
+    }
+
+    /// QUAD-MERGE-2: round 1's merge, a map of every face of a direction, kept as the
+    /// reference the plane-at-a-time merge must match quad for quad.
+    fn merge_by_map(l: &mut Level, block: u32, min: [i32; 3], key: impl Fn([u32; 2]) -> Option<u32>) {
+        l.quads.clear();
+        let n = l.faces.len();
+        if n == 0 || !l.skin.is_empty() || !by_direction(&l.faces) || n >= 1 << QUAD_FIRST_BITS {
+            return;
+        }
+        let block = i64::from(block.max(1));
+        let dims = l.dims.map(i64::from);
+        let spans = direction_spans(&l.faces);
+        let mut order: Vec<u32> = Vec::with_capacity(n);
+        let mut quads: Vec<u32> = Vec::new();
+        let mut used = vec![false; n];
+        for j in 0..6 {
+            let f = DIR_ORDER[j] as usize;
+            let (u, v) = (U[f].map(i64::from), V[f].map(i64::from));
+            let dot = |c: [i64; 3], a: [i64; 3]| c[0] * a[0] + c[1] * a[1] + c[2] * a[2];
+            let normal = N[f].iter().position(|&x| x != 0).unwrap_or(0);
+            let range = spans[j] as usize..spans[j + 1] as usize;
+            let at = |i: usize| word_voxel(l.faces[i][0]).map(i64::from);
+            let mut index: std::collections::HashMap<[i64; 3], usize> = std::collections::HashMap::with_capacity(range.len());
+            for i in range.clone() {
+                index.insert(at(i), i);
+            }
+            let mut sorted: Vec<usize> = range.collect();
+            sorted.sort_by_key(|&i| {
+                let c = at(i);
+                (c[normal], dot(c, v), dot(c, u))
+            });
+            let two_ways = f == 2 || f == 3;
+            for &i in &sorted {
+                if used[i] {
+                    continue;
+                }
+                let c = at(i);
+                let k = key(l.faces[i]);
+                let cell = |p: [i64; 3]| [0, 1, 2].map(|a| (i64::from(min[a]) + p[a]).div_euclid(block));
+                let home = cell(c);
+                let join = |a: i64, b: i64| -> Option<usize> {
+                    let p = [0, 1, 2].map(|x| c[x] + a * u[x] + b * v[x]);
+                    if k.is_none() || (0..3).any(|x| p[x] < 0 || p[x] >= dims[x]) || cell(p) != home {
+                        return None;
+                    }
+                    index.get(&p).copied().filter(|&o| !used[o] && key(l.faces[o]) == k)
+                };
+                let mut w = 1i64;
+                while w < i64::from(QUAD_MAX) && join(w, 0).is_some() {
+                    w += 1;
+                }
+                let mut h = 1i64;
+                while two_ways && h < i64::from(QUAD_MAX) && (0..w).all(|a| join(a, h).is_some()) {
+                    h += 1;
+                }
+                quads.push(pack_quad(order.len() as u32, w as u32, h as u32));
+                let members: Vec<usize> = (0..h).flat_map(|b| (0..w).map(move |a| (a, b))).map(|(a, b)| if a == 0 && b == 0 { i } else { join(a, b).expect("a face of the quad") }).collect();
+                for o in members {
+                    used[o] = true;
+                    order.push(o as u32);
+                }
+            }
+        }
+        if quads.len() == n {
+            return;
+        }
+        l.faces = order.iter().map(|&i| l.faces[i as usize]).collect();
+        l.quads = quads;
+    }
+
+    /// QUAD-MERGE-2: a blob of `count` random voxels in a `size`-voxel box (a fixed xorshift
+    /// from `seed`), each a colour of four and its first voxel at `-off`.
+    fn blob(seed: u64, size: i32, count: usize, off: i32) -> Grid {
+        let mut x = seed.max(1);
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        Grid::from_cells((0..count).map(|_| {
+            let r = next();
+            let p = [0, 1, 2].map(|a| (r >> (a * 16) & 0xFFFF) as i32 % size - off);
+            (p, (r >> 50 & 3) as u16, 0u8)
+        }))
+    }
+
+    /// QUAD-MERGE-2: the plane-at-a-time merge gives round 1's quads and faces exactly, on
+    /// blobs from sparse to solid, with faces that never merge, blocks of 1 to 32 and boxes off
+    /// the blocks' grid.
+    #[test]
+    fn the_merge_matches_a_map_of_every_face() {
+        let some_alone = |f: [u32; 2]| (f[1] & 3 != 3).then_some(f[1] & 1);
+        let all = |_: [u32; 2]| Some(0);
+        let mut merged = 0;
+        for seed in 1..=12u64 {
+            let size = [3, 5, 9, 17, 33][seed as usize % 5];
+            let count = (size * size * size) as usize * [1, 3, 8][seed as usize % 3] / 4;
+            let g = blob(seed, size, count, (seed % 7) as i32);
+            for block in [1u32, 2, 4, 16, 32] {
+                for key in [&some_alone as &dyn Fn([u32; 2]) -> Option<u32>, &all] {
+                    let mut a = level_of(&g);
+                    let before = a.faces.clone();
+                    let mut b = a.clone();
+                    a.merge_quads(block, g.min, key);
+                    merge_by_map(&mut b, block, g.min, key);
+                    assert_eq!((&a.quads, &a.faces), (&b.quads, &b.faces), "seed {seed} block {block}");
+                    if a.quads.is_empty() {
+                        assert_eq!(a.faces, before, "nothing merged, nothing moved");
+                    } else {
+                        merged += 1;
+                        check_quads(&a, &before, i64::from(block), g.min, key);
+                    }
+                }
+            }
+        }
+        assert!(merged > 60, "most cases merge something ({merged} of 120)");
+    }
+
+    /// QUAD-MERGE-2: what the merge costs on a level as large as an umbrellafrond's finest
+    /// (`--ignored --nocapture`, a release build): round 1's map against the plane-at-a-time.
+    #[test]
+    #[ignore]
+    fn merge_cost() {
+        // 45k voxels scattered in a 160-voxel box: about 250k faces.
+        let g = blob(7, 160, 45_000, 0);
+        let l = level_of(&g);
+        let key = |f: [u32; 2]| Some(f[1] & 3);
+        let time = |f: &dyn Fn(&mut Level)| {
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let mut m = l.clone();
+                let t = std::time::Instant::now();
+                f(&mut m);
+                best = best.min(t.elapsed().as_secs_f64() * 1e3);
+            }
+            best
+        };
+        let map = time(&|m| merge_by_map(m, 16, g.min, key));
+        let plane = time(&|m| m.merge_quads(16, g.min, key));
+        let mut m = l.clone();
+        m.merge_quads(16, g.min, key);
+        println!("merge_cost: {} faces, {} quads; best of 5: map {map:.1} ms, plane {plane:.1} ms", l.faces.len(), m.quads.len());
     }
 }

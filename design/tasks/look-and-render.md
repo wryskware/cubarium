@@ -36,5 +36,9 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
 - A Veilhound that lost a face-off keeps walking away for about 2 s after its rival dies (its keep-off record
   still names the dead hound). Wrysk 2026-12-08: leave it. Until Wrysk raises it. Detail: `sees_dead` in
   crates/cubarium-voxel-fauna/src/tactics.rs covers only the hound still facing off.
+- Light curtains under clouds (translucent sheets from cloud edges toward their shadows). Wrysk 2026-12-08:
+  park them. Until Wrysk raises it. The trial (on the old shader clouds, only read at dusk toward the sun) is
+  branch `cloud-curtains`, unmerged; it would need re-hanging from the cloud voxels.
+  Pictures: /build/scratch/CLOUD-CURTAINS/curtains-sheet.png.
 - Piecewise vaulttree and lanternberry groves, built from fine pieces. Wrysk 2026-12-07. Until Wrysk has decent
   piece models made. Detail: design/parked-piecewise-vaulttree-2026-12-07.md.

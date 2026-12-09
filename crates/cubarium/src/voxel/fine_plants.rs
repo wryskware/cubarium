@@ -524,9 +524,17 @@ impl Built {
         (self.looks.block(look, accent) * self.states * self.tuples) as u32
     }
 
-    /// The bytes it holds (faces and palette).
+    /// The bytes it holds (faces, QUAD-MERGE their quads, and palette).
     pub fn bytes(&self) -> usize {
         self.model.bytes() + self.model.palette.len() * 32
+    }
+
+    /// **QUAD-MERGE-2: what it costs of a frame's put budget**: its bytes but its quads' (its
+    /// faces and palette, as before the merge), so plant models are put at the pace they were;
+    /// a frame's upload is that much larger (a quad word a merged quad, about a third more
+    /// bytes at the finest level).
+    pub fn put_bytes(&self) -> usize {
+        self.bytes() - self.model.levels.iter().map(|l| l.quad_slots() * 8).sum::<usize>()
     }
 }
 
@@ -587,6 +595,22 @@ fn faces(grid: &Grid, drawn: &[bool], mask: &[u8], thins: bool, level: u32, per_
     Ok(out)
 }
 
+/// **QUAD-MERGE: what a grown plant's face merges by** (`Level::merge_quads`): `None` for one
+/// that may draw other than whole, so that each face of a quad draws exactly as it would alone in
+/// `rcore_fine.wgsl`'s plant layer. A face merges when its voxel stays whole in every state:
+/// every state holds it (bits 28-31 all set), it never thins (layer 0, bits 12-14) and it is not
+/// a face between world voxels that thin apart (bit 26, drawn by the voxel beyond's state). Its
+/// key is the rest of what the vertex stage reads of the word (bits 15-17, 27); its colour tuple
+/// and crease are read per face by the shade, from the face the sample names. The caller keeps
+/// a quad within one world voxel (the world voxel decides whether a voxel lies in solid ground),
+/// and `merge_quads` a side face's quad within one row of one height (each height sways its own
+/// share).
+fn merge_key(w: [u32; 2]) -> Option<u32> {
+    let y = w[1];
+    let whole = y >> 28 & 0xF == u32::from(ALL_STATES) && y >> 12 & 7 == 0 && y >> 26 & 1 == 0;
+    whole.then_some(y & 0xFC03_F000)
+}
+
 /// **Build a grown plant's model** from its states' sides (FINE-PLANTS-4: a plain model one,
 /// a change chain's up to [`STATES`], oldest first; `None` a state of nothing): the union of
 /// their chains, each voxel's colour tuple (its colour key in each state) and state bits, every
@@ -639,7 +663,7 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         let boxes: Vec<_> = grids.iter().flatten().filter(|g| !g.0.cover.is_empty()).map(|g| (g.0.min, g.0.dims)).collect();
         let size = (1u32 << k) as f32 / f32::from(per) * unit;
         let Some(lo) = (0..3).map(|ax| boxes.iter().map(|b| b.0[ax]).min()).collect::<Option<Vec<_>>>() else {
-            out.push(Level { size, origin: [0.0; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
+            out.push(Level { size, origin: [0.0; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
             continue;
         };
         let hi: Vec<i32> = (0..3).map(|ax| boxes.iter().map(|b| b.0[ax] + b.1[ax] as i32).max().unwrap_or(0)).collect();
@@ -683,7 +707,11 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         ensure!(tuples.len() < 4096, "{} colour tuples", tuples.len());
         let faces = faces(&g, &drawn, &mask, thins, k as u32, per)?;
         let origin = [0, 1, 2].map(|ax| (anchor[ax] + lo[ax] as f32 * (1u32 << k) as f32 / f32::from(per)) * unit);
-        out.push(Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new() });
+        let mut level = Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
+        level.sort_by_direction();
+        // QUAD-MERGE: the plant layer draws merged quads, each within one world voxel.
+        level.merge_quads(u32::from(per) >> k, g.min, merge_key);
+        out.push(level);
     }
     // Every look's rows: each tuple's colour in each state (a state without the voxel takes the
     // nearest state's that has it, earlier first).
@@ -945,6 +973,11 @@ pub struct Stats {
     pub put_bytes: usize,
     pub first_built: usize,
     pub first_build_ms: f64,
+    /// QUAD-MERGE-2: stands on their way to being drawn as they ask: near ones whose model is
+    /// being built or waits for a frame's put budget, ones whose next state's model is on its
+    /// way, and ones handing over to or back from their coarse cells. While any is, the
+    /// presenter keeps drawing (a still camera on a paused world included), so they arrive.
+    pub arriving: usize,
 }
 
 type Builder = Arc<dyn Fn(&Key) -> Result<Built> + Send + Sync>;
@@ -1148,7 +1181,7 @@ impl FinePlants {
                     return Some(s);
                 }
                 // FINE-PLANTS-2: past the frame's put budget (after one), it waits a frame.
-                let bytes = b.bytes();
+                let bytes = b.put_bytes();
                 if !self.put_any && self.put_count > 0 && bytes > self.put_left {
                     return None;
                 }
@@ -1181,8 +1214,8 @@ impl FinePlants {
         let e = self.models.get_mut(&key).expect("asked");
         e.slot = Some(free);
         e.used = frame;
-        let bytes = if let State::Ready(b) = &e.state { b.bytes() } else { 0 };
-        self.put_left = self.put_left.saturating_sub(bytes);
+        let (bytes, charged) = if let State::Ready(b) = &e.state { (b.bytes(), b.put_bytes()) } else { (0, 0) };
+        self.put_left = self.put_left.saturating_sub(charged);
         self.put_count += 1;
         self.stats.put_bytes += bytes;
         if !self.owed.contains(&free) {
@@ -1201,7 +1234,7 @@ impl FinePlants {
         }
         let s = self.models.get(&cur)?.slot?;
         let State::Ready(b) = &self.models.get(&key)?.state else { return None };
-        if !self.put_any && self.put_count > 0 && b.bytes() > self.put_left {
+        if !self.put_any && self.put_count > 0 && b.put_bytes() > self.put_left {
             return None;
         }
         self.put_in(s, key);
@@ -1234,6 +1267,7 @@ impl FinePlants {
             self.build_first(&near_list);
         }
         let mut waiting = 0;
+        let mut arriving = 0;
         self.put_left = self.put_budget;
         self.put_count = 0;
         self.stats.put_bytes = 0;
@@ -1283,6 +1317,9 @@ impl FinePlants {
                         self.born_at.remove(&s.stand);
                     } else {
                         waiting += 1;
+                        if t.key().is_some_and(|k| self.on_its_way(&k)) {
+                            arriving += 1;
+                        }
                     }
                 }
                 Some(mut t) => {
@@ -1326,6 +1363,10 @@ impl FinePlants {
         self.let_go();
         self.trim();
         let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
+        arriving += self.stands.values().filter(|t| {
+            (t.hand.from != t.hand.to && now - t.hand.t0 < f64::from(hand_s))
+                || t.pending.and_then(|p| t.key_with(Some(p))).is_some_and(|(k, _)| self.on_its_way(&k))
+        }).count();
         self.stats = Stats {
             drawn: self.stands.len(),
             changing: self.stands.values().filter(|t| t.n > 1).count(),
@@ -1339,7 +1380,19 @@ impl FinePlants {
             put_bytes: self.stats.put_bytes,
             first_built: self.first_built,
             first_build_ms: self.first_build_ms,
+            arriving,
         };
+    }
+
+    /// **QUAD-MERGE-2: whether model `key`, just found not in a slot, is on its way**: being
+    /// built, or built and waiting for a later frame's put budget. Not one that cannot be built,
+    /// nor one that found no slot free (it waits on other stands letting theirs go, not on time).
+    fn on_its_way(&self, key: &Key) -> bool {
+        match self.models.get(key).map(|e| &e.state) {
+            Some(State::Pending) => true,
+            Some(State::Ready(b)) => !self.put_any && self.put_count > 0 && b.put_bytes() > self.put_left,
+            _ => false,
+        }
     }
 
     /// Whether model `key` is built (or failed): `Some(true)` built, `Some(false)` failed,
@@ -1581,6 +1634,115 @@ mod tests {
             .collect()
     }
 
+    /// QUAD-MERGE: a single-state model's faces all merge by [`merge_key`], each quad within one
+    /// world voxel (16 finest voxels a side here); a change's leaving and arriving voxels stay
+    /// faces alone, as do a thinning plant's thinned ones.
+    #[test]
+    fn a_plant_level_merges_within_world_voxels_and_keeps_moving_and_thinned_faces_alone() {
+        // Two world voxels of trunk side by side: level 0's top is two 16 x 16 quads.
+        let two: Vec<_> = (0..32).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let b = build(Species::Bloomcrown, 0, false, &[Some(&cells(&two))], 0.125, false).unwrap();
+        let l = &b.model.levels[0];
+        let tops: Vec<_> = l.quads.iter().map(|&q| cubarium_gpu::fine::quad_parts(q)).filter(|&(f, _, _)| word_face(l.faces[f as usize][0]) == 3).collect();
+        assert_eq!(tops.iter().map(|&(_, w, h)| (w, h)).collect::<Vec<_>>(), [(16, 16), (16, 16)]);
+        assert!(l.quads.iter().all(|&q| { let (_, w, h) = cubarium_gpu::fine::quad_parts(q); w <= 16 && h <= 16 }));
+        // The world-voxel level has nothing to merge: its faces stay alone.
+        assert!(b.model.levels.last().unwrap().quads.is_empty());
+        // A change: only faces every state holds merge.
+        let stem: Vec<_> = (0..16).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let grown: Vec<_> = (1..32).flat_map(|y| (0..16).flat_map(move |x| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&stem)), Some(&cells(&grown))], 0.125, false).unwrap();
+        let l = &b.model.levels[0];
+        assert!(!l.quads.is_empty());
+        for &q in &l.quads {
+            let (first, w, h) = cubarium_gpu::fine::quad_parts(q);
+            if w * h > 1 {
+                assert!((first..first + w * h).all(|i| l.faces[i as usize][1] >> 28 == 0xF), "a quad of faces that stay");
+            }
+        }
+        // Thinned foliage (layer 1) never merges.
+        let leaf: Vec<_> = (0..16).flat_map(|x| (0..16).map(move |z| ([x, 0, z], Tag::Foliage(0)))).collect();
+        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&leaf))], 0.125, false).unwrap();
+        assert!(b.model.levels[0].quads.is_empty());
+    }
+
+    /// QUAD-MERGE: the face records of the plant models in `assets/voxel-models/fine`, before and
+    /// after the merge (`--ignored --nocapture`): each species' largest model's finest level and
+    /// all its models' finest levels, with what keeping quads within one world voxel costs.
+    #[test]
+    #[ignore]
+    fn quad_counts() {
+        use rayon::prelude::*;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models/fine");
+        let source = Source::new(&dir, 0.125, true);
+        for species in [Species::Umbrellafrond, Species::Bloomcrown, Species::Siphonreed, Species::Glowcap] {
+            let models = source.models(species).unwrap();
+            let thins = models.iter().all(|m| m.2 == 0);
+            // Per model: (faces, quads, faces that never merge, quads without the world-voxel cut), level 0.
+            let counts: Vec<(usize, usize, usize, usize)> = models
+                .par_iter()
+                .map(|&(step, variant, state)| {
+                    let req = Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw: 0, thins };
+                    let b = source.build(&Key::One(req)).unwrap();
+                    let l = &b.model.levels[0];
+                    let quads = if l.quads.is_empty() { l.faces.len() } else { l.quads.len() };
+                    let alone = l.faces.iter().filter(|&&f| merge_key(f).is_none()).count();
+                    let mut free = l.clone();
+                    free.merge_quads(1 << 20, [0; 3], merge_key);
+                    let free_quads = if free.quads.is_empty() { free.faces.len() } else { free.quads.len() };
+                    (l.faces.len(), quads, alone, free_quads)
+                })
+                .collect();
+            let big = counts.iter().max_by_key(|c| c.0).copied().unwrap_or_default();
+            let sum = counts.iter().fold((0, 0, 0, 0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2, a.3 + c.3));
+            let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+            println!(
+                "{:>14} thins {thins:5} models {:3} | largest level 0: faces {:>7} quads {:>7} ({:.1}%), never merge {:>7}, uncut quads {:>7} ({:.1}%) | all level 0: faces {:>9} quads {:>9} ({:.1}%), never merge {:>8}, uncut {:>9} ({:.1}%)",
+                species.name(), counts.len(), big.0, big.1, pct(big.1, big.0), big.2, big.3, pct(big.3, big.0), sum.0, sum.1, pct(sum.1, sum.0), sum.2, sum.3, pct(sum.3, sum.0)
+            );
+        }
+    }
+
+    /// QUAD-MERGE-2: what building a plant model costs, and the merge's share of it (each level
+    /// merged again, the same work), one at a time (`--release --ignored --nocapture`): every
+    /// eighth model of each species, its pack read first.
+    #[test]
+    #[ignore]
+    fn build_cost() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models/fine");
+        let source = Source::new(&dir, 0.125, true);
+        let per = source.per_world();
+        for species in [Species::Umbrellafrond, Species::Bloomcrown, Species::Siphonreed, Species::Glowcap] {
+            let models = source.models(species).unwrap();
+            let thins = models.iter().all(|m| m.2 == 0);
+            let req = |&(step, variant, state): &(u16, u8, u8)| Key::One(Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw: 0, thins });
+            source.build(&req(&models[0])).unwrap();
+            let (mut build, mut merge, mut most, mut faces, mut n) = (0.0f64, 0.0f64, (0.0f64, 0.0f64), 0usize, 0usize);
+            for m in models.iter().step_by(8) {
+                let t = std::time::Instant::now();
+                let b = source.build(&req(m)).unwrap();
+                let bt = t.elapsed().as_secs_f64() * 1e3;
+                let mut mt = 0.0;
+                for (k, l) in b.model.levels.iter().enumerate() {
+                    let mut c = l.clone();
+                    let t = std::time::Instant::now();
+                    c.merge_quads(u32::from(per) >> k, [0; 3], merge_key);
+                    mt += t.elapsed().as_secs_f64() * 1e3;
+                }
+                faces += b.model.levels.iter().map(|l| l.faces.len()).sum::<usize>();
+                (build, merge, n) = (build + bt, merge + mt, n + 1);
+                if bt > most.0 {
+                    most = (bt, mt);
+                }
+            }
+            let nf = n.max(1) as f64;
+            println!(
+                "build_cost {:>14}: {n:3} models, {:>8.0} faces each; build {:7.1} ms each (merge {:6.2} ms, {:4.1}%); slowest build {:7.1} ms (merge {:6.2} ms)",
+                species.name(), faces as f64 / nf, build / nf, merge / nf, 100.0 * merge / build.max(1e-9), most.0, most.1
+            );
+        }
+    }
+
     #[test]
     fn a_change_marks_what_arrives_leaves_and_stays_at_every_level() {
         // A 16-voxel stem (one world voxel), and a model that adds a world voxel on top and
@@ -1739,6 +1901,70 @@ mod tests {
         assert_eq!((p.stats.drawn, p.stats.waiting), (4, 1), "one new model a frame past the budget");
         p.step(&list, 1.1, &|_, _| true);
         assert_eq!((p.stats.drawn, p.stats.waiting), (5, 0));
+    }
+
+    /// QUAD-MERGE-2: a stand that finds every slot drawn by other stands waits, but is not
+    /// arriving: it waits on them letting a slot go, not on time.
+    #[test]
+    fn a_stand_waiting_on_a_full_set_of_slots_is_not_arriving() {
+        let mut p = plants(1);
+        let list = [slot(1, draw(0)), slot(2, draw(1))];
+        p.step(&list, 0.0, &|_, _| true);
+        p.step(&list, 1.0, &|_, _| true);
+        assert_eq!((p.stats.drawn, p.stats.waiting, p.stats.arriving), (1, 1, 0));
+    }
+
+    /// QUAD-MERGE-2: a near stand is arriving while its model waits for a frame's put budget
+    /// and while it hands over from its coarse cells (`hand_s` 0.4), and not once it is drawn
+    /// fine whole; the first list is fine at once.
+    #[test]
+    fn a_stand_arrives_until_its_hand_over_ends() {
+        let mut p = plants(8);
+        p.set_budget(1, 0.0);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        assert_eq!(p.stats.arriving, 0, "the first list is fine at once");
+        let list = [slot(1, draw(0)), slot(2, draw(1)), slot(3, draw(2))];
+        p.step(&list, 1.0, &|_, _| true);
+        assert_eq!((p.stats.waiting, p.stats.arriving), (1, 2), "one handing over, one waiting for the budget");
+        p.step(&list, 1.1, &|_, _| true);
+        assert_eq!((p.stats.waiting, p.stats.arriving), (0, 2), "both handing over");
+        p.step(&list, 1.45, &|_, _| true);
+        assert_eq!(p.stats.arriving, 1, "the first hand-over over");
+        p.step(&list, 1.6, &|_, _| true);
+        assert_eq!(p.stats.arriving, 0);
+    }
+
+    /// QUAD-MERGE-2: a frame's put budget is charged a model's faces and palette, not its
+    /// quads, so models are put at the pace they were before the merge: two whose faces fit a
+    /// frame's budget go up in the same frame though their quads take them past it.
+    #[test]
+    fn the_put_budget_is_charged_faces_not_quads() {
+        // Trunk slabs a world voxel square (16 x 16 finest voxels), 1 + step voxels high.
+        let builder: Builder = Arc::new(|k: &Key| {
+            let Key::One(r) = k else { anyhow::bail!("one shape") };
+            let n = 1 + i32::from(r.shape.step);
+            let slab: Vec<_> = (0..16).flat_map(|x| (0..n).flat_map(move |y| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
+            build(Species::Siphonreed, 0, true, &[Some(&cells(&slab))], 0.125, false)
+        });
+        let size = |step: u16| {
+            let b = builder(&Key::One(Req::of(&draw(step)))).unwrap();
+            assert!(!b.model.levels[0].quads.is_empty(), "the slab merges");
+            (b.put_bytes(), b.bytes())
+        };
+        let ((a_put, a_all), (b_put, b_all)) = (size(3), size(4));
+        assert!(a_put < a_all && b_put < b_all);
+        let budget = a_put + b_put;
+        assert!(budget < a_all + b_all, "the quads take the pair past the budget");
+        let mut p = FinePlants::with_builder(builder, 8, 0, 64, Timing { fade_s: 2.0, grow_s: 0.35, jitter: 0.3, colour_fade_s: 2.0, emit_fade_s: 2.0, centre_out: false, hand_s: 0.4 });
+        p.set_budget(budget, 0.0);
+        // Stands 2 and 3 known from the first list but far, so near later they show their own
+        // models (not a grow-in from nothing).
+        let list = [slot(1, draw(0)), slot(2, draw(3)), slot(3, draw(4))];
+        p.step(&list, 0.0, &|s, _| s.stand == 1);
+        assert_eq!(p.stats.drawn, 1, "the first list's near stand");
+        p.step(&list, 1.0, &|_, _| true);
+        assert_eq!((p.stats.drawn, p.stats.waiting), (3, 0), "both new models in one frame");
+        assert_eq!(p.stats.put_bytes, a_all + b_all, "the bytes put are counted whole");
     }
 
     /// FINE-PLANTS-2: a stand born after the first list whose model lands late grows in from

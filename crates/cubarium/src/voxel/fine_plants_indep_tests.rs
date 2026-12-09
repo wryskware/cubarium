@@ -965,5 +965,98 @@ fn lanternberry_fine_indep_is_listed_and_its_model_loads_with_glowing_lanterns()
                 }
             }
         }
+
+// --- QUAD-MERGE-TESTS: what a grown plant's quads may join -----------------------------------
+
+/// **QUAD-MERGE requirements 2 to 4 on built plants, at every level** (Wrysk, 2026-12-08: merged
+/// quads, "same look"): a quad of several faces joins only faces whose voxels stay whole in every
+/// state (never a change's arriving or leaving voxel), never thin (layer 0), and are not drawn by
+/// a thinning neighbour across a world voxel (bit 26); all its faces lie in one world voxel
+/// (worked from each face's voxel, its level's box and the grid, not from the merge's block),
+/// and a side quad's at one height. Fixture (four seeds, 8 fine voxels a world voxel, so four
+/// levels): a trunk slab with holes across world-voxel walls (from x -6, so off the box's own
+/// grid), a column up through the next world voxel, thinning foliage over the slab (its faces
+/// toward the slab cross a world-voxel wall), and a change in which the slab's low west end
+/// leaves and a block on the column arrives. Every level but the world-voxel one merges
+/// something; that one merges nothing. Rejects a merge rule that lets a moving, thinned or
+/// bit-26 face in, a block not halved per level (`per` for `per >> k`), a block counted from
+/// the box rather than the world voxels, and side quads that span heights.
+#[test]
+fn quad_merge_indep_a_plant_quad_joins_only_whole_faces_of_one_world_voxel_and_one_height() {
+    use cubarium_gpu::fine::{quad_parts, word_voxel};
+    const PER: u16 = 8;
+    let anchor = [-0.5f32, 0.0, -0.5];
+    for seed in 0..4u64 {
+        let mut rng = Rng::new(seed);
+        let mut old = Vec::new();
+        for x in -6..14 {
+            for y in 0..8 {
+                for z in 0..8 {
+                    if rng.below(12) != 0 {
+                        old.push(cell([x, y, z], Tag::Trunk, 0));
+                    }
+                }
+            }
+        }
+        let column = |x: i32, z: i32| (2..6).contains(&x) && (2..6).contains(&z);
+        for x in 2..6 {
+            for y in 8..12 {
+                for z in 2..6 {
+                    old.push(cell([x, y, z], Tag::Trunk, 0));
+                }
+            }
+        }
+        for x in -4..12 {
+            for y in 8..12 {
+                for z in -2..10 {
+                    if !column(x, z) && rng.below(4) != 0 {
+                        old.push(cell([x, y, z], Tag::Foliage(rng.below(3) as u8), 0));
+                    }
+                }
+            }
+        }
+        let arriving = (2..6).flat_map(|x| (12..14).flat_map(move |y| (2..6).map(move |z| cell([x, y, z], Tag::Trunk, 0))));
+        let new: Vec<ModelCell> = old.iter().copied().filter(|c| !(c.offset[0] < 0 && c.offset[1] < 3)).chain(arriving).collect();
+        let (a, b) = (shape_cells(&old, PER, true), shape_cells(&new, PER, true));
+        let built = build(Species::Siphonreed, 0, true, &[Some(&a), Some(&b)], 0.125, false).unwrap();
+        let levels = &built.model.levels;
+        assert_eq!(levels.len(), 4, "seed {seed}: a level per halving of 8");
+        let l0 = &levels[0].faces;
+        assert!(l0.iter().any(|f| f[1] >> 28 != 0xF), "seed {seed}: fixture: a change's moving faces");
+        assert!(l0.iter().any(|f| f[1] >> 12 & 7 != 0), "seed {seed}: fixture: thinning faces");
+        assert!(l0.iter().any(|f| f[1] >> 26 & 3 == 1), "seed {seed}: fixture: faces drawn by a thinning neighbour across a world voxel");
+        for (k, l) in levels.iter().enumerate() {
+            // The level's box in absolute voxels of its own size, counted from the anchor; the
+            // world voxel of its voxel `c`.
+            let lo = [0, 1, 2].map(|ax| ((l.origin[ax] - anchor[ax]) / l.size).round() as i64);
+            let world = |c: [u32; 3]| [0, 1, 2].map(|ax| ((lo[ax] + i64::from(c[ax])) << k).div_euclid(i64::from(PER)));
+            let mut multi = 0;
+            for &q in &l.quads {
+                let (first, w, h) = quad_parts(q);
+                if w * h == 1 {
+                    continue;
+                }
+                multi += 1;
+                let f0 = l.faces[first as usize];
+                let (d, c0) = (word_face(f0[0]), word_voxel(f0[0]));
+                for i in first..first + w * h {
+                    let f = l.faces[i as usize];
+                    let c = word_voxel(f[0]);
+                    let what = format!("seed {seed}, level {k}: face {c:?} (direction {d}) of the {w} x {h} quad at {c0:?}");
+                    assert_eq!(f[1] >> 28, 0xF, "{what}: its voxel arrives or leaves");
+                    assert_eq!(f[1] >> 12 & 7, 0, "{what}: its voxel thins");
+                    assert_eq!(f[1] >> 26 & 1, 0, "{what}: a thinning neighbour across a world voxel draws it");
+                    assert_eq!(world(c), world(c0), "{what}: in another world voxel");
+                    if d != 2 && d != 3 {
+                        assert_eq!(c[1], c0[1], "{what}: a side quad over two heights");
+                    }
+                }
+            }
+            if k + 1 < levels.len() {
+                assert!(multi > 0, "seed {seed}, level {k}: some faces merge");
+            } else {
+                assert_eq!(multi, 0, "seed {seed}: the world-voxel level merges nothing");
+            }
+        }
     }
 }
