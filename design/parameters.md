@@ -10798,6 +10798,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.plant_build_threads` | 2 | threads | [1, inf) | fine plants: threads building plant models off the frame |
 | `render.fine.plant_cache_mb` | 768 | MB | [0, inf) | fine plants: built plant models kept in memory for reuse |
 | `render.fine.plant_first_build_s` | 10.0 | s | [0, inf) | fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long |
+| `render.fine.plant_glow_haze.glowcap` | 5.0 | x glow | [1, inf) | fine plants: a species' glow in the bloom's haze is its glow times this (its faces drawn as before; a species not listed 1) |
 | `render.fine.plant_put_mb` | 4.0 | MB a frame | [0, inf) | fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs) |
 | `render.fine.plant_slots` | 768 | models | [1, inf) | fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model) |
 | `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |

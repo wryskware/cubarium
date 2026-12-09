@@ -577,7 +577,9 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
     let c = textureLoad(atColour, p, 0);
     var rgb = c.rgb;
     let surface = textureLoad(atSurface, rcScenePixel(p, size, textureDimensions(atSurface), sk.v.zw), 0);
-    var emit = rcLinear(unpack4x8unorm(surface.w).rgb);
+    // GLOW-HAZE: the emitter's light times its glow strength (1 but for a fine plant's own).
+    let haze = rcHazeOf(surface.w);
+    var emit = rcLinear(unpack4x8unorm(surface.w).rgb) * haze;
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
     // The whole sky for the core's placeholder, by the pixel's sky share.
@@ -622,7 +624,7 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
         rgb = rgb * (1.0 - w.a) + w.rgb;
     }
     textureStore(outLit, p, vec4(rgb, 1.0));
-    textureStore(outBloom, p, vec4(min(emit, vec3(1.0)), 1.0));
+    textureStore(outBloom, p, vec4(min(emit, vec3(haze)), 1.0));
 }
 
 @compute @workgroup_size(8, 8)

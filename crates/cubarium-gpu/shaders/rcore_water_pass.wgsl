@@ -584,7 +584,7 @@ fn mwWetSurface(surf: vec4<u32>, nearest: f32, trans: vec3<f32>) -> vec4<u32> {
         let e = rcLinear(unpack4x8unorm(surf.w).rgb) * trans;
         ws.w = (pack4x8unorm(vec4(rcSrgb(e), 0.0)) & 0xFFFFFFu) | (surf.w & 0xFF000000u);
     }
-    ws.w |= 0xFF000000u;
+    ws.w = rcSetWet(ws.w);
     return ws;
 }
 

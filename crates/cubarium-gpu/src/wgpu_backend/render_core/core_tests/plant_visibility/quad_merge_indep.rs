@@ -357,7 +357,7 @@ fn morph(s: u8, change: bool, handover: f32) -> PlantMorph {
         states[0] = state(s, 1.0e6, 1.0);
         1
     };
-    PlantMorph { states, count, stride: 2, thins: false, id: 0x51A7, top: 3.0, radius: 1.5, glow: 1.0, handover }
+    PlantMorph { states, count, stride: 2, thins: false, id: 0x51A7, top: 3.0, radius: 1.5, glow: 1.0, haze: 1.0, handover }
 }
 
 /// No jitter, a one-second window and grow: one second into the change a voxel at half the
