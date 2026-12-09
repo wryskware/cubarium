@@ -835,6 +835,9 @@ fn place_on_wall(f: &Fixture, ticks: &mut [Vec<Animal>], k: usize, run: &mut Run
             a.pose.x = f64::from(p[0]) * v;
             a.pose.z = f64::from(p[2]) * v;
             a.pose.y_m = f64::from(p[1]) * v;
+            // Resting, not feeding: an eating bellwing draws its feed pose, never its landed one.
+            a.state = cubarium_voxel_fauna::State::Resting;
+            a.founder_state.held.feed = 0.0;
         }
     }
     run.note(format!("wall: no bellwing clings to a wall in this run; body {id} put on the covered face {face:?} (the camera {facing:.2} in front of it), anchor {p:?}"));
