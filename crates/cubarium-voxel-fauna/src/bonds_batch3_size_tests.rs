@@ -65,10 +65,13 @@ fn hound(f: &mut Fauna, w: &World, x: f64, z: f64, heading: f64) -> u64 {
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(VH, teachers));
     place(f, id, x, z, heading);
+    let arrival = arrival_ticks(&f.config);
     let mut a = animal_mut(f, id);
     a.temperament = crate::Temperament::NEUTRAL;
     a.lifespan_ticks = a.lifespan_ticks.max(1_000_000);
     a.age_ticks = 0;
+    // VH-AGES: its age on arrival the young band's least, as these cases read it.
+    a.arrival_age_ticks = arrival;
     id
 }
 
@@ -127,4 +130,10 @@ fn bonds_batch3_a_smaller_packmate_weighs_less_and_its_packmate_yields_where_equ
         }
         assert!(!y[1] && !y[2], "small {small}: neither opponent yields ({y:?})");
     }
+}
+
+/// VH-AGES: the young founder band's least age, ticks (`founder_age_min` × `independence_age_s`).
+fn arrival_ticks(c: &crate::FaunaConfig) -> u64 {
+    let pk = c.founder(crate::Founder::Chorister).pack.expect("the Veilhound has a pack table");
+    (pk.founder_age_min * pk.independence_age_s / crate::DT).round() as u64
 }

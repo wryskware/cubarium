@@ -393,11 +393,13 @@ pub struct LoadedRig {
     pub clips: cubarium_gpu::fine_pose::PoseClips,
     /// BELLWING-LOOK: its model's colour rows (its folder's `tints.json`), when it has them.
     pub tints: Option<cubarium_gpu::fine_tint::Tints>,
-    /// VEILHOUND-FINE: the chain old bodies draw (`old_dir`'s rig, the same skeleton, built and
-    /// shifted as `model`), and the share of its lifespan from which a body is old. `None`: no
-    /// old rig named, or it failed to load (said once, in `old_error`).
-    pub old: Option<(Model, f64)>,
-    pub old_error: Option<anyhow::Error>,
+    /// VH-AGES (VEILHOUND-FINE's old chain): the chains of the entry's age stages that loaded,
+    /// in order (each its `age_stages` rig, the same skeleton, built and shifted as `model`),
+    /// each with the share of a body's whole lifespan from which it draws it. A stage that
+    /// failed to load is left out (said once, in `stage_errors`): its bodies draw the stage
+    /// before it.
+    pub stages: Vec<(Model, f64)>,
+    pub stage_errors: Vec<anyhow::Error>,
     /// The held intents that read as alert (`upright_intents`).
     pub upright_intents: Vec<String>,
     /// RS-DRAW: the chain a landed body draws (`perched_dir`'s rig, the same bones), built and
@@ -471,7 +473,15 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
     ensure!(rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "render.fine.rigs.{name}: {} bones", rig.bones.len());
     ensure!(entry.run_min_bl_s > 0.0, "render.fine.rigs.{name}.run_min_bl_s must be positive");
-    ensure!((0.0..=1.0).contains(&entry.old_at), "render.fine.rigs.{name}.old_at must be 0 to 1");
+    for (k, st) in entry.age_stages.iter().enumerate() {
+        ensure!((0.0..=1.0).contains(&st.from), "render.fine.rigs.{name}.age_stages.{k}.from must be 0 to 1");
+        ensure!(
+            k == 0 || entry.age_stages[k - 1].from <= st.from,
+            "render.fine.rigs.{name}.age_stages.{k}.from {} is under the stage before's {}: the stages go in order of age",
+            st.from,
+            entry.age_stages[k - 1].from
+        );
+    }
     for (key, clip) in [
         ("walk_clip", &entry.walk_clip),
         ("eat_clip", &entry.eat_clip),
@@ -498,20 +508,40 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
     let doc = cubarium_gpu::fine_tint::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}"))?;
-    // VEILHOUND-FIX: the old chain carries the young one's tints (its own `tints.json`, or the
-    // young rig's), laid out with the same stride, so a body's palette offset picks the same
-    // row in either chain and an old body keeps its individual's colour.
-    let (old, old_error) = if entry.old_dir.as_os_str().is_empty() {
-        (None, None)
-    } else {
-        match load_old(name, entry, &rig, world_voxel_m).and_then(|mut old| match &doc {
-            Some(doc) => tint_old(name, entry, doc, &mut model, &mut old).map(|()| old),
-            None => Ok(old),
-        }) {
-            Ok(m) => (Some((m, entry.old_at)), None),
-            Err(e) => (None, Some(e)),
+    // VEILHOUND-FIX, VH-AGES: each age stage's chain carries the young one's tints (its own
+    // `tints.json`, or the young rig's), all laid out with one stride, so a body's palette
+    // offset picks the same row in every chain and an older body keeps its individual's colour.
+    let mut stages = Vec::new();
+    let mut stage_errors = Vec::new();
+    for (k, st) in entry.age_stages.iter().enumerate() {
+        let loaded = load_stage(name, k, &st.dir, entry, &rig, world_voxel_m).and_then(|m| match &doc {
+            Some(young_doc) => stage_tints(name, k, &st.dir, young_doc).map(|d| (m, Some(d))),
+            None => Ok((m, None)),
+        });
+        match loaded {
+            Ok((m, d)) => stages.push((m, st.from, d)),
+            Err(e) => stage_errors.push(e),
         }
-    };
+    }
+    if doc.is_some() {
+        let stride = stages.iter().map(|(m, _, _)| m.palette.len()).fold(model.palette.len(), usize::max);
+        for m in std::iter::once(&mut model).chain(stages.iter_mut().map(|(m, _, _)| m)) {
+            if let Some(&last) = m.palette.last() {
+                m.palette.resize(stride, last);
+            }
+        }
+    }
+    let mut stages_tinted = Vec::with_capacity(stages.len());
+    for (k, (mut m, from, d)) in stages.into_iter().enumerate() {
+        match d {
+            Some(d) => match cubarium_gpu::fine_tint::apply(&mut m, &d).with_context(|| format!("render.fine.rigs.{name}.age_stages ({}): tints", m.name)) {
+                Ok(_) => stages_tinted.push((m, from)),
+                Err(e) => stage_errors.push(e.context(format!("age stage {k}"))),
+            },
+            None => stages_tinted.push((m, from)),
+        }
+    }
+    let stages = stages_tinted;
     let tints = match &doc {
         Some(doc) => Some(cubarium_gpu::fine_tint::apply(&mut model, doc).with_context(|| format!("render.fine.rigs.{name}: tints"))?),
         None => None,
@@ -543,7 +573,7 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
             Err(e) => (None, Some(e)),
         }
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, old, old_error, upright_intents: entry.upright_intents.clone(), perched, perched_error })
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, stages, stage_errors, upright_intents: entry.upright_intents.clone(), perched, perched_error })
 }
 
 /// RS-DRAW: an entry's perched chain ([`Perched`]): `perched_dir`'s rig, the same bones as
@@ -576,41 +606,37 @@ fn load_perched(name: &str, entry: &super::FineRig, flying: &cubarium_gpu::frig:
     Ok(Perched { model, fix })
 }
 
-/// VEILHOUND-FINE: the chain of an entry's `old_dir` rig, for old bodies: its mesh, built as
-/// the entry's own (scale, levels, true size, offset); its skeleton must be `young`'s (the same
-/// bones by name and parent), since one pose drives both.
-fn load_old(name: &str, entry: &super::FineRig, young: &cubarium_gpu::frig::Rig, world_voxel_m: f64) -> Result<Model> {
-    let rig = cubarium_gpu::frig::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir {}", entry.old_dir.display()))?;
+/// VEILHOUND-FINE, VH-AGES: the chain of an entry's age stage `k` (its rig in `dir`): its
+/// mesh, built as the entry's own (scale, levels, true size, offset); its skeleton must be
+/// `young`'s (the same bones by name and parent), since one pose drives every stage.
+fn load_stage(name: &str, k: usize, dir: &std::path::Path, entry: &super::FineRig, young: &cubarium_gpu::frig::Rig, world_voxel_m: f64) -> Result<Model> {
+    let key = format!("render.fine.rigs.{name}.age_stages.{k}.dir");
+    let rig = cubarium_gpu::frig::read(dir).with_context(|| format!("{key} {}", dir.display()))?;
     let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
-    ensure!(rig.bones == young.bones, "render.fine.rigs.{name}.old_dir: its skeleton is not the young rig's ({} bones, {} there)", rig.bones.len(), young.bones.len());
-    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (old, skinned)"), &rig, world_voxel_m as f32, entry.per_world, entry.levels as usize, entry.true_size)?;
+    ensure!(rig.bones == young.bones, "{key}: its skeleton is not the young rig's ({} bones, {} there)", rig.bones.len(), young.bones.len());
+    let label = dir.file_name().map_or_else(|| format!("stage {k}"), |f| f.to_string_lossy().into_owned());
+    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} ({label}, skinned)"), &rig, world_voxel_m as f32, entry.per_world, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
     Ok(model)
 }
 
-/// VEILHOUND-FIX: tint `old` (an entry's old chain, not yet tinted) to match `young` (not
-/// yet tinted either, `young_doc` its `tints.json`): the old rig's own `tints.json` if its folder
-/// has one, else the young's, with the same rows; both base palettes padded to one length (the
-/// padding never drawn) so one stride serves both chains.
-fn tint_old(name: &str, entry: &super::FineRig, young_doc: &cubarium_gpu::fine_tint::TintDoc, young: &mut Model, old: &mut Model) -> Result<()> {
-    let own = cubarium_gpu::fine_tint::read(&entry.old_dir).with_context(|| format!("render.fine.rigs.{name}.old_dir"))?;
-    let doc = own.as_ref().unwrap_or(young_doc);
+/// VEILHOUND-FIX, VH-AGES: the tints of age stage `k` (its rig in `dir`) when the young rig is
+/// tinted (`young_doc`, its `tints.json`): the stage's own `tints.json` if its folder has one,
+/// else the young's, with the same rows. The caller pads every chain's base palette to one
+/// length (the padding never drawn) so one stride serves them all.
+fn stage_tints(name: &str, k: usize, dir: &std::path::Path, young_doc: &cubarium_gpu::fine_tint::TintDoc) -> Result<cubarium_gpu::fine_tint::TintDoc> {
+    let key = format!("render.fine.rigs.{name}.age_stages.{k}.dir");
+    let own = cubarium_gpu::fine_tint::read(dir).with_context(|| key.clone())?;
+    let doc = own.unwrap_or_else(|| young_doc.clone());
     ensure!(
         doc.rows() == young_doc.rows() && doc.pigments == young_doc.pigments,
-        "render.fine.rigs.{name}.old_dir: its tints.json has {} rows of {:?}, the young rig's {} of {:?}",
+        "{key}: its tints.json has {} rows of {:?}, the young rig's {} of {:?}",
         doc.rows(),
         doc.pigments,
         young_doc.rows(),
         young_doc.pigments
     );
-    let stride = young.palette.len().max(old.palette.len());
-    for m in [&mut *young, &mut *old] {
-        if let Some(&last) = m.palette.last() {
-            m.palette.resize(stride, last);
-        }
-    }
-    cubarium_gpu::fine_tint::apply(old, doc).with_context(|| format!("render.fine.rigs.{name}.old_dir: tints"))?;
-    Ok(())
+    Ok(doc)
 }
 
 /// BELLWING-PERCH: the landing `config` names for a landed bellwing (`render.fine.
@@ -1223,6 +1249,7 @@ mod tests {
     #[test]
     fn an_old_rig_loads_beside_the_young_one_and_a_bad_one_leaves_the_young() {
         use super::super::FineRig;
+        use cubarium_voxel::registry::FineAgeStage;
         let root = std::env::temp_dir().join(format!("fine-rig-old-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let young = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
@@ -1236,8 +1263,7 @@ mod tests {
         }
         let entry = FineRig {
             dir: root.join("young"),
-            old_dir: root.join("old"),
-            old_at: 0.7,
+            age_stages: vec![FineAgeStage { dir: root.join("old"), from: 0.7 }],
             per_world: 8,
             levels: 4,
             run_clip: "walk".into(),
@@ -1250,8 +1276,8 @@ mod tests {
             ..FineRig::default()
         };
         let both = super::load_rig("chorister", &entry, 0.125);
-        let other = super::load_rig("chorister", &FineRig { old_dir: root.join("other"), ..entry.clone() }, 0.125);
-        let missing = super::load_rig("chorister", &FineRig { old_dir: root.join("gone"), ..entry.clone() }, 0.125);
+        let other = super::load_rig("chorister", &FineRig { age_stages: vec![FineAgeStage { dir: root.join("other"), from: 0.7 }], ..entry.clone() }, 0.125);
+        let missing = super::load_rig("chorister", &FineRig { age_stages: vec![FineAgeStage { dir: root.join("gone"), from: 0.7 }], ..entry.clone() }, 0.125);
         let refused: Vec<String> = ["run_clip", "asleep_clip", "upright_clip"]
             .iter()
             .map(|key| {
@@ -1266,22 +1292,68 @@ mod tests {
             .collect();
         std::fs::remove_dir_all(&root).unwrap();
         let both = both.expect("the entry loads");
-        let (m, at) = both.old.as_ref().expect("the old chain");
+        let (m, at) = both.stages.first().expect("the old chain");
         assert_eq!(*at, 0.7);
         assert_eq!(m.levels.len(), both.model.levels.len());
         assert!(m.levels[0].voxels > both.model.levels[0].voxels, "the old mesh's own voxels: {} vs {}", m.levels[0].voxels, both.model.levels[0].voxels);
-        assert!(both.old_error.is_none());
+        assert!(both.stage_errors.is_empty());
         assert_eq!(both.upright_intents, ["stalk"]);
         let c = &both.clips;
         assert_eq!((c.run.as_str(), c.asleep.as_str(), c.upright.as_str(), c.run_min_bl_s, c.rest_plays), ("walk", "graze", "graze", 1.5, true));
         for (what, l) in [("another skeleton", other), ("a missing folder", missing)] {
             let l = l.unwrap_or_else(|e| panic!("{what}: the young rig still loads: {e:#}"));
-            assert!(l.old.is_none(), "{what}");
-            let e = format!("{:#}", l.old_error.unwrap_or_else(|| panic!("{what}: no reason given")));
-            assert!(e.contains("old_dir"), "{what}: {e}");
+            assert!(l.stages.is_empty(), "{what}");
+            let e = format!("{:#}", l.stage_errors.first().unwrap_or_else(|| panic!("{what}: no reason given")));
+            assert!(e.contains("age_stages.0.dir"), "{what}: {e}");
         }
         for (key, e) in ["run_clip", "asleep_clip", "upright_clip"].iter().zip(&refused) {
             assert!(e.contains(key), "{key}: {e:?}");
+        }
+    }
+
+    /// VH-AGES: an entry's age stages load in order, each its own chain beside the young one
+    /// with its share; a stage whose folder is missing is left out, said by its key
+    /// (`age_stages.<k>.dir`), and the others still load; stages out of order, or a share
+    /// outside 0 to 1, refuse the entry by key. Under a tinted young rig every stage's palette
+    /// takes one stride with the young one.
+    #[test]
+    fn age_stages_load_in_order_and_a_missing_one_is_left_out() {
+        use super::super::FineRig;
+        use cubarium_voxel::registry::FineAgeStage;
+        let root = std::env::temp_dir().join(format!("fine-rig-stages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let young = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        let fatter = |r: f32| cubarium_gpu::frig::Rig { meshes: cubarium_gpu::frig::bending_cylinder(r, 0.25, 0.06, 1.0, 12, 0.05).meshes, ..young.clone() };
+        for (dir, rig) in [("young", young.clone()), ("a", fatter(0.07)), ("c", fatter(0.09))] {
+            cubarium_gpu::frig::write(&root.join(dir), &rig).unwrap();
+        }
+        let stage = |dir: &str, from: f64| FineAgeStage { dir: root.join(dir), from };
+        let entry = FineRig { dir: root.join("young"), per_world: 8, levels: 4, age_stages: vec![stage("a", 0.4), stage("b", 0.5), stage("c", 0.6)], ..FineRig::default() };
+        let loaded = super::load_rig("chorister", &entry, 0.125);
+        let backwards = super::load_rig("chorister", &FineRig { age_stages: vec![stage("a", 0.6), stage("c", 0.4)], ..entry.clone() }, 0.125);
+        let outside = super::load_rig("chorister", &FineRig { age_stages: vec![stage("a", 1.5)], ..entry.clone() }, 0.125);
+        // A tinted young rig: the stages take its tints.json and one stride.
+        let tint = r#"{"format":"TINT1","pigments":["magenta","amber"],"steps":1,"colours":{}}"#;
+        std::fs::write(root.join("young").join(cubarium_gpu::fine_tint::FILE), tint).unwrap();
+        let tinted = super::load_rig("chorister", &entry, 0.125);
+        std::fs::remove_dir_all(&root).unwrap();
+        let l = loaded.unwrap_or_else(|e| panic!("the entry loads: {e:#}"));
+        assert_eq!(l.stages.iter().map(|s| s.1).collect::<Vec<_>>(), [0.4, 0.6], "the present stages, in order");
+        let voxels = |m: &super::Model| m.levels[0].voxels;
+        assert!(voxels(&l.model) < voxels(&l.stages[0].0) && voxels(&l.stages[0].0) < voxels(&l.stages[1].0), "each stage its own mesh");
+        assert_eq!(l.stage_errors.len(), 1);
+        let e = format!("{:#}", l.stage_errors[0]);
+        assert!(e.contains("age_stages.1.dir"), "{e}");
+        for (what, r) in [("out of order", backwards), ("a share over 1", outside)] {
+            let e = r.err().map(|e| format!("{e:#}")).unwrap_or_else(|| panic!("{what}: the entry loaded"));
+            assert!(e.contains("age_stages"), "{what}: {e}");
+        }
+        let t = tinted.unwrap_or_else(|e| panic!("the tinted entry loads: {e:#}"));
+        let stride = t.tints.expect("the young rig's tints").stride as usize;
+        assert_eq!(t.stages.len(), 2);
+        for (m, _) in &t.stages {
+            assert_eq!(m.palette.len() % stride, 0, "{}: its palette rows have the young one's stride {stride}", m.name);
+            assert_eq!(m.palette.len(), t.model.palette.len(), "{}: as many rows as the young chain", m.name);
         }
     }
 
@@ -1292,7 +1364,7 @@ mod tests {
         use super::super::{FineConfig, FineRig};
         for (name, e) in [("frondgrazer", FineRig::frondgrazer()), ("littershredder", FineRig::littershredder()), ("bellwing", FineRig::bellwing())] {
             assert!(e.run_clip.is_empty() && e.asleep_clip.is_empty() && e.upright_clip.is_empty(), "{name}");
-            assert!(e.old_dir.as_os_str().is_empty() && e.upright_intents.is_empty() && !e.rest_plays, "{name}");
+            assert!(e.age_stages.is_empty() && e.upright_intents.is_empty() && !e.rest_plays, "{name}");
         }
         let rigs = FineConfig::default().rig_entries();
         assert_eq!(rigs.get("chorister"), Some(&FineRig::veilhound()));
@@ -1309,10 +1381,14 @@ mod tests {
     fn the_veilhounds_rigs_load_and_their_counts() {
         use super::super::FineRig;
         let entry = real_rig(FineRig::veilhound());
-        let entry = FineRig { old_dir: real_rig(FineRig { dir: FineRig::veilhound().old_dir, ..FineRig::default() }).dir, ..entry };
+        // VH-AGES: the old (full-mane) stage, the last; the in-between manes are checked with
+        // every shipped folder (`assets_home_tests`).
+        let last = FineRig::veilhound().age_stages.last().cloned().expect("the Veilhound has age stages");
+        let old_dir = real_rig(FineRig { dir: last.dir.clone(), ..FineRig::default() }).dir;
+        let entry = FineRig { age_stages: vec![cubarium_voxel::registry::FineAgeStage { dir: old_dir, ..last }], ..entry };
         let l = super::load_rig("chorister", &entry, 0.125).expect("the rig loads");
-        assert!(l.old_error.is_none(), "{:?}", l.old_error);
-        let (old, _) = l.old.as_ref().expect("the old chain");
+        assert!(l.stage_errors.is_empty(), "{:?}", l.stage_errors);
+        let (old, _) = l.stages.first().expect("the old chain");
         assert!(l.rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES));
         assert_eq!(l.model.levels.last().unwrap().size, 1.0, "the last level is the world voxel");
         let count = |who: &str, m: &cubarium_gpu::fine::Model, bones: usize| {

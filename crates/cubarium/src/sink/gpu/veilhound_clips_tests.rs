@@ -85,7 +85,7 @@ fn a_rigs_entry_chooses_who_howls_and_who_displays() {
         offset: [0.0; 3],
         driver: PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips(lists)),
         tints: None,
-        old: None,
+        stages: Vec::new(),
         upright_intents: Vec::new(),
         perched: None,
     };

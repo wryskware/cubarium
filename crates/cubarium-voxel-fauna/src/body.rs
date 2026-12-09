@@ -929,7 +929,8 @@ pub struct Pack {
     pub independence_age_s: f64,
     /// **BONDS-FOUNDERS** (Wrysk 2026-12-05: founders arrive as "young adults like a
     /// dispersing pair"): a grown founder of the lineage (the world's stock and any later
-    /// arrival) is at least this many times `independence_age_s` old when it arrives, drawn
+    /// arrival) that does not arrive old (`founder_old_share`, VH-AGES) is at least this many
+    /// times `independence_age_s` old when it arrives, drawn
     /// uniformly up to `founder_age_max` ([`crate::draw_banded_lifespan_ticks`]). 1.0: no
     /// founder is younger than the age a pup joins its pack.
     #[serde(default = "pack_founder_age_min")]
@@ -939,6 +940,20 @@ pub struct Pack {
     /// 20 to 30 world days of a lifespan whose median is 120 (a placeholder).
     #[serde(default = "pack_founder_age_max")]
     pub founder_age_max: f64,
+    /// **VH-AGES** (Wrysk 2026-12-08: "about a third of founders arrive old"): the chance, 0 to
+    /// 1, that a grown founder arrives old, its age drawn in `[founder_old_age_min,
+    /// founder_old_age_max] × independence_age_s` in place of the young band
+    /// ([`Pack::founder_age_band_s_of`]). One in three: about a third of the founders.
+    #[serde(default = "pack_founder_old_share")]
+    pub founder_old_share: f64,
+    /// **VH-AGES**: an old founder is at least this many times `independence_age_s` old when it
+    /// arrives. 3.0: with the shipped clocks 60 world days of a lifespan whose median is 120,
+    /// maned and old in meetings, with 40 to 60 days left.
+    #[serde(default = "pack_founder_old_age_min")]
+    pub founder_old_age_min: f64,
+    /// **VH-AGES**: ...and at most this many times `independence_age_s`. 4.0: 80 world days.
+    #[serde(default = "pack_founder_old_age_max")]
+    pub founder_old_age_max: f64,
     /// An adult at the den passes reserve to the hungriest pup there while its reserve is
     /// above this fraction of its reserve cap. 0.6.
     pub provision_reserve_fraction: f64,
@@ -1162,6 +1177,18 @@ fn pack_founder_age_max() -> f64 {
     Pack::CHORISTER.founder_age_max
 }
 
+fn pack_founder_old_share() -> f64 {
+    Pack::CHORISTER.founder_old_share
+}
+
+fn pack_founder_old_age_min() -> f64 {
+    Pack::CHORISTER.founder_old_age_min
+}
+
+fn pack_founder_old_age_max() -> f64 {
+    Pack::CHORISTER.founder_old_age_max
+}
+
 fn pack_pup_flee_hold_s() -> f64 {
     Pack::CHORISTER.pup_flee_hold_s
 }
@@ -1185,6 +1212,18 @@ impl Pack {
     /// `[founder_age_min, founder_age_max] × independence_age_s`.
     pub fn founder_age_band_s(&self) -> (f64, f64) {
         (self.founder_age_min * self.independence_age_s, self.founder_age_max * self.independence_age_s)
+    }
+
+    /// **A grown founder's age band** at arrival, seconds (VH-AGES): the old band
+    /// `[founder_old_age_min, founder_old_age_max] × independence_age_s` when `old`, else the
+    /// young one ([`Pack::founder_age_band_s`]). Which one a founder draws is
+    /// [`crate::draw_founder_life`]'s, at `founder_old_share`.
+    pub fn founder_age_band_s_of(&self, old: bool) -> (f64, f64) {
+        if old {
+            (self.founder_old_age_min * self.independence_age_s, self.founder_old_age_max * self.independence_age_s)
+        } else {
+            self.founder_age_band_s()
+        }
     }
 
     /// **A litter by condition** (LIFE-HISTORY, [`Pack::litter_by_condition`]): a breeder at
@@ -1226,6 +1265,9 @@ impl Pack {
         independence_age_s: CHORISTER_INDEPENDENCE_S,
         founder_age_min: 1.0,
         founder_age_max: 1.5,
+        founder_old_share: 1.0 / 3.0,
+        founder_old_age_min: 3.0,
+        founder_old_age_max: 4.0,
         provision_reserve_fraction: 0.6,
         provision_rate_per_s: 1.5 * DAILY_CHORISTER / DAY_S,
         provision_efficiency: 0.7,

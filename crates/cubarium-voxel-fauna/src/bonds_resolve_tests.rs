@@ -73,11 +73,14 @@ fn hound(f: &mut Fauna, w: &World, x: f64, z: f64, heading: f64, lived_s: f64) -
     let teachers = f.config.teachers;
     f.controllers.set(id, crate::heuristic(VH, teachers));
     place(f, id, x, z, heading);
+    let arrival = arrival_ticks(&f.config);
     let mut a = animal_mut(f, id);
     a.temperament = crate::Temperament::NEUTRAL;
     let lived = (lived_s / DT).round() as u64;
     a.lifespan_ticks = a.lifespan_ticks.max(lived + 1_000_000);
     a.age_ticks = lived;
+    // VH-AGES: its age on arrival the young band's least, as these cases read it.
+    a.arrival_age_ticks = arrival;
     id
 }
 
@@ -284,4 +287,10 @@ fn a_fight_happens_with_a_carcass_on_the_line() {
     assert!(fought == [true; 2], "both reach the fight ({fought:?})");
     assert!(strikes(&f) > 0 && wounded, "strikes start and land over the carcass ({} strikes, {} withheld for the meal, wounded {wounded})", strikes(&f), l.hunt_strikes_withheld);
     assert!(l.meeting_fights <= l.meetings, "a fight is counted at most once a meeting ({} fights, {} meetings)", l.meeting_fights, l.meetings);
+}
+
+/// VH-AGES: the young founder band's least age, ticks (`founder_age_min` × `independence_age_s`).
+fn arrival_ticks(c: &crate::FaunaConfig) -> u64 {
+    let pk = c.founder(crate::Founder::Chorister).pack.expect("the Veilhound has a pack table");
+    (pk.founder_age_min * pk.independence_age_s / crate::DT).round() as u64
 }

@@ -86,11 +86,14 @@ fn hound(f: &mut Fauna, w: &World, x: f64, heading: f64, lived_s: f64, wound: f6
     let a = animal(f, id);
     let cap = crate::body::effective_config(&f.config, &a).reserve_of(a.body);
     let k = f.config.founder(VH).gut.capacity(a.body);
+    let arrival = arrival_ticks(&f.config);
     let mut m = animal_mut(f, id);
     m.temperament = crate::Temperament::NEUTRAL;
     let lived = (lived_s / DT).round() as u64;
     m.lifespan_ticks = m.lifespan_ticks.max(lived + 1_000_000);
     m.age_ticks = lived;
+    // VH-AGES: its age on arrival the young band's least, as these cases read it.
+    m.arrival_age_ticks = arrival;
     m.wound = wound;
     m.stomach = crate::Stomach::default();
     m.stomach.pools[crate::Food::Carrion.index()].organic = k;
@@ -276,4 +279,10 @@ fn report_a_lopsided_meeting_at_the_shipped_meeting_knobs() {
         r.yielded.map(|k| k as f64 * DT), r.chased.map(|c| c.0 as f64 * DT), r.chased.map(|c| c.1), r.gap_at_chase, r.least_chase_gap, r.caught, r.chase_run_m, r.strikes, r.loser_wound
     );
     assert!(f.ledger.meetings > 0, "a meeting happened");
+}
+
+/// VH-AGES: the young founder band's least age, ticks (`founder_age_min` × `independence_age_s`).
+fn arrival_ticks(c: &crate::FaunaConfig) -> u64 {
+    let pk = c.founder(crate::Founder::Chorister).pack.expect("the Veilhound has a pack table");
+    (pk.founder_age_min * pk.independence_age_s / crate::DT).round() as u64
 }

@@ -46,7 +46,7 @@ fn a_held_intent_on_the_entrys_list_stands_upright_and_old_bodies_draw_the_old_c
         offset: [0.0; 3],
         driver: PoseDriver::with_clips(&rig(), UNIT, [None, None], &clips),
         tints: None,
-        old: Some((1, 0.6)),
+        stages: vec![(1, 0.6)],
         upright_intents: intents.iter().map(|s| s.to_string()).collect(),
         perched: None,
     };
@@ -82,6 +82,38 @@ fn a_held_intent_on_the_entrys_list_stands_upright_and_old_bodies_draw_the_old_c
     assert!(list.iter().all(|x| x.2.is_some()), "old or young, every body is posed by the one driver");
 }
 
+/// VH-AGES: a rig with three age stages (models 1, 2 and 3 from 0.4, 0.5 and 0.6 of the whole
+/// lifespan) draws each body from the last stage it has reached, by its age and lifespan since
+/// birth: under the first share the young model, at a share exactly the stage from it, no
+/// lifespan young. A stage left out (failed to load) leaves its ages on the stage before.
+#[test]
+fn each_body_draws_the_last_age_stage_it_has_reached() {
+    let make = |stages: Vec<(usize, f64)>| vec![FineRigged {
+        founder: Founder::Chorister,
+        offset: [0.0; 3],
+        driver: PoseDriver::with_clips(&rig(), UNIT, [None, None], &PoseClips::default()),
+        tints: None,
+        stages,
+        upright_intents: Vec::new(),
+        perched: None,
+    }];
+    let hound = |id: u64, lived: [u64; 2]| FineAnimal { lived, ..FineAnimal::plain(id, Founder::Chorister, false) };
+    // (id, age since birth, whole lifespan): the share each sits at.
+    let bodies = [(1, 0, 100), (2, 39, 100), (3, 40, 100), (4, 49, 100), (5, 50, 100), (6, 59, 100), (7, 60, 100), (8, 99, 100), (9, 500, 0), (10, 1200, 2000)];
+    let animals: Vec<FineAnimal> = bodies.iter().map(|&(id, age, life)| hound(id, [age, life])).collect();
+    let seen: Vec<_> = animals.iter().map(|a| (a.id, a.founder, [a.id as f32 * 4.0, 5.0])).collect();
+    let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
+    let drawn = |stages: Vec<(usize, f64)>| -> Vec<usize> {
+        let mut rigged = make(stages);
+        pose_fine_animals(&mut rigged, &[(Founder::Chorister, 0)], &animals, &seen, 0.0, &look, &mut Vec::new()).iter().map(|x| x.1).collect()
+    };
+    assert_eq!(drawn(vec![(1, 0.4), (2, 0.5), (3, 0.6)]), [0, 0, 1, 1, 2, 2, 3, 3, 0, 3]);
+    // The middle stage missing: 0.5 up to 0.6 keeps the first stage's model.
+    assert_eq!(drawn(vec![(1, 0.4), (3, 0.6)]), [0, 0, 1, 1, 1, 1, 3, 3, 0, 3]);
+    // No stages: every body draws the one model.
+    assert_eq!(drawn(Vec::new()), [0; 10]);
+}
+
 /// A species with no old chain draws every body, however old, from its one model.
 #[test]
 fn without_an_old_chain_every_age_draws_the_one_model() {
@@ -90,7 +122,7 @@ fn without_an_old_chain_every_age_draws_the_one_model() {
         offset: [0.0; 3],
         driver: PoseDriver::with_clips(&rig(), UNIT, [None, None], &PoseClips::default()),
         tints: None,
-        old: None,
+        stages: Vec::new(),
         upright_intents: Vec::new(),
         perched: None,
     }];
@@ -147,12 +179,15 @@ fn the_fine_animal_reads_a_veilhounds_sleep_alertness_intent_and_age() {
         b.intent.held = stalk as u8;
         b.age_ticks = 700;
         b.lifespan_ticks = 1000;
+        b.arrival_age_ticks = 0;
         let b = &mut bodies[slots[4]];
         b.state = State::Resting;
         b.strike = None;
         b.alert_ticks = 0;
         b.age_ticks = 300;
         b.lifespan_ticks = 1000;
+        // VH-AGES: a founder 600 ticks old on arrival, here 300 of its 1000 left: 900 of 1600.
+        b.arrival_age_ticks = 600;
     }
     let view = cubarium_voxel_fauna::FaunaView { animals: &bodies, ..view };
     let lib = crate::voxel::model::ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), c.voxel_m).unwrap();
@@ -164,6 +199,6 @@ fn the_fine_animal_reads_a_veilhounds_sleep_alertness_intent_and_age() {
     assert!(m(2).alert, "a hit's wake: {:?}", m(2));
     assert!(!m(3).alert && !m(3).asleep && m(3).intent == "stalk", "{:?}", m(3));
     assert!(!m(4).alert && !m(4).asleep, "a plain resting body: {:?}", m(4));
-    assert_eq!((m(3).age, m(4).age), (age_share(700, 1000), age_share(300, 1000)));
-    assert!(m(3).age > m(4).age);
+    assert_eq!((m(3).age, m(4).age), (age_share(700, 1000), age_share(900, 1600)));
+    assert_eq!((m(3).lived, m(4).lived), ([700, 1000], [900, 1600]), "ages and lifespans since birth");
 }

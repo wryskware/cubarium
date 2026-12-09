@@ -692,6 +692,8 @@ fn hound(f: &mut Fauna, w: &World, body: f64, x: f64, heading: f64) -> u64 {
     let id = introduce(f, w, VH, StartingStores { body, reserve: 1.0 });
     own_heuristic(f, id);
     put(f, id, (x, LANE_Z), heading);
+    // VH-AGES: arrivals read at age 0 here (its age is its time here).
+    f.body_mut(id).arrival_age_ticks = 0;
     id
 }
 
@@ -898,6 +900,8 @@ fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen,
     {
         let mut r = s.f.body_mut(res);
         r.age_ticks = (2.0 * INDEPENDENCE_S / DT).ceil() as u64 + 1;
+        // VH-AGES: its age is its time here.
+        r.arrival_age_ticks = 0;
         // No old-age departure inside the watch: the age is set only for its resolve.
         r.lifespan_ticks = 0;
     }
@@ -906,6 +910,7 @@ fn chase_watch(seed: u64, speed: f64, all_round: bool, secs: f64) -> (ChaseSeen,
     put(&mut s.f, st, (cx + 4.5, cz), WEST);
     sate(&mut s.f, st);
     s.f.body_mut(st).age_ticks = 0;
+    s.f.body_mut(st).arrival_age_ticks = 0;
     assert_eq!(s.f.den_of(st), None, "fixture: the stranger has no den");
     let mut seen = ChaseSeen { least_gap_after_yield: f64::INFINITY, ..ChaseSeen::default() };
     let cruise = s.f.config().manifest(VH).cruise_m_per_s;

@@ -389,6 +389,8 @@ fn with_an_ample_ration_every_pup_of_the_litter_is_fed_through_a_night() {
         p.regurgitate_reserve_fraction = 0.5;
         p.pup_starves_on_empty = true;
         p.independence_age_s = 10.0 * night_s;
+        // VH-AGES: no founder in the old band, which at this independence age passes its life.
+        p.founder_old_share = 0.0;
     }));
     fauna.config_mut().wild_thirst.on = false; // The adult giver stands at a dry den for five world days.
     fauna.set_births_enabled(false);
