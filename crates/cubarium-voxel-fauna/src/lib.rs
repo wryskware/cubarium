@@ -218,6 +218,8 @@ mod bonds_founders_indep_tests;
 #[cfg(test)]
 mod vh_ages_tests;
 #[cfg(test)]
+mod vh_ages_indep_tests;
+#[cfg(test)]
 mod testpass3_state_tests;
 pub use step::shore_egg_site;
 

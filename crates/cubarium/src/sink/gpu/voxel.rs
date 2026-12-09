@@ -98,6 +98,12 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// VH-AGES-TESTS: a Veilhound drawn from the age stage its age since birth has reached
+/// (independent pass).
+#[cfg(test)]
+#[path = "veilhound_age_stages_indep_tests.rs"]
+mod veilhound_age_stages_indep_tests;
+
 /// VEILHOUND-CLIPS: the call and the held intent reaching the howl and the display.
 #[cfg(test)]
 #[path = "veilhound_clips_tests.rs"]
