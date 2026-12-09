@@ -3828,3 +3828,8 @@ mod clouds_indep_tests;
 #[cfg(test)]
 #[path = "cloud_voxels_config_tests.rs"]
 mod cloud_voxels_config_tests;
+
+/// DRONE-TESTS: the camera flown like a first-person drone (independent pass).
+#[cfg(test)]
+#[path = "free_cam_drone_indep_tests.rs"]
+mod drone_indep_tests;
