@@ -61,11 +61,13 @@ fn view() -> CoreView {
     CoreCamera::orthographic([16.0, G, 12.0], 0.0, PITCH_MAX, 28.0).view(PIC)
 }
 
+#[cfg(feature = "rtx")]
 fn lum(shot: &Shot, p: usize) -> i32 {
     shot.rgba[4 * p..4 * p + 3].iter().map(|&c| i32::from(c)).sum()
 }
 
 /// The pixel of the box's top middle when it stands at `at`.
+#[cfg(feature = "rtx")]
 fn top_of(v: &CoreView, at: [f32; 3]) -> usize {
     let q = v.project([at[0] + 1.0, at[1] + 2.0, at[2] + 1.0], PIC).expect("the box's top projects");
     assert!(q[0] >= 0.0 && q[1] >= 0.0 && (q[0] as u32) < PIC.0 && (q[1] as u32) < PIC.1, "the box's top {q:?} is off the picture");
