@@ -90,6 +90,15 @@ impl Glow {
         let f = self.audit.frame(&self.view);
         let st = self.audit.core.fine_stats().expect("a fine pass");
         assert_eq!(st.plants_drawn, 1, "the plant is drawn fine ({st:?})");
+        // The plant layer's fine samples (kind 6 or 7 in a sample's first word's low bits).
+        let fine = f.samples.chunks_exact(8).filter(|w| u32::from_le_bytes(w[..4].try_into().unwrap()) & 7 >= 6).count();
+        assert!(fine >= 16, "fixture: the plant shows in the plant layer ({fine} fine samples)");
+        // Diagnostics: the mean colour of the pixels holding a fine sample.
+        let w = 2 * PIC.0 as usize;
+        let mut px: Vec<usize> = f.samples.chunks_exact(8).enumerate().filter(|(_, s)| u32::from_le_bytes(s[..4].try_into().unwrap()) & 7 >= 6).map(|(i, _)| (i / w / 2) * PIC.0 as usize + (i % w) / 2).collect();
+        px.dedup();
+        let mean: Vec<f32> = (0..3).map(|c| px.iter().map(|&i| f32::from(f.image.rgba[4 * i + c])).sum::<f32>() / px.len().max(1) as f32).collect();
+        eprintln!("fine-glow-indep draw: {fine} fine samples, {} pixels, their mean rgb {mean:?}", px.len());
         f.image.rgba
     }
 }
