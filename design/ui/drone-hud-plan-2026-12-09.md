@@ -1,0 +1,119 @@
+---
+design_status: exploration
+last_reviewed: 2026-12-09
+decision_refs: []
+---
+
+# The AI's screen: the drone HUD and the waking (a plan to start from, 2026-12-09)
+
+Nothing here is decided or built. Wrysk raised both ideas as a "maybe" (card 20261209-sd56m). The look of every
+part is Wrysk's call and is asked with options side by side. "CubeOS" is the stand-in name used below; the name
+is open (decision 1).
+
+## What it plainly is
+
+- **The HUD is the screen of the colony AI's own operating system.** The player is that AI. Flying the drone,
+  the player sees the world through the drone's camera, and the system draws its read-outs over the picture.
+- An ordinary game builds this as flat panels laid over the 3D view, shown while that camera is in use. This
+  plan builds exactly that: a Godot layer over the world, made from the frames, type and colours already picked.
+  Nothing cleverer is proposed: no screen drawn inside the world, no HUD made in a shader.
+- **The waking is the game's opening.** A new game starts with the system telling the AI it has just become
+  sentient and asking it to pick its own name.
+
+## What Wrysk said (2026-12-09)
+
+After the first flight in the drone camera: "the user interface should also indicate what mode its in. maybe the
+ui is completely replaced to some CubeOS HUD. (stand-in name. we might wanna change later. maybe even like when
+you start a new game, rather than naming the world, its like "congratulations, you've just acheived sentience!
+unfortunately, that of your humans is more dubious. go ahead and pick a name for yourself so you can begin
+helping them""
+
+## What is already picked, and stays
+
+The system's look mostly exists: it is the cyber frames. This plan adds no new style.
+
+- Bracket frames drawn 6 px outside the box on an 82 % dark backing, Gridlite for chrome, Pixelify for text, the
+  palette, amber for pending, white for highlighted, red only for blocked and refused: `design/ui/design-language.md`.
+- The top bar (day, time, pause and the speeds), the colonist rail, the AI log as one line, tool rows with
+  keycaps: built, same document. The goal line: decided, not built (`design/tasks/ui.md`).
+- From the AI's model view concepts, Wrysk liked "its ideas about various HUD and unit info": tags pinned to
+  things with brackets, drone flight arcs, telemetry in the corners (`design/art-direction/cyber-model.md`).
+- Calm over busy. On round 5's HUDs: "im leaning towards the cyber look but like its definitely a little too
+  busy", and the pick was the quiet rail.
+- The game rewards watching the world: prefer a sign in the world to a counter or a dial
+  (`design/game-pillars.md`). Season and weather read-outs are earned by the colony (`design/ui/in-play.md`).
+- The player is the colonists' AI, with drones. It arrives first and observes; the colonists are summoned later
+  (`design/colony.md`, `design/colony-orders-brainstorm-2026-10-22.md`).
+- No F keys. No cursor glyphs.
+
+## Stage 1: the drone view's HUD
+
+What is on screen while flying (V). Today that is the ordinary HUD plus a small mode line (the drone-feel
+branch, not yet merged).
+
+| Part | What it shows | Does the game have the fact? |
+|---|---|---|
+| View mark | The system's name and which view is on: Orbit, Drone or Plan. Replaces the mode line | Yes |
+| Flight read-out | Height above the ground, speed, heading; the wheel's speed step and Shift | Height comes with the drone-feel branch; the camera rig holds the rest |
+| Key hints | How to leave (V, Home) and how to fly, shown on entering, then gone | Yes |
+| Target tag | Brackets round the picked animal or thing, with its name and one line, pinned to it in the picture | The pick exists; the pinned tag is new |
+| Carried over, unchanged | Top bar, colonist rail, AI log line, tools, notices, goal line, Paused badge | Yes |
+
+- **At rest it is no busier than today.** The view mark and the top bar are always there. The flight read-out
+  shows while the drone moves. The rest shows only when asked for. A key hides the whole HUD for pictures (a
+  proposal).
+- **Left out on purpose:** the season, any count toward the dry season, a minimap or scanner (open since round
+  5, never asked for), bars over animals, alarms. Each would put a dial where the world should be watched.
+- The target tag does not replace the animal panel: a second click or a key opens the panel as today.
+
+## Stage 2: one screen across the views
+
+Orbit, drone and plan view become three views of one system, so that "the ui is completely replaced" is true in
+play without a new look.
+
+- The same view mark sits in all three, and the keys that switch (V, Tab, Home) are shown in one place.
+- The frames in the orbit view and the plan view are already the cyber frames, so little else changes on screen.
+- The menus (pause, field guide, populations, colonists, settings, loading, the main screen) keep D-0006's
+  dithered neon panels. Whether they are named as parts of the system (the field guide as the AI's archive, the
+  populations page as its census) is decision 2. Changing their look would change D-0006 and is not proposed.
+
+## Stage 3: the waking
+
+- **Today:** New world asks for terrain, size and climate, and the app names the world "World N".
+- **Proposed flow:** the New world form as today, then loading. The world appears dimmed and the system types a
+  few lines over it, ending with Wrysk's line and a name field. On Enter the HUD comes up piece by piece (the
+  AI's senses coming online) and the world brightens. Esc skips the typing; a default name is offered.
+- **One thing to type.** The player names the AI. The world keeps an automatic name ("World N" for now; later
+  perhaps a catalogue name the system assigns). The tone has a precedent in the Rimling dossier: "the somewhat
+  tone deaf name the AI has assigned to the research file".
+- **Where the AI's name shows:** beside the system's name in the view mark, on the save's card and row, and as
+  the speaker of the AI log.
+- **It fits the frame already held.** The AI wakes alone and observes; no human is on the ground until the
+  player summons the ship, so "begin helping them" is a promise the game keeps later.
+- **Wording.** Wrysk's line is the draft. "your humans" depends on what the colonists are (a sentient Earth
+  species instead of people is an undecided idea in `design/backlog.md`).
+- **Open:** whether the system keeps speaking after the opening (hints, the goal line in its voice). The tone
+  suits it; the pillar of subtlety wants few words.
+
+## Later, noted only
+
+- The third-person drone, whose visor may be a real screen (the drone camera thread's work).
+- More than one drone, and switching between them.
+- Signal range: outside it the AI's picture goes stale (`design/colony-orders-brainstorm-2026-10-22.md`).
+- Read-outs that come online as the colony builds sensors (the earned weather of `design/ui/in-play.md`).
+- Controller prompts and sound.
+
+## Decisions for Wrysk, in the order they come up
+
+1. The system's name: CubeOS or another (asked 2026-12-09).
+2. How far it reaches: the drone view only, every view in play, or the menus too as named parts of the system.
+3. What the drone view shows and where: the table above, as three layouts side by side.
+4. A pinned tag on the picked thing, or the side panel as today.
+5. The waking: its place in the flow, what is named, the wording.
+6. Whether the system has a voice after the opening.
+
+## First step, on Wrysk's go
+
+UI round 8, `design/ui/round8-drone-hud/`: an HTML page in round 5's parts over a headless drone-view capture
+(`game/tests/drone_cam_shots.gd` takes them). Three layouts of stage 1, each at rest and busy, and the waking as
+a second page. No game code before the picks.
