@@ -79,7 +79,7 @@ impl Bird {
     fn new(l: &LoadedRig, look: PoseLook) -> Bird {
         let fix = std::sync::Arc::new(l.perched.as_ref().expect("the perched chain").fix.clone());
         let driver = PoseDriver::with_clips(&l.rig, UNIT as f32, [None, None], &l.clips);
-        Bird { rigged: vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, old: None, upright_intents: Vec::new(), perched: Some((PERCHED_MESH, fix)) }], now: 0.0, look }
+        Bird { rigged: vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: Some((PERCHED_MESH, fix)) }], now: 0.0, look }
     }
 
     /// `n` frames in the air or not: each frame's (model, rows, clip shown, lead).
@@ -271,7 +271,7 @@ fn other_rigs_keep_their_landings_and_have_no_perched_mesh() {
     let entries = config.rig_entries();
     assert!(entries.len() >= 3, "other rigs to check: {:?}", entries.keys().collect::<Vec<_>>());
     let rooted = FineConfig {
-        rigs: entries.iter().filter(|(k, _)| k.as_str() != "skewgaze").map(|(k, e)| (k.clone(), FineRig { dir: root().join(&e.dir), old_dir: if e.old_dir.as_os_str().is_empty() { e.old_dir.clone() } else { root().join(&e.old_dir) }, ..e.clone() })).collect(),
+        rigs: entries.iter().filter(|(k, _)| k.as_str() != "skewgaze").map(|(k, e)| (k.clone(), FineRig { dir: root().join(&e.dir), age_stages: e.age_stages.iter().map(|s| cubarium_voxel::registry::FineAgeStage { dir: root().join(&s.dir), from: s.from }).collect(), ..e.clone() })).collect(),
         ..config.clone()
     };
     for (name, l) in crate::voxel::fine::load_rigs(&rooted, UNIT) {

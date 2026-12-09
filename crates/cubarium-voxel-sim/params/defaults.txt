@@ -387,6 +387,9 @@ fauna.founders.bellwing.pack.den_search_m	(absent)
 fauna.founders.bellwing.pack.follow_radius_m	(absent)
 fauna.founders.bellwing.pack.founder_age_max	(absent)
 fauna.founders.bellwing.pack.founder_age_min	(absent)
+fauna.founders.bellwing.pack.founder_old_age_max	(absent)
+fauna.founders.bellwing.pack.founder_old_age_min	(absent)
+fauna.founders.bellwing.pack.founder_old_share	(absent)
 fauna.founders.bellwing.pack.home_reserve_share	(absent)
 fauna.founders.bellwing.pack.independence_age_s	(absent)
 fauna.founders.bellwing.pack.litter_interval_s	(absent)
@@ -999,6 +1002,9 @@ fauna.founders.capgnawer.pack.den_search_m	(absent)
 fauna.founders.capgnawer.pack.follow_radius_m	(absent)
 fauna.founders.capgnawer.pack.founder_age_max	(absent)
 fauna.founders.capgnawer.pack.founder_age_min	(absent)
+fauna.founders.capgnawer.pack.founder_old_age_max	(absent)
+fauna.founders.capgnawer.pack.founder_old_age_min	(absent)
+fauna.founders.capgnawer.pack.founder_old_share	(absent)
 fauna.founders.capgnawer.pack.home_reserve_share	(absent)
 fauna.founders.capgnawer.pack.independence_age_s	(absent)
 fauna.founders.capgnawer.pack.litter_interval_s	(absent)
@@ -1611,6 +1617,9 @@ fauna.founders.chorister.pack.den_search_m	8.0
 fauna.founders.chorister.pack.follow_radius_m	3.0
 fauna.founders.chorister.pack.founder_age_max	1.5
 fauna.founders.chorister.pack.founder_age_min	1.0
+fauna.founders.chorister.pack.founder_old_age_max	4.0
+fauna.founders.chorister.pack.founder_old_age_min	3.0
+fauna.founders.chorister.pack.founder_old_share	0.3333333333333333
 fauna.founders.chorister.pack.home_reserve_share	0.5
 fauna.founders.chorister.pack.independence_age_s	14400.0
 fauna.founders.chorister.pack.litter_interval_s	2880.0
@@ -2223,6 +2232,9 @@ fauna.founders.colonist.pack.den_search_m	(absent)
 fauna.founders.colonist.pack.follow_radius_m	(absent)
 fauna.founders.colonist.pack.founder_age_max	(absent)
 fauna.founders.colonist.pack.founder_age_min	(absent)
+fauna.founders.colonist.pack.founder_old_age_max	(absent)
+fauna.founders.colonist.pack.founder_old_age_min	(absent)
+fauna.founders.colonist.pack.founder_old_share	(absent)
 fauna.founders.colonist.pack.home_reserve_share	(absent)
 fauna.founders.colonist.pack.independence_age_s	(absent)
 fauna.founders.colonist.pack.litter_interval_s	(absent)
@@ -2835,6 +2847,9 @@ fauna.founders.colony.pack.den_search_m	(absent)
 fauna.founders.colony.pack.follow_radius_m	(absent)
 fauna.founders.colony.pack.founder_age_max	(absent)
 fauna.founders.colony.pack.founder_age_min	(absent)
+fauna.founders.colony.pack.founder_old_age_max	(absent)
+fauna.founders.colony.pack.founder_old_age_min	(absent)
+fauna.founders.colony.pack.founder_old_share	(absent)
 fauna.founders.colony.pack.home_reserve_share	(absent)
 fauna.founders.colony.pack.independence_age_s	(absent)
 fauna.founders.colony.pack.litter_interval_s	(absent)
@@ -3447,6 +3462,9 @@ fauna.founders.frondgrazer.pack.den_search_m	(absent)
 fauna.founders.frondgrazer.pack.follow_radius_m	(absent)
 fauna.founders.frondgrazer.pack.founder_age_max	(absent)
 fauna.founders.frondgrazer.pack.founder_age_min	(absent)
+fauna.founders.frondgrazer.pack.founder_old_age_max	(absent)
+fauna.founders.frondgrazer.pack.founder_old_age_min	(absent)
+fauna.founders.frondgrazer.pack.founder_old_share	(absent)
 fauna.founders.frondgrazer.pack.home_reserve_share	(absent)
 fauna.founders.frondgrazer.pack.independence_age_s	(absent)
 fauna.founders.frondgrazer.pack.litter_interval_s	(absent)
@@ -4059,6 +4077,9 @@ fauna.founders.lanternjaw.pack.den_search_m	(absent)
 fauna.founders.lanternjaw.pack.follow_radius_m	(absent)
 fauna.founders.lanternjaw.pack.founder_age_max	(absent)
 fauna.founders.lanternjaw.pack.founder_age_min	(absent)
+fauna.founders.lanternjaw.pack.founder_old_age_max	(absent)
+fauna.founders.lanternjaw.pack.founder_old_age_min	(absent)
+fauna.founders.lanternjaw.pack.founder_old_share	(absent)
 fauna.founders.lanternjaw.pack.home_reserve_share	(absent)
 fauna.founders.lanternjaw.pack.independence_age_s	(absent)
 fauna.founders.lanternjaw.pack.litter_interval_s	(absent)
@@ -4671,6 +4692,9 @@ fauna.founders.littershredder.pack.den_search_m	(absent)
 fauna.founders.littershredder.pack.follow_radius_m	(absent)
 fauna.founders.littershredder.pack.founder_age_max	(absent)
 fauna.founders.littershredder.pack.founder_age_min	(absent)
+fauna.founders.littershredder.pack.founder_old_age_max	(absent)
+fauna.founders.littershredder.pack.founder_old_age_min	(absent)
+fauna.founders.littershredder.pack.founder_old_share	(absent)
 fauna.founders.littershredder.pack.home_reserve_share	(absent)
 fauna.founders.littershredder.pack.independence_age_s	(absent)
 fauna.founders.littershredder.pack.litter_interval_s	(absent)
@@ -5283,6 +5307,9 @@ fauna.founders.loftstrider.pack.den_search_m	(absent)
 fauna.founders.loftstrider.pack.follow_radius_m	(absent)
 fauna.founders.loftstrider.pack.founder_age_max	(absent)
 fauna.founders.loftstrider.pack.founder_age_min	(absent)
+fauna.founders.loftstrider.pack.founder_old_age_max	(absent)
+fauna.founders.loftstrider.pack.founder_old_age_min	(absent)
+fauna.founders.loftstrider.pack.founder_old_share	(absent)
 fauna.founders.loftstrider.pack.home_reserve_share	(absent)
 fauna.founders.loftstrider.pack.independence_age_s	(absent)
 fauna.founders.loftstrider.pack.litter_interval_s	(absent)
@@ -5895,6 +5922,9 @@ fauna.founders.rimling.pack.den_search_m	(absent)
 fauna.founders.rimling.pack.follow_radius_m	(absent)
 fauna.founders.rimling.pack.founder_age_max	(absent)
 fauna.founders.rimling.pack.founder_age_min	(absent)
+fauna.founders.rimling.pack.founder_old_age_max	(absent)
+fauna.founders.rimling.pack.founder_old_age_min	(absent)
+fauna.founders.rimling.pack.founder_old_share	(absent)
 fauna.founders.rimling.pack.home_reserve_share	(absent)
 fauna.founders.rimling.pack.independence_age_s	(absent)
 fauna.founders.rimling.pack.litter_interval_s	(absent)
@@ -6507,6 +6537,9 @@ fauna.founders.ripple-snail.pack.den_search_m	(absent)
 fauna.founders.ripple-snail.pack.follow_radius_m	(absent)
 fauna.founders.ripple-snail.pack.founder_age_max	(absent)
 fauna.founders.ripple-snail.pack.founder_age_min	(absent)
+fauna.founders.ripple-snail.pack.founder_old_age_max	(absent)
+fauna.founders.ripple-snail.pack.founder_old_age_min	(absent)
+fauna.founders.ripple-snail.pack.founder_old_share	(absent)
 fauna.founders.ripple-snail.pack.home_reserve_share	(absent)
 fauna.founders.ripple-snail.pack.independence_age_s	(absent)
 fauna.founders.ripple-snail.pack.litter_interval_s	(absent)
@@ -7119,6 +7152,9 @@ fauna.founders.seedporter.pack.den_search_m	(absent)
 fauna.founders.seedporter.pack.follow_radius_m	(absent)
 fauna.founders.seedporter.pack.founder_age_max	(absent)
 fauna.founders.seedporter.pack.founder_age_min	(absent)
+fauna.founders.seedporter.pack.founder_old_age_max	(absent)
+fauna.founders.seedporter.pack.founder_old_age_min	(absent)
+fauna.founders.seedporter.pack.founder_old_share	(absent)
 fauna.founders.seedporter.pack.home_reserve_share	(absent)
 fauna.founders.seedporter.pack.independence_age_s	(absent)
 fauna.founders.seedporter.pack.litter_interval_s	(absent)
@@ -7731,6 +7767,9 @@ fauna.founders.skewgaze.pack.den_search_m	(absent)
 fauna.founders.skewgaze.pack.follow_radius_m	(absent)
 fauna.founders.skewgaze.pack.founder_age_max	(absent)
 fauna.founders.skewgaze.pack.founder_age_min	(absent)
+fauna.founders.skewgaze.pack.founder_old_age_max	(absent)
+fauna.founders.skewgaze.pack.founder_old_age_min	(absent)
+fauna.founders.skewgaze.pack.founder_old_share	(absent)
 fauna.founders.skewgaze.pack.home_reserve_share	(absent)
 fauna.founders.skewgaze.pack.independence_age_s	(absent)
 fauna.founders.skewgaze.pack.litter_interval_s	(absent)
@@ -9939,7 +9978,6 @@ render.fine.rigs.bellwing.levels	7
 render.fine.rigs.bellwing.offset.0	0.0
 render.fine.rigs.bellwing.offset.1	0.0
 render.fine.rigs.bellwing.offset.2	0.0
-render.fine.rigs.bellwing.old_at	0.6
 render.fine.rigs.bellwing.per_world	64
 render.fine.rigs.bellwing.rest_at_s	0.0
 render.fine.rigs.bellwing.run_min_bl_s	1.0
@@ -9947,6 +9985,9 @@ render.fine.rigs.bellwing.scale	1.0
 render.fine.rigs.bellwing.walk_rate	1.0
 render.fine.rigs.bellwing.walk_rate_max	1.0
 render.fine.rigs.bellwing.walk_rate_min	1.0
+render.fine.rigs.chorister.age_stages.0.from	0.4
+render.fine.rigs.chorister.age_stages.1.from	0.5
+render.fine.rigs.chorister.age_stages.2.from	0.6
 render.fine.rigs.chorister.howl_loops	1
 render.fine.rigs.chorister.land_s	0.35
 render.fine.rigs.chorister.landed_s	4.0
@@ -9954,7 +9995,6 @@ render.fine.rigs.chorister.levels	5
 render.fine.rigs.chorister.offset.0	0.0
 render.fine.rigs.chorister.offset.1	0.0
 render.fine.rigs.chorister.offset.2	0.0
-render.fine.rigs.chorister.old_at	0.6
 render.fine.rigs.chorister.per_world	16
 render.fine.rigs.chorister.rest_at_s	0.0
 render.fine.rigs.chorister.run_min_bl_s	0.4
@@ -9969,7 +10009,6 @@ render.fine.rigs.frondgrazer.levels	6
 render.fine.rigs.frondgrazer.offset.0	0.0
 render.fine.rigs.frondgrazer.offset.1	0.0
 render.fine.rigs.frondgrazer.offset.2	0.0
-render.fine.rigs.frondgrazer.old_at	0.6
 render.fine.rigs.frondgrazer.per_world	32
 render.fine.rigs.frondgrazer.rest_at_s	0.0
 render.fine.rigs.frondgrazer.run_min_bl_s	1.0
@@ -9984,7 +10023,6 @@ render.fine.rigs.littershredder.levels	6
 render.fine.rigs.littershredder.offset.0	0.0
 render.fine.rigs.littershredder.offset.1	0.01600000075995922
 render.fine.rigs.littershredder.offset.2	0.0
-render.fine.rigs.littershredder.old_at	0.6
 render.fine.rigs.littershredder.per_world	32
 render.fine.rigs.littershredder.rest_at_s	0.0
 render.fine.rigs.littershredder.run_min_bl_s	1.0
@@ -9999,7 +10037,6 @@ render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0
 render.fine.rigs.skewgaze.offset.1	0.0
 render.fine.rigs.skewgaze.offset.2	0.0
-render.fine.rigs.skewgaze.old_at	0.6
 render.fine.rigs.skewgaze.per_world	64
 render.fine.rigs.skewgaze.rest_at_s	0.0
 render.fine.rigs.skewgaze.run_min_bl_s	1.0

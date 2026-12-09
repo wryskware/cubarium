@@ -41,8 +41,8 @@ fn every_shipped_rig_entry_agrees_with_its_rig_and_its_mesh_is_cells_of_its_fine
         assert!(per.is_power_of_two(), "{name}: per_world {per} is not a power of two");
         assert_eq!(entry.levels, per.ilog2() + 1, "{name}: {} levels from 1/{per} do not end at the world voxel", entry.levels);
         let mut dirs = vec![entry.dir.clone()];
-        if !entry.old_dir.as_os_str().is_empty() {
-            dirs.push(real_rig(super::super::FineRig { dir: entry.old_dir.clone(), ..entry.clone() }).dir);
+        for st in &entry.age_stages {
+            dirs.push(real_rig(super::super::FineRig { dir: st.dir.clone(), ..entry.clone() }).dir);
         }
         for dir in dirs {
             let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("rig.json")).unwrap()).unwrap();

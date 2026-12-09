@@ -680,7 +680,10 @@ impl<'a> Edit<'a> {
                                     let lifespan = cubarium_voxel_fauna::draw_young_lifespan_ticks(
                                         &self.fauna.config().life, core.lifespan_median_s, id, rng.next_u64(),
                                     );
-                                    self.fauna.body_mut(id).lifespan_ticks = lifespan;
+                                    let age = cubarium_voxel_fauna::young_adult_age_ticks(&self.fauna.config().life, core.lifespan_median_s);
+                                    let mut body = self.fauna.body_mut(id);
+                                    body.lifespan_ticks = lifespan;
+                                    body.arrival_age_ticks = age;
                                 }
                                 out.placed.push(Placed::Body { id, pack: Some(label) });
                             }

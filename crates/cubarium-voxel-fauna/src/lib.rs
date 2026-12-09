@@ -216,6 +216,10 @@ mod bonds_founders_tests;
 #[cfg(test)]
 mod bonds_founders_indep_tests;
 #[cfg(test)]
+mod vh_ages_tests;
+#[cfg(test)]
+mod vh_ages_indep_tests;
+#[cfg(test)]
 mod testpass3_state_tests;
 pub use step::shore_egg_site;
 
@@ -1401,9 +1405,17 @@ pub struct Animal {
     /// born on different ticks do not step in lockstep.
     pub age_ticks: u64,
     /// The age, in ticks, at which this body departs [`Departure::Aged`]: drawn once, at
-    /// birth or introduction ([`draw_lifespan_ticks`]). Zero is no lifespan.
+    /// birth or introduction ([`draw_lifespan_ticks`]). Zero is no lifespan. Like `age_ticks`
+    /// it counts from its arrival: an arrival's whole life is `arrival_age_ticks` more.
     #[serde(default)]
     pub lifespan_ticks: u64,
+    /// **VH-AGES: its age on arrival**, ticks since its birth off this world (Wrysk
+    /// 2026-12-08: "a hound is drawn by its age since birth, a founder's included"): drawn
+    /// with its lifespan when it is introduced ([`ArrivalLife`]); 0 for a body born here. Its
+    /// age since birth is this plus `age_ticks` ([`Animal::age_since_birth_ticks`]). 0 in a
+    /// save from before it (such a founder counts its age from its arrival, as it did).
+    #[serde(default, skip_serializing_if = "is_zero_ticks")]
+    pub arrival_age_ticks: u64,
     pub state: State,
     /// On a wall, and how long under water.
     pub mobility: Mobility,
@@ -1805,7 +1817,23 @@ pub fn host_bears(config: &FaunaConfig, rider_body: f64, host_body: f64) -> bool
     config.parasite_take_body_per_day * rider_body <= config.parasite_host_bear_per_day * host_body
 }
 
+fn is_zero_ticks(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Animal {
+    /// **VH-AGES: its age since birth**, ticks: its age on arrival and its time in this world
+    /// (`arrival_age_ticks + age_ticks`). For a body born here, its `age_ticks`.
+    pub fn age_since_birth_ticks(&self) -> u64 {
+        self.arrival_age_ticks.saturating_add(self.age_ticks)
+    }
+
+    /// **VH-AGES: its whole drawn lifespan**, ticks since its birth: its age on arrival and the
+    /// life it had left then (`arrival_age_ticks + lifespan_ticks`). 0: no lifespan.
+    pub fn whole_lifespan_ticks(&self) -> u64 {
+        if self.lifespan_ticks == 0 { 0 } else { self.arrival_age_ticks.saturating_add(self.lifespan_ticks) }
+    }
+
     /// The feet's height over the standing surface of `site`, metres: zero on the ground,
     /// the climb's signed progress on a wall.
     pub fn wall_offset_m(&self) -> f64 {
@@ -3514,7 +3542,7 @@ pub const LIFESPAN_MEDIAN_S: f64 = 4.0 * 3600.0;
 ///
 /// A **young adult** arrival (a summon's **Young adults**, SUMMON-AGES) is drawn by
 /// [`draw_young_lifespan_ticks`] instead, and a grown founder of a lineage with a founder
-/// age band (the Veilhound's [`Pack::founder_age_band_s`]) by [`draw_banded_lifespan_ticks`].
+/// age band (the Veilhound's [`Pack::founder_age_band_s_of`]) by [`draw_founder_life`].
 ///
 /// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
 pub fn draw_lifespan_ticks(
@@ -3527,25 +3555,54 @@ pub fn draw_lifespan_ticks(
     if !(median_s.is_finite() && median_s > 0.0) {
         return 0;
     }
-    let unit = |k: u64| lifespan_unit(id, salt, k);
-    let mut multiple = lifespan_multiple(life, unit(1));
     if arriving {
-        let m = life.arriving_age_min.max(0.0);
-        let (_, hi) = lifespan_bounds(life);
-        let top = hi - m;
-        if top > 0.0 {
-            // Length-biased: accept a draw `L` with probability `(L − m) / (hi − m)`.
-            for k in 0..64 {
-                let l = lifespan_multiple(life, unit(3 + 2 * k));
-                if unit(4 + 2 * k) * top < l - m {
-                    multiple = l;
-                    break;
-                }
+        return draw_arriving_life(life, median_s, id, salt).lifespan_ticks;
+    }
+    cubarium_voxel::ticks_at_least_one(median_s * lifespan_multiple(life, lifespan_unit(id, salt, 1)))
+}
+
+/// **VH-AGES: an arrival's life**: the age it arrives at, ticks since its birth off this world
+/// ([`Animal::arrival_age_ticks`]), and the life it has left, ticks ([`Animal::lifespan_ticks`],
+/// the body's `age_ticks` starting at 0). Its whole life is the sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ArrivalLife {
+    pub age_ticks: u64,
+    pub lifespan_ticks: u64,
+}
+
+/// Seconds to whole ticks, rounded, at least 0 (an age, which may be 0).
+fn ticks_rounded(seconds: f64) -> u64 {
+    let t = (seconds * f64::from(TICK_HZ)).round();
+    if t.is_finite() && t > 0.0 { t as u64 } else { 0 }
+}
+
+/// **A steady population's arrival** ([`draw_lifespan_ticks`] arriving, VH-AGES its age kept):
+/// its whole lifespan `L` length-biased, its age `L` less its remaining span. Deterministic in
+/// `(id, salt)`, the same remaining span [`draw_lifespan_ticks`] gives. Zero median: no life.
+pub fn draw_arriving_life(life: &LifeConfig, median_s: f64, id: u64, salt: u64) -> ArrivalLife {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return ArrivalLife::default();
+    }
+    let unit = |k: u64| lifespan_unit(id, salt, k);
+    let mut whole = lifespan_multiple(life, unit(1));
+    let m = life.arriving_age_min.max(0.0);
+    let (_, hi) = lifespan_bounds(life);
+    let top = hi - m;
+    if top > 0.0 {
+        // Length-biased: accept a draw `L` with probability `(L − m) / (hi − m)`.
+        for k in 0..64 {
+            let l = lifespan_multiple(life, unit(3 + 2 * k));
+            if unit(4 + 2 * k) * top < l - m {
+                whole = l;
+                break;
             }
         }
-        multiple = (multiple - m).max(0.0) * unit(2);
     }
-    cubarium_voxel::ticks_at_least_one(median_s * multiple)
+    let left = (whole - m).max(0.0) * unit(2);
+    ArrivalLife {
+        age_ticks: ticks_rounded(median_s * (whole - left).max(0.0)),
+        lifespan_ticks: cubarium_voxel::ticks_at_least_one(median_s * left),
+    }
 }
 
 /// **A young adult's remaining lifespan** in ticks (SUMMON-AGES, Wrysk 2026-10-25: "on an
@@ -3566,25 +3623,58 @@ pub fn draw_young_lifespan_ticks(life: &LifeConfig, median_s: f64, id: u64, salt
     cubarium_voxel::ticks_at_least_one(median_s * (l - m).max(0.0))
 }
 
-/// **A founder's remaining lifespan, its age drawn in a band** (BONDS-FOUNDERS, Wrysk
-/// 2026-12-05: Veilhound founders arrive as "young adults like a dispersing pair"). Its whole
-/// lifespan `L` is the newborn draw ([`lifespan_multiple`] at the quantile
-/// [`draw_lifespan_ticks`] gives a newborn of this `(id, salt)`), its age `a` uniform on
-/// `[age_lo_s, age_hi_s]` seconds (bounds taken in either order, negatives as 0), and the
-/// return is the remaining span `L · median − a`, at least one tick (the body's `age_ticks`
-/// starts at 0, as every arrival's does).
-///
-/// Deterministic in `(id, salt)`. Zero median: zero, no lifespan.
-pub fn draw_banded_lifespan_ticks(life: &LifeConfig, median_s: f64, age_lo_s: f64, age_hi_s: f64, id: u64, salt: u64) -> u64 {
+/// **VH-AGES: a young adult's age on arrival**, ticks ([`draw_young_lifespan_ticks`]'s body):
+/// exactly `life.arriving_age_min` medians. Zero median: 0.
+pub fn young_adult_age_ticks(life: &LifeConfig, median_s: f64) -> u64 {
     if !(median_s.is_finite() && median_s > 0.0) {
         return 0;
+    }
+    ticks_rounded(median_s * life.arriving_age_min.max(0.0))
+}
+
+/// **A founder's remaining lifespan, its age drawn in a band** (BONDS-FOUNDERS, Wrysk
+/// 2026-12-05: Veilhound founders arrive as "young adults like a dispersing pair"): the
+/// remaining span of [`draw_banded_life`].
+pub fn draw_banded_lifespan_ticks(life: &LifeConfig, median_s: f64, age_lo_s: f64, age_hi_s: f64, id: u64, salt: u64) -> u64 {
+    draw_banded_life(life, median_s, age_lo_s, age_hi_s, id, salt).lifespan_ticks
+}
+
+/// **A founder's life, its age drawn in a band** (BONDS-FOUNDERS; VH-AGES its age kept). Its
+/// age `a` is uniform on `[age_lo_s, age_hi_s]` seconds (bounds taken in either order,
+/// negatives as 0). Its whole lifespan `L` is the newborn law given that it has lived to `a`
+/// (VH-AGES: a body alive at `a` has `L > a`): the newborn draw's quantile for this
+/// `(id, salt)` taken onto the law's part above `a` ([`lifespan_quantile`]), so wherever `a`
+/// is under the law's least draw (a young adult) `L` is exactly the newborn draw
+/// [`draw_lifespan_ticks`] gives. Its remaining span is `L · median − a`, at least one tick.
+///
+/// Deterministic in `(id, salt)`. Zero median: no life.
+pub fn draw_banded_life(life: &LifeConfig, median_s: f64, age_lo_s: f64, age_hi_s: f64, id: u64, salt: u64) -> ArrivalLife {
+    if !(median_s.is_finite() && median_s > 0.0) {
+        return ArrivalLife::default();
     }
     let lo = if age_lo_s.is_finite() { age_lo_s.max(0.0) } else { 0.0 };
     let hi = if age_hi_s.is_finite() { age_hi_s.max(0.0) } else { lo };
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-    let whole_s = median_s * lifespan_multiple(life, lifespan_unit(id, salt, 1));
     let age_s = lo + (hi - lo) * lifespan_unit(id, salt, 2);
-    cubarium_voxel::ticks_at_least_one((whole_s - age_s).max(0.0))
+    let lived = lifespan_quantile(life, age_s / median_s);
+    let q = lifespan_unit(id, salt, 1);
+    let q = if lived > 0.0 { lived + (1.0 - lived) * q } else { q };
+    let whole_s = median_s * lifespan_multiple(life, q);
+    ArrivalLife { age_ticks: ticks_rounded(age_s), lifespan_ticks: cubarium_voxel::ticks_at_least_one((whole_s - age_s).max(0.0)) }
+}
+
+/// The lifespan draws' unit that picks whether a founder arrives old ([`draw_founder_life`]).
+const FOUNDER_OLD_UNIT: u64 = 0x0A6E_5;
+
+/// **VH-AGES: a grown founder of a pack lineage's life** (Wrysk 2026-12-08: "about a third of
+/// founders arrive old"): old with chance `pack.founder_old_share` (its own unit of the
+/// `(id, salt)` draw), its age then in the old band, else in the young one
+/// ([`Pack::founder_age_band_s_of`]); its life as [`draw_banded_life`] draws it in that band.
+pub fn draw_founder_life(life: &LifeConfig, median_s: f64, pack: &Pack, id: u64, salt: u64) -> ArrivalLife {
+    let share = if pack.founder_old_share.is_finite() { pack.founder_old_share.clamp(0.0, 1.0) } else { 0.0 };
+    let old = lifespan_unit(id, salt, FOUNDER_OLD_UNIT) < share;
+    let (lo, hi) = pack.founder_age_band_s_of(old);
+    draw_banded_life(life, median_s, lo, hi, id, salt)
 }
 
 /// The lifespan draws' `k`th uniform for body `id` under `salt`, in `[0, 1)`.
@@ -3622,6 +3712,36 @@ pub fn lifespan_multiple(life: &LifeConfig, q: f64) -> f64 {
     let p = if q < 0.5 { flo + (0.5 - flo) * (q / 0.5) } else { 0.5 + (fhi - 0.5) * ((q - 0.5) / 0.5) };
     let x = (-(-p).ln_1p() / ln2).powf(1.0 / k);
     if x.is_nan() { 1.0 } else { x.clamp(lo, hi) }
+}
+
+/// **The newborn law's quantile** of a lifespan of `x` medians, in `[0, 1]`: the inverse of
+/// [`lifespan_multiple`] (0 at or under the law's least draw, 1 at or over its most), so a
+/// draw's quantile taken above it draws a lifespan of at least `x`.
+pub fn lifespan_quantile(life: &LifeConfig, x: f64) -> f64 {
+    let (lo, hi) = lifespan_bounds(life);
+    if x.is_nan() || x <= lo {
+        return 0.0;
+    }
+    if x >= hi {
+        return 1.0;
+    }
+    let k = life.lifespan_shape;
+    if !(k.is_finite() && k > 0.0) {
+        // Every draw is the median.
+        return if x < 1.0 { 0.0 } else { 1.0 };
+    }
+    let ln2 = std::f64::consts::LN_2;
+    let cdf = |x: f64| -(-ln2 * x.powf(k)).exp_m1();
+    let (flo, fhi) = (cdf(lo), cdf(hi));
+    let p = cdf(x);
+    let q = if x < 1.0 {
+        if 0.5 - flo > 0.0 { 0.5 * (p - flo) / (0.5 - flo) } else { 0.0 }
+    } else if fhi - 0.5 > 0.0 {
+        0.5 + 0.5 * (p - 0.5) / (fhi - 0.5)
+    } else {
+        1.0
+    };
+    q.clamp(0.0, 1.0)
 }
 
 /// The per-body salt a lifespan draw mixes with the id: where and when the body appeared.
@@ -8706,6 +8826,8 @@ impl Fauna {
             drink_goal: None,
             age_ticks: 0,
             lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, lifespan_salt(site, self.tick), true),
+            // VH-AGES: a colony worker's age on arrival is not kept.
+            arrival_age_ticks: 0,
             state: State::Resting,
             mobility: crate::Mobility::default(),
             wound: 0.0,
@@ -9659,10 +9781,12 @@ impl live::Apply<'_> {
         let id = self.ledger.births;
         let salt = lifespan_salt(site, self.tick);
         let grown = body >= sc.birth_body;
-        let band = founder.and_then(|f| self.config.founder(f).pack).map(|p| p.founder_age_band_s());
-        let lifespan_ticks = match band {
-            Some((lo, hi)) if grown => draw_banded_lifespan_ticks(&self.config.life, sc.lifespan_median_s, lo, hi, id, salt),
-            _ => draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, salt, grown),
+        // VH-AGES: it keeps the age it arrived at, a third of them old.
+        let pack = founder.and_then(|f| self.config.founder(f).pack);
+        let ArrivalLife { age_ticks: arrival_age_ticks, lifespan_ticks } = match pack {
+            Some(pk) if grown => draw_founder_life(&self.config.life, sc.lifespan_median_s, &pk, id, salt),
+            _ if grown => draw_arriving_life(&self.config.life, sc.lifespan_median_s, id, salt),
+            _ => ArrivalLife { age_ticks: 0, lifespan_ticks: draw_lifespan_ticks(&self.config.life, sc.lifespan_median_s, id, salt, false) },
         };
         let animal = Animal {
             id,
@@ -9680,6 +9804,7 @@ impl live::Apply<'_> {
             energy: sc.energy_density * organic,
             age_ticks: 0,
             lifespan_ticks,
+            arrival_age_ticks,
             gut: Taken::default(),
             n_pool: 0.0,
             bowel: Taken::default(),

@@ -15,6 +15,8 @@ fn config(independence_s: f64, lo: f64, hi: f64) -> FaunaConfig {
     p.independence_age_s = independence_s;
     p.founder_age_min = lo;
     p.founder_age_max = hi;
+    // VH-AGES: every founder in the young band here (the old share has its own cases).
+    p.founder_old_share = 0.0;
     c
 }
 

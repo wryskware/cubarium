@@ -644,6 +644,8 @@ pub(crate) fn newborn(
             crate::lifespan_salt(site, fauna.tick),
             false,
         ),
+        // Born here: its age is its time here.
+        arrival_age_ticks: 0,
         gut: Taken::default(),
         n_pool: 0.0,
         bowel: Taken::default(),
