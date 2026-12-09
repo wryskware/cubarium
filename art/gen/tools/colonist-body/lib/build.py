@@ -68,10 +68,12 @@ def faces(material):
             normal.append(np.full(len(idx),d*2+int(sign>0),dtype='u1'))
     return np.concatenate(corners),np.concatenate(colors),np.concatenate(normal)
 
-def write_glb(path,g,b,lo,sets,default):
-    quads,ink,face_normal=faces(g)
+def write_glb(path,label,b,lo,colours):
+    """`label`: each voxel's colour, 0 empty, else `colours[label - 1]` (sRGB hex). One primitive a colour, so no
+    vertex is shared between colours (the game takes a voxel's colour from its own faces' vertices)."""
+    quads,ink,face_normal=faces(label)
     # Encode a position by its lattice index, and share vertices on each coplanar surface.
-    shape=np.array(g.shape)+1
+    shape=np.array(label.shape)+1
     qi=np.ravel_multi_index(quads.transpose(2,0,1),shape)
     flat,inv=np.unique(qi,return_inverse=True)
     inv=inv.reshape(qi.shape)
@@ -93,14 +95,7 @@ def write_glb(path,g,b,lo,sets,default):
             ar=arr.reshape(len(arr),-1)
             out.update(min=ar.min(0).tolist(),max=ar.max(0).tolist())
         access.append(out);return len(access)-1
-    names=list(sets)
-    pal=np.array([[voxkit.srgb_linear(c) for c in pair+[CLOTH]] for pair in sets.values()])
-    # True vertex colours for the voxel kit; named glTF variants multiply those colours.
-    # A new arbitrary pair can be supplied at build time, including tones lighter than a plate.
-    maximum=pal.max(axis=0)
     for ii in np.unique(ink):
-        key=ii-1
-        name=['skin','skin-shade','underwear'][key]
         sel=ink==ii
         signed=inv[sel]*6+face_normal[sel,None]
         unique,index=np.unique(signed,return_inverse=True)
@@ -108,20 +103,12 @@ def write_glb(path,g,b,lo,sets,default):
         tri=index.reshape(-1,4)[:,[0,1,2,0,2,3]].ravel()
         attr={'POSITION':acc(allpos[vi],'VEC3',5126,34962,True),
               'NORMAL':acc(normals[ni],'VEC3',5126,34962),
-              'COLOR_0':acc(np.tile(maximum[key],(len(vi),1)),'VEC3',5126,34962),
+              'COLOR_0':acc(np.tile(voxkit.srgb_linear(colours[ii-1]),(len(vi),1)),'VEC3',5126,34962),
               'JOINTS_0':acc(joint[vi],'VEC4',5121,34962),
               'WEIGHTS_0':acc(wt[vi],'VEC4',5126,34962)}
-        ids=[]
-        for i,variant in enumerate(names if ii!=3 else [default]):
-            mat={'name':name+' / '+variant if ii!=3 else name,
-                 'pbrMetallicRoughness':{'baseColorFactor':(pal[i,key]/np.maximum(maximum[key],1e-12)).tolist()+[1],
-                                         'metallicFactor':0,'roughnessFactor':1},
-                 'extras':{'paletteSlot':name}}
-            ids.append(len(mats));mats.append(mat)
-        prim={'attributes':attr,'indices':acc(tri,'SCALAR',5125,34963),'material':ids[names.index(default)] if ii!=3 else ids[0]}
-        if ii!=3:
-            prim['extensions']={'KHR_materials_variants':{'mappings':[{'material':mid,'variants':[i]} for i,mid in enumerate(ids)]}}
-        prims.append(prim)
+        mats.append({'name':'colour %d'%ii,'pbrMetallicRoughness':{'baseColorFactor':[1,1,1,1],'metallicFactor':0,'roughnessFactor':1},
+                     'extras':{'label':int(ii),'srgb':colours[ii-1]}})
+        prims.append({'attributes':attr,'indices':acc(tri,'SCALAR',5125,34963),'material':len(mats)-1})
     jp=J@refl*PITCH
     ibm=np.tile(np.eye(4),(len(J),1,1));ibm[:,:3,3]=-jp
     skin={'joints':list(range(1,len(J)+1)),'skeleton':1,'inverseBindMatrices':acc(ibm.transpose(0,2,1),'MAT4',5126)}
@@ -152,12 +139,10 @@ def write_glb(path,g,b,lo,sets,default):
         anim.append({'name':nm,'channels':channels,'samplers':samplers,
                      'extras':{'loop':True,'speed_mps':1 if nm=='walk' else 0,'stride_m':SEC if nm=='walk' else 0}})
     while len(binary)%4:binary.append(0)
-    doc={'asset':{'version':'2.0','generator':'Cubarium body study'},'scene':0,'scenes':[{'nodes':[0,1]}],
+    doc={'asset':{'version':'2.0','generator':'Cubarium colonist body tool'},'scene':0,'scenes':[{'nodes':[0,1]}],
          'meshes':[{'name':path.stem,'primitives':prims}],'nodes':nodes,'skins':[skin],
-         'materials':mats,'extensionsUsed':['KHR_materials_variants'],
-         'extensions':{'KHR_materials_variants':{'variants':[{'name':n} for n in names]}},
-         'buffers':[{'byteLength':len(binary)}],'bufferViews':views,'accessors':access,
-         'extras':{'fineVoxelMetres':PITCH,'skinPalette':sets,'defaultPalette':default,'underwear':CLOTH}}
+         'materials':mats,'buffers':[{'byteLength':len(binary)}],'bufferViews':views,'accessors':access,
+         'extras':{'fineVoxelMetres':PITCH,'colours':len(colours)}}
     if anim:doc['animations']=anim
     jb=json.dumps(doc,separators=(',',':')).encode();jb+=b' '*(-len(jb)%4)
     path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,28+len(jb)+len(binary),len(jb),b'JSON')+jb+

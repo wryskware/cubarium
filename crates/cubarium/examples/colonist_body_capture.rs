@@ -155,7 +155,7 @@ fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Fixture> {
     let base: Vec<Animal> = fauna.view().animals.iter().filter(|a| before.contains(&a.id) || keep.contains(&a.id)).copied().collect();
     let cruise = fauna.view().config.manifest(Founder::Colonist).cruise_m_per_s;
     for a in base.iter().filter(|a| a.founder == Some(Founder::Colonist) && !keep.contains(&a.id)) {
-        let (b, tone) = cubarium::voxel::fine::stand_in(a.id, 2, 3);
+        let (b, tone) = cubarium::voxel::fine::stand_in(a.id, 2, 5);
         run.note(format!("the world's own colonist {} ({}, tone {tone}) at ({:.1}, {:.1}) m, {:?}", a.id, ["man", "woman"][b as usize], a.pose.x, a.pose.z, a.state));
     }
     // The camera looks along yaw 25 degrees; the standing two face it, the walkers cross in
@@ -171,8 +171,8 @@ fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Fixture> {
     let ground = world.view().surface_y(at[0], at[1] as u32).unwrap_or(0);
     let centre = [(cx / v) as f32, ground as f32 + 1.0 + 3.5, (cz / v) as f32];
     for (k, c) in cast.iter().enumerate() {
-        let (b, tone) = cubarium::voxel::fine::stand_in(c.id, 2, 3);
-        run.note(format!("colonist {} ({}): {} , tone {tone} of 3, {}", c.id, ["walker A", "walker B", "stander A", "stander B"][k], ["man", "woman"][b as usize], if c.walks { "walks" } else { "stands" }));
+        let (b, tone) = cubarium::voxel::fine::stand_in(c.id, 2, 5);
+        run.note(format!("colonist {} ({}): {} , tone {} of 5 (light to deep), {}", c.id, ["walker A", "walker B", "stander A", "stander B"][k], ["man", "woman"][b as usize], tone + 1, if c.walks { "walks" } else { "stands" }));
     }
     run.note(format!("world {}x{}x{} (seed 53) founded in {:.1} s; the group at ({}, {}); colonist cruise {cruise:.3} m/s", c.width, c.height, c.depth, t.elapsed().as_secs_f64(), at[0], at[1]));
     let sim = Sim::ambient(world, flora, fauna, params.sim_config());

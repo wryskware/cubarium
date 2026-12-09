@@ -2,7 +2,8 @@
 
   python make.py man|woman RUN
 Writes RUN/colonist-body-<build>.glb and .bones.npz, and RUN/measure-<build>.json. The anatomy is lib/sculpt4.py's
-BUILDS; the skeleton skeleton-<build>.json; the skin tones skin-palette.json.
+BUILDS; the skeleton skeleton-<build>.json; the skin, painted in every tone, skin-palette.json (lib/skin.py), which
+also writes RUN/skin-<build>.json, the tones the game draws.
 """
 import os, sys, json
 from pathlib import Path
@@ -16,12 +17,7 @@ import numpy as np
 from rig import J, NAMES, PARENTS, PITCH, DONOR
 from build import write_glb, CLOTH, voxkit
 import sculpt4 as S
-
-
-def palette():
-    """Each tone's skin and skin-shade, by name, and the name the mesh is painted in."""
-    p = json.loads((HERE / 'skin-palette.json').read_text())
-    return {t['name']: list(t['colours']) for t in p['tones']}, p['drawn']
+import skin
 
 
 def measure(g, b, lo):
@@ -106,16 +102,18 @@ def main():
         assert b[tuple(i)] == NAMES.index('arm.hand.' + s), 'socket outside the palm'
         assert np.any(b[:, 0, :] == NAMES.index('leg.foot.' + s))
     stem = RUN / f'colonist-body-{build}'
-    sets, drawn = palette()
-    faces = write_glb(stem.with_suffix('.glb'), g, b, lo, sets, drawn)
+    pal = json.loads((HERE / 'skin-palette.json').read_text())
+    label, colours, skin_doc, counts = skin.paint(g, b, lo, NAMES, J, pal)
+    print(build, 'skin', json.dumps(counts))
+    (RUN / f'skin-{build}.json').write_text(json.dumps(skin_doc, indent=1) + '\n')
+    faces = write_glb(stem.with_suffix('.glb'), label, b, lo, colours)
     head = {'man': [0, 0, -2], 'woman': [0, 0, 0]}[build]
     np.savez_compressed(stem.with_suffix('.bones.npz'), bone=b, lo=lo, voxel_m=PITCH, names=NAMES, parents=PARENTS,
                         joints_m=J * PITCH, matrices=np.tile(np.eye(4), (len(J), 1, 1)), material=g,
-                        material_names=['empty', 'skin', 'skin-shade', 'underwear'], palette_names=list(sets),
-                        palette_srgb=[pair + [CLOTH] for pair in sets.values()], default_palette=drawn,
-                        head_offset_cells=np.array(head))
+                        material_names=['empty', 'skin', 'skin-shade', 'underwear'], label=label,
+                        label_srgb=colours, head_offset_cells=np.array(head))
     m = measure(g, b, lo)
-    m.update(stray_cells_dropped=stray, quads=int(faces), paint=int(np.sum(g == 3)), skeleton=DONOR,
+    m.update(skin=counts, stray_cells_dropped=stray, quads=int(faces), paint=int(np.sum(g == 3)), skeleton=DONOR,
              head_offset_cells=head)
     (RUN / f'measure-{build}.json').write_text(json.dumps(m, indent=1))
     print(build, json.dumps(m))

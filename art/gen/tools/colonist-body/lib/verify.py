@@ -12,7 +12,7 @@ def rotation(q):
                      [2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])
 def verify(build):
     path=WORK/('colonist-body-'+build)
-    data=np.load(path.with_suffix('.bones.npz'));g=data['material'];b=data['bone'];lo=data['lo']
+    data=np.load(path.with_suffix('.bones.npz'));g=data['material'];b=data['bone'];lo=data['lo'];label=data['label'];colours=list(data['label_srgb'])
     names=data['names'].tolist();par=data['parents'];J=data['joints_m']
     ref=D  # BODY-FIT: the donor skeleton this body was built on
     for k in ['names','joints_m','parents']: assert np.array_equal(data[k][:21],ref[k])
@@ -28,7 +28,7 @@ def verify(build):
         for off in (0,2):
             sl=[slice(1,-1)]*3;sl[d]=slice(off,off+g.shape[d])
             inner&=pad[tuple(sl)]
-    assert np.all(g[inner]!=3)
+    assert np.all(g[inner]!=3) and np.array_equal(label==1,g==3) and np.array_equal(label>1,(g==1)|(g==2))
     raw=path.with_suffix('.glb').read_bytes();magic,ver,total,jl,kind=struct.unpack_from('<4sIII4s',raw)
     assert (magic,ver,total,kind)==(b'glTF',2,len(raw),b'JSON')
     doc=json.loads(raw[20:20+jl]);start=28+jl
@@ -58,20 +58,13 @@ def verify(build):
         corners=pos[idx[:,[0,1,2,5]]]
         n=normals[idx[:,0]];center=corners.mean(1)
         owner=np.floor(center-.5*n).astype(int)
-        gname=doc['materials'][p['material']]['extras']['paletteSlot']
-        mat=['empty','skin','skin-shade','underwear'].index(gname)
-        assert np.all(g[tuple(owner.T)]==mat)
+        lab=doc['materials'][p['material']]['extras']['label']
+        assert np.all(label[tuple(owner.T)]==lab)
         check=np.cross(corners[:,1]-corners[:,0],corners[:,2]-corners[:,1])
         assert np.array_equal(-check,n)
         direction=(abs(n).argmax(1)*2+(n.sum(1)>0)).astype(int)
         seen[(*owner.T,direction)]=True
-        if mat<3:
-            colors=read(at['COLOR_0'])
-            for m in p['extensions']['KHR_materials_variants']['mappings']:
-                variant=data['palette_names'][m['variants'][0]]
-                rgb=voxkit.srgb_linear(doc['extras']['skinPalette'][variant][mat-1])
-                factor=doc['materials'][m['material']]['pbrMetallicRoughness']['baseColorFactor'][:3]
-                assert np.allclose(colors*factor,rgb,rtol=2e-6)
+        assert np.allclose(read(at['COLOR_0']),voxkit.srgb_linear(colours[lab-1]),rtol=2e-6)
     for d in range(3):
         for sign in (-1,1):
             sl=[slice(1,-1)]*3;sl[d]=slice(1+sign,1+sign+g.shape[d])

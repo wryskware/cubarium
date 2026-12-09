@@ -818,7 +818,7 @@ mod tests {
     }
 
     /// BODY-DRAW: the shipped colonist entry loads, with its switch on, as one rig a body (the
-    /// man's body 0 of 2, the woman's 1), each with rest and walk and the three skin tones;
+    /// man's body 0 of 2, the woman's 1), each with rest and walk and the five skin tones;
     /// with it off, nothing of the colonist's loads.
     #[test]
     fn the_colonists_bodies_load_only_with_their_switch() {
@@ -836,7 +836,7 @@ mod tests {
             let l = l.unwrap_or_else(|e| panic!("body {k}: {e:#}"));
             assert_eq!((name.as_str(), l.founder, l.body), ("colonist", cubarium_voxel_fauna::Founder::Colonist, Some((k as u32, 2))));
             assert!(l.rig.clip("walk").is_some_and(|c| c.speed_mps == Some(1.0)) && l.rig.clip("rest").is_some(), "body {k}: its clips");
-            assert_eq!(l.tints.map(|t| t.steps), Some(2), "body {k}: three tones");
+            assert_eq!(l.tints.map(|t| t.steps), Some(4), "body {k}: five tones");
         }
     }
 

@@ -223,7 +223,7 @@
   "meshes": [
     {
       "name": "colonist-woman-surface",
-      "vertices": 84533,
+      "vertices": 130942,
       "triangles": 80028,
       "file": "colonist-woman-surface.bin"
     }

@@ -14,9 +14,12 @@ lab quick --name colonist-body --threads 4 --mem-gb 6 -- \
   and verifies them (`lib/verify.py`: every face, the weights, the walk's feet planted at 1.000 m/s).
 - `install.py RUN [DEST]`: the last step. Each GLB becomes a FRIG1 folder in `assets/fine-rigs/colonist/<build>/`
   (`FineRig::colonist()` in `crates/cubarium-voxel/src/registry.rs`) with `skin.json`; commit them.
-- `skin-palette.json`: the skin tones and the undergarments' colour. The mesh is painted in the `drawn` tone; the
-  game draws each colonist in one of `tones` (by `skin.json`), so a tone change needs no code change: edit this
-  and run `install.py` again, or edit the installed `skin.json` files.
+- `skin-palette.json`: the skin (SKIN-TONE option C, Wrysk's pick 2026-12-08): five tones as CIELAB and the
+  variation rules (regional colour at hands, knuckles, elbows, knees, palms, soles and creases, and per-voxel
+  jitter: `lib/paint.py`), and the undergarments' colour. `lib/skin.py` paints every tone, puts each skin voxel in
+  a colour class (its colours in the five tones) and gives the mesh one key colour a class; `skin.json` holds each
+  tone's colour of every key, and the game draws each colonist in one tone. A tone change is this file and the
+  tool again: data, no code. (The mesh's own colours are keys, near the drawn tone's but never shown in the game.)
 - `skeleton.py`: how the two skeletons were made (it needs round 1's and round 3's workshop files).
 
 The bodies end at the neck: heads and hair are separate pieces (design/colonist-pieces-plan-2026-12-07.md).

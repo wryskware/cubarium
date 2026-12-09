@@ -223,7 +223,7 @@
   "meshes": [
     {
       "name": "colonist-man-surface",
-      "vertices": 99345,
+      "vertices": 154903,
       "triangles": 95608,
       "file": "colonist-man-surface.bin"
     }
