@@ -79,7 +79,7 @@ impl Bird {
     fn new(l: &LoadedRig, look: PoseLook) -> Bird {
         let fix = std::sync::Arc::new(l.perched.as_ref().expect("the perched chain").fix.clone());
         let driver = PoseDriver::with_clips(&l.rig, UNIT as f32, [None, None], &l.clips);
-        Bird { rigged: vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: Some((PERCHED_MESH, fix)) }], now: 0.0, look }
+        Bird { rigged: vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: Some((PERCHED_MESH, fix)), body: None }], now: 0.0, look }
     }
 
     /// `n` frames in the air or not: each frame's (model, rows, clip shown, lead).

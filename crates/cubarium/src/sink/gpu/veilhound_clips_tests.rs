@@ -87,7 +87,7 @@ fn a_rigs_entry_chooses_who_howls_and_who_displays() {
         tints: None,
         stages: Vec::new(),
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     };
     let (mut listed, mut empty) = (vec![make(true)], vec![make(false)]);
     let species = [(Founder::Chorister, 0usize)];

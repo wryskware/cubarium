@@ -49,6 +49,7 @@ fn no_default_or_shipped_config_path_points_into_art() {
     let mut bad = offenders("VoxelConfig::default()", &VoxelConfig::default());
     bad.extend(offenders("FineConfig::default()", &FineConfig::default()));
     bad.extend(offenders("FineConfig::default().rig_entries()", &FineConfig::default().rig_entries()));
+    bad.extend(offenders("the rig entries with the colonists' bodies", &FineConfig { colonist_bodies: true, ..FineConfig::default() }.rig_entries()));
     bad.extend(offenders("BuildingsConfig::default()", &BuildingsConfig::default()));
     let mut shipped: Vec<PathBuf> = std::fs::read_dir(root().join("config/desktop")).expect("config/desktop")
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -75,18 +76,21 @@ fn non_empty(dir: &Path) {
 /// plant model, and the building models with every candidate.
 #[test]
 fn every_default_asset_folder_is_tracked_and_loads() {
-    let fine = FineConfig::default();
+    // BODY-DRAW: the colonists' bodies too, whose switch is off by default.
+    let fine = FineConfig { colonist_bodies: true, ..FineConfig::default() };
     let entries = fine.rig_entries();
     assert!(!entries.is_empty(), "the defaults name rigs");
+    assert!(entries.contains_key("colonist"), "the colonists' bodies have an entry");
     let mut rooted = FineConfig { enabled: true, ..fine.clone() };
     rooted.rig_dir = None;
     rooted.rigs = entries.iter().map(|(k, e)| {
-        for d in std::iter::once(&e.dir).chain(e.age_stages.iter().map(|s| &s.dir)).filter(|d| !d.as_os_str().is_empty()) {
+        for d in std::iter::once(&e.dir).chain(e.age_stages.iter().map(|s| &s.dir)).chain(&e.bodies).filter(|d| !d.as_os_str().is_empty()) {
             assert!(d.starts_with("assets"), "rigs.{k}: {} is not under assets/", d.display());
             non_empty(&root().join(d));
         }
         let age_stages = e.age_stages.iter().map(|s| cubarium_voxel::registry::FineAgeStage { dir: root().join(&s.dir), from: s.from }).collect();
-        (k.clone(), FineRig { dir: root().join(&e.dir), age_stages, ..e.clone() })
+        let bodies = e.bodies.iter().map(|d| root().join(d)).collect();
+        (k.clone(), FineRig { dir: root().join(&e.dir), age_stages, bodies, ..e.clone() })
     }).collect();
     for (name, loaded) in super::fine::load_rigs(&rooted, 0.125) {
         let l = loaded.unwrap_or_else(|e| panic!("rigs.{name} does not load: {e:#}"));

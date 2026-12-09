@@ -48,7 +48,7 @@ fn a_held_intent_on_the_entrys_list_stands_upright_and_old_bodies_draw_the_old_c
         tints: None,
         stages: vec![(1, 0.6)],
         upright_intents: intents.iter().map(|s| s.to_string()).collect(),
-        perched: None,
+        perched: None, body: None,
     };
     let mut rigged = vec![make(&["stalk"])];
     let mut plain = vec![make(&[])];
@@ -95,7 +95,7 @@ fn each_body_draws_the_last_age_stage_it_has_reached() {
         tints: None,
         stages,
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let hound = |id: u64, lived: [u64; 2]| FineAnimal { lived, ..FineAnimal::plain(id, Founder::Chorister, false) };
     // (id, age since birth, whole lifespan): the share each sits at.
@@ -124,7 +124,7 @@ fn without_an_old_chain_every_age_draws_the_one_model() {
         tints: None,
         stages: Vec::new(),
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let animals = [FineAnimal { age: 255, ..FineAnimal::plain(1, Founder::Blind, false) }, FineAnimal::plain(2, Founder::Blind, false)];
     let seen: Vec<_> = animals.iter().map(|a| (a.id, a.founder, [a.id as f32 * 4.0, 5.0])).collect();

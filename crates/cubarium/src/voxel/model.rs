@@ -783,7 +783,7 @@ pub fn plant_quarter(stand_id: u64) -> u8 {
 
 /// A 64-bit finaliser (splitmix64's): every input bit reaches every output bit.
 #[inline]
-fn mix64(mut z: u64) -> u64 {
+pub(crate) fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)

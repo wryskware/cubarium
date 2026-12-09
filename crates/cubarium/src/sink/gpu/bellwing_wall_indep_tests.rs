@@ -142,7 +142,7 @@ impl Scene {
             tints: None,
             stages: Vec::new(),
             upright_intents: Vec::new(),
-            perched: None,
+            perched: None, body: None,
         }];
         Scene { fauna, lib, rigged, l, now: 0.0, bodies }
     }

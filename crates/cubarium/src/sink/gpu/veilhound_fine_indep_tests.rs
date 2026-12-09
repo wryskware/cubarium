@@ -223,7 +223,7 @@ fn each_alert_sign_alone_stands_a_still_veilhound_upright_and_the_intent_list_is
             tints: None,
             stages: Vec::new(),
             upright_intents: l.upright_intents.clone(),
-            perched: None,
+            perched: None, body: None,
         }];
         for f in 0..40 {
             pose_fine_animals(&mut rigged, &[(Founder::Chorister, 0)], &members, &seen, f as f64 * FRAME, &look, &mut Vec::new());
@@ -262,7 +262,7 @@ fn a_veilhound_draws_the_old_chain_from_its_share_of_lifespan_and_a_tick_before_
         tints: None,
         stages: vec![(1, 0.6)],
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let seen: Vec<_> = members.iter().map(|m| (m.id, m.founder, [m.id as f32 * 7.0, 5.0])).collect();
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
@@ -312,7 +312,7 @@ fn an_old_body_keeps_its_individuals_tint() {
         tints: Some(tints),
         stages: vec![(1, 0.6)],
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let hound = |id: u64, age: u8| FineAnimal { pigment: [255, 0], age, ..FineAnimal::plain(id, Founder::Chorister, false) };
     let animals = [hound(1, 0), hound(2, 255)];
