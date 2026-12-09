@@ -50,7 +50,7 @@ fn rigged(entry: &FineRig) -> Vec<FineRigged> {
         tints: None,
         stages: Vec::new(),
         upright_intents: l.upright_intents.clone(),
-        perched: None,
+        perched: None, body: None,
     }]
 }
 

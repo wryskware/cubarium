@@ -300,6 +300,9 @@ func declare_rows() -> Array:
 
 		_option_row("Plants", "Drape cords", "drape.cords", "toggle", "restart", {},
 			"The vaulttree's drapes as thin cords ([drape] cords). The next world loaded."),
+
+		_option_row("Colonists", "Colonist bodies", "render.fine.colonist_bodies", "toggle", "restart", {},
+			"Colonists drawn as the two base bodies (the man's and the woman's, in undergarments, walking and standing) in place of their figure ([render.fine] colonist_bodies). Needs Fine models on. The next world loaded."),
 	]
 
 

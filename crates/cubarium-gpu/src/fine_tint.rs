@@ -13,6 +13,12 @@
 //! own palette's length ([`Tints::stride`]); a body's row ([`Tints::offset`]) is an offset into
 //! it, so the fine pass draws it by starting its palette there. No face, skin or level changes,
 //! and nothing on the device changes per body.
+//!
+//! BODY-DRAW: a rig folder may hold `skin.json` instead (`art/gen/tools/colonist-body`):
+//! `{ "format": "SKIN1", "drawn": [RRGGBB, ...], "tones": [{ "name", "colours": [RRGGBB, ...] }] }`:
+//! the colours the mesh is painted in, one a slot, and each tone's colours in their place (two
+//! tones or more). It reads as the rows of one pigment, the tone ([`skin_rows`]): tone `t` of
+//! `n` is row `t * n` (amounts `t / (n - 1)` and 0).
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -89,11 +95,41 @@ pub fn parse(text: &str) -> Result<TintDoc> {
     Ok(TintDoc { pigments, steps, colours })
 }
 
-/// The `tints.json` in folder `dir`, if it has one.
+/// BODY-DRAW: the skin-tone file's name in a rig folder.
+pub const SKIN_FILE: &str = "skin.json";
+
+/// BODY-DRAW: parse a `skin.json` as the rows of one pigment, the tone: `steps` is the tones
+/// less one, and row `i * (steps + 1) + j` holds tone `i` (whatever `j`, the unused second
+/// pigment's amount), so tone `t` is the row of amounts `[t / steps, 0]`.
+pub fn skin_rows(text: &str) -> Result<TintDoc> {
+    let v: serde_json::Value = serde_json::from_str(text).context("skin.json")?;
+    ensure!(v["format"] == "SKIN1", "skin.json: format {} is not SKIN1", v["format"]);
+    let drawn: Vec<[u8; 3]> = v["drawn"].as_array().context("skin.json: drawn")?.iter().map(|c| hex(c.as_str().unwrap_or(""))).collect::<Result<_>>()?;
+    ensure!(!drawn.is_empty(), "skin.json: no drawn colours");
+    let tones = v["tones"].as_array().context("skin.json: tones")?;
+    ensure!((2..=65).contains(&tones.len()), "skin.json: {} tones; two to 65", tones.len());
+    let mut by_tone = Vec::with_capacity(tones.len());
+    for (t, tone) in tones.iter().enumerate() {
+        let list = tone["colours"].as_array().with_context(|| format!("skin.json: tone {t}: colours"))?;
+        ensure!(list.len() == drawn.len(), "skin.json: tone {t} has {} colours, not {}", list.len(), drawn.len());
+        by_tone.push(list.iter().map(|c| hex(c.as_str().unwrap_or(""))).collect::<Result<Vec<_>>>()?);
+    }
+    let n = by_tone.len();
+    let colours = drawn.iter().enumerate().map(|(slot, &key)| (key, (0..n * n).map(|r| by_tone[r / n][slot]).collect())).collect();
+    Ok(TintDoc { pigments: ["tone".into(), "none".into()], steps: n as u32 - 1, colours })
+}
+
+/// The `tints.json` in folder `dir`, if it has one; else its `skin.json` ([`skin_rows`]), if
+/// it has that.
 pub fn read(dir: &Path) -> Result<Option<TintDoc>> {
     let path = dir.join(FILE);
     if !path.exists() {
-        return Ok(None);
+        let skin = dir.join(SKIN_FILE);
+        if !skin.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&skin).with_context(|| format!("{}", skin.display()))?;
+        return skin_rows(&text).map(Some).with_context(|| format!("{}", skin.display()));
     }
     let text = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
     parse(&text).map(Some).with_context(|| format!("{}", path.display()))
@@ -195,6 +231,31 @@ mod tests {
         let mut m = model(&[[0x2C, 0x26, 0x93]]);
         let other = [0x00, 0xFF, 0x00];
         assert!(apply(&mut m, &doc(1, vec![(other, vec![other; 4])])).is_err());
+    }
+
+    /// BODY-DRAW: a skin file's tones are one pigment's rows: tone `t` of three is the row of
+    /// amounts `[t / 2, 0]`, its drawn colours each the tone's own in its slot, and a colour the
+    /// file does not name (the undergarments) the same in every row.
+    #[test]
+    fn a_skin_files_tone_is_the_row_of_its_share_of_the_tones() {
+        let skin = r#"{"format":"SKIN1","drawn":["b08c68","a8825d"],"tones":[
+            {"name":"Light","colours":["bba58f","b99e85"]},{"name":"Medium","colours":["b08c68","a8825d"]},
+            {"name":"Deep","colours":["915e40","825335"]}]}"#;
+        let d = skin_rows(skin).unwrap();
+        assert_eq!(d.steps, 2);
+        let (skin_c, shade, cloth) = ([0xb0, 0x8c, 0x68], [0xa8, 0x82, 0x5d], [0x68, 0x67, 0x7d]);
+        let mut m = model(&[skin_c, shade, cloth]);
+        let t = apply(&mut m, &d).unwrap();
+        let tones = [([0xbb, 0xa5, 0x8f], [0xb9, 0x9e, 0x85]), (skin_c, shade), ([0x91, 0x5e, 0x40], [0x82, 0x53, 0x35])];
+        for (k, (a, b)) in tones.iter().enumerate() {
+            let at = t.offset([k as f32 / 2.0, 0.0]) as usize;
+            assert_eq!(at, k * 3 * 3, "tone {k}: row {k} * 3 of stride 3");
+            assert_eq!((m.palette[at].base, m.palette[at + 1].base), (linear(*a), linear(*b)), "tone {k}");
+            assert_eq!(m.palette[at + 2].base, binned(cloth), "tone {k}: the undergarments");
+        }
+        let one = r#"{"format":"SKIN1","drawn":["b08c68","a8825d"],"tones":[{"name":"Medium","colours":["b08c68","a8825d"]}]}"#;
+        assert!(skin_rows(one).is_err(), "one tone");
+        assert!(skin_rows(&skin.replace(r#"["915e40","825335"]"#, r#"["915e40"]"#)).is_err(), "a tone short of a slot");
     }
 
     #[test]

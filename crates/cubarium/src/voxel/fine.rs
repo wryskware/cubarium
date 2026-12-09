@@ -407,6 +407,22 @@ pub struct LoadedRig {
     /// `perched_error`).
     pub perched: Option<Perched>,
     pub perched_error: Option<anyhow::Error>,
+    /// BODY-DRAW: which of its lineage's bodies this is and how many it has (`(k, n)`: the
+    /// entry's `dir` is body 0, its `bodies` 1 on), when it has more than one: it draws only
+    /// the bodies [`stand_in`] gives body `k`. `None`: every body of the lineage.
+    pub body: Option<(u32, u32)>,
+}
+
+/// BODY-DRAW: **the stand-in pick of a body's build and skin tone** (display only, until the
+/// colony gives each person a look: the colonist pieces plan, choice 8): of `bodies` builds and
+/// `tones` tones, `(build, tone)` from its id alone, so the same after a save and load (an
+/// animal's id is saved and never changes). The id is mixed first (splitmix64's finaliser), so
+/// consecutive ids do not take the builds and tones in turn: the build is the mix modulo
+/// `bodies`, the tone the rest of it modulo `tones`.
+pub fn stand_in(id: u64, bodies: u32, tones: u32) -> (u32, u32) {
+    let h = super::model::mix64(id);
+    let (bodies, tones) = (u64::from(bodies.max(1)), u64::from(tones.max(1)));
+    ((h % bodies) as u32, ((h / bodies) % tones) as u32)
 }
 
 /// RS-DRAW: **a rig's perched chain**: the mesh of a second rig whose bind is the landed pose
@@ -573,7 +589,7 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
             Err(e) => (None, Some(e)),
         }
     };
-    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, stages, stage_errors, upright_intents: entry.upright_intents.clone(), perched, perched_error })
+    Ok(LoadedRig { founder, rig, model, offset: entry.offset, clips, tints, stages, stage_errors, upright_intents: entry.upright_intents.clone(), perched, perched_error, body: None })
 }
 
 /// RS-DRAW: an entry's perched chain ([`Perched`]): `perched_dir`'s rig, the same bones as
@@ -698,9 +714,29 @@ pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String,
     if !config.enabled {
         return Vec::new();
     }
-    config.rig_entries().into_iter().map(|(name, entry)| {
-        let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
-        (name, loaded)
+    config.rig_entries().into_iter().flat_map(|(name, entry)| {
+        if entry.bodies.is_empty() {
+            let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
+            return vec![(name, loaded)];
+        }
+        // BODY-DRAW: one loaded rig a body, each its own clips; body 0 is `dir`.
+        let n = entry.bodies.len() as u32 + 1;
+        let first = load_rig(&name, &super::FineRig { bodies: Vec::new(), ..entry.clone() }, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
+        let bones = first.as_ref().ok().map(|l| l.rig.bones.clone());
+        let mut out = vec![(name.clone(), first.map(|l| LoadedRig { body: Some((0, n)), ..l }))];
+        for (k, dir) in entry.bodies.iter().enumerate() {
+            let e = super::FineRig { dir: dir.clone(), bodies: Vec::new(), ..entry.clone() };
+            let loaded = load_rig(&name, &e, world_voxel_m).and_then(|l| with_perch(l, &e, config)).and_then(|l| {
+                ensure!(
+                    bones.as_ref().is_none_or(|b| *b == l.rig.bones),
+                    "render.fine.rigs.{name}.bodies.{k} {}: its bones are not the first body's (by name and parent)",
+                    dir.display()
+                );
+                Ok(LoadedRig { body: Some((k as u32 + 1, n)), ..l })
+            });
+            out.push((name.clone(), loaded));
+        }
+        out
     }).collect()
 }
 
@@ -762,6 +798,47 @@ pub fn instances(
 #[cfg(test)]
 mod tests {
     use cubarium_gpu::wgpu_backend::render_core::FinePlace;
+
+    /// BODY-DRAW: the stand-in is the id's alone (the same every call, so after a load), in
+    /// range, and spreads ids over every build and tone (a run of ids is not one build).
+    #[test]
+    fn the_stand_in_is_the_ids_own_and_spreads_over_builds_and_tones() {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in 0..200u64 {
+            let (b, t) = super::stand_in(id, 2, 3);
+            assert_eq!((b, t), super::stand_in(id, 2, 3));
+            assert!(b < 2 && t < 3, "id {id}: {b}, {t}");
+            assert_eq!(super::stand_in(id, 2, 5).0, b, "id {id}: its build does not hang on the tones");
+            seen.insert((b, t));
+        }
+        assert_eq!(seen.len(), 6, "every build with every tone: {seen:?}");
+        assert!((0..8u64).map(|id| super::stand_in(id, 2, 3).0).collect::<std::collections::BTreeSet<_>>().len() == 2);
+        assert_eq!(super::stand_in(7, 1, 1), (0, 0));
+        assert_eq!(super::stand_in(7, 0, 0), (0, 0), "no bodies or tones reads as one");
+    }
+
+    /// BODY-DRAW: the shipped colonist entry loads, with its switch on, as one rig a body (the
+    /// man's body 0 of 2, the woman's 1), each with rest and walk and the three skin tones;
+    /// with it off, nothing of the colonist's loads.
+    #[test]
+    fn the_colonists_bodies_load_only_with_their_switch() {
+        let root = crate::manifest_dir().join("../..");
+        let mut entry = super::super::FineRig::colonist();
+        entry.dir = root.join(&entry.dir);
+        entry.bodies = entry.bodies.iter().map(|d| root.join(d)).collect();
+        let config = |on: bool| super::super::FineConfig {
+            enabled: true, colonist_bodies: on, rigs: std::collections::BTreeMap::from([("colonist".to_string(), entry.clone())]), ..Default::default()
+        };
+        assert!(super::load_rigs(&config(false), 0.125).is_empty(), "off: not loaded");
+        let loaded = super::load_rigs(&config(true), 0.125);
+        assert_eq!(loaded.len(), 2);
+        for (k, (name, l)) in loaded.into_iter().enumerate() {
+            let l = l.unwrap_or_else(|e| panic!("body {k}: {e:#}"));
+            assert_eq!((name.as_str(), l.founder, l.body), ("colonist", cubarium_voxel_fauna::Founder::Colonist, Some((k as u32, 2))));
+            assert!(l.rig.clip("walk").is_some_and(|c| c.speed_mps == Some(1.0)) && l.rig.clip("rest").is_some(), "body {k}: its clips");
+            assert_eq!(l.tints.map(|t| t.steps), Some(2), "body {k}: three tones");
+        }
+    }
 
     #[test]
     fn disabled_fine_needs_no_models() {

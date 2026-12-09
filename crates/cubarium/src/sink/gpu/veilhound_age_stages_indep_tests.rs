@@ -19,7 +19,7 @@ fn rigged(stages: Vec<(usize, f64)>) -> Vec<FineRigged> {
         tints: None,
         stages,
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }]
 }
 

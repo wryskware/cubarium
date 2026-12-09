@@ -1935,6 +1935,11 @@ pub struct FineConfig {
     pub bellwing_perch_fold_s: f64,
     /// Seconds one drift of a landed bellwing's spread vanes takes (`idle`).
     pub bellwing_perch_idle_s: f64,
+    /// BODY-DRAW: **colonists drawn as their base bodies** (the man's and the woman's, walking
+    /// and standing: `rigs.colonist`, [`FineRig::colonist`]) on the fine pass. False (the
+    /// default, until Wrysk has seen them): the colonist's figure as before, and its rig is not
+    /// loaded.
+    pub colonist_bodies: bool,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1957,6 +1962,7 @@ impl Default for FineConfig {
                 ("bellwing".to_string(), FineRig::bellwing()),
                 ("chorister".to_string(), FineRig::veilhound()),
                 ("skewgaze".to_string(), FineRig::skewgaze()),
+                ("colonist".to_string(), FineRig::colonist()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1968,6 +1974,7 @@ impl Default for FineConfig {
             bellwing_perch: BellwingPerch::Folded,
             bellwing_perch_fold_s: 0.35,
             bellwing_perch_idle_s: 4.0,
+            colonist_bodies: false,
         }
     }
 }
@@ -2066,6 +2073,12 @@ pub struct FineRig {
     /// landed body draws its mesh, from touchdown until it starts to take off. Relative to the
     /// checkout's root as `dir`. Empty: not used (a landed body draws `dir`'s mesh folded).
     pub perched_dir: std::path::PathBuf,
+    /// BODY-DRAW: the lineage's other bodies (rig folders relative to the checkout's root as
+    /// `dir`, `dir` the first): the same bones by name and parent, each with its own joints and
+    /// so its own clips, played by the entry's clip names. Each body of the lineage is drawn as
+    /// one of them, picked by its id (`cubarium::voxel::fine::stand_in`). Empty: every body
+    /// draws `dir`.
+    pub bodies: Vec<std::path::PathBuf>,
 }
 
 /// VH-AGES: one age stage of a species' rig (`[[render.fine.rigs.<lineage>.age_stages]]`): a
@@ -2139,6 +2152,7 @@ impl Default for FineRig {
             landed_clip: String::new(),
             landed_s: 4.0,
             perched_dir: std::path::PathBuf::new(),
+            bodies: Vec::new(),
         }
     }
 }
@@ -2318,6 +2332,28 @@ impl FineRig {
             ..FineRig::default()
         }
     }
+
+    /// The colonist's entry (BODY-DRAW, drawn only with [`FineConfig::colonist_bodies`] on):
+    /// the two base bodies Wrysk accepted 2026-12-08 (BODY-ART round 4, made and installed by
+    /// `art/gen/tools/colonist-body/`), in their undergarments, ending at the neck.
+    /// - **Bodies**: the man's (`dir`) and the woman's, one picked for each colonist by its
+    ///   id (the colony gives no one a build yet), each in one of its `skin.json`'s tones.
+    /// - **Size**: their own (scale 1), 3.906 mm voxels, six levels down to the world voxel;
+    ///   standing on the figure's feet (offset none).
+    /// - **Clips**: `walk` while it moves, at the sim's ground speed over the clip's own
+    ///   1 m/s, so its feet stay planted; still, `rest` (arms down), held. No eating clip.
+    pub fn colonist() -> FineRig {
+        FineRig {
+            dir: "assets/fine-rigs/colonist/man".into(),
+            bodies: vec!["assets/fine-rigs/colonist/woman".into()],
+            per_world: 32,
+            levels: 6,
+            walk_clip: "walk".into(),
+            eat_clip: String::new(),
+            rest_clip: "rest".into(),
+            ..FineRig::default()
+        }
+    }
 }
 
 impl FineConfig {
@@ -2337,6 +2373,10 @@ impl FineConfig {
             }
         }
         rigs.retain(|_, r| !r.dir.as_os_str().is_empty());
+        // BODY-DRAW: the colonists' bodies only with their switch on.
+        if !self.colonist_bodies {
+            rigs.remove("colonist");
+        }
         rigs
     }
 
@@ -2391,6 +2431,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.bellwing_perch", "mode (hover, folded, idle)", Range::any(), "a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle)"),
         Row::new("render.fine.bellwing_perch_fold_s", "s", Range::positive(), "folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off"),
         Row::new("render.fine.bellwing_perch_idle_s", "s", Range::positive(), "idle: one drift of a landed bellwing's spread vanes"),
+        Row::new("render.fine.colonist_bodies", "bool", Range::fraction(), "colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before)"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -2408,6 +2449,17 @@ mod fine_detail_tests {
             assert!((normal.target_px(rows) - a).abs() < 1e-5, "{rows}: {}", normal.target_px(rows));
             assert!((fine.target_px(rows) - b).abs() < 1e-5, "{rows}: {}", fine.target_px(rows));
         }
+    }
+
+    /// BODY-DRAW: the colonists' bodies are in force only with their switch, which is off by
+    /// default and set in the file as `colonist_bodies`.
+    #[test]
+    fn the_colonists_bodies_are_in_force_only_with_their_switch() {
+        assert!(!FineConfig::default().colonist_bodies);
+        assert!(!FineConfig::default().rig_entries().contains_key("colonist"));
+        let on: FineConfig = from_value(Value::Table("colonist_bodies = true".parse::<toml::Table>().unwrap())).unwrap();
+        let e = &on.rig_entries()["colonist"];
+        assert_eq!((e.dir.as_path(), e.bodies.len()), (std::path::Path::new("assets/fine-rigs/colonist/man"), 1));
     }
 
     fn rigs_of(text: &str) -> std::collections::BTreeMap<String, FineRig> {

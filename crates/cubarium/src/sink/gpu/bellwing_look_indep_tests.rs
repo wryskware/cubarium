@@ -390,7 +390,7 @@ fn a_real_bellwings_own_pigment_picks_its_drawn_lip_and_the_override_only_when_s
         tints: Some(t),
         stages: Vec::new(),
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let drawn = |offsets: &rustc_hash::FxHashMap<u64, u32>, id: u64| -> [f32; 3] {
         let at = offsets.get(&id).copied().unwrap_or(0) as usize;

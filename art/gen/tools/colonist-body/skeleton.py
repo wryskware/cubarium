@@ -1,5 +1,6 @@
-"""Round 4 bind skeletons, in fine cells (forward x, up y, wearer's left z). Writes work/man-skeleton.npz and
-work/woman-skeleton.npz; the joint names, parents and the four prop bones are kept as they were.
+"""Round 4 bind skeletons, in fine cells (forward x, up y, wearer's left z): how skeleton-man.json and
+skeleton-woman.json were made, from round 1's cartographer rig and round 3's woman (workshop files, RUNS and R3
+below; run it only to remake them). The joint names, parents and the four prop bones are kept as they were.
 
 Man: the cartographer's (round 1) skeleton made left-right symmetric about z = 0. His right arm is used for both
 (the left was raised to hold the slate); hips, knees and ankles are the mean of the two sides (his right knee sat
@@ -16,6 +17,7 @@ joint and the front of the ankle stack on one plumb line about 5 cells ahead of 
 length from the heel). Neck and head pivots stay the botanist's, so the drawn head and hair sit on her unmoved.
 The forearm goes from 23 to 27 and the upper arm from 42 to 43 for the same reason as the man's.
 """
+import json
 from pathlib import Path
 import numpy as np
 HERE = Path(__file__).resolve().parent
@@ -29,8 +31,11 @@ def unit(v):
 
 def save(stem, src, J):
     names = [str(n) for n in src['names']]
-    np.savez(HERE / 'work' / f'{stem}-skeleton.npz', names=src['names'], parents=src['parents'], joints_m=J / 256,
-             matrices=src['matrices'], voxel_m=src['voxel_m'])
+    doc = dict(about=f"The {stem}'s bind skeleton (skeleton.py, round 4): joint positions in metres, forward x, up y, "
+                     "wearer's left z.",
+               voxel_m=float(src['voxel_m']), names=names, parents=[int(p) for p in src['parents']],
+               joints_m=[[float(v) for v in j] for j in J / 256])
+    (HERE / f'skeleton-{stem}.json').write_text(json.dumps(doc, indent=1) + '\n')
     print(stem)
     for n in names:
         print(f'  {n:12s}', np.round(J[names.index(n)], 1))
@@ -78,5 +83,4 @@ def woman():
 
 
 if __name__ == '__main__':
-    (HERE / 'work').mkdir(exist_ok=True)
     man(); woman()

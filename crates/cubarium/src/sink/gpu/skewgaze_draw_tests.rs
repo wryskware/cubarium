@@ -72,7 +72,7 @@ fn a_landed_skewgaze_draws_its_perched_mesh_from_touchdown_until_it_takes_off() 
     let fix = std::sync::Arc::new(l.perched.as_ref().unwrap().fix.clone());
     let land_s = l.clips.perch.as_ref().unwrap().land_s;
     let driver = PoseDriver::with_clips(&l.rig, UNIT as f32, [None, None], &l.clips);
-    let mut rigged = vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: Some((perched, fix)) }];
+    let mut rigged = vec![FineRigged { founder: Founder::Skewgaze, offset: l.offset, driver, tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: Some((perched, fix)), body: None }];
     let species = [(Founder::Skewgaze, flying)];
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
     let seen = [(9u64, Founder::Skewgaze, [10.0f32, 10.0])];
