@@ -1944,7 +1944,7 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "assets/fine-models".into(),
-            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
+            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap", "lanternberry"].map(String::from).to_vec(),
             plants_dir: "assets/voxel-models/fine".into(),
             plant_slots: 768,
             plant_cache_mb: 768,
