@@ -19,8 +19,9 @@ Light, sky, shadows and how the world is drawn. Format and rules: design/tasks/R
   Status: not started unless noted there. Detail: design/render-followups-plan-2026-12-08.md.
 - Far plain-tile vines lack the drift. Status: unverified. Detail: this entry.
 - The fine glowcap's glow haze is about half the far model's (same light on the ground; the far model's whole
-  corner blocks glow). Wrysk 2026-12-08 asked that the two match. Status: waiting on Wrysk's choice (raise the near
-  haze, leave it, or lower the far). Detail: art/gen/runs/fine-glow-2026-12-08/candle-before/.
+  corner blocks glow). Wrysk 2026-12-08 picked: raise the near haze to the far model's, the rim looking the same.
+  Status: GLOW-HAZE building (branch glow-haze: a glow strength above 1 carried to the bloom, set for the fine
+  glowcap by measurement). Detail: art/gen/runs/fine-glow-2026-12-08/candle-before/.
 - Forest-floor litter and wood cover (fallen logs and the like) as models: "something we should think about doing
   soon". Wrysk 2026-12-08. Status: not started; to plan with Wrysk.
 - When nectar flowers get detailed models, move the bellwing's sip point onto the flower (today it hovers
