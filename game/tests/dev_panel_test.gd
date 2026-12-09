@@ -88,7 +88,7 @@ class RendererDouble:
 		"render.meadow.strength_lively": 2.0, "render.meadow.sheen": 0.8, "render.meadow.cover_looks": true,
 		"light.torus_haze_enabled": true, "light.torus_haze_start_worlds": 1.25, "light.horizon": "curve",
 		"light.horizon_distance_m": 96.0, "drape.cords": false,
-		"render.fine.colonist_bodies": false}
+		"render.fine.colonist_bodies": true}
 	var cap := 60.0
 	var buildings := true
 	var hdr := {"enabled": false, "paper_white_nits": 200.0, "peak_nits": 1000.0}
