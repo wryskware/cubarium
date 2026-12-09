@@ -193,6 +193,12 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
         r("drown_depth_m", "m of water", nonneg, "standing water over the support that kills the stand")
             .evolve().grade("D").prov("tuned"),
         r("water_depth_min_m", "m of settled standing water", nonneg, "needed on or beside the site").evolve().grade("B"),
+        r("rootstock_after_s", "s (0 = no rootstock)", nonneg,
+            "rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning")
+            .search(0.0, 2880.0),
+        r("rootstock_depth_m", "m of standing water", nonneg,
+            "rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand")
+            .search(0.5, 2.5),
         r("hop", "reference voxels (0.25 m)", nonneg, "dispersal radius / wind kernel scale")
             .scale(Scale::Length).evolve().log().grade("D"),
         r("clonal_share", "fraction of packages", fraction, "runner/rhizome share").search(0.0, 1.0).grade("C").prov("tuned"),
@@ -420,6 +426,7 @@ fn vine_rows() -> Vec<Row> {
 /// - Stonecushion, STONECUSHION-ROCK (2026-12-05): its drowning depth.
 /// - Stonecushion, ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): its clonal
 ///   share.
+/// - Siphonreed, REED-ROOTSTOCK (2026-12-08): its die-back and dormant upkeep.
 fn retire_species_defaults(species: Species, row: Row) -> Row {
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
@@ -437,6 +444,11 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         // Its founder colony and spread are read only at founding, which a loaded save is
         // past, so neither is retired.
         (Species::Stonecushion, "clonal_share") => &[0.0, 0.5],
+        // REED-ROOTSTOCK (2026-12-08): the reed's shoots die back whole and its rootstock
+        // sleeps at a tenth of its upkeep. Its two rootstock knobs are new (a save without
+        // them takes the default by serde), so neither is retired.
+        (Species::Siphonreed, "cure_shed") => &[0.0],
+        (Species::Siphonreed, "cure_upkeep") => &[1.0],
         _ => return row,
     };
     row.retired(old)

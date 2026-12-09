@@ -190,6 +190,7 @@ pub fn probe_traced(
             saturated: h.saturated,
             darkness: 0.0,
             available: h.water,
+            out_of_band: false,
         };
         let mut book = Booked::default();
         let died = grow_stand(

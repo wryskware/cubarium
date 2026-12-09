@@ -831,7 +831,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1302 rows)
+**`flora.*`** (1320 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -894,6 +894,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.bloomcrown.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.bloomcrown.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.bloomcrown.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.bloomcrown.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.bloomcrown.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.bloomcrown.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.bloomcrown.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1026,6 +1028,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.umbrellafrond.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.umbrellafrond.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.umbrellafrond.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.umbrellafrond.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.umbrellafrond.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.umbrellafrond.clonal_share` | 0.5 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.umbrellafrond.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1158,6 +1162,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.springturf.drown_depth_m` | 0.03 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.springturf.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.springturf.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.springturf.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.springturf.hop` | 3 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.springturf.clonal_share` | 0.4 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.springturf.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1290,6 +1296,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.establish_soil_share_max` | 0.3 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.stonecushion.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.stonecushion.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.stonecushion.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.stonecushion.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.stonecushion.hop` | 1 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.stonecushion.clonal_share` | 0.8 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.stonecushion.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1422,6 +1430,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.velvetpad.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.velvetpad.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.velvetpad.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.velvetpad.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.velvetpad.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.velvetpad.clonal_share` | 0.3 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.velvetpad.spore_tries` | 2 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1554,6 +1564,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.glowcap.drown_depth_m` | 0.05 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.glowcap.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.glowcap.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.glowcap.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.glowcap.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.glowcap.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.glowcap.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1686,6 +1698,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.vaulttree.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.vaulttree.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.vaulttree.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.vaulttree.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.vaulttree.hop` | 4 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.vaulttree.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.vaulttree.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1818,6 +1832,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.lanternberry.drown_depth_m` | 0.1 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.lanternberry.water_depth_min_m` | 0.0 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.lanternberry.rootstock_after_s` | 0.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.lanternberry.rootstock_depth_m` | 0.0 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.lanternberry.hop` | 2 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.lanternberry.clonal_share` | 0.0 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.lanternberry.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1950,6 +1966,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.establish_soil_share_max` | 1.0 | fraction of root box cells that are soil (1 = no gate) | [0, 1] |  | N | decision | thin-soil germination gate: a seed starts only where soil is at most this share of its root box |
 | `flora.siphonreed.drown_depth_m` | 0.5 | m of water | [0, inf) | yes | D | tuned | standing water over the support that kills the stand |
 | `flora.siphonreed.water_depth_min_m` | 0.1 | m of settled standing water | [0, inf) | yes | B | placeholder | needed on or beside the site |
+| `flora.siphonreed.rootstock_after_s` | 360.0 | s (0 = no rootstock) | [0, inf) | 0–2880 | - | placeholder | rootstock: out of its water band (under water_depth_min_m, over drown_depth_m) this long, the shoots die back and the stand lies dormant instead of starving or drowning |
+| `flora.siphonreed.rootstock_depth_m` | 1.5 | m of standing water | [0, inf) | 0.5–2.5 | - | placeholder | rootstock: the deepest water a runner lays dormant rootstock under on the lake bed, where no shoot can stand |
 | `flora.siphonreed.hop` | 6 | reference voxels (0.25 m) | [0, inf) | yes | D | placeholder | dispersal radius / wind kernel scale |
 | `flora.siphonreed.clonal_share` | 0.7 | fraction of packages | [0, 1] | 0–1 | C | tuned | runner/rhizome share |
 | `flora.siphonreed.spore_tries` | 8 | tries | [1, inf) | yes | C | tuned | a spore package's landing attempts |
@@ -1998,8 +2016,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.burr_retention_shape` | 1.0 | - | (0, inf) | 0.3–2 | - | placeholder | burrs: Weibull shape k of the retention curve (1 exponential, < 1 a falling detachment rate) |
 | `flora.siphonreed.cure_water` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–0.5 | - | placeholder | curing: the root box counts as dry below this |
 | `flora.siphonreed.cure_after_s` | 0.0 | s (0 = never cures) | [0, inf) | 0–7200 | - | placeholder | curing: dry this long, the stand drops its foliage and goes dormant |
-| `flora.siphonreed.cure_shed` | 0.0 | fraction of foliage | [0, 1] | 0–1 | - | placeholder | curing: share of the foliage dropped to the litter at once |
-| `flora.siphonreed.cure_upkeep` | 1.0 | fraction of maintenance | [0, 1] | 0–1 | - | placeholder | curing: a dormant stand's maintenance against its waking rate |
+| `flora.siphonreed.cure_shed` | 1.0 | fraction of foliage | [0, 1] | 0–1 | - | placeholder | curing: share of the foliage dropped to the litter at once |
+| `flora.siphonreed.cure_upkeep` | 0.1 | fraction of maintenance | [0, 1] | 0–1 | - | placeholder | curing: a dormant stand's maintenance against its waking rate |
 | `flora.siphonreed.cure_resume_water` | 0.0 | available water | [0, inf) | 0–1 | - | placeholder | curing: a dormant stand wakes and reflushes at and above this |
 | `flora.siphonreed.cure_max_s` | 0.0 | s (0 = no limit) | [0, inf) | 0–86400 | - | placeholder | curing: dormant this long, the drought kills the stand |
 | `flora.siphonreed.cure_cover` | 0.0 | cover ratio (0 = off) | [0, inf) | 0–2 | - | placeholder | curing: below the wake water, a stand whose usable income covers less than this of its upkeep counts as dry |

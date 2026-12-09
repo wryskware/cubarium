@@ -84,6 +84,7 @@ fn drink() -> Drink {
         saturated: 0.0,
         darkness: 0.0,
         available: 1.0,
+        out_of_band: false,
     }
 }
 
