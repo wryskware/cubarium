@@ -127,7 +127,19 @@
  "drawn": "3",
  "underwear": "68677d",
  "clothes": {
-  "about": "The colours of the clothes every colonist wears (the cartographer's shirt, trousers and coat: art/gen/tools/colonist-fit/lib/design.py PALETTE, which its make.py checks against this list). They keep their colour in every tone, so no skin key may share a game palette bin with one.",
-  "colours": ["e3bb93", "5f4740", "76584d", "2b6f70", "f2d0a6"]
+  "about": "The colours of the clothes every colonist wears (the cartographer's shirt, trousers, coat and boots: art/gen/tools/colonist-fit/lib/design.py PALETTE, which its make.py checks against this list). They keep their colour in every tone, so no skin key may share a game palette bin with one.",
+  "colours": [
+   "e3bb93",
+   "5f4740",
+   "76584d",
+   "2b6f70",
+   "f2d0a6",
+   "4a2c3e",
+   "3a2230",
+   "d9692e",
+   "ebc596",
+   "553d45",
+   "9a4524"
+  ]
  }
 }

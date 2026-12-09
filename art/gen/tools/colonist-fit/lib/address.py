@@ -3,8 +3,13 @@
 A skin voxel's address is (bone, how far along that bone, which way round it from the skeleton's forward). `t` is
 the distance along the bone's axis from its joint as a fraction of the bone's length; `theta` the angle round the
 axis, 0 at the skeleton's forward (x, or up for a bone that points forward), positive toward the wearer's right.
-A bone's axis runs from its joint to its child's (the hand's to its hold socket; the head straight up; the foot
-straight forward), so the same address is the same spot of the person on every build and height.
+A bone's axis runs from its joint to its child's (the hand's to its hold socket; the head straight up; the shin to the
+physical ankle; the foot straight forward along its middle, from under the ankle to its toe), so the same address is the same spot of
+the person on every build and height. The physical ankle is the point the walk turns the foot about (colonist-body
+lib/rig.py: under the foot's joint, ANKLE_Y cells over the ground on every build): the skeletons' foot joints stand at
+different heights (the man's 37 cells up, the woman's 26) over feet of one height, so a shin's or a foot's address
+taken from those joints would not be the same spot of the foot on both (BOOTS). The foot's axis runs through the
+middle of the foot (FOOT_Y up, through its cells' centre across), so its top and its sole lie on opposite sides of it.
 
 Layers: the body's skin grown outward. A cell outside the body is in layer round(d), d its distance to the nearest
 body cell (Euclidean, centre to centre), that body cell its skin voxel; layer 1 holds the face and edge neighbours.
@@ -15,19 +20,36 @@ import numpy as np
 from scipy import ndimage
 
 LAYERS = 12
+ANKLE_Y = 13.5          # colonist-body lib/rig.py pose(): heel[1], the physical ankle's height in cells at scale 1
+FOOT_Y = 5.0            # the foot's axis: about half the instep's height over the ground, cells at scale 1
 CHILD = {'pelvis': 'spine', 'spine': 'chest', 'chest': 'neck', 'neck': 'head'}
 for _s in 'RL':
     CHILD.update({f'arm.upper.{_s}': f'arm.lower.{_s}', f'arm.lower.{_s}': f'arm.hand.{_s}',
                   f'arm.hand.{_s}': f'hold.{_s}', f'leg.upper.{_s}': f'leg.lower.{_s}', f'leg.lower.{_s}': f'leg.foot.{_s}'})
 
 
-def frames(J, names):
+def ankle(J, names, side, scale=1.0):
+    """The physical ankle of one side (cells): under the foot's joint, ANKLE_Y (times the body's scale) up."""
+    a = np.asarray(J[names.index(f'leg.foot.{side}')], float).copy()
+    a[1] = ANKLE_Y * scale
+    return a
+
+
+def frames(J, names, body=None):
     """Per bone index: (origin, axis u, forward f, side s, length), side = u x f (toward the wearer's right on the
-    trunk, where u is up)."""
+    trunk, where u is up). Given the body, the shins run to the physical ankles and the feet from them forward to
+    their toes (the foot's cells' front); without it (the pelvis's frame alone is wanted) the old joint frames."""
     out = {}
     for i, n in enumerate(names):
         o = np.asarray(J[i], float)
-        if n in CHILD:
+        side = n[-1]
+        if body is not None and n.startswith('leg.lower'):
+            v = ankle(J, names, side, body.scale) - o
+        elif body is not None and n.startswith('leg.foot'):
+            c = np.argwhere(body.bone == i) + body.lo + .5
+            o = np.array([o[0], FOOT_Y * body.scale, c[c[:, 1] < 2 * FOOT_Y * body.scale, 2].mean()])
+            v = np.array([c[:, 0].max() + .5 - o[0], 0., 0])
+        elif n in CHILD:
             v = J[names.index(CHILD[n])] - o
             if n.startswith('arm.hand'):
                 v = v * 2          # the hand's length: its socket is mid-palm
@@ -93,7 +115,7 @@ class Layers:
         self.layer = layer[t]
         self.root = np.stack([near[k][t] for k in range(3)], 1)
         self.bone = body.bone[tuple(self.root.T)]
-        self.fr = frames(body.J, body.names)
+        self.fr = frames(body.J, body.names, body)
         self.t, self.theta = address(body.centres(self.idx), self.bone, self.fr)
         self.shape = body.occ.shape
         self.lo = body.lo

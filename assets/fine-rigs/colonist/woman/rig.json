@@ -8,7 +8,7 @@
   "levels": 6,
   "box_voxels": [
     80,
-    256,
+    257,
     94
   ],
   "bones": [
@@ -223,8 +223,8 @@
   "meshes": [
     {
       "name": "colonist-woman-surface",
-      "vertices": 212275,
-      "triangles": 177788,
+      "vertices": 215086,
+      "triangles": 184580,
       "file": "colonist-woman-surface.bin"
     }
   ],

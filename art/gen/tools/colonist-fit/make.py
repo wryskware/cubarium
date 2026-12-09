@@ -3,7 +3,7 @@ heavy body, stacked, and measured.
 
   python make.py RUN [BODY ...]
 BODY: the bodies to generate onto (TARGETS by default; the man always, as the made-on body). Reads RUN/bodies/<name>.npz (bodies.py). Writes:
-  RUN/pieces/{shirt,trousers,coat}.fvx, palette.json, garments.json   the garments as made on the man (the pieces)
+  RUN/pieces/{shirt,boots,trousers,coat}.fvx, palette.json, garments.json   the garments as made on the man (the pieces)
   RUN/gen/<body>/<garment>.fvx                                       generated onto each body
   RUN/hand/<body>/<garment>.fvx                                      made directly on the woman and the heavy body
   RUN/dressed/<body>-<gen|hand>.npz                                  the garments stacked on the body (for glb.py;
@@ -103,6 +103,7 @@ def main():
         lay_b = lay_m if b is man else A.Layers(b)
         t1 = time.perf_counter()
         gen, info = F.generate(table, b, lay_b)
+        gen = D.on_ground(b, gen)
         t2 = time.perf_counter()
         numbers['times'][name] = dict(grow_s=round(t1 - t0, 2), generate_s=round(t2 - t1, 2), total_s=round(t2 - t0, 2))
         numbers['free_parts'][name] = info

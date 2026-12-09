@@ -2,7 +2,7 @@
 
 The tool that makes the colonists' two base bodies (the man's and the woman's, BODY-ART round 4, accepted by
 Wrysk 2026-12-08) and installs them, dressed, as game rigs: each build's rig is its body wearing the cartographer's
-shirt, trousers and coat, fitted to it by the colonist-fit tool (DRESS-INSTALL, Wrysk's go 2026-12-09, card
+shirt, trousers, coat and boots (the boots: BOOTS, Wrysk's pick 2026-12-09, card 20261209-jzg24 C), fitted to it by the colonist-fit tool (DRESS-INSTALL, Wrysk's go 2026-12-09, card
 20261209-jzg24). `bodies-round-4.md` is round 4's record of what was judged.
 
 ```sh

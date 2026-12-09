@@ -1,12 +1,20 @@
-"""The cartographer's shirt, trousers and coat, made directly on a body the way a person fitting them would: every
+"""The cartographer's shirt, trousers, coat and boots, made directly on a body the way a person fitting them would: every
 edge set in that body's own space (heights from its landmarks, sleeve ends from its elbow joints, the coat's opening
 and the skirt's hang in cells), not from the body address. lib/fit.py lifts what this makes on the man and generates it
 onto other bodies; made here on the woman and the heavy body, it is the hand-fitted reference to compare with.
 
 Colours and shapes are from art/gen/runs/colonist-look-2026-12-07/r4/cartographer-m-*.png (round 4): a cream knit
 shirt, grey-brown trousers with a turned cuff at the ankle, a teal coat to the knee, open at the front, with a cream
-stand-up collar, cream front edges, cream hem band and cream sleeve cuffs. Left out (later packages): the scarf,
-straps, pouches, gloves, boots, goggles and held things, and the coat's shoulder patches.
+stand-up collar, cream front edges, cream hem band and cream sleeve cuffs; and his boots (Wrysk 2026-12-09, card
+20261209-jzg24 C): dark plum, a chunky sole with orange caps at toe and heel, cream lace bars across the vamp, a
+cream band round the ankle, a strap with an orange buckle at the front, an orange-brown top, worn under the trouser
+cuffs. Left out (later packages): the scarf, straps, pouches, gloves, goggles and held things, and the
+coat's shoulder patches.
+
+How the boots meet the ground: the sole is one row of cells under the foot (y = -1), sunk into the ground. The rig and
+its clips are the bare body's (the colonist-body tool's install checks it), so the walk's feet stay planted where they
+were and the colonist stands at the same height; only the sole's bottom row, 3.9 mm, is under the ground's top, and
+it shows when a foot lifts.
 
 A garment is a dict of cell arrays over the body's grid: idx (grid indices), mat (MATERIALS index + 1), tag (lib/fvx.py
 SHELL or FREE + part), bone (the skin voxel's bone for a shell cell, the part's bone for a free one). Shell cells are
@@ -19,14 +27,20 @@ from scipy.spatial import ConvexHull
 import address as A
 import fvx
 
-MATERIALS = ['shirt-knit', 'trousers', 'trousers-cuff', 'coat', 'coat-trim']
+MATERIALS = ['shirt-knit', 'trousers', 'trousers-cuff', 'coat', 'coat-trim',
+             'boot', 'boot-sole', 'boot-orange', 'boot-cream', 'boot-strap', 'boot-top']
 PALETTE = {'shirt-knit': 'e3bb93', 'trousers': '5f4740', 'trousers-cuff': '76584d', 'coat': '2b6f70',
-           'coat-trim': 'f2d0a6'}
+           'coat-trim': 'f2d0a6',
+           'boot': '4a2c3e', 'boot-sole': '3a2230', 'boot-orange': 'd9692e', 'boot-cream': 'ebc596',
+           'boot-strap': '553d45', 'boot-top': '9a4524'}
 M = {n: i + 1 for i, n in enumerate(MATERIALS)}
 # Stacking order (choice 6 A: each garment measured from the skin, the outer one wins).
-STACK = ['shirt', 'trousers', 'coat']
+# The boots go on under the trousers, so the trousers' cuff (5 layers) stands over the boots' top (3).
+STACK = ['shirt', 'boots', 'trousers', 'coat']
 # Thicknesses in layers (one layer one fine voxel, 3.9 mm).
 SHIRT, TROUSERS, CUFF, COAT, COAT_CUFF, SKIRT, COLLAR = 2, 3, 5, 4, 6, 4, 4
+# The boots: 4 layers round the foot (y under BOOT_FOOT_TOP), 3 up the ankle, to 3 rows above the trousers' hem.
+BOOT_FOOT, BOOT_SHAFT, BOOT_FOOT_TOP = 4, 3, 9
 # The free parts: garment, part number, bone, anchor (at the back of the body), girth (where a part that wraps the
 # body measures it: the hips at the hip joints, the neck along its bone), what it scales along its bone by, and whether
 # what it covers (shells on those bones are cut where they would stand out through it: the skirt over the hips and
@@ -124,6 +138,56 @@ def shells(body, layers):
     m = (body_part | arm) & (L <= np.where(acuff, COAT_CUFF, COAT))
     trim = (edge & body_part) | acuff
     out['coat'] = (np.flatnonzero(m), np.where(trim[m], M['coat-trim'], M['coat']).astype(np.uint8))
+    out['boots'] = boots(body, layers, lm, P, bn)
+    return out
+
+
+def boots(body, layers, lm, P, bn):
+    """The boots, a shell over each foot and the ankle up under the trousers' cuff. Heights in rows over the ground
+    (the body's scale): the sole rows 0 to 2 and the one row under the foot, orange at the toe's last 5 cells and the
+    heel's first 4; above it plum, with two cream lace bars 2 cells wide across the vamp in front of the ankle; a cream
+    band at rows 10 and 11, the strap at rows 13 to 16 with an orange buckle 5 cells wide at the front, and the
+    orange-brown top from row 18 (hidden under the cuff above row 21)."""
+    x, y, z = P.T
+    L = layers.layer
+    g = lm['ground']
+    h = (y - .5 - g) / body.scale                    # the cell's row over the ground (0 the row on it)
+    mat = np.zeros(len(P), np.uint8)
+    keep = np.zeros(len(P), bool)
+    for s in 'RL':
+        foot, shin = bn == f'leg.foot.{s}', bn == f'leg.lower.{s}'
+        fc = body.centres(np.argwhere(body.bone == _ix(body, f'leg.foot.{s}')))
+        toe, heel = fc[:, 0].max(), fc[:, 0].min()
+        ank = body.centres(np.argwhere(body.bone == _ix(body, f'leg.lower.{s}')))
+        ank = ank[ank[:, 1] < lm['ankle_hem']]
+        front, zc = ank[:, 0].max(), ank[:, 2].mean()
+        on = (foot | (shin & (y < lm['ankle_hem'] + 3))) & (h >= -1) & \
+             (L <= np.where(h < BOOT_FOOT_TOP, BOOT_FOOT, BOOT_SHAFT))
+        keep |= on
+        rel = (x - heel) / body.scale                # cells from the heel
+        tip = (toe - x) / body.scale                 # cells from the toe
+        m = np.full(len(P), M['boot'], np.uint8)
+        vamp = (x > front + 1) & (h >= 3) & (tip >= 4)
+        m[vamp & np.isin(np.floor((x - front) / body.scale).astype(int), [4, 5, 9, 10])] = M['boot-cream']
+        m[(h >= 10) & (h < 12)] = M['boot-cream']
+        strap = (h >= 13) & (h < 17)
+        m[strap] = M['boot-strap']
+        m[strap & (x > front) & (np.abs(z - zc) <= 2.5 * body.scale)] = M['boot-orange']
+        m[h >= 18] = M['boot-top']
+        sole = h < 3
+        m[sole] = np.where(((tip < 5) | (rel < 4))[sole], M['boot-orange'], M['boot-sole'])
+        mat[on] = m[on]
+    return np.flatnonzero(keep), mat[keep]
+
+
+def on_ground(body, garments):
+    """The garments without any cell under the boots' sole row (one row under the ground): a generated sole follows the
+    made-on body's address and may reach a row or two lower on another foot, deeper into the ground than the sole."""
+    lowest = int(np.floor(body.landmarks['ground'])) - 1 - body.lo[1]
+    out = {}
+    for g, c in garments.items():
+        keep = c['idx'][:, 1] >= lowest
+        out[g] = {k: v[keep] for k, v in c.items()}
     return out
 
 
