@@ -1,7 +1,8 @@
 extends PanelContainer
 ## The inspect panel: one animal's stats and life history from `query("animal", {id})`,
 ## refreshed about once a second, with a plain "died" state once it is gone. The shell
-## highlights and follows the animal while the panel is open.
+## highlights the animal while the panel is open. Follow (or F, CAM-FOLLOW) asks the shell to
+## follow it, or to stop; the button is lit while the camera follows this animal.
 ##
 ## The look is inspect_panel.tscn, laid out in the editor from ui/neon/ (the field guide's
 ## facts, label and value): this script only fills it. Every fact row is in the scene and
@@ -37,6 +38,7 @@ var _note_line: Label
 @onready var _life: VBoxContainer = _stack.get_node("LifeFade/LifeScroll/Life")
 @onready var _life_scroll: ScrollContainer = _stack.get_node("LifeFade/LifeScroll")
 @onready var _close: BaseButton = _stack.get_node("Actions/Close")
+@onready var _follow: BaseButton = _stack.get_node("Actions/Follow")
 
 
 func _ready() -> void:
@@ -58,6 +60,7 @@ func _ready() -> void:
 	label_template.hide()
 	template.hide()
 	_close.pressed.connect(close)
+	_follow.pressed.connect(_on_follow)
 	for c in _life.get_children():
 		if _event_line == null and c.name.begins_with("Event"):
 			_event_line = c.duplicate()
@@ -85,7 +88,23 @@ func open(id: int) -> void:
 	_since = 0.0
 	refresh()
 	_life_scroll.scroll_vertical = 0
+	set_following(false)
 	_close.grab_focus()
+
+
+## Light Follow while the camera follows this animal (the shell keeps it in step).
+func set_following(on: bool) -> void:
+	if _follow.button_pressed != on:
+		_follow.set_pressed_no_signal(on)
+
+
+func is_following() -> bool:
+	return _follow.button_pressed
+
+
+func _on_follow() -> void:
+	if shell != null:
+		shell.toggle_follow()
 
 
 ## In the colony HUD the panel is a bracket frame under the tools (round 5 option F: "the
