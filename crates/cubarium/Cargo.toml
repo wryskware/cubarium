@@ -64,7 +64,6 @@ required-features = ["rtx"]
 
 [[example]]
 name = "drone_capture"
-path = "../../art/drone/capture.rs"
 
 [[example]]
 name = "warm_exit_probe"
