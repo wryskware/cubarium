@@ -17,6 +17,10 @@
 //! `rows`: one row per `row_s` simulated seconds: time, world day, whether the dry season
 //! holds, the rain that fell over the row (mm over the footprint), the mode at the row's end,
 //! the moisture `M`, the cloud cover, the season's warmth and the natural hazards' multiplier.
+//! RAIN-SPELLS adds the sky's budget: what the sky holds (`sky_mm`, vapour and cloud over the
+//! footprint), what it holds at saturation (`cap_mm`, at the mean temperature plus the season's
+//! warmth: `M = sky_mm / cap_mm`), the cumulative evaporation and transpiration into it
+//! (`evap_mm`, `transp_mm`), the running event's cause, and the rain falling in R0 (`rain_r0`, events and the cloud's own).
 //! `spells`: one row per rain spell (any rain falling, events or the cloud's own): start and
 //! end in seconds, the heaviest mode, the rain in mm, and whether a hazard event ran in it.
 //! `climate.KEY=VALUE` sets one `[world.climate]` key over the file's (`climate.shower.rate_r0=1`).
@@ -106,7 +110,12 @@ fn main() -> anyhow::Result<()> {
 
     let mut rows = std::io::BufWriter::new(std::fs::File::create(&rows_path)?);
     let mut spells = std::io::BufWriter::new(std::fs::File::create(&spells_path)?);
-    writeln!(rows, "t_s,day,in_dry,rain_mm,mode,moisture,rh,cloud_cover,season_c,temp_c,hazard_scale")?;
+    writeln!(
+        rows,
+        "t_s,day,in_dry,rain_mm,mode,moisture,rh,cloud_cover,season_c,temp_c,hazard_scale,\
+         sky_mm,cap_mm,evap_mm,transp_mm,cause,rain_r0"
+    )?;
+    let mm = |m3: f64| m3 / footprint_m2 * 1000.0;
     writeln!(spells, "start_s,end_s,peak_mode,rain_mm,event")?;
 
     let ticks = (days * day_s / DT).round() as u64;
@@ -150,9 +159,12 @@ fn main() -> anyhow::Result<()> {
             let now = fell(&w);
             let v = w.view();
             let c = &w.config().climate;
+            let view = w.view();
+            let cap = c.capacity_m3(view.ledger.expected_total(), c.temperature_c + w.weather().season_c());
+            let event = w.weather().event();
             writeln!(
                 rows,
-                "{:.1},{:.4},{},{:.5},{:?},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4}",
+                "{:.1},{:.4},{},{:.5},{:?},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.3},{:.3},{},{:.3}",
                 tick as f64 * DT,
                 tick as f64 * DT / day_s,
                 u8::from(w.in_dry_season()),
@@ -164,6 +176,12 @@ fn main() -> anyhow::Result<()> {
                 w.weather().season_c(),
                 w.weather().temperature_c(),
                 c.rain_scale(&w.config().day, w.config().seed, tick),
+                mm(view.atmosphere_m3 + view.cloud_m3),
+                mm(cap),
+                mm(view.ledger.evaporation_out),
+                mm(view.ledger.transpiration_out),
+                event.map_or("-".to_string(), |e| format!("{:?}", e.cause)),
+                f64::from(v.weather.rain_m_per_s) / cfg.rain_m_per_s.max(1e-12),
             )?;
             row_start = now;
         }
