@@ -1816,6 +1816,10 @@ pub struct Spell {
     pub drawn: u64,
     /// What the spell is raining now, multiples of [`crate::Config::rain_m_per_s`].
     pub rate_r0: f64,
+    /// What had come into the sky by the last tick ([`crate::Ledger::atmosphere_in`]), cubic
+    /// metres: the next tick's difference is the sky's inflow, which a rainy day rains on top
+    /// of its share of the store. `None` before the machine has seen a tick.
+    pub sky_in_m3: Option<f64>,
 }
 
 impl Spell {
@@ -2251,6 +2255,14 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     // The natural start's draw cadence ([`Climate::rain_draw_s`]), at least one tick.
     let draw_ticks = crate::ticks_at_least_one(c.rain_draw_s);
 
+    // What came into the sky over the last tick, m³/s (evaporation, transpiration): a rainy
+    // day rains it on top of its share of the store.
+    let sky_in = w.ledger.atmosphere_in;
+    let inflow = match w.weather.spell.sky_in_m3 {
+        Some(last) if sky_in >= last => (sky_in - last) / DT,
+        _ => 0.0,
+    };
+
     // A spell lasts its drawn length ([`spell_machine`]); every other event its mode's longest.
     if let Some(e) = w.weather.event
         && e.cause != Cause::Spell
@@ -2298,8 +2310,11 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     // The running event's rate and the mode it falls as now: a spell's follow the sky's water
     // and its phase; any other event's are its mode's.
     let event = w.weather.event;
+    if c.spells {
+        w.weather.spell.sky_in_m3 = Some(sky_in);
+    }
     let (event_r0, event_mode) = match event {
-        Some(e) if e.cause == Cause::Spell => spell_rain(w, c),
+        Some(e) if e.cause == Cause::Spell => spell_rain(w, c, inflow),
         Some(e) => (c.mode(e.mode).map_or(0.0, |m| m.rate_r0), e.mode),
         None => (0.0, RainMode::Clear),
     };
@@ -2449,6 +2464,7 @@ fn fair_from(w: &mut World, c: &Climate, from: u64) {
         hard_to: from,
         drawn: n + 1,
         rate_r0: 0.0,
+        sky_in_m3: w.weather.spell.sky_in_m3,
     };
 }
 
@@ -2513,15 +2529,17 @@ fn start_spell(w: &mut World, c: &Climate, plan: SpellPlan) {
     let hard_to = at(plan.build_h + plan.rain_h).max(hard_from + 1);
     let end_tick = at(plan.build_h + plan.rain_h + plan.clear_h).max(hard_to);
     let drawn = w.weather.spell.drawn + 1;
-    w.weather.spell = Spell { kind: plan.kind, start_tick: tick, end_tick, hard_from, hard_to, drawn, rate_r0: 0.0 };
+    let sky_in_m3 = w.weather.spell.sky_in_m3;
+    w.weather.spell = Spell { kind: plan.kind, start_tick: tick, end_tick, hard_from, hard_to, drawn, rate_r0: 0.0, sky_in_m3 };
     start(w, c, plan.mode, Cause::Spell);
 }
 
 /// What the running spell rains now, R₀, and the mode it falls as: a rainy day at the rate
-/// the sky's water above [`Climate::spell_floor_m`] lasts the rest of it, held to its range; a
-/// storm front nothing over its build-up, the downpour's rate over its hard rain and
-/// [`Climate::spell_storm_tail_r0`] over its clearing. Nothing once the sky is at the floor.
-fn spell_rain(w: &World, c: &Climate) -> (f64, RainMode) {
+/// the sky's water above [`Climate::spell_floor_m`] lasts the rest of it plus what comes into
+/// the sky (`inflow_m3_s`, so the store runs down evenly to the floor at the spell's end), held
+/// to its range; a storm front nothing over its build-up, the downpour's rate over its hard rain
+/// and [`Climate::spell_storm_tail_r0`] over its clearing. Nothing once the sky is at the floor.
+fn spell_rain(w: &World, c: &Climate, inflow_m3_s: f64) -> (f64, RainMode) {
     let tick = w.tick;
     let s = w.weather.spell;
     let r0 = w.config.rain_m_per_s;
@@ -2534,7 +2552,7 @@ fn spell_rain(w: &World, c: &Climate) -> (f64, RainMode) {
         SpellKind::RainyDay => {
             let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
             let left_s = (s.end_tick.saturating_sub(tick).max(1)) as f64 * DT;
-            let lasts = if footprint > 0.0 { above / left_s / footprint / r0 } else { 0.0 };
+            let lasts = if footprint > 0.0 { (above / left_s + inflow_m3_s.max(0.0)) / footprint / r0 } else { 0.0 };
             let (lo, hi) = (c.spell_rainy_r0_min.max(0.0), c.spell_rainy_r0_max.max(0.0));
             (lasts.clamp(lo.min(hi), hi), RainMode::Shower)
         }

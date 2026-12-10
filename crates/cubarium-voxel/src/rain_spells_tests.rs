@@ -152,6 +152,17 @@ fn a_rainy_day_rains_what_the_sky_lasts_it_within_its_range() {
     assert_eq!(w.weather().mode(), RainMode::Shower);
     let v = w.view().weather;
     assert!((f64::from(v.rain_m_per_s) - rate * r0).abs() < 1e-9 * r0.max(1.0), "the drawn rate is the spell's");
+    // What comes into the sky falls on top: the store's share plus the inflow. (The ledger's
+    // inflow term is bumped by hand: the rate reads it, nothing else of the water here does.)
+    let mut w = w;
+    let inflow_m3_s = 0.1 * r0 * footprint(&w);
+    w.step_with(1);
+    let left_s = (w.weather().spell().end_tick - w.tick) as f64 * DT;
+    let share = (w.atmosphere_m3 - floor_m3(&w)) / left_s / footprint(&w) / r0;
+    w.ledger.atmosphere_in += inflow_m3_s * DT;
+    w.step_with(1);
+    let rate = w.weather().spell().rate_r0;
+    assert!((rate - (share + 0.1)).abs() < 2e-3, "rains {rate} R0: the store's {share} and the inflow's 0.1");
     // A full sky: held to the most.
     let (lasts, rate, _) = rate_now(50.0);
     assert!(lasts > c.spell_rainy_r0_max && (rate - c.spell_rainy_r0_max).abs() < 1e-12, "{rate} R0");
