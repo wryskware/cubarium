@@ -2566,7 +2566,8 @@ fn start_spell(w: &mut World, c: &Climate, plan: SpellPlan) {
 /// the sky's water above [`Climate::spell_floor_m`] lasts the rest of it plus what comes into
 /// the sky (`inflow_m3_s`, so the store runs down evenly to the floor at the spell's end), held
 /// to its range; a storm front nothing over its build-up, the downpour's rate over its hard rain
-/// and [`Climate::spell_storm_tail_r0`] over its clearing. Nothing once the sky is at the floor.
+/// and [`Climate::spell_storm_tail_r0`] over its clearing. Never more in a tick than the sky holds above the floor:
+/// at the floor it rains what comes into the sky.
 fn spell_rain(w: &World, c: &Climate, inflow_m3_s: f64) -> (f64, RainMode) {
     let tick = w.tick;
     let s = w.weather.spell;
@@ -2575,19 +2576,27 @@ fn spell_rain(w: &World, c: &Climate, inflow_m3_s: f64) -> (f64, RainMode) {
     if !(r0 > 0.0) || !(above > 0.0) {
         return (0.0, RainMode::Clear);
     }
-    match s.kind {
+    let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
+    if !(footprint > 0.0) {
+        return (0.0, RainMode::Clear);
+    }
+    // Never more than the sky holds above the floor this tick: a spell that reaches the floor
+    // goes on raining what comes into the sky, a steady light rain, rather than a rate that
+    // overshoots the floor and stops on alternate ticks.
+    let at_most = above / DT / footprint / r0;
+    let (rate, mode) = match s.kind {
         SpellKind::Fair => (0.0, RainMode::Clear),
         SpellKind::RainyDay => {
-            let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
             let left_s = (s.end_tick.saturating_sub(tick).max(1)) as f64 * DT;
-            let lasts = if footprint > 0.0 { (above / left_s + inflow_m3_s.max(0.0)) / footprint / r0 } else { 0.0 };
+            let lasts = (above / left_s + inflow_m3_s.max(0.0)) / footprint / r0;
             let (lo, hi) = (c.spell_rainy_r0_min.max(0.0), c.spell_rainy_r0_max.max(0.0));
             (lasts.clamp(lo.min(hi), hi), RainMode::Shower)
         }
         SpellKind::StormFront if tick < s.hard_from => (0.0, RainMode::Clear),
         SpellKind::StormFront if tick < s.hard_to => (c.downpour.rate_r0.max(0.0), RainMode::Downpour),
         SpellKind::StormFront => (c.spell_storm_tail_r0.max(0.0), RainMode::Shower),
-    }
+    };
+    (rate.min(at_most), mode)
 }
 
 /// How hard the running event rains, R₀: a spell's rate now, any other event's mode's.

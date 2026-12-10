@@ -166,13 +166,25 @@ fn a_rainy_day_rains_what_the_sky_lasts_it_within_its_range() {
     // A full sky: held to the most.
     let (lasts, rate, _) = rate_now(50.0);
     assert!(lasts > c.spell_rainy_r0_max && (rate - c.spell_rainy_r0_max).abs() < 1e-12, "{rate} R0");
-    // A sky just above the floor: held to the least.
+    // A sky a little over the floor: held to the least while one tick of it is there.
     let mut w = spell_world(c, 1.0, r0);
     w.step_with(1);
-    w.atmosphere_m3 = floor_m3(&w) + 1e-9;
+    let tick_at_least = c.spell_rainy_r0_min * r0 * footprint(&w) * DT;
+    w.atmosphere_m3 = floor_m3(&w) + 3.0 * tick_at_least;
     start_spell(&mut w, &c, plan);
     w.step_with(1);
     assert!((w.weather().spell().rate_r0 - c.spell_rainy_r0_min).abs() < 1e-12);
+    // A sky just over the floor: no more than it holds above the floor, so the rain never takes
+    // it under the floor (and then stops on alternate ticks).
+    let mut w = spell_world(c, 1.0, r0);
+    w.step_with(1);
+    let surplus = 0.25 * tick_at_least;
+    w.atmosphere_m3 = floor_m3(&w) + surplus;
+    start_spell(&mut w, &c, plan);
+    w.step_with(1);
+    let expect = surplus / DT / footprint(&w) / r0;
+    assert!((w.weather().spell().rate_r0 - expect).abs() < 1e-9 * expect, "rains {} R0, the surplus allows {expect}", w.weather().spell().rate_r0);
+    assert!(w.atmosphere_m3 >= floor_m3(&w) - 1e-12, "not under the floor");
     // At the floor: nothing falls, the spell runs on under its overcast.
     let mut w = spell_world(c, 1.0, r0);
     w.step_with(1);
