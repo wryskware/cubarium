@@ -64,7 +64,7 @@ const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## kept under it for the notices.
 const COLONY_EDGE := 24.0
 const COLONY_INSPECT_LEFT := 24.0
-const COLONY_INSPECT_W := 440.0
+const COLONY_INSPECT_W := 470.0
 const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
