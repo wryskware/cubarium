@@ -3073,3 +3073,7 @@ mod weather_timing_indep_tests;
 #[cfg(test)]
 #[path = "rain_spells_tests.rs"]
 mod rain_spells_tests;
+
+#[cfg(test)]
+#[path = "rain_spells_indep_tests.rs"]
+mod rain_spells_indep_tests;
