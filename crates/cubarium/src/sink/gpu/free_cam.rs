@@ -4014,6 +4014,11 @@ mod cloud_voxels_config_tests;
 #[path = "free_cam_drone_indep_tests.rs"]
 mod drone_indep_tests;
 
+/// CAM-POSE-TESTS: a loaded world opens where its save left the camera (independent pass).
+#[cfg(test)]
+#[path = "free_cam_pose_indep_tests.rs"]
+mod pose_indep_tests;
+
 /// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
 #[cfg(test)]
 mod orbit_pose_tests {
