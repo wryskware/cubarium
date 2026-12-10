@@ -166,7 +166,7 @@ body.shot .caret{animation:none}
 .oled.e2{--edge:drop-shadow(1px 0 0 #010208) drop-shadow(-1px 0 0 #010208) drop-shadow(0 1px 0 #010208) drop-shadow(0 -1px 0 #010208) drop-shadow(1px 0 0 #010208) drop-shadow(-1px 0 0 #010208) drop-shadow(0 1px 0 #010208) drop-shadow(0 -1px 0 #010208)}
 .oled.o1 .o,.oled.o3 .o,.oled.o2 .ed{filter:var(--edge)}
 /* O2: each read-out on a plate of true black, square corners, no border */
-.oled.o2 .pl{background:#000;padding:6px 14px}
+.oled.o2 .pl{background:rgba(0,0,0,var(--pa,1));padding:6px 14px}
 /* O1 and O3: Gridlite's letters without its unlit dot field (in the game the field is a separate layer,
    NeonDotField; drawn over the open picture it would be a backing, and the edge turns it into a dark mesh) */
 .oled.o1 .lt,.oled.o3 .lt{--lfv:'wght' 691,'BACK' 1,'RECT' 1,'ELSH' 2.65;font-variation-settings:var(--lfv)}
@@ -218,6 +218,7 @@ body.shot .caret{animation:none}
     <div class="ctl">Look (round 8b) <div class="seg" data-k="look"><button data-v="o1">O1 · Line overlay</button><button data-v="o2">O2 · OLED plates</button><button data-v="o3">O3 · Visor</button><button data-v="oall">O1 O2 O3</button><button data-v="std">Round 8 layouts</button></div></div>
     <div class="ctl">Blue (round 8b) <div class="seg" data-k="blue"><button data-v="p">P · #42C5F8 accent</button><button data-v="d">D · #2F8CFF deeper</button></div></div>
     <div class="ctl">Edge, O1 and O3 (round 8b) <div class="seg" data-k="edge"><button data-v="1">1 px</button><button data-v="2">2 px</button></div></div>
+    <div class="ctl">Plate, O2 (round 8c) <div class="seg" data-k="plate"><button data-v="100">100 %</button><button data-v="85">85 %</button><button data-v="70">70 %</button><button data-v="55">55 %</button><button data-v="40">40 %</button></div></div>
     <div class="ctl">Read-out (round 8b) <div class="seg" data-k="tagx"><button data-v="closed">Closed</button><button data-v="opened">Opened</button></div></div>
     <div class="legend"><b>Round 8b:</b> the drone view as its own OLED blue overlay, none of today's HUD: the heading tape (B's compass), the picked animal's brackets and pinned read-out (T1's), the system mark, the day and time, the key hints on entering and a notice, all in one blue. Opened is the read-out after a second click, grown with four facts. Layout, Target tag and HUD below apply to the round 8 layouts only.</div>
     <div class="ctl">Layout <div class="seg" data-k="lay"><button data-v="a">A · Corner mark</button><button data-v="b">B · System strip</button><button data-v="c">C · Viewfinder</button><button data-v="all">All</button></div></div>
@@ -241,7 +242,7 @@ body.shot .caret{animation:none}
 // ======================================================================================
 // state
 // ======================================================================================
-const st={pg:'drone',look:'oall',lay:'all',state:'busy',tag:'t1',tagx:'closed',blue:'p',edge:'1',hud:'on',pic:'seed',wk:'w1',step:'all'};
+const st={pg:'drone',look:'oall',lay:'all',state:'busy',tag:'t1',tagx:'closed',blue:'p',edge:'1',plate:'100',hud:'on',pic:'seed',wk:'w1',step:'all'};
 const D='·';
 const AI='Juniper';                               // sample
 const FLY={h:'3.2',v:'4.0',hd:'NE',deg:45,step:2,steps:5};   // samples
@@ -391,7 +392,7 @@ function oledScreen(look,state,o={}){
     const facts=tagx==='opened'?`<dl class="ofacts">${OFACTS.map(([k,v])=>`<dt class="lt dm">${k}</dt><dd>${v}</dd>`).join('')}</dl>`:'';
     h+=`<div class="o ofr pl otag" style="left:0;top:0;visibility:hidden"><span class="nm">${oSp(P.sp)}</span><span class="ol">${P.line}</span>${facts}</div><div class="o otgl ${e}" style="display:none"></div>`;
   }
-  return `<div class="screen neon oled ${look} b${blue} e${o.edge||st.edge}">${h}</div>`;
+  return `<div class="screen neon oled ${look} b${blue} e${o.edge||st.edge}" style="--pa:${(o.plate||st.plate)/100}">${h}</div>`;
 }
 // after layout: centre the tape and the hints, stack the hints 24 px above the tape, then place the tag
 // beside the brackets (right first, then left), its top level with theirs or moved down until it keeps 24 px
@@ -611,6 +612,7 @@ const SHOTS={
     return `<div class="sheet" style="grid-template-columns:repeat(2,${w}px)">${[['t1','T1 · pinned tag'],['t2','T2 · as today (the animal panel)']].map(([t,l])=>tile(`${l} · layout A, busy, 1:1`,cropTo(droneScreen('a','busy',{tag:t}),x,y),w,h)).join('')}</div>`;},
   wsheet:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${[1,2,3,4].map(s=>tile(`${st.wk==='w1'?'W1 · over the world':'W2 · boot screen'} · step ${s}: ${WSTEP[s]}`,wakeScreen(st.wk,STEP[s]))).join('')}</div>`,
   oled:()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${['o1','o2','o3'].map(k=>tile(oBand(k),oledScreen(k,st.state))).join('')}</div>`,
+  oplate:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${['85','70','55','40'].map(p=>tile(`O2 · OLED plates · the black at ${p} % · ${PIC[st.pic].sp.toLowerCase()} · read-out ${st.tagx}`,oledScreen('o2','busy',{plate:p}))).join('')}</div>`,
   oone:()=>`<div class="sheet" style="gap:0">${oledScreen(['o1','o2','o3'].includes(st.look)?st.look:'o1',st.state)}</div>`,
   otags:()=>{const [x,y,w,h]=OTCROP;
     return `<div class="sheet" style="grid-template-columns:repeat(3,${w}px)">${['o1','o2','o3'].map(k=>tile(`${OLOOK[k][0]} · opened · ${st.blue.toUpperCase()}`,cropTo(oledScreen(k,'busy',{tagx:'opened'}),x,y),w,h)).join('')}</div>`;},

@@ -188,3 +188,11 @@ and the panel's facts; the clock (day 6, 18:56), the log line, the notice and th
   under the HUD), and white brackets read weakly over the bright cyan ground.
 - C's corner brackets and centre mark use the dim frames' cyan and are faint over bright sky; the dim frames'
   brackets are faint there too, as round 6 noted.
+
+## Round 8c (2026-12-10): see-through plates
+
+Wrysk on O1, O2, O3: "something between 1 and 2. like 2 but maybe some transparency?" So O2's plates, with the
+black let through. The Plate switch sets the black's opacity (100, 85, 70, 55, 40 %); nothing else changes.
+`#shot=oplate&pic=seed|loft&tagx=closed|opened` puts 85, 70, 55 and 40 % on one sheet (3852 × 2260). Pictures:
+`art/gen/runs/ui-round8-2026-12-09/oled-plate-seedporter.png` and `oled-plate-loftstrider.png` (read-out opened).
+Seen: over the bright loftstrider ground the dim labels start to fade at 55 % and are hard to read at 40 %.
