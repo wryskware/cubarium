@@ -167,6 +167,9 @@ fn scene(seed: u64) -> (World, Flora, Vec<Site>) {
     }
     let mut fc = FloraConfig { step_every: 10, plant_slices: 5, plant_slice_tile: 4, ..FloraConfig::default() };
     fc.lanternberry.fruit_per_s = 1e-3;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    fc.lanternberry.fruit_dry_water = 0.0;
+    fc.lanternberry.fruit_wet_water = 0.0;
     fc.lanternberry.fruit_cap = 2e-3;
     fc.lanternberry.fruit_drop_s = 1e9;
     fc.lanternberry.flower_s = 0.0;

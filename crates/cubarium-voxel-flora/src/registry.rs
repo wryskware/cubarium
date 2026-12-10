@@ -235,6 +235,10 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
             .search(0.0, 7200.0).prov("decision"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
+        r("fruit_dry_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set")
+            .search(0.0, 0.4).prov("ECO-REBALANCE working default"),
+        r("fruit_wet_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this")
+            .search(0.3, 0.8).prov("ECO-REBALANCE working default"),
         r("pollination_floor", "fraction of a full crop", fraction, "FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets")
             .search(0.0, 0.5).prov("decision"),
         r("pollination_visits", "visits", nonneg, "FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit")
@@ -397,6 +401,10 @@ fn vine_rows() -> Vec<Row> {
             .scale(area).evolve().log().grade("C"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
+        r("fruit_dry_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a vine sets none of its part of a bunch when its water (mean over its faces of root box or wall, the wetter) is at or below this (a ramp to fruit_wet_water); both 0: water never limits the set")
+            .search(0.0, 0.4).prov("ECO-REBALANCE working default"),
+        r("fruit_wet_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a vine sets its full part of a bunch when its water is at or above this")
+            .search(0.3, 0.8).prov("ECO-REBALANCE working default"),
         r("pollination_floor", "fraction of a full bunch", Range::fraction(), "FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets")
             .search(0.0, 0.5).prov("decision"),
         r("pollination_visits", "visits", nonneg, "FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit")

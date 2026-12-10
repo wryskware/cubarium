@@ -38,6 +38,10 @@ fn config() -> FloraConfig {
     sc.pollination_floor = 1.0;
     // Fruit at par (the code default the fixture was written on; the shipped bloomcrown's is 2).
     sc.fruit_cost = 1.0;
+    // The ticks read no root box (`Drink::default()`, a dry one): water never limits the set
+    // (FRUIT-RAIN off).
+    sc.fruit_dry_water = 0.0;
+    sc.fruit_wet_water = 0.0;
     c
 }
 

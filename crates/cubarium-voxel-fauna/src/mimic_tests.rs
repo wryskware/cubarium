@@ -816,6 +816,9 @@ fn catching_enabled_seedporter_still_eats_lanternberry_fruit() {
     let mut world = noon(506);
     let mut fc = FloraConfig::default();
     fc.lanternberry.fruit_per_s = 0.001;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    fc.lanternberry.fruit_dry_water = 0.0;
+    fc.lanternberry.fruit_wet_water = 0.0;
     fc.lanternberry.fruit_cap = 0.02;
     fc.lanternberry.fruit_drop_s = 1e9;
     fc.lanternberry.propagule_rate = 0.0;

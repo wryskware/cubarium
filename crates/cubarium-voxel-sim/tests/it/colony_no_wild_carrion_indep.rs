@@ -213,6 +213,10 @@ fn a_hungry_colonist_picks_fruit_by_its_own_rules() {
     l.fruit_mineral_fraction = 0.01;
     l.propagule_rate = 0.0;
     l.transpiration_m_per_s = 0.0;
+    // Its root box reads dry here (moisture 0) and water is not this test's question: water
+    // never limits the set (FRUIT-RAIN off).
+    l.fruit_dry_water = 0.0;
+    l.fruit_wet_water = 0.0;
     let mut flora = Flora::new(c);
     let (sx, sz) = (AT.0 + 1, AT.1);
     let wood = flora.config().lanternberry.wood_max;

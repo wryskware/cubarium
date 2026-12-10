@@ -845,7 +845,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1320 rows)
+**`flora.*`** (1340 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -932,6 +932,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.bloomcrown.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.bloomcrown.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.bloomcrown.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.bloomcrown.pollination_floor` | 0.2 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.bloomcrown.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.bloomcrown.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1066,6 +1068,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.umbrellafrond.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.umbrellafrond.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.umbrellafrond.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.umbrellafrond.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.umbrellafrond.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.umbrellafrond.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.umbrellafrond.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1200,6 +1204,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.springturf.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.springturf.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.springturf.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.springturf.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.springturf.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.springturf.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.springturf.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1334,6 +1340,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.stonecushion.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.stonecushion.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.stonecushion.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.stonecushion.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.stonecushion.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.stonecushion.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.stonecushion.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1468,6 +1476,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.velvetpad.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.velvetpad.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.velvetpad.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.velvetpad.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.velvetpad.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.velvetpad.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.velvetpad.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1602,6 +1612,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.glowcap.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.glowcap.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.glowcap.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.glowcap.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.glowcap.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.glowcap.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.glowcap.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1736,6 +1748,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.vaulttree.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.vaulttree.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.vaulttree.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.vaulttree.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.vaulttree.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.vaulttree.fruit_mineral_fraction` | 0.04 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1870,6 +1884,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.lanternberry.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.lanternberry.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.lanternberry.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.lanternberry.pollination_floor` | 0.1 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.lanternberry.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.lanternberry.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -2004,6 +2020,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.siphonreed.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.siphonreed.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.siphonreed.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.siphonreed.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.siphonreed.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.siphonreed.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.siphonreed.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -2093,6 +2111,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.bunch_handful` | 3.0 | ordinary bites | [0, inf) | 1–6 | - | placeholder | FRUIT-BUNCH: an eater's bite at a vine bunch is this many of its ordinary fruit bites (within its gut's room and the bunch's stock) |
 | `flora.latticevine.fruit_per_face_s` | 0.00000703125 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
+| `flora.latticevine.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a vine sets none of its part of a bunch when its water (mean over its faces of root box or wall, the wetter) is at or below this (a ramp to fruit_wet_water); both 0: water never limits the set |
+| `flora.latticevine.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a vine sets its full part of a bunch when its water is at or above this |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |
 | `flora.latticevine.pollination_visits` | 1.0 | visits | [0, inf) | 0–4 | - | decision | FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit |
 | `flora.latticevine.energy_density` | 1.0 | energy per org-unit | [0, inf) |  | D | placeholder | vine tissue energy |
