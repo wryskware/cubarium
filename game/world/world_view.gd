@@ -79,6 +79,7 @@ extends Control
 signal animal_hovered(id: int)
 signal animal_clicked(id: int)
 ## Free camera only: the voxel under a click (−1s for sky).
+signal drone_changed(on: bool)
 signal cell_clicked(cell: Vector3i)
 
 ## The presentation config (lighting tier, `[light]`, haze, `px_per_voxel`), relative to the
@@ -248,7 +249,11 @@ var frame_free := false
 ## it from the Settings page's Fixed Camera.
 var camera_locked := false
 ## DRONE: whether the free camera is flown like a drone ([constant DRONE_KEY]).
-var drone := false
+var drone := false:
+	set(on):
+		if drone != on:
+			drone = on
+			drone_changed.emit(on)
 var drone_speed := DRONE_SPEED_START
 ## DRONE-FEEL: the eye's eased velocity (voxels a second: right, up, forward) and how long a move
 ## key has been held (the hold ramp; 0 when none is).
@@ -1966,7 +1971,7 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		_mouse = event.position
-	if tool != null and tool.tool_input(event):
+	if not drone and tool != null and tool.tool_input(event):
 		accept_event()
 		return
 	if free_camera and renderer != null:
@@ -2314,7 +2319,7 @@ func _input_allowed() -> bool:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (_input_allowed() and event is InputEventKey and event.pressed and not event.echo):
 		return
-	if tool != null and tool.tool_key(event):
+	if not drone and tool != null and tool.tool_key(event):
 		get_viewport().set_input_as_handled()
 		return
 	if event.physical_keycode == KEY_HOME:

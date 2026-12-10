@@ -138,6 +138,7 @@ var tabbed_from_menu := false
 var inspect
 var dialog
 var notices
+var standard_notices := Control.new()
 var tooltip: PanelContainer
 var tooltip_label: Label
 var busy_panel: PanelContainer
@@ -155,6 +156,8 @@ var paused_label: Control
 ## TOP-BAR: the top bar (ui/top_bar.gd): the day, the time and the speed buttons, on screen
 ## whenever a world is shown and nothing full-screen covers it (`_sync_top_bar`).
 var top_bar
+var standard_hud := Control.new()
+var drone_screen := preload("res://ui/drone_screen.gd").new()
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
 var colony
@@ -397,27 +400,35 @@ func _build_ui() -> void:
 
 	# The neon screens (ui/*.tscn) carry ui/neon/neon_theme.tres themselves; the picker,
 	# Settings and the dev metrics keep the dev theme above.
+	standard_hud.name = "StandardHUD"
+	standard_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_hud)
+	standard_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	paused_label = PausedBadge.instantiate()
 	paused_label.visible = false
-	ui.add_child(paused_label)
+	standard_hud.add_child(paused_label)
 
 	# Under every panel and screen: the colony HUD (off until colony mode).
 	colony = ColonyHudScene.instantiate()
-	ui.add_child(colony)
+	standard_hud.add_child(colony)
 	colony.setup(session, world_view)
 
 	# TOP-BAR: over the HUD (whose rail sits under it), under every panel and screen.
 	top_bar = TopBarScene.instantiate()
 	top_bar.visible = false
-	ui.add_child(top_bar)
+	standard_hud.add_child(top_bar)
 	top_bar.setup(session, self)
 	colony.set_top_bar(top_bar)
 
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
-	ui.add_child(inspect)
+	standard_hud.add_child(inspect)
 	colony.avoid(inspect)
+	drone_screen.shell = self
+	ui.add_child(drone_screen)
+	if world_view.has_signal("drone_changed"):
+		world_view.drone_changed.connect(_on_drone_changed)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -505,7 +516,10 @@ func _build_ui() -> void:
 
 	notices = Notices.instantiate()
 	notices.shell = self
-	ui.add_child(notices)
+	standard_notices.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_notices)
+	standard_notices.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	standard_notices.add_child(notices)
 	get_viewport().size_changed.connect(_fit_ui)
 	_fit_ui()
 
@@ -746,7 +760,10 @@ func back_one(start := false) -> bool:
 	if editor_mode:
 		leave_map_editor()
 		return true
-	if not overlay_open() and colony.escape():
+	if drone_screen.visible and drone_screen.selected >= 0 and not start:
+		drone_screen.pick(-1)
+		return true
+	if standard_hud.visible and not overlay_open() and colony.escape():
 		return true
 	if summon_page.visible:
 		close_summon_page()
@@ -764,7 +781,7 @@ func back_one(start := false) -> bool:
 	if tabbed.visible:
 		close_tabbed()
 		return true
-	if inspect.visible and not menu.visible and not start:
+	if inspect.is_visible_in_tree() and not menu.visible and not start:
 		inspect.close()
 		return true
 	if menu.visible and not start and has_world():
@@ -1004,6 +1021,7 @@ func _process(delta: float) -> void:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
 	_sync_top_bar()
+	_sync_drone_visibility()
 	# TOP-BAR: Paused is the top bar's wherever it shows; the badge only where it does not.
 	paused_label.visible = player_paused and not overlay_open() and not top_bar.visible
 	_place_inspect()
@@ -1050,8 +1068,26 @@ func _sync_top_bar() -> void:
 	if want and not top_bar.visible:
 		top_bar.sync()
 	top_bar.visible = want
-	top_bar.view = world_view
 	top_bar.right_inset = DevPanel.WIDTH + DevPanel.EDGE if dev_panel.visible and dev_panel.dock == "right" else 0.0
+
+
+func _on_drone_changed(on: bool) -> void:
+	standard_hud.visible = not on
+	if on:
+		_hover_off()
+		colony.cancel_pointer_gesture()
+		drone_screen.enter()
+		if inspect.visible:
+			drone_screen.pick(inspect.animal_id)
+			world_view.set_highlight(-1)
+	elif inspect.visible and not inspect.dead:
+		world_view.set_highlight(inspect.animal_id)
+	_sync_drone_visibility()
+
+
+func _sync_drone_visibility() -> void:
+	drone_screen.visible = not standard_hud.visible and not overlay_open()
+	standard_notices.visible = not drone_screen.visible
 
 
 # --- Colony mode --------------------------------------------------------------------
@@ -2131,7 +2167,7 @@ func _colony_new_world() -> void:
 
 func _on_hovered(id: int) -> void:
 	_hovered = id
-	if id < 0 or overlay_open():
+	if id < 0 or overlay_open() or not standard_hud.visible:
 		_hover_off()
 		return
 	var q = session.query("animal", {"id": id})
@@ -2152,6 +2188,9 @@ func _on_clicked(id: int) -> void:
 	_click_animal = id
 	if overlay_open():
 		return
+	if drone_screen.visible:
+		drone_screen.pick(id)
+		return
 	if id < 0:
 		inspect.close()
 		return
@@ -2167,7 +2206,7 @@ func _on_clicked(id: int) -> void:
 ## click that picked no animal asks the colony HUD which building is there: a crafting building
 ## (or a store) opens the colony window on it. Animal picking is unchanged.
 func _on_cell_clicked(cell: Vector3i) -> void:
-	if _click_animal >= 0 or overlay_open() or not colony.active:
+	if not standard_hud.visible or _click_animal >= 0 or overlay_open() or not colony.active:
 		return
 	colony.pick_building_at(cell)
 
