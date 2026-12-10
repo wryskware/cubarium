@@ -57,6 +57,7 @@ const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
+const SaveCamera := preload("res://ui/save_camera.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const TopBarScene := preload("res://ui/top_bar.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
@@ -177,6 +178,8 @@ var _free_before := false
 var player_paused := false
 var pending_save := {}
 var pending_load := ""
+## CAM-POSE: the load under way opens at its save's camera pose (the renderer took it).
+var _load_pose := false
 var pending_autosave := ""
 var queued_load := ""
 var pending_thumbnail := {}
@@ -1511,7 +1514,7 @@ func save_slot(name: String) -> String:
 	_save_serial += 1
 	var serial := _save_serial
 	pending_save = {"name": name, "dir": dir, "thumb": null, "backdrop": {}, "home": String(session.home()).get_file(),
-		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0}
+		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0, "camera": _camera_pose()}
 	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
 	# back from the GPU a frame or two later; the save waits for it before it is committed.
 	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
@@ -1565,6 +1568,10 @@ func _load_now(name: String) -> void:
 	load_bar.enter("read", Time.get_ticks_msec())
 	if slots.visible:
 		slots.say("Loading \"%s\"…" % name)
+	# CAM-POSE: the world opens where its save left the camera: handed to the renderer before
+	# the load is sent, so the world's first frame is drawn there. A save without one (or one
+	# that does not read) drops any pose left over and opens framed.
+	_load_pose = _open_at(SaveCamera.read(saves.path_of(name)))
 	session.load_with_home(saves.path_of(name), saves.path_of(saves.home_of(name)))
 
 
@@ -1823,6 +1830,9 @@ func _on_autosave_notice(n: Dictionary) -> void:
 		# them waiting for their own.
 		_autosave_failed(reason, n.get("text", ""))
 		return
+	# CAM-POSE: the running world's autosave keeps the camera as it is now that it is done.
+	if n.get("path", "") == String(session.home()):
+		SaveCamera.write(n["path"], _camera_pose())
 	if DisplayServer.get_name() != "headless" and n.get("path", "") == String(session.home()):
 		pending_thumbnail = {"path": n["path"], "generation": session.status()["generation"]}
 	if reason == "load" and not quit_after_save:
@@ -1862,6 +1872,17 @@ func quit_unsaved() -> void:
 	quit_save_done = false
 	quit_called = true
 	quit_hook.call()
+
+
+## CAM-POSE: the regular camera's pose to keep with a save (world_view.gd `orbit_pose`); {} from
+## a view without it.
+func _camera_pose() -> Dictionary:
+	return world_view.orbit_pose() if world_view.has_method("orbit_pose") else {}
+
+
+## CAM-POSE: the next world installed opens at `pose` ({} drops one); whether the view took it.
+func _open_at(pose: Dictionary) -> bool:
+	return world_view.open_at(pose) if world_view.has_method("open_at") else false
 
 
 ## Whether the view shows a frame a thumbnail can be taken from: never the previous world's
@@ -1947,6 +1968,9 @@ func _save_thumbnail_overdue() -> void:
 ## Put the saved world in its slot, off the app's thread (save_files.gd); the outcome comes to
 ## `_on_file_done`.
 func _commit_save() -> void:
+	# CAM-POSE: the camera as it was when the save was asked, in the save before it is moved
+	# into its slot (no file in the locked view or without the free camera's frames).
+	SaveCamera.write(pending_save["dir"], pending_save.get("camera", {}))
 	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"],
 		pending_save.get("backdrop", {})))
 
@@ -2108,7 +2132,12 @@ func _on_notice(n: Dictionary) -> void:
 			_colony_new_world()
 			inspect.close()
 			close_all()
-			world_view.reset_framing()
+			# CAM-POSE: opening at its save's pose, the renderer frames the new world there.
+			if _load_pose:
+				world_view.reset_framing(true)
+			else:
+				world_view.reset_framing()
+			_load_pose = false
 			set_player_paused(false)
 			_loading_installed()
 			if not DirAccess.dir_exists_absolute(String(session.home())):
@@ -2118,6 +2147,9 @@ func _on_notice(n: Dictionary) -> void:
 		"load_failed":
 			var name := pending_load
 			pending_load = ""
+			if _load_pose:
+				_open_at({})
+			_load_pose = false
 			_close_loading(true)
 			var text := "Couldn't load \"%s\": %s" % [name, n.get("text", "")]
 			notices.add(text, true)
