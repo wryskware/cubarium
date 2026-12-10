@@ -190,7 +190,7 @@ body.shot .caret{animation:none}
 .oflt{display:flex;align-items:center;gap:22px;height:50px}
 .oflt.rest>*{opacity:.55}               /* at rest the tape is dimmer; an O2 plate stays true black */
 /* the picked animal: thin brackets, a joining line, the read-out */
-.otgb{position:absolute;pointer-events:none}
+.otgb,.otgbx{position:absolute;pointer-events:none}
 .otgl{position:absolute;height:2px;background:var(--ob);pointer-events:none}
 .otag{display:flex;flex-direction:column;gap:0}
 .otag .nm{height:38px;display:flex;align-items:center}
@@ -208,6 +208,23 @@ body.shot .caret{animation:none}
 .o1 .okey,.o3 .okey{box-shadow:inset 0 0 0 2px var(--ob)}
 .o2 .okey{font-variation-settings:'wght' 1,'BACK' 900,'RECT' 900,'ELSH' 3;padding:0}   /* a solid inverted block: no seams between its glyphs */
 .onote{font-size:var(--t3)}
+/* ---------- round 8d: the opening as a storyboard, in the picked look (O2, 85 % plates, cyan) ---------- */
+.obt{position:absolute;left:240px;top:250px;width:900px;display:flex;flex-direction:column;gap:8px;color:var(--ob)}
+.obt .sys{min-height:30px}
+.obt .wryo{font-size:var(--t1);line-height:1.45;white-space:normal;margin:22px 0 12px}
+.obt .fl{display:flex;align-items:center;gap:22px}
+.obt .fld{display:inline-flex;align-items:center;height:48px;width:420px;padding:0 14px;box-shadow:inset 0 0 0 2px var(--ob);font-size:var(--t2)}
+.obt .car{display:inline-block;width:12px;height:24px;background:var(--ob);margin-left:4px}
+.obt .go{display:flex;align-items:center;gap:10px;margin-top:22px;font-size:var(--t3)}
+.obt .go.off{opacity:.35}
+.ofx{position:absolute;inset:0;overflow:hidden;background:#000}
+.ofx img{position:absolute;left:0;top:0;width:1920px;height:1080px}
+.ofx .sl{position:absolute;left:0;width:1920px;overflow:hidden}
+.ofx.mono img{filter:grayscale(1) contrast(1.35) brightness(.95)}
+.ofx .wash{position:absolute;inset:0;background:var(--ob);mix-blend-mode:multiply}
+.ofx .scan{position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(0,0,0,.42) 0 2px,transparent 2px 6px)}
+.ofx.soft img{filter:blur(13px) saturate(.85)}
+.ofcs{position:absolute;left:760px;top:390px;width:400px;height:300px}
 </style>
 </head>
 <body>
@@ -510,6 +527,47 @@ function wakeScreen(wk,p,cls=''){
 }
 
 // ======================================================================================
+// round 8d: the opening as a storyboard (Wrysk 12-10): boot, the name, the feed adjusting
+// (glitch, sync, focus), a first look, a species tagged UNKNOWN, the humans, the hand-over.
+// Every wording here is a sample. The humans' picture is a stand-in: figures from the
+// colonist model sheet pasted on a capture, not the game.
+// ======================================================================================
+PIC.land={src:'assets/standin-landing.jpg',men:[[1346,550,1495,850],[1530,552,1621,852],[1598,542,1722,812]]};
+const oShell=h=>`<div class="screen neon oled o2 bp e1" style="--pa:.85">${h}</div>`;
+const oMark=()=>`<div class="o ofr pl oseg" style="left:${OM}px;top:${OM}px">${oSp('CubeOS','dm')}${oSp(AI)}${oSp('Drone')}</div>`;
+const oClock=()=>`<div class="o ofr pl oseg" style="right:${OM}px;top:${OM}px">${oSp('Day 1','dm')}${oSp('18:56')}</div>`;
+const oFlt=(v,st2='')=>`<div class="o ofr pl oflt" data-ocx style="bottom:${OM}px;${st2}">${oVal(FLY.h,'m')}${oTape()}<span class="oseg" style="gap:14px">${oVal(v,'m/s')}${oStep()}</span></div>`;
+const oHintRows=()=>`<div class="o ofr pl ohints" data-ocx data-above="1">
+  <div class="hr">${oKey('W')}${oKey('A')}${oKey('S')}${oKey('D')}<span class="w">Fly</span>${oKey('Space')}<span class="w">Up</span>${oKey('Ctrl')}<span class="w">Down</span>${oKey('Shift')}<span class="w">Fast</span></div>
+  <div class="hr">${oKey('Wheel')}<span class="w">Speed</span>${oKey('Right drag')}<span class="w">Turn</span>${oKey('V')}<span class="or dm">or</span>${oKey('Home')}<span class="w">Orbit view</span></div></div>`;
+const oFeed=(word,n)=>`<div class="o ofr pl oseg" data-ocx style="bottom:${OM}px">${oSp('Camera','dm')}${oSp(word)}<span class="ostep">${Array.from({length:5},(_,i)=>`<i class="${i<n?'':'off'}"></i>`).join('')}</span></div>`;
+const oBoot=(sys,wry,field,enter)=>{
+  let h=sysLines(sys).map(t=>`<div class="lt sys dm">${t||'&nbsp;'}</div>`).join('');
+  if(wry)h+=`<div class="wryo">${WRY}</div><div class="fl"><span class="lt dm" style="width:84px">Name</span><span class="fld">${field}<span class="car"></span></span></div>
+    <div class="go ${enter?'':'off'}">${oKey('Enter')}<span>Begin</span></div>`;
+  return oShell(`<div class="ofx"></div><div class="obt">${h}</div>`);
+};
+// the torn picture: 18 bands, each pushed sideways by a fixed amount; three of them lost
+const TEAR=[0,-140,60,0,310,-40,0,0,-260,90,0,520,-30,0,-90,200,0,-400];
+const oTorn=()=>TEAR.map((dx,i)=>i%7===4?'':`<div class="sl" style="top:${i*60}px;height:60px"><img src="${PIC.rest.src}" alt="" style="left:${dx}px;top:${-i*60}px"></div>`).join('');
+const oMen=()=>PIC.land.men.map(([a,b,c,d])=>`<div class="o otgbx ed" style="left:${a-8}px;top:${b-8}px;width:${c-a+16}px;height:${d-b+16}px;background:${oBR('16px')}"></div>`).join('');
+const OPEN=[
+  ['Boot: the system’s lines type out on black',()=>oBoot(STEP[1].sys,false)],
+  ['The line, and you name yourself',()=>oBoot(1e9,true,AI,true)],
+  ['The feed comes on: torn, one colour',()=>oShell(`<div class="ofx mono">${oTorn()}<div class="wash"></div><div class="scan"></div></div>${oFeed('No sync',1)}`)],
+  ['Sync: the picture holds, still rolling',()=>oShell(`<div class="ofx mono"><img src="${PIC.rest.src}" alt="" style="top:-700px"><img src="${PIC.rest.src}" alt="" style="top:420px"><div style="position:absolute;left:0;top:380px;width:1920px;height:40px;background:#000"></div><div class="wash"></div><div class="scan"></div></div>${oFeed('Sync',3)}`)],
+  ['Focus: colour arrives, then sharpness',()=>oShell(`<div class="ofx soft"><img src="${PIC.rest.src}" alt=""></div><div class="o ofcs ed" style="background:${oBR('28px')}"></div>${oFeed('Focus',4)}`)],
+  ['First look: the read-outs come on one by one',()=>oShell(`<img class="world" src="${PIC.rest.src}" alt="">${oMark()}${oClock()}${oFlt('0.0','opacity:.45')}`)],
+  ['It flies out to scope the world: every species is UNKNOWN',()=>{const P=PIC.seed,[a,b,c,d]=tgBox(P);return oShell(`<img class="world" src="${P.src}" alt="">${oMark()}${oClock()}${oFlt(FLY.v)}
+    <div class="o otgb ofr ed" style="left:${a}px;top:${b}px;width:${c-a}px;height:${d-b}px;background:${oBR('20px')}"></div>
+    <div class="o ofr pl otag" style="left:0;top:0;visibility:hidden"><span class="nm">${oSp('Unknown')}</span><span class="ol">Unidentified ${D} resting</span></div><div class="o otgl ed" style="display:none"></div>`);}],
+  ['It finds the humans, arguing (stand-in figures)',()=>{const m=PIC.land.men,a=Math.min(...m.map(r=>r[0]))-8,b=Math.min(...m.map(r=>r[1]))-8,c=Math.max(...m.map(r=>r[2]))+8,d=Math.max(...m.map(r=>r[3]))+8;return oShell(`<img class="world" src="${PIC.land.src}" alt="">${oMark()}${oClock()}${oFlt('1.2')}${oMen()}
+    <div class="otgb ofr" style="left:${a}px;top:${b}px;width:${c-a}px;height:${d-b}px"></div>
+    <div class="o ofr pl otag" style="left:0;top:0;visibility:hidden"><span class="nm">${oSp('Humans')}${oSp('&nbsp;3','dm')}</span><span class="ol">Sentience ${D} dubious</span></div><div class="o otgl ed" style="display:none"></div>`);}],
+  ['Hand-over: the drone is yours, the hints show',()=>oShell(`<img class="world" src="${PIC.land.src}" alt="">${oMark()}${oClock()}${oFlt('0.0')}${oHintRows()}`)]];
+const openSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${OPEN.map(([l,f],i)=>tile(`${i+1} · ${l}`,f())).join('')}</div>`;
+
+// ======================================================================================
 // after layout: centre the bottom-centre parts, place the T1 tag clear of every frame
 // ======================================================================================
 const infl=el=>el.classList.contains('brk')?9:0;
@@ -615,6 +673,8 @@ const SHOTS={
   wsheet:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${[1,2,3,4].map(s=>tile(`${st.wk==='w1'?'W1 · over the world':'W2 · boot screen'} · step ${s}: ${WSTEP[s]}`,wakeScreen(st.wk,STEP[s]))).join('')}</div>`,
   oled:()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${['o1','o2','o3'].map(k=>tile(oBand(k),oledScreen(k,st.state))).join('')}</div>`,
   oplate:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${['85','70','55','40'].map(p=>tile(`O2 · OLED plates · the black at ${p} % · ${PIC[st.pic].sp.toLowerCase()} · read-out ${st.tagx}`,oledScreen('o2','busy',{plate:p}))).join('')}</div>`,
+  open:()=>openSheet(),
+  openone:()=>`<div class="sheet" style="gap:0">${OPEN[Math.max(0,(+st.step||1)-1)][1]()}</div>`,
   oone:()=>`<div class="sheet" style="gap:0">${oledScreen(['o1','o2','o3'].includes(st.look)?st.look:'o1',st.state)}</div>`,
   otags:()=>{const [x,y,w,h]=OTCROP;
     return `<div class="sheet" style="grid-template-columns:repeat(3,${w}px)">${['o1','o2','o3'].map(k=>tile(`${OLOOK[k][0]} · opened · ${st.blue.toUpperCase()}`,cropTo(oledScreen(k,'busy',{tagx:'opened'}),x,y),w,h)).join('')}</div>`;},

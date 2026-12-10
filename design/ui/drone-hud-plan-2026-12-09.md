@@ -222,3 +222,7 @@ Answered (Wrysk, 2026-12-10, card 20261210-z8j2n): the waking and the cinematic 
 world already fully grown, with the three colonists just down and arguing. Growing and observing a world first
 becomes a mode unlocked after the first scenario, and the scenario leans toward role-play as the AI. Recorded in
 `design/colony.md`, "Arrival and population", and `design/game-pillars.md`, "What the game is".
+
+The opening is drawn as a nine-panel storyboard in the picked look: `design/ui/round8-drone-hud/`, "Round 8d";
+picture `art/gen/runs/ui-round8-2026-12-09/opening-storyboard.png`. Its wordings are samples and its humans are
+stand-in figures.

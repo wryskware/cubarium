@@ -207,3 +207,16 @@ whole label, so it must cover the spacing between glyphs too.
 
 Wrysk's pick (2026-12-10, card 20261210-he2g2): Blue **P**, the palette's cyan; a player-chosen colour is an
 idea for later.
+
+## Round 8d (2026-12-10): the opening as a storyboard
+
+Nine panels in the picked look (plates of 85 % black, the palette's cyan), after Wrysk's words on card
+20261210-vhhp4: the boot lines; the line and the name; the feed coming on torn and in one colour; sync; focus;
+a first look with the read-outs coming on; a flight where a species is tagged UNKNOWN; the humans; the
+hand-over with the key hints. `#shot=open` is the sheet, `#shot=openone&step=N` one panel.
+
+Every wording in it is a sample (the three system lines, "No sync", "Unidentified", "Humans 3 / Sentience ·
+dubious"). The humans' picture, `assets/standin-landing.jpg`, is a stand-in: three figures cut from the colonist
+model sheet (`art/gen/runs/colonist-model-2026-12-07/round-2/colonist-four-sheet.png`) and pasted on the
+seedporter capture. It is not a game picture: no save that loads today holds colonists on a grown world, and
+there is no arguing pose yet.
