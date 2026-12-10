@@ -124,7 +124,15 @@ humans are stand-in figures pasted from the colonist model sheet, and its wordin
 ## Open
 
 - The opening world: which grown world ships with the game, what the menu's New World becomes, where the
-  landing is on it, how it ships. Being brought to Wrysk one decision at a time (from 2026-12-10).
+  landing is on it, how it ships. Being brought to Wrysk one decision at a time (from 2026-12-10). So far
+  (Wrysk, 2026-12-10, cards 20261210-uvvzj and 20261210-sjwm6):
+  - Three worlds are grown for the purpose on the game's Square 512 (seeds 4, 6 and 23, chosen by eye from
+    terrain previews of seeds 1 to 24), each until it passes the landing check; Wrysk picks one from pictures,
+    with a proposed landing site on each.
+  - The choice that is kept is the seed and the landing site, not the save. The save formats still change
+    (the animal format six times from 12-02 to 12-07) and there is no migration, so these saves are
+    throwaway and the save that ships is grown again once the format holds still.
+  - Nothing is built for shipping the save until then. What New World becomes is not yet asked.
 - Cutscenes in a place the player built: a shot's planned camera angle may be blocked (a camp against a rock
   face). Wrysk expects this to need solving even on a known map. Not designed.
 - CubeOS as the tutorial's voice (Wrysk: "the dry CubeOS is also going to be our tutorial agent"). Not designed;
