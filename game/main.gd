@@ -19,6 +19,8 @@ extends Node
 ## the pause menu when it came from there; inside, LB / RB (or Q / E) switch tabs and Y
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
+## A click on an animal opens the inspect panel and leaves the camera where it is; the panel's
+## Follow (or F) follows the animal, and again (or a pan) stops (CAM-FOLLOW).
 ##
 ## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
 ## toggle (Shift + backquote, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
@@ -372,7 +374,9 @@ func _actions() -> void:
 			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]],
 			# DEV-PANEL: the dev panel. The apostrophe: on the main block, and bound to nothing
 			# else (the backquote is the colony's dev menu, Shift + backquote dev colony mode).
-			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]]]:
+			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]],
+			# CAM-FOLLOW: F follows the animal in the open inspect panel, as its Follow button does.
+			["shell_follow", [key.call(KEY_F)]]]:
 		if InputMap.has_action(a[0]):
 			continue
 		InputMap.add_action(a[0])
@@ -725,6 +729,10 @@ func _input(event: InputEvent) -> void:
 		if not dialog.is_open() and not (_typing() and event is InputEventKey):
 			get_viewport().set_input_as_handled()
 			tabbed.step(-1 if event.is_action_pressed("shell_tab_prev") else 1)
+	elif event.is_action_pressed("shell_follow") and inspect.is_visible_in_tree() and not inspect.dead \
+			and not overlay_open() and not dialog.is_open() and not _typing():
+		get_viewport().set_input_as_handled()
+		toggle_follow()
 	elif event.is_action_pressed("shell_pause") and not overlay_open() and not _typing():
 		get_viewport().set_input_as_handled()
 		set_player_paused(not player_paused)
@@ -1037,6 +1045,7 @@ func _process(delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	inspect.set_following(inspect.visible and inspect.animal_id >= 0 and world_view.following == inspect.animal_id)
 	_take_summon_replies()
 	_colony_check += delta
 	if _colony_check >= COLONY_CHECK_S:
@@ -1266,7 +1275,7 @@ func _on_show_in_world(lineage: String) -> void:
 		return
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(pick)
+	_on_clicked(pick, true)
 
 
 ## MENU-TABS: the HUD rail's shortcut: the tabbed page straight onto Colonists with colonist
@@ -1283,7 +1292,7 @@ func open_colonists_page(id: int) -> void:
 func _on_follow_colonist(id: int) -> void:
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(id)
+	_on_clicked(id, true)
 
 
 # --- Settings -----------------------------------------------------------------------
@@ -2184,7 +2193,11 @@ func _hover_off() -> void:
 	tooltip.visible = false
 
 
-func _on_clicked(id: int) -> void:
+## An animal picked: a click in the world (CAM-FOLLOW, Wrysk 12-10, card 20261210-49sdw: "A
+## click only picks") opens its panel and highlights it, and the camera stays where it is;
+## opening the panel on another animal stops a follow. `go`: an explicit "go there" (Show in
+## world, the Colonists tab's Follow) also follows it.
+func _on_clicked(id: int, go := false) -> void:
 	_click_animal = id
 	if overlay_open():
 		return
@@ -2196,7 +2209,11 @@ func _on_clicked(id: int) -> void:
 		return
 	inspect.open(id)
 	world_view.set_highlight(id)
-	world_view.follow(id)
+	if go:
+		world_view.follow(id)
+	elif world_view.following >= 0 and world_view.following != id:
+		world_view.stop_follow()
+	inspect.set_following(world_view.following == id)
 	# A colonist picked in the world slides the HUD's rail out to the table on it.
 	if colony.active:
 		colony.pick_colonist(id)
@@ -2209,6 +2226,18 @@ func _on_cell_clicked(cell: Vector3i) -> void:
 	if not standard_hud.visible or _click_animal >= 0 or overlay_open() or not colony.active:
 		return
 	colony.pick_building_at(cell)
+
+
+## CAM-FOLLOW: the inspect panel's Follow button and F: follow its animal, or stop when the
+## camera already follows it.
+func toggle_follow() -> void:
+	if not inspect.visible or inspect.animal_id < 0 or inspect.dead:
+		return
+	if world_view.following == inspect.animal_id:
+		world_view.stop_follow()
+	else:
+		world_view.follow(inspect.animal_id)
+	inspect.set_following(world_view.following == inspect.animal_id)
 
 
 func _on_inspect_closed() -> void:
