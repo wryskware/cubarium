@@ -50,6 +50,11 @@ phase: `design/colony-p1-plan-2026-10-21.md`.
 
 - **No colonists on a fresh world.** Colonists cannot come in on a fresh world with only the founders. Summoning
   unlocks on a grown world that passes a readiness check.
+- **The first game opens at the landing** (Wrysk, 2026-12-10). The world is already fully grown and the three
+  colonists have just come down, already arguing; the colony's AI, the player, wakes then. Growing a world
+  beforehand has no AI and no waking: growing and observing a world first is a mode unlocked after the first
+  scenario. This replaces the earlier leaning that the AI is there first, watching alone. The opening itself:
+  `design/ui/drone-hud-plan-2026-12-09.md`, "The opening is a cinematic through the drone".
 - **The landing party is three**, with about 1.5 game days of food. Arrival age is a start setting.
 - **Renewal** trends, in the end, fully toward new births. Later, more colonists might come from the ship every
   season or once a year (a "might", not a rule).

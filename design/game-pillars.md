@@ -23,6 +23,14 @@ What the game is, the world it is set in, and what sells it: Wrysk's direction, 
 - **New organisms are alien.** A new organism is pitched by its ecological role, then as alien takes on it; the
   real-world analogue is only the plausibility argument (a parasitoid wasp was turned down as boring and not
   alien). Options that tie into existing species are preferred.
+- **The game starts with a scenario on a fully grown world** (Wrysk, 2026-12-10): "the game definitely starts
+  on a fully grown world. world growing and observation before-hand will exist but its a mode that gets unlocked
+  after playing through your first scenario in the world." The scenario opens with the colony's AI waking as the
+  colonists land: `design/colony.md`, "Arrival and population", and `design/ui/drone-hud-plan-2026-12-09.md`.
+- **The scenario leans toward a role-playing game** (a leaning, the same message): "i wonder how much of this
+  scenario mode will be colony sim vs rpg. im leaning towards giving it a strong rpg feel (role play as the ai).
+  while later modes unlock more of the sandboxxy modes." How much of it is colony sim and how much role-play is
+  open.
 - **The game should run on Macs, eventually.** The gaps found on the first Mac build are on
   `design/tasks/performance.md`.
 - **The look is Wrysk's.** The binding art document is `design/art-direction/Cubarium_Art_Direction_v0.1.md`;

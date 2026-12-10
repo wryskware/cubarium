@@ -217,3 +217,8 @@ Open: colonists cannot come in on a fresh world; they are summoned once it has g
 "Arrival and population"), and an earlier leaning has the AI there first, observing
 (`design/colony-orders-brainstorm-2026-10-22.md`). This opening has the humans on the ground from its first
 minute. Which start it belongs to is asked next.
+
+Answered (Wrysk, 2026-12-10, card 20261210-z8j2n): the waking and the cinematic play **at the landing**, on a
+world already fully grown, with the three colonists just down and arguing. Growing and observing a world first
+becomes a mode unlocked after the first scenario, and the scenario leans toward role-play as the AI. Recorded in
+`design/colony.md`, "Arrival and population", and `design/game-pillars.md`, "What the game is".
