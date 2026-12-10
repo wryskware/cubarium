@@ -204,3 +204,6 @@ the plates, so its unlit dot field runs unbroken behind a word, and a keycap is 
 Pictures: `oled-85-seedporter.png`, `oled-85-loftstrider-opened.png`, `oled-85-rest.png`, and the two blues on
 this look, `oled-85-blue-p-d.png`. For the build: in the game the dot field is drawn by `NeonDotField` across the
 whole label, so it must cover the spacing between glyphs too.
+
+Wrysk's pick (2026-12-10, card 20261210-he2g2): Blue **P**, the palette's cyan; a player-chosen colour is an
+idea for later.

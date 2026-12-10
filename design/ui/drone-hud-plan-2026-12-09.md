@@ -169,3 +169,13 @@ asked next (round 8c: 85, 70, 55 and 40 % side by side).
 
 Wrysk (2026-12-10, card 20261210-9dkdu): the plates' black at **85 %**; and no empty lines between glyphs: the
 unlit dot field runs unbroken behind each word, and keycaps are solid blocks. Drawn so in the page.
+
+Wrysk (2026-12-10, card 20261210-he2g2): the overlay's blue is the palette's cyan, **#42C5F8**. And an idea for
+later, not asked for now: "we can maybe make it a custom option later (the drone's visual display and under-glow
+would match the color scheme i think (like a personalization of the AI)". So the colour may become the player's
+choice, shared by the overlay, the drone's visor display and its under-glow, as a way of making the AI one's own.
+
+**The drone view as picked so far:** watching only; its own overlay with none of the standard frames; small
+plates of 85 % black with cyan pixels; a heading tape with height and speed; the picked animal's brackets and a
+pinned read-out that opens to its facts; the system mark, the day and time, key hints on entering. Pictures:
+`art/gen/runs/ui-round8-2026-12-09/oled-85-seedporter.png`, `oled-85-loftstrider-opened.png`, `oled-85-rest.png`.
