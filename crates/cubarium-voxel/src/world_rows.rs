@@ -353,6 +353,9 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 1.0)
             .prov("placeholder (RAIN-SPELLS)"),
         p("climate.spell_overcast", "fraction of the sky", Range::fraction(), "spells: the least cloud cover through a rainy day and a storm's hard rain (visual only)").prov("visual"),
+        p("climate.spell_full_m", "moisture M", nonneg, "spells: in the wet season a sky fuller than this brings the next spell sooner, by its water above spell_floor_m over this one's (at or under spell_floor_m: off)")
+            .search(0.55, 1.0)
+            .prov("placeholder (RAIN-SPELLS; Wrysk 2026-12-10 kqqkt A: spells come sooner when the sky is fuller)"),
         p("climate.dry_season_every_days", "world days", nonneg, "base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none)")
             .search(3.0, 20.0)
             .grade("C")

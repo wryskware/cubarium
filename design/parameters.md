@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (835 rows)
+**`world.*`** (836 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -121,6 +121,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.spell_storm_edge_h` | 1.0 | game hours | [0, inf) | 0.25–2 | - | placeholder (RAIN-SPELLS) | spells: a storm front's clouds roll in over this before its hard rain, and it clears over this after |
 | `world.climate.spell_storm_tail_r0` | 0.4 | x R0 | [0, inf) | 0–1 | - | placeholder (RAIN-SPELLS) | spells: the rain a storm front clears with |
 | `world.climate.spell_overcast` | 0.95 | fraction of the sky | [0, 1] |  | - | visual | spells: the least cloud cover through a rainy day and a storm's hard rain (visual only) |
+| `world.climate.spell_full_m` | 0.7 | moisture M | [0, inf) | 0.55–1 | - | placeholder (RAIN-SPELLS; Wrysk 2026-12-10 kqqkt A: spells come sooner when the sky is fuller) | spells: in the wet season a sky fuller than this brings the next spell sooner, by its water above spell_floor_m over this one's (at or under spell_floor_m: off) |
 | `world.climate.dry_season_every_days` | 9.5 | world days | [0, inf) | 3–20 | C | tuned (ECO-C2 working default; Wrysk 5-10 day first dry window) | base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none) |
 | `world.climate.dry_season_len_days` | 2.5 | world days | [0, inf) | 0.25–5 | C | tuned (ECO-C2 working default) | cycle-0 dry season length in world days (0: none) |
 | `world.climate.dry_season_phase_days` | 7.0 | world days | [0, inf) | 3–15 | C | decision (Wrysk 2026-12-02: first dry season 5-10 days in) | world days from founding to the first dry season |

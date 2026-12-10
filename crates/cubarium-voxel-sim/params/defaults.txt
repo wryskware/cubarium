@@ -10198,6 +10198,7 @@ world.climate.shower.width	0.08
 world.climate.spell_fair_max_h	36.0
 world.climate.spell_fair_min_h	6.0
 world.climate.spell_floor_m	0.5
+world.climate.spell_full_m	0.7
 world.climate.spell_overcast	0.95
 world.climate.spell_rainy_max_h	24.0
 world.climate.spell_rainy_min_h	6.0

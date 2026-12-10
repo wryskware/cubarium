@@ -22,7 +22,9 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
   - rainy days: steady rain for half to all of a game day, under an overcast sky;
   - storm fronts: clouds roll in, about an hour of hard rain, often with lightning, then it clears;
   - fair days between, perhaps with a brief afternoon shower;
-  - the dry season draws mostly fair days, so the accumulated rain is clearly flatter across it.
+  - the dry season draws mostly fair days, so the accumulated rain is clearly flatter across it;
+  - a fuller sky brings the next spell sooner in the wet season (Wrysk 2026-12-10, same card, A), so a lake
+    world's extra evaporation rains out then, not later in a dry season.
   - Built as a weather state machine on the closed water cycle (`Climate::spells`, RAIN-SPELLS): the rain of a
     spell follows the water the sky holds, and a spell waits for the sky to hold it.
 - **The day clock is a setting.** Its working length (12 real minutes) and the year's:

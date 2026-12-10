@@ -883,7 +883,8 @@ pub struct Climate {
     /// `spell_fair_min_h..spell_fair_max_h` wet-season game hours, run at the natural rain's
     /// multiplier ([`Climate::rain_scale`]: the season and the day-scale trend) as it changes, so
     /// a dry season brings long fair stretches and few rainy days, and the rain's return ends
-    /// one soon after. Between spells the shower's own hazard still draws a
+    /// one soon after; in the wet season a fuller sky runs it out faster
+    /// ([`Climate::spell_full_m`]). Between spells the shower's own hazard still draws a
     /// brief convective shower; the downpour's natural draw is the storm front's now. Every draw
     /// is uniform in its range. A game hour is a 24th of [`DayClock::day_s`] (30 s on the
     /// 12-minute day), not scaled by the weather speed. `spells = false`: WEATHER-TIMING's
@@ -904,6 +905,13 @@ pub struct Climate {
     /// The cloud cover a spell's sky has at least (visual only): all through a rainy day, and
     /// through a storm front's hard rain, ramped up over its build-up and down over its clearing.
     pub spell_overcast: f64,
+    /// **A fuller sky brings the next spell sooner** (Wrysk 2026-12-10, card 20261208-kqqkt, A):
+    /// in the wet season a fair stretch runs out faster by the sky's water above
+    /// `spell_floor_m` over this moisture's, when that is more than 1 ([`sky_fullness`]). A
+    /// lake world's extra evaporation rains out in the wet season rather than building up
+    /// aloft; a drier sky leaves the stretches as drawn (the start gate waits on it). The dry
+    /// season takes none of it, eased by its level. At or under `spell_floor_m`: off.
+    pub spell_full_m: f64,
     /// **The biological year** (ECO-C2, Wrysk 2026-12-02: "i think 8h is fine", decoupled from
     /// the Core's wet/dry maintenance cycle): world days (`DayClock::day_s`) per biological
     /// year. Default `40.0` world days (`40 × 12 min = 8.0 h = 28,800 s`, `K_year = 1,095×`
@@ -1143,6 +1151,7 @@ climate_keys!(
     spell_storm_edge_h,
     spell_storm_tail_r0,
     spell_overcast,
+    spell_full_m,
     bio_year_days,
     dry_season_every_days,
     dry_season_len_days,
@@ -1285,6 +1294,9 @@ impl Climate {
             spell_storm_tail_r0: 0.4,
             // A rainy day looks overcast all day, whatever the cloud store reads.
             spell_overcast: 0.95,
+            // A bare world's sky sits at M 0.5-0.7 between spells, World 6 kept's at 0.8 and
+            // climbing (RAIN-SPELLS runs): over 0.7, spells come sooner in proportion.
+            spell_full_m: 0.7,
             // ECO-C2 (Wrysk 2026-12-02): 8 h biological year (40 × 12-min world days, K_year = 1095x),
             // cleanly decoupled from the progressive Core wet/dry maintenance cycle.
             bio_year_days: 40.0,
@@ -1821,8 +1833,8 @@ pub struct Spell {
     /// metres: the next tick's difference is the sky's inflow, which a rainy day rains on top
     /// of its share of the store. `None` before the machine has seen a tick.
     pub sky_in_m3: Option<f64>,
-    /// A fair stretch: the natural rain's multiplier ([`Climate::rain_scale`]) its `end_tick`
-    /// was last timed at. The stretch is owed in wet-season hours, so as the multiplier
+    /// A fair stretch: the rate it runs out at ([`fair_rate`]: the natural rain's multiplier and
+    /// the sky's fullness) its `end_tick` was last timed at. The stretch is owed in wet-season hours, so as the multiplier
     /// changes its end is re-timed ([`fair_follow`]): a stretch drawn in a dry season ends soon
     /// after the rain returns. Zero: not re-timed.
     pub fair_scale: f64,
@@ -2462,7 +2474,7 @@ fn fair_from(w: &mut World, c: &Climate, from: u64) {
     let seed = w.config.seed;
     let day = w.config.day;
     let n = w.weather.spell.drawn;
-    let scale = c.rain_scale(&day, seed, from).max(1e-3);
+    let scale = fair_rate(w, c, from);
     let hours = between(c.spell_fair_min_h, c.spell_fair_max_h, draw(seed, n, TAG_SPELL_FAIR)).max(0.0) / scale;
     let ticks = (hours * game_hour_ticks(&day)).min(1e15).round() as u64;
     w.weather.spell = Spell {
@@ -2487,13 +2499,33 @@ fn fair_follow(w: &mut World, c: &Climate) {
     if s.kind != SpellKind::Fair || tick >= s.end_tick || !(s.fair_scale > 0.0) {
         return;
     }
-    let scale = c.rain_scale(&w.config.day, w.config.seed, tick).max(1e-3);
+    let scale = fair_rate(w, c, tick);
     if scale == s.fair_scale {
         return;
     }
     let left = (s.end_tick - tick) as f64 * s.fair_scale / scale;
     w.weather.spell.end_tick = tick.saturating_add(left.min(1e15).round() as u64);
     w.weather.spell.fair_scale = scale;
+}
+
+/// How fast a fair stretch runs out at `tick`, in wet-season hours a game hour: the natural
+/// rain's multiplier ([`Climate::rain_scale`]), times the sky's fullness ([`sky_fullness`]) in
+/// the wet season, eased out by the dry season's level.
+fn fair_rate(w: &World, c: &Climate, tick: u64) -> f64 {
+    let (day, seed) = (&w.config.day, w.config.seed);
+    let wet = 1.0 - c.dry_season_level(day, seed, tick).clamp(0.0, 1.0);
+    let full = sky_fullness(c, w.moisture());
+    (c.rain_scale(day, seed, tick) * (1.0 + (full - 1.0) * wet)).max(1e-3)
+}
+
+/// How much sooner a fuller sky brings the next spell ([`Climate::spell_full_m`]): the sky's
+/// water above the floor over `spell_full_m`'s, at least 1 (1 when off).
+fn sky_fullness(c: &Climate, m: f64) -> f64 {
+    let span = c.spell_full_m - c.spell_floor_m;
+    if !(span > 0.0) || !m.is_finite() {
+        return 1.0;
+    }
+    ((m - c.spell_floor_m) / span).max(1.0)
 }
 
 /// The next spell as drawn: its kind and mode, and its build-up, hard (or steady) rain and
