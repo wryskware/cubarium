@@ -79,8 +79,9 @@ extends Control
 signal animal_hovered(id: int)
 signal animal_clicked(id: int)
 ## Free camera only: the voxel under a click (−1s for sky).
-signal drone_changed(on: bool)
 signal cell_clicked(cell: Vector3i)
+## DRONE-SCREEN: the drone view went on or off (`drone`).
+signal drone_changed(on: bool)
 
 ## The presentation config (lighting tier, `[light]`, haze, `px_per_voxel`), relative to the
 ## repository root.
