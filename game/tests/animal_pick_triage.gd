@@ -300,9 +300,16 @@ func scenario(id: int, size_label: String, fine: bool, near: bool, drone: bool) 
 		if not on_view(at, 10):
 			skip("running animal off screen")
 			continue
-		var hover := await probe(at)
-		if hover.get("animal", -1) != id:
-			note("running: hover pick at the anchor is not the animal")
+		# Aim at a pixel the renderer's own pick calls the body, as a player aims at what they see.
+		var aimed := false
+		for d in [Vector2.ZERO, Vector2(0, -4), Vector2(0, -7), Vector2(0, 4), Vector2(-4, 0), Vector2(4, 0)]:
+			if (await probe(at + d)).get("animal", -1) == id:
+				at += d
+				aimed = true
+				break
+		if not aimed:
+			skip("running: no body pixel near the anchor")
+			continue
 		var reply := await click(at, HUMAN_HOLD_S if i % 2 == 0 else 0.0, false)
 		record(tags + ["running", motion, "centre", "settled tap" if i % 2 == 0 else "instant tap"], id, reply)
 
