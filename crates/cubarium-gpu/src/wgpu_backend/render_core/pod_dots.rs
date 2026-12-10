@@ -26,9 +26,56 @@
 //!   under a pixel at least a pixel across with its coverage conserved, so a far dot fades.
 #![forbid(unsafe_code)]
 
-use super::camera::CoreView;
+use super::camera::{CoreView, transform};
 use super::particles::{Instance, Particle, cell_hash, laps_in_view, planes, sphere_in};
 use crate::particles::{EmitterId, Pod};
+
+/// RIMLING-SHAPE: how a rimling swarm's pod dot is drawn by `rcore_particles.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DotShape {
+    /// Today's soft cone disc, coverage-conserving below a pixel.
+    #[default]
+    Disc,
+    /// Camera-facing hard-edged opaque square; at least one full pixel.
+    Square,
+    /// Axis-aligned world cube (`edge = 2 * dot_vox`) with fixed per-face shading; at least one full pixel.
+    Cube,
+}
+
+impl DotShape {
+    /// Shader shape code (`rcore_particles.wgsl` `PInst::shape.x`): 0 disc, 1 square, 2 cube.
+    pub const fn code(self) -> u32 {
+        match self {
+            DotShape::Disc => 0,
+            DotShape::Square => 1,
+            DotShape::Cube => 2,
+        }
+    }
+
+    /// World bounding-sphere radius for a dot of half-extent `radius_vox`.
+    pub fn bound_vox(self, radius_vox: f32) -> f32 {
+        let r = radius_vox.max(0.0);
+        match self {
+            DotShape::Disc => r,
+            DotShape::Square => std::f32::consts::SQRT_2 * r,
+            DotShape::Cube => 3.0_f32.sqrt() * r,
+        }
+    }
+}
+
+impl std::str::FromStr for DotShape {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "disc" => Ok(DotShape::Disc),
+            "square" => Ok(DotShape::Square),
+            "cube" => Ok(DotShape::Cube),
+            _ => anyhow::bail!("unknown dot shape {s:?}: expected disc, square or cube"),
+        }
+    }
+}
 
 /// The swarms' drawing knobs (the app's `[particles.rimling]`). Presentation only.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,13 +98,77 @@ pub struct PodLook {
     pub settled_spread_vox: f32,
     /// A dot's colour, linear radiance (opaque, unlit, no glow).
     pub rgb: [f32; 3],
+    /// A dot's shape (`disc`, `square`, or `cube`).
+    pub shape: DotShape,
 }
 
 impl Default for PodLook {
     /// Off, so a renderer no presenter has configured draws no swarms.
     fn default() -> Self {
-        PodLook { on: false, dots_max: 24, budget: 4096, full_vox: 64.0, dot_vox: 0.06, flying_spread_vox: 2.0, settled_spread_vox: 3.0, rgb: [0.3; 3] }
+        PodLook {
+            on: false,
+            dots_max: 24,
+            budget: 4096,
+            full_vox: 64.0,
+            dot_vox: 0.06,
+            flying_spread_vox: 2.0,
+            settled_spread_vox: 3.0,
+            rgb: [0.3; 3],
+            shape: DotShape::Disc,
+        }
     }
+}
+
+/// Screen-space `(centre_px, half_px)` of the billboard quad `rpVert` (`rcore_particles.wgsl`)
+/// emits for `inst` through `view` at picture `size` and `max_px` (`ParticleLook::max_px`), or
+/// `None` when behind the camera.
+pub fn quad_screen_half(inst: &Instance, view: &CoreView, size: (u32, u32), max_px: f32) -> Option<([f32; 2], f32)> {
+    let bent = view.bend.bent(inst.p.pos);
+    let clip = transform(&view.view_proj, bent, 1.0);
+    if clip[3] <= 1e-4 || (inst.shape != DotShape::Disc && inst.p.radius <= 0.0) {
+        return None;
+    }
+    let ndc = [clip[0] / clip[3], clip[1] / clip[3]];
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let centre_px = [(ndc[0] * 0.5 + 0.5) * w, (0.5 - ndc[1] * 0.5) * h];
+    let r = &view.rays;
+    let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let dir_x = len(r.dir_x);
+    let perspective = dir_x > 0.0;
+    let z = (bent[0] - r.origin[0]) * view.forward[0]
+        + (bent[1] - r.origin[1]) * view.forward[1]
+        + (bent[2] - r.origin[2]) * view.forward[2];
+    let vpp = if perspective { z.max(1e-3) * dir_x } else { len(r.origin_x) };
+    let rpx = inst.p.radius / vpp;
+    let cap_px = max_px.max(1.0);
+    let half = match inst.shape {
+        DotShape::Disc => rpx.clamp(1.0, cap_px) + 0.5,
+        DotShape::Square => rpx.clamp(0.5, cap_px),
+        DotShape::Cube => {
+            if rpx <= 0.5 {
+                0.5
+            } else {
+                let h_px = rpx.min(cap_px);
+                let h_vox = h_px * vpp;
+                let r_px = 1.732_050_8 * h_px;
+                let proj = if !perspective {
+                    let vp = &view.view_proj;
+                    let ax = (vp[0][0].abs() + vp[1][0].abs() + vp[2][0].abs()) * h_vox * 0.5 * w;
+                    let ay = (vp[0][1].abs() + vp[1][1].abs() + vp[2][1].abs()) * h_vox * 0.5 * h;
+                    r_px.max(ax.max(ay))
+                } else {
+                    let r_vox = 1.732_050_8 * h_vox;
+                    let tx = ndc[0] * (0.5 * w * dir_x);
+                    let ty = ndc[1] * (0.5 * h * dir_x);
+                    let off_axis = (1.0 + (tx * tx).max(ty * ty)).sqrt();
+                    let persp = z / (z - r_vox).max(1e-3);
+                    (r_px * off_axis * persp).min(w.max(h))
+                };
+                proj + 0.5
+            }
+        }
+    };
+    Some((centre_px, half))
 }
 
 /// Dots pod of `count` heads draws at `dist_vox` from the eye under `look` (module note): one a
@@ -188,7 +299,8 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
             (false, Some([across, half])) => across.max(half),
             (false, None) => look.settled_spread_vox,
         };
-        let r = spread.max(0.0) + look.dot_vox.max(0.0);
+        let dot_bound = look.shape.bound_vox(look.dot_vox);
+        let r = spread.max(0.0) + dot_bound;
         let laps = laps_in_view(view, &pl, dims, wrap_z, p.at, r);
         let Some(near) = laps.iter().map(|&(lx, lz)| dist([p.at[0] + lx as f32 * w, p.at[1], p.at[2] + lz as f32 * d])).min_by(f32::total_cmp) else { continue };
         let n = dots_for(p.count, near, &look);
@@ -197,13 +309,14 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
         seen.push((near, p, laps, n, reach));
     }
     seen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    let dot_bound = look.shape.bound_vox(look.dot_vox);
     let mut left = look.budget;
     for (_, p, laps, n, reach) in seen {
         for k in 0..n {
             let off = dot_offset(p.id, k, p.flying, p.crown, &look);
             for &(lx, lz) in &laps {
                 let c = [p.at[0] + off[0] + lx as f32 * w, p.at[1] + off[1], p.at[2] + off[2] + lz as f32 * d];
-                if !sphere_in(&pl, c, look.dot_vox) {
+                if !sphere_in(&pl, c, dot_bound) {
                     continue;
                 }
                 if left == 0 {
@@ -220,6 +333,7 @@ pub fn evaluate_pods(book: &PodBook, view: &CoreView, dims: [f32; 3], wrap_z: bo
                     depth: depth(c),
                     p: Particle { pos: c, radius: look.dot_vox, rgb: look.rgb, alpha: 1.0, bloom: [0.0; 3] },
                     reach_vox: reach,
+                    shape: look.shape,
                 });
             }
         }
