@@ -198,7 +198,8 @@ func run() -> void:
 
 	# A save with no pose file, one outside the world, or one that does not read: framed, silently.
 	var bad := saved.duplicate()
-	bad["focus"] = Vector3(saved["focus"].x, saved["focus"].y, DEPTH + 100.0)
+	# Further off the ring's wall than the furthest zoom (4096 voxels) reaches.
+	bad["focus"] = Vector3(saved["focus"].x, saved["focus"].y, DEPTH + 5000.0)
 	for case in [["no file", ""], ["a pose outside the world", "outside"], ["a file that does not read", "{not json"]]:
 		DirAccess.remove_absolute(slot.path_join(SaveCamera.FILE))
 		if case[1] == "outside":

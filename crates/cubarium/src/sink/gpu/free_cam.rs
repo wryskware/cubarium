@@ -834,24 +834,26 @@ pub struct OrbitPose {
 
 impl OrbitPose {
     /// The perspective camera this pose asks for in world `p`, or `None` when it does not fit
-    /// it: a value not finite, a zoom outside [`ZOOM_MIN`, `ZOOM_MAX`], a tilt past straight up
-    /// or down, a focus under the world's floor or higher above its top than the furthest
-    /// zoom, or off a ring's walls in z. Where an axis wraps (x always; z on a torus) the focus
-    /// is taken to its first lap, so it is a place in the world. The tilt is kept as saved
-    /// (the rig holds it to its lowest on the next frame, as for any asked camera); a slice
-    /// outside the world shows all.
+    /// it: a value not finite, a zoom of zero or less or beyond [`ZOOM_MAX`], a tilt past
+    /// straight up or down, or a focus further from the world than the furthest zoom reaches
+    /// (under its floor, over its top, or off a ring's walls in z). Every view the game leaves
+    /// fits: the wheel may leave the zoom under [`ZOOM_MIN`] (the eye in foliage), and the
+    /// focus may hang outside the world's box (the drone view keeps it ahead of the eye, a
+    /// pan may carry it past a ring's wall). Where an axis wraps (x always; z on a torus) the
+    /// focus is taken to its first lap. The tilt is kept as saved (the rig holds it to its
+    /// lowest on the next frame, as for any asked camera); a slice outside the world shows all.
     ///
     /// [`ZOOM_MIN`]: cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN
     /// [`ZOOM_MAX`]: cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX
     pub fn camera_in(&self, p: &cubarium_gpu::voxel::VoxelParams) -> Option<CoreCamera> {
-        use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, ZOOM_MAX, ZOOM_MIN};
+        use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, ZOOM_MAX};
         let finite = self.focus.iter().chain([&self.yaw_deg, &self.pitch_deg, &self.zoom]).all(|v| v.is_finite());
-        if !finite || !(ZOOM_MIN..=ZOOM_MAX).contains(&self.zoom) || !(-PITCH_MAX..=PITCH_MAX).contains(&self.pitch_deg) {
+        if !finite || self.zoom <= 0.0 || self.zoom > ZOOM_MAX || !(-PITCH_MAX..=PITCH_MAX).contains(&self.pitch_deg) {
             return None;
         }
         let (w, h, d) = (p.width.max(1) as f32, p.height as f32, p.depth.max(1) as f32);
         let [x, y, z] = self.focus;
-        if !(0.0..=h + ZOOM_MAX).contains(&y) || (!p.wrap_z && !(0.0..=d).contains(&z)) {
+        if !(-ZOOM_MAX..=h + ZOOM_MAX).contains(&y) || (!p.wrap_z && !(-ZOOM_MAX..=d + ZOOM_MAX).contains(&z)) {
             return None;
         }
         let focus = [x.rem_euclid(w), y, if p.wrap_z { z.rem_euclid(d) } else { z }];
@@ -4014,6 +4016,11 @@ mod cloud_voxels_config_tests;
 #[path = "free_cam_drone_indep_tests.rs"]
 mod drone_indep_tests;
 
+/// CAM-POSE-TESTS: a loaded world opens where its save left the camera (independent pass).
+#[cfg(test)]
+#[path = "free_cam_pose_indep_tests.rs"]
+mod pose_indep_tests;
+
 /// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
 #[cfg(test)]
 mod orbit_pose_tests {
@@ -4084,11 +4091,11 @@ mod orbit_pose_tests {
         let ok = pose([40.0, 20.0, 30.0], 0.0, 30.0, 50.0, None);
         assert!(ok.camera_in(&ring).is_some());
         let refused = [
-            ("past a ring's far wall", OrbitPose { focus: [40.0, 20.0, 48.5], ..ok }),
-            ("before a ring's near wall", OrbitPose { focus: [40.0, 20.0, -0.5], ..ok }),
-            ("under the floor", OrbitPose { focus: [40.0, -1.0, 30.0], ..ok }),
+            ("further past a ring's far wall than any zoom", OrbitPose { focus: [40.0, 20.0, 48.0 + ZOOM_MAX + 1.0], ..ok }),
+            ("further before a ring's near wall than any zoom", OrbitPose { focus: [40.0, 20.0, -ZOOM_MAX - 1.0], ..ok }),
+            ("further under the floor than any zoom", OrbitPose { focus: [40.0, -ZOOM_MAX - 1.0, 30.0], ..ok }),
             ("further over the top than any zoom", OrbitPose { focus: [40.0, 64.0 + ZOOM_MAX + 1.0, 30.0], ..ok }),
-            ("a zoom nearer than the nearest", OrbitPose { zoom: ZOOM_MIN - 0.5, ..ok }),
+            ("no zoom at all", OrbitPose { zoom: 0.0, ..ok }),
             ("a zoom further than the furthest", OrbitPose { zoom: ZOOM_MAX + 1.0, ..ok }),
             ("a tilt past straight down", OrbitPose { pitch_deg: 91.0, ..ok }),
             ("a tilt past straight up", OrbitPose { pitch_deg: -91.0, ..ok }),
