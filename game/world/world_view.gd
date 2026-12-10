@@ -48,7 +48,7 @@ extends Control
 ## UI is Wrysk's): `set_free_camera(on)`. The Rust renderer draws the world through its
 ## render core from a camera it eases toward the one asked: right or middle drag orbits
 ## (turn and tilt), the wheel zooms toward the focus, Alt+wheel steps the max visible level,
-## WASD/arrows, the left stick and the screen's edge pan, Q/E turn, left drag pans, Home
+## WASD/arrows and the left stick pan, Q/E turn, left drag pans, Home
 ## frames it from today's view again. CAM (Wrysk 2026-12-01: "panning should feel 1:1 with
 ## the mouse movement at all zoom levels"): a left drag holds the surface under its press
 ## under the cursor (`free_pan_begin`, `free_pan_to`, `free_pan_end`), and the keys' pan moves
@@ -106,7 +106,7 @@ const CLICK_SLOP_PX := 5.0
 ## The smallest pick box round an animal, screen pixels.
 const PICK_MIN_PX := 10.0
 ## The free camera's controls (study choices): degrees a dragged pixel turns and tilts,
-## degrees a second Q/E turns, and the screen edge that pans, pixels.
+## degrees a second Q/E turns.
 ## APP-LOCKED-ORTHO's placeholder keys: the locked view's quarter turns and its top-down view.
 const SIDE_PREV_KEY := KEY_Q
 const SIDE_NEXT_KEY := KEY_E
@@ -118,7 +118,6 @@ const FREE_STREAM_DEFAULT := "sheet"
 const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
-const FREE_EDGE_PX := 6.0
 ## DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): this key flies the free camera like a
 ## first-person drone and back. Flying, a right or middle drag turns the view in place about
 ## the eye (the pointer hidden and held while it drags), Q/E turn in place, WASD fly along the
@@ -2208,16 +2207,8 @@ func _free_input_pan(delta: float) -> void:
 	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	if stick.length() > STICK_DEADZONE:
 		dir += stick
-	# The screen's edge, while the pointer is in the view and the window has the focus.
-	if _mouse.x >= 0.0 and not _dragging and not _orbiting and get_window().has_focus():
-		if _mouse.x < FREE_EDGE_PX:
-			dir.x -= 1.0
-		elif _mouse.x >= size.x - FREE_EDGE_PX:
-			dir.x += 1.0
-		if _mouse.y < FREE_EDGE_PX:
-			dir.y -= 1.0
-		elif _mouse.y >= size.y - FREE_EDGE_PX:
-			dir.y += 1.0
+	# CAM-TRIAGE (Wrysk 2026-12-10, card 20261210-whw8d): the pointer resting at the screen's edge
+	# pans nothing. The camera moves only when the player moves it.
 	if dir != Vector2.ZERO:
 		stop_follow()
 		# Today's pan speed: PAN_SPEED view widths a second, here in picture heights.

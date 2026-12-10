@@ -327,17 +327,15 @@ func run() -> void:
 	var moved: Array = keys_move(view, r, [KEY_W, KEY_E], [0.1])
 	check(near(moved[0], w) and near(moved[1], e), "a pan key and a turn key together do both")
 
-	# --- the screen edge (needs the window's focus, which a headless run may not have) ---
+	# --- the pointer's place pans nothing, the screen's edge included (CAM-TRIAGE, Wrysk 2026-12-10,
+	# card 20261210-whw8d: edge scrolling is off) ---
 	view._mouse = Vector2(400, 300)
 	var middle: Vector2 = keys_move(view, r, [], [0.1])[0]
 	check(middle == Vector2.ZERO, "the pointer in the middle of the view pans nothing")
-	if view.get_window().has_focus():
-		view._mouse = Vector2(2, 300)
-		check(near(keys_move(view, r, [], [0.1])[0], a), "the pointer at the left edge pans as A")
-		view._mouse = Vector2(400, 599)
-		check(near(keys_move(view, r, [], [0.1])[0], s), "at the bottom edge as S")
-	else:
-		print("SKIP the screen edge: the headless window has no focus")
+	view._mouse = Vector2(2, 300)
+	check(keys_move(view, r, [], [0.1])[0] == Vector2.ZERO, "the pointer at the left edge pans nothing")
+	view._mouse = Vector2(400, 599)
+	check(keys_move(view, r, [], [0.1])[0] == Vector2.ZERO, "the pointer at the bottom edge pans nothing")
 	view._mouse = Vector2(-1, -1)
 
 	# --- input off: nothing ---
