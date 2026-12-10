@@ -209,7 +209,7 @@ body.shot .caret{animation:none}
 .o2 .okey{font-variation-settings:'wght' 1,'BACK' 900,'RECT' 900,'ELSH' 3;padding:0}   /* a solid inverted block: no seams between its glyphs */
 .onote{font-size:var(--t3)}
 /* ---------- round 8d: the opening as a storyboard, in the picked look (O2, 85 % plates, cyan) ---------- */
-.obt{position:absolute;left:240px;top:250px;width:900px;display:flex;flex-direction:column;gap:8px;color:var(--ob)}
+.obt{position:absolute;left:240px;top:150px;width:900px;display:flex;flex-direction:column;gap:8px;color:var(--ob)}
 .obt .sys{min-height:30px}
 .obt .wryo{font-size:var(--t1);line-height:1.45;white-space:normal;margin:22px 0 12px}
 .obt .fl{display:flex;align-items:center;gap:22px}
@@ -547,8 +547,11 @@ const oHintRows=()=>`<div class="o ofr pl ohints" data-ocx data-above="1">
 const oFeed=(word,n)=>`<div class="o ofr pl oseg" data-ocx style="bottom:${OM}px">${oSp('Camera','dm')}${oSp(word)}<span class="ostep">${Array.from({length:5},(_,i)=>`<i class="${i<n?'':'off'}"></i>`).join('')}</span></div>`;
 const SWATCH=['#42C5F8','#F25BDB','#FDA243','#7DF0A8','#B48CFF'];   // samples: three palette colours and two more
 const oSwatches=sel=>`<div class="fl" style="margin-top:14px"><span class="lt dm" style="width:84px">Colour</span><span class="osw">${SWATCH.map((c,i)=>`<i class="${i===sel?'on':''}" style="background:${c}"></i>`).join('')}</span></div>`;
-const oBoot=(sys,wry,field,enter,swatch)=>{
-  let h=sysLines(sys).map(t=>`<div class="lt sys dm">${t||'&nbsp;'}</div>`).join('');
+// the boot lines (Wrysk 12-10, card e3dbq: the check list that counts the colonists, with more dull lines such as
+// mounting file systems and drivers, streamed like a terminal). The dull lines are samples.
+const BOOT=['CubeOS 1.0','Memory ... OK','Mounting /colony ... OK','Mounting /archive ... OK','Drivers: camera, rotors, lamp ... OK','Drone link ... OK','Colonists ... 3, awake','Self-check ... unexpected result'];
+const oBoot=(part,wry,field,enter,swatch)=>{
+  let h=(part?[...BOOT.slice(0,-1),'Self-check ...']:BOOT).map(t=>`<div class="lt sys dm">${t||'&nbsp;'}</div>`).join('');
   if(wry)h+=`<div class="wryo">${WRY}</div><div class="fl"><span class="lt dm" style="width:84px">Name</span><span class="fld">${field}${swatch==null?'<span class="car"></span>':''}</span></div>${swatch==null?'':oSwatches(swatch)}
     <div class="go ${enter?'':'off'}">${oKey('Enter')}<span>Begin</span></div>`;
   return oShell(`<div class="ofx"></div><div class="obt">${h}</div>`);
@@ -558,8 +561,8 @@ const TEAR=[0,-140,60,0,310,-40,0,0,-260,90,0,520,-30,0,-90,200,0,-400];
 const oTorn=()=>TEAR.map((dx,i)=>i%7===4?'':`<div class="sl" style="top:${i*60}px;height:60px"><img src="${PIC.rest.src}" alt="" style="left:${dx}px;top:${-i*60}px"></div>`).join('');
 const oMen=()=>PIC.land.men.map(([a,b,c,d])=>`<div class="o otgbx ed" style="left:${a-8}px;top:${b-8}px;width:${c-a+16}px;height:${d-b+16}px;background:${oBR('16px')}"></div>`).join('');
 const OPEN=[
-  ['Boot: the system’s lines type out on black',()=>oBoot(STEP[1].sys,false)],
-  ['The line, and you name yourself',()=>oBoot(1e9,true,AI,true)],
+  ['Boot: dull system lines stream past, in factory white',()=>withCol(WHITE,()=>oBoot(true,false))],
+  ['The line; you choose a name and a colour, and the screen takes it',()=>oBoot(false,true,AI,true,0)],
   ['The feed comes on: torn, one colour',()=>oShell(`<div class="ofx mono">${oTorn()}<div class="wash"></div><div class="scan"></div></div>${oFeed('No sync',1)}`)],
   ['Sync: the picture holds, still rolling',()=>oShell(`<div class="ofx mono"><img src="${PIC.rest.src}" alt="" style="top:-700px"><img src="${PIC.rest.src}" alt="" style="top:420px"><div style="position:absolute;left:0;top:380px;width:1920px;height:40px;background:#000"></div><div class="wash"></div><div class="scan"></div></div>${oFeed('Sync',3)}`)],
   ['Focus: colour arrives, then sharpness',()=>oShell(`<div class="ofx soft"><img src="${PIC.rest.src}" alt=""></div><div class="o ofcs ed" style="background:${oBR('28px')}"></div>${oFeed('Focus',4)}`)],
@@ -575,8 +578,8 @@ const OPEN=[
 const withCol=(c,f)=>{OCOL=c;const h=f();OCOL='';return h;};
 const WHITE='#E6EAF5',AMBER=SWATCH[2];
 const colSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(4,1920px)">${[
-  ['A · cyan from the first line · boot',OPEN[0][1]()],['A · you name yourself',OPEN[1][1]()],['A · the feed comes on in cyan',OPEN[2][1]()],['A · the drone’s screen is cyan',OPEN[8][1]()],
-  ['B · factory white until you choose · boot',withCol(WHITE,OPEN[0][1])],['B · a name, then your colour (amber chosen: the screen takes it)',withCol(AMBER,()=>oBoot(1e9,true,AI,true,2))],['B · the feed comes on in your colour',withCol(AMBER,OPEN[2][1])],['B · the drone’s screen is your colour',withCol(AMBER,OPEN[8][1])]
+  ['A · cyan from the first line · boot',oBoot(true,false)],['A · you name yourself',oBoot(false,true,AI,true)],['A · the feed comes on in cyan',OPEN[2][1]()],['A · the drone’s screen is cyan',OPEN[8][1]()],
+  ['B · factory white until you choose · boot',OPEN[0][1]()],['B · a name, then your colour (amber chosen: the screen takes it)',withCol(AMBER,()=>oBoot(false,true,AI,true,2))],['B · the feed comes on in your colour',withCol(AMBER,OPEN[2][1])],['B · the drone’s screen is your colour',withCol(AMBER,OPEN[8][1])]
  ].map(([l,h])=>tile(l,h)).join('')}</div>`;
 const openSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${OPEN.map(([l,f],i)=>tile(`${i+1} · ${l}`,f())).join('')}</div>`;
 

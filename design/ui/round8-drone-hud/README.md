@@ -236,3 +236,8 @@ if B is picked: amber, white and red already mean pending, highlighted and block
 
 Wrysk's pick (2026-12-10, card 20261210-e6gzv): **B**, factory white until the player chooses a colour after the
 name; cyan is one of the swatches.
+
+Wrysk's pick (2026-12-10, card 20261210-e3dbq): the boot lines are the check list that counts the colonists,
+with more dull lines (mounting file systems, drivers) streaming like a terminal. The storyboard (`#shot=open`,
+`opening-storyboard.png`) now shows them, in factory white, and its second panel has the colour swatches. The
+page draws the lines still; the stream is not animated here.

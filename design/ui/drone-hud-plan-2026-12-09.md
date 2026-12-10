@@ -240,3 +240,9 @@ take it. Cyan is one of the swatches. So the overlay's colour is the player's, w
 brings forward the "custom option later" idea from card 20261210-he2g2. Open: which swatches (amber, white and
 red already mean pending, highlighted and blocked in the interface), whether the choice can be changed later,
 and whether the drone's visor display and under-glow follow it.
+
+**The boot lines** (Wrysk's pick, 2026-12-10, card 20261210-e3dbq): a short check list that counts the humans
+before the joke lands: `CUBEOS 1.0` / `DRONE LINK ... OK` / `COLONISTS ... 3, AWAKE` /
+`SELF-CHECK ... UNEXPECTED RESULT`. And: "could even add a few more dull lines or like mounting file systems,
+drivers, etc. and theyd be animated like a tty stream." So the lines stream past like a terminal's boot log,
+with more dull ones among them; the extra lines in the storyboard (memory, mounting, drivers) are samples.
