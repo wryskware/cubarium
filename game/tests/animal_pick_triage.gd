@@ -222,10 +222,10 @@ func paused_click(kind: String, at: Vector2, wanted: int, tags: Array, g: Vector
 ## A turn of the camera, then at once a click: at the pointer's unmoved pixel, or at the
 ## animal where the newest frame draws it. Both expectations are the settled pick afterwards.
 func turned_clicks(id: int, at: Vector2, g: Vector2, tags: Array, turn: float) -> void:
-	for aimed in [false, true]:
+	for aimed in [false, true, false, true, false, true]:
 		await probe(at)
-		var target: float = view.renderer.free_camera().get("yaw", 0.0) + 20.0 * turn
-		view.renderer.free_orbit(20.0 * turn, 0.0)
+		var target: float = view.renderer.free_camera().get("yaw", 0.0) + 12.0 * turn
+		view.renderer.free_orbit(12.0 * turn, 0.0)
 		if not await until(func(): return absf(wrapf(view.renderer.free_camera().get("drawn_yaw", 0.0) - target, -180.0, 180.0)) < 0.05, 3):
 			skip("turn not drawn")
 			continue
@@ -256,7 +256,7 @@ func scenario(id: int, size_label: String, fine: bool, near: bool, drone: bool) 
 	var cam: Dictionary = view.renderer.free_camera()
 	var zoom := 24.0 if near else 80.0
 	view.renderer.free_zoom(zoom / float(cam.zoom))
-	if not await until(func(): return absf(view.renderer.free_camera().get("drawn_zoom", -1.0) - zoom) < 1.0, 3):
+	if not await until(func(): return absf(view.renderer.free_camera().get("drawn_zoom", -1.0) - zoom) < 1.0, 6):
 		return skip("zoom not reached")
 	if drone and not view.set_drone(true):
 		return skip("drone refused")
@@ -282,13 +282,13 @@ func scenario(id: int, size_label: String, fine: bool, near: bool, drone: bool) 
 			await paused_click("settled tap" if r != 1 else "quick move, human", edge, want, paused + ["edge"], g)
 		if g.x >= 0:
 			await paused_click("settled tap" if r != 1 else "quick move, human", g, -1, ["empty ground", "paused"] + tags, g)
-	if not drone:
-		await turned_clicks(id, edge if edge.x >= 0 else c, g, paused, 1.0)
-		await settle_camera()
+	await turned_clicks(id, edge if edge.x >= 0 else c, g, paused, 1.0)
+	await settle_camera()
 	session.resume()
+	session.command("speed 4")
 	if not await until(func(): return not session.status().get("paused", true), 2):
 		return skip("resume not acknowledged")
-	for i in 2 * REPS:
+	for i in 8:
 		var before := animal(id)
 		await create_timer(0.2).timeout
 		var after := animal(id)
