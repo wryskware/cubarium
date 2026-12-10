@@ -1878,6 +1878,16 @@ pub struct VineConfig {
     /// **The visit-to-fruit rule**: visits to a flower that set a full bunch; `v` visits set
     /// `floor + (1 − floor) · min(1, v / pollination_visits)` of it.
     pub pollination_visits: f64,
+    /// **FRUIT-RAIN: a bunch sets only on watered roots** (Wrysk 2026-12-10, card 20261210-w8bbb
+    /// A): when a flower closes, each vine paying for the bunch sets its part scaled by a ramp
+    /// over its own water ([`Vine::water`], the read its dormancy takes: the mean over its faces
+    /// of the root box's or the wall's available water, whichever is wetter; 0 at the wilting
+    /// point, 1 at field capacity): nothing at or below `fruit_dry_water`, all at or above
+    /// `fruit_wet_water`, linear between. What it does not set stays in its reserve; beads
+    /// already set are untouched. Both 0: water never limits the set. The defaults are the
+    /// stands' ([`crate::SpeciesConfig::fruit_dry_water`]).
+    pub fruit_dry_water: f64,
+    pub fruit_wet_water: f64,
     /// Energy per unit of organic matter in the vine's tissue.
     pub energy_density: f64,
     /// **Mineral per unit of the vine's tissue** (the minimal gut's repair 3 item 2): the
@@ -1985,6 +1995,8 @@ impl VineConfig {
             fruit_cost: 2.5,
             pollination_floor: 0.1,
             pollination_visits: 1.0,
+            fruit_dry_water: crate::default_fruit_dry_water(),
+            fruit_wet_water: crate::default_fruit_wet_water(),
             energy_density: 1.0,
             mineral_fraction: 0.025,
             founders: 6,
@@ -3181,7 +3193,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             let mut f = faces[s];
             let moves = {
                 let (blooms, faces) = (&rt.blooms, &*faces);
-                face_step(&pass, &mut f, &mut v.reserve, v.dormant, v.root, &a, open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut rt.extra[s].litter, &mut sink)
+                face_step(&pass, &mut f, &mut v.reserve, v.dormant, v.water, v.root, &a, open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut rt.extra[s].litter, &mut sink)
             };
             faces[s] = f;
             if let Some(d) = moves.shared {
@@ -3255,7 +3267,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                         let carry = blooms.carry(s);
                         let mut litter_at = extra[s].litter;
                         let v = &vines[vi];
-                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
+                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.water, v.root, &aux[vi], open, bloom, carry, || own_bloom_share(blooms, faces, s), &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
                         part.faces.push((s as u32, f));
                         if let Some(d) = moves.shared {
                             part.shared.push((s as u32, d));
@@ -3579,6 +3591,7 @@ fn face_step(
     f: &mut CoveredFace,
     reserve: &mut f64,
     dormant: bool,
+    water: f64,
     root: Site,
     a: &VineAux,
     open: bool,
@@ -3729,7 +3742,10 @@ fn face_step(
                     f.nectar = 0.0;
                     let share = crate::pollinated_share(vc.pollination_floor, vc.pollination_visits, f64::from(f.visits));
                     let cost = vc.fruit_cost.max(1.0);
-                    let b = (share * fruit_amount * share_of * mine).min(*reserve / cost).max(0.0);
+                    // FRUIT-RAIN: this vine's part follows its own water; the bloom's other
+                    // vines scale theirs by theirs ([`settle_shared`]).
+                    let wet = vine_fruit_water_share(vc, water);
+                    let b = (wet * share * fruit_amount * share_of * mine).min(*reserve / cost).max(0.0);
                     if mine < 1.0 {
                         shared.set = Some((share * fruit_amount * share_of, f.visits > 0));
                     }
@@ -3775,6 +3791,13 @@ fn face_step(
         contest: f.leafiness < thr && !f.rooted && (before >= thr || step::due_in_window(wheel - f.face.hash() % wheel, tick, span, wheel)),
         shared: (shared.open > 0.0 || shared.give_back > 0.0 || shared.set.is_some()).then_some(shared),
     }
+}
+
+/// **FRUIT-RAIN: the share of its part of a bunch a vine's water lets it set**: a ramp over
+/// [`Vine::water`] from [`VineConfig::fruit_dry_water`] (none) to
+/// [`VineConfig::fruit_wet_water`] (all). Both 0: always all.
+pub(crate) fn vine_fruit_water_share(vc: &VineConfig, water: f64) -> f64 {
+    step::ramp(water, vc.fruit_dry_water, vc.fruit_wet_water)
 }
 
 /// BUNCH-FIX: what a bunch's step leaves to its bloom's other vines (their faces of the
@@ -3884,7 +3907,8 @@ fn settle_shared(
                 ledger.nectar_made += n;
             }
             if let Some((full, visited)) = d.set {
-                let b = (full * part).min(v.reserve / cost).max(0.0);
+                // FRUIT-RAIN: each vine's part follows its own water.
+                let b = (vine_fruit_water_share(vc, v.water) * full * part).min(v.reserve / cost).max(0.0);
                 v.reserve -= cost * b;
                 let overhead = (cost - 1.0) * b;
                 if overhead > 0.0 {
@@ -5176,3 +5200,7 @@ mod tick_tail_litter_indep_tests;
 #[cfg(test)]
 #[path = "render_patch_tests.rs"]
 mod render_patch_tests;
+
+#[cfg(test)]
+#[path = "fruit_rain_vine_tests.rs"]
+mod fruit_rain_vine_tests;

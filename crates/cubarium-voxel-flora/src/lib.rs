@@ -1051,6 +1051,22 @@ fn default_fruit_cost() -> f64 {
     1.0
 }
 
+/// [`SpeciesConfig::fruit_dry_water`]'s default (FRUIT-RAIN, ECO-REBALANCE working default): a
+/// fifth of the plant-available water left, the dry end of a drought. FAO-56's allowed
+/// depletion `p` is about 0.5 for most crops, so stress starts below half the available
+/// water, and plants drop flowers and young fruit before they stop growing leaf; with four
+/// fifths of the available water gone the plant sets none. The same for every species.
+pub(crate) fn default_fruit_dry_water() -> f64 {
+    0.2
+}
+
+/// [`SpeciesConfig::fruit_wet_water`]'s default (FRUIT-RAIN, ECO-REBALANCE working default): half
+/// the plant-available water (FAO-56 `p` ≈ 0.5, the edge of water stress), where the fruiting
+/// species' income ramp is full too (`full_water` 0.5): a plant in damp soil sets as before.
+pub(crate) fn default_fruit_wet_water() -> f64 {
+    0.5
+}
+
 /// [`SpeciesConfig::fruit_handling`]'s default: plain fruit, taken at the gut's full bite.
 fn default_fruit_handling() -> f64 {
     1.0
@@ -1640,6 +1656,20 @@ pub struct SpeciesConfig {
     /// pollination_visits))`. 0: one visit or none, the floor rules alone.
     #[serde(default = "default_pollination_visits")]
     pub pollination_visits: f64,
+    /// **FRUIT-RAIN: a crop sets only on watered roots** (Wrysk 2026-12-10, card 20261210-w8bbb A:
+    /// wild fruit falls in the dry season). When a crop sets (its flowers close, or at once with
+    /// no flowering stage) its size is scaled by a ramp over the root box's mean available water
+    /// (the drink read's `available`: 0 at the wilting point, 1 at field capacity):
+    /// nothing at or below `fruit_dry_water`, a full set at or above `fruit_wet_water`,
+    /// linear between. A stand too dry to set any closes its flowers and rests as after a crop
+    /// ([`SpeciesConfig::fruit_rest_s`]); the reserve a smaller set does not spend stays in the
+    /// reserve. Fruit already set is untouched. Both 0: water never limits the set.
+    #[serde(default = "default_fruit_dry_water")]
+    pub fruit_dry_water: f64,
+    /// FRUIT-RAIN: the available water at and above which a crop sets in full
+    /// ([`SpeciesConfig::fruit_dry_water`]).
+    #[serde(default = "default_fruit_wet_water")]
+    pub fruit_wet_water: f64,
     /// The **mineral** a unit of fruit carries, a fraction of its organic matter: small
     /// but not zero (energy-rich fruit). Drawn from the stand's own mineral when taken.
     #[serde(default)]
@@ -2316,6 +2346,8 @@ impl SpeciesConfig {
             fruit_cost: default_fruit_cost(),
             pollination_floor: default_pollination_floor(),
             pollination_visits: default_pollination_visits(),
+            fruit_dry_water: default_fruit_dry_water(),
+            fruit_wet_water: default_fruit_wet_water(),
             fruit_mineral_fraction: 0.0,
             fruit_handling: default_fruit_handling(),
             fruit_seeds_in_gut: default_fruit_seeds_in_gut(),

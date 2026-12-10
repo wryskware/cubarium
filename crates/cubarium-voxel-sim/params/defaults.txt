@@ -8586,6 +8586,7 @@ flora.bloomcrown.founder_spread	0.0
 flora.bloomcrown.fruit_cap	0.20248546400090464
 flora.bloomcrown.fruit_cost	2.0
 flora.bloomcrown.fruit_drop_s	27000.0
+flora.bloomcrown.fruit_dry_water	0.2
 flora.bloomcrown.fruit_fall_seed_share	0.1
 flora.bloomcrown.fruit_handling	1.0
 flora.bloomcrown.fruit_mineral_fraction	0.025
@@ -8593,6 +8594,7 @@ flora.bloomcrown.fruit_per_s	0.00006715935787758031
 flora.bloomcrown.fruit_rest_s	7200.0
 flora.bloomcrown.fruit_seeds_in_gut	true
 flora.bloomcrown.fruit_sight_m	0.0
+flora.bloomcrown.fruit_wet_water	0.5
 flora.bloomcrown.full_water	0.5
 flora.bloomcrown.graze_refuge	0.15
 flora.bloomcrown.hop	2
@@ -8754,6 +8756,7 @@ flora.glowcap.founder_spread	0.0
 flora.glowcap.fruit_cap	0.0
 flora.glowcap.fruit_cost	1.0
 flora.glowcap.fruit_drop_s	0.0
+flora.glowcap.fruit_dry_water	0.2
 flora.glowcap.fruit_fall_seed_share	0.0
 flora.glowcap.fruit_handling	1.0
 flora.glowcap.fruit_mineral_fraction	0.0
@@ -8761,6 +8764,7 @@ flora.glowcap.fruit_per_s	0.0
 flora.glowcap.fruit_rest_s	0.0
 flora.glowcap.fruit_seeds_in_gut	true
 flora.glowcap.fruit_sight_m	0.0
+flora.glowcap.fruit_wet_water	0.5
 flora.glowcap.full_water	0.9
 flora.glowcap.graze_refuge	0.15
 flora.glowcap.hop	6
@@ -8893,6 +8897,7 @@ flora.lanternberry.founder_spread	0.0
 flora.lanternberry.fruit_cap	0.049608938680221634
 flora.lanternberry.fruit_cost	2.5
 flora.lanternberry.fruit_drop_s	1800.0
+flora.lanternberry.fruit_dry_water	0.2
 flora.lanternberry.fruit_fall_seed_share	0.0
 flora.lanternberry.fruit_handling	1.0
 flora.lanternberry.fruit_mineral_fraction	0.025
@@ -8900,6 +8905,7 @@ flora.lanternberry.fruit_per_s	0.0002468106402001076
 flora.lanternberry.fruit_rest_s	900.0
 flora.lanternberry.fruit_seeds_in_gut	true
 flora.lanternberry.fruit_sight_m	0.0
+flora.lanternberry.fruit_wet_water	0.5
 flora.lanternberry.full_water	0.5
 flora.lanternberry.graze_refuge	0.15
 flora.lanternberry.hop	2
@@ -8991,8 +8997,10 @@ flora.latticevine.founder_spread_m	3.0
 flora.latticevine.founders	6
 flora.latticevine.founders_per_m2	0.0625
 flora.latticevine.fruit_cost	2.5
+flora.latticevine.fruit_dry_water	0.2
 flora.latticevine.fruit_per_face_s	0.00000703125
 flora.latticevine.fruit_s	240.0
+flora.latticevine.fruit_wet_water	0.5
 flora.latticevine.full_water	0.5
 flora.latticevine.leaf_fall_s	60.0
 flora.latticevine.leaf_mass	0.00625
@@ -9090,6 +9098,7 @@ flora.siphonreed.founder_spread	0.0
 flora.siphonreed.fruit_cap	0.0
 flora.siphonreed.fruit_cost	1.0
 flora.siphonreed.fruit_drop_s	0.0
+flora.siphonreed.fruit_dry_water	0.2
 flora.siphonreed.fruit_fall_seed_share	0.0
 flora.siphonreed.fruit_handling	1.0
 flora.siphonreed.fruit_mineral_fraction	0.0
@@ -9097,6 +9106,7 @@ flora.siphonreed.fruit_per_s	0.0
 flora.siphonreed.fruit_rest_s	0.0
 flora.siphonreed.fruit_seeds_in_gut	true
 flora.siphonreed.fruit_sight_m	0.0
+flora.siphonreed.fruit_wet_water	0.5
 flora.siphonreed.full_water	1.5
 flora.siphonreed.graze_refuge	0.15
 flora.siphonreed.hop	6
@@ -9225,6 +9235,7 @@ flora.springturf.founder_spread	0.0
 flora.springturf.fruit_cap	0.0
 flora.springturf.fruit_cost	1.0
 flora.springturf.fruit_drop_s	0.0
+flora.springturf.fruit_dry_water	0.2
 flora.springturf.fruit_fall_seed_share	0.0
 flora.springturf.fruit_handling	1.0
 flora.springturf.fruit_mineral_fraction	0.0
@@ -9232,6 +9243,7 @@ flora.springturf.fruit_per_s	0.0
 flora.springturf.fruit_rest_s	0.0
 flora.springturf.fruit_seeds_in_gut	true
 flora.springturf.fruit_sight_m	0.0
+flora.springturf.fruit_wet_water	0.5
 flora.springturf.full_water	0.3
 flora.springturf.graze_refuge	0.4
 flora.springturf.hop	3
@@ -9362,6 +9374,7 @@ flora.stonecushion.founder_spread	1.0
 flora.stonecushion.fruit_cap	0.0
 flora.stonecushion.fruit_cost	1.0
 flora.stonecushion.fruit_drop_s	0.0
+flora.stonecushion.fruit_dry_water	0.2
 flora.stonecushion.fruit_fall_seed_share	0.0
 flora.stonecushion.fruit_handling	1.0
 flora.stonecushion.fruit_mineral_fraction	0.0
@@ -9369,6 +9382,7 @@ flora.stonecushion.fruit_per_s	0.0
 flora.stonecushion.fruit_rest_s	0.0
 flora.stonecushion.fruit_seeds_in_gut	true
 flora.stonecushion.fruit_sight_m	0.0
+flora.stonecushion.fruit_wet_water	0.5
 flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
@@ -9498,6 +9512,7 @@ flora.umbrellafrond.founder_spread	0.0
 flora.umbrellafrond.fruit_cap	0.0
 flora.umbrellafrond.fruit_cost	1.0
 flora.umbrellafrond.fruit_drop_s	0.0
+flora.umbrellafrond.fruit_dry_water	0.2
 flora.umbrellafrond.fruit_fall_seed_share	0.0
 flora.umbrellafrond.fruit_handling	1.0
 flora.umbrellafrond.fruit_mineral_fraction	0.0
@@ -9505,6 +9520,7 @@ flora.umbrellafrond.fruit_per_s	0.0
 flora.umbrellafrond.fruit_rest_s	0.0
 flora.umbrellafrond.fruit_seeds_in_gut	true
 flora.umbrellafrond.fruit_sight_m	0.0
+flora.umbrellafrond.fruit_wet_water	0.5
 flora.umbrellafrond.full_water	1.5
 flora.umbrellafrond.graze_refuge	0.15
 flora.umbrellafrond.hop	6
@@ -9633,6 +9649,7 @@ flora.vaulttree.founder_spread	0.0
 flora.vaulttree.fruit_cap	0.9676890771219959
 flora.vaulttree.fruit_cost	2.0
 flora.vaulttree.fruit_drop_s	14400.0
+flora.vaulttree.fruit_dry_water	0.2
 flora.vaulttree.fruit_fall_seed_share	0.0
 flora.vaulttree.fruit_handling	1.0
 flora.vaulttree.fruit_mineral_fraction	0.04
@@ -9640,6 +9657,7 @@ flora.vaulttree.fruit_per_s	0.000601796689752485
 flora.vaulttree.fruit_rest_s	7200.0
 flora.vaulttree.fruit_seeds_in_gut	false
 flora.vaulttree.fruit_sight_m	2.0
+flora.vaulttree.fruit_wet_water	0.5
 flora.vaulttree.full_water	0.5
 flora.vaulttree.graze_refuge	0.15
 flora.vaulttree.hop	4
@@ -9767,6 +9785,7 @@ flora.velvetpad.founder_spread	0.0
 flora.velvetpad.fruit_cap	0.0
 flora.velvetpad.fruit_cost	1.0
 flora.velvetpad.fruit_drop_s	0.0
+flora.velvetpad.fruit_dry_water	0.2
 flora.velvetpad.fruit_fall_seed_share	0.0
 flora.velvetpad.fruit_handling	1.0
 flora.velvetpad.fruit_mineral_fraction	0.0
@@ -9774,6 +9793,7 @@ flora.velvetpad.fruit_per_s	0.0
 flora.velvetpad.fruit_rest_s	0.0
 flora.velvetpad.fruit_seeds_in_gut	true
 flora.velvetpad.fruit_sight_m	0.0
+flora.velvetpad.fruit_wet_water	0.5
 flora.velvetpad.full_water	0.9
 flora.velvetpad.graze_refuge	0.3
 flora.velvetpad.hop	6
