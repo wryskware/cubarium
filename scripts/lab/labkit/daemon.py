@@ -226,6 +226,20 @@ def builds_in_tree(task):
     return any(str(a).endswith("snaprun.py") for a in argv) and "--trees" in [str(a) for a in argv]
 
 
+# A remote cargo-test or tree command holds one of its host's shared cargo targets for its whole
+# command (snaprun.py hold_target), and a host has SHARED_TARGETS of them ([lab] shared_targets,
+# passed to snaprun as LABD_SHARED_TARGETS). labd counts them when it places a task: with every
+# target of a host held by labd's running tasks, the next one goes to another host or waits here,
+# pending and holding nothing, rather than inside snaprun on threads it was charged for.
+SHARED_TARGETS = 2
+
+
+def holds_shared_target(task):
+    """Does this task, on a host that is not the desktop, hold one of the host's shared targets?"""
+    argv = [str(a) for a in (task.remote_argv or [])]
+    return any(a.endswith("snaprun.py") for a in argv) and "--target-dir" in argv
+
+
 @dataclass
 class Stage:
     """A remote launch whose uploads are running in a transfer worker. Its task stays
@@ -287,6 +301,7 @@ class Daemon:
         self.gpu = GpuGuard(self)   # GPU faults are recorded as notes; VRAM guards (labkit/gpuguard.py)
         self.history = History(self)   # one post-mortem row per execution; wait seconds (labkit/history.py)
         self.wait_clock = WaitClock(self)   # per-task wait clock, `stuck` and `widened` (labkit/stuck.py)
+        self.remote_cpu = {}   # {unit: (when, usec)}: a remote task's CPU so far, from the poll (cpu.json)
         self.run_watch = RunWatch(self)   # running tasks: `overrun`, `idle`, `test-failed` (labkit/runwatch.py)
         self.stopped_tries = {}   # (job, task) -> failed final fetches of a stopped remote task (finish_jobs)
         # Learned eta and admission bound per task and host (labkit/learn.py); rebuilt as executions close.
@@ -1164,6 +1179,9 @@ class Daemon:
         by_host = {}
         for row in rows:
             by_host.setdefault(row["host"], []).append(row)
+        remote_cpu = self.__dict__.setdefault("remote_cpu", {})
+        for unit in set(remote_cpu) - {row["unit"] for row in rows}:
+            del remote_cpu[unit]   # ended
         for name, items in by_host.items():
             host = self.host(name)
             if host is None or not host.up:
@@ -1213,10 +1231,47 @@ class Daemon:
                         self.task_lost(row, f"{why} (gone without rc.json)", blameless=True, outcome="host-reboot")
                     else:
                         self.task_lost(row, "unit/process gone without rc.json")
-                elif host.kind != "local":
-                    self.note_released(row, getattr(states, "released", {}).get(row["unit"]))
-                    if not frozen_info(row):
-                        self.fetch_async(row)  # off the loop; S3 checkpoint copies ride along
+                else:
+                    self.note_wait(row, getattr(states, "waits", {}).get(row["unit"]))
+                    if host.kind != "local":
+                        cpu = getattr(states, "cpu", {}).get(row["unit"])
+                        if cpu is not None:
+                            # runwatch.py reads it as a local unit's cgroup reading: (when, usec)
+                            remote_cpu[row["unit"]] = (self.clock() - cpu[1], int(cpu[0] * 1e6))
+                        self.note_released(row, getattr(states, "released", {}).get(row["unit"]))
+                        if not frozen_info(row):
+                            self.fetch_async(row)  # off the loop; S3 checkpoint copies ride along
+
+    def note_wait(self, row, wait):
+        """Keep what a running task's wrapper waits for (snaprun.py write_wait, read by the poll) in
+        its live column as `wrapper_wait` = {what, holder, since}, and drop it when the poll finds none.
+        `lab status` shows it; the task makes no progress meanwhile, and its idle CPU raises the run
+        watch's `idle` event."""
+        if row["state"] != "running":
+            return
+        try:
+            polled = json.loads((row["live"] if "live" in row.keys() else None) or "{}")
+        except ValueError:
+            polled = {}
+        has_wait = isinstance(wait, dict) and wait.get("what")
+        if not has_wait and not (isinstance(polled, dict) and "wrapper_wait" in polled):
+            return   # nothing to note or clear: no store read
+        current = self.store.one("SELECT live FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
+        live = json.loads((current and current["live"]) or "{}")
+        live = live if isinstance(live, dict) else {}
+        if has_wait:
+            entry = dict(what=str(wait["what"])[:200], holder=str(wait.get("holder") or "")[:300],
+                         since=wait.get("since") if isinstance(wait.get("since"), (int, float)) else None)
+            if live.get("wrapper_wait") == entry:
+                return
+            live["wrapper_wait"] = entry
+            self.log(f"{row['job']}/{row['name']} waits inside its wrapper for {entry['what']}"
+                     + (f" (held by {entry['holder']})" if entry["holder"] else ""))
+        elif "wrapper_wait" in live:
+            live.pop("wrapper_wait")
+        else:
+            return
+        self.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
 
     def note_released(self, row, text):
         """Keep a remote multi-instance task's released instances (RELEASE_FILE text from the
@@ -1984,6 +2039,7 @@ class Daemon:
         idle_spent = {h.name: self.idle_unmeasured(h) for h in self.hosts()}
         idle_factor = float(self.inv.get("idle_overcommit_timeout_factor", 1.5))
         slot_cap, slot_commits = self.slot_use()
+        target_cap, target_users = self.shared_target_use()
         self.preempt.begin()
         self.history.dep_wait.clear()
         claimed = self.ec2.claimed()
@@ -2115,6 +2171,16 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for a build slot ({len(slot_commits)}/{slot_cap} "
                                       "in use by other commits)")
                     continue
+            # A host's shared targets ("SHARED_TARGETS" above): all held, the task goes elsewhere or waits.
+            if holds_shared_target(task):
+                full = [h for h in candidates if h.kind != "local" and len(target_users.get(h.name, ())) >= target_cap]
+                if full:
+                    candidates = [h for h in candidates if h not in full]
+                    if not candidates:
+                        held = "; ".join(f"{h.name}: {', '.join(target_users[h.name])}" for h in full)
+                        self.store.update("tasks", key, reason=f"waiting for a shared target ({target_cap} a host, "
+                                          f"all held: {held})")
+                        continue
             # Desktop GPU reserve (labkit/reserve.py): a CPU task that can run elsewhere tries the other
             # hosts first; none starts there into the reserve, or reserves it, while one of its GPU tasks
             # waits. A task that can run only there is never held: priority and reservations decide.
@@ -2224,6 +2290,8 @@ class Daemon:
                             waiters[h.name].remove(owner)
                     if slot and host.kind == "local":
                         slot_commits.add(slot)
+                    if host.kind != "local" and holds_shared_target(task):
+                        target_users.setdefault(host.name, []).append(owner)
                     if host.kind == "local":
                         live_mem -= task.mem_gb
                     if view is not usage[host.name]:
@@ -2418,6 +2486,16 @@ class Daemon:
                 if slot:
                     commits.add(slot)
         return cap, commits
+
+    def shared_target_use(self):
+        """([lab] shared_targets, {remote host: [job/task of each running task there holding one]})."""
+        cap = max(1, int(self.inv.get("shared_targets", SHARED_TARGETS)))
+        remote = {h.name for h in self.hosts() if h.kind != "local"}
+        users = {}
+        for row in self.store.q("SELECT job, name, spec, host FROM tasks WHERE state='running'"):
+            if row["host"] in remote and holds_shared_target(Task.from_dict(json.loads(row["spec"]))):
+                users.setdefault(row["host"], []).append(f"{row['job']}/{row['name']}")
+        return cap, users
 
     def running_ends(self, host, now):
         """([(task, stored group, estimated end or None)] for labd's running tasks on `host`, the Usage
@@ -2991,6 +3069,9 @@ class Daemon:
             env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME")
                    if k in os.environ}
         env.update({k: subst(v) for k, v in task.env.items()})
+        if host.kind != "local":
+            # snaprun.py shared_targets: the count labd places by (shared_target_use)
+            env["LABD_SHARED_TARGETS"] = str(max(1, int(self.inv.get("shared_targets", SHARED_TARGETS))))
         if task.gpu:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
