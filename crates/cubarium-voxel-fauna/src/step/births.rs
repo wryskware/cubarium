@@ -391,6 +391,9 @@ pub(super) fn gestate_in(
         );
         // SP-NURSE: the young knows its mother ([`crate::nurse`]).
         n.mother = Some(mother);
+        if let Some(f) = founder {
+            fauna.census_books_mut().live_born_by_founder[f.index()] += 1;
+        }
         newborns.push(n);
     }
     if founder.is_some_and(|f| fauna.config.founder(f).pack.is_some()) {
@@ -492,6 +495,9 @@ pub(crate) fn whelp(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, carri
         let share = Taken { organic: paid.organic * f, mineral: paid.mineral * f, energy: paid.energy * f };
         let mut n = newborn(fauna, (species, founder), (den, pose), sc.body_min, share, sc.lifespan_median_s, Some(dials));
         n.mother = Some(carrier);
+        if let Some(f) = founder {
+            fauna.census_books_mut().live_born_by_founder[f.index()] += 1;
+        }
         ids.push(n.id);
         born.push(n);
     }

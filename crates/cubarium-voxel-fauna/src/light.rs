@@ -1736,6 +1736,8 @@ pub(crate) fn strike_pod(fauna: &mut crate::live::Cx<'_>, body: u64, pod: &mut c
     let parcel = crate::pods::take_one_of(pod);
     let meat = cubarium_voxel_flora::Taken { organic: parcel.organic, mineral: parcel.mineral, energy: parcel.energy };
     crate::step::swallow(fauna, j, crate::Food::Carrion, meat);
+    // CENSUS-PLUS: a caught rimling is live prey (books only).
+    fauna.census_books_mut().kill_swallowed_by_founder[f.index()] += meat.organic;
     let a = &mut fauna.animals[j];
     a.dose += parcel.dose;
     let ticks = crate::Hunter::ticks(h.recovery_s);

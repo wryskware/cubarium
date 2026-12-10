@@ -2715,6 +2715,9 @@ fn lay_remains(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, a: &Animal, c
             }
             let taken = ingest_bite(fauna, i, flora, Food::Carrion, taken, false);
             fauna.ledger_mut().eaten_carrion_by_founder[f.index()] += taken.organic;
+            if crate::remains::is_prey(cause) {
+                fauna.census_books_mut().kill_swallowed_by_founder[f.index()] += taken.organic;
+            }
         }
     }
     crate::remains::insert(&mut fauna.remains, record);
@@ -3415,6 +3418,11 @@ pub(super) fn bite_take(
         return false;
     };
     let from_remains = matches!(meal, body::Meal::Remains { .. });
+    // CENSUS-PLUS: whether these remains were live prey (a kill or a groomed rider).
+    let of_prey = match meal {
+        body::Meal::Remains { id } => crate::remains::find(&fauna.remains, id).is_some_and(|r| crate::remains::is_prey(r.cause)),
+        _ => false,
+    };
     if let Some((k, factor)) = guard {
         let biter = fauna.animals[i].id;
         crate::colony::note_bite(fauna, k, factor, biter);
@@ -3453,6 +3461,13 @@ pub(super) fn bite_take(
     let taken = ingest_bite(fauna, i, flora, food, taken, cured);
     #[cfg(feature = "profile")]
     drop(ingest);
+    // CENSUS-PLUS: the leaf by host, and live prey's carrion (books only).
+    match meal {
+        body::Meal::Stand { .. } if food == Food::Foliage => fauna.census_books_mut().leaf_swallowed_by_founder_host[founder.index()][0] += taken.organic,
+        body::Meal::Field { .. } => fauna.census_books_mut().leaf_swallowed_by_founder_host[founder.index()][1] += taken.organic,
+        _ if of_prey => fauna.census_books_mut().kill_swallowed_by_founder[founder.index()] += taken.organic,
+        _ => {}
+    }
     if let Some(plant) = plant {
         fauna.ledger_mut().bites_by_plant[plant.index()] += 1;
         fauna.ledger_mut().eaten_by_plant[plant.index()] += taken.organic;
