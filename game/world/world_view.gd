@@ -222,6 +222,7 @@ var input_enabled := true:
 		input_enabled = v
 		if not v:
 			_dragging = false
+			_world_clicks.drop()
 			_set_hovered(-1)
 
 ## A presentation config to use instead of the desktop terrarium's (an absolute path, or
@@ -271,6 +272,7 @@ var _wheel_at := Vector2(-1, -1)
 var _wheel_quiet_s := 0.0
 ## PLAN-VIEW: the picture pixel the pick is held at while a click waits for it ((−1, −1): none).
 var _pick_hold := Vector2(-1, -1)
+var _world_clicks := preload("res://ui/colony/pick_clicks.gd").new(_on_world_pick)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -427,6 +429,7 @@ var _map_applied_frame := -1
 
 
 func _ready() -> void:
+	_world_clicks.view = self
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_material = ShaderMaterial.new()
@@ -775,12 +778,14 @@ func frame_image() -> Image:
 # --- the contract --------------------------------------------------------------------------
 
 func attach(p_session) -> void:
+	_world_clicks.drop()
 	session = p_session
 	_static = false
 	_pending = ["live", p_session]
 
 
 func detach() -> void:
+	_world_clicks.drop()
 	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
@@ -1183,6 +1188,8 @@ func stop_follow() -> void:
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
+	if not on:
+		_world_clicks.drop()
 	_end_orbit()
 	free_camera = on
 	if renderer != null:
@@ -1488,6 +1495,14 @@ func _process(delta: float) -> void:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
 		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
 		var at := _orbit_at if _orbiting else (_screen_to_picture(_mouse) if inside else Vector2(-1, -1))
+		# Keep probing a left press until it actually becomes a pan.
+		if _dragging and not _drag_moved and not _orbiting:
+			at = _screen_to_picture(_press_at)
+		if _world_clicks.waiting():
+			if _input_allowed():
+				_world_clicks.tick(delta)
+			else:
+				_world_clicks.drop()
 		# PLAN-VIEW: a click waiting for its own pixel's pick keeps the pick there.
 		if _pick_hold.x >= 0.0:
 			at = _pick_hold
@@ -1972,6 +1987,7 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_mouse = event.position
 	if not drone and tool != null and tool.tool_input(event):
+		_world_clicks.drop()
 		accept_event()
 		return
 	if free_camera and renderer != null:
@@ -2056,10 +2072,7 @@ func _free_gui_input(event: InputEvent) -> void:
 				renderer.free_pan_begin(_picture_delta(event.position))
 		else:
 			if _dragging and not _drag_moved:
-				_hover(event.position)
-				animal_clicked.emit(hovered)
-				var d: Dictionary = renderer.free_pick()
-				cell_clicked.emit(d.get("cell", Vector3i(-1, -1, -1)))
+				_world_clicks.add(false, event.position)
 			if _dragging and _drag_pans and renderer.has_method("free_pan_end"):
 				renderer.free_pan_end()
 			_dragging = false
@@ -2360,6 +2373,11 @@ func zoom_at(value: float, p: Vector2) -> void:
 
 
 # --- picking -------------------------------------------------------------------------------
+
+## Both receivers act on the same GPU reply at the release pixel.
+func _on_world_pick(_pressed: bool, result: Dictionary, _data) -> void:
+	animal_clicked.emit(int(result.get("animal", -1)))
+	cell_clicked.emit(result.get("cell", Vector3i(-1, -1, -1)))
 
 ## The animal under screen point `p`: the renderer's projection inverted, or the nearest
 ## drawn body within half the smallest pick box.
