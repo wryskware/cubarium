@@ -46,8 +46,8 @@ WRIST_DEG = 10.0                # interim outer wing flex relative to the should
 LAND_S = 0.40                   # interim, first to last landing key
 # The tongue: its bones' joints along the bill's middle line at rest (design units from the
 # bill's base, as `bird.TONGUE_ROOT_S`), how far a flick slides it out, and the flick's timing.
-TONGUE_HINGES = (15.0, 19.5)    # root bone | middle bone | tip bone: both bends just past the bill's tip (13.5)
-TONGUE_OUT = 14.0               # slide: the ball's middle goes from 10 to 24 units past the bill's tip
+TONGUE_HINGES = (12.0, 19.0)    # root bone | middle bone | tip bone, at rest (a bend applies only once past the bill)
+TONGUE_OUT = 14.0               # slide from rest: the ball's middle goes from 24 to 38 units along the bill's axis
 FLICK_OUT_S, FLICK_HOLD_S, FLICK_S = 0.07, 0.21, 0.34   # out by, starts back in at, home at
 WOBBLE_HZ, WOBBLE_DECAY_S = 10.0, 0.09
 BEND_DEG = (28.0, 38.0)         # the overshoot's swing at each joint (the tip's the larger)
@@ -170,7 +170,7 @@ def skeleton(air, perch):
     # The tongue's chain rides the head unchanged through the landing (no turn or stretch of
     # its own, the same place in both builders' heads).
     base, d = bird.tongue_axis((0.0, 0.0, 0.0))
-    stops = [bird.TONGUE_ROOT_S, *TONGUE_HINGES, bird.TONGUE_TIP_S + bird.TONGUE_TIP_R]
+    stops = [bird.TONGUE_BIND_S + s for s in (bird.TONGUE_ROOT_S, *TONGUE_HINGES, bird.TONGUE_TIP_S + bird.TONGUE_TIP_R)]
     parent = 1
     for name, s0, s1 in zip(TONGUE_BONES, stops, stops[1:]):
         a, b = base + s0 * d, base + s1 * d
@@ -360,7 +360,8 @@ def flick(joints, t):
             deg = 0.0
         # Straight again before the joint is drawn back in, and never bent inside the bill.
         hinge = joints[ids[k + 1]].head
-        tip_s = np.linalg.norm(np.subtract(bird.BILL_B, bird.BILL_A)) * bird.SCALE
+        # the bill's rounded end on the axis, and the hinge's place along it now (from rest)
+        tip_s = (np.linalg.norm(np.subtract(bird.BILL_B, bird.BILL_A)) + bird.BILL_R[1]) * bird.SCALE
         out_s = (hinge - root) @ along + slide - (tip_s - bird.TONGUE_ROOT_S * bird.SCALE)
         gate = np.clip(out_s / (1.5 * bird.SCALE), 0, 1)
         home = 1 - np.clip((t - FLICK_HOLD_S + 0.005) / (0.035 + 0.025 * k), 0, 1) if t > FLICK_HOLD_S - 0.005 else 1.0
@@ -369,7 +370,7 @@ def flick(joints, t):
             sway *= gate * home
     out = []
     move = np.eye(4)
-    move[:3, 3] = slide * along
+    move[:3, 3] = (slide - bird.TONGUE_BIND_S * bird.SCALE) * along   # drawn back from the model to rest, then out
     out.append(move)
     hinge = joints[ids[1]].head
     out.append(out[0] @ around(about_axis(side, bends[0]), hinge, hinge))
@@ -446,11 +447,13 @@ def main():
     air, perch = build_pose(True), build_pose(False)
     joints = skeleton(air, perch)
     frames = round(BEAT_S * frig.FPS)
-    beat = np.array([flight(joints, i / frames) for i in range(frames)])
-    feed = np.array([with_flick(joints, beat[i % frames], i / frig.FPS - FEED_FLICK_AT)
+    # Every clip draws the tongue back to rest (with_flick outside a flick).
+    beat = np.array([with_flick(joints, flight(joints, i / frames), -1.0) for i in range(frames)])
+    feed = np.array([with_flick(joints, flight(joints, (i % frames) / frames), i / frig.FPS - FEED_FLICK_AT)
                      for i in range(FEED_BEATS * frames)])
-    fold = np.array([landing(joints, t) for t in np.linspace(0, 1, round(LAND_S * frig.FPS) + 1)])
-    idle = np.array([with_flick(joints, fold[-1], i / frig.FPS - IDLE_FLICK_AT)
+    unfolded = [landing(joints, t) for t in np.linspace(0, 1, round(LAND_S * frig.FPS) + 1)]
+    fold = np.array([with_flick(joints, rows, -1.0) for rows in unfolded])
+    idle = np.array([with_flick(joints, unfolded[-1], i / frig.FPS - IDLE_FLICK_AT)
                      for i in range(round(IDLE_S * frig.FPS))])
     export(args.out, air[0], air[3], joints, beat, feed, fold, idle)
     posed, (beat, feed, fold, idle) = from_folded_bind(joints, (beat, feed, fold, idle))
