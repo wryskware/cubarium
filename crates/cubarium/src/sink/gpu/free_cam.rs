@@ -31,9 +31,13 @@ use clear::{Clearance, EyeTerrain};
 
 /// The free camera's vertical field of view, degrees: the FREE-CAM study's (study choice).
 pub const FOV_Y_DEG: f32 = 35.0;
-/// How long the drawn camera takes to close most of the way to the asked one, seconds
-/// (study choice; today's view eases its pan over 0.12 s and its zoom over 0.10 s).
-pub const EASE_S: f32 = 0.10;
+/// How long the drawn orbit camera takes to close most of the way to the asked one, seconds.
+/// CAM-TRIAGE (Wrysk 2026-12-10, card 20261210-j9vhs: "Keep a glide but much shorter: everything
+/// settles within about 0.2 seconds"): 0.03 s, so a pan, a turn or a wheel notch is within a
+/// thousandth of its end 0.2 s after the input stops (it was 0.10 s, which glided 0.6 to 0.8 s).
+pub const EASE_S: f32 = 0.03;
+/// The drone view keeps the ease its flight was tuned with (DRONE-FEEL, Wrysk 2026-12-09).
+pub const DRONE_EASE_S: f32 = 0.10;
 
 /// The default free-camera picture, including the viewer config's sampling defaults.
 pub fn app_look() -> CoreLook {
@@ -387,6 +391,7 @@ impl FreeRig {
             return true;
         }
         self.drone = on;
+        self.ease_s = if on { DRONE_EASE_S } else { EASE_S };
         self.pivot = None;
         self.pan = None;
         if on {
