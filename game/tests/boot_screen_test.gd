@@ -6,6 +6,7 @@ const COLOURS := ["#42C5F8", "#6CF0B4", "#C8F25B", "#B48CFF"]
 var main
 var boot
 var folder: String
+var config: String
 var pictures := ""
 var failures := 0
 
@@ -59,10 +60,13 @@ func idle() -> bool:
 	return main.has_world() and main.busy() == "" and not main.overlay_open() and main.world_view.input_enabled
 
 func candidate() -> bool:
+	# Supply one small real terrain to the picker. Its card, Found button, install,
+	# view and saves then follow the usual player path.
 	main.picker.select("terrarium")
-	main.picker._seed.text = "5"
-	var asked: String = main.picker.generate(1)
-	return asked == "" and await until(func(): return main.picker._pickable(0), 50)
+	if main.session.generate_candidates({"config": config, "seed": "5"}, 1) != "":
+		return false
+	main.picker._start_batch(1, "Drawing terrain…")
+	return await until(func(): return main.picker._pickable(0), 50)
 
 func open_saved(slot: String) -> bool:
 	var before: int = main.session.status().generation
@@ -82,11 +86,17 @@ func run() -> void:
 	if args.size() > 1:
 		pictures = args[1]
 	DirAccess.make_dir_recursive_absolute(folder)
+	config = folder.path_join("world.toml")
+	var writer := FileAccess.open(config, FileAccess.WRITE)
+	writer.store_string(preload("res://tests/camera_pose_test.gd").WORLD)
+	writer.close()
 	root.size = Vector2i(1920, 1080)
 	main = load("res://main.tscn").instantiate()
 	main.saves_root = folder.path_join("worlds")
 	main.settings_path = folder.path_join("settings.cfg")
+	main.quit_hook = func(): pass
 	root.add_child(main)
+	main.world_view.config_path = config
 	boot = main.boot
 	await process_frame
 	click(main.menu.buttons.new)
@@ -112,6 +122,8 @@ func run() -> void:
 	check(await until(func(): return boot.prompt.visible, 9), "the stream reaches the prompt")
 	check(boot.checks[-2].text == "COLONISTS ... 3, AWAKE" and boot.checks[-1].text == "SELF-CHECK ... UNEXPECTED RESULT", "the two final checks stay in order")
 	check(main.session.view_held() and boot.modulate.a == 1.0, "the simulation stays held beneath the opaque prompt")
+	var message: Label = boot.prompt.get_child(0)
+	check(message.get_line_count() == 3 and message.size.x == 900, "the sentience line wraps inside the mock-up's 900 px column")
 	check(boot.field.has_focus() and boot.words.modulate == Color("#E6EAF5"), "factory white with the caret in the name field")
 	var settings := ConfigFile.new()
 	check(settings.load(main.settings_path) == OK and settings.get_value("shell", "boot_stream_seen", false), "seeing the stream is recorded on disk")
@@ -127,10 +139,12 @@ func run() -> void:
 	key(KEY_ENTER)
 	check(boot.field.text == "" and not boot.accepted, "an empty name cannot begin")
 	type_name("juniperextended")
+	await process_frame
 	check(boot.field.text == "JUNIPEREXTEN", "name stops at twelve characters")
 	for i in 5:
 		key(KEY_BACKSPACE)
 	type_name("🐙")
+	await process_frame
 	check(boot.field.text == "JUNIPER", "unsupported glyphs cannot enter the name")
 	for i in 4:
 		if i == 1:
@@ -177,16 +191,26 @@ func run() -> void:
 		main.picker._pick(0)
 		check(not boot.visible and await until(idle, 60) and main.drone_screen.ai_name == "", "a scripted founding runs directly with factory identity")
 	main.open_menu()
-	click(main.menu.buttons.new)
+	await process_frame
+	main.menu.buttons.new.grab_focus()
+	key(KEY_ENTER)
+	if not check(main.picker.visible, "the running world's New world button opens its picker"):
+		finish()
+		return
 	if check(await candidate() and await until(func(): return main.busy() == ""), "another player founding is ready"):
 		main.picker._cards[0].root.grab_focus()
 		key(KEY_ENTER)
 		key(KEY_ESCAPE)
 		check(boot.visible and boot.prompt.visible and boot.field.has_focus(), "Esc skips the previously seen stream directly to the field")
+		check(await until(func(): return boot.world_ready, 60) and boot.visible and main.session.view_held(), "a ready world waits under the prompt until confirmed")
 		type_name("echo")
 		key(KEY_2)
 		key(KEY_ENTER)
-		check(await until(idle, 60) and main.drone_screen.ai_name == "ECHO", "an early Enter carries the next identity through founding")
+		check(await until(idle, 60) and main.drone_screen.ai_name == "ECHO", "Enter reveals the already drawn world with its new identity")
+		var quit_slot: String = main.session.home()
+		DirAccess.remove_absolute(quit_slot.path_join(AI.FILE))
+		main.request_quit()
+		check(await until(func(): return main.quit_called) and AI.read(quit_slot) == {"name": "ECHO", "colour": COLOURS[1]}, "the quit save writes the active identity before exit")
 	finish()
 
 func finish() -> void:

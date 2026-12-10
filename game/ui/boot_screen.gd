@@ -40,14 +40,15 @@ func _ready() -> void:
 	page.position -= Vector2(720, 390) # left 240, top 150 on the 1920 x 1080 canvas
 	page.add_child(words)
 	for i in CHECKS.size():
-		checks.append(_label(words, "", Vector2(0, 38 * i), Chrome, 26, 0.68))
+		checks.append(_label(words, "", Vector2(0, 2 + 38 * i), Chrome, 26, 0.68))
 	words.add_child(prompt)
-	var message := _label(prompt, MESSAGE, Vector2(0, 326), Pixel, 23)
-	message.size = Vector2(900, 100)
+	var message := _label(prompt, "", Vector2(0, 326), Pixel, 23)
 	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	message.size = Vector2(900, 100)
+	message.text = MESSAGE
 	message.add_theme_constant_override("line_spacing", 33 - Pixel.get_height(23))
-	_label(prompt, "NAME", Vector2(0, 455), Chrome, 26, 0.68)
-	_label(prompt, "COLOUR", Vector2(0, 529), Chrome, 26, 0.68)
+	_label(prompt, "NAME", Vector2(0, 457), Chrome, 26, 0.68)
+	_label(prompt, "COLOUR", Vector2(0, 531), Chrome, 26, 0.68)
 	prompt.add_child(field)
 	field.position = Vector2(106, 446)
 	field.size = Vector2(420, 48)
@@ -88,7 +89,7 @@ func _ready() -> void:
 	key.variation_opentype = key.variation_opentype.merged({Gridlite.tag("ELSH"): 3.0}, true)
 	key.set_meta("dot_back", 900.0)
 	key.set_meta("dot_rect", 900.0)
-	_label(begin, " Enter ", Vector2(0, 2), key, 26)
+	_label(begin, " Enter ", Vector2(0, 5), key, 26)
 	_label(begin, "Begin", Vector2(108, 6), Pixel, 18)
 	begin.pressed.connect(_confirm)
 	loading_line = _label(words, "", Vector2(0, 654), Chrome, 26, 0.68)
@@ -206,7 +207,11 @@ func takes(event: InputEvent) -> bool:
 	return event is InputEventJoypadButton or event is InputEventJoypadMotion
 
 func _confirm() -> void:
-	if begin.disabled or accepted:
+	if accepted:
+		return
+	# LineEdit coalesces text_changed until idle. A paste and Enter can share a frame.
+	_name_changed(field.text)
+	if begin.disabled:
 		return
 	accepted = true
 	field.editable = false
