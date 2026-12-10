@@ -295,7 +295,19 @@ fn with_intent(w: &World) -> MapMeta {
 #[test]
 fn water_bin_round_trips_the_live_water() {
     let f = Fixture::new();
-    let w = wet(5);
+    let mut w = wet(5);
+    // A spell under way, so the round trip carries the spell machine's state.
+    w.weather.spell = crate::weather::Spell {
+        kind: crate::weather::SpellKind::StormFront,
+        start_tick: 2,
+        end_tick: 900,
+        hard_from: 300,
+        hard_to: 600,
+        drawn: 4,
+        rate_r0: 0.4,
+        sky_in_m3: Some(1.5),
+        fair_scale: 0.0,
+    };
     save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
     let (meta, dry) = load_map(f.map()).unwrap();
     assert!(meta.required_capabilities.iter().any(|c| c == WATER_INTENT_CAPABILITY));
@@ -307,6 +319,9 @@ fn water_bin_round_trips_the_live_water() {
     assert_eq!(back.ledger, w.ledger);
     assert_eq!(back.books(), w.books());
     assert!(back.view().total_residual().abs() < 1e-12);
+    // The weather comes back whole, the rain's spell machine with it (water.bin schema 2).
+    assert_eq!(back.weather().spell(), w.weather().spell());
+    assert_eq!(back.weather().mode(), w.weather().mode());
 }
 
 #[test]
