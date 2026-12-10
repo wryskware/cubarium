@@ -130,17 +130,29 @@ lines without plates (O1) and the visor wash (O3), the deeper blue #2F8CFF, plat
 waking over the dimmed world (W1), and the AI arriving first and watching alone as the first game's start. The
 mock-up page still draws them.
 
-## Build order (a proposal; nothing is started)
+## Build order (a proposal; stage 1 is built)
 
-1. **The drone's screen.** The overlay in the drone view in the stock cyan, with the standard interface hidden
-   there: mark, day and time, heading tape, the picked animal's brackets and read-out, key hints. The game has
-   every fact it shows; the pinned read-out and the tape are new drawing.
+1. **The drone's screen.** Built and in the game since 2026-12-10 (Wrysk's go, card 20261210-yy7wx): the
+   overlay in the drone view in the stock cyan, with the standard interface hidden there: mark, day and time,
+   heading tape, the picked animal's brackets and read-out, key hints.
 2. **The boot screen.** The streamed lines, Wrysk's line, the name and the colour, on starting a game; the
    colour then drives the overlay. Needs: the AI's name and colour kept in the save.
 3. **The cinematic.** Needs things the game does not have: a camera path player for the drone view, the feed
    effects, colonists placed for the scene with an arguing pose or clip, the "UNKNOWN" read-out and some notion
    of a species being known, a way to skip. It also needs the scenario start (a grown world with the colonists
    just landed), which is larger than this plan.
+   Wrysk's order for it (2026-12-10, card 20261210-bjcz5, A): the boot screen, then the waking and the flight
+   on a prepared world, with the argument told in the system's text lines until colonists can act; the acted
+   argument comes when colonist acting exists. What the engine can do today, checked that day: the camera
+   beats are scriptable (the drone's fly and turn, an exact pose with no glide); the feed effects are shaders
+   on the world picture, none written; there is no acting (no staged poses, no argue motion) and no prepared
+   opening world.
+   A leaning on tooling, from Wrysk's question on the same card (not decided): cut the sequence on Godot's
+   own timeline (AnimationPlayer) through hooks, namely a camera node whose pose is pushed to the renderer, effect
+   amounts as properties, and an actor track that plays a named clip on a placed colonist; make the motion
+   itself in Blender through the bake the animals already use (`scripts/blender/bake_*.py`), extended to
+   one-off acted clips. Godot's skeleton animation is not used: Godot draws none of the world's bodies. Known
+   cost: the timeline previews only with the game running, since the renderer does not run in the editor.
 4. **The names and the voice.** Species records, census, and the rare system lines.
 
 ## For the build, found while drawing
