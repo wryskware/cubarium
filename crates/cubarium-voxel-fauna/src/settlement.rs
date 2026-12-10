@@ -108,6 +108,30 @@ pub struct SettlementConfig {
     pub cistern: CisternKnobs,
     /// CISTERN-2: a colonist's thirst, when it drinks, weakens and dies of it ([`ThirstKnobs`]).
     pub thirst: ThirstKnobs,
+    /// GOAL-LINE: the demo's staged goals, the spears and the stock they ask for ([`GoalKnobs`]).
+    pub goals: GoalKnobs,
+}
+
+/// **The demo's staged goals** (GOAL-LINE; Wrysk, 2026-12-07/08, `design/demo-loop-checklist-2026-12-07.md`
+/// rows 3 and 22): five goals shown one at a time before the first dry season
+/// (`cubarium_voxel_colony::goals`). Two of them ask for an amount, set here.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoalKnobs {
+    /// **Spears the third goal asks for, per colonist at landing** (rounded up). 1.0: a spear
+    /// each, 3 for the demo's party of three.
+    pub spears_per_colonist: f64,
+    /// **The share of the first dry season the fourth goal stocks for**: the store's food and the
+    /// cistern's water each cover the landing party for this share of the season's days. 0.5
+    /// (Wrysk, 2026-12-07: about half the dry season's needs, so the colony still forages and
+    /// hunts during it).
+    pub dry_share: f64,
+}
+
+impl Default for GoalKnobs {
+    fn default() -> GoalKnobs {
+        GoalKnobs { spears_per_colonist: 1.0, dry_share: 0.5 }
+    }
 }
 
 /// **The cistern** (CISTERN; Wrysk, 2026-12-07: the water store is "its own thing. a big
@@ -139,6 +163,12 @@ pub struct CisternKnobs {
     pub load_m3: f64,
     /// Game seconds filling the vessel takes at the water's edge. 4.
     pub fill_s: f64,
+    /// **CRAFT-SIM: the liner film one sheet covers, m²** (Wrysk, 2026-12-08: the ship's stock
+    /// is counted; "plastic film i think is already generic enough"). A cistern's blueprint
+    /// needs its liner's area over this, rounded up, in sheets (its liner cells, one face of
+    /// `voxel_m²` each: about 0.9 m², so 1 sheet, for today's pit at the 0.125 m voxel). 1.
+    /// 0: the liner takes no film.
+    pub film_sheet_m2: f64,
 }
 
 /// **Thirst** (CISTERN-2; Wrysk, 2026-12-07: "build thirst for colonists"). A colonist's body runs
@@ -209,7 +239,7 @@ impl ThirstKnobs {
 
 impl Default for CisternKnobs {
     fn default() -> CisternKnobs {
-        CisternKnobs { inner_x: 3, inner_z: 3, depth: 4, load_m3: 0.005, fill_s: 4.0 }
+        CisternKnobs { inner_x: 3, inner_z: 3, depth: 4, load_m3: 0.005, fill_s: 4.0, film_sheet_m2: 1.0 }
     }
 }
 
@@ -403,13 +433,21 @@ pub struct LandingKnobs {
     pub provisions_days: f64,
     /// SUMMON-READY: when a world is ready for a landing ([`ReadyKnobs`]).
     pub ready: ReadyKnobs,
+    /// **CRAFT-SIM: sheets of plastic film the landing brings** in its store, with the food
+    /// (Wrysk, 2026-12-08: the ship's stock is counted; building a cistern's liner uses it).
+    /// 2 (a first guess: two cisterns of today's size).
+    pub film_sheets: u32,
+    /// **CRAFT-SIM: pieces of scrap metal the landing brings** in its store ("grill would use
+    /// some like scrap metal ... generic enough that other buildings or crafting might require
+    /// it early on"). 6 (a first guess: three grills' grates).
+    pub scrap_metal_pieces: u32,
 }
 
 impl Default for LandingKnobs {
     fn default() -> LandingKnobs {
         // ECO-C4a: 5.0 world days (60 real min on a 12-min day, ~1 colonist fasting window;
         // working default for the colony thread to tune).
-        LandingKnobs { party: 3, provisions_days: 5.0, ready: ReadyKnobs::default() }
+        LandingKnobs { party: 3, provisions_days: 5.0, ready: ReadyKnobs::default(), film_sheets: 2, scrap_metal_pieces: 6 }
     }
 }
 
@@ -536,6 +574,7 @@ impl Default for SettlementConfig {
             latrine: LatrineKnobs::default(),
             cistern: CisternKnobs::default(),
             thirst: ThirstKnobs::default(),
+            goals: GoalKnobs::default(),
         }
     }
 }

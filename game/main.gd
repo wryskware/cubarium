@@ -19,6 +19,8 @@ extends Node
 ## the pause menu when it came from there; inside, LB / RB (or Q / E) switch tabs and Y
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
+## A click on an animal opens the inspect panel and leaves the camera where it is; the panel's
+## Follow (or F) follows the animal, and again (or a pan) stops (CAM-FOLLOW).
 ##
 ## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
 ## toggle (Shift + backquote, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
@@ -62,7 +64,7 @@ const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## kept under it for the notices.
 const COLONY_EDGE := 24.0
 const COLONY_INSPECT_LEFT := 24.0
-const COLONY_INSPECT_W := 440.0
+const COLONY_INSPECT_W := 470.0
 const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
@@ -138,6 +140,7 @@ var tabbed_from_menu := false
 var inspect
 var dialog
 var notices
+var standard_notices := Control.new()
 var tooltip: PanelContainer
 var tooltip_label: Label
 var busy_panel: PanelContainer
@@ -155,6 +158,8 @@ var paused_label: Control
 ## TOP-BAR: the top bar (ui/top_bar.gd): the day, the time and the speed buttons, on screen
 ## whenever a world is shown and nothing full-screen covers it (`_sync_top_bar`).
 var top_bar
+var standard_hud := Control.new()
+var drone_screen := preload("res://ui/drone_screen.gd").new()
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
 var colony
@@ -193,6 +198,8 @@ var quit_called := false
 ## The view's frame generation when the picked world's founding began (UI-LOAD).
 var _found_frame = null
 var _hovered := -1
+## COLONY-WINDOW: the animal the last world click picked (−1 none), read by `_on_cell_clicked`.
+var _click_animal := -1
 
 
 func _ready() -> void:
@@ -225,6 +232,8 @@ func _ready() -> void:
 	world_view.attach(session)
 	world_view.animal_hovered.connect(_on_hovered)
 	world_view.animal_clicked.connect(_on_clicked)
+	if world_view.has_signal("cell_clicked"):
+		world_view.cell_clicked.connect(_on_cell_clicked)
 	_apply_stored_motion()
 	_build_ui()
 	if world_view.has_method("set_scope_enabled"):
@@ -365,7 +374,9 @@ func _actions() -> void:
 			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]],
 			# DEV-PANEL: the dev panel. The apostrophe: on the main block, and bound to nothing
 			# else (the backquote is the colony's dev menu, Shift + backquote dev colony mode).
-			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]]]:
+			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]],
+			# CAM-FOLLOW: F follows the animal in the open inspect panel, as its Follow button does.
+			["shell_follow", [key.call(KEY_F)]]]:
 		if InputMap.has_action(a[0]):
 			continue
 		InputMap.add_action(a[0])
@@ -393,27 +404,35 @@ func _build_ui() -> void:
 
 	# The neon screens (ui/*.tscn) carry ui/neon/neon_theme.tres themselves; the picker,
 	# Settings and the dev metrics keep the dev theme above.
+	standard_hud.name = "StandardHUD"
+	standard_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_hud)
+	standard_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	paused_label = PausedBadge.instantiate()
 	paused_label.visible = false
-	ui.add_child(paused_label)
+	standard_hud.add_child(paused_label)
 
 	# Under every panel and screen: the colony HUD (off until colony mode).
 	colony = ColonyHudScene.instantiate()
-	ui.add_child(colony)
+	standard_hud.add_child(colony)
 	colony.setup(session, world_view)
 
 	# TOP-BAR: over the HUD (whose rail sits under it), under every panel and screen.
 	top_bar = TopBarScene.instantiate()
 	top_bar.visible = false
-	ui.add_child(top_bar)
+	standard_hud.add_child(top_bar)
 	top_bar.setup(session, self)
 	colony.set_top_bar(top_bar)
 
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
-	ui.add_child(inspect)
+	standard_hud.add_child(inspect)
 	colony.avoid(inspect)
+	drone_screen.shell = self
+	ui.add_child(drone_screen)
+	if world_view.has_signal("drone_changed"):
+		world_view.drone_changed.connect(_on_drone_changed)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -501,7 +520,10 @@ func _build_ui() -> void:
 
 	notices = Notices.instantiate()
 	notices.shell = self
-	ui.add_child(notices)
+	standard_notices.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_notices)
+	standard_notices.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	standard_notices.add_child(notices)
 	get_viewport().size_changed.connect(_fit_ui)
 	_fit_ui()
 
@@ -707,6 +729,10 @@ func _input(event: InputEvent) -> void:
 		if not dialog.is_open() and not (_typing() and event is InputEventKey):
 			get_viewport().set_input_as_handled()
 			tabbed.step(-1 if event.is_action_pressed("shell_tab_prev") else 1)
+	elif event.is_action_pressed("shell_follow") and inspect.is_visible_in_tree() and not inspect.dead \
+			and not overlay_open() and not dialog.is_open() and not _typing():
+		get_viewport().set_input_as_handled()
+		toggle_follow()
 	elif event.is_action_pressed("shell_pause") and not overlay_open() and not _typing():
 		get_viewport().set_input_as_handled()
 		set_player_paused(not player_paused)
@@ -742,7 +768,10 @@ func back_one(start := false) -> bool:
 	if editor_mode:
 		leave_map_editor()
 		return true
-	if not overlay_open() and colony.escape():
+	if drone_screen.visible and drone_screen.selected >= 0 and not start:
+		drone_screen.pick(-1)
+		return true
+	if standard_hud.visible and not overlay_open() and colony.escape():
 		return true
 	if summon_page.visible:
 		close_summon_page()
@@ -760,7 +789,7 @@ func back_one(start := false) -> bool:
 	if tabbed.visible:
 		close_tabbed()
 		return true
-	if inspect.visible and not menu.visible and not start:
+	if inspect.is_visible_in_tree() and not menu.visible and not start:
 		inspect.close()
 		return true
 	if menu.visible and not start and has_world():
@@ -1000,6 +1029,7 @@ func _process(delta: float) -> void:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
 	_sync_top_bar()
+	_sync_drone_visibility()
 	# TOP-BAR: Paused is the top bar's wherever it shows; the badge only where it does not.
 	paused_label.visible = player_paused and not overlay_open() and not top_bar.visible
 	_place_inspect()
@@ -1015,6 +1045,7 @@ func _process(delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	inspect.set_following(inspect.visible and inspect.animal_id >= 0 and world_view.following == inspect.animal_id)
 	_take_summon_replies()
 	_colony_check += delta
 	if _colony_check >= COLONY_CHECK_S:
@@ -1047,6 +1078,25 @@ func _sync_top_bar() -> void:
 		top_bar.sync()
 	top_bar.visible = want
 	top_bar.right_inset = DevPanel.WIDTH + DevPanel.EDGE if dev_panel.visible and dev_panel.dock == "right" else 0.0
+
+
+func _on_drone_changed(on: bool) -> void:
+	standard_hud.visible = not on
+	if on:
+		_hover_off()
+		colony.cancel_pointer_gesture()
+		drone_screen.enter()
+		if inspect.visible:
+			drone_screen.pick(inspect.animal_id)
+			world_view.set_highlight(-1)
+	elif inspect.visible and not inspect.dead:
+		world_view.set_highlight(inspect.animal_id)
+	_sync_drone_visibility()
+
+
+func _sync_drone_visibility() -> void:
+	drone_screen.visible = not standard_hud.visible and not overlay_open()
+	standard_notices.visible = not drone_screen.visible
 
 
 # --- Colony mode --------------------------------------------------------------------
@@ -1225,7 +1275,7 @@ func _on_show_in_world(lineage: String) -> void:
 		return
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(pick)
+	_on_clicked(pick, true)
 
 
 ## MENU-TABS: the HUD rail's shortcut: the tabbed page straight onto Colonists with colonist
@@ -1242,7 +1292,7 @@ func open_colonists_page(id: int) -> void:
 func _on_follow_colonist(id: int) -> void:
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(id)
+	_on_clicked(id, true)
 
 
 # --- Settings -----------------------------------------------------------------------
@@ -1742,6 +1792,8 @@ func deleting_active_world(name: String) -> bool:
 
 func deleted_slot(name: String) -> void:
 	if deleting_active_world(name):
+		# The world goes: the drone view goes with it, and the standard interface is back.
+		world_view.set_drone(false)
 		session.close()
 		inspect.close()
 		close_all()
@@ -2126,7 +2178,7 @@ func _colony_new_world() -> void:
 
 func _on_hovered(id: int) -> void:
 	_hovered = id
-	if id < 0 or overlay_open():
+	if id < 0 or overlay_open() or not standard_hud.visible:
 		_hover_off()
 		return
 	var q = session.query("animal", {"id": id})
@@ -2143,18 +2195,51 @@ func _hover_off() -> void:
 	tooltip.visible = false
 
 
-func _on_clicked(id: int) -> void:
+## An animal picked: a click in the world (CAM-FOLLOW, Wrysk 12-10, card 20261210-49sdw: "A
+## click only picks") opens its panel and highlights it, and the camera stays where it is;
+## opening the panel on another animal stops a follow. `go`: an explicit "go there" (Show in
+## world, the Colonists tab's Follow) also follows it.
+func _on_clicked(id: int, go := false) -> void:
+	_click_animal = id
 	if overlay_open():
+		return
+	if drone_screen.visible:
+		drone_screen.pick(id)
 		return
 	if id < 0:
 		inspect.close()
 		return
 	inspect.open(id)
 	world_view.set_highlight(id)
-	world_view.follow(id)
+	if go:
+		world_view.follow(id)
+	elif world_view.following >= 0 and world_view.following != id:
+		world_view.stop_follow()
+	inspect.set_following(world_view.following == id)
 	# A colonist picked in the world slides the HUD's rail out to the table on it.
 	if colony.active:
 		colony.pick_colonist(id)
+
+
+## COLONY-WINDOW: the voxel under a world click (the view emits it after `animal_clicked`). A
+## click that picked no animal asks the colony HUD which building is there: a crafting building
+## (or a store) opens the colony window on it. Animal picking is unchanged.
+func _on_cell_clicked(cell: Vector3i) -> void:
+	if not standard_hud.visible or _click_animal >= 0 or overlay_open() or not colony.active:
+		return
+	colony.pick_building_at(cell)
+
+
+## CAM-FOLLOW: the inspect panel's Follow button and F: follow its animal, or stop when the
+## camera already follows it.
+func toggle_follow() -> void:
+	if not inspect.visible or inspect.animal_id < 0 or inspect.dead:
+		return
+	if world_view.following == inspect.animal_id:
+		world_view.stop_follow()
+	else:
+		world_view.follow(inspect.animal_id)
+	inspect.set_following(world_view.following == inspect.animal_id)
 
 
 func _on_inspect_closed() -> void:

@@ -22,6 +22,10 @@ from scipy import ndimage, sparse
 import org_rig
 
 
+# Mane steps, youngest first. Every age past young carries mane voxels (fur) found against young.
+AGES = ("young", "mane-033", "mane-066", "old")
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -184,7 +188,7 @@ def standing_model(folder, age):
     colour, materials = model_surface(stem.with_suffix(".glb"), owner, lo, pitch)
     filled = owner != 255
     fur = np.zeros_like(filled)
-    if age == "old":
+    if age != "young":
         with np.load(folder / "veilhound-young-standing.bones.npz") as young:
             require(young["names"].tolist() == names and np.array_equal(young["parents"], parents)
                     and float(young["voxel_m"]) == pitch, "Incompatible age variants")
@@ -208,8 +212,9 @@ def standing_model(folder, age):
     return names, parents, mesh, pitch, owner, lo, ids, weights
 
 
-def write_rig(folder, names, parents, joints, mesh, clips, pitch):
-    """The optional 1/64-voxel face inset resolves nearest-triangle half-voxel ties."""
+def write_rig(folder, names, parents, joints, mesh, clips, pitch, stem="veilhound"):
+    """The optional 1/64-voxel face inset resolves nearest-triangle half-voxel ties. `stem` names the files
+    (BODY-DRAW: the colonist bodies are written by this too)."""
     require(0 < len(names) <= 64 and len(parents) == len(names) and
             all(-1 <= parent < i for i, parent in enumerate(parents)), "Invalid skeleton")
     require(np.isfinite(mesh["p"]).all() and np.isfinite(mesh["n"]).all(), "Invalid geometry")
@@ -232,7 +237,7 @@ def write_rig(folder, names, parents, joints, mesh, clips, pitch):
     v = np.zeros(len(p), org_rig.VERTEX)
     v["p"] = p - mesh["n"] * (pitch * org_rig.EPS)
     v["c"], v["j"], v["w"] = mesh["c"], mesh["j"], mesh["w"]
-    face_file = "veilhound-surface.bin"
+    face_file = f"{stem}-surface.bin"
     triangles = mesh["t"].astype("<u4")
     with (folder / face_file).open("wb") as f:
         v.tofile(f)
@@ -240,11 +245,11 @@ def write_rig(folder, names, parents, joints, mesh, clips, pitch):
     doc = dict(format="FRIG1", units="m", length_m=float(np.ptp(p[:, 0])), vertex_stride=v.itemsize,
                voxel_m=pitch, per_world=per, levels=per.bit_length(), box_voxels=box.tolist(),
                bones=[dict(name=n, parent=int(i), head=h.tolist()) for n, i, h in zip(names, parents, joints)],
-               meshes=[dict(name="veilhound-surface", vertices=len(p), triangles=len(triangles), file=face_file)],
+               meshes=[dict(name=f"{stem}-surface", vertices=len(p), triangles=len(triangles), file=face_file)],
                clips=[])
     for index, (name, clip) in enumerate(clips.items()):
         m = clip["matrices"]
-        file = f"veilhound-motion-{index}.bin"
+        file = f"{stem}-motion-{index}.bin"
         np.ascontiguousarray(m.transpose(0, 1, 3, 2), dtype="<f4").tofile(folder / file)
         metadata = dict(name=name, frames=len(m), fps=clip["fps"], loop=clip["loop"], file=file)
         if clip.get("speed_mps") is not None:
@@ -1567,7 +1572,7 @@ print('VEILHOUND_IMPORT ' + json.dumps(dict(armatures=len(arms), bones=list(arms
       actions=list(bpy.data.actions.keys()), version=bpy.app.version_string)))
 """
     imports = []
-    for age in ("young", "old"):
+    for age in report["ages"]:
         path = out / f"veilhound-{age}-rigged.glb"
         result = subprocess.run(["blender", "-b", "--factory-startup", "-t", "2", "--python-exit-code", "1",
                                  "--python-expr", check, "--", str(path.resolve())],
@@ -1628,8 +1633,10 @@ def cli():
         print(f"FRIG1 imported bones={len(doc['bones'])} clips={len(clips)} weights=255 matrices=finite")
         return
     args.out.mkdir(parents=True, exist_ok=True)
-    ages = {age: build_age(args.source, args.out, age) for age in ("young", "old")}
-    require(ages["young"]["bones"] == ages["old"]["bones"], "The two bind skeletons differ")
+    # Young and old are required; the mane steps are built when the model folder holds them.
+    built = [a for a in AGES if a in ("young", "old") or (args.source / f"veilhound-{a}-standing.glb").exists()]
+    ages = {age: build_age(args.source, args.out, age) for age in built}
+    require(all(a["bones"] == ages["young"]["bones"] for a in ages.values()), "The bind skeletons differ")
     report = dict(model=str(args.source.resolve()), ages=ages, roundtrip=compare_roundtrip(args.out),
                   fps=60, placeholder=True, choices=RIG_CHOICES)
     (args.out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")

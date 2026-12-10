@@ -221,9 +221,9 @@ fn each_alert_sign_alone_stands_a_still_veilhound_upright_and_the_intent_list_is
             offset: l.offset,
             driver: PoseDriver::with_clips(&l.rig, UNIT, [None, None], &l.clips),
             tints: None,
-            old: None,
+            stages: Vec::new(),
             upright_intents: l.upright_intents.clone(),
-            perched: None,
+            perched: None, body: None,
         }];
         for f in 0..40 {
             pose_fine_animals(&mut rigged, &[(Founder::Chorister, 0)], &members, &seen, f as f64 * FRAME, &look, &mut Vec::new());
@@ -249,6 +249,8 @@ fn a_veilhound_draws_the_old_chain_from_its_share_of_lifespan_and_a_tick_before_
         let b = bodies.iter_mut().find(|a| a.id == id).expect("placed");
         b.age_ticks = age;
         b.lifespan_ticks = life;
+        // VH-AGES: no age on arrival, so its age and lifespan since birth are these.
+        b.arrival_age_ticks = 0;
     }
     let view = cubarium_voxel_fauna::FaunaView { animals: &bodies, ..view };
     let mut members: Vec<FineAnimal> = Vec::new();
@@ -258,9 +260,9 @@ fn a_veilhound_draws_the_old_chain_from_its_share_of_lifespan_and_a_tick_before_
         offset: [0.0; 3],
         driver: PoseDriver::with_clips(&rig(), UNIT, [None, None], &Default::default()),
         tints: None,
-        old: Some((1, 0.6)),
+        stages: vec![(1, 0.6)],
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let seen: Vec<_> = members.iter().map(|m| (m.id, m.founder, [m.id as f32 * 7.0, 5.0])).collect();
     let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
@@ -299,18 +301,18 @@ fn an_old_body_keeps_its_individuals_tint() {
         frig::write(&scratch.0.join(dir), rig).unwrap();
         std::fs::write(scratch.0.join(dir).join(cubarium_gpu::fine_tint::FILE), &doc).unwrap();
     }
-    let entry = FineRig { dir: scratch.0.join("young"), old_dir: scratch.0.join("old"), old_at: 0.6, per_world: 4, levels: 2, ..FineRig::default() };
+    let entry = FineRig { dir: scratch.0.join("young"), age_stages: vec![cubarium_voxel::registry::FineAgeStage { dir: scratch.0.join("old"), from: 0.6 }], per_world: 4, levels: 2, ..FineRig::default() };
     let l = crate::voxel::fine::load_rig("chorister", &entry, f64::from(UNIT)).unwrap_or_else(|e| panic!("{e:#}"));
-    let (old_model, _) = l.old.as_ref().expect("the old chain loads");
+    let (old_model, _) = l.stages.first().expect("the old chain loads");
     let tints = l.tints.expect("the young rig's tints are read");
     let rigged = vec![FineRigged {
         founder: Founder::Chorister,
         offset: l.offset,
         driver: PoseDriver::with_clips(&l.rig, UNIT, [None, None], &l.clips),
         tints: Some(tints),
-        old: Some((1, 0.6)),
+        stages: vec![(1, 0.6)],
         upright_intents: Vec::new(),
-        perched: None,
+        perched: None, body: None,
     }];
     let hound = |id: u64, age: u8| FineAnimal { pigment: [255, 0], age, ..FineAnimal::plain(id, Founder::Chorister, false) };
     let animals = [hound(1, 0), hound(2, 255)];

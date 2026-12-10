@@ -1270,6 +1270,10 @@ struct Controls {
     buildings: Option<crate::voxel::buildings::BuildingsConfig>,
     /// HDR-OUTPUT: display output format and HDR tone step (off by default).
     hdr: cubarium_gpu::wgpu_backend::render_core::hdr::HdrOutput,
+    /// FAR-LOOKS: optional override for `[render.meadow] cover_far_px`.
+    cover_far_px: Option<f32>,
+    /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows.
+    fine_sun: cubarium_voxel::registry::FineSun,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2229,11 +2233,18 @@ impl Shared {
         if cfg.light.figure_sun_per_cube {
             look.figure_sun = cubarium_gpu::wgpu_backend::render_core::FigureSun::PerCube;
         }
+        look.fine_sun = match controls.fine_sun {
+            cubarium_voxel::registry::FineSun::March => cubarium_gpu::wgpu_backend::render_core::FineSun::March,
+            cubarium_voxel::registry::FineSun::Hardware => cubarium_gpu::wgpu_backend::render_core::FineSun::Hardware,
+        };
         if let Err(e) = cfg.water.apply(&mut look) {
             eprintln!("cubarium: [water]: {e:#}; the free camera draws today's water");
         }
         if let Err(e) = cfg.render.apply_meadow(&mut look) {
             eprintln!("cubarium: [render.meadow]: {e:#}; the meadow keeps its default wind");
+        }
+        if let Some(px) = controls.cover_far_px {
+            look.meadow.cover_far_px = px;
         }
         match cfg.render.rock_draw() {
             Ok(rock) => look.rock = rock,
@@ -2945,7 +2956,9 @@ impl Shared {
         let traced_work = false;
         let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed()
             // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
-            || st.sink.cover_owed();
+            || st.sink.cover_owed()
+            // QUAD-MERGE-2: a fine plant's model building or not yet put, or a hand-over under way.
+            || st.sink.fine_plants_arriving();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -3491,8 +3504,19 @@ impl Hosted {
         cfg.render.fine.rigs = cfg.render.fine.rig_entries();
         cfg.render.fine.rig_dir = None;
         cfg.render.fine.rig_per_world = None;
+        // Every folder a rig names, not just its own (the app runs in game/, so a relative one
+        // left alone is looked for there): its age stages', its perched rig's and its other
+        // bodies'. An empty folder means none and stays empty.
+        let rooted_some = |p: &Path| if p.as_os_str().is_empty() { p.to_path_buf() } else { rooted(p) };
         for rig in cfg.render.fine.rigs.values_mut() {
             rig.dir = rooted(&rig.dir);
+            rig.perched_dir = rooted_some(&rig.perched_dir);
+            for stage in &mut rig.age_stages {
+                stage.dir = rooted_some(&stage.dir);
+            }
+            for body in &mut rig.bodies {
+                *body = rooted_some(body);
+            }
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
@@ -3501,6 +3525,7 @@ impl Hosted {
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
         let hdr = cfg.light.hdr_output_config();
+        let fine_sun = cfg.light.fine_sun;
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -3513,7 +3538,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3847,6 +3872,8 @@ impl Hosted {
             let Some(r) = fs.rig.as_mut() else { return };
             r.bend = bend;
             let found = match at {
+                // DRONE: the drag turns about the eye; no pivot to wait for.
+                _ if r.drone => Some(None),
                 Some(at) if !fixed && r.lock.is_none() => pick.and_then(|p| p.pivot_for(at)),
                 _ => Some(None),
             };
@@ -3855,6 +3882,63 @@ impl Hosted {
                 fs.grab = Some(GrabWait { at, since: Instant::now(), owed: (0.0, 0.0) });
             }
         });
+    }
+
+    /// DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): fly the free camera like a first-person
+    /// drone (`true`: turns pivot on the eye, [`Self::free_fly`] moves it) or orbit it as ever.
+    /// Stops following. Returns whether the camera is now as asked: `false` while there is no
+    /// framed camera yet, or it is locked or orthographic.
+    pub fn free_set_drone(&self, on: bool) -> bool {
+        let mut done = false;
+        self.with_free(|fs| {
+            fs.grab = None;
+            if let Some(r) = fs.rig.as_mut() {
+                done = r.set_drone(on);
+                if done && on {
+                    fs.follow = None;
+                }
+            }
+        });
+        done
+    }
+
+    /// DRONE: fly the eye `right`, `up` and `forward` voxels (right level as the camera faces,
+    /// up straight up, forward along the look), kept out of the terrain by the eye's clearance
+    /// (CAM-COLLIDE). Off drone mode it does nothing. Returns how far the eye went, voxels.
+    pub fn free_fly(&self, right: f32, up: f32, forward: f32) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
+        let map = self.pick_map();
+        let mut flown = 0.0;
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_mut().filter(|r| r.drone) else { return };
+            let rule = match (fs.collide, map.as_deref()) {
+                (Collide::Clear { clearance }, Some(m)) if clearance > 0.0 => Some(free_cam::clear::Clearance::new(
+                    Some(m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(r.target.slice, m.height))),
+                _ => None,
+            };
+            flown = r.drone_fly(right, up, forward, rule.as_ref());
+        });
+        flown
+    }
+
+    /// DRONE-FEEL (Wrysk 2026-12-09): the eye's height above the first solid cell under it in
+    /// its own column, voxels ([`free_cam::clear::height_above`] over the terrain the clearance
+    /// reads, held under the visible top); above the world's floor with no map yet; 0 with no
+    /// framed camera. The view flies faster the higher it is.
+    pub fn free_drone_height(&self) -> f32 {
+        use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
+        let map = self.pick_map();
+        let mut h = 0.0;
+        self.with_free(|fs| {
+            let Some(r) = fs.rig.as_ref() else { return };
+            let eye = r.target.eye();
+            h = match map.as_deref() {
+                Some(m) => free_cam::clear::height_above(
+                    Some(m as &dyn free_cam::clear::EyeTerrain), eye, visible_top(r.target.slice, m.height)),
+                None => free_cam::clear::height_above(None, eye, 0),
+            };
+        });
+        h
     }
 
     /// ORBIT-PIVOT: an orbit drag's turn by `dyaw` and tilt by `dpitch` degrees, about the
@@ -4159,6 +4243,32 @@ impl Hosted {
         self.shared.bell.ring();
     }
 
+    /// FAR-LOOKS: set `[render.meadow] cover_far_px` live (`0` off: today's three levels).
+    pub fn set_cover_far_px(&self, px: f32) {
+        let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.cover_far_px = Some(px);
+            if let Some(free) = &mut c.free {
+                free.look.meadow.cover_far_px = px;
+            }
+        }
+        self.shared.bell.ring();
+    }
+
+    /// FAR-LOOKS: set `[light] fine_sun` live (`march` or `hardware`).
+    pub fn set_fine_sun(&self, choice: cubarium_voxel::registry::FineSun) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.fine_sun = choice;
+            if let Some(free) = &mut c.free {
+                free.look.fine_sun = match choice {
+                    cubarium_voxel::registry::FineSun::March => cubarium_gpu::wgpu_backend::render_core::FineSun::March,
+                    cubarium_voxel::registry::FineSun::Hardware => cubarium_gpu::wgpu_backend::render_core::FineSun::Hardware,
+                };
+            }
+        }
+        self.shared.bell.ring();
+    }
+
     pub fn set_antialiasing(&self, mode: cubarium_voxel::registry::Antialiasing) {
         self.change_sampling(Some(mode), None);
     }
@@ -4327,6 +4437,12 @@ impl Hosted {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
     }
 
+    /// DRONE: whether the free camera is flown like a drone ([`Self::free_set_drone`]); a
+    /// camera framed afresh (a new world, [`Self::free_reset`]) is not.
+    pub fn free_drone(&self) -> bool {
+        self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_some_and(|r| r.drone)))
+    }
+
     /// CLOUDS-R2: the furthest zoom the free camera allows camera `cam` while it stays under the
     /// clouds (`None`: no limit now: no volumes drawn, or a view other than "under", or no
     /// frame framed yet). The rig's own limit, from the layer and the bend of the frame shown.
@@ -4350,6 +4466,42 @@ impl Hosted {
         let p = [p[0], p[1] + 0.5, p[2]];
         let s = cam.view(size).with_bend(self.shared.bend_for(&cam)).project_drawn(p, size)?;
         Some((s[0], s[1]))
+    }
+
+    /// Picture-space bounds of the picked body's cells on the nearest world lap. Only
+    /// the selected body is visited. Use the same posed axes as the pick pass.
+    pub fn free_animal_bounds(&self, id: u64) -> Option<[f32; 4]> {
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let view = cam.view(size).with_bend(self.shared.bend_for(&cam));
+        let map = self.pick_map()?;
+        let wraps = map.wraps();
+        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut include = |p| {
+            if let Some([x, y, _]) = view.project_drawn(p, size) {
+                bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+            }
+        };
+        let corners = (0..8).map(|n| [(n & 1) as f32, ((n >> 1) & 1) as f32, ((n >> 2) & 1) as f32]);
+        if let Some(figures) = self.figure_pick()
+            && let Some(f) = figures.figures.iter().find(|f| f.id == id)
+        {
+            let pos = wraps.nearest(cam.focus, f.pos);
+            for voxel in figures.voxels.get(f.first as usize..(f.first + f.count) as usize)? {
+                let [x, y, z] = voxel.offset().map(f32::from);
+                for [dx, dy, dz] in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + f.axes[0][i] * (x + dx - 0.5)
+                        + f.axes[1][i] * (y + dy) + f.axes[2][i] * (z + dz - 0.5)));
+                }
+            }
+        } else {
+            for &(x, y, z) in map.cells_of(id) {
+                let pos = wraps.nearest(cam.focus, [x as f32, y as f32, z as f32]);
+                for offset in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + offset[i]));
+                }
+            }
+        }
+        bounds[0].is_finite().then_some(bounds)
     }
 
     /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point
@@ -4708,6 +4860,12 @@ impl Hosted {
     pub fn rendered_solar_hour(&self) -> Option<f64> {
         let sink = self.shared.sink.lock().ok()?;
         sink.as_ref()?.sink.renderer.world_solar_phase().map(|phase| f64::from(phase) * 24.0)
+    }
+
+    /// QUAD-MERGE-2, for headless captures: what the fine plants did on the last frame.
+    pub fn fine_plant_stats(&self) -> Option<crate::voxel::fine_plants::Stats> {
+        let guard = self.shared.sink.lock().ok()?;
+        guard.as_ref()?.sink.fine_plant_stats()
     }
 
     /// Counts from the last vine preparation, for headless captures.

@@ -59,6 +59,13 @@ name = "veilhound_fine_capture"
 required-features = ["rtx"]
 
 [[example]]
+name = "colonist_body_capture"
+required-features = ["rtx"]
+
+[[example]]
+name = "drone_capture"
+
+[[example]]
 name = "warm_exit_probe"
 required-features = ["rtx"]
 

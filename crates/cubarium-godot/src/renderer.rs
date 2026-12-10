@@ -445,6 +445,34 @@ impl WorldRenderer {
         }
     }
 
+    /// DRONE: fly the free camera like a first-person drone (turns pivot on the eye; `free_fly`
+    /// moves it) or orbit it as ever. Whether it is now as asked (not while locked or
+    /// orthographic).
+    #[func]
+    fn free_set_drone(&self, on: bool) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_set_drone(on))
+    }
+
+    /// DRONE: whether the free camera is flown like a drone (a camera framed afresh is not).
+    #[func]
+    fn free_drone(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_drone())
+    }
+
+    /// DRONE: fly the eye `right` (level), `up` and `forward` (along the look) voxels. Returns
+    /// how far it went, voxels: less than asked where the ground or the clouds stopped it.
+    #[func]
+    fn free_fly(&self, right: f64, up: f64, forward: f64) -> f64 {
+        self.hosted.as_ref().map_or(0.0, |h| f64::from(h.free_fly(right as f32, up as f32, forward as f32)))
+    }
+
+    /// DRONE-FEEL: the eye's height above the ground straight under it, voxels (above the
+    /// world's floor with no map yet; 0 with no framed camera). The drone flies faster higher up.
+    #[func]
+    fn free_drone_height(&self) -> f64 {
+        self.hosted.as_ref().map_or(0.0, |h| f64::from(h.free_drone_height()))
+    }
+
     /// ORBIT-PIVOT: the orbit drag is let go.
     #[func]
     fn free_orbit_end(&self) {
@@ -809,6 +837,7 @@ impl WorldRenderer {
         d.set("locked", lock.is_some());
         d.set("side", lock.map_or(-1, |l| i64::from(l.side)));
         d.set("top", lock.is_some_and(|l| l.top));
+        d.set("drone", self.hosted.as_ref().is_some_and(|h| h.free_drone()));
         if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
             d.set("drawn_zoom", f64::from(shown.zoom));
             d.set("drawn_yaw", f64::from(shown.yaw_deg));
@@ -826,6 +855,14 @@ impl WorldRenderer {
             .ok()
             .and_then(|id| self.hosted.as_ref()?.free_animal_screen(id))
             .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
+    }
+
+    /// The picked body's bounds in picture pixels, empty when no body projects.
+    #[func]
+    fn free_animal_bounds(&self, id: i64) -> Rect2 {
+        let Some([x, y, right, bottom]) = u64::try_from(id).ok()
+            .and_then(|id| self.hosted.as_ref()?.free_animal_bounds(id)) else { return Rect2::default() };
+        Rect2::new(Vector2::new(x, y), Vector2::new(right - x, bottom - y))
     }
 
     /// Where world point `p` (voxels) is in the free camera's newest frame, picture pixels;

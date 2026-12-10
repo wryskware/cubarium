@@ -1465,8 +1465,10 @@ fn drown(flora: &mut Flora, world: &World, threads: usize, act: &Active) {
             |r, _| {
                 r.map(|m| mine[m] as usize).filter(|&i| {
                     let stand = &stands[i];
-                    let limit = config.species(stand.species).drown_depth_m;
-                    view.water_depth_m(stand.site.x as i64, stand.site.y, stand.site.z) > limit
+                    let sc = config.species(stand.species);
+                    // A rootstock outlives deep water: its shoots die back in its own step.
+                    sc.rootstock_after_s <= 0.0
+                        && view.water_depth_m(stand.site.x as i64, stand.site.y, stand.site.z) > sc.drown_depth_m
                 })
                 .collect::<Vec<usize>>()
             },
@@ -2312,6 +2314,9 @@ pub(crate) struct Drink {
     /// capacity; the cave damp included), what `μ` is the ramp of: curing reads it. Zero
     /// for an empty box.
     pub(crate) available: f64,
+    /// A rootstock species ([`SpeciesConfig::rootstock_after_s`]) out of its water band
+    /// ([`in_water_band`]): its clock toward die-back runs. False for every other species.
+    pub(crate) out_of_band: bool,
 }
 
 /// [`Flora::drink`]'s slot: the scratch, kept between ticks so a tick does not allocate
@@ -2723,8 +2728,14 @@ fn drink_read(
         d.available = available.unwrap_or(0.0);
         d.moisture = available.map_or(0.0, |a| sc.moisture_at(a));
         // A species that needs standing water and has lost it reads
-        // `μ = 0`: it earns nothing and pays its upkeep out of reserve.
-        if sc.water_depth_min_m > 0.0
+        // `μ = 0`: it earns nothing and pays its upkeep out of reserve. A rootstock
+        // species reads it too under too much water, and its die-back clock runs.
+        if sc.rootstock_after_s > 0.0 {
+            d.out_of_band = !in_water_band(view, stand.site, sc);
+            if d.out_of_band {
+                d.moisture = 0.0;
+            }
+        } else if sc.water_depth_min_m > 0.0
             && standing_water_beside(view, stand.site) < sc.water_depth_min_m
         {
             d.moisture = 0.0;
@@ -4807,7 +4818,24 @@ pub(crate) fn grow_stand_cause(
     // A green stand's clock also runs while its root box is below `cure_resume_water` and
     // the income its water lets it earn cannot pay its upkeep ([`water_short`],
     // [`SpeciesConfig::cure_cover`]): it goes dormant on its reserve instead of starving.
-    if sc.cure_after_s > 0.0 && sc.trophic == Trophic::Photo {
+    //
+    // A rootstock species ([`SpeciesConfig::rootstock_after_s`]) runs the same dormancy on
+    // its water band instead ([`rootstock_step`]): out of it for `rootstock_after_s` its
+    // shoots die back, and back in it the stand wakes.
+    if sc.rootstock_after_s > 0.0 && sc.trophic == Trophic::Photo {
+        match rootstock_step(sc, stand.cured, &mut stand.dry_s, drink.out_of_band, dt) {
+            CureStep::Green => {}
+            CureStep::Wake => {
+                stand.cured = false;
+                book.woke = true;
+            }
+            CureStep::Dormant => return dormant(config, stand, g, upkeep * night, book, dt),
+            CureStep::Cure => {
+                cure(config, stand, g, book);
+                return dormant(config, stand, g, upkeep * night, book, dt);
+            }
+        }
+    } else if sc.cure_after_s > 0.0 && sc.trophic == Trophic::Photo {
         let read = CureRead {
             available: drink.available,
             moisture: mu,
@@ -6027,6 +6055,29 @@ pub fn cure_step(sc: &SpeciesConfig, cured: bool, dry_s: &mut f64, r: &CureRead,
     CureStep::Green
 }
 
+/// **The rootstock's clock** ([`SpeciesConfig::rootstock_after_s`] positive), the curing
+/// clock on the water band: a dormant stand wakes the tick its water is back in its band
+/// ([`in_water_band`]); a green one's `dry_s` runs while it is out of the band and resets
+/// in it, and at `rootstock_after_s` its shoots die back.
+pub fn rootstock_step(sc: &SpeciesConfig, cured: bool, dry_s: &mut f64, out_of_band: bool, dt: f64) -> CureStep {
+    if cured {
+        if !out_of_band {
+            *dry_s = 0.0;
+            return CureStep::Wake;
+        }
+        return CureStep::Dormant;
+    }
+    if out_of_band {
+        *dry_s += dt;
+        if *dry_s >= sc.rootstock_after_s {
+            return CureStep::Cure;
+        }
+    } else {
+        *dry_s = 0.0;
+    }
+    CureStep::Green
+}
+
 /// **The canopy gate** ([`SpeciesConfig::establish_light_margin`]): whether a newborn of
 /// `species` on `site` — the stand one package builds ([`crate::seeds::newborn_stand`]) —
 /// would earn at least the margin times its upkeep under the light reaching it through
@@ -6272,6 +6323,15 @@ pub struct Gates {
     /// The site is natural ground, not a built wall or door ([`built_site`]): nothing
     /// establishes on a built cell (colony P1, MAT-BUILT).
     pub ground_ok: bool,
+    /// The share of the root box's cells that are soil: `soil_voxels` over the whole box,
+    /// `rooting_depth` × (2 · `rooting_radius` + 1)² cells, so a cell past the floor or a
+    /// wall counts as not soil, as rock would. Read only for a species with a thin-soil gate
+    /// (`establish_soil_share_max` below 1); zero, unread, for every other, and for a
+    /// species with no root box.
+    pub soil_share: f64,
+    /// `soil_share <= establish_soil_share_max` — and **always true** at the default
+    /// 1.0, which is no thin-soil gate.
+    pub soil_ok: bool,
 }
 
 impl Gates {
@@ -6291,6 +6351,7 @@ impl Gates {
             && self.substrate_ok
             && self.standing_ok
             && self.ground_ok
+            && self.soil_ok
     }
 }
 
@@ -6355,6 +6416,15 @@ pub fn establishment_gates_with_sky(
     } else {
         0.0
     };
+    // The thin-soil gate's reading: counted only for a species that sets the gate, zero
+    // (and unread) for every other.
+    let soil_share = if sc.establish_soil_share_max < 1.0 {
+        let side = f64::from(2 * sc.rooting_radius + 1);
+        let cells = f64::from(sc.rooting_depth) * side * side;
+        if cells > 0.0 { box_.len() as f64 / cells } else { 0.0 }
+    } else {
+        0.0
+    };
     Gates {
         soil_voxels: box_.len(),
         mean_water,
@@ -6385,6 +6455,8 @@ pub fn establishment_gates_with_sky(
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
         ground_ok: !built_site(view, site),
+        soil_share,
+        soil_ok: sc.establish_soil_share_max >= 1.0 || soil_share <= sc.establish_soil_share_max,
     }
 }
 
@@ -6402,6 +6474,15 @@ pub(crate) fn built_site(view: &VoxelView<'_>, site: Site) -> bool {
 /// the highest support face of each of the four neighbouring columns **at or below** the
 /// site's face, when its standing water reaches up to the site's own support voxel —
 /// water lapping at the bank, and not a pool at the foot of a cliff beside it.
+/// **A species' water band** at `site`: at least [`SpeciesConfig::water_depth_min_m`] of
+/// standing water on or beside it ([`standing_water_beside`]) and no more than
+/// [`SpeciesConfig::drown_depth_m`] over its face — the germination gates' `standing_ok`
+/// and `depth_ok` together, where a rootstock species' shoots can stand.
+pub(crate) fn in_water_band(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> bool {
+    (sc.water_depth_min_m <= 0.0 || standing_water_beside(view, site) >= sc.water_depth_min_m)
+        && view.water_depth_m(site.x as i64, site.y, site.z) <= sc.drown_depth_m
+}
+
 pub(crate) fn standing_water_beside(view: &VoxelView<'_>, site: Site) -> f64 {
     let c = view.config;
     let x = site.x as i64;
@@ -6429,6 +6510,12 @@ mod night_budget_tests;
 #[cfg(test)]
 #[path = "runner_support_tests.rs"]
 mod runner_support_tests;
+#[cfg(test)]
+#[path = "rootstock_tests.rs"]
+mod rootstock_tests;
+#[cfg(test)]
+#[path = "rootstock_indep_tests.rs"]
+mod rootstock_indep_tests;
 
 #[cfg(test)]
 #[path = "gc_perf_drink_tests.rs"]
@@ -7033,6 +7120,7 @@ mod tests {
                 saturated: 0.0,
                 darkness: 0.0,
                 available: 1.0,
+                out_of_band: false,
             };
             2
         ];
@@ -7374,7 +7462,12 @@ mod tests {
                 } else {
                     moisture_of(&view, &box_, sc)
                 };
-                if sc.water_depth_min_m > 0.0
+                if sc.rootstock_after_s > 0.0 {
+                    out[i].out_of_band = !in_water_band(&view, stand.site, sc);
+                    if out[i].out_of_band {
+                        out[i].moisture = 0.0;
+                    }
+                } else if sc.water_depth_min_m > 0.0
                     && standing_water_beside(&view, stand.site) < sc.water_depth_min_m
                 {
                     out[i].moisture = 0.0;
@@ -7710,6 +7803,7 @@ mod tests {
                     saturated: [0.0, 0.7][i % 2],
                     darkness: 0.0,
                     available: 1.0,
+                    out_of_band: false,
                 })
                 .collect();
             let substrate = feed(&mut flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());

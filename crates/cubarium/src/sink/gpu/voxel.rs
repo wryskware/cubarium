@@ -98,6 +98,12 @@ mod veilhound_fine_tests;
 #[path = "veilhound_fine_indep_tests.rs"]
 mod veilhound_fine_indep_tests;
 
+/// VH-AGES-TESTS: a Veilhound drawn from the age stage its age since birth has reached
+/// (independent pass).
+#[cfg(test)]
+#[path = "veilhound_age_stages_indep_tests.rs"]
+mod veilhound_age_stages_indep_tests;
+
 /// VEILHOUND-CLIPS: the call and the held intent reaching the howl and the display.
 #[cfg(test)]
 #[path = "veilhound_clips_tests.rs"]
@@ -132,6 +138,18 @@ mod veilhound_display_indep_tests;
 #[cfg(test)]
 #[path = "figure_sight_indep_tests.rs"]
 mod figure_sight_indep_tests;
+
+/// BELLWING-WALL-TESTS: a bellwing on a vine wall turned onto the face, from the sim's perch
+/// record to the drawn voxels (independent pass).
+#[cfg(test)]
+#[path = "bellwing_wall_indep_tests.rs"]
+mod bellwing_wall_indep_tests;
+
+/// BODY-DRAW-TESTS: colonists drawn as the two base bodies, their switch, poses, skin tone and
+/// stand-in pick across a load (independent pass).
+#[cfg(test)]
+#[path = "colonist_bodies_indep_tests.rs"]
+mod colonist_bodies_indep_tests;
 
 /// The renderer hosted in an app: the Godot world view's (H1, D-0005).
 #[path = "hosted.rs"]
@@ -609,7 +627,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     grow_s: t.grow_s,
                     jitter: t.jitter,
                     colour_fade_s: t.colour_fade_s,
-                    emit_fade_s: cfg.light.emit_fade_s,
                     centre_out: cfg.plants.order == crate::voxel::plant_motion::GrowOrder::CentreOut,
                     hand_s: cubarium_gpu::fine::LodLook::default().fade_s,
                 }
@@ -1225,6 +1242,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_plants.as_ref().map(|p| p.stats)
     }
 
+    /// QUAD-MERGE-2: whether a fine plant is on its way to being drawn as it asks (a model
+    /// building or waiting for a frame's put budget, a hand-over under way): the presenter
+    /// keeps drawing until none is, so they arrive on a still camera over a paused world too.
+    pub fn fine_plants_arriving(&self) -> bool {
+        self.fine_plants.as_ref().is_some_and(|p| p.stats.arriving > 0)
+    }
+
     /// FINE-PLANTS, for captures: this world's volume composed on the GPU as the hosted app's
     /// is ([`Self::open_feed`]), so its plants are the fed instances the fine plants follow.
     pub fn open_gpu_world(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
@@ -1306,6 +1330,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
     }
 
+    /// The animals' layer B after the last frame (captures and logs): the screen pixel its
+    /// texel (0, 0) stood for, its size and its bytes (`None`: no render core or no frame yet).
+    pub fn layer_b(&self) -> Option<((u32, u32), (u32, u32), u64)> {
+        self.core.as_ref().and_then(|(core, _)| core.layer_b())
+    }
+
     /// RS-DRAW: the free camera's last frame's particle pass, the swarms' dots included
     /// (captures and logs; `None`: no render core).
     pub fn particle_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::particles::ParticleStats> {
@@ -1321,6 +1351,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// where the backend keeps no report).
     pub fn device_bytes(&self) -> Option<(u64, u64)> {
         self.gpu.memory_report().map(|r| (r.allocated, r.reserved))
+    }
+
+    /// The device allocator's live allocations by label (captures that find what holds the
+    /// memory; `None` where the backend keeps no report).
+    pub fn memory_report(&self) -> Option<cubarium_gpu::wgpu_backend::memory::MemoryReport> {
+        self.gpu.memory_report()
     }
 
     /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
@@ -1478,15 +1514,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 models.push(l.model);
                 self.fine_species.push((l.founder, model));
                 let driver = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, unit_m, wrap, &l.clips);
-                // VEILHOUND-FINE: its old bodies' chain, after its own; a missing one leaves
-                // every body on the young rig, said once.
-                if let Some(e) = &l.old_error {
-                    eprintln!("cubarium: the {name}'s old fine rig is unavailable, drawing its old bodies from the young rig: {e:#}");
+                // VEILHOUND-FINE, VH-AGES: its age stages' chains, after its own; a missing one
+                // leaves its bodies on the stage before (the young rig before the first), said once.
+                for e in &l.stage_errors {
+                    eprintln!("cubarium: one of the {name}'s age-stage fine rigs is unavailable, drawing its bodies of that age from the stage before: {e:#}");
                 }
-                let old = l.old.map(|(m, at)| {
+                let stages = l.stages.into_iter().map(|(m, from)| {
                     models.push(m);
-                    (models.len() - 1, at)
-                });
+                    (models.len() - 1, from)
+                }).collect();
                 // RS-DRAW: its landed bodies' chain, after those; a missing one leaves them on
                 // the flying mesh, folded, said once.
                 if let Some(e) = &l.perched_error {
@@ -1501,7 +1537,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 if l.founder == Founder::Browser && l.offset == [0.0; 3] {
                     self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
                 }
-                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, old, upright_intents: l.upright_intents, perched });
+                // BODY-DRAW: one of its lineage's bodies draws only the bodies given it, its model.
+                let body = l.body.map(|(index, count)| FineBody { index, count, model });
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, stages, upright_intents: l.upright_intents, perched, body });
             }
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
@@ -1526,6 +1564,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 }));
                 let mut fp = crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing);
                 fp.set_budget((f64::from(c.plant_put_mb.max(0.0)) * 1048576.0) as usize, f64::from(c.plant_first_build_s));
+                fp.set_glow_haze(crate::voxel::fine_plants::glow_haze_of(c));
                 self.fine_plants = Some(fp);
             }
             if models.is_empty() {
@@ -1682,6 +1721,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
         let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
         let mut grown = Vec::new();
+        // QUAD-MERGE-2: plants not stepped this frame owe nothing (their last count is stale).
+        if !plants_on && let Some(fp) = self.fine_plants.as_mut() {
+            fp.stats.arriving = 0;
+        }
         if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
         {
@@ -3732,7 +3775,7 @@ pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
 
 /// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it
 /// eating (`Cropping` on its bite's tick, or its controller holding a feed between bites).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FineAnimal {
     pub id: u64,
     pub founder: cubarium_voxel_fauna::Founder,
@@ -3754,12 +3797,14 @@ pub struct FineAnimal {
     /// intent record (`IntentRecord::executed.call`) holds it until the next sample, one
     /// controller period on.
     pub call: &'static str,
-    /// VEILHOUND-FINE: the share of its drawn lifespan lived (`age_ticks / lifespan_ticks`),
-    /// 0..255 for 0..1 (0 with no lifespan), rounded: a rig's `old_at` reads it only when
-    /// `lived` is unknown (fixtures).
+    /// VEILHOUND-FINE: the share of its whole drawn lifespan lived (VH-AGES: its age since
+    /// birth over its whole lifespan since birth, a founder's age on arrival in both), 0..255
+    /// for 0..1 (0 with no lifespan), rounded: a rig's age stages read it only when `lived` is
+    /// unknown (fixtures).
     pub age: u8,
-    /// VEILHOUND-FIX: its age and lifespan in ticks, unrounded (`[0, 0]`: unknown, `age`
-    /// decides): a rig's `old_at` picks its old chain by their share ([`FineAnimal::is_old`]).
+    /// VEILHOUND-FIX, VH-AGES: its age since birth and its whole lifespan since birth in
+    /// ticks, unrounded (`[0, 0]`: unknown, `age` decides): a rig's age stages pick its chain
+    /// by their share ([`FineAnimal::has_reached`]).
     pub lived: [u64; 2],
     /// BELLWING-LOOK: in powered flight (`MobilityMode::Fly`): a rig plays its walk clip (its
     /// wing beat) whether the body moves or not.
@@ -3770,23 +3815,33 @@ pub struct FineAnimal {
     /// BELLWING-PERCH: perched under a roof (a crown's underside, an overhang): the roof's
     /// height above its anchor, millimetres (its sim body's height: it hangs with its top there).
     pub hang_mm: Option<u16>,
+    /// BELLWING-WALL: perched on a wall's face (the sim's vine-face perch): the face and its
+    /// heading and height, which a rig with a landing turns its landed pose onto.
+    pub cling: Option<cubarium_gpu::fine_pose::Cling>,
 }
 
 impl FineAnimal {
     /// A body on the ground with no pigment (tests and fixtures).
     pub fn plain(id: u64, founder: cubarium_voxel_fauna::Founder, eating: bool) -> FineAnimal {
-        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None }
+        FineAnimal { id, founder, eating, airborne: false, pigment: [0; 2], asleep: false, alert: false, intent: "", displaying: false, call: "", age: 0, lived: [0; 2], hang_mm: None, cling: None }
     }
 
-    /// VEILHOUND-FIX: whether it draws a rig's old chain, old from the share `old_at` of its
-    /// lifespan (at the share it is old; a tick before, young; no lifespan, young). From its
-    /// ticks when known (unrounded: `age` is rounded to 1/255), else from `age`.
-    pub fn is_old(&self, old_at: f64) -> bool {
+    /// VEILHOUND-FIX, VH-AGES: whether it has reached the share `from` of its whole lifespan,
+    /// so draws a rig's age stage from there (at the share it has; a tick before, not; no
+    /// lifespan, never). From its ticks when known (unrounded: `age` is rounded to 1/255),
+    /// else from `age`.
+    pub fn has_reached(&self, from: f64) -> bool {
         match self.lived {
-            [0, 0] => f64::from(self.age) / 255.0 >= old_at,
+            [0, 0] => f64::from(self.age) / 255.0 >= from,
             [_, 0] => false,
-            [age, life] => age as f64 / life as f64 >= old_at,
+            [age, life] => age as f64 / life as f64 >= from,
         }
+    }
+
+    /// VH-AGES: the age stage it draws of `stages` (each `(model, from)`, in order of `from`):
+    /// the last it has reached ([`FineAnimal::has_reached`]); `None`, none (the young rig).
+    pub fn age_stage(&self, stages: &[(usize, f64)]) -> Option<usize> {
+        stages.iter().rev().find(|&&(_, from)| self.has_reached(from)).map(|&(model, _)| model)
     }
 }
 
@@ -3800,13 +3855,14 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
         .filter_map(|a| {
             let founder = a.founder?;
             // RS-DRAW: the skewgaze has no coarse model and so no size bins: every body of it
-            // is drawn fine (its rig draws at its own size). Any other lineage without a coarse
-            // model (the colonist, drawn by the figure pass) stays out of the fine pass.
+            // is drawn fine (its rig draws at its own size). BODY-DRAW: nor has the colonist (its
+            // figure pass body); it is drawn fine when its rig is loaded (`render.fine.
+            // colonist_bodies`). Any other lineage without a coarse model stays out of the fine pass.
             let length = fauna.config.founder(founder).body_at(a.body).length_m;
             match lib.animal(founder) {
                 Some(model) => crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
                     .is_some_and(|i| i + 1 == model.bins.len()),
-                None => founder == cubarium_voxel_fauna::Founder::Skewgaze,
+                None => matches!(founder, cubarium_voxel_fauna::Founder::Skewgaze | cubarium_voxel_fauna::Founder::Colonist),
             }
                 // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
                 // (the controller's feed held; the sim marks only the due tick `Cropping`).
@@ -3821,13 +3877,33 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
                     intent: cubarium_voxel_fauna::intent::menu_of(founder).named.get(usize::from(a.intent.held)).map_or("", |c| c.name),
                     displaying: fauna.displaying(a.id),
                     call: call_of(&fauna, founder, a),
-                    age: age_share(a.age_ticks, a.lifespan_ticks),
-                    lived: [a.age_ticks, a.lifespan_ticks],
+                    // VH-AGES: drawn by its age since birth, a founder's included.
+                    age: age_share(a.age_since_birth_ticks(), a.whole_lifespan_ticks()),
+                    lived: [a.age_since_birth_ticks(), a.whole_lifespan_ticks()],
                     hang_mm: (a.mobility.mode == cubarium_voxel_fauna::MobilityMode::Perched
                         && a.mobility.perch.is_some_and(|p| p.kind == cubarium_voxel_fauna::PerchKind::Underside))
                         .then(|| (fauna.config.founder(founder).body_at(a.body).height_m * 1000.0).round().clamp(0.0, 65535.0) as u16),
+                    cling: cling_of(a),
                 })
         }));
+}
+
+/// BELLWING-WALL: the wall body `a` clings to, when it is perched on a vine-covered side face
+/// (the sim's [`cubarium_voxel_fauna::PerchAnchor::Vine`]; an underside is a roof, not a wall).
+pub fn cling_of(a: &cubarium_voxel_fauna::Animal) -> Option<cubarium_gpu::fine_pose::Cling> {
+    use cubarium_voxel_flora::FaceDir;
+    if a.mobility.mode != cubarium_voxel_fauna::MobilityMode::Perched {
+        return None;
+    }
+    let cubarium_voxel_fauna::PerchAnchor::Vine(face) = a.mobility.perch?.anchor else { return None };
+    let into = match face.dir {
+        FaceDir::PosX => [-1, 0],
+        FaceDir::NegX => [1, 0],
+        FaceDir::PosZ => [0, -1],
+        FaceDir::NegZ => [0, 1],
+        FaceDir::Down => return None,
+    };
+    Some(cubarium_gpu::fine_pose::Cling { cell: [face.x, face.y, face.z], into, heading: a.pose.heading_rad as f32, base_m: a.pose.y_m as f32 })
 }
 
 /// VEILHOUND-CLIPS: the call body `a` made at its current decision sample, by kind name
@@ -3914,8 +3990,8 @@ fn figure_size_table(
 }
 
 /// VEILHOUND-FINE: the share `age` of `lifespan` ticks, 0..255 for 0..1 (0 with no lifespan).
-/// A founded or summoned body's lifespan is what it had left on arrival and its age counts
-/// from then (the sim keeps no earlier age), so it is the share of that span.
+/// VH-AGES: both since birth ([`cubarium_voxel_fauna::Animal::age_since_birth_ticks`],
+/// [`cubarium_voxel_fauna::Animal::whole_lifespan_ticks`]), a founder's age on arrival in both.
 pub fn age_share(age: u64, lifespan: u64) -> u8 {
     if lifespan == 0 {
         return 0;
@@ -3937,15 +4013,16 @@ fn pose_fine_animals(
 ) -> Vec<(u64, usize, Option<(u32, u32)>)> {
     let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
     let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
-    // VEILHOUND-FINE: an old body of a species with an old chain draws it (RS-DRAW: and a
-    // landed body of a species with a perched chain draws that).
+    // VEILHOUND-FINE, VH-AGES: a body of a species with age stages draws the last it has
+    // reached (RS-DRAW: and a landed body of a species with a perched chain draws that).
     let mut old_model: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
-    for r in rigged {
+    for r in rigged.iter_mut() {
+        let (founder, body) = (r.founder, r.body);
         let mine: Vec<_> = seen.iter()
-            .filter(|s| s.1 == r.founder)
+            .filter(|s| r.takes(s.0, s.1))
             .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
             .collect();
-        let of = || animals.iter().filter(|a| a.founder == r.founder);
+        let of = || animals.iter().filter(move |a| body_takes(founder, body, a.id, a.founder));
         let states = cubarium_gpu::fine_pose::States {
             flying: of().filter(|a| a.airborne).map(|a| a.id).collect(),
             asleep: of().filter(|a| a.asleep).map(|a| a.id).collect(),
@@ -3955,13 +4032,19 @@ fn pose_fine_animals(
             // with a display clip); VEILHOUND-CLIPS: the rig's own reading of the call.
             display: of().filter(|a| a.displaying).map(|a| a.id).collect(),
             calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
+            // BELLWING-WALL: perched on a wall's face.
+            clinging: of().filter_map(|a| Some((a.id, a.cling?))).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
-        if let Some((model, at)) = r.old {
-            old_model.extend(of().filter(|a| a.is_old(at)).map(|a| (a.id, model)));
+        // BODY-DRAW: a body of a lineage with several draws its own body's model.
+        if let Some(b) = r.body {
+            old_model.extend(of().map(|a| (a.id, b.model)));
+        }
+        if !r.stages.is_empty() {
+            old_model.extend(of().filter_map(|a| Some((a.id, a.age_stage(&r.stages)?))));
         }
         let n = r.driver.bones() as u32;
-        for a in animals.iter().filter(|a| a.founder == r.founder) {
+        for a in of() {
             if let Some(mut pose) = r.driver.rows(a.id, look) {
                 // RS-DRAW: landed (its landing done, until it begins to take off) it draws the
                 // perched chain, its pose carried onto that chain's bind.
@@ -3982,6 +4065,11 @@ fn pose_fine_animals(
     }
     animals.iter().filter_map(|a| {
         let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
+        // BODY-DRAW: a body of a lineage with several whose own body's rig did not load keeps
+        // its figure.
+        if rigged.iter().any(|r| r.founder == a.founder && r.body.is_some()) && !rigged.iter().any(|r| r.takes(a.id, a.founder)) {
+            return None;
+        }
         Some((a.id, old_model.get(&a.id).copied().unwrap_or(model), posed.get(&a.id).copied()))
     }).collect()
 }
@@ -4001,14 +4089,41 @@ struct FineRigged {
     driver: cubarium_gpu::fine_pose::PoseDriver,
     /// BELLWING-LOOK: its model's colour rows, when its folder has them.
     tints: Option<cubarium_gpu::fine_tint::Tints>,
-    /// VEILHOUND-FINE: its old bodies' model (the same skeleton, posed by the same driver) and
-    /// the share of its lifespan from which a body is old.
-    old: Option<(usize, f64)>,
+    /// VEILHOUND-FINE, VH-AGES: its age stages' models (the same skeleton, posed by the same
+    /// driver), in order, each with the share of a body's whole lifespan from which it draws it.
+    stages: Vec<(usize, f64)>,
     /// VEILHOUND-FINE: the held intents that read as alert (`upright_intents`).
     upright_intents: Vec<String>,
     /// RS-DRAW: its landed bodies' model (a second rig bound in the landed pose) and the rows
     /// that carry the driver's poses onto it ([`crate::voxel::fine::Perched`]).
     perched: Option<(usize, Arc<Vec<cubarium_gpu::frig::Rows>>)>,
+    /// BODY-DRAW: which of its lineage's bodies it is, when the lineage has several: it poses
+    /// and draws only the bodies [`crate::voxel::fine::stand_in`] gives it, with its own model.
+    /// `None`: every body of its lineage.
+    body: Option<FineBody>,
+}
+
+/// BODY-DRAW: one of a lineage's bodies ([`FineRigged::body`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FineBody {
+    /// Its place among them (the entry's `dir` 0, its `bodies` 1 on), and how many there are.
+    index: u32,
+    count: u32,
+    /// Its chain in the scene's models.
+    model: usize,
+}
+
+impl FineRigged {
+    /// BODY-DRAW: whether body `id` of lineage `founder` is posed and drawn by this rig: its
+    /// lineage's, and when the lineage has several bodies, the one the stand-in gives it.
+    fn takes(&self, id: u64, founder: cubarium_voxel_fauna::Founder) -> bool {
+        body_takes(self.founder, self.body, id, founder)
+    }
+}
+
+/// [`FineRigged::takes`] of a rig of lineage `mine` and body `body`.
+fn body_takes(mine: cubarium_voxel_fauna::Founder, body: Option<FineBody>, id: u64, founder: cubarium_voxel_fauna::Founder) -> bool {
+    founder == mine && body.is_none_or(|b| crate::voxel::fine::stand_in(id, b.count, 1).0 == b.index)
 }
 
 /// BELLWING-LOOK: each of `animals` of a tinted rig's species, its palette offset: the row of
@@ -4017,9 +4132,17 @@ fn fine_tints(rigged: &[FineRigged], animals: &[FineAnimal], pigment_override: O
     let mut out = rustc_hash::FxHashMap::default();
     for r in rigged {
         let Some(t) = r.tints else { continue };
-        for a in animals.iter().filter(|a| a.founder == r.founder) {
-            let amounts = pigment_override.unwrap_or(a.pigment.map(|p| f32::from(p) / 255.0));
-            out.insert(a.id, t.offset(amounts));
+        for a in animals.iter().filter(|a| r.takes(a.id, a.founder)) {
+            // BODY-DRAW: one of several bodies is drawn in the skin tone the stand-in gives it
+            // (its `skin.json`'s tones: row `tone`, of the amounts `tone / steps` and none).
+            let own = match r.body {
+                Some(b) => {
+                    let tone = crate::voxel::fine::stand_in(a.id, b.count, t.steps + 1).1;
+                    [tone as f32 / t.steps.max(1) as f32, 0.0]
+                }
+                None => a.pigment.map(|p| f32::from(p) / 255.0),
+            };
+            out.insert(a.id, t.offset(pigment_override.unwrap_or(own)));
         }
     }
     out
@@ -7866,15 +7989,15 @@ mod fine_rig_tests {
         let offset_b = [-0.5, 0.0, 0.0];
         let wrap = [None, None];
         let mut rigged = vec![
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()), tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: None, body: None },
             FineRigged {
                 founder: Founder::Blind,
                 offset: offset_b,
                 driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
                 tints: None,
-                old: None,
+                stages: Vec::new(),
                 upright_intents: Vec::new(),
-                perched: None,
+                perched: None, body: None,
             },
         ];
         let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
@@ -7943,8 +8066,8 @@ mod fine_rig_tests {
         let blue_at = (0..stride).find(|&i| near(l.model.palette[i].base, lin(blue))).expect("the blue in row 0");
         let wrap = [None, None];
         let rigged = vec![
-            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), old: None, upright_intents: Vec::new(), perched: None },
-            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, old: None, upright_intents: Vec::new(), perched: None },
+            FineRigged { founder: Founder::Bellwing, offset: [0.0; 3], driver: PoseDriver::with_clips(&l.rig, 0.125, wrap, &l.clips), tints: Some(tints), stages: Vec::new(), upright_intents: Vec::new(), perched: None, body: None },
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()), tints: None, stages: Vec::new(), upright_intents: Vec::new(), perched: None, body: None },
         ];
         let body = |id: u64, founder: Founder, pigment: [u8; 2]| FineAnimal { pigment, ..FineAnimal::plain(id, founder, false) };
         let animals = [
@@ -7965,6 +8088,52 @@ mod fine_rig_tests {
         for id in 1..=4 {
             assert_eq!(drawn(&forced, id, red_at), lin(magenta), "body {id}: the override's row");
         }
+    }
+
+    /// BODY-DRAW: a lineage with two bodies. Each colonist is posed by the rig of the body the
+    /// stand-in gives it and drawn with that body's model, in the row of its stand-in tone (of
+    /// three: row `tone * 3`, a row being the stride); with the second body's rig missing, its
+    /// colonists are not drawn fine (they keep their figure), and the first body's still are.
+    #[test]
+    fn each_colonist_draws_its_stand_in_body_and_tone() {
+        use cubarium_gpu::fine_tint::Tints;
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        let wrap = [None, None];
+        let tints = Tints { stride: 5, steps: 2 };
+        let body = |index: u32, model: usize| FineRigged {
+            founder: Founder::Colonist, offset: [0.0; 3], driver: PoseDriver::with_clips(&rig, 0.125, wrap, &PoseClips::default()),
+            tints: Some(tints), stages: Vec::new(), upright_intents: Vec::new(), perched: None,
+            body: Some(super::FineBody { index, count: 2, model }),
+        };
+        let mut rigged = vec![body(0, 3), body(1, 7)];
+        // The scene's species list names the lineage once a body (each body's model).
+        let species = [(Founder::Colonist, 3), (Founder::Colonist, 7)];
+        let animals: Vec<FineAnimal> = (1..=40).map(|id| FineAnimal::plain(id, Founder::Colonist, false)).collect();
+        let seen: Vec<_> = animals.iter().map(|a| (a.id, a.founder, [a.id as f32, 0.0])).collect();
+        let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.5, speed_smooth_s: 0.05 };
+        let mut rows = Vec::new();
+        let list = pose_fine_animals(&mut rigged, &species, &animals, &seen, 0.0, &look, &mut rows);
+        assert_eq!(list.len(), 40, "every colonist is drawn fine");
+        let picks: Vec<(u32, u32)> = (1..=40).map(|id| crate::voxel::fine::stand_in(id, 2, 3)).collect();
+        assert!(picks.iter().any(|p| p.0 == 0) && picks.iter().any(|p| p.0 == 1), "fixture: both builds among 40 ids");
+        for &(id, model, pose) in &list {
+            let build = picks[id as usize - 1].0;
+            assert_eq!(model, [3, 7][build as usize], "colonist {id}: its body's model");
+            assert!(pose.is_some(), "colonist {id}: posed");
+            assert!(rigged[build as usize].driver.rows(id, &look).is_some(), "colonist {id}: by its own body's rig");
+            assert!(rigged[1 - build as usize].driver.rows(id, &look).is_none(), "colonist {id}: not by the other body's");
+        }
+        let tone_rows = super::fine_tints(&rigged, &animals, None);
+        for id in 1..=40u64 {
+            let tone = picks[id as usize - 1].1;
+            assert_eq!(tone_rows[&id], tone * 3 * 5, "colonist {id}: its tone's row");
+        }
+        // The second body's rig did not load.
+        let mut first_only = vec![body(0, 3)];
+        let list = pose_fine_animals(&mut first_only, &species[..1], &animals, &seen, 0.0, &look, &mut Vec::new());
+        let drawn: Vec<u64> = list.iter().map(|l| l.0).collect();
+        let want: Vec<u64> = (1..=40).filter(|&id| picks[id as usize - 1].0 == 0).collect();
+        assert_eq!(drawn, want, "only the first body's colonists are drawn fine");
     }
 }
 

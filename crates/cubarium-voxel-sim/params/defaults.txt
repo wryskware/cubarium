@@ -387,6 +387,9 @@ fauna.founders.bellwing.pack.den_search_m	(absent)
 fauna.founders.bellwing.pack.follow_radius_m	(absent)
 fauna.founders.bellwing.pack.founder_age_max	(absent)
 fauna.founders.bellwing.pack.founder_age_min	(absent)
+fauna.founders.bellwing.pack.founder_old_age_max	(absent)
+fauna.founders.bellwing.pack.founder_old_age_min	(absent)
+fauna.founders.bellwing.pack.founder_old_share	(absent)
 fauna.founders.bellwing.pack.home_reserve_share	(absent)
 fauna.founders.bellwing.pack.independence_age_s	(absent)
 fauna.founders.bellwing.pack.litter_interval_s	(absent)
@@ -999,6 +1002,9 @@ fauna.founders.capgnawer.pack.den_search_m	(absent)
 fauna.founders.capgnawer.pack.follow_radius_m	(absent)
 fauna.founders.capgnawer.pack.founder_age_max	(absent)
 fauna.founders.capgnawer.pack.founder_age_min	(absent)
+fauna.founders.capgnawer.pack.founder_old_age_max	(absent)
+fauna.founders.capgnawer.pack.founder_old_age_min	(absent)
+fauna.founders.capgnawer.pack.founder_old_share	(absent)
 fauna.founders.capgnawer.pack.home_reserve_share	(absent)
 fauna.founders.capgnawer.pack.independence_age_s	(absent)
 fauna.founders.capgnawer.pack.litter_interval_s	(absent)
@@ -1611,6 +1617,9 @@ fauna.founders.chorister.pack.den_search_m	8.0
 fauna.founders.chorister.pack.follow_radius_m	3.0
 fauna.founders.chorister.pack.founder_age_max	1.5
 fauna.founders.chorister.pack.founder_age_min	1.0
+fauna.founders.chorister.pack.founder_old_age_max	4.0
+fauna.founders.chorister.pack.founder_old_age_min	3.0
+fauna.founders.chorister.pack.founder_old_share	0.3333333333333333
 fauna.founders.chorister.pack.home_reserve_share	0.5
 fauna.founders.chorister.pack.independence_age_s	14400.0
 fauna.founders.chorister.pack.litter_interval_s	2880.0
@@ -2223,6 +2232,9 @@ fauna.founders.colonist.pack.den_search_m	(absent)
 fauna.founders.colonist.pack.follow_radius_m	(absent)
 fauna.founders.colonist.pack.founder_age_max	(absent)
 fauna.founders.colonist.pack.founder_age_min	(absent)
+fauna.founders.colonist.pack.founder_old_age_max	(absent)
+fauna.founders.colonist.pack.founder_old_age_min	(absent)
+fauna.founders.colonist.pack.founder_old_share	(absent)
 fauna.founders.colonist.pack.home_reserve_share	(absent)
 fauna.founders.colonist.pack.independence_age_s	(absent)
 fauna.founders.colonist.pack.litter_interval_s	(absent)
@@ -2835,6 +2847,9 @@ fauna.founders.colony.pack.den_search_m	(absent)
 fauna.founders.colony.pack.follow_radius_m	(absent)
 fauna.founders.colony.pack.founder_age_max	(absent)
 fauna.founders.colony.pack.founder_age_min	(absent)
+fauna.founders.colony.pack.founder_old_age_max	(absent)
+fauna.founders.colony.pack.founder_old_age_min	(absent)
+fauna.founders.colony.pack.founder_old_share	(absent)
 fauna.founders.colony.pack.home_reserve_share	(absent)
 fauna.founders.colony.pack.independence_age_s	(absent)
 fauna.founders.colony.pack.litter_interval_s	(absent)
@@ -3447,6 +3462,9 @@ fauna.founders.frondgrazer.pack.den_search_m	(absent)
 fauna.founders.frondgrazer.pack.follow_radius_m	(absent)
 fauna.founders.frondgrazer.pack.founder_age_max	(absent)
 fauna.founders.frondgrazer.pack.founder_age_min	(absent)
+fauna.founders.frondgrazer.pack.founder_old_age_max	(absent)
+fauna.founders.frondgrazer.pack.founder_old_age_min	(absent)
+fauna.founders.frondgrazer.pack.founder_old_share	(absent)
 fauna.founders.frondgrazer.pack.home_reserve_share	(absent)
 fauna.founders.frondgrazer.pack.independence_age_s	(absent)
 fauna.founders.frondgrazer.pack.litter_interval_s	(absent)
@@ -4059,6 +4077,9 @@ fauna.founders.lanternjaw.pack.den_search_m	(absent)
 fauna.founders.lanternjaw.pack.follow_radius_m	(absent)
 fauna.founders.lanternjaw.pack.founder_age_max	(absent)
 fauna.founders.lanternjaw.pack.founder_age_min	(absent)
+fauna.founders.lanternjaw.pack.founder_old_age_max	(absent)
+fauna.founders.lanternjaw.pack.founder_old_age_min	(absent)
+fauna.founders.lanternjaw.pack.founder_old_share	(absent)
 fauna.founders.lanternjaw.pack.home_reserve_share	(absent)
 fauna.founders.lanternjaw.pack.independence_age_s	(absent)
 fauna.founders.lanternjaw.pack.litter_interval_s	(absent)
@@ -4671,6 +4692,9 @@ fauna.founders.littershredder.pack.den_search_m	(absent)
 fauna.founders.littershredder.pack.follow_radius_m	(absent)
 fauna.founders.littershredder.pack.founder_age_max	(absent)
 fauna.founders.littershredder.pack.founder_age_min	(absent)
+fauna.founders.littershredder.pack.founder_old_age_max	(absent)
+fauna.founders.littershredder.pack.founder_old_age_min	(absent)
+fauna.founders.littershredder.pack.founder_old_share	(absent)
 fauna.founders.littershredder.pack.home_reserve_share	(absent)
 fauna.founders.littershredder.pack.independence_age_s	(absent)
 fauna.founders.littershredder.pack.litter_interval_s	(absent)
@@ -5283,6 +5307,9 @@ fauna.founders.loftstrider.pack.den_search_m	(absent)
 fauna.founders.loftstrider.pack.follow_radius_m	(absent)
 fauna.founders.loftstrider.pack.founder_age_max	(absent)
 fauna.founders.loftstrider.pack.founder_age_min	(absent)
+fauna.founders.loftstrider.pack.founder_old_age_max	(absent)
+fauna.founders.loftstrider.pack.founder_old_age_min	(absent)
+fauna.founders.loftstrider.pack.founder_old_share	(absent)
 fauna.founders.loftstrider.pack.home_reserve_share	(absent)
 fauna.founders.loftstrider.pack.independence_age_s	(absent)
 fauna.founders.loftstrider.pack.litter_interval_s	(absent)
@@ -5895,6 +5922,9 @@ fauna.founders.rimling.pack.den_search_m	(absent)
 fauna.founders.rimling.pack.follow_radius_m	(absent)
 fauna.founders.rimling.pack.founder_age_max	(absent)
 fauna.founders.rimling.pack.founder_age_min	(absent)
+fauna.founders.rimling.pack.founder_old_age_max	(absent)
+fauna.founders.rimling.pack.founder_old_age_min	(absent)
+fauna.founders.rimling.pack.founder_old_share	(absent)
 fauna.founders.rimling.pack.home_reserve_share	(absent)
 fauna.founders.rimling.pack.independence_age_s	(absent)
 fauna.founders.rimling.pack.litter_interval_s	(absent)
@@ -6507,6 +6537,9 @@ fauna.founders.ripple-snail.pack.den_search_m	(absent)
 fauna.founders.ripple-snail.pack.follow_radius_m	(absent)
 fauna.founders.ripple-snail.pack.founder_age_max	(absent)
 fauna.founders.ripple-snail.pack.founder_age_min	(absent)
+fauna.founders.ripple-snail.pack.founder_old_age_max	(absent)
+fauna.founders.ripple-snail.pack.founder_old_age_min	(absent)
+fauna.founders.ripple-snail.pack.founder_old_share	(absent)
 fauna.founders.ripple-snail.pack.home_reserve_share	(absent)
 fauna.founders.ripple-snail.pack.independence_age_s	(absent)
 fauna.founders.ripple-snail.pack.litter_interval_s	(absent)
@@ -7119,6 +7152,9 @@ fauna.founders.seedporter.pack.den_search_m	(absent)
 fauna.founders.seedporter.pack.follow_radius_m	(absent)
 fauna.founders.seedporter.pack.founder_age_max	(absent)
 fauna.founders.seedporter.pack.founder_age_min	(absent)
+fauna.founders.seedporter.pack.founder_old_age_max	(absent)
+fauna.founders.seedporter.pack.founder_old_age_min	(absent)
+fauna.founders.seedporter.pack.founder_old_share	(absent)
 fauna.founders.seedporter.pack.home_reserve_share	(absent)
 fauna.founders.seedporter.pack.independence_age_s	(absent)
 fauna.founders.seedporter.pack.litter_interval_s	(absent)
@@ -7731,6 +7767,9 @@ fauna.founders.skewgaze.pack.den_search_m	(absent)
 fauna.founders.skewgaze.pack.follow_radius_m	(absent)
 fauna.founders.skewgaze.pack.founder_age_max	(absent)
 fauna.founders.skewgaze.pack.founder_age_min	(absent)
+fauna.founders.skewgaze.pack.founder_old_age_max	(absent)
+fauna.founders.skewgaze.pack.founder_old_age_min	(absent)
+fauna.founders.skewgaze.pack.founder_old_share	(absent)
 fauna.founders.skewgaze.pack.home_reserve_share	(absent)
 fauna.founders.skewgaze.pack.independence_age_s	(absent)
 fauna.founders.skewgaze.pack.litter_interval_s	(absent)
@@ -8249,6 +8288,7 @@ fauna.settlement.beacons.stale_s	30.0
 fauna.settlement.blocked_after_s	30.0
 fauna.settlement.cistern.depth	4
 fauna.settlement.cistern.fill_s	4.0
+fauna.settlement.cistern.film_sheet_m2	1.0
 fauna.settlement.cistern.inner_x	3
 fauna.settlement.cistern.inner_z	3
 fauna.settlement.cistern.load_m3	0.005
@@ -8293,6 +8333,9 @@ fauna.settlement.gather.carry_body_fraction	0.2
 fauna.settlement.gather.fruit_s_per_org	500.0
 fauna.settlement.gather.wood_s_per_org	25.0
 fauna.settlement.gather.wood_yield	1.0
+fauna.settlement.goals.dry_share	0.5
+fauna.settlement.goals.spears_per_colonist	1.0
+fauna.settlement.landing.film_sheets	2
 fauna.settlement.landing.party	3
 fauna.settlement.landing.provisions_days	5.0
 fauna.settlement.landing.ready.born_share	0.5
@@ -8304,6 +8347,7 @@ fauna.settlement.landing.ready.prey_share	0.5
 fauna.settlement.landing.ready.prey_take	0.25
 fauna.settlement.landing.ready.reach_m	30.0
 fauna.settlement.landing.ready.site_step_m	4.0
+fauna.settlement.landing.scrap_metal_pieces	6
 fauna.settlement.latrine.away_m	10.0
 fauna.settlement.latrine.hold_s	30.0
 fauna.settlement.latrine.max_hold_days	1.0
@@ -8362,6 +8406,7 @@ fauna.settlement.wood_meat.carcass_search_cells	4
 fauna.settlement.wood_meat.chase_forward	1.0
 fauna.settlement.wood_meat.cook_s	12.0
 fauna.settlement.wood_meat.fell_s	30.0
+fauna.settlement.wood_meat.grate_scrap	2
 fauna.settlement.wood_meat.hunt_give_up_s	300.0
 fauna.settlement.wood_meat.hunt_kin_radius_m	10.0
 fauna.settlement.wood_meat.meal_water_m3	0.0008
@@ -8525,6 +8570,7 @@ flora.bloomcrown.energy_density	2.0
 flora.bloomcrown.establish_light_margin	1.0
 flora.bloomcrown.establish_light_min	0.6
 flora.bloomcrown.establish_saturated_max	0.25
+flora.bloomcrown.establish_soil_share_max	1.0
 flora.bloomcrown.establish_substrate_min	0.0
 flora.bloomcrown.establish_water_min	0.1
 flora.bloomcrown.fellable	true
@@ -8536,6 +8582,7 @@ flora.bloomcrown.foliage_state_hysteresis	0.05
 flora.bloomcrown.founder_cap	200
 flora.bloomcrown.founder_colony	4
 flora.bloomcrown.founder_per_m2	0.6
+flora.bloomcrown.founder_spread	0.0
 flora.bloomcrown.fruit_cap	0.20248546400090464
 flora.bloomcrown.fruit_cost	2.0
 flora.bloomcrown.fruit_drop_s	27000.0
@@ -8582,6 +8629,8 @@ flora.bloomcrown.reserve_cap	0.5
 flora.bloomcrown.reserve_share	0.2
 flora.bloomcrown.rooting_depth	2
 flora.bloomcrown.rooting_radius	1
+flora.bloomcrown.rootstock_after_s	0.0
+flora.bloomcrown.rootstock_depth_m	0.0
 flora.bloomcrown.runner_reach	1
 flora.bloomcrown.runner_support_s	3600.0
 flora.bloomcrown.runner_support_share	1.0
@@ -8689,6 +8738,7 @@ flora.glowcap.energy_density	2.0
 flora.glowcap.establish_light_margin	1.0
 flora.glowcap.establish_light_min	0.0
 flora.glowcap.establish_saturated_max	0.5
+flora.glowcap.establish_soil_share_max	1.0
 flora.glowcap.establish_substrate_min	0.000312
 flora.glowcap.establish_water_min	0.2
 flora.glowcap.fellable	false
@@ -8700,6 +8750,7 @@ flora.glowcap.foliage_state_hysteresis	0.05
 flora.glowcap.founder_cap	200
 flora.glowcap.founder_colony	6
 flora.glowcap.founder_per_m2	1.5
+flora.glowcap.founder_spread	0.0
 flora.glowcap.fruit_cap	0.0
 flora.glowcap.fruit_cost	1.0
 flora.glowcap.fruit_drop_s	0.0
@@ -8746,6 +8797,8 @@ flora.glowcap.reserve_cap	0.5
 flora.glowcap.reserve_share	0.2
 flora.glowcap.rooting_depth	1
 flora.glowcap.rooting_radius	1
+flora.glowcap.rootstock_after_s	0.0
+flora.glowcap.rootstock_depth_m	0.0
 flora.glowcap.runner_reach	1
 flora.glowcap.runner_support_s	3600.0
 flora.glowcap.runner_support_share	1.0
@@ -8824,6 +8877,7 @@ flora.lanternberry.energy_density	2.0
 flora.lanternberry.establish_light_margin	1.0
 flora.lanternberry.establish_light_min	0.35
 flora.lanternberry.establish_saturated_max	0.5
+flora.lanternberry.establish_soil_share_max	1.0
 flora.lanternberry.establish_substrate_min	0.0
 flora.lanternberry.establish_water_min	0.4
 flora.lanternberry.fellable	true
@@ -8835,6 +8889,7 @@ flora.lanternberry.foliage_state_hysteresis	0.05
 flora.lanternberry.founder_cap	140
 flora.lanternberry.founder_colony	4
 flora.lanternberry.founder_per_m2	0.5
+flora.lanternberry.founder_spread	0.0
 flora.lanternberry.fruit_cap	0.049608938680221634
 flora.lanternberry.fruit_cost	2.5
 flora.lanternberry.fruit_drop_s	1800.0
@@ -8881,6 +8936,8 @@ flora.lanternberry.reserve_cap	0.5
 flora.lanternberry.reserve_share	0.2
 flora.lanternberry.rooting_depth	3
 flora.lanternberry.rooting_radius	1
+flora.lanternberry.rootstock_after_s	0.0
+flora.lanternberry.rootstock_depth_m	0.0
 flora.lanternberry.runner_reach	1
 flora.lanternberry.runner_support_s	3600.0
 flora.lanternberry.runner_support_share	1.0
@@ -8995,8 +9052,8 @@ flora.siphonreed.cure_after_s	0.0
 flora.siphonreed.cure_cover	0.0
 flora.siphonreed.cure_max_s	0.0
 flora.siphonreed.cure_resume_water	0.0
-flora.siphonreed.cure_shed	0.0
-flora.siphonreed.cure_upkeep	1.0
+flora.siphonreed.cure_shed	1.0
+flora.siphonreed.cure_upkeep	0.1
 flora.siphonreed.cure_water	0.0
 flora.siphonreed.cured_srgb	0
 flora.siphonreed.dark_damp	0.0
@@ -9017,6 +9074,7 @@ flora.siphonreed.energy_density	2.0
 flora.siphonreed.establish_light_margin	1.0
 flora.siphonreed.establish_light_min	0.6
 flora.siphonreed.establish_saturated_max	1.0
+flora.siphonreed.establish_soil_share_max	1.0
 flora.siphonreed.establish_substrate_min	0.0
 flora.siphonreed.establish_water_min	1.2
 flora.siphonreed.fellable	false
@@ -9028,6 +9086,7 @@ flora.siphonreed.foliage_state_hysteresis	0.05
 flora.siphonreed.founder_cap	160
 flora.siphonreed.founder_colony	6
 flora.siphonreed.founder_per_m2	4.0
+flora.siphonreed.founder_spread	0.0
 flora.siphonreed.fruit_cap	0.0
 flora.siphonreed.fruit_cost	1.0
 flora.siphonreed.fruit_drop_s	0.0
@@ -9074,6 +9133,8 @@ flora.siphonreed.reserve_cap	0.5
 flora.siphonreed.reserve_share	0.2
 flora.siphonreed.rooting_depth	2
 flora.siphonreed.rooting_radius	1
+flora.siphonreed.rootstock_after_s	360.0
+flora.siphonreed.rootstock_depth_m	1.5
 flora.siphonreed.runner_reach	1
 flora.siphonreed.runner_support_s	3600.0
 flora.siphonreed.runner_support_share	1.0
@@ -9148,6 +9209,7 @@ flora.springturf.energy_density	2.0
 flora.springturf.establish_light_margin	1.0
 flora.springturf.establish_light_min	0.75
 flora.springturf.establish_saturated_max	0.05
+flora.springturf.establish_soil_share_max	1.0
 flora.springturf.establish_substrate_min	0.0
 flora.springturf.establish_water_min	0.3
 flora.springturf.fellable	false
@@ -9159,6 +9221,7 @@ flora.springturf.foliage_state_hysteresis	0.05
 flora.springturf.founder_cap	2200
 flora.springturf.founder_colony	32
 flora.springturf.founder_per_m2	6.4
+flora.springturf.founder_spread	0.0
 flora.springturf.fruit_cap	0.0
 flora.springturf.fruit_cost	1.0
 flora.springturf.fruit_drop_s	0.0
@@ -9205,6 +9268,8 @@ flora.springturf.reserve_cap	0.5
 flora.springturf.reserve_share	0.2
 flora.springturf.rooting_depth	2
 flora.springturf.rooting_radius	1
+flora.springturf.rootstock_after_s	0.0
+flora.springturf.rootstock_depth_m	0.0
 flora.springturf.runner_reach	2
 flora.springturf.runner_support_s	3600.0
 flora.springturf.runner_support_share	1.0
@@ -9252,16 +9317,16 @@ flora.stonecushion.burr_retention_mean_m	0.0
 flora.stonecushion.burr_retention_shape	1.0
 flora.stonecushion.cap_flush_dry	0.0
 flora.stonecushion.cap_flush_wet	0.0
-flora.stonecushion.clonal_share	0.0
+flora.stonecushion.clonal_share	0.8
 flora.stonecushion.crown_height_m.*	0.125, 0.1875
 flora.stonecushion.crown_radius_m.*	0.125, 0.15625
-flora.stonecushion.cure_after_s	0.0
-flora.stonecushion.cure_cover	0.0
+flora.stonecushion.cure_after_s	3600.0
+flora.stonecushion.cure_cover	1.0
 flora.stonecushion.cure_max_s	0.0
-flora.stonecushion.cure_resume_water	0.0
-flora.stonecushion.cure_shed	0.0
-flora.stonecushion.cure_upkeep	1.0
-flora.stonecushion.cure_water	0.0
+flora.stonecushion.cure_resume_water	0.1
+flora.stonecushion.cure_shed	0.2
+flora.stonecushion.cure_upkeep	0.1
+flora.stonecushion.cure_water	0.05
 flora.stonecushion.cured_srgb	0
 flora.stonecushion.dark_damp	0.0
 flora.stonecushion.dark_establish_min	0.0
@@ -9271,16 +9336,17 @@ flora.stonecushion.dark_sky_max	0.0
 flora.stonecushion.dark_spore_bias	0.0
 flora.stonecushion.dark_uptake_per_s	0.0
 flora.stonecushion.defence_half_life_s	1200.0
-flora.stonecushion.defence_per_bite	0.003
+flora.stonecushion.defence_per_bite	0.0045
 flora.stonecushion.dieback	1.0
 flora.stonecushion.dispersal	"Wind"
 flora.stonecushion.donor_min	0.0052
 flora.stonecushion.donor_reserve_floor	0.5
-flora.stonecushion.drown_depth_m	0.02
+flora.stonecushion.drown_depth_m	0.05
 flora.stonecushion.energy_density	2.0
 flora.stonecushion.establish_light_margin	1.0
-flora.stonecushion.establish_light_min	0.4
+flora.stonecushion.establish_light_min	0.6
 flora.stonecushion.establish_saturated_max	0.4
+flora.stonecushion.establish_soil_share_max	0.3
 flora.stonecushion.establish_substrate_min	0.0
 flora.stonecushion.establish_water_min	0.05
 flora.stonecushion.fellable	false
@@ -9290,8 +9356,9 @@ flora.stonecushion.foliage_rate	0.004905236438002297
 flora.stonecushion.foliage_state_below.*	(absent)
 flora.stonecushion.foliage_state_hysteresis	0.05
 flora.stonecushion.founder_cap	350
-flora.stonecushion.founder_colony	8
+flora.stonecushion.founder_colony	4
 flora.stonecushion.founder_per_m2	1.0
+flora.stonecushion.founder_spread	1.0
 flora.stonecushion.fruit_cap	0.0
 flora.stonecushion.fruit_cost	1.0
 flora.stonecushion.fruit_drop_s	0.0
@@ -9305,7 +9372,7 @@ flora.stonecushion.fruit_sight_m	0.0
 flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
-flora.stonecushion.light_half	0.3
+flora.stonecushion.light_half	1.0
 flora.stonecushion.maintenance	0.000032369626538411804
 flora.stonecushion.mycelium_graze_fraction	0.0
 flora.stonecushion.n_tissue	0.025
@@ -9334,10 +9401,12 @@ flora.stonecushion.propagule_rate	0.0000052
 flora.stonecushion.propagule_split.*	0.4, 0.4, 0.2
 flora.stonecushion.reflush_below	0.25
 flora.stonecushion.relax_rate_per_s	0.02
-flora.stonecushion.reserve_cap	0.5
+flora.stonecushion.reserve_cap	1.0
 flora.stonecushion.reserve_share	0.2
 flora.stonecushion.rooting_depth	2
 flora.stonecushion.rooting_radius	1
+flora.stonecushion.rootstock_after_s	0.0
+flora.stonecushion.rootstock_depth_m	0.0
 flora.stonecushion.runner_reach	1
 flora.stonecushion.runner_support_s	3600.0
 flora.stonecushion.runner_support_share	1.0
@@ -9364,7 +9433,7 @@ flora.stonecushion.sun_cap_wet_shelter	0.0
 flora.stonecushion.sun_dark_shelter	0.0
 flora.stonecushion.sun_mycelium_loss_per_s	0.0
 flora.stonecushion.sun_shade_max	0.0
-flora.stonecushion.transpiration_m_per_s	0.000006666666666666667
+flora.stonecushion.transpiration_m_per_s	0.0000016666666666666667
 flora.stonecushion.wald_mean_m	0.0
 flora.stonecushion.wald_shape_m	0.0
 flora.stonecushion.water_depth_min_m	0.0
@@ -9413,6 +9482,7 @@ flora.umbrellafrond.energy_density	2.0
 flora.umbrellafrond.establish_light_margin	1.0
 flora.umbrellafrond.establish_light_min	0.1
 flora.umbrellafrond.establish_saturated_max	1.0
+flora.umbrellafrond.establish_soil_share_max	1.0
 flora.umbrellafrond.establish_substrate_min	0.0
 flora.umbrellafrond.establish_water_min	1.2
 flora.umbrellafrond.fellable	true
@@ -9424,6 +9494,7 @@ flora.umbrellafrond.foliage_state_hysteresis	0.05
 flora.umbrellafrond.founder_cap	100
 flora.umbrellafrond.founder_colony	3
 flora.umbrellafrond.founder_per_m2	0.3
+flora.umbrellafrond.founder_spread	0.0
 flora.umbrellafrond.fruit_cap	0.0
 flora.umbrellafrond.fruit_cost	1.0
 flora.umbrellafrond.fruit_drop_s	0.0
@@ -9470,6 +9541,8 @@ flora.umbrellafrond.reserve_cap	0.5
 flora.umbrellafrond.reserve_share	0.2
 flora.umbrellafrond.rooting_depth	4
 flora.umbrellafrond.rooting_radius	1
+flora.umbrellafrond.rootstock_after_s	0.0
+flora.umbrellafrond.rootstock_depth_m	0.0
 flora.umbrellafrond.runner_reach	1
 flora.umbrellafrond.runner_support_s	3600.0
 flora.umbrellafrond.runner_support_share	1.0
@@ -9544,6 +9617,7 @@ flora.vaulttree.energy_density	2.0
 flora.vaulttree.establish_light_margin	1.0
 flora.vaulttree.establish_light_min	0.9
 flora.vaulttree.establish_saturated_max	0.2
+flora.vaulttree.establish_soil_share_max	1.0
 flora.vaulttree.establish_substrate_min	0.0
 flora.vaulttree.establish_water_min	0.2
 flora.vaulttree.fellable	true
@@ -9555,6 +9629,7 @@ flora.vaulttree.foliage_state_hysteresis	0.05
 flora.vaulttree.founder_cap	12
 flora.vaulttree.founder_colony	1
 flora.vaulttree.founder_per_m2	0.1
+flora.vaulttree.founder_spread	0.0
 flora.vaulttree.fruit_cap	0.9676890771219959
 flora.vaulttree.fruit_cost	2.0
 flora.vaulttree.fruit_drop_s	14400.0
@@ -9601,6 +9676,8 @@ flora.vaulttree.reserve_cap	1.5
 flora.vaulttree.reserve_share	0.2
 flora.vaulttree.rooting_depth	6
 flora.vaulttree.rooting_radius	2
+flora.vaulttree.rootstock_after_s	0.0
+flora.vaulttree.rootstock_depth_m	0.0
 flora.vaulttree.runner_reach	1
 flora.vaulttree.runner_support_s	3600.0
 flora.vaulttree.runner_support_share	1.0
@@ -9674,6 +9751,7 @@ flora.velvetpad.energy_density	2.0
 flora.velvetpad.establish_light_margin	1.0
 flora.velvetpad.establish_light_min	0.05
 flora.velvetpad.establish_saturated_max	1.0
+flora.velvetpad.establish_soil_share_max	1.0
 flora.velvetpad.establish_substrate_min	0.0
 flora.velvetpad.establish_water_min	0.4
 flora.velvetpad.fellable	false
@@ -9685,6 +9763,7 @@ flora.velvetpad.foliage_state_hysteresis	0.05
 flora.velvetpad.founder_cap	700
 flora.velvetpad.founder_colony	16
 flora.velvetpad.founder_per_m2	2.0
+flora.velvetpad.founder_spread	0.0
 flora.velvetpad.fruit_cap	0.0
 flora.velvetpad.fruit_cost	1.0
 flora.velvetpad.fruit_drop_s	0.0
@@ -9731,6 +9810,8 @@ flora.velvetpad.reserve_cap	0.5
 flora.velvetpad.reserve_share	0.2
 flora.velvetpad.rooting_depth	2
 flora.velvetpad.rooting_radius	1
+flora.velvetpad.rootstock_after_s	0.0
+flora.velvetpad.rootstock_depth_m	0.0
 flora.velvetpad.runner_reach	1
 flora.velvetpad.runner_support_s	3600.0
 flora.velvetpad.runner_support_share	1.0
@@ -9779,6 +9860,7 @@ light.exposure_key	1.600000023841858
 light.exposure_max	4.0
 light.exposure_min	0.25
 light.figure_sun_per_cube	false
+light.fine_sun	"hardware"
 light.horizon	"curve-haze"
 light.horizon_band_m	32.0
 light.horizon_curve_m	128.0
@@ -9898,6 +9980,7 @@ render.fine.bellwing_perch	"folded"
 render.fine.bellwing_perch_fold_s	0.35
 render.fine.bellwing_perch_idle_s	4.0
 render.fine.clip_fade_s	0.3
+render.fine.colonist_bodies	false
 render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
@@ -9905,6 +9988,7 @@ render.fine.normal_px	4.0
 render.fine.plant_build_threads	2
 render.fine.plant_cache_mb	768
 render.fine.plant_first_build_s	10.0
+render.fine.plant_glow_haze.glowcap	5.0
 render.fine.plant_put_mb	4.0
 render.fine.plant_slots	768
 render.fine.rigs.bellwing.howl_loops	1
@@ -9914,7 +9998,6 @@ render.fine.rigs.bellwing.levels	7
 render.fine.rigs.bellwing.offset.0	0.0
 render.fine.rigs.bellwing.offset.1	0.0
 render.fine.rigs.bellwing.offset.2	0.0
-render.fine.rigs.bellwing.old_at	0.6
 render.fine.rigs.bellwing.per_world	64
 render.fine.rigs.bellwing.rest_at_s	0.0
 render.fine.rigs.bellwing.run_min_bl_s	1.0
@@ -9922,6 +10005,9 @@ render.fine.rigs.bellwing.scale	1.0
 render.fine.rigs.bellwing.walk_rate	1.0
 render.fine.rigs.bellwing.walk_rate_max	1.0
 render.fine.rigs.bellwing.walk_rate_min	1.0
+render.fine.rigs.chorister.age_stages.0.from	0.4
+render.fine.rigs.chorister.age_stages.1.from	0.5
+render.fine.rigs.chorister.age_stages.2.from	0.6
 render.fine.rigs.chorister.howl_loops	1
 render.fine.rigs.chorister.land_s	0.35
 render.fine.rigs.chorister.landed_s	4.0
@@ -9929,7 +10015,6 @@ render.fine.rigs.chorister.levels	5
 render.fine.rigs.chorister.offset.0	0.0
 render.fine.rigs.chorister.offset.1	0.0
 render.fine.rigs.chorister.offset.2	0.0
-render.fine.rigs.chorister.old_at	0.6
 render.fine.rigs.chorister.per_world	16
 render.fine.rigs.chorister.rest_at_s	0.0
 render.fine.rigs.chorister.run_min_bl_s	0.4
@@ -9937,6 +10022,20 @@ render.fine.rigs.chorister.scale	1.0
 render.fine.rigs.chorister.walk_rate	1.0
 render.fine.rigs.chorister.walk_rate_max	1000.0
 render.fine.rigs.chorister.walk_rate_min	0.0
+render.fine.rigs.colonist.howl_loops	1
+render.fine.rigs.colonist.land_s	0.35
+render.fine.rigs.colonist.landed_s	4.0
+render.fine.rigs.colonist.levels	6
+render.fine.rigs.colonist.offset.0	0.0
+render.fine.rigs.colonist.offset.1	0.0
+render.fine.rigs.colonist.offset.2	0.0
+render.fine.rigs.colonist.per_world	32
+render.fine.rigs.colonist.rest_at_s	0.0
+render.fine.rigs.colonist.run_min_bl_s	1.0
+render.fine.rigs.colonist.scale	1.0
+render.fine.rigs.colonist.walk_rate	1.0
+render.fine.rigs.colonist.walk_rate_max	1000.0
+render.fine.rigs.colonist.walk_rate_min	0.0
 render.fine.rigs.frondgrazer.howl_loops	1
 render.fine.rigs.frondgrazer.land_s	0.35
 render.fine.rigs.frondgrazer.landed_s	4.0
@@ -9944,7 +10043,6 @@ render.fine.rigs.frondgrazer.levels	6
 render.fine.rigs.frondgrazer.offset.0	0.0
 render.fine.rigs.frondgrazer.offset.1	0.0
 render.fine.rigs.frondgrazer.offset.2	0.0
-render.fine.rigs.frondgrazer.old_at	0.6
 render.fine.rigs.frondgrazer.per_world	32
 render.fine.rigs.frondgrazer.rest_at_s	0.0
 render.fine.rigs.frondgrazer.run_min_bl_s	1.0
@@ -9959,7 +10057,6 @@ render.fine.rigs.littershredder.levels	6
 render.fine.rigs.littershredder.offset.0	0.0
 render.fine.rigs.littershredder.offset.1	0.01600000075995922
 render.fine.rigs.littershredder.offset.2	0.0
-render.fine.rigs.littershredder.old_at	0.6
 render.fine.rigs.littershredder.per_world	32
 render.fine.rigs.littershredder.rest_at_s	0.0
 render.fine.rigs.littershredder.run_min_bl_s	1.0
@@ -9974,7 +10071,6 @@ render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0
 render.fine.rigs.skewgaze.offset.1	0.0
 render.fine.rigs.skewgaze.offset.2	0.0
-render.fine.rigs.skewgaze.old_at	0.6
 render.fine.rigs.skewgaze.per_world	64
 render.fine.rigs.skewgaze.rest_at_s	0.0
 render.fine.rigs.skewgaze.run_min_bl_s	1.0
@@ -9984,6 +10080,7 @@ render.fine.rigs.skewgaze.walk_rate_max	1.0
 render.fine.rigs.skewgaze.walk_rate_min	1.0
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
+render.meadow.cover_far_px	0.0
 render.meadow.cover_looks	true
 render.meadow.sheen	0.800000011920929
 render.meadow.sheen_ceiling	0.8999999761581421
@@ -10109,9 +10206,14 @@ world.climate.temperature_c	26.0
 world.climate.weather_speed	"auto"
 world.climate.wet_trend_days	1.5
 world.climate.wet_trend_sd	0.5
+world.core.drawdown	true
+world.core.dry_draw_m_per_day	0.24
 world.core.dry_pump_share	0.0
+world.core.lake_lag_m	0.125
+world.core.low_water_m	1.0
 world.core.reservoir_cap_s	21600.0
 world.core.reservoir_set_s	1800.0
+world.core.return_m_per_day	0.3
 world.core.seep_per_pump	2.0
 world.core.surge_band_s	300.0
 world.core.surge_per_pump	1.5

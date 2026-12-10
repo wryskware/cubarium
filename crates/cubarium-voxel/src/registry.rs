@@ -151,12 +151,16 @@ pub struct MeadowWindConfig {
     /// SC-4-large moss bricks and their mid and far levels, and their ground paint), fed from
     /// the live flora field, instead of today's tufts. Off: exactly today's picture.
     pub cover_looks: bool,
+    /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    pub cover_far_px: f32,
 }
 
 impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
-            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true }
+            sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
+            cover_far_px: 0.0 }
     }
 }
 
@@ -172,6 +176,7 @@ pub fn meadow_wind() -> &'static Registry {
         Row::new("render.meadow.sheen_desaturate", "fraction", Range::fraction(), "the sheen's tone: this share toward the colour's grey"),
         Row::new("render.meadow.sheen_ceiling", "fraction", Range::fraction(), "the most sheen a lean past a unit-strength gust crest eases toward (soft knee)"),
         Row::new("render.meadow.cover_looks", "bool", Range::fraction(), "draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts"),
+        Row::new("render.meadow.cover_far_px", "px", Range::nonneg(), "output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off)"),
     ], vec![], vec![]))
 }
 
@@ -1899,6 +1904,12 @@ pub struct FineConfig {
     /// core before it is first drawn (so no plant switches from coarse to fine once shown); the
     /// models past it are built off the frame and switch when they land.
     pub plant_first_build_s: f32,
+    /// GLOW-HAZE: **a fine plant's glow haze**, by species name: the bloom takes its glow times
+    /// this (at least 1, at most about 8.9; a species not listed 1), its faces drawn as before.
+    /// The glowcap's fine model glows on a thin rim where its coarse model's corner blocks glow
+    /// whole, so its rim takes the strength that throws the coarse model's haze (Wrysk,
+    /// 2026-12-08: "Near glowcaps get more glow haze, raised to the far model's").
+    pub plant_glow_haze: std::collections::BTreeMap<String, f32>,
     /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
     /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
     /// load) keeps its static fine model when it has one, else its coarse figure.
@@ -1930,6 +1941,11 @@ pub struct FineConfig {
     pub bellwing_perch_fold_s: f64,
     /// Seconds one drift of a landed bellwing's spread vanes takes (`idle`).
     pub bellwing_perch_idle_s: f64,
+    /// BODY-DRAW: **colonists drawn as their base bodies** (the man's and the woman's, walking
+    /// and standing: `rigs.colonist`, [`FineRig::colonist`]) on the fine pass. True (the default
+    /// since Wrysk switched them on, 12-08). False: the colonist's figure as before, and its rig
+    /// is not loaded.
+    pub colonist_bodies: bool,
 }
 impl Default for FineConfig {
     fn default() -> Self {
@@ -1939,19 +1955,25 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "assets/fine-models".into(),
-            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"].map(String::from).to_vec(),
+            plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap", "lanternberry"].map(String::from).to_vec(),
             plants_dir: "assets/voxel-models/fine".into(),
             plant_slots: 768,
             plant_cache_mb: 768,
             plant_build_threads: 2,
             plant_put_mb: 4.0,
             plant_first_build_s: 10.0,
+            // GLOW-HAZE (2026-12-08, `fine_plants_capture candle`, night, bloom 0.3): the ground's
+            // luma the lip adds, fine against coarse, was 25.55 / 59.70 bright and 12.10 / 31.58
+            // dim at 1; 46.57 / 23.95 at 3.19, 58.32 / 30.90 at 4.875, and at 5 as the log in
+            // `art/gen/runs/fine-glow-2026-12-08/candle-after/` (the lip's own luma unchanged).
+            plant_glow_haze: std::collections::BTreeMap::from([("glowcap".to_string(), 5.0)]),
             rigs: std::collections::BTreeMap::from([
                 ("frondgrazer".to_string(), FineRig::frondgrazer()),
                 ("littershredder".to_string(), FineRig::littershredder()),
                 ("bellwing".to_string(), FineRig::bellwing()),
                 ("chorister".to_string(), FineRig::veilhound()),
                 ("skewgaze".to_string(), FineRig::skewgaze()),
+                ("colonist".to_string(), FineRig::colonist()),
             ]),
             rig_dir: None,
             rig_per_world: None,
@@ -1963,6 +1985,7 @@ impl Default for FineConfig {
             bellwing_perch: BellwingPerch::Folded,
             bellwing_perch_fold_s: 0.35,
             bellwing_perch_idle_s: 4.0,
+            colonist_bodies: true,
         }
     }
 }
@@ -2026,12 +2049,11 @@ pub struct FineRig {
     /// The held intents (names in the lineage's menu, `cubarium_voxel_fauna::intent`) that
     /// read as alert for `upright_clip`. Empty: only the strike, the hit and the guard do.
     pub upright_intents: Vec<String>,
-    /// VEILHOUND-FINE: a second rig folder (the same skeleton) old individuals draw from,
-    /// relative to the checkout's root as `dir`. Empty: not used (every body draws `dir`).
-    pub old_dir: std::path::PathBuf,
-    /// The share of its drawn lifespan (`Animal::age_ticks / lifespan_ticks`) from which a
-    /// body draws from `old_dir` (at the share it is old, a tick before young).
-    pub old_at: f64,
+    /// VH-AGES (VEILHOUND-FINE's old rig, Wrysk 2026-12-08: "the mane grows through adulthood
+    /// in steps"): the rigs a body draws as it ages, in order, each from a share of its whole
+    /// lifespan since birth ([`FineAgeStage`]); `dir` is drawn before the first. Empty: not
+    /// used (every body draws `dir`).
+    pub age_stages: Vec<FineAgeStage>,
     /// VEILHOUND-CLIPS: the clip a still body plays, looping, while it stands at a meeting's
     /// display (VEILHOUND-DISPLAY: the sim's `MeetPhase::Display`, read from its tactical
     /// memory by `FaunaView::displaying`). Empty: not used.
@@ -2062,6 +2084,31 @@ pub struct FineRig {
     /// landed body draws its mesh, from touchdown until it starts to take off. Relative to the
     /// checkout's root as `dir`. Empty: not used (a landed body draws `dir`'s mesh folded).
     pub perched_dir: std::path::PathBuf,
+    /// BODY-DRAW: the lineage's other bodies (rig folders relative to the checkout's root as
+    /// `dir`, `dir` the first): the same bones by name and parent, each with its own joints and
+    /// so its own clips, played by the entry's clip names. Each body of the lineage is drawn as
+    /// one of them, picked by its id (`cubarium::voxel::fine::stand_in`). Empty: every body
+    /// draws `dir`.
+    pub bodies: Vec<std::path::PathBuf>,
+}
+
+/// VH-AGES: one age stage of a species' rig (`[[render.fine.rigs.<lineage>.age_stages]]`): a
+/// second rig folder of the same skeleton, drawn from a share of a body's life on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FineAgeStage {
+    /// The rig folder, relative to the checkout's root as the entry's `dir`.
+    pub dir: std::path::PathBuf,
+    /// The share of its whole drawn lifespan since birth (its age since birth over its age
+    /// on arrival plus its drawn lifespan) from which a body draws this stage: at the share it
+    /// draws it, a tick before the stage before. Stages are in order of it.
+    pub from: f64,
+}
+
+impl FineAgeStage {
+    pub fn new(dir: &str, from: f64) -> FineAgeStage {
+        FineAgeStage { dir: dir.into(), from }
+    }
 }
 
 /// VEILHOUND-CLIPS: one state clip's lead-in and lead-out (`[[render.fine.rigs.<lineage>.
@@ -2105,8 +2152,7 @@ impl Default for FineRig {
             asleep_clip: String::new(),
             upright_clip: String::new(),
             upright_intents: Vec::new(),
-            old_dir: std::path::PathBuf::new(),
-            old_at: 0.6,
+            age_stages: Vec::new(),
             display_clip: String::new(),
             howl_clip: String::new(),
             howl_calls: Vec::new(),
@@ -2117,6 +2163,7 @@ impl Default for FineRig {
             landed_clip: String::new(),
             landed_s: 4.0,
             perched_dir: std::path::PathBuf::new(),
+            bodies: Vec::new(),
         }
     }
 }
@@ -2280,13 +2327,41 @@ impl FineRig {
             asleep_clip: "asleep".into(),
             upright_clip: "upright".into(),
             upright_intents: ["stalk", "test", "drive", "cut_off", "intercept", "encircle", "harry"].map(String::from).to_vec(),
-            old_dir: "assets/fine-rigs/veilhound/old".into(),
-            old_at: 0.6,
+            // VH-AGES: no mane through adolescence and young adulthood, then a third of the
+            // mane, two thirds and the full (old) mane: with a lifespan of 120 world days,
+            // about days 48, 60 and 72.
+            age_stages: vec![
+                FineAgeStage::new("assets/fine-rigs/veilhound/mane-033", 0.40),
+                FineAgeStage::new("assets/fine-rigs/veilhound/mane-066", 0.50),
+                FineAgeStage::new("assets/fine-rigs/veilhound/old", 0.60),
+            ],
             display_clip: "display".into(),
             howl_clip: "howl".into(),
             howl_calls: vec!["regroup_howl".into()],
             howl_loops: 1,
             leads: vec![FineLead::new("asleep", "lie-down", "get-up"), FineLead::new("upright", "rise", "settle"), FineLead::new("display", "rise", "settle")],
+            ..FineRig::default()
+        }
+    }
+
+    /// The colonist's entry (BODY-DRAW, drawn only with [`FineConfig::colonist_bodies`] on):
+    /// the two base bodies Wrysk accepted 2026-12-08 (BODY-ART round 4, made and installed by
+    /// `art/gen/tools/colonist-body/`), in their undergarments, ending at the neck.
+    /// - **Bodies**: the man's (`dir`) and the woman's, one picked for each colonist by its
+    ///   id (the colony gives no one a build yet), each in one of its `skin.json`'s tones.
+    /// - **Size**: their own (scale 1), 3.906 mm voxels, six levels down to the world voxel;
+    ///   standing on the figure's feet (offset none).
+    /// - **Clips**: `walk` while it moves, at the sim's ground speed over the clip's own
+    ///   1 m/s, so its feet stay planted; still, `rest` (arms down), held. No eating clip.
+    pub fn colonist() -> FineRig {
+        FineRig {
+            dir: "assets/fine-rigs/colonist/man".into(),
+            bodies: vec!["assets/fine-rigs/colonist/woman".into()],
+            per_world: 32,
+            levels: 6,
+            walk_clip: "walk".into(),
+            eat_clip: String::new(),
+            rest_clip: "rest".into(),
             ..FineRig::default()
         }
     }
@@ -2309,6 +2384,10 @@ impl FineConfig {
             }
         }
         rigs.retain(|_, r| !r.dir.as_os_str().is_empty());
+        // BODY-DRAW: the colonists' bodies only with their switch on.
+        if !self.colonist_bodies {
+            rigs.remove("colonist");
+        }
         rigs
     }
 
@@ -2339,6 +2418,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.plant_cache_mb", "MB", Range::nonneg(), "fine plants: built plant models kept in memory for reuse"),
         Row::new("render.fine.plant_build_threads", "threads", Range::at_least(1.0), "fine plants: threads building plant models off the frame"),
         Row::new("render.fine.plant_put_mb", "MB a frame", Range::nonneg(), "fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs)"),
+        Row::new("render.fine.plant_glow_haze.*", "x glow", Range::at_least(1.0), "fine plants: a species' glow in the bloom's haze is its glow times this (its faces drawn as before; a species not listed 1)"),
         Row::new("render.fine.plant_first_build_s", "s", Range::nonneg(), "fine plants: a world's first plant list builds its models on every core before it is drawn, for at most this long"),
         Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
         Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
@@ -2353,7 +2433,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.rest_plays", "bool", Range::fraction(), "a species' rig: at rest it plays rest_clip looping (false: holds it at rest_at_s)"),
         Row::new("render.fine.rigs.*.run_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed above which a moving body plays run_clip (it walks again below 0.8 of it)"),
         Row::new("render.fine.rigs.*.howl_loops", "loops", Range::at_least(1.0), "a species' rig: loops of howl_clip one call of its pack plays"),
-        Row::new("render.fine.rigs.*.old_at", "share of lifespan", Range::fraction(), "a species' rig: the share of its drawn lifespan past which a body draws from old_dir"),
+        Row::new("render.fine.rigs.*.age_stages.*.from", "share of lifespan", Range::fraction(), "a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it)"),
         Row::new("render.fine.rigs.*.land_s", "s", Range::positive(), "a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off"),
         Row::new("render.fine.rigs.*.landed_s", "s", Range::positive(), "a species' rig: one loop of its landed clip"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
@@ -2363,6 +2443,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.bellwing_perch", "mode (hover, folded, idle)", Range::any(), "a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle)"),
         Row::new("render.fine.bellwing_perch_fold_s", "s", Range::positive(), "folded, idle: a bellwing folds and settles over this as it lands, and unfolds over it before it takes off"),
         Row::new("render.fine.bellwing_perch_idle_s", "s", Range::positive(), "idle: one drift of a landed bellwing's spread vanes"),
+        Row::new("render.fine.colonist_bodies", "bool", Range::fraction(), "colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before)"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -2380,6 +2461,18 @@ mod fine_detail_tests {
             assert!((normal.target_px(rows) - a).abs() < 1e-5, "{rows}: {}", normal.target_px(rows));
             assert!((fine.target_px(rows) - b).abs() < 1e-5, "{rows}: {}", fine.target_px(rows));
         }
+    }
+
+    /// BODY-DRAW: the colonists' bodies are in force only with their switch, which is on by
+    /// default (Wrysk 12-08) and set off in the file as `colonist_bodies = false`.
+    #[test]
+    fn the_colonists_bodies_are_in_force_only_with_their_switch() {
+        assert!(FineConfig::default().colonist_bodies);
+        let off: FineConfig = from_value(Value::Table("colonist_bodies = false".parse::<toml::Table>().unwrap())).unwrap();
+        assert!(!off.rig_entries().contains_key("colonist"));
+        let on = FineConfig::default();
+        let e = &on.rig_entries()["colonist"];
+        assert_eq!((e.dir.as_path(), e.bodies.len()), (std::path::Path::new("assets/fine-rigs/colonist/man"), 1));
     }
 
     fn rigs_of(text: &str) -> std::collections::BTreeMap<String, FineRig> {
@@ -2557,6 +2650,37 @@ impl std::str::FromStr for SunShadows {
     }
 }
 
+/// FAR-LOOKS (`[light] fine_sun`): how fine models (ground cover, animals) ask whether the sun
+/// reaches a fragment when traced shadows are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FineSun {
+    /// The software march (`rcSun`), the only path before FAR-LOOKS.
+    March,
+    /// Trace the terrain with the hardware ray query, the way the terrain and plant passes do.
+    /// The default since FAR-LOOKS: the same picture as the march (a still at midday differs in
+    /// 76 of 3.7 M pixels by at most 16 of 255) at less card time.
+    #[default]
+    Hardware,
+}
+
+impl FineSun {
+    pub fn name(self) -> &'static str {
+        match self { Self::March => "march", Self::Hardware => "hardware" }
+    }
+}
+
+impl std::str::FromStr for FineSun {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "march" => Ok(Self::March),
+            "hardware" => Ok(Self::Hardware),
+            _ => Err(format!("fine sun must be march or hardware, got {value:?}")),
+        }
+    }
+}
+
 /// Free-camera shading controls stored under `[light]` in the desktop config.
 ///
 /// The one-light budget uses the actual target pixel. Other budgets and the plant cap
@@ -2577,6 +2701,8 @@ pub struct ShadeCapConfig {
     pub shade_cap_plants_under_px: f32,
     /// Share a top-centre direct-sun sample across each posed animal body cube.
     pub figure_sun_per_cube: bool,
+    /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows (`march` or `hardware`).
+    pub fine_sun: FineSun,
     /// Draw sub-voxel latticevine in the free camera.
     pub vine_fine: bool,
     /// Maximum submitted vine quads per frame, including visible copies and fades.
@@ -2637,6 +2763,7 @@ impl Default for ShadeCapConfig {
             one_light_anchor: OneLightAnchor::Face,
             shade_cap_plants_under_px: 0.0,
             figure_sun_per_cube: false,
+            fine_sun: FineSun::Hardware,
             vine_fine: true,
             vine_fine_quads: 500_000,
             vine_fine_bytes: 8 * 1024 * 1024,
@@ -2735,6 +2862,8 @@ pub fn shade_cap() -> &'static Registry {
             "true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good"),
         Row::new("light.figure_sun_per_cube", "bool", Range::fraction(),
             "free camera: share one direct-sun sample across each animal body cube"),
+        Row::new("light.fine_sun", "mode (march, hardware)", Range::any(),
+            "free camera: how fine models and animals test direct sun under traced shadows (march: software march, hardware: terrain hardware ray query)"),
     ], Vec::new(), Vec::new()))
 }
 
@@ -2801,6 +2930,7 @@ mod shade_cap_tests {
             one_light_full_px: 0.75,
             one_light_anchor: OneLightAnchor::Texel,
             figure_sun_per_cube: true,
+            fine_sun: FineSun::Hardware,
             sun_shadows: SunShadows::Traced,
             shadow_growth_steps: 7,
             shadow_index_pages_per_frame: 72,
@@ -2819,16 +2949,22 @@ mod shade_cap_tests {
         let table = shade_cap();
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
-        // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, and the
-        // fine latticevine's four.
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4);
+        // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
+        // fine latticevine's four, and the fine-pass sun mode.
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
+        assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));
         let defaults: ShadeCapConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
         table.check(&defaults).unwrap();
         assert!(defaults.shadow_hold_tiles);
         assert_eq!(defaults.sun_shadows, SunShadows::Map);
+        assert_eq!(defaults.fine_sun, FineSun::Hardware);
         assert!(toml::from_str::<ShadeCapConfig>("sun_shadows = \"other\"").is_err());
+        assert!(toml::from_str::<ShadeCapConfig>("fine_sun = \"other\"").is_err());
+        assert_eq!("march".parse::<FineSun>().unwrap(), FineSun::March);
+        assert_eq!("hardware".parse::<FineSun>().unwrap(), FineSun::Hardware);
+        assert!("bogus".parse::<FineSun>().is_err());
         for (key,value) in [("shadow_growth_steps","7"),("shadow_index_pages_per_frame","72"),
             ("shadow_tile_texels","64"),("shadow_tiles_per_frame","5"),("shadow_drift_texels","2.5"),
             ("shadow_ground_mask","4")] {
@@ -2844,6 +2980,21 @@ mod shade_cap_tests {
             assert!(table.check(&ShadeCapConfig { shade_cap_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { shade_cap_plants_under_px: bad, ..copy }).is_err());
             assert!(table.check(&ShadeCapConfig { one_light_full_px: bad, ..copy }).is_err());
+        }
+    }
+
+    #[test]
+    fn meadow_wind_cover_far_px_round_trips_and_validates() {
+        let defaults: MeadowWindConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
+        assert_eq!(defaults.cover_far_px, 0.0);
+        let cfg = MeadowWindConfig { cover_far_px: 4.5, ..defaults };
+        let copy: MeadowWindConfig = from_value(to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(copy.cover_far_px, 4.5);
+        let wrapped = std::collections::BTreeMap::from([("meadow", copy)]);
+        meadow_wind().check(&wrapped).unwrap();
+        for bad in [-0.5, f32::NAN, f32::INFINITY] {
+            let w = std::collections::BTreeMap::from([("meadow", MeadowWindConfig { cover_far_px: bad, ..copy })]);
+            assert!(meadow_wind().check(&w).is_err());
         }
     }
 }
@@ -2862,8 +3013,8 @@ mod assets_home_tests {
         let mut paths = vec![("render.fine.models_dir".to_string(), c.models_dir.clone())];
         for (name, r) in c.rig_entries() {
             paths.push((format!("render.fine.rigs.{name}.dir"), r.dir.clone()));
-            if !r.old_dir.as_os_str().is_empty() {
-                paths.push((format!("render.fine.rigs.{name}.old_dir"), r.old_dir.clone()));
+            for (k, st) in r.age_stages.iter().enumerate() {
+                paths.push((format!("render.fine.rigs.{name}.age_stages.{k}.dir"), st.dir.clone()));
             }
             if !r.perched_dir.as_os_str().is_empty() {
                 paths.push((format!("render.fine.rigs.{name}.perched_dir"), r.perched_dir.clone()));

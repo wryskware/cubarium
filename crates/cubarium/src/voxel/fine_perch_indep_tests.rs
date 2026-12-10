@@ -49,7 +49,8 @@ fn rooted(config: &FineConfig, keep: &dyn Fn(&str) -> bool) -> FineConfig {
     c.enabled = true;
     c.rigs = c.rigs.into_iter().filter(|(k, _)| keep(k)).map(|(k, e)| {
         let dir = root.join(&e.dir);
-        (k, FineRig { dir, ..e })
+        let bodies = e.bodies.iter().map(|d| root.join(d)).collect();
+        (k, FineRig { dir, bodies, ..e })
     }).collect();
     c
 }
@@ -259,9 +260,11 @@ fn with_no_setting_written_a_landed_bellwing_folds_its_vanes_along_the_bell_and_
     assert!(bell_f.abs() <= fine, "folded, the bell's lowest point {bell_f} voxels from the surface (hovering {bell_h})");
 }
 
-/// Requirement 6: a bellwing on a wall (the sim's `VineFace`) is posed as one perched on the
-/// ground: nothing tells the driver about a wall (only a roof, `hanging`, is passed). So what
-/// the pose does there is: the bell upright (its own up within 5 degrees of the world's), its
+/// Requirement 6, as it stands since BELLWING-WALL (Wrysk 2026-12-08): a bellwing the driver is
+/// told clings to a wall (`States::clinging`) is turned onto the face; that is tested from the
+/// sim's record in `sink/gpu/bellwing_wall_indep_tests.rs`. Here nothing tells the driver of a
+/// wall (no `clinging` entry: a body landed on the ground, or beside a wall but not on its vine
+/// face), and it is posed as one perched on the ground: the bell upright (its own up within 5 degrees of the world's), its
 /// lowest point at the anchor (the body's own height, within a fine voxel), and no part of the
 /// folded body reaching further out on any side (+x, -x, +z, -z) than the hovering body does,
 /// by more than a fine voxel: the sim holds the hovering body clear of the wall, so the folded

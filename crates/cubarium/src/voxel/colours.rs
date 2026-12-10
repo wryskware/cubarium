@@ -507,7 +507,7 @@ fn recipe(species: Species) -> Recipe {
                 ("detritus", 0x55_4199, 0x35_256D),
                 ("violet", 0x44_26A1, 0x76_4BD7),
                 ("p0", 0x29_1654, 0x29_1654),
-                ("lilac", 0xB0_78EF, 0xB0_78EF),
+                ("lilac", 0xC6_97EC, 0xDA_ADFB),
                 ("magenta", 0xF6_07FC, 0xF6_07FC),
                 ("p2", 0x2F_B0E2, 0x3F_F9FC),
             ],
@@ -533,14 +533,15 @@ fn recipe(species: Species) -> Recipe {
         // Lanternberry (lanternberry-blue.png): violet stems, blue leaflets, deep-plum
         // lanterns glowing orange inside when ripe.
         Species::Lanternberry => Recipe {
-            bark: (0x2E_0944, 0x4E_178C),
-            leaf: (0x01_3793, 0x18_ADFC),
+            bark: (0x48_1382, 0x5A_229D),
+            leaf: (0x09_8AF6, 0x18_BDFF),
             leaf_glint: Some(0x53_F1FD),
             parts: &[
-                ("violet", 0x2E_0944, 0x4E_178C),
-                ("p1", 0x01_3793, 0x18_ADFC),
+                ("violet", 0x48_1382, 0x5A_229D),
+                ("plum", 0x30_0740, 0x39_0A49),
+                ("p1", 0x09_8AF6, 0x18_BDFF),
             ],
-            ripe: (LANTERN_RIPE, 0xFD_EC9D),
+            ripe: (0xFD_CA79, 0xFD_EC9D),
             unripe: 0x37_0A49,
             ..plain
         },

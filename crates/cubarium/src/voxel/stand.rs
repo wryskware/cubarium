@@ -585,7 +585,7 @@ pub(crate) fn drawn_site(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Sta
 
 /// How a stand is drawn ([`as_drawn`]).
 pub(crate) enum Drawn {
-    /// Not at all: a fungus with no caps to show ([`cap_wood`]).
+    /// Not at all: a fungus with no caps to show ([`cap_wood`]), or a dormant rootstock.
     Hidden,
     /// As it is.
     Same,
@@ -611,6 +611,11 @@ pub fn cap_wood(stand: &Stand, sc: &cubarium_voxel_flora::SpeciesConfig) -> Opti
 /// its caps ([`cap_wood`]) or not at all.
 pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Drawn {
     let sc = flora.config.species(stand.species);
+    // A dormant rootstock (REED-ROOTSTOCK) is all below ground: nothing shows until its
+    // shoots come up.
+    if stand.cured && sc.rootstock_after_s > 0.0 {
+        return Drawn::Hidden;
+    }
     let Some(wood) = cap_wood(stand, sc) else {
         return Drawn::Hidden;
     };

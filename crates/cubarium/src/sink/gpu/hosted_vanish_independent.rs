@@ -634,16 +634,24 @@ fn vanish_indep_a_ripe_bloomcrown_removed_or_added_while_paused_draws_as_fresh_i
     host.set_free(false);
 }
 
-/// **An animal drawn as the interim block (a colonist: no model in the library, so neither a
-/// model figure nor the fine pass) removed and added while paused, fine models on.** Same
-/// oracle as the others.
+/// **An animal drawn as the interim block (a colonist with its bodies off: no model in the
+/// library, so neither a model figure nor the fine pass) removed and added while paused, fine
+/// models on.** Same oracle as the others.
 #[test]
 fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_installs() {
     let _queues = preview_queues();
     // FIX4: the renderers, then the shared device, are let go before the process ends, on a
     // failure too: a device kept past the test crashed or hung its exit in the driver.
     let _device = crate::sink::gpu::GpuShutdownGuard;
-    let Some((host, mut hook)) = opened("vi-interim", true) else { return };
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    // The colonists' bodies off (on by default since 12-08): with them on, the colonist is a
+    // fine-pass body, not the interim block this test is about.
+    let host = host_configured("vi-interim", "antialiasing = 'four_samples'\n\n[render.fine]\ncolonist_bodies = false\n");
+    let mut hook = host.hook();
+    host.set_fine_enabled(true);
     let lib = crate::voxel::model::ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), Config::default().voxel_m).expect("the model library");
     assert!(lib.animal(cubarium_voxel_fauna::Founder::Colonist).is_none(), "fixture: the colonist has no model (it is drawn as the interim block)");
     let focus = [31.5, 2.0, 8.5];
@@ -659,11 +667,17 @@ fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_i
     case(&host, &mut hook, "an interim animal added", focus, &floor, &|l| {
         colonist(l, 32);
     }, &with);
-    // The colonist's sample at the presenter: a figure of the figure pass, none of the fine pass.
+    // The colonist's sample at the presenter: a figure of the figure pass, and no fine rig to
+    // draw it by (BODY-DRAW: every colonist is a fine-pass candidate, drawn fine only when its
+    // bodies' rig is loaded, which their switch off keeps out).
     let guard = host.shared.sink.lock().unwrap();
-    let s = guard.as_ref().and_then(|st| st.poses.latest.clone()).expect("a pose sample at the presenter");
-    let id = s.specs.first().map(|sp| sp.key.0).expect("fixture: the colonist's figure in the sample");
-    assert!(!s.fine.iter().any(|f| f.id == id), "fixture: the colonist is not drawn by the fine pass");
+    let st = guard.as_ref().expect("the presenter");
+    let s = st.poses.latest.clone().expect("a pose sample at the presenter");
+    assert!(s.specs.first().is_some(), "fixture: the colonist's figure in the sample");
+    assert!(
+        !st.sink.fine_species.iter().any(|(f, _)| *f == cubarium_voxel_fauna::Founder::Colonist),
+        "fixture: the fine pass has no colonist rig, so the colonist is not drawn by it"
+    );
     drop(guard);
     host.set_free(false);
 }
@@ -671,3 +685,32 @@ fn vanish_indep_an_interim_animal_removed_or_added_while_paused_draws_as_fresh_i
 // COVER-PAUSED: the accepted ground cover follows a paused world (these fixtures).
 #[path = "hosted_cover_paused_tests.rs"]
 mod cover_paused;
+
+/// **Every folder a rig names is found away from the checkout** (the app runs in `game/`, this
+/// test in `crates/cubarium`): with fine models on and the shipped rigs, the colonist's two
+/// bodies, every Veilhound age stage and the skewgaze's perched rig load, not only each rig's
+/// own folder.
+#[test]
+fn hosted_rigs_load_every_folder_they_name_from_the_checkout_root() {
+    use cubarium_voxel_fauna::Founder;
+    let _queues = preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let Some((host, mut hook)) = opened("vi-rig-folders", true) else { return };
+    let mut l = floor();
+    colonist(&mut l, 32);
+    install(&host, &mut hook, &l, [31.5, 2.0, 8.5], None, "a colonist");
+    let entries = crate::voxel::FineConfig::default().rig_entries();
+    let guard = host.shared.sink.lock().unwrap();
+    let rigged = &guard.as_ref().expect("the presenter").sink.fine_rigged;
+    let colonists: Vec<_> = rigged.iter().filter(|r| r.founder == Founder::Colonist).map(|r| r.body.as_ref().map(|b| (b.index, b.count))).collect();
+    assert_eq!(colonists, vec![Some((0, 2)), Some((1, 2))], "both of the colonist's bodies load");
+    let stages = entries["chorister"].age_stages.len();
+    assert!(stages > 0, "fixture: the Veilhound's entry names age stages");
+    let vh = rigged.iter().find(|r| r.founder == Founder::Chorister).expect("the Veilhound's rig loads");
+    assert_eq!(vh.stages.len(), stages, "every Veilhound age stage loads");
+    assert!(!entries["skewgaze"].perched_dir.as_os_str().is_empty(), "fixture: the skewgaze's entry names a perched rig");
+    let sg = rigged.iter().find(|r| r.founder == Founder::Skewgaze).expect("the skewgaze's rig loads");
+    assert!(sg.perched.is_some(), "the skewgaze's perched rig loads");
+    drop(guard);
+    host.set_free(false);
+}

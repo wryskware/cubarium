@@ -46,6 +46,16 @@ fn body(id: u64, pos: [f32; 3], highlight: f32) -> FigureInstance {
     FigureInstance { id, a: tile, b: None, weight_b: 0.0, alpha: 1.0, highlight }
 }
 
+/// The meadow instances' model: [`block`]'s cubes at the coarse cover band's half voxel, one
+/// level. A layered level of a whole voxel or more is the far level (FAR-LOOKS), drawn only
+/// with `cover_far_px` on, so `block`'s own levels would draw nothing as meadow.
+fn tuft(rgb: &[[f32; 3]], n: i32) -> Model {
+    use crate::fine::{Colour, Fill, Grid, ModelSpec};
+    let spec = ModelSpec { name: "tuft".into(), finest: 0.5, anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false };
+    let cells = (0..n).map(|i| ([2 * (i % 4), 0, 2 * (i / 4)], (i % rgb.len() as i32) as u16, 0));
+    Model::build(&spec, Grid::from_cells(cells), rgb.iter().map(|&base| Colour { base, emit: None }).collect()).unwrap()
+}
+
 fn figures(bodies: Vec<FigureInstance>) -> FigureFrame {
     FigureFrame { figures: bodies, palette: vec![PaletteEntry { base: [0.8, 0.3, 0.1], emit: None }], ..FigureFrame::default() }
 }
@@ -55,7 +65,7 @@ impl State {
         let models = vec![
             block(&[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 8),
             block(&[[0.0, 0.0, 1.0]], 6),
-            block(&[[0.2, 0.8, 0.3], [0.6, 0.9, 0.2]], 6),
+            tuft(&[[0.2, 0.8, 0.3], [0.6, 0.9, 0.2]], 6),
         ];
         let instances = vec![
             free(1, 0, 8.0, 5.0),

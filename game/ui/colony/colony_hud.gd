@@ -46,6 +46,7 @@ const Dev := preload("res://ui/colony/colony_dev.gd")
 const Kit := preload("res://ui/colony/colony_kit.gd")
 const PickClicks := preload("res://ui/colony/pick_clicks.gd")
 const RowScene := preload("res://ui/colony/colony_table_row.tscn")
+const WindowScene := preload("res://ui/colony/colony_window.tscn")
 
 const REFRESH_S := 0.5
 const TICK_HZ := 20.0
@@ -124,12 +125,18 @@ var overlay: Control
 var marks: Control
 var ring: Control
 var tools: Control
+## GOAL-LINE: the demo's goal line (ui/colony/goal_line.gd), 30 px under the tools.
+var goal_line: Control
 var brush_button: BaseButton
 ## PLAN-VIEW: the plan view (ui/colony/plan_view.tscn), where all building and beacon placing
 ## happens; its rows here open it (Build and Beacon on their tabs).
 var plan: PlanView
 var plan_rows := {}
 var radius_label: Label
+## COLONY-WINDOW: the colony window (ui/colony/colony_window.tscn: Crafting and Inventory) and
+## the tools' Crafting row that opens it (key 3).
+var window: ColonyWindow
+var crafting_row: BaseButton
 ## TOP-BAR: the shell's top bar (`set_top_bar`; null in a fixture without one). The rail sits
 ## under it; the HUD neither shows nor hides it.
 var clock: Control
@@ -226,6 +233,7 @@ func set_active(on: bool) -> void:
 	visible = on
 	if not on:
 		set_plan_open(false)
+		set_window_open(false)
 		brush.disarm()
 		dev_box = ""
 		_picks.drop()
@@ -240,6 +248,8 @@ func set_active(on: bool) -> void:
 ## A new world (load or founding): forget the old one's orders and log.
 func reset() -> void:
 	set_plan_open(false)
+	if window != null:
+		window.forget()
 	if plan != null:
 		plan.forget()
 	reply = {}
@@ -254,6 +264,7 @@ func reset() -> void:
 	_said = {}
 	_edit_read = {}
 	_held_log = []
+	goal_line.forget()
 	# Answers still to come belong to the old world; the session forgets them in time.
 	_colony_ticket = -1
 	_colony_read = 0
@@ -282,6 +293,9 @@ func escape() -> bool:
 		if not plan.escape():
 			set_plan_open(false)
 		return true
+	if window_open():
+		set_window_open(false)
+		return true
 	if brush.state == Brush.State.RING:
 		brush.cancel()
 		_picks.drop()
@@ -303,6 +317,15 @@ func escape() -> bool:
 		pick_colonist(-1)
 		return true
 	return false
+
+
+## The pointer leaves the colony tools for the drone. Keep the equipped tool and
+## its settings, and discard a partial drag whose release will go to the camera.
+func cancel_pointer_gesture() -> void:
+	_picks.drop()
+	brush.cancel()
+	dev_box_from = null
+	_sync_ring()
 
 
 ## Pointer input from the WorldView, positions in its pixels. True when the HUD used it (the
@@ -381,6 +404,9 @@ func tool_key(event: InputEventKey) -> bool:
 			_toggle_dev_menu()
 			return true
 		return false
+	if Bindings.is_key("colony_window", event):
+		set_window_open(not window_open())
+		return true
 	if Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
 		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
 		return true
@@ -439,6 +465,7 @@ func set_plan_open(on: bool, tab := "") -> void:
 	if on and not active:
 		return
 	if on:
+		set_window_open(false)
 		brush.disarm()
 		dev_box = ""
 		_picks.drop()
@@ -458,11 +485,41 @@ func plan_open() -> bool:
 	return plan != null and plan.is_open
 
 
+## COLONY-WINDOW: open the colony window on `tab` ("crafting", "inventory"; "" the last), or close
+## it. It and the plan view are never open together.
+func set_window_open(on: bool, tab := "") -> void:
+	if window == null:
+		return
+	if on and not active:
+		return
+	if on:
+		if plan_open():
+			set_plan_open(false)
+		window.open(tab)
+	else:
+		window.close()
+	_sync_controls()
+
+
+func window_open() -> bool:
+	return window != null and window.is_open()
+
+
+## COLONY-WINDOW: a world click that picked no animal, at world cell `cell` (main.gd): asks the
+## sim for the building there; a crafting building (or a store) opens the window on it.
+func pick_building_at(cell: Vector3i) -> void:
+	if not active or plan_open() or window == null or cell.x < 0:
+		return
+	window.ask_building_at(cell)
+
+
 ## The HUD's own frames show only outside the plan view (the drones' paths and the hint stay).
 func _sync_hud_frames() -> void:
 	var out := not plan_open()
 	for f in [tools, marks, ring]:
 		f.visible = out and (f != ring or brush.state == Brush.State.RING)
+	goal_line.held_back = not out
+	goal_line.sync_visible()
 	# SHADE-LIVE: inside the plan view the dev menu (opened there) keeps only its plan shading
 	# row, under the plan view's menu; the pointer is the plan view's, so its world tools hide.
 	for c in _dev_world_only:
@@ -489,12 +546,12 @@ func set_log_open(on: bool) -> void:
 	_layout()
 
 
-## Where the animal panel's top goes: under the tools (and the dev menu when it shows), HUD
-## pixels.
+## Where the animal panel's top goes: under the tools, the goal line when it shows (GOAL-LINE,
+## placement A) and the dev menu when it shows, HUD pixels.
 func inspect_top() -> float:
 	if plan_open():
 		return plan.menu_bottom() + INSPECT_GAP
-	var bottom := tools.position.y + tools.size.y
+	var bottom := _left_bottom()
 	if dev_menu.visible:
 		bottom = dev_menu.position.y + dev_menu.size.y
 	return bottom + INSPECT_GAP
@@ -536,10 +593,14 @@ func _apply_colony(r) -> void:
 	_log_entries(Log.diff(reply, r, cancelled), r)
 	_forget_edits(r)
 	reply = r
+	goal_line.show_goal(r.get("goal"))
 	if picked >= 0 and _colonist(picked).is_empty():
 		picked = -1
 	_sync_marks()
 	_sync_rail()
+	# COLONY-WINDOW: the open window shows the new reply at once.
+	if window != null and window.visible:
+		window.poll()
 
 
 ## A landed stroke's reply: its orders are one edit for the log (`Log.group`).
@@ -618,7 +679,10 @@ func _process(delta: float) -> void:
 	else:
 		_take_colony()
 	_poll_edits()
+	if window != null:
+		window.poll()
 	_slide(delta)
+	goal_line.advance(delta)
 	if _hint_left > 0.0:
 		_hint_left -= delta
 		hint_box.visible = _hint_left > 0.0
@@ -747,6 +811,7 @@ func _bind() -> void:
 	# plan view (PLAN-VIEW), Build and Beacon on their tabs; Hunter's rack and Latrine are in
 	# its Build tab.
 	tools = $Tools
+	goal_line = $GoalLine
 	brush_button = $Tools/Margin/List/Brush
 	brush_button.toggled.connect(func(on: bool):
 		if on != brush.armed:
@@ -754,8 +819,11 @@ func _bind() -> void:
 	plan_rows = {"": $Tools/Margin/List/PlanView, "build": $Tools/Margin/List/Build, "beacons": $Tools/Margin/List/Beacon}
 	for tab in plan_rows:
 		plan_rows[tab].toggled.connect(func(_on: bool): set_plan_open(true, tab))
+	crafting_row = $Tools/Margin/List/Crafting
+	crafting_row.toggled.connect(func(on: bool): set_window_open(on))
 	for row in [[brush_button, "brush", "arm"], [plan_rows[""], "plan_view", "plan_view"],
-			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"]]:
+			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"],
+			[crafting_row, "crafting", "colony_window"]]:
 		row[0].set("text", Words.TOOLS[row[1]])
 		row[0].set("key", Bindings.key_label(row[2]))
 	plan = $PlanView
@@ -816,6 +884,12 @@ func _bind() -> void:
 	tip_label = $Tip/Margin/Text
 	hint_box = $Hint
 	hint_label = $Hint/Margin/Text
+	# COLONY-WINDOW: over the frames, under the hover line and the hint.
+	window = WindowScene.instantiate()
+	add_child(window)
+	move_child(window, tip.get_index())
+	window.setup(self)
+	avoid(window.get_node("Frame"))
 	_sync_log_line()
 	_sync_controls()
 
@@ -885,7 +959,7 @@ func _build_dev_shading() -> Control:
 
 ## MODELS-WORLD: "Building models", then one chip a subject showing its candidate; a click
 ## steps it to the subject's next candidate (round to the first) for this session.
-const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon"]
+const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon", "grill"]
 var dev_models := {}  # subject -> its chip
 
 
@@ -966,7 +1040,10 @@ func _dot_names() -> PackedStringArray:
 func _layout() -> void:
 	if rail == null:
 		return
-	dev_menu.position = Vector2(tools.position.x, tools.position.y + tools.size.y + FRAME_GAP)
+	# GOAL-LINE: the goal line 30 px under the tools frame as laid out now (its rows can change),
+	# and the dev menu under whichever is lowest.
+	goal_line.position = Vector2(tools.position.x, tools.position.y + tools.size.y + FRAME_GAP)
+	dev_menu.position = Vector2(tools.position.x, _left_bottom() + FRAME_GAP)
 	var full := _rail_t > 0.0 or picked >= 0
 	if full != _table_mode:
 		_table_mode = full
@@ -1001,6 +1078,14 @@ func _layout() -> void:
 	rail.offset_bottom = top + table_h + m[1] + m[3]
 	rail.size = Vector2(w, table_h + m[1] + m[3])
 	log_box.offset_top = -EDGE - LOG_OPEN_H
+
+
+## The left column's bottom edge: the tools frame's, or the goal line's while it shows.
+func _left_bottom() -> float:
+	var bottom := tools.position.y + tools.size.y
+	if goal_line.visible:
+		bottom = goal_line.position.y + goal_line.size.y
+	return bottom
 
 
 ## The rail's slide toward the table (a colonist picked) or back.
@@ -1602,6 +1687,7 @@ func _sync_controls() -> void:
 	brush_button.set_pressed_no_signal(brush.armed)
 	for tab in plan_rows:
 		plan_rows[tab].set_pressed_no_signal(false)
+	crafting_row.set_pressed_no_signal(window_open())
 	brush_button.set("text", Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"])
 	radius_label.text = Words.HUD["radius"].format({"r": brush.radius})
 	radius_label.visible = brush.armed

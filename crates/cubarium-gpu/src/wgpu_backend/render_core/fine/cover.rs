@@ -65,7 +65,7 @@ pub(super) enum CoverOut {
     Hidden,
     /// In view: the run's lists up to these ends are its own (from the last drawn's ends),
     /// its candidates by level band, and its pick.
-    Drawn { cands: u32, spheres: u32, needs: u32, bands: [u32; 3], pick: FinePick },
+    Drawn { cands: u32, spheres: u32, needs: u32, bands: [u32; 4], pick: FinePick },
 }
 
 /// One run's lists, kept between frames for their room.
@@ -104,6 +104,8 @@ pub(super) struct CoverWalk<'a> {
     pub(super) needs: bool,
     /// Off: every instance walks the general walk ([`super::FinePass::cover_walk`]).
     pub(super) on: bool,
+    /// FAR-LOOKS: output pixels per world voxel below which cover bricks switch to 1-voxel blocks (`0` off).
+    pub(super) cover_far_px: f32,
 }
 
 impl CoverWalk<'_> {
@@ -184,7 +186,7 @@ impl CoverWalk<'_> {
                 out.needs.push(shape.screen(self.view, self.size, [pos[0] + dx, pos[1], pos[2] + dz]));
             }
         }
-        let mut bands = [0u32; 3];
+        let mut bands = [0u32; 4];
         for &(lap, dx, dz) in in_laps.iter() {
             let p = [centre[0] + dx, centre[1], centre[2] + dz];
             let depth = transform(&self.view.view_proj, p, 1.0)[3];
@@ -193,7 +195,7 @@ impl CoverWalk<'_> {
             let max_px = self.focal / (depth - span).max(1e-5);
             let dist = super::eye_dist2(self.eye, p);
             for (level, lv) in model.levels.iter().enumerate() {
-                if !super::super::meadow::visible(lv.size, min_px, max_px) {
+                if !super::super::meadow::visible_with_far(lv.size, min_px, max_px, self.cover_far_px) {
                     continue;
                 }
                 bands[super::band(lv.size)] += 1;

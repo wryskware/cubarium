@@ -36,7 +36,7 @@ fn look() -> PoseLook {
 fn entry() -> FineRig {
     let real = FineRig::veilhound();
     let dir = crate::manifest_dir().join("../..").join(&real.dir);
-    let e = FineRig { dir, old_dir: std::path::PathBuf::new(), ..real };
+    let e = FineRig { dir, age_stages: Vec::new(), ..real };
     assert!(!e.display_clip.is_empty() && e.howl_calls.iter().any(|c| c == REGROUP), "fixture: the entry names a display clip and howls the regroup call");
     e
 }
@@ -48,9 +48,9 @@ fn rigged(entry: &FineRig) -> Vec<FineRigged> {
         offset: l.offset,
         driver: PoseDriver::with_clips(&l.rig, UNIT, [None, None], &l.clips),
         tints: None,
-        old: None,
+        stages: Vec::new(),
         upright_intents: l.upright_intents.clone(),
-        perched: None,
+        perched: None, body: None,
     }]
 }
 

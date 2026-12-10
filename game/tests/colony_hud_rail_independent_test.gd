@@ -77,8 +77,13 @@ class View extends Node:
 	func set_highlight(_id: int) -> void:
 		pass
 
-	func follow(_id: int) -> void:
-		pass
+	var following := -1
+
+	func follow(id: int) -> void:
+		following = id
+
+	func stop_follow() -> void:
+		following = -1
 
 
 class Shell extends "res://main.gd":

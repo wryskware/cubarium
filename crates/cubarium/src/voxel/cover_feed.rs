@@ -452,13 +452,13 @@ impl Solid {
 /// the brick's corner (`y` absolute), sRGB, and the tag byte.
 type LevelCells = Vec<(i32, Vec<([i32; 3], u32, u8)>)>;
 
-/// The capture's `brick` cells for the layered meadow at every level (eighth, quarter, half:
-/// the key's `near` and `quarter` both on, since the game's camera goes everywhere).
+/// The capture's `brick` cells for the layered meadow at every level (eighth, quarter, half,
+/// and whole voxel for FAR-LOOKS' coarser far level).
 fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], env: &Env<'_>, key: BrickKey, shape: (u32, u32, bool), solid: &Solid) -> LevelCells {
     let (_, depth, wrap_z) = shape;
     let mut out = Vec::new();
     let mut levels = Vec::new();
-    for s in [8, 4, 2] {
+    for s in [8, 4, 2, 1] {
         let mut cells = Vec::new();
         for (cf, nb) in faces {
             let f = &cf.face;
@@ -557,9 +557,13 @@ fn meadow_model(name: &str, levels: &LevelCells) -> Result<Model> {
         model = Some(match model {
             None => m,
             Some(mut a) => {
-                let d = ((a.centre[0] - m.centre[0]).powi(2) + (a.centre[1] - m.centre[1]).powi(2) + (a.centre[2] - m.centre[2]).powi(2)).sqrt();
-                a.radius = a.radius.max(d + m.radius);
-                a.top = a.top.max(m.top);
+                // Keep the base three levels' bounds identical so `cover_far_px = 0` leaves
+                // culling and level projection unchanged.
+                if s >= 2 {
+                    let d = ((a.centre[0] - m.centre[0]).powi(2) + (a.centre[1] - m.centre[1]).powi(2) + (a.centre[2] - m.centre[2]).powi(2)).sqrt();
+                    a.radius = a.radius.max(d + m.radius);
+                    a.top = a.top.max(m.top);
+                }
                 a.levels.extend(m.levels);
                 a
             }
@@ -604,16 +608,31 @@ fn moss_crown_colours(model: &mut Model) {
 /// The capture's moss model through the layered levels: the eighths and the quarter and half
 /// levels made from them (coarse occupancy `occupancy`, coarse tops coloured from the fine
 /// tops), each coarse voxel's bone byte its height in its own level's cells, the buried
-/// contact faces dropped, and an empty last level so the pass ends on the terrain's paint.
+/// contact faces dropped, and a coarser one-voxel level for FAR-LOOKS (omitted when off).
 fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, solid: &Solid) -> Result<Model> {
     let cells = &levels[0].1;
     let s = cover_looks::NEAR;
     let mut palette = Vec::new();
     let mut index = FxHashMap::default();
     let grid = grid_of(cells, &mut palette, &mut index);
+    let colours = palette_colours(&palette);
     let spec = ModelSpec { name: name.into(), finest: 1.0 / s as f32, anchor: [0.0; 3], levels: 3,
         fill: Fill::Cover(occupancy), rigged: false };
-    let mut model = Model::build(&spec, grid, palette_colours(&palette)).map_err(|e| anyhow!("{name}: {e}"))?;
+    let mut model = Model::build(&spec, grid.clone(), colours.clone()).map_err(|e| anyhow!("{name}: {e}"))?;
+    // Build the one-voxel level separately so `model.centre`, `model.radius`, and `model.top`
+    // remain bit-for-bit identical to the three-level model when `cover_far_px = 0`.
+    // Halve the volume occupancy threshold because moss sits flat on its support: doubling
+    // the cell height from 0.5 to 1.0 halves the fraction of the cube height a sheet fills.
+    let far_grid = grid.downsample().downsample().downsample();
+    let far_spec = ModelSpec { name: name.into(), finest: 1.0, anchor: [0.0; 3], levels: 1,
+        fill: Fill::Cover(occupancy * 0.5), rigged: false };
+    if let Ok(far) = Model::build(&far_spec, far_grid, colours)
+        && let Some(lv) = far.levels.into_iter().next()
+    {
+        model.levels.push(lv);
+    } else {
+        model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new(), quads: Vec::new() });
+    }
     moss_crown_colours(&mut model);
     for (k, level) in model.levels.iter_mut().enumerate().skip(1) {
         for face in &mut level.faces {
@@ -634,7 +653,6 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
         let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
         !solid.at(x, y / 8 - 1, z)
     });
-    model.levels.push(FineLevel { size: 1., origin: [0.; 3], dims: [0; 3], voxels: 0, faces: Vec::new(), skin: Vec::new() });
     Ok(model)
 }
 
@@ -921,3 +939,9 @@ mod tests;
 #[cfg(test)]
 #[path = "cover_feed_indep_tests.rs"]
 mod indep_tests;
+
+// FAR-TESTS: the one-voxel cover level leaves off as today and stands where the half level does
+// (independent pass).
+#[cfg(test)]
+#[path = "cover_feed_far_indep.rs"]
+mod far_indep;

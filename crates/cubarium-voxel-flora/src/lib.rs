@@ -214,7 +214,7 @@ pub use step::{DrinkPlan, PlantStep};
 /// What one cell of ground offers a root: the scale `μ` and the establishment
 /// water gate read.
 pub use step::available_water;
-pub use step::{CureRead, CureStep, break_even_cover, cure_step, water_short};
+pub use step::{CureRead, CureStep, break_even_cover, cure_step, rootstock_step, water_short};
 
 /// The **stands** of the voxel ecology, each one a role: see the preset that carries its
 /// numbers ([`SpeciesConfig::bloomcrown`] and the five after it) for the sentence of
@@ -1086,6 +1086,11 @@ fn default_night_min_s() -> f64 {
     600.0
 }
 
+/// [`SpeciesConfig::establish_soil_share_max`]'s default: no thin-soil gate.
+fn default_establish_soil_share_max() -> f64 {
+    1.0
+}
+
 /// [`SpeciesConfig::establish_light_margin`]'s default: the break-even itself.
 fn default_establish_light_margin() -> f64 {
     1.0
@@ -1419,6 +1424,17 @@ pub struct SpeciesConfig {
     /// ceiling below the adult tolerance, and an adult response with an explicit subunit
     /// maximum or a funded cost of tolerance. Neither needs an oxygen solver.
     pub establish_saturated_max: f64,
+    /// **The thin-soil gate** (STONECUSHION-ROCK, 2026-12-05): a cohort may germinate (and
+    /// a founder be placed) only where the soil voxels are at most this share of the
+    /// cells of its root box — the whole `rooting_depth` × (2 · `rooting_radius` + 1)²
+    /// box, as [`crate::Gates::soil_share`] counts it. Rock, bedrock, the open air beside
+    /// a ledge and whatever lies past the floor or a wall make up the rest. A low share is skeletal
+    /// soil over rock, a crack or a ledge: ground that holds little water and drains and
+    /// dries first. **1.0, the default, is no gate**, so every species but the one that
+    /// sets it germinates as it did. Read only at germination: an adult is not judged on
+    /// it.
+    #[serde(default = "default_establish_soil_share_max")]
+    pub establish_soil_share_max: f64,
     /// Standing water over the support face deeper than this (metres) kills the stand.
     ///
     /// The threshold means a **pool**, not a rain film. What the core reports as water
@@ -1436,8 +1452,33 @@ pub struct SpeciesConfig {
     /// reaches up to this site's support voxel — water *beside* the site, not a pool at
     /// the foot of a cliff (`step`'s `standing_water_beside`). A stand whose water has
     /// gone reads `μ = 0`: it earns nothing, pays its upkeep out of reserve and then
-    /// diebacks, which is what "stays healthy only there" means in this model.
+    /// diebacks, which is what "stays healthy only there" means in this model — unless the
+    /// species has a rootstock ([`SpeciesConfig::rootstock_after_s`]).
     pub water_depth_min_m: f64,
+    /// **The rootstock** (Wrysk 2026-12-08, the lake that falls in the dry season): seconds
+    /// a green stand may stand out of its **water band** — less than
+    /// [`SpeciesConfig::water_depth_min_m`] of standing water on or beside it, or more than
+    /// [`SpeciesConfig::drown_depth_m`] over its face — before its shoots die back to the
+    /// rootstock. **0: no rootstock** (every species but the siphonreed): such a stand
+    /// starves out of its water and drowns in deep water, as before.
+    ///
+    /// With a rootstock, no water and too much water end the foliage, not the stand: it
+    /// drops [`SpeciesConfig::cure_shed`] of its foliage and lies dormant as a cured stand
+    /// does (no income, [`SpeciesConfig::cure_upkeep`] of its maintenance out of its
+    /// reserve, dying only when reserve and wood run out or past
+    /// [`SpeciesConfig::cure_max_s`]); it never drowns. Back in its band it wakes at once
+    /// and its reserve pays for the new shoots (the ordinary reflush). Its runners also lay
+    /// rootstock on the lake bed where no shoot can stand yet
+    /// ([`SpeciesConfig::rootstock_depth_m`]).
+    pub rootstock_after_s: f64,
+    /// **Where runners lay rootstock**: the deepest standing water, metres over the face,
+    /// under which a rootstock species' runner roots on the **lake bed** (a face under the
+    /// lake at its high water, `World::lake_drain`) where its shoots cannot stand. The
+    /// daughter is laid dormant: its leaf share is kept as reserve, nothing shows above
+    /// ground, and it wakes when the water over it comes into its band. Off the lake bed a
+    /// runner still needs the species' gates. Read only with
+    /// [`SpeciesConfig::rootstock_after_s`] positive.
+    pub rootstock_depth_m: f64,
     /// **The fall**: at death this species' wood is laid
     /// as dead wood along a line of `round(crown_radius / voxel)` sites in a direction
     /// hashed from its site, each an equal share (`step`'s `fall_line`), so the log a
@@ -1749,13 +1790,16 @@ pub struct SpeciesConfig {
     /// available-water scale (0 at the wilting point, 1 at field capacity).
     pub cure_water: f64,
     /// Seconds below [`SpeciesConfig::cure_water`] before a stand cures. **0: never cures**
-    /// (every species but springturf).
+    /// (every species but springturf and stonecushion).
     pub cure_after_s: f64,
     /// The share of its foliage a curing stand drops to the litter at once (booked as
-    /// shed foliage). The rest stands as straw: no photosynthesis, no senescence.
+    /// shed foliage). The rest stands as straw: no photosynthesis, no senescence. Also the
+    /// share a rootstock species' shoots drop when they die back
+    /// ([`SpeciesConfig::rootstock_after_s`]).
     pub cure_shed: f64,
     /// A cured stand's maintenance, as a fraction of its waking rate: the root crowns
-    /// alive on the reserve. Its wood still diebacks on maintenance it cannot pay.
+    /// alive on the reserve. Its wood still diebacks on maintenance it cannot pay. Also a
+    /// dormant rootstock's ([`SpeciesConfig::rootstock_after_s`]).
     pub cure_upkeep: f64,
     /// Available water at and above which a cured stand wakes and regrows its foliage from
     /// its reserve (the ordinary reflush). Above `cure_water`: a passing shower is not
@@ -1786,6 +1830,19 @@ pub struct SpeciesConfig {
     pub founder_colony: u32,
     /// **Founding**: the cap a world puts on founders of this species, in stands.
     pub founder_cap: u32,
+    /// **Founding: how far the colonies spread over the habitat** (ROCK-FOUNDERS,
+    /// 2026-12-05), `0..=1`. The seeder orders a species' free habitat faces preferred
+    /// ground first, then low to high, and looks for colony anchors along that order. At
+    /// **0, the default**, it looks from the front, so a species whose founders are few
+    /// next to its habitat founds them all on its lowest ground. At 1 it looks at one face
+    /// in every `faces / colonies` first (`colonies` = founders over `founder_colony`,
+    /// rounded up), so the colonies fall evenly across the whole ordered habitat, every
+    /// height of it and preferred ground in proportion; between, the stride is
+    /// `1 + spread · (faces / colonies − 1)`. The founder count and the colony size are
+    /// unchanged; only which faces the colonies start on. Read for the producers; the
+    /// glowcap's log and dark founding keep their own order.
+    #[serde(default)]
+    pub founder_spread: f64,
     /// **The dark habitat** (`design/handoffs/plants-glowcap-vine-2026-10-01.md` B): terrain
     /// sky visibility ([`cubarium_voxel::VoxelView::sky_visibility`], no canopy in it) at and
     /// above which a site is not dark at all. Darkness is
@@ -2224,6 +2281,7 @@ impl SpeciesConfig {
             stress_rate_per_s: 0.05,
             relax_rate_per_s: 0.05,
             establish_saturated_max: 0.5,
+            establish_soil_share_max: default_establish_soil_share_max(),
             drown_depth_m: 0.0,
             water_depth_min_m: 0.0,
             falls: false,
@@ -2291,10 +2349,14 @@ impl SpeciesConfig {
             cure_max_s: 0.0,
             cure_cover: 0.0,
             cured_srgb: 0,
+            rootstock_after_s: 0.0,
+            rootstock_depth_m: 0.0,
             // No founders: every preset that is seeded says so.
             founder_per_m2: 0.0,
             founder_colony: 1,
             founder_cap: 0,
+            // Colonies from the front of the habitat's order (lowest preferred ground first).
+            founder_spread: 0.0,
             // No dark habitat: only the glowcap has one.
             dark_sky_max: 0.0,
             dark_sky_full: 0.0,
@@ -2762,14 +2824,17 @@ impl SpeciesConfig {
     ///   water a root can draw at all — `full_water` 0.2 and `establish_water_min` 0.05 are
     ///   the lowest of every species, because the point of the role is that a little water
     ///   is *enough*: a pocket holding a twentieth of drained soil's water is enough to
-    ///   start on, and one holding a fifth is full moisture. `establish_saturated_max` 0.4
-    ///   and `drown_depth_m` 0.02: a rock face does not hold a pool, and a cushion under
-    ///   one is finished.
+    ///   start on, and one holding a fifth is full moisture. `establish_saturated_max` 0.4.
+    ///   `drown_depth_m` 0.05 (ROCK, below; was 0.02): rock does not drink rain, so a flat
+    ///   rock face holds a film after a shower, and a cushion rides it out.
+    /// - **Thin soil** (ROCK, 2026-12-05): `establish_soil_share_max` 0.3, a seed starts
+    ///   only where soil is at most three tenths of its root box: skeletal soil over rock, a
+    ///   crack, a ledge. On the terrarium that is the ground that dries; deep soil is the
+    ///   turf's.
     /// - **Roots.** `rooting_depth` 2 and `rooting_radius` 1: the 3 × 2 × 3 box around and
     ///   under the rock face, which is where a crack with soil in it is.
-    /// - **Light.** `light_half` 0.3 and `establish_light_min` 0.4: an exposed rock face has
-    ///   open sky by definition, so the role needs little light *beyond* being in the open
-    ///   — a low gate, and a response efficient enough that the open sky it has is plenty.
+    /// - **Light.** `light_half` 1.0 and `establish_light_min` 0.6 (SUCCULENT, below; were
+    ///   0.3 and 0.4): open rock's plant, full income under open sky and slower in shade.
     /// - **Slow.** `wood_rate` 0.0002 and `foliage_rate` 0.0005 are a fifth and a quarter of
     ///   the base, so a newborn needs about 11,500 s to fill its `wood_max` 0.1;
     ///   `maintenance` 0.00005 is a quarter of the base, which is what lets something that
@@ -2781,12 +2846,48 @@ impl SpeciesConfig {
     ///  . `alive_min` 0.01 against `wood_max` 0.1 and `donor_min` 0.05.
     /// - **Shape.** `hop` 1; the crown is `[0.125, 0.1875]` m tall — a cushion has no stem
     ///   at any size — and `[0.125, 0.15625]` m in radius.
+    ///
+    /// **A succulent** (SUCCULENT, 2026-12-05, Wrysk 2026-12-03: "stonecushion is actually
+    /// more of a succulent"): a quarter of the base's water loss, twice its reserve, curing
+    /// into dormancy when its pocket runs dry, more light, and half again the induced
+    /// defence. Each number says why where it is set.
     pub fn stonecushion() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 1.0,
-            founder_colony: 8,
+            // STONECUSHION-2 (Wrysk 2026-12-08, clumps): small clumps of 4 (was colonies of
+            // 8). Its ground is crack lines and ledge edges, two or three faces wide. A
+            // founder's crown (1-1.25 voxels) shades its four neighbours under the founding's
+            // light check, so a clump's rosettes sit corner to corner or a face apart, and 4
+            // of them take some 8 to 12 connected faces, which a ledge holds; 8 need twice
+            // that and run off narrow ledges into strings. The terrarium with crests and
+            // ledges at 0.5 asks for about 17 founders: four or five clumps, a few cushions
+            // for its runners to fill in.
+            founder_colony: 4,
             founder_cap: 350,
-            light_half: 0.3,
+            // ROCK-FOUNDERS: its colonies spread evenly over its habitat (was 0, from the
+            // front). Its habitat is open rock and thin soil, much of it high crest and
+            // ledge, and its founders all went to its lowest ground, among the turf.
+            founder_spread: 1.0,
+            // STONECUSHION-2 (Wrysk 2026-12-08, most spread by runners): 0.8 of its
+            // packages leave as offsets, a daughter rosette on a free neighbouring face its
+            // gates pass (was 0, every package a wind seed; 0.5 on the trial branch). A
+            // cushion grows out over its crack and ledge: on the terrarium 98.6 % of its
+            // wind seeds fell on faces it cannot take (another plant's, deep soil, shade),
+            // and a runner is sent only where there is room. A fifth still blows, which is
+            // how a new ledge is reached at all.
+            clonal_share: 0.8,
+            // SUCCULENT (2026-12-05): open rock's light. 1.0 (was 0.3), the open-ground
+            // turf's: full income in open sky, L_eff 0.57 at a sky of 0.4 (was 0.74).
+            light_half: 1.0,
+            // SUCCULENT: a store twice the base's (was 0.5): green with no income it lasts
+            // about 12 h of upkeep, cured about 120 h, against a dry season of 30-72 min.
+            reserve_cap: 1.0,
+            // SUCCULENT: a quarter of the closed-canopy base, 12 mm per 7,200 s (was 48 mm),
+            // the middle of a CAM plant's 3-6x water-use advantage: one soil voxel's 16 mm
+            // lasts a lone cushion about 2.2 h at full moisture instead of 32 min.
+            transpiration_m_per_s: 0.012 / 7200.0,
+            // SUCCULENT: tough leaves, half again the base's induced defence (was 0.003).
+            defence_per_bite: 0.0045,
             // ECO-C1 (1 org = 1 kg dry, per m² via Scale::Area): stonecushion: SLA 8; on a 0.25 m
             // reference face (0.0625 m²), α·W_max = 0.0208 kg dry (0.333 kg/m², tundra LAI 2.66).
             specific_leaf_area_m2_per_kg: 8.0,
@@ -2796,11 +2897,37 @@ impl SpeciesConfig {
             wilt_water: 0.0,
             full_water: 0.2,
             establish_water_min: 0.05,
-            establish_light_min: 0.4,
+            // SUCCULENT: a seed starts only where well over half the sky is open (was 0.4),
+            // below the turf's 0.75 so steep rock and ledges stay its own.
+            establish_light_min: 0.6,
             stress_rate_per_s: 0.1,
             relax_rate_per_s: 0.02,
             establish_saturated_max: 0.4,
-            drown_depth_m: 0.02,
+            // ROCK (2026-12-05): a seed starts only where soil is at most 0.3 of its root
+            // box (the box is 5 x 5 x 4 cells at 0.125 m: soil one cell deep over rock, a
+            // crack, a ledge edge). On terrarium seed 1 at minute 100 the faces under 0.4
+            // soil held 250 of the 273 open faces whose root water was below 0.5: thin soil
+            // is where the ground dries. Was 1.0, no gate (the default for every species).
+            establish_soil_share_max: 0.3,
+            // ROCK: 0.05 m (was 0.02). Rock does not drink rain, so a flat rock face holds a
+            // film after a shower (0.016-0.022 m on the terrarium's one dry ledge at minute
+            // 100), and at 0.02 the cushion was the one cover that drowned there: turf
+            // (0.03) took its founder's face. A rosette rides out a rain pan; glowcap's 0.05.
+            drown_depth_m: 0.05,
+            // **Curing** (SUCCULENT, 2026-12-05): a dry cushion goes dormant on its store
+            // instead of drawing it down. Below available water 0.05 (its germination floor,
+            // μ 0.25) for an hour — twice the turf's half hour, five world days, so a short
+            // dry spell does not stop it — it drops a fifth of its foliage (a succulent closes
+            // its rosette rather than shedding it) and lives on a tenth of its upkeep,
+            // transpiring nothing; it wakes at 0.1 (μ 0.5). The budget clock is the turf's
+            // (`cure_cover` 1). No cured colour: the look is Wrysk's call.
+            cure_water: 0.05,
+            cure_after_s: 3600.0,
+            cure_shed: 0.2,
+            cure_upkeep: 0.1,
+            cure_resume_water: 0.1,
+            cure_max_s: 0.0,
+            cure_cover: 1.0,
             // Seeds: **wind**, at a kernel scale of `hop` 1 — the cushion is
             // tiny and its seed is dust — so most stay within a metre and a few percent
             // cross the rock to the next crack. 12 h, the top of the range: a seed on
@@ -3474,6 +3601,11 @@ impl SpeciesConfig {
     /// - **Local paid spread**: `hop` 1, `wood_max` 0.3, `alive_min` 0.02, `donor_min`
     ///   0.15, `propagule_rate` 0.0003.
     /// - **Shape.** Crown `[0.75, 1.5]` m × `[0.0625, 0.125]` m, one porous column for life.
+    /// - **Rootstock** ([`SpeciesConfig::rootstock_after_s`] 360 s, `rootstock_depth_m`
+    ///   1.5): dry mud and deep water end its shoots, not the stand. They die back whole
+    ///   (`cure_shed` 1) and the rootstock waits at `cure_upkeep` 0.1 with no time limit;
+    ///   back in its band it sprouts from its reserve, and its runners lay rootstock on the
+    ///   lake bed where no shoot can stand yet.
     pub fn siphonreed() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 4.0,
@@ -3494,6 +3626,17 @@ impl SpeciesConfig {
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.5,
             water_depth_min_m: 0.1,
+            // The rootstock (Wrysk 2026-12-08; `design/lake-drawdown-plan-2026-12-08.md`
+            // item 5): half a game day out of its band and the shoots die back whole; the
+            // rootstock sleeps at a tenth of its upkeep (springturf's dormant rate, about
+            // what a dormant rhizome respires) with no time limit, and its runners lay
+            // rootstock on the lake bed under up to 1.5 m of water, three times what its
+            // shoots stand in: about the reach of a real reed bed's rhizomes, and deep
+            // enough for the bed under a metre's fall. Placeholders.
+            rootstock_after_s: 360.0,
+            rootstock_depth_m: 1.5,
+            cure_shed: 1.0,
+            cure_upkeep: 0.1,
             // Per-second rates derived from EcologyClocks + derive::photo_spec(Species::Siphonreed).
             n_tissue: 0.028,
             // Seeds: carried by **water** to a standing-water margin within a
@@ -6493,6 +6636,11 @@ pub struct Flora {
     /// `ground` and rebuilt from it whenever it is missing, so it is not saved.
     #[serde(skip)]
     pub(crate) bank_wheel: Vec<spread::SeedBucket>,
+    /// The lake bed's faces, where a rootstock species' runners may lay rootstock
+    /// (`seeds::LakeBed`): a cache of the world's floor list, built at the first spread
+    /// that needs it, so it is not saved.
+    #[serde(skip)]
+    pub(crate) lake_bed: Option<seeds::LakeBed>,
     /// Whether it was raining at the last seed-bank phase: the tick it stops is the
     /// shower's end, when every bank is tested at once.
     #[serde(default)]
@@ -6657,6 +6805,7 @@ impl Flora {
             sky_world: None,
             deliveries: Vec::new(),
             bank_wheel: Vec::new(),
+            lake_bed: None,
             was_raining: false,
             attempts: None,
             crowns: CrownCache::default(),

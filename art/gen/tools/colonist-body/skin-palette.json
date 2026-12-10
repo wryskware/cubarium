@@ -1,0 +1,145 @@
+{
+ "about": "The colonists' skin (SKIN-TONE option C, Wrysk's pick 2026-12-08): five tones, light to deep, as CIELAB, and the variation rules (lib/paint.py: each region's (dL, da, db[, extra dL per unit of 66 - the tone's L*]) times its weight, then per-voxel jitter). make.py paints every tone; the mesh carries one colour key a colour class and skin.json each class's colour in each tone, so a tone change is this file and the tool again, no code.",
+ "source": "B's variation rules on five tones spaced across the measured human range by ITA (individual typology angle, Chardon et al. 1991; categories as Del Bino and Bernerd 2013): very light, light, intermediate, brown, dark. a* kept at the measured 9.5-12 (Xiao 2017: redness does not vary with ethnicity); b* rising with melanin to the brown tone then falling (MST 7 to MST 8). A's population means bunch tones 1-3 within 13 L* of one another.",
+ "tones": [
+  {
+   "name": "1",
+   "lab": [
+    71.0,
+    9.5,
+    13.0
+   ],
+   "hex": "c8a797",
+   "source": "ITA +58 (very light)"
+  },
+  {
+   "name": "2",
+   "lab": [
+    62.0,
+    10.5,
+    15.5
+   ],
+   "hex": "b28f7b",
+   "source": "ITA +38 (light)"
+  },
+  {
+   "name": "3",
+   "lab": [
+    53.0,
+    11.0,
+    18.0
+   ],
+   "hex": "9b7760",
+   "source": "ITA +9 (tan)"
+  },
+  {
+   "name": "4",
+   "lab": [
+    41.0,
+    12.0,
+    19.0
+   ],
+   "hex": "7d5942",
+   "source": "ITA -25 (brown), near MST 7"
+  },
+  {
+   "name": "5",
+   "lab": [
+    29.0,
+    11.0,
+    13.5
+   ],
+   "hex": "5b3e30",
+   "source": "ITA -57 (dark), near MST 8"
+  }
+ ],
+ "rules": {
+  "regions": {
+   "face": [
+    -0.5,
+    2.0,
+    0.3
+   ],
+   "cheek": [
+    -1.0,
+    3.0,
+    0.0
+   ],
+   "nose": [
+    -0.8,
+    2.5,
+    0.0
+   ],
+   "ear": [
+    -1.5,
+    3.5,
+    0.0
+   ],
+   "hand": [
+    -1.0,
+    0.0,
+    0.5
+   ],
+   "knuckle": [
+    -2.0,
+    2.5,
+    0.5
+   ],
+   "elbow": [
+    -1.5,
+    2.0,
+    0.5
+   ],
+   "knee": [
+    -1.5,
+    2.5,
+    0.5
+   ],
+   "palm": [
+    4.0,
+    1.0,
+    -2.5,
+    0.35
+   ],
+   "sole": [
+    4.0,
+    0.5,
+    -2.5,
+    0.35
+   ],
+   "crease": [
+    -3.0,
+    1.0,
+    0.5
+   ],
+   "shade": [
+    -1.5,
+    0.5,
+    0.0
+   ]
+  },
+  "jitter": {
+   "L": 1.2,
+   "blotch_L": 0.8,
+   "blotch_a": 0.8
+  }
+ },
+ "drawn": "3",
+ "underwear": "68677d",
+ "clothes": {
+  "about": "The colours of the clothes every colonist wears (the cartographer's shirt, trousers, coat and boots: art/gen/tools/colonist-fit/lib/design.py PALETTE, which its make.py checks against this list). They keep their colour in every tone, so no skin key may share a game palette bin with one.",
+  "colours": [
+   "e3bb93",
+   "5f4740",
+   "76584d",
+   "2b6f70",
+   "f2d0a6",
+   "4a2c3e",
+   "3a2230",
+   "d9692e",
+   "ebc596",
+   "553d45",
+   "9a4524"
+  ]
+ }
+}

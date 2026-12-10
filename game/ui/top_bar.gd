@@ -52,7 +52,6 @@ var clock_text := ""
 var day := 0
 ## The second line's text ("" with the switch off or nothing published).
 var weather_text := ""
-
 var _since := READ_S
 var _buttons: Array[BaseButton] = []
 var _pause: BaseButton
@@ -202,6 +201,8 @@ func _read() -> void:
 		day = int(c.get("day", 0))
 		(row.get_node("Day") as Label).text = Words.HUD["day"].format({"day": day})
 		(row.get_node("Time") as Label).text = clock_text
+	else:
+		clock_text = ""
 	weather_text = ""
 	if full_weather and known:
 		var e = session.query("environment", null)

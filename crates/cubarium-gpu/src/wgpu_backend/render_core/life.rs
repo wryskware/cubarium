@@ -16,6 +16,8 @@
 
 #[path = "raster_sun.rs"]
 pub(crate) mod raster_sun;
+#[path = "fine_hw_sun.rs"]
+pub(crate) mod fine_hw_sun;
 #[path = "shadow_tiles.rs"]
 pub(crate) mod shadow_tiles;
 #[path = "plant_far.rs"]
@@ -756,6 +758,10 @@ fn record_cube_sun(
     gpu: &Gpu,
     encoder: &mut wgpu::CommandEncoder,
     pipes: &FigureCubePipelines,
+    #[cfg(feature = "rtx")]
+    hw: Option<(&wgpu::ComputePipeline, &wgpu::BindGroupLayout, &wgpu::Tlas)>,
+    #[cfg(not(feature = "rtx"))]
+    _hw: Option<()>,
     answers: &mut Option<wgpu::Buffer>,
     world: &wgpu::BindGroup,
     data: &wgpu::BindGroup,
@@ -802,16 +808,38 @@ fn record_cube_sun(
         mapped_at_creation: false,
     });
     gpu.queue.write_buffer(&jobs, 0, job_bytes);
-    let compute = group(gpu, "core animal sun writes", &pipes.compute_layout, &[
-        (18, answers.as_entire_binding()),
-        (19, jobs.as_entire_binding()),
-    ]);
+    #[cfg(feature = "rtx")]
+    let (compute_pipe, compute) = match hw {
+        Some((pipe, compute_layout, tlas)) => (
+            pipe,
+            group(gpu, "core animal hardware sun writes", compute_layout, &[
+                (18, answers.as_entire_binding()),
+                (19, jobs.as_entire_binding()),
+                (PLANT_TLAS, tlas.as_binding()),
+            ]),
+        ),
+        None => (
+            &pipes.compute,
+            group(gpu, "core animal sun writes", &pipes.compute_layout, &[
+                (18, answers.as_entire_binding()),
+                (19, jobs.as_entire_binding()),
+            ]),
+        ),
+    };
+    #[cfg(not(feature = "rtx"))]
+    let (compute_pipe, compute) = (
+        &pipes.compute,
+        group(gpu, "core animal sun writes", &pipes.compute_layout, &[
+            (18, answers.as_entire_binding()),
+            (19, jobs.as_entire_binding()),
+        ]),
+    );
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("core animal sun per cube"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipes.compute);
+        pass.set_pipeline(compute_pipe);
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, camera, &[]);
@@ -900,6 +928,9 @@ pub(super) struct Life {
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
     hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
+    /// FAR-LOOKS: the hardware fine/animal layer's group 3, cached by (structures, targets, occluded).
+    #[cfg(feature = "rtx")]
+    fine_hw_images: Option<((u64, u64, bool), wgpu::BindGroupLayout, wgpu::BindGroup)>,
     /// FINE-PLANTS-3: how many plants handing over the list (`plantHand`, FINE-PLANTS-6: in
     /// the core's `rcExtra`, `fine_sun::HAND_AT`) held last.
     hand_listed: u32,
@@ -1491,6 +1522,8 @@ impl Life {
             last_draws: LifeDraws::default(),
             plant_shade_drawn: false,
             hw_images: None,
+            #[cfg(feature = "rtx")]
+            fine_hw_images: None,
             hand_listed: 0,
             fine_none,
             fine_bound: None,
@@ -2096,6 +2129,7 @@ impl Life {
         layers: FigureLayers,
         hw: Option<PlantHw<'_>>,
         hybrid: Option<(&raster_sun::Receivers, &wgpu::Tlas)>,
+        fine_hw: Option<fine_hw_sun::FineHw<'_>>,
         figure_sun: super::FigureSun,
         indexed_plant_quads: bool,
         far_cover: Option<plant_far::FarSettings>,
@@ -2211,8 +2245,13 @@ impl Life {
         mark(encoder, 3);
         let mut shade_marked = false;
         let mut fine = self.fine.take().filter(|f| f.draws_any());
-        if let (Some(fine),Some((pipes,_))) = (&mut fine,hybrid) {
+        if let (Some(fine), Some((pipes, _))) = (&mut fine, hybrid) {
             fine.use_receiver_pipelines(&pipes.fine, &pipes.live);
+        } else {
+            #[cfg(feature = "rtx")]
+            if let (Some(fine), Some(fh)) = (&mut fine, &fine_hw) {
+                fine.use_receiver_pipelines(&fh.pipes.fine, &fh.pipes.live);
+            }
         }
         let FigureLayers { packed, laps: fig_laps, needs } = layers;
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
@@ -2527,6 +2566,28 @@ impl Life {
                 (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
                 (PLANT_TLAS, tlas.as_binding()),
             ]));
+            #[cfg(feature = "rtx")]
+            let fine_hw_group = if hybrid.is_none()
+                && let Some(fh) = &fine_hw
+            {
+                let key = (fh.epoch, self.serial, occluded);
+                if self.fine_hw_images.as_ref().is_none_or(|(k, l, _)| *k != key || *l != fh.pipes.images) {
+                    let g = group(gpu, "core fine hardware sun images", &fh.pipes.images, &[
+                        (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
+                        (29, wgpu::BindingResource::TextureView(core.depth)),
+                        (PLANT_TLAS, fh.tlas.as_binding()),
+                    ]);
+                    self.fine_hw_images = Some((key, fh.pipes.images.clone(), g));
+                }
+                self.fine_hw_images.as_ref().map(|(_, _, g)| g.clone())
+            } else {
+                None
+            };
+            #[cfg(not(feature = "rtx"))]
+            let fine_hw_group: Option<wgpu::BindGroup> = {
+                let _ = &fine_hw;
+                None
+            };
             let cubes = if hybrid.is_none() && figure_sun == super::FigureSun::PerCube {
                 let draws: Vec<_> = packed.core_draws().filter_map(|(tile, first, count, fig, b)| {
                     (count != 0 && [draw_a, draw_b][usize::from(b)]
@@ -2534,7 +2595,11 @@ impl Life {
                         && self.tile_laps(view, &fig_laps, packed.reach.get(tile as usize).copied()).next().is_some())
                         .then_some((tile, first, count))
                 }).collect();
-                record_cube_sun(gpu, encoder, &self.fig_cubes, &mut self.fig_cube_answers, world,
+                #[cfg(feature = "rtx")]
+                let cubes_hw = fine_hw.as_ref().map(|fh| (&fh.pipes.cubes_compute, &fh.pipes.cubes_compute_layout, fh.tlas));
+                #[cfg(not(feature = "rtx"))]
+                let cubes_hw = None;
+                record_cube_sun(gpu, encoder, &self.fig_cubes, cubes_hw, &mut self.fig_cube_answers, world,
                     &self.fig_data, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
                     packed.tiles.len(), draws.into_iter())
             } else {
@@ -2574,8 +2639,17 @@ impl Life {
                     } else if let Some(cubes) = &cubes {
                         (if counted { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
                     } else {
-                        (if counted { &self.fig_count_layer } else { &self.fig_layer },
-                            if occluded { &t.fig_images } else { &t.fig_images_core })
+                        #[cfg(feature = "rtx")]
+                        let hw_layer = fine_hw.as_ref().zip(fine_hw_group.as_ref()).map(|(fh, images)| {
+                            (if counted { &fh.pipes.figures_counted } else { &fh.pipes.figures }, images)
+                        });
+                        #[cfg(not(feature = "rtx"))]
+                        let hw_layer: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)> = None;
+                        match hw_layer {
+                            Some(pair) => pair,
+                            None => (if counted { &self.fig_count_layer } else { &self.fig_layer },
+                                if occluded { &t.fig_images } else { &t.fig_images_core }),
+                        }
                     };
                     if let Some(s) = stats {
                         s.begin_at(&mut pass, super::figure_why::stat_query(b, false));
@@ -2637,8 +2711,8 @@ impl Life {
                         written[super::figure_why::stat_query(b, true) as usize] = true;
                     }
                     if let Some(f) = fine.as_ref().filter(|_| why.draws_fine()) {
-                        // The hybrid sun's fine receivers take the terrain-ray images.
-                        let images = match hardware_images.as_ref() {
+                        // The hybrid or hardware-sun fine receivers take the terrain-ray images.
+                        let images = match hardware_images.as_ref().or(fine_hw_group.as_ref()) {
                             Some(images) => images,
                             None if occluded => &t.fig_images,
                             None => &t.fig_images_core,

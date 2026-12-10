@@ -33,7 +33,8 @@
 //! - `perch OUT`: stills `OUT/stills/<option>-close.png` (a perched bellwing at the closest
 //!   zoom), `-turn.png` (the same a quarter turn round), `-middle.png` (the perched bellwing
 //!   with the most perched neighbours, 12 voxels across), and `-under.png` / `-wall.png` when
-//!   one hangs under a roof or clings to a wall.
+//!   one hangs under a roof or clings to a wall (BELLWING-WALL: with `-wall-close.png` and
+//!   `-wall-turn.png`; with none clinging, one is put on a wall: [`place_on_wall`]).
 //! - `perch-world5 OUT --save DIR`: `<option>-world5.png`, perched bellwings in the saved
 //!   world, 7 voxels across.
 //! - `perch-film OUT`: `<option>.mkv` (lossless, real time, 960 x 720): the first bellwing
@@ -781,15 +782,79 @@ fn most_company<'a>(f: &Fixture, landed: &[(&'a Animal, [f32; 3], PerchKind)], r
     }).max_by_key(|x| x.2)
 }
 
-fn perch(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
-    let mut f = fixture(cfg, 1.0, WARM_S, run)?;
-    let ticks = record(&mut f, 2 * HZ as usize);
+/// BELLWING-WALL: with no bellwing clinging to a wall at tick `k`, one is put on one, so the
+/// wall pictures have a subject: a landed, grown body away from the seams, moved in every
+/// recorded tick onto a vine-covered side face away from the seams that the pictures' camera
+/// sees from in front and to one side and nothing hides, as the sim's own landing leaves a body
+/// (`flight::vine_contact`): perched on the face, its anchor in the air voxel in front (half a
+/// voxel off the face), its middle at the face's row, its heading kept. Said in the log.
+fn place_on_wall(f: &Fixture, ticks: &mut [Vec<Animal>], k: usize, run: &mut Run) {
+    use cubarium_voxel_fauna::{Perch, PerchAnchor};
+    use cubarium_voxel_flora::FaceDir;
+    if ticks[k].iter().any(|a| is_bellwing(a) && perch_kind(a) == Some(PerchKind::VineFace)) {
+        return;
+    }
+    let c = f.sim.world().config();
+    let v = c.voxel_m;
+    let Some(body) = ticks[k].iter().find(|a| is_bellwing(a) && perch_kind(a).is_some() && grown(f, a) && off_seam(f, anchor_at(f, a))) else {
+        run.note("wall: no landed bellwing to put on a wall");
+        return;
+    };
+    let (id, h) = (body.id, f.sim.fauna().config().founder(Founder::Bellwing).body_at(body.body).height_m);
+    let fl = f.sim.flora();
+    let fv = fl.view();
+    let at = |face: cubarium_voxel_flora::Face| {
+        let (dx, dz) = match face.dir {
+            FaceDir::PosX => (1.0, 0.0),
+            FaceDir::NegX => (-1.0, 0.0),
+            FaceDir::PosZ => (0.0, 1.0),
+            _ => (0.0, -1.0),
+        };
+        let base = ((f64::from(face.y) + 0.5) * v - 0.5 * h).max(f64::from(face.y) * v);
+        ([face.x as f32 + 0.5 + dx, (base / v) as f32, face.z as f32 + 0.5 + dz], (dx, dz))
+    };
+    let pick = fv.cover.iter().filter(|cf| cf.face.dir != FaceDir::Down && cf.leafiness > 0.3).find_map(|cf| {
+        let (p, (dx, dz)) = at(cf.face);
+        if !off_seam(f, p) || !clear_view(f, lifted(p), 5.0) || !clear_view_from(f, lifted(p), CLOSEST, YAW) {
+            return None;
+        }
+        // The camera's side of the face: in front of it, and off to one side.
+        let eye = CoreCamera::perspective(lifted(p), YAW, PITCH, free_cam::FOV_Y_DEG, 5.0).eye();
+        let (ex, ez) = (eye[0] - p[0], eye[2] - p[2]);
+        let facing = (ex * dx + ez * dz) / ex.hypot(ez).max(1e-6);
+        (0.3..0.95).contains(&facing).then_some((cf.face, p, facing))
+    });
+    let Some((face, p, facing)) = pick else {
+        run.note("wall: no covered face in view to put a bellwing on");
+        return;
+    };
+    for tick in ticks.iter_mut() {
+        if let Some(a) = tick.iter_mut().find(|a| a.id == id) {
+            a.mobility.mode = MobilityMode::Perched;
+            a.mobility.perch = Some(Perch { kind: PerchKind::VineFace, anchor: PerchAnchor::Vine(face) });
+            a.pose.x = f64::from(p[0]) * v;
+            a.pose.z = f64::from(p[2]) * v;
+            a.pose.y_m = f64::from(p[1]) * v;
+            // Resting, not feeding: an eating bellwing draws its feed pose, never its landed one.
+            a.state = cubarium_voxel_fauna::State::Resting;
+            a.founder_state.held.feed = 0.0;
+        }
+    }
+    run.note(format!("wall: no bellwing clings to a wall in this run; body {id} put on the covered face {face:?} (the camera {facing:.2} in front of it), anchor {p:?}"));
+}
+
+fn perch(cfg: &VoxelConfig, run: &mut Run, warm_s: f64) -> Result<()> {
+    let mut f = fixture(cfg, 1.0, warm_s, run)?;
+    let mut ticks = record(&mut f, 2 * HZ as usize);
     let k = ticks.len() - 1;
+    place_on_wall(&f, &mut ticks, k, run);
     let list = landed(&f, &ticks[k], run);
     // The hero: on top of something (a face or a crown), seen clear from both angles.
     let on_top = |kind: PerchKind| matches!(kind, PerchKind::Face | PerchKind::CrownTop);
     let seen = |p: [f32; 3]| clear_view_from(&f, lifted(p), CLOSEST, YAW) && clear_view_from(&f, lifted(p), CLOSEST, YAW + 90.0);
-    let hero = list.iter().find(|(_, p, kind)| on_top(*kind) && seen(*p)).or_else(|| list.iter().find(|(_, _, kind)| on_top(*kind))).context("no bellwing is landed on top of anything")?;
+    let hero = list.iter().find(|(_, p, kind)| on_top(*kind) && seen(*p)).or_else(|| list.iter().find(|(_, _, kind)| on_top(*kind)))
+        // With none on top (a sparse world), any landed body, so the wall stills still get made.
+        .or_else(|| list.first()).context("no bellwing is landed anywhere")?;
     run.note(format!("the hero (seen clear from both angles: {}):", seen(hero.1)));
     note_perch(&f, hero.0, hero.2, run);
     let crowd = most_company(&f, &list, 5.0, 12.0);
@@ -823,6 +888,11 @@ fn perch(cfg: &VoxelConfig, run: &mut Run) -> Result<()> {
         }
         for (extra, x) in &extra {
             t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &camera(lifted(x.1), 5.0, size), size, &dir.join(format!("{name}-{extra}.png")))?;
+            // BELLWING-WALL: the wall's body close, from the front and a quarter turn round.
+            if *extra == "wall" {
+                t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &turn(lifted(x.1), YAW), size, &dir.join(format!("{name}-wall-close.png")))?;
+                t = still(&mut sink, &f, &ticks, &mut last, film0, k, t, &turn(lifted(x.1), YAW + 90.0), size, &dir.join(format!("{name}-wall-turn.png")))?;
+            }
         }
     }
     Ok(())
@@ -1164,7 +1234,7 @@ fn main() -> Result<()> {
         "film" => film(&cfg, &mut run, gain, false)?,
         "world5" => world5(&cfg, &mut run, Path::new(&flag("--save").context("world5 needs --save DIR")?), false)?,
         "sips" => sips(&cfg, &mut run, flag("--warm").map_or(Ok(600.0), |s| s.parse())?, flag("--seconds").map_or(Ok(300.0), |s| s.parse())?)?,
-        "perch" => perch(&cfg, &mut run)?,
+        "perch" => perch(&cfg, &mut run, flag("--warm").map_or(Ok(WARM_S), |s| s.parse())?)?,
         "perch-world5" => perch_world5(&cfg, &mut run, Path::new(&flag("--save").context("perch-world5 needs --save DIR")?))?,
         "perch-film" => perch_film(&cfg, &mut run)?,
         "probe" => probe(&cfg, &mut run, flag("--seconds").map_or(Ok(80.0), |s| s.parse())?, flag("--every").map_or(Ok(1.0), |s| s.parse())?)?,

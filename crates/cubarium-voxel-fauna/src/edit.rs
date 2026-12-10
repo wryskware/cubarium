@@ -544,12 +544,16 @@ impl crate::live::Cx<'_> {
         // BONDS-FOUNDERS: a lineage with a founder age band (the Veilhound) is already a young
         // adult in that band, so the band stands.
         let young = (spec.age == ArrivalAge::Young && body >= phys.core.birth_body && phys.pack.is_none()).then(|| {
-            crate::draw_young_lifespan_ticks(&self.config.life, phys.core.lifespan_median_s, id, crate::lifespan_salt(stance.site, self.tick))
+            crate::ArrivalLife {
+                age_ticks: crate::young_adult_age_ticks(&self.config.life, phys.core.lifespan_median_s),
+                lifespan_ticks: crate::draw_young_lifespan_ticks(&self.config.life, phys.core.lifespan_median_s, id, crate::lifespan_salt(stance.site, self.tick)),
+            }
         });
         let i = self.index_of(id).expect("just placed");
         let a = &mut self.animals[i];
-        if let Some(lifespan) = young {
-            a.lifespan_ticks = lifespan;
+        if let Some(life) = young {
+            a.lifespan_ticks = life.lifespan_ticks;
+            a.arrival_age_ticks = life.age_ticks;
         }
         a.pose = stance.pose;
         a.mobility.mode = stance.mode;

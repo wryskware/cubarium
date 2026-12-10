@@ -47,6 +47,11 @@ art/gen/runs/bird-candidates-2026-12-04/ (untracked; working copies /build/scrat
   cobalt; bellwing-blush-sheet.png, blush_bellwing.py).
 - Ask: siphon built 8 cm vs the picture's 5.8. The in-game bellwing model and sim body were NOT changed then.
 - The 256-voxel model limit is face packing (crates/cubarium-gpu/src/fine.rs:49), raisable.
+- In-game bellwing look, Wrysk 2026-12-08 on /build/scratch/BELLWING-LOOK/bellwing-sheet.png: "everything in the
+  picture looks fine to me". Kept as is: the vane film colours (grey-beige at half magenta, mint at full), the
+  salmon 50:50 mix, the close-zoom vane pose, the 23 cm drawn size and the 0.4 s beat.
+- Wall perch, Wrysk 2026-12-08: a bellwing landed on a wall turns its bell so the lip rests against the wall,
+  "like a moth on a tree trunk" (today it stays upright, side-on). Being built on branch bellwing-wall.
 - Sip distance, Wrysk 2026-12-08: leave it (0.4-0.7 m off the plant's root) and accept the size clash with block
   flowers until flowers get detailed models; then the bellwing should sip at the flower itself.
 
@@ -69,6 +74,14 @@ planned: gravel and sand as kinds of ground between rock and soil.
 Wrysk 2026-12-08, spread: clumps. Founders are placed in small groups and most spread is by runners, so a world
 shows a few tight cushions on rock ledges, not lone plants dotted about. (Branch rock-trial: runners are half
 the spread today, a placeholder; founders are single.)
+Wrysk 2026-12-08, founder shade: fixed for every ground cover, so new worlds start with the founders each plant
+asks for (turf asked 242 and got 92 on the trial); the starting balance of every new world shifts. Being built
+with the clumps on branch stonecushion-2. Both merged 9302ae962.
+Wrysk 2026-12-08, the stonecushion's niche: it stalled at 29 stands because turf takes the thin soil on rock
+ledges. Answer: "B ... makes more sense. ... turf should not be able to grow without like close to a voxel of
+soil." So turf struggles on thin soil (browns off and thins there in dry spells) and the stonecushion wins its
+niche; the ecology rebalance tunes it. In this sim "thin" is the share of soil cells in a plant's root box (a
+crack or pocket in rock), not depth: one voxel of soil is already 25 cm.
 
 ## Set aside by the balance thread (agent's own list, not Wrysk-parked)
 Loftstrider pair; bellwing boom (who eats them?); recruitment run; independent tests for the pyramid tool

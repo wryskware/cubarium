@@ -34,7 +34,9 @@
 //                        front, sRGB-encoded, pack4x8unorm, in the low three bytes), else 0;
 //                        its high byte 255 where the walk passed bricks holding water and the
 //                        water is drawn, and (the water layer's, on either primary) where the
-//                        pixel met water, whose emitter light is then the light through it
+//                        pixel met water, whose emitter light is then the light through it;
+//                        GLOW-HAZE: bit 31 is that wet flag, and the byte's other bits a fine
+//                        plant's glow strength (`rcHazeOf`; 0 dry and 255 wet are strength 1)
 // The water layer (WATER-RASTER, `rcore_water_pass.wgsl`) then puts today's water over the
 // final colour from the water's rastered surfaces, after the life passes, and writes where
 // the ray met water (r32float, view depth to the water's surface: today's walk's depth there;
@@ -372,6 +374,28 @@ fn rcSrgb(c: vec3<f32>) -> vec3<f32> {
 }
 fn rcLinear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
+}
+
+// GLOW-HAZE: the surface word's high byte (`w`). Bit 7 is the wet flag; the other seven are a
+// glow strength code `c`: the bloom takes the pixel's emitter light times 1 + c / 16 (a fine
+// plant's `render.fine.plant_glow_haze`; every other emitter 1). The byte is stored inverted
+// when wet, so strength 1 is today's byte: 0 dry, 255 wet.
+const RC_HAZE_STEPS = 16.0;
+fn rcWet(w: u32) -> bool {
+    return (w >> 31u) != 0u;
+}
+// The glow strength word `w` carries (1 for every emitter but a fine plant with its own).
+fn rcHazeOf(w: u32) -> f32 {
+    let b = (w >> 24u) ^ select(0u, 255u, rcWet(w));
+    return 1.0 + f32(b & 127u) / RC_HAZE_STEPS;
+}
+// The high byte (in place) a dry word carries glow strength `s` in (0 for 1).
+fn rcHazeBits(s: f32) -> u32 {
+    return u32(clamp(round((s - 1.0) * RC_HAZE_STEPS), 0.0, 127.0)) << 24u;
+}
+// Word `w` marked wet, its glow strength kept.
+fn rcSetWet(w: u32) -> u32 {
+    return select(w ^ 0xFF000000u, w, rcWet(w));
 }
 
 // What an emitter drawn `drawn` behind haze `h` sends the bloom (`emitterTrans`).

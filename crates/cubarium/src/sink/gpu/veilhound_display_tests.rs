@@ -60,7 +60,7 @@ fn the_fine_animal_reads_the_views_display() {
 fn a_still_veilhound_at_its_display_plays_the_entrys_display_clip_and_an_entry_without_one_does_not() {
     let real = FineRig::veilhound();
     let dir = crate::manifest_dir().join("../..").join(&real.dir);
-    let with = FineRig { dir, old_dir: std::path::PathBuf::new(), ..real };
+    let with = FineRig { dir, age_stages: Vec::new(), ..real };
     assert!(!with.display_clip.is_empty(), "fixture: the Veilhound's entry names a display clip");
     let without = FineRig {
         display_clip: String::new(),
@@ -74,9 +74,9 @@ fn a_still_veilhound_at_its_display_plays_the_entrys_display_clip_and_an_entry_w
             offset: l.offset,
             driver: PoseDriver::with_clips(&l.rig, UNIT, [None, None], &l.clips),
             tints: None,
-            old: None,
+            stages: Vec::new(),
             upright_intents: l.upright_intents.clone(),
-            perched: None,
+            perched: None, body: None,
         }];
         let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.05, speed_smooth_s: 0.05 };
         let body = |id: u64, displaying: bool| FineAnimal { displaying, ..FineAnimal::plain(id, Founder::Chorister, false) };

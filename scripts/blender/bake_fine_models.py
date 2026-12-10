@@ -77,7 +77,7 @@ WORLD_VOX = 0.125
 # The fine grid per model: 125 mm divided by this.
 PER_WORLD = {"frondgrazer": 32, "bloomcrown": 16}
 # FINE-PLANTS: the plants `--plants` bakes, and their grid (125 mm divided by this).
-PLANTS = ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap"]
+PLANTS = ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap", "lanternberry"]
 PLANT_PER_WORLD = 16
 STEP = B.arg("--step")
 
@@ -199,7 +199,7 @@ def voxelize_parts(objs, vox, role_of):
         vs = [v.co.copy() for v in me.vertices]
         if not vs:
             continue
-        bvh = B.BakeBVH(vs, me)
+        bvh = B.BakeBVH(vs, me, me.get("closed_plant_solid", False))
         lo = B.Vector(min(v[k] for v in vs) for k in range(3))
         hi = B.Vector(max(v[k] for v in vs) for k in range(3))
         (accents if role == "accent" else parts).append((bvh, lo, hi, mat))
@@ -217,10 +217,7 @@ def voxelize_parts(objs, vox, role_of):
                     c = B.Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
                     if any(c[a] < plo[a] - half or c[a] > phi[a] + half for a in range(3)):
                         continue
-                    loc, nor, _, dist = bvh.find_nearest(c)
-                    if loc is None:
-                        continue
-                    d = -1.0 if (c - loc).dot(nor) < 0 else dist
+                    d = bvh.occupancy_distance(c)
                     if d > half:
                         continue
                     key = (i, j, k)
@@ -234,8 +231,7 @@ def voxelize_parts(objs, vox, role_of):
             for j in range(math.floor(plo[1] / vox), math.ceil(phi[1] / vox)):
                 for k in range(max(0, math.floor(plo[2] / vox)), math.ceil(phi[2] / vox)):
                     c = B.Vector(((i + 0.5) * vox, (j + 0.5) * vox, (k + 0.5) * vox))
-                    loc, nor, _, _ = bvh.find_nearest(c)
-                    if loc is not None and (c - loc).dot(nor) < 0:
+                    if bvh.occupancy_distance(c) < 0:
                         inside.append((i, j, k))
         if not inside:
             mid = (plo + phi) / 2
@@ -277,6 +273,10 @@ def bake_plant_fine(sp):
     vox = WORLD_VOX / per
     roles = dict(B.PLANT_ROLE)
     roles.update(B.PLANT_ROLE_BY_SPECIES.get(name, {}))
+    if name == "lanternberry":
+        # At 1/16 scale the purple corolla's painted seams resolve as their
+        # usual magenta accent. The coarse bake keeps only the warm mouth.
+        roles["magenta"] = B.PLANT_ROLE["magenta"]
 
     def role_of(mat):
         return roles.get(mat, "foliage")

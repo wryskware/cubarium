@@ -242,3 +242,18 @@ impl<'a> Clearance<'a> {
 fn at(o: [f32; 3], d: [f32; 3], t: f32) -> [f32; 3] {
     [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]
 }
+
+/// DRONE-FEEL (Wrysk 2026-12-09): the eye at `eye`'s height above the top face of the first
+/// terrain cell under it in its own column, voxels (never under 0). The scan starts at the
+/// eye's level, held under `top` (the map's height, or the slicer's visible top: a hidden level
+/// is not ground), and goes down to level 0. With no terrain, or no solid cell in the column,
+/// it is the height above the world's floor (level 0's bottom face).
+pub fn height_above(terrain: Option<&dyn EyeTerrain>, eye: [f32; 3], top: i32) -> f32 {
+    if !eye.iter().all(|v| v.is_finite()) {
+        return 0.0;
+    }
+    let (x, z) = (eye[0].floor() as i32, eye[2].floor() as i32);
+    let start = (eye[1].floor() as i32).min(top - 1);
+    let ground = terrain.and_then(|t| (0..=start).rev().find(|&y| t.any_solid([x, y, z], [x, y, z])));
+    (eye[1] - ground.map_or(0.0, |y| y as f32 + 1.0)).max(0.0)
+}
