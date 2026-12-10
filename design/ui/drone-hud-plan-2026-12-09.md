@@ -213,6 +213,7 @@ What it needs that does not exist: a camera path player for the drone view; the 
 read-out and some notion of a species being known; colonists placed for the scene with an arguing pose or clip;
 a way to skip.
 
-Open: an earlier leaning (2026-10-22, `design/colony.md`) has the AI arrive first and alone, with the colonists
-summoned later. This opening has the humans on the ground from the first minute. Which start it belongs to is
-asked next.
+Open: colonists cannot come in on a fresh world; they are summoned once it has grown (`design/colony.md`,
+"Arrival and population"), and an earlier leaning has the AI there first, observing
+(`design/colony-orders-brainstorm-2026-10-22.md`). This opening has the humans on the ground from its first
+minute. Which start it belongs to is asked next.
