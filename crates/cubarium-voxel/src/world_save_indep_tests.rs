@@ -183,7 +183,7 @@ fn busy_weather() -> Weather {
 
 /// A spell machine's state away from the default, every field distinct.
 fn busy_spell() -> Spell {
-    Spell { kind: SpellKind::StormFront, start_tick: 4_000, end_tick: 4_300, hard_from: 4_100, hard_to: 4_200, drawn: 7, rate_r0: 1.25, sky_in_m3: Some(2.5) }
+    Spell { kind: SpellKind::StormFront, start_tick: 4_000, end_tick: 4_300, hard_from: 4_100, hard_to: 4_200, drawn: 7, rate_r0: 1.25, sky_in_m3: Some(2.5), fair_scale: 0.75 }
 }
 
 /// Every ledger term set, distinct. A struct literal: a new term must be given a value.

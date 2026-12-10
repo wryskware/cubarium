@@ -880,9 +880,10 @@ pub struct Climate {
     ///
     /// A spell is a rainy day with probability `spell_rainy_share` times the season's rain
     /// multiplier ([`Climate::season_rain_scale`]), else a storm front. A fair stretch is
-    /// `spell_fair_min_h..spell_fair_max_h` game hours divided by the natural rain's multiplier
-    /// ([`Climate::rain_scale`]: the season and the day-scale trend), so a dry season draws long
-    /// fair stretches and few rainy days. Between spells the shower's own hazard still draws a
+    /// `spell_fair_min_h..spell_fair_max_h` wet-season game hours, run at the natural rain's
+    /// multiplier ([`Climate::rain_scale`]: the season and the day-scale trend) as it changes, so
+    /// a dry season brings long fair stretches and few rainy days, and the rain's return ends
+    /// one soon after. Between spells the shower's own hazard still draws a
     /// brief convective shower; the downpour's natural draw is the storm front's now. Every draw
     /// is uniform in its range. A game hour is a 24th of [`DayClock::day_s`] (30 s on the
     /// 12-minute day), not scaled by the weather speed. `spells = false`: WEATHER-TIMING's
@@ -1820,6 +1821,11 @@ pub struct Spell {
     /// metres: the next tick's difference is the sky's inflow, which a rainy day rains on top
     /// of its share of the store. `None` before the machine has seen a tick.
     pub sky_in_m3: Option<f64>,
+    /// A fair stretch: the natural rain's multiplier ([`Climate::rain_scale`]) its `end_tick`
+    /// was last timed at. The stretch is owed in wet-season hours, so as the multiplier
+    /// changes its end is re-timed ([`fair_follow`]): a stretch drawn in a dry season ends soon
+    /// after the rain returns. Zero: not re-timed.
+    pub fair_scale: f64,
 }
 
 impl Spell {
@@ -2430,6 +2436,9 @@ fn spell_machine(w: &mut World, c: &Climate, rh: f64, a: f64, f: f64, draw_ticks
         // A spell whose event was taken away (a save, a command): fair from here.
         fair_from(w, c, tick);
     }
+    if tick % draw_ticks == 0 {
+        fair_follow(w, c);
+    }
     // The fair stretch is over: the next spell starts once the sky holds its rain.
     let plan = (tick >= w.weather.spell.end_tick).then(|| plan_spell(w, c));
     if let Some(plan) = plan
@@ -2465,7 +2474,26 @@ fn fair_from(w: &mut World, c: &Climate, from: u64) {
         drawn: n + 1,
         rate_r0: 0.0,
         sky_in_m3: w.weather.spell.sky_in_m3,
+        fair_scale: scale,
     };
+}
+
+/// Re-time the running fair stretch at the natural rain's multiplier now: what is left of it
+/// is owed in wet-season hours (the left ticks times the multiplier it was last timed at), and
+/// runs at today's multiplier. A dry season stretches it; the rain's return shortens it.
+fn fair_follow(w: &mut World, c: &Climate) {
+    let tick = w.tick;
+    let s = w.weather.spell;
+    if s.kind != SpellKind::Fair || tick >= s.end_tick || !(s.fair_scale > 0.0) {
+        return;
+    }
+    let scale = c.rain_scale(&w.config.day, w.config.seed, tick).max(1e-3);
+    if scale == s.fair_scale {
+        return;
+    }
+    let left = (s.end_tick - tick) as f64 * s.fair_scale / scale;
+    w.weather.spell.end_tick = tick.saturating_add(left.min(1e15).round() as u64);
+    w.weather.spell.fair_scale = scale;
 }
 
 /// The next spell as drawn: its kind and mode, and its build-up, hard (or steady) rain and
@@ -2530,7 +2558,7 @@ fn start_spell(w: &mut World, c: &Climate, plan: SpellPlan) {
     let end_tick = at(plan.build_h + plan.rain_h + plan.clear_h).max(hard_to);
     let drawn = w.weather.spell.drawn + 1;
     let sky_in_m3 = w.weather.spell.sky_in_m3;
-    w.weather.spell = Spell { kind: plan.kind, start_tick: tick, end_tick, hard_from, hard_to, drawn, rate_r0: 0.0, sky_in_m3 };
+    w.weather.spell = Spell { kind: plan.kind, start_tick: tick, end_tick, hard_from, hard_to, drawn, rate_r0: 0.0, sky_in_m3, fair_scale: 0.0 };
     start(w, c, plan.mode, Cause::Spell);
 }
 
