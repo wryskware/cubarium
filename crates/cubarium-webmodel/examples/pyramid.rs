@@ -73,10 +73,13 @@ struct Lineage {
     young_cost: f64,
     food_yield: f64,
     swallowed: f64,
-    /// Where `swallowed` came from: `measured` (the census's `ate_*` columns over the window,
-    /// per living body) or `estimate` (spend and young over yield).
+    /// Where `swallowed` came from: always `estimate` (spend and young over yield). What a
+    /// lineage needs is what its body costs, not what it managed to eat: a starving lineage
+    /// must not read as needing less. The measured intake is `ate`, printed beside it.
     swallowed_basis: &'static str,
-    swallowed_estimate: f64,
+    /// CENSUS-PLUS: the census's measured intake of the main food per living body (all ages) a
+    /// year (`ate_*` over the window), where it has one.
+    ate: Option<f64>,
     removal: f64,
     spill: f64,
     per_event: f64,
@@ -208,10 +211,8 @@ fn main() {
             .and_then(|(_, c)| c.ate_per_body_s[f.index()])
             .map(|per_s| per_s[food.index()] * year_s)
             .filter(|y| *y > 0.0);
-        let (swallowed, swallowed_basis) = match measured {
-            Some(y) => (y, "measured"),
-            None => (swallowed_estimate, "estimate"),
-        };
+        // The need stays the body's cost; the measured intake is shown beside it (`ate`).
+        let (swallowed, swallowed_basis) = (swallowed_estimate, "estimate");
         let spill = if level == Level::Hunter { 0.0 } else { ph.bite_spill_fraction };
         let removal = py::removal_need(swallowed, spill);
         let first_breed_h = first_breed_hours(&audit, f, food);
@@ -249,7 +250,7 @@ fn main() {
             food_yield,
             swallowed,
             swallowed_basis,
-            swallowed_estimate,
+            ate: measured,
             removal,
             spill,
             per_event,
@@ -264,17 +265,18 @@ fn main() {
     }
 
     println!("\n## 2. Each lineage, per adult body per year ({year_h:.1} h)");
-    println!("spend = upkeep + movement (measured from vitals where given, else config at the awake share and effort {effort}); young = greatest young per adult a year (litters x young, one breeder per pack); need.est = (spend + young x birth package) / yield; need = the census's measured intake of the main food per living body (all ages) a year where it has one (basis m), else need.est (basis e); take = need / (1 - bite spill). carcass = body_max + {carcass_reserve} x reserve cap. found: the census's arrivals on a census of this world, else the config's founding (basis in the last column).");
+    println!("spend = upkeep + movement (measured from vitals where given, else config at the awake share and effort {effort}); young = greatest young per adult a year (litters x young, one breeder per pack); need = (spend + young x birth package) / yield; ate = the census's measured intake of the main food per living body (all ages) a year, and ate as a share of need; take = need / (1 - bite spill). carcass = body_max + {carcass_reserve} x reserve cap. found: the census's arrivals on a census of this world, else the config's founding (basis in the last column).");
     println!(
         "  {:<15} {:>7} {:>7} {:>6} {:>9} {:>9} {:>6} {:>8} {:>10} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6}  {}",
-        "lineage", "body", "carcass", "awake", "spend.cfg", "spend.mes", "yield", "need.est", "need", "take", "young/a", "n/ev", "preg.h", "int.h", "1st.h", "life.h", "found", "founding"
+        "lineage", "body", "carcass", "awake", "spend.cfg", "spend.mes", "yield", "need", "ate", "take", "young/a", "n/ev", "preg.h", "int.h", "1st.h", "life.h", "found", "founding"
     );
     for l in &rows {
         println!(
-            "  {:<15} {:>7.3} {:>7.3} {:>4.2}{} {:>9.3} {:>9} {:>6.2} {:>8.3} {:>8.3} {} {:>8.3} {:>8.2} {:>6.0} {:>6.2} {:>6.2} {:>6} {:>7.1} {:>6.0}  {} ({} {})",
+            "  {:<15} {:>7.3} {:>7.3} {:>4.2}{} {:>9.3} {:>9} {:>6.2} {:>8.3} {:>8} {} {:>8.3} {:>8.2} {:>6.0} {:>6.2} {:>6.2} {:>6} {:>7.1} {:>6.0}  {} ({} {})",
             display_founder(l.f), l.body_max, l.carcass, l.awake, if l.awake_basis == "measured" { "m" } else { "d" },
-            l.spend_config, l.spend_measured.map_or("-".into(), |s| format!("{s:.3}")), l.food_yield, l.swallowed_estimate,
-            l.swallowed, if l.swallowed_basis == "measured" { "m" } else { "e" }, l.removal,
+            l.spend_config, l.spend_measured.map_or("-".into(), |s| format!("{s:.3}")), l.food_yield, l.swallowed,
+            l.ate.map_or("-".into(), |a| format!("{a:.3}")),
+            l.ate.map_or("    ".into(), |a| format!("{:>3.0}%", 100.0 * a / l.swallowed.max(1e-12))), l.removal,
             l.young, l.per_event, l.pregnancy_h, l.interval_h,
             l.first_breed_h.map_or("-".into(), |h| format!("{h:.1}")), l.life_h, l.founding, l.founding_note,
             Level::name(l.level), if l.spill > 0.0 { format!("spill {:.2}", l.spill) } else { String::new() }
