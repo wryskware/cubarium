@@ -175,8 +175,10 @@ func line_text() -> String:
 	return (bar.get_node("Margin/Lines/Drone") as Label).text
 
 
-## The chase camera's boom, voxels (free_cam.rs CHASE_BACK 12, CHASE_UP 3.2).
-const BOOM := 12.42
+## The chase camera's boom (free_cam.rs CHASE_BACK 12 back along the look, CHASE_UP 3.2 up),
+## voxels, for camera `c`'s look.
+func boom(c: Dictionary) -> float:
+	return (look(c) * -12.0 + Vector3(0.0, 3.2, 0.0)).length()
 
 
 ## Frames the drawn eye was found inside the terrain's clearance while `code` was held for
@@ -409,7 +411,7 @@ func run() -> void:
 	var at1: Vector3 = t1.get("drone_at", Vector3.ZERO)
 	var behind: Vector3 = at1 - eye(t1, true)
 	check(at1.distance_to(eye(t1)) < 0.5, "the drone is where the first-person eye is (%s vs %s)" % [at1, eye(t1)])
-	check(behind.length() > 1.0 and behind.length() < BOOM + 0.1, "the camera is behind the drone, within its boom (%.2f voxels)" % behind.length())
+	check(behind.length() > 1.0 and behind.length() < boom(t1) + 0.05, "the camera is behind the drone, within its boom (%.2f voxels)" % behind.length())
 	check(behind.normalized().dot(look(t1)) > 0.5, "looking toward it (dot %.2f)" % behind.normalized().dot(look(t1)))
 	check(bool(t1.get("drawn_clear", false)), "the camera is clear of the terrain")
 	await process_frame
@@ -425,7 +427,7 @@ func run() -> void:
 	check(at2.distance_to(at1) > 3.0, "W flies the drone (%.1f voxels)" % at2.distance_to(at1))
 	check((at2 - at1).normalized().dot(look(t1)) > 0.7, "along the look")
 	check(at2.distance_to(eye(t2)) < 0.5, "it stays where the eye is")
-	check((at2 - eye(t2, true)).length() < BOOM + 0.1, "the camera came along (%.2f behind)" % (at2 - eye(t2, true)).length())
+	check((at2 - eye(t2, true)).length() < boom(t2) + 0.05, "the camera came along (%.2f behind)" % (at2 - eye(t2, true)).length())
 	save("i-third-flown")
 	# Down to the ground and back along it: the camera behind never ends in the terrain.
 	var down: Vector2i = await clear_while(KEY_CTRL, 1.5)

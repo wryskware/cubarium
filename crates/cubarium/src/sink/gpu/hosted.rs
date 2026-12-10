@@ -3518,6 +3518,7 @@ impl Hosted {
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
         cfg.render.fine.plants_dir = rooted(&cfg.render.fine.plants_dir);
+        cfg.render.fine.drone_dir = rooted(&cfg.render.fine.drone_dir);
         // SHREDDER-APP: the old form read into the frondgrazer's entry, then every rig rooted.
         cfg.render.fine.rigs = cfg.render.fine.rig_entries();
         cfg.render.fine.rig_dir = None;

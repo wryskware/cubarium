@@ -24,7 +24,7 @@ use cubarium_gpu::fine::{Colour, Model, word_voxel};
 use cubarium_gpu::frig::Rig;
 use cubarium_gpu::palette::srgb_linear;
 
-/// The installed rig (relative to the checkout's root, as the animals' rigs are).
+/// The installed rig, relative to the checkout's root (`render.fine.drone_dir`'s default).
 pub const DIR: &str = "assets/fine-rigs/drone";
 /// Fine voxels a world voxel at the finest level, and the levels of its chain (the art
 /// tool's: 7.8125 mm down to the world voxel).

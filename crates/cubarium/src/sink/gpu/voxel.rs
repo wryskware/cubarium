@@ -1591,7 +1591,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             // DRONE-THIRD: the drone's chain after the animals' (drawn only in the drone's
             // third-person view); a missing one leaves that view without it, said once.
-            self.drone = match crate::voxel::drone::load(std::path::Path::new(crate::voxel::drone::DIR), unit_m) {
+            self.drone = match crate::voxel::drone::load(&self.fine_config.drone_dir, unit_m) {
                 Ok(d) => {
                     models.push(d.model);
                     Some(FineDrone { model: models.len() - 1, rig: d.rig, face: d.face })
