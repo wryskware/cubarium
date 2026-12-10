@@ -93,7 +93,7 @@ static func same(a: Dictionary, b: Dictionary, voxels: float, degrees: float, sh
 
 func idle() -> bool:
 	return main.busy() == "" and not main.overlay_open() and view.frame_free and main.pending_save.is_empty() \
-		and main.pending_autosave == ""
+		and main.pending_autosave == "" and not main.loading.visible and view.input_enabled
 
 
 ## Load slot `name` and return the asked and drawn cameras when the new world's first frame is
@@ -101,11 +101,12 @@ func idle() -> bool:
 func load_first(name: String) -> Dictionary:
 	var before: int = session.status().generation
 	main.load_slot(name)
+	# Filled in place: a lambda's own copy of a local would not reach here.
 	var seen := {}
 	var shown := func():
 		var g: int = session.status().generation
 		if g > before and view.frame_generation == g and view.frame_free:
-			seen = {"asked": asked(), "drawn": drawn(), "drone": view.renderer.free_drone()}
+			seen.merge({"asked": asked(), "drawn": drawn(), "drone": view.renderer.free_drone()})
 			return true
 		return false
 	if not await until(shown, 60.0):
@@ -187,6 +188,8 @@ func run() -> void:
 	check(same(SaveCamera.read(left_autosave), elsewhere, 1e-3, 1e-3, 1e-5), "the autosave made on leaving keeps the camera as it was left")
 
 	# Home still frames the world.
+	# (The view takes keys again a frame after the loading screen goes: `idle` waits for it.)
+	await until(idle, 10.0)
 	tap(KEY_HOME)
 	await settle()
 	var framed := asked()
