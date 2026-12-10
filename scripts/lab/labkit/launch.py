@@ -128,14 +128,20 @@ class LaunchError(RuntimeError):
 class PollResult(dict):
     """Launcher.poll's {unit: (rc dict or None, alive bool)}, plus `released`: {unit: raw text of
     the unit's RELEASE_FILE} for each unit whose lab dir has one (hosts.py header), `boot`: the
-    host's boot id at the poll (None if unread), and `pids`: {unit: pid.json dict} for each unit
-    without an rc.json (its `boot_id` is the boot the task ran in)."""
+    host's boot id at the poll (None if unread), `pids`: {unit: pid.json dict} for each unit
+    without an rc.json (its `boot_id` is the boot the task ran in), and for a running unit
+    `cpu`: {unit: (CPU seconds so far, seconds since taskwrap measured them)} from its cpu.json
+    (taskwrap.py CPU_FILE; the age is by the host's own clock), and `waits`: {unit: the dict
+    snaprun.py wrote to its wait.json} while its wrapper waits for something (a shared target)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.released = {}
         self.boot = None
         self.pids = {}
+        self.cpu = {}
+        self.waits = {}
+        self.now = None   # the host's clock (epoch seconds) at the poll
 
 
 class Launcher:
@@ -155,6 +161,7 @@ class Launcher:
         # that was dead at the check has its rc.json by the time we look. Checking rc.json
         # first raced a task ending between the two checks into a false "gone without rc.json".
         lines = [f'echo "- BOOT $({self.BOOT_ID})"',
+                 'echo "- NOW $(date +%s)"',
                  "for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
                  f"  a=$({self.alive_check('$u', '$d')})",
@@ -164,6 +171,9 @@ class Launcher:
                  '  if [ -f "$d/pid.json" ]; then echo "$u PID $(tr -d "\\n" < "$d/pid.json")"; fi',
                  # hosts.RELEASE_FILE: a running batch's given-back instances (hosts.py header)
                  '  if [ -f "$d/released.json" ]; then echo "$u REL $(tr -d "\\n" < "$d/released.json")"; fi',
+                 # taskwrap.py CPU_FILE and WAIT_FILE: the task's CPU so far, what its wrapper waits for
+                 '  if [ -f "$d/cpu.json" ]; then echo "$u CPU $(tr -d "\\n" < "$d/cpu.json")"; fi',
+                 '  if [ -f "$d/wait.json" ]; then echo "$u WAIT $(tr -d "\\n" < "$d/wait.json")"; fi',
                  "done"]
         done = self.transport.run("\n".join(lines) + "\n", timeout=60)
         if done.returncode:
@@ -174,6 +184,22 @@ class Launcher:
             word, _, payload = rest.partition(" ")
             if unit == "-" and word == "BOOT":
                 result.boot = payload.strip() or None
+            elif unit == "-" and word == "NOW":
+                try:
+                    result.now = float(payload)
+                except ValueError:
+                    pass
+            elif word in ("CPU", "WAIT"):
+                try:
+                    data = json.loads(payload)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if word == "WAIT":
+                    result.waits[unit] = data
+                elif isinstance(data.get("cpu_s"), (int, float)) and isinstance(data.get("at"), (int, float)):
+                    result.cpu[unit] = (float(data["cpu_s"]), data["at"])
             elif word == "PID":
                 try:
                     result.pids[unit] = json.loads(payload)
@@ -191,6 +217,10 @@ class Launcher:
                     result[unit] = (None, True)
             elif word != "UNKNOWN":
                 result[unit] = (None, word == "ALIVE")
+        # CPU readings as (seconds, age): the host's clock against the host's clock, so skew between
+        # hosts does not matter; with no clock read they are unknown.
+        result.cpu = ({unit: (cpu_s, max(0.0, result.now - at)) for unit, (cpu_s, at) in result.cpu.items()}
+                      if result.now is not None else {})
         return result
 
 
