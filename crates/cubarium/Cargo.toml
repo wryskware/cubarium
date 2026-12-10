@@ -66,6 +66,9 @@ required-features = ["rtx"]
 name = "drone_capture"
 
 [[example]]
+name = "drone_face_capture"
+
+[[example]]
 name = "warm_exit_probe"
 required-features = ["rtx"]
 

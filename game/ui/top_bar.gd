@@ -71,7 +71,6 @@ func _ready() -> void:
 		var b := _add_button(Words.TOP_BAR["speed"].format({"x": _num(x)}))
 		b.pressed.connect(set_speed.bind(x))
 	(_row().get_node("Paused") as Label).text = Words.TOP_BAR["paused"]
-	($Margin/Lines/Drone as Label).text = Words.TOP_BAR["drone"]
 	_sync_status()
 	_sync_drone()
 
@@ -199,6 +198,9 @@ func _sync_status() -> void:
 func _sync_drone() -> void:
 	var line: Label = $Margin/Lines/Drone
 	line.visible = view != null and is_instance_valid(view) and view.get("drone") == true
+	# DRONE-THIRD: the line names the view, first or third person.
+	var third: bool = line.visible and view.get("drone_third") == true
+	line.text = Words.TOP_BAR["drone"].format({"view": Words.TOP_BAR["drone_third" if third else "drone_first"]})
 
 
 ## The clock, and with Full weather on the second line.

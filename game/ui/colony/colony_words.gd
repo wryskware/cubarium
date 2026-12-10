@@ -231,7 +231,10 @@ const TOP_BAR := {
 	"sky": "Cloud {cloud} % · fog {fog} %",
 	"front": "Cold front −{c} °C",
 	# DRONE-FEEL: the line under the top bar's row while the camera flies as a drone.
-	"drone": "Drone camera · V or Home to leave",
+	# DRONE-THIRD: {view} is the view now, one of the two below; C switches them.
+	"drone": "Drone camera · {view} · C to switch · V or Home to leave",
+	"drone_first": "first person",
+	"drone_third": "third person",
 }
 const HUD := {
 	"brush": "Brush",

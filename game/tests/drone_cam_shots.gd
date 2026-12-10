@@ -4,7 +4,10 @@ extends SceneTree
 ## drag (the eye must stay put, asked and drawn), flies forward with W, sets the speed with the
 ## wheel, and saves a picture at each step. DRONE-FEEL (Wrysk 2026-12-09): the flight eases in
 ## and ramps up with a held key, flies faster higher above the ground, a left drag no longer pans
-## it, and the top bar shows a Drone line while it flies.
+## it, and the top bar shows a Drone line while it flies. DRONE-THIRD (Wrysk, card 20261209-s5pmk):
+## C switches to the drone seen from behind and back; the drone is drawn only then, flying moves
+## it, the camera stays behind it and never ends in the terrain, and the line names the view.
+## The default face's two pictures (open, shut) are saved for `drone_face_capture`.
 ##
 ##   godot --headless --path game --resolution 1920x1080 --script res://tests/drone_cam_shots.gd \
 ##     -- --out DIR [--config config/desktop/terrarium-wide.toml] [--seed 1]
@@ -166,6 +169,39 @@ func height() -> float:
 ## The height factor the rules give at height `h` (DRONE-FEEL: clamp(h / 24, 1, 8)).
 func height_factor(h: float) -> float:
 	return clampf(h / View.DRONE_HEIGHT_UNIT, 1.0, View.DRONE_HEIGHT_MAX)
+
+
+func line_text() -> String:
+	return (bar.get_node("Margin/Lines/Drone") as Label).text
+
+
+## The chase camera's boom, voxels (free_cam.rs CHASE_BACK 12, CHASE_UP 3.2).
+const BOOM := 12.42
+
+
+## Frames the drawn eye was found inside the terrain's clearance while `code` was held for
+## `seconds` (and the coast after), out of those read.
+func clear_while(code: Key, seconds: float) -> Vector2i:
+	var bad := 0
+	var read := 0
+	var held := true
+	key(code, true)
+	var t0 := Time.get_ticks_msec()
+	var hold_ms := int(seconds * 1000.0)
+	while held or view.drone_velocity != Vector3.ZERO:
+		await process_frame
+		var c: Dictionary = view.renderer.free_camera()
+		if c.has("drawn_clear"):
+			read += 1
+			if not bool(c["drawn_clear"]):
+				bad += 1
+		var ms := Time.get_ticks_msec() - t0
+		if held and ms >= hold_ms:
+			key(code, false)
+			held = false
+		if ms > hold_ms + 4000:
+			break
+	return Vector2i(bad, read)
 
 
 func line_shown() -> bool:
@@ -351,6 +387,66 @@ func run() -> void:
 	check(seconds[1] > seconds[0] * 1.3, "it speeds up: the second second covers more than the first (%.1f vs %.1f)" % [seconds[1], seconds[0]])
 	save("g-drone-high")
 
+	# DRONE-THIRD. First person draws no drone.
+	var f0: Dictionary = view.renderer.free_camera()
+	check(not bool(f0.get("third", true)) and not bool(f0.get("drone_shown", true)), "first person draws no drone (%s)" % f0.get("drone_shown"))
+	check(line_text().contains("first person"), "the Drone line names first person (%s)" % line_text())
+	# Down a little nearer the ground, so the terrain is in the picture behind the drone.
+	await hold_until(KEY_CTRL, func(): return height() < View.DRONE_HEIGHT_UNIT * 1.5, 8.0)
+	key(View.THIRD_KEY, true)
+	key(View.THIRD_KEY, false)
+	check(await until(func(): return bool(view.renderer.free_camera().get("drone_shown", false)), 30.0), "C draws the drone")
+	await settle()
+	var t1: Dictionary = view.renderer.free_camera()
+	print("CAMERA third ", t1)
+	check(view.drone_third and bool(t1.get("third", false)), "C switches to third person")
+	var at1: Vector3 = t1.get("drone_at", Vector3.ZERO)
+	var behind: Vector3 = at1 - eye(t1, true)
+	check(at1.distance_to(eye(t1)) < 0.5, "the drone is where the first-person eye is (%s vs %s)" % [at1, eye(t1)])
+	check(behind.length() > 1.0 and behind.length() < BOOM + 0.1, "the camera is behind the drone, within its boom (%.2f voxels)" % behind.length())
+	check(behind.normalized().dot(look(t1)) > 0.5, "looking toward it (dot %.2f)" % behind.normalized().dot(look(t1)))
+	check(bool(t1.get("drawn_clear", false)), "the camera is clear of the terrain")
+	await process_frame
+	check(line_text().contains("third person") and line_text().contains("C"), "the Drone line names third person (%s)" % line_text())
+	save("h-third-behind")
+
+	# Flying moves the drone, and the camera with it.
+	var w: Vector2i = await clear_while(KEY_W, 0.4)
+	await settle()
+	var t2: Dictionary = view.renderer.free_camera()
+	var at2: Vector3 = t2.get("drone_at", Vector3.ZERO)
+	print("THIRD flown %s -> %s (clear %d bad of %d)" % [at1, at2, w.x, w.y])
+	check(at2.distance_to(at1) > 3.0, "W flies the drone (%.1f voxels)" % at2.distance_to(at1))
+	check((at2 - at1).normalized().dot(look(t1)) > 0.7, "along the look")
+	check(at2.distance_to(eye(t2)) < 0.5, "it stays where the eye is")
+	check((at2 - eye(t2, true)).length() < BOOM + 0.1, "the camera came along (%.2f behind)" % (at2 - eye(t2, true)).length())
+	save("i-third-flown")
+	# Down to the ground and back along it: the camera behind never ends in the terrain.
+	var down: Vector2i = await clear_while(KEY_CTRL, 1.5)
+	var back: Vector2i = await clear_while(KEY_S, 1.0)
+	print("THIRD low: height %.1f; clear down %d bad of %d, back %d bad of %d" % [height(), down.x, down.y, back.x, back.y])
+	check(down.y > 0 and back.y > 0, "the clearance was read while flying (%d, %d frames)" % [down.y, back.y])
+	check(down.x == 0 and back.x == 0 and w.x == 0, "the camera never ended in the terrain (%d, %d, %d frames)" % [w.x, down.x, back.x])
+	await settle()
+	save("j-third-low")
+
+	# The default face's pictures, open and shut, for the front captures.
+	if view.drone_face != null:
+		view.drone_face.image.save_png(out.path_join("face-open.png"))
+		var shut = View.DroneFace.new(view.renderer.drone_face_size())
+		shut.shut = true
+		shut.draw()
+		shut.image.save_png(out.path_join("face-shut.png"))
+	check(view.drone_face != null and view.drone_face.image.get_size() == Vector2i(view.renderer.drone_face_size()), "the face is drawn at the drone's face size")
+
+	key(View.THIRD_KEY, true)
+	key(View.THIRD_KEY, false)
+	check(await until(func(): return not bool(view.renderer.free_camera().get("drone_shown", true)), 30.0), "C again: the drone is no longer drawn")
+	await settle()
+	var t3: Dictionary = view.renderer.free_camera()
+	check(not view.drone_third and not bool(t3.get("third", true)), "back to first person")
+	check(eye(t3, true).distance_to(eye(t3)) < 0.5, "the drawn eye is the drone's again")
+
 	key(View.DRONE_KEY, true)
 	key(View.DRONE_KEY, false)
 	await settle()
@@ -358,6 +454,10 @@ func run() -> void:
 	check(not view.drone and not bool(c4.get("drone", true)), "the key turns drone mode off")
 	await process_frame
 	check(not line_shown(), "the Drone line goes when the drone does")
+	key(View.THIRD_KEY, true)
+	key(View.THIRD_KEY, false)
+	await settle()
+	check(not view.drone_third and not bool(view.renderer.free_camera().get("third", true)), "C does nothing off drone mode")
 	check(float(c4["pitch"]) >= 5.0 - 0.01 or float(c4["pitch"]) >= float(c3["pitch"]), "back to the orbit camera, the look comes down to its lowest tilt (%.1f)" % float(c4["pitch"]))
 	save("e-orbit-again")
 	finish()
