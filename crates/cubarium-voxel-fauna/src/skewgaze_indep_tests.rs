@@ -1,5 +1,5 @@
 //! RS-SKEWGAZE-TESTS: independent tests of the skewgaze (bonded territorial pairs that hunt
-//! flying rimlings, fall back to fruit and carry rimlings to chicks in the nest record).
+//! rimlings, flying or settled, fall back to fruit and carry rimlings to chicks in the nest record).
 //!
 //! Expectations come from the requirement (`/build/scratch/RS-SKEWGAZE/brief.md`, "Interim
 //! picks" and "Deliver" 1-5; plan section 2 "Skewgaze"; the owner's "Pest review" and "Bonded
@@ -530,14 +530,14 @@ fn a_floater_pair_settles_the_ground_its_holders_left() {
 
 // ------------------------------------------------------------------ hunting
 
-/// **A catch takes exactly one head from a flying pod, only in reach and by day, and a catch for
-/// the nest goes into the bill**: a parent whose chick is hungry claims nothing from a settled
-/// pod at its mouth, nothing from a flying pod a little beyond its reach straight above its mouth
+/// **A catch takes exactly one head from a pod, only in reach and by day, and a catch for the
+/// nest goes into the bill**: a parent whose chick is hungry claims one head of a settled pod at
+/// its mouth (Wrysk 2026-12-10: it takes rimlings that are not flying too), nothing from a flying pod a little beyond its reach straight above its mouth
 /// (3D reach), nothing at night; with a flying pod of three at its mouth by day it claims one
 /// head, and after the tick the pod holds two and the bill holds one head's share of every store,
 /// its stomach untouched.
 #[test]
-fn a_catch_takes_one_head_from_a_flying_pod_in_reach_into_the_bill() {
+fn a_catch_takes_one_head_from_a_pod_in_reach_into_the_bill() {
     let (world, mut flora, mut fauna) = one_tree(short_nest());
     let ([f, m], at) = founded(&mut fauna, &world, &mut flora);
     let egg = fauna.config().skewgaze.egg_fraction * body_max(&fauna);
@@ -550,12 +550,16 @@ fn a_catch_takes_one_head_from_a_flying_pod_in_reach_into_the_bill() {
     fauna.body_mut(m).eating = false;
     sees(&mut fauna, m, &[]);
 
-    // A settled pod at its mouth.
+    // A settled pod at its mouth: hunted and one head claimed. The claim and the catch clock
+    // are cleared so the cases below start fresh.
     let settled = pod(&mut fauna, 3, p, PodState::Settled { host: crate::larva::LarvaHost::Stand(at.stand) });
     freeze(&mut fauna, &world);
     let out = decide(&mut fauna, &world, &flora, m, 1.0);
-    assert!(fauna.core().pod_catches.is_empty(), "nothing from a settled pod");
-    assert_ne!(out.map(|o| o.2), Some(Steer::Search), "a settled pod is not hunted");
+    let claims: Vec<u64> = fauna.core().pod_catches.iter().map(|c| c.pod).collect();
+    assert_eq!(claims, vec![settled], "one head of the settled pod claimed");
+    assert_eq!(out.map(|o| o.2), Some(Steer::Search), "a settled pod is hunted");
+    fauna.core_mut().pod_catches.clear();
+    fauna.body_mut(m).nesting.catch_tick = None;
     let gone = fauna.pods_mut().remove(settled).expect("the settled pod");
     book_in(&mut fauna, -gone.organic(), -gone.mineral, -gone.energy);
 

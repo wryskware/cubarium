@@ -125,14 +125,15 @@ fn an_unknown_id_takes_nothing() {
     assert_eq!(f.add(pod(0, 3.0, 1.0, 0.0003)), None, "a pod of no heads is not stored");
 }
 
-/// **The grid across the seams**: on a 32 m torus the flying pods within 2 m of (0.5, 0.5) are
-/// the one at (31.0, 0.5) (1.5 m back over the x seam), the one at (0.5, 31.5) (1 m over the z
-/// seam) and the one at (1.5, 1.5) (1.41 m); not the one at (5.0, 0.5) (4.5 m) and not the
-/// settled one at (0.6, 0.6). On a ring the z seam is a wall: (0.5, 31.5) is 31 m off. The ids
-/// come back ascending. At a cell size under and over the reach the answer is the same.
+/// **The grid across the seams**: on a 32 m torus the pods within 2 m of (0.5, 0.5) are the one
+/// at (31.0, 0.5) (1.5 m back over the x seam), the one at (0.5, 31.5) (1 m over the z seam), the
+/// one at (1.5, 1.5) (1.41 m) and the settled one at (0.6, 0.6) (0.14 m: a hunter takes settled
+/// rimlings too, Wrysk 2026-12-10); not the one at (5.0, 0.5) (4.5 m). On a ring the z seam is a
+/// wall: (0.5, 31.5) is 31 m off. The ids come back ascending. At a cell size under and over the
+/// reach the answer is the same.
 #[test]
-fn the_flying_pods_grid_finds_pods_across_the_seams() {
-    for (topology, wanted) in [(Topology::Torus, vec![0, 1, 2]), (Topology::Ring, vec![0, 2])] {
+fn the_pods_grid_finds_pods_across_the_seams() {
+    for (topology, wanted) in [(Topology::Torus, vec![0, 1, 2, 4]), (Topology::Ring, vec![0, 2, 4])] {
         let c = Config { width: 256, depth: 256, height: 8, voxel_m: 0.125, topology, ..Config::default() };
         let mut f = PodField::new();
         f.add(pod(4, 31.0, 0.5, 0.0003));
@@ -143,7 +144,7 @@ fn the_flying_pods_grid_finds_pods_across_the_seams() {
         f.get_mut(settled).expect("it").state = PodState::Settled { host: LarvaHost::Stand(9) };
         for bin_m in [0.5, 2.0, 7.0] {
             let bins = PodBins::build(&f, c.wrap_m(), bin_m, 3);
-            assert_eq!(bins.len(), 4, "only flying pods are binned");
+            assert_eq!(bins.len(), 5, "every pod is binned, the settled one too");
             let mut out = Vec::new();
             bins.around(0.5, 0.5, 2.0, &mut out);
             let ids: Vec<u64> = out.iter().map(|p| p.0).collect();
