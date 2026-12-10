@@ -205,7 +205,12 @@ func measure_picks() -> void:
 		mark("animal_click", "input")
 		click(animal)
 		await tail()
-		note(view.following >= 0 and main.inspect.visible, "click began following")
+		# CAM-FOLLOW (card 20261210-49sdw): a click only picks; Follow is the panel's own action.
+		note(view.following < 0 and main.inspect.visible, "click picked and did not follow")
+		mark("follow_start", "input")
+		main.toggle_follow()
+		await tail()
+		note(view.following >= 0, "the panel's Follow began following")
 	await press_case("follow_running", KEY_P, 3.0)
 	ground = await pick_position(false)
 	note(ground.x >= 0, "confirmed empty ground pixel")
