@@ -163,12 +163,11 @@ func run() -> void:
 	check(await until(func(): return not boot.loading_line.text.is_empty()), "one terminal line follows load progress")
 	await shot("loading")
 	main.world_view.set_process(true)
-	check(await until(func(): return boot.visible and boot.modulate.a < 1.0, 60), "first frame starts the fade")
-	check(not main.world_view.input_enabled and main.session.view_held(), "input and simulation stay held during the fade")
-	if not check(await until(idle), "the world runs after the fade"):
+	check(await until(func(): return main.waking.visible and not boot.visible, 60), "first frame cuts to the waking")
+	check(not main.world_view.input_enabled and not main.session.view_held(), "input stays held while the waking world runs")
+	if not check(await until(idle), "the drone takes input after the waking"):
 		finish()
 		return
-	key(KEY_V)
 	check(await until(func(): return main.drone_screen.visible and main.drone_screen.system_name.text == "JUNIPER", 5) and main.drone_screen.modulate == Color(COLOURS[3]), "the drone shows JUNIPER in violet")
 	await shot("drone")
 	if pictures != "":
