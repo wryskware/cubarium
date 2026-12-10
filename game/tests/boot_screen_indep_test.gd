@@ -177,7 +177,8 @@ func idle() -> bool:
 func drone_reads() -> Dictionary:
 	if not await until(idle, 30):
 		return {"error": "world not idle"}
-	key(KEY_V)
+	if not main.drone_screen.visible:
+		key(KEY_V)
 	if not await until(func(): return main.drone_screen.visible, 5):
 		return {"error": "V did not open the drone view"}
 	await frames(2)
@@ -244,8 +245,10 @@ func watch() -> void:
 	var frame: int = mon.frame
 	mon.frame = frame + 1
 	if not boot.visible:
-		if mon.fade_from >= 0 and mon.hidden_at < 0:
-			mon.hidden_at = frame
+		if main.waking.visible and mon.cut_at < 0:
+			mon.cut_at = frame
+			mon.cut_generation = main.session.status().generation
+			mon.drawn_at_cut = main.world_view.get("frame_generation")
 		return
 	if main.loading.visible:
 		mon.loading_seen = true
@@ -255,15 +258,11 @@ func watch() -> void:
 		var above: Node = main.ui.get_child(i)
 		if above is CanvasItem and above.visible:
 			mon.above[str(above.name)] = true
-	if boot.modulate.a < 1.0 and mon.fade_from < 0:
-		mon.fade_from = frame
-		mon.fade_generation = main.session.status().generation
-		mon.drawn_at_fade = main.world_view.get("frame_generation")
-	if mon.fade_from < 0 and not covering:
+	if not covering:
 		mon.uncovered = true
 	# The new world's clock while it is covered.
 	var s: Dictionary = main.session.status()
-	if int(s.generation) > int(mon.generation) and s.get("running", false) and mon.fade_from < 0:
+	if int(s.generation) > int(mon.generation) and s.get("running", false):
 		var t := int(s.get("tick", -1))
 		if mon.tick < 0:
 			mon.tick = t
@@ -298,17 +297,17 @@ func settled() -> bool:
 		return last[1] >= 15, 20)
 
 
-## The frame the fade began on was drawn from the new world (the view's frames name the world
+## The frame the cut began on was drawn from the new world (the view's frames name the world
 ## they show).
 func drawn_new_world() -> bool:
-	return mon.fade_from >= 0 and mon.drawn_at_fade != null and int(mon.fade_generation) > int(mon.generation) \
-		and int(mon.drawn_at_fade) == int(mon.fade_generation)
+	return mon.cut_at >= 0 and mon.drawn_at_cut != null and int(mon.cut_generation) > int(mon.generation) \
+		and int(mon.drawn_at_cut) == int(mon.cut_generation)
 
 
 func start_watch() -> void:
-	mon = {"frame": 0, "loading_seen": false, "above": {}, "fade_from": -1, "hidden_at": -1,
+	mon = {"frame": 0, "loading_seen": false, "above": {}, "cut_at": -1,
 		"uncovered": false, "generation": main.session.status().generation, "tick": -1, "ran": false,
-		"lines": 0, "counts": {}, "jumped": false, "fade_generation": -1, "drawn_at_fade": null}
+		"lines": 0, "counts": {}, "jumped": false, "cut_generation": -1, "drawn_at_cut": null}
 
 
 func make_main() -> void:
@@ -462,27 +461,26 @@ func run_first() -> void:
 	check(boot.field.text == "ADAY", "8 typing goes on into the name after Esc: '%s'" % boot.field.text)
 	await backspace(1)
 
-	# 4: Begin; the drawn world fades in over about a second, unpaused.
+	# 4: Begin; the drawn world cuts to the waking, unpaused.
 	key(KEY_ENTER)
-	if not check(await until(func(): return not boot.visible, 60), "4 the boot screen fades out after Enter"):
+	if not check(await until(func(): return not boot.visible, 60), "4 the boot screen cuts away after Enter"):
 		return
 	await process_frame
-	var fade_s: float = (mon.hidden_at - mon.fade_from) / 60.0
-	check(mon.fade_from >= 0 and fade_s >= 0.5 and fade_s <= 2.0, "4 the fade lasts about a second: %.2f s" % fade_s)
-	check(drawn_new_world(), "4 the fade starts on a drawn frame of the new world (frame of world %s, world %s)" % [mon.drawn_at_fade, mon.fade_generation])
+	check(main.waking.visible and main.waking.tear == 1.0, "4 the first exposed frame is the torn feed")
+	check(drawn_new_world(), "4 the cut starts on a drawn frame of the new world (frame of world %s, world %s)" % [mon.drawn_at_cut, mon.cut_generation])
 	check(not mon.loading_seen, "1 the loading screen never shows with the boot screen")
 	check(mon.above.is_empty(), "1 nothing of the interface shows above the boot screen: %s" % [mon.above.keys()])
-	check(not mon.uncovered, "1 the world and the interface are covered until the fade")
-	check(mon.tick >= 0 and not mon.ran, "9 the new world does not run before the fade (tick %d)" % mon.tick)
+	check(not mon.uncovered, "1 the world and the interface are covered until the cut")
+	check(mon.tick >= 0 and not mon.ran, "9 the new world does not run before the cut (tick %d)" % mon.tick)
 	mon = {}
 	var t0: int = int(main.session.status().get("tick", 0))
 	check(await until(func(): return int(main.session.status().get("tick", 0)) > t0, 10) and not main.player_paused
-		and not main.session.status().get("paused", true), "4 the new world runs unpaused after the fade")
+		and not main.session.status().get("paused", true), "4 the new world runs unpaused after the cut")
 	await until(idle, 30)
 	await settled()
 	var pose: Dictionary = main._camera_pose()
 	await hold(KEY_D, 20)
-	check(main._camera_pose() != pose, "9 control: after the fade a held camera key moves the camera")
+	check(main._camera_pose() != pose, "9 control: after the waking a held camera key moves the camera")
 
 	# 5: the drone view takes the name and colour; the standard interface keeps its colours.
 	check(await drone_is("ADA", LIME), "5 the drone view shows ADA in lime")
@@ -569,7 +567,7 @@ func run_restart() -> void:
 	check(boot.visible and boot.prompt.visible, "8 Esc during the stream skips to the prompt once the stream was seen (kept in the settings file)")
 	check(boot.field.text == "" and whiteish(ink(boot.checks[0])) and boot.field.has_focus(), "10 the new prompt has an empty name, no colour, the caret in the name")
 
-	# 4: confirmed before the world is ready: a progress line, and no fade on an undrawn world.
+	# 4: confirmed before the world is ready: a progress line, and no cut on an undrawn world.
 	await type_text("bo")
 	var shown := swatches_shown()
 	if shown.size() == 4:
@@ -587,13 +585,13 @@ func run_restart() -> void:
 				progress_seen[0] = true
 		return false, 3.0)
 	check(progress_seen[0], "4 a line reports progress while the world is not ready")
-	check(boot.visible and boot.modulate.a == 1.0 and mon.fade_from < 0,
-		"4 the fade does not start on a world that has not drawn, even past the draw wait")
+	check(boot.visible and boot.modulate.a == 1.0 and mon.cut_at < 0,
+		"4 the cut does not start on a world that has not drawn, even past the draw wait")
 	main.world_view.set_process(true)
-	check(await until(func(): return not boot.visible, 60), "4 once the world draws, the boot screen fades out")
+	check(await until(func(): return not boot.visible, 60), "4 once the world draws, the boot screen cuts away")
 	await process_frame
-	check(drawn_new_world(), "4 the fade started on a drawn frame of the new world (frame of world %s, world %s)" % [mon.drawn_at_fade, mon.fade_generation])
-	check(not mon.loading_seen and not mon.ran, "1,9 no loading screen with the boot screen, and the world held until the fade")
+	check(drawn_new_world(), "4 the cut started on a drawn frame of the new world (frame of world %s, world %s)" % [mon.drawn_at_cut, mon.cut_generation])
+	check(not mon.loading_seen and not mon.ran, "1,9 no loading screen with the boot screen, and the world held until the cut")
 	mon = {}
 	check(await drone_is("BO", MINT), "5 the second world's drone view shows BO in mint")
 

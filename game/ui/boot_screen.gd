@@ -223,7 +223,7 @@ func _confirm() -> void:
 	grab_focus()
 	confirmed.emit()
 	if world_ready:
-		_fade()
+		_cut_to_feed()
 
 func identity() -> Dictionary:
 	return {"name": field.text.strip_edges(), "colour": AI.COLOURS[selected]}
@@ -235,11 +235,8 @@ func progress(part: String, value: float) -> void:
 func ready_to_play() -> void:
 	world_ready = true
 	if accepted:
-		_fade()
+		_cut_to_feed()
 
-func _fade() -> void:
-	loading_line.text = ""
-	var fade := create_tween()
-	fade.tween_property(self, "modulate:a", 0.0, 1.0)
-	fade.tween_callback(hide)
-	fade.tween_callback(finished.emit)
+func _cut_to_feed() -> void:
+	hide()
+	finished.emit()

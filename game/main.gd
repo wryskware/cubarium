@@ -154,6 +154,9 @@ var busy_label: Label
 ## was installed; -1 before).
 var loading: Control
 var boot := preload("res://ui/boot_screen.gd").new()
+var waking = preload("res://ui/waking.tscn").instantiate()
+var _restore_fixed_camera := false
+var _restore_dev_panel := false
 var _player_picker := false
 var _loading := {}
 ## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
@@ -436,6 +439,7 @@ func _build_ui() -> void:
 	standard_hud.add_child(inspect)
 	colony.avoid(inspect)
 	drone_screen.shell = self
+	ui.add_child(waking)
 	ui.add_child(drone_screen)
 	if world_view.has_signal("drone_changed"):
 		world_view.drone_changed.connect(_on_drone_changed)
@@ -538,7 +542,8 @@ func _build_ui() -> void:
 	ui.add_child(boot)
 	boot.stream_seen.connect(_remember_boot)
 	boot.confirmed.connect(_boot_confirmed)
-	boot.finished.connect(_sync_view_hold)
+	boot.finished.connect(_start_waking)
+	waking.finished.connect(_hand_over_drone)
 	get_viewport().size_changed.connect(_fit_ui)
 	_fit_ui()
 
@@ -612,7 +617,7 @@ func busy() -> String:
 ## Whether anything covers the world: the menu, a screen, a dialog or the loading screen.
 func overlay_open() -> bool:
 	return menu.visible or summon_page.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
-		or loading.visible or boot.visible
+		or loading.visible or boot.visible or waking.visible
 
 
 func species_label(name: String) -> String:
@@ -693,6 +698,12 @@ func _input(event: InputEvent) -> void:
 		_mouse_moved_ms = Time.get_ticks_msec()
 	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
 	# or the mouse.
+	if waking.visible:
+		get_viewport().set_input_as_handled()
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE \
+				and settings.get_value("shell", "waking_seen", false):
+			waking.finish()
+		return
 	if boot.visible:
 		if boot.takes(event):
 			get_viewport().set_input_as_handled()
@@ -1055,7 +1066,7 @@ func _process(delta: float) -> void:
 	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
-	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible and not boot.visible
+	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible and not boot.visible and not waking.visible
 	_follow_loading()
 	_sync_view_hold()
 	if tooltip.visible:
@@ -1093,7 +1104,7 @@ func _rest_cursor() -> void:
 ## Shown with a world and nothing full-screen over it; hidden in the colony's plan view, whose
 ## time line stands in for it. Kept left of the dev panel when that is docked on the right.
 func _sync_top_bar() -> void:
-	var want: bool = has_world() and not overlay_open() and not (colony.active and colony.plan_open())
+	var want: bool = has_world() and (waking.visible or not overlay_open()) and not (colony.active and colony.plan_open())
 	if want and not top_bar.visible:
 		top_bar.sync()
 	top_bar.visible = want
@@ -1105,17 +1116,22 @@ func _on_drone_changed(on: bool) -> void:
 	if on:
 		_hover_off()
 		colony.cancel_pointer_gesture()
-		drone_screen.enter()
+		if not waking.visible:
+			drone_screen.enter()
 		if inspect.visible:
 			drone_screen.pick(inspect.animal_id)
 			world_view.set_highlight(-1)
-	elif inspect.visible and not inspect.dead:
-		world_view.set_highlight(inspect.animal_id)
+	else:
+		if _restore_fixed_camera:
+			_restore_fixed_camera = false
+			world_view.set_camera_locked(current_fixed_camera())
+		if inspect.visible and not inspect.dead:
+			world_view.set_highlight(inspect.animal_id)
 	_sync_drone_visibility()
 
 
 func _sync_drone_visibility() -> void:
-	drone_screen.visible = not standard_hud.visible and not overlay_open()
+	drone_screen.visible = not standard_hud.visible and (waking.visible or not overlay_open())
 	standard_notices.visible = not drone_screen.visible
 
 
@@ -2209,6 +2225,35 @@ func _picker_founding_failed() -> void:
 		boot.hide()
 		boot.set_process(false)
 		picker.focus_first()
+
+
+func _start_waking() -> void:
+	_sync_view_hold()
+	# The player flies this drone even if their orbit view is normally locked.
+	_restore_fixed_camera = world_view.locked_view()
+	if _restore_fixed_camera:
+		world_view.set_camera_locked(false)
+	waking.show()
+	if not world_view.set_drone(true):
+		# The load screen also dismisses on a graphics failure. Leave its notice accessible.
+		waking.hide()
+		if _restore_fixed_camera:
+			world_view.set_camera_locked(true)
+			_restore_fixed_camera = false
+		return
+	_restore_dev_panel = dev_panel.visible
+	dev_panel.hide()
+	world_view.input_enabled = false
+	busy_panel.hide()
+	waking.start(world_view, drone_screen)
+
+
+func _hand_over_drone() -> void:
+	dev_panel.visible = _restore_dev_panel
+	if not settings.get_value("shell", "waking_seen", false):
+		settings.set_value("shell", "waking_seen", true)
+		settings.save(settings_path)
+	world_view.input_enabled = not overlay_open() and not _typing()
 
 
 func _remember_boot() -> void:
