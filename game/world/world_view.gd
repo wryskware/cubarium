@@ -2270,7 +2270,12 @@ func _drone_fly(delta: float) -> void:
 		drone_velocity = Vector3.ZERO
 	if drone_velocity != Vector3.ZERO:
 		var d := drone_velocity * delta
-		renderer.free_fly(d.x, d.y, d.z)
+		# The renderer says how far the eye went. Stopped by the ground or the clouds, the drone
+		# is no faster than that: its speed reads true, and it does not have to fly a stored
+		# speed off before it can leave.
+		var flown = renderer.free_fly(d.x, d.y, d.z)
+		if flown is float and delta > 0.0 and flown < d.length() * 0.999:
+			drone_velocity = drone_velocity.limit_length(flown / delta)
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
 		turn -= 1.0

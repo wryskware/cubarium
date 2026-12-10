@@ -242,8 +242,10 @@ func _update_notice() -> void:
 		return
 	var l: Label = notice_label
 	var words: String = latest.get_node("Margin/Text").text
+	# Clear of the flight plate, and of the key hints over it while they show (they are wider).
+	var right := minf(flight.position.x, hints.position.x) if hints.visible else flight.position.x
 	var width := minf(l.get_theme_font("font").get_string_size(words, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x,
-			flight.position.x - GAP - EDGE - 28)
+			right - GAP - EDGE - 28)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size.x = ceilf(width)
 	_words(l, words)

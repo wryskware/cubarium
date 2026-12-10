@@ -459,12 +459,11 @@ impl WorldRenderer {
         self.hosted.as_ref().is_some_and(|h| h.free_drone())
     }
 
-    /// DRONE: fly the eye `right` (level), `up` and `forward` (along the look) voxels.
+    /// DRONE: fly the eye `right` (level), `up` and `forward` (along the look) voxels. Returns
+    /// how far it went, voxels: less than asked where the ground or the clouds stopped it.
     #[func]
-    fn free_fly(&self, right: f64, up: f64, forward: f64) {
-        if let Some(h) = &self.hosted {
-            h.free_fly(right as f32, up as f32, forward as f32);
-        }
+    fn free_fly(&self, right: f64, up: f64, forward: f64) -> f64 {
+        self.hosted.as_ref().map_or(0.0, |h| f64::from(h.free_fly(right as f32, up as f32, forward as f32)))
     }
 
     /// DRONE-FEEL: the eye's height above the ground straight under it, voxels (above the

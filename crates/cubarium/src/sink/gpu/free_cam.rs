@@ -434,10 +434,11 @@ impl FreeRig {
     /// DRONE: fly the asked eye `right` (level, as the camera faces), `up` (straight up) and
     /// `forward` (along the look) voxels. `clear` (CAM-COLLIDE's rule) keeps it out of the
     /// terrain, sliding along what it meets; while clouds are drawn it rises no higher than
-    /// a voxel under their floor.
-    pub fn drone_fly(&mut self, right: f32, up: f32, forward: f32, clear: Option<&Clearance<'_>>) {
+    /// a voxel under their floor. Returns how far the eye went, voxels: less than asked where
+    /// the ground or the clouds stopped it.
+    pub fn drone_fly(&mut self, right: f32, up: f32, forward: f32, clear: Option<&Clearance<'_>>) -> f32 {
         if ![right, up, forward].iter().all(|v| v.is_finite()) {
-            return;
+            return 0.0;
         }
         let (f, r, _) = self.target.basis();
         let from = self.target.eye();
@@ -459,6 +460,7 @@ impl FreeRig {
                 p.world[i] += d[i];
             }
         }
+        d.iter().map(|v| v * v).sum::<f32>().sqrt()
     }
 
     /// A ring's locked view turns between its two long sides only (`true`), a torus's

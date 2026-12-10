@@ -1792,6 +1792,8 @@ func deleting_active_world(name: String) -> bool:
 
 func deleted_slot(name: String) -> void:
 	if deleting_active_world(name):
+		# The world goes: the drone view goes with it, and the standard interface is back.
+		world_view.set_drone(false)
 		session.close()
 		inspect.close()
 		close_all()

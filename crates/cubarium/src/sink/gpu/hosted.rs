@@ -3904,10 +3904,11 @@ impl Hosted {
 
     /// DRONE: fly the eye `right`, `up` and `forward` voxels (right level as the camera faces,
     /// up straight up, forward along the look), kept out of the terrain by the eye's clearance
-    /// (CAM-COLLIDE). Off drone mode it does nothing.
-    pub fn free_fly(&self, right: f32, up: f32, forward: f32) {
+    /// (CAM-COLLIDE). Off drone mode it does nothing. Returns how far the eye went, voxels.
+    pub fn free_fly(&self, right: f32, up: f32, forward: f32) -> f32 {
         use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
         let map = self.pick_map();
+        let mut flown = 0.0;
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut().filter(|r| r.drone) else { return };
             let rule = match (fs.collide, map.as_deref()) {
@@ -3915,8 +3916,9 @@ impl Hosted {
                     Some(m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(r.target.slice, m.height))),
                 _ => None,
             };
-            r.drone_fly(right, up, forward, rule.as_ref());
+            flown = r.drone_fly(right, up, forward, rule.as_ref());
         });
+        flown
     }
 
     /// DRONE-FEEL (Wrysk 2026-12-09): the eye's height above the first solid cell under it in
