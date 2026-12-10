@@ -133,7 +133,7 @@ func run() -> void:
 	key(KEY_ENTER)
 	check(not boot.accepted and boot.field.text == "JUNIPER", "typing uppercases the name and Enter needs a colour")
 	await shot("prompt")
-	key(KEY_1)
+	click(boot.swatches[0])
 	for i in 7:
 		key(KEY_BACKSPACE)
 	key(KEY_ENTER)
@@ -152,12 +152,12 @@ func run() -> void:
 		elif i == 2:
 			click(boot.swatches[i])
 		else:
-			key((KEY_1 + i) as Key)
+			click(boot.swatches[i])
 		check(boot.words.modulate == Color(COLOURS[i]) and boot.selected == i, "live ink " + COLOURS[i])
 		await shot(["cyan", "mint", "lime", "violet"][i])
 	key(KEY_LEFT)
 	check(boot.selected == 2, "left goes back one swatch")
-	key(KEY_4)
+	click(boot.swatches[3])
 	click(boot.begin)
 	check(boot.accepted and boot.visible and boot.modulate.a == 1.0, "Begin keeps the world covered until its first frame")
 	check(await until(func(): return not boot.loading_line.text.is_empty()), "one terminal line follows load progress")
@@ -204,7 +204,7 @@ func run() -> void:
 		check(boot.visible and boot.prompt.visible and boot.field.has_focus(), "Esc skips the previously seen stream directly to the field")
 		check(await until(func(): return boot.world_ready, 60) and boot.visible and main.session.view_held(), "a ready world waits under the prompt until confirmed")
 		type_name("echo")
-		key(KEY_2)
+		click(boot.swatches[1])
 		key(KEY_ENTER)
 		check(await until(idle, 60) and main.drone_screen.ai_name == "ECHO", "Enter reveals the already drawn world with its new identity")
 		var quit_slot: String = main.session.home()

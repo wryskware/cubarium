@@ -35,6 +35,10 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	color = Color("#050314")
 	focus_mode = FOCUS_ALL
+	# A click on the bare page must not take the keyboard from the name.
+	focus_entered.connect(func():
+		if prompt.visible and not accepted:
+			field.grab_focus.call_deferred())
 	add_child(page)
 	page.set_anchors_and_offsets_preset(PRESET_CENTER)
 	page.position -= Vector2(720, 390) # left 240, top 150 on the 1920 x 1080 canvas
@@ -191,14 +195,14 @@ func takes(event: InputEvent) -> bool:
 		match event.keycode:
 			KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN:
 				return true
-			KEY_LEFT, KEY_RIGHT, KEY_1, KEY_2, KEY_3, KEY_4:
+			# Left and right pick the colour. Digits are not shortcuts here: the caret is always in
+			# the name, and a digit typed there is part of the name.
+			KEY_LEFT, KEY_RIGHT:
 				if event.pressed and not event.echo:
 					if event.keycode == KEY_LEFT:
 						_choose(3 if selected < 0 else posmod(selected - 1, 4))
-					elif event.keycode == KEY_RIGHT:
-						_choose(posmod(selected + 1, 4))
 					else:
-						_choose(event.keycode - KEY_1)
+						_choose(posmod(selected + 1, 4))
 				return true
 			KEY_ENTER, KEY_KP_ENTER:
 				if event.pressed and not event.echo:
