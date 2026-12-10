@@ -185,3 +185,34 @@ boot screen, or a boot screen with the camera flickering on behind it): a plain 
 system's lines and the name field; the world is not seen until the player has named the AI, then it fades in.
 The world is the reveal. To redraw in the picked look (cyan on black); what the world fades in to (the drone
 view or the orbit view) is asked next.
+
+## The opening is a cinematic through the drone (Wrysk, 2026-12-10, card 20261210-vhhp4)
+
+Picked: after the name, the world fades in to **the drone view**, with the compass and read-outs coming on one
+by one and a hint for flying and for V or Home. And, in Wrysk's words: "we should initially make it like a
+cinematic. the ai waking up, adjusting the camera feed (glitch, sync, and focus), then looking around FPV. maybe
+it flies around a bit to scope the world (all the species say "UNKNOWN") until it finds the humans argueing with
+eachother and about to get in a fist fight."
+
+What it plainly is: a short scripted flight of the drone camera, played once at the start of a game, with the
+overlay switching on over it. An ordinary game builds it as a camera path with timed overlay effects, and hands
+the same camera to the player when it ends.
+
+The beats, from Wrysk's words (the order is theirs; lengths and wording are open):
+1. The boot screen: the system's lines, then "Congratulations, you've just achieved sentience! ..." and the name.
+2. The camera feed comes on badly and is adjusted: glitch, then sync, then focus. (Glitch belongs to this
+   moment only; the overlay in play stays clean.)
+3. The drone looks around in first person, then flies a little to scope the world. Every animal it frames is
+   bracketed and tagged "UNKNOWN": the AI knows no species yet. (This is the knowledge idea already held for the
+   AI's model: unstudied species show as unidentified.)
+4. It finds the humans, arguing with each other and about to come to blows: the "more dubious" sentience of the
+   boot line, shown.
+5. Control passes to the player in the drone view, with the hints.
+
+What it needs that does not exist: a camera path player for the drone view; the feed effects; the "UNKNOWN"
+read-out and some notion of a species being known; colonists placed for the scene with an arguing pose or clip;
+a way to skip.
+
+Open: an earlier leaning (2026-10-22, `design/colony.md`) has the AI arrive first and alone, with the colonists
+summoned later. This opening has the humans on the ground from the first minute. Which start it belongs to is
+asked next.
