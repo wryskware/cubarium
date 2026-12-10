@@ -359,8 +359,8 @@
  "meshes": [
   {
    "name": "full",
-   "vertices": 112818,
-   "triangles": 95644,
+   "vertices": 113090,
+   "triangles": 95856,
    "file": "full.bin"
   }
  ],

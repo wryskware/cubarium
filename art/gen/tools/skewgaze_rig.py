@@ -105,10 +105,12 @@ def build_pose(flying):
     # flying() translates the finished grid to its anchor after painting.
     design_low = np.rint([ax.flat[0] * bird.SCALE - 0.5 for ax in (grid.X, grid.Y, grid.Z)])
     shift = grid.lo - design_low
-    # The tongue on a grid of its own (the same cells), so its whole surface is kept where it
-    # lies inside the bill.
-    tongue = copy.copy(grid)
-    tongue.g, tongue.f, tongue.features = np.zeros_like(grid.g), np.zeros_like(grid.f), []
+    # The tongue on a grid of its own, on the same lattice (anchored by the same `shift`) and
+    # reaching further forward than the body's box: as modelled it lies clear of the bill, out
+    # past where the body's box ends.
+    hx, hy, _ = FLYING_HEAD if flying else PERCHED_HEAD
+    tongue = bird.Vox((hx, hy - 30, -10), (hx + 70, hy + 10, 10), bird.MATERIALS)
+    tongue.lo = np.rint(tongue.lo + shift).astype(int)
     bird.tongue(tongue, FLYING_HEAD if flying else PERCHED_HEAD)
     return grid, segments, shift, tongue
 
