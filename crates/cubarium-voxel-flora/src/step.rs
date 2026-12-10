@@ -6531,6 +6531,9 @@ mod night_budget_tests;
 #[path = "fruit_rain_tests.rs"]
 mod fruit_rain_tests;
 #[cfg(test)]
+#[path = "fruit_rain_indep_tests.rs"]
+mod fruit_rain_indep_tests;
+#[cfg(test)]
 #[path = "runner_support_tests.rs"]
 mod runner_support_tests;
 #[cfg(test)]
