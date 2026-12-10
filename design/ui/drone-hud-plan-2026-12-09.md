@@ -251,3 +251,8 @@ with more dull ones among them; the extra lines in the storyboard (memory, mount
 at milestones, or often): one dry system line when something first happens, such as the first species
 identified, the first death or the dry season arriving (the example shown was `SPECIES RECORDS ... 1 OF MANY`).
 A handful across a whole game; it is not a running narrator. Which moments, and the lines, are not written yet.
+
+**The swatches** (Wrysk's pick, 2026-12-10, card 20261210-ddcjc): four colours that mean nothing else in the
+interface: cyan (the stock one, #42C5F8), mint, lime and violet (the last three drawn as #6CF0B4, #C8F25B and
+#B48CFF; those exact values are samples). In Wrysk's words this "leaves pink and amber as aditional colors that
+can go on the drone screen for emotes": an idea for the drone's own display, noted here and not designed.

@@ -545,8 +545,10 @@ const oHintRows=()=>`<div class="o ofr pl ohints" data-ocx data-above="1">
   <div class="hr">${oKey('W')}${oKey('A')}${oKey('S')}${oKey('D')}<span class="w">Fly</span>${oKey('Space')}<span class="w">Up</span>${oKey('Ctrl')}<span class="w">Down</span>${oKey('Shift')}<span class="w">Fast</span></div>
   <div class="hr">${oKey('Wheel')}<span class="w">Speed</span>${oKey('Right drag')}<span class="w">Turn</span>${oKey('V')}<span class="or dm">or</span>${oKey('Home')}<span class="w">Orbit view</span></div></div>`;
 const oFeed=(word,n)=>`<div class="o ofr pl oseg" data-ocx style="bottom:${OM}px">${oSp('Camera','dm')}${oSp(word)}<span class="ostep">${Array.from({length:5},(_,i)=>`<i class="${i<n?'':'off'}"></i>`).join('')}</span></div>`;
-const SWATCH=['#42C5F8','#F25BDB','#FDA243','#7DF0A8','#B48CFF'];   // samples: three palette colours and two more
-const oSwatches=sel=>`<div class="fl" style="margin-top:14px"><span class="lt dm" style="width:84px">Colour</span><span class="osw">${SWATCH.map((c,i)=>`<i class="${i===sel?'on':''}" style="background:${c}"></i>`).join('')}</span></div>`;
+const SWATCH=['#42C5F8','#6CF0B4','#C8F25B','#B48CFF'];   // Wrysk's pick (card ddcjc): cyan (stock), mint, lime, violet; pink and amber are kept for the drone screen's emotes
+const SWATCH5=['#42C5F8','#F25BDB','#FDA243','#7DF0A8','#B48CFF'];   // round 8e's sample row, kept for its sheet
+let SWL=SWATCH;
+const oSwatches=sel=>`<div class="fl" style="margin-top:14px"><span class="lt dm" style="width:84px">Colour</span><span class="osw">${SWL.map((c,i)=>`<i class="${i===sel?'on':''}" style="background:${c}"></i>`).join('')}</span></div>`;
 // the boot lines (Wrysk 12-10, card e3dbq: the check list that counts the colonists, with more dull lines such as
 // mounting file systems and drivers, streamed like a terminal). The dull lines are samples.
 const BOOT=['CubeOS 1.0','Memory ... OK','Mounting /colony ... OK','Mounting /archive ... OK','Drivers: camera, rotors, lamp ... OK','Drone link ... OK','Colonists ... 3, awake','Self-check ... unexpected result'];
@@ -576,10 +578,10 @@ const OPEN=[
   ['Hand-over: the drone is yours, the hints show',()=>oShell(`<img class="world" src="${PIC.land.src}" alt="">${oMark()}${oClock()}${oFlt('0.0')}${oHintRows()}`)]];
 // round 8e: where the colour comes from. Row 1: cyan from the first line. Row 2: factory white until you choose
 const withCol=(c,f)=>{OCOL=c;const h=f();OCOL='';return h;};
-const WHITE='#E6EAF5',AMBER=SWATCH[2];
+const WHITE='#E6EAF5',AMBER='#FDA243';
 const colSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(4,1920px)">${[
   ['A · cyan from the first line · boot',oBoot(true,false)],['A · you name yourself',oBoot(false,true,AI,true)],['A · the feed comes on in cyan',OPEN[2][1]()],['A · the drone’s screen is cyan',OPEN[8][1]()],
-  ['B · factory white until you choose · boot',OPEN[0][1]()],['B · a name, then your colour (amber chosen: the screen takes it)',withCol(AMBER,()=>oBoot(false,true,AI,true,2))],['B · the feed comes on in your colour',withCol(AMBER,OPEN[2][1])],['B · the drone’s screen is your colour',withCol(AMBER,OPEN[8][1])]
+  ['B · factory white until you choose · boot',OPEN[0][1]()],['B · a name, then your colour (amber chosen: the screen takes it)',withCol(AMBER,()=>{SWL=SWATCH5;const h=oBoot(false,true,AI,true,2);SWL=SWATCH;return h;})],['B · the feed comes on in your colour',withCol(AMBER,OPEN[2][1])],['B · the drone’s screen is your colour',withCol(AMBER,OPEN[8][1])]
  ].map(([l,h])=>tile(l,h)).join('')}</div>`;
 const openSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${OPEN.map(([l,f],i)=>tile(`${i+1} · ${l}`,f())).join('')}</div>`;
 

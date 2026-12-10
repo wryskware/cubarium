@@ -248,3 +248,6 @@ milestone.
 `#shot=oswatch`, picture `overlay-colours.png`: the drone's screen in six candidate colours for the boot
 screen's swatches (cyan, mint, lime, violet, pink, amber). All six read on the plates; pink is the interface's
 lit colour and amber its pending colour.
+
+Wrysk's pick (2026-12-10, card 20261210-ddcjc): the swatches are cyan, mint, lime and violet; pink and amber are
+kept for emotes on the drone's screen. The storyboard's naming panel now shows those four.
