@@ -269,17 +269,22 @@ func run() -> void:
 		await measure_picks()
 		finish()
 		return
-	var slot: String = main.running_autosave()
-	var generation: int = session.status().generation
-	# Put the old camera away from home so the load reset is distinguishable from idle.
+	# Put the camera away from home, then save: CAM-POSE (card 20261210-55wqs) opens the
+	# reloaded world where the save left it, so the reload row shows no jump.
 	key(KEY_D, true)
 	await frames_for(0.4)
 	key(KEY_D, false)
 	await frames_for(1.0)
+	var slot := "Audit reload"
+	if main.save_slot(slot) != "" or not await until(func(): return main.pending_save.is_empty() and main.saves.exists(slot), 30.0):
+		printerr("Could not save the audit slot")
+		quit(2)
+		return
+	var generation: int = session.status().generation
 	mark("reload", "input")
 	main.load_slot(slot)
 	if not await until(func(): return session.status().generation > generation and not main.overlay_open() and view.frame_generation == session.status().generation, 40.0):
-		printerr("Could not reopen founded audit slot ", slot)
+		printerr("Could not reopen audit slot ", slot)
 		quit(2)
 		return
 	mark("reload", "end")
