@@ -57,6 +57,7 @@ const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
+const SaveAI := preload("res://ui/save_ai.gd")
 const SaveCamera := preload("res://ui/save_camera.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const TopBarScene := preload("res://ui/top_bar.tscn")
@@ -152,6 +153,8 @@ var busy_label: Label
 ## load began: a different one is the new world drawn) and `installed_ms` (when the world
 ## was installed; -1 before).
 var loading: Control
+var boot := preload("res://ui/boot_screen.gd").new()
+var _player_picker := false
 var _loading := {}
 ## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
 var load_bar = LoadBar.new()
@@ -444,7 +447,7 @@ func _build_ui() -> void:
 
 	menu = PauseMenu.instantiate()
 	menu.shell = self
-	menu.chosen.connect(_on_menu)
+	menu.chosen.connect(_on_menu.bind(true))
 	ui.add_child(menu)
 
 	summon_page = SummonPage.instantiate()
@@ -460,6 +463,11 @@ func _build_ui() -> void:
 
 	picker = NewWorld.instantiate()
 	picker.shell = self
+	picker.founding_started.connect(_picker_founding_started)
+	picker.founding_failed.connect(_picker_founding_failed)
+	picker.founding_progress.connect(func(value):
+		if boot.visible:
+			boot.progress("FOUNDING WORLD", value))
 	picker.back.connect(func(): close_screen(picker))
 	ui.add_child(picker)
 	picker.setup()
@@ -527,6 +535,10 @@ func _build_ui() -> void:
 	ui.add_child(standard_notices)
 	standard_notices.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	standard_notices.add_child(notices)
+	ui.add_child(boot)
+	boot.stream_seen.connect(_remember_boot)
+	boot.confirmed.connect(_boot_confirmed)
+	boot.finished.connect(_sync_view_hold)
 	get_viewport().size_changed.connect(_fit_ui)
 	_fit_ui()
 
@@ -600,7 +612,7 @@ func busy() -> String:
 ## Whether anything covers the world: the menu, a screen, a dialog or the loading screen.
 func overlay_open() -> bool:
 	return menu.visible or summon_page.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
-		or loading.visible
+		or loading.visible or boot.visible
 
 
 func species_label(name: String) -> String:
@@ -681,6 +693,10 @@ func _input(event: InputEvent) -> void:
 		_mouse_moved_ms = Time.get_ticks_msec()
 	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
 	# or the mouse.
+	if boot.visible:
+		if boot.takes(event):
+			get_viewport().set_input_as_handled()
+		return
 	if loading.visible:
 		get_viewport().set_input_as_handled()
 		return
@@ -828,7 +844,7 @@ func close_menu() -> void:
 		session.resume()
 
 
-func _on_menu(item: String) -> void:
+func _on_menu(item: String, player_choice := false) -> void:
 	match item:
 		"summon":
 			open_summon_page()
@@ -842,7 +858,7 @@ func _on_menu(item: String) -> void:
 		"load":
 			slots.open("load")
 		"new":
-			open_picker()
+			open_picker(player_choice)
 		"map":
 			open_map_editor()
 		"settings":
@@ -855,7 +871,8 @@ func _on_menu(item: String) -> void:
 			request_quit()
 
 
-func open_picker() -> void:
+func open_picker(player_choice := false) -> void:
+	_player_picker = player_choice
 	if has_world() and busy() == "":
 		_request_autosave("switch")
 	picker.open()
@@ -1038,7 +1055,7 @@ func _process(delta: float) -> void:
 	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
-	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
+	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible and not boot.visible
 	_follow_loading()
 	_sync_view_hold()
 	if tooltip.visible:
@@ -1514,7 +1531,7 @@ func save_slot(name: String) -> String:
 	_save_serial += 1
 	var serial := _save_serial
 	pending_save = {"name": name, "dir": dir, "thumb": null, "backdrop": {}, "home": String(session.home()).get_file(),
-		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0, "camera": _camera_pose()}
+		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0, "camera": _camera_pose(), "ai": _ai_identity()}
 	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
 	# back from the GPU a frame or two later; the save waits for it before it is committed.
 	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
@@ -1582,7 +1599,7 @@ func _load_now(name: String) -> void:
 ## it only says the new words. `parts`: the load's parts for its bar (ui/load_bar.gd), taken
 ## when it opens.
 func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		var from := ""
 		if slots.visible:
 			from = "slots"
@@ -1600,15 +1617,16 @@ func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
 	var drawn = world_view.get("frame_generation")
 	# SAVE-BACKDROP: the save being opened shows its own picture there, when it has one.
-	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0),
-		saves.path_of(name) if name != "" and saves.name_problem(name) == "" and saves.exists(name) else "")
+	if not boot.visible:
+		loading.open(what, not has_world() or (drawn != null and int(drawn) < 0),
+			saves.path_of(name) if name != "" and saves.name_problem(name) == "" and saves.exists(name) else "")
 	# LOAD-HOLD: held before the load or founding is sent on, so its install lands held.
 	_sync_view_hold()
 
 
 ## The world is installed: the screen stays until the view draws it.
 func _loading_installed() -> void:
-	if loading.visible:
+	if not _loading.is_empty():
 		var now := Time.get_ticks_msec()
 		_loading["installed_ms"] = now
 		# The session's own times for the read and the rebuild, when this load finished there.
@@ -1650,7 +1668,7 @@ func _load_key(name: String) -> String:
 
 ## LOAD-PROGRESS: move the bar by the part under way, and name it under the bar.
 func _drive_load_bar() -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		return
 	var now := Time.get_ticks_msec()
 	var line := ""
@@ -1691,7 +1709,10 @@ func _drive_load_bar() -> void:
 				line = graphics
 		"done":
 			return
-	loading.show_progress(load_bar.value, line)
+	if boot.visible:
+		boot.progress("PREPARING VIEW", load_bar.value)
+	else:
+		loading.show_progress(load_bar.value, line)
 
 
 ## The render thread's warm-up counter (`WorldRenderer.warm_progress()`: done, total, phase,
@@ -1711,27 +1732,30 @@ func _loading_drawn() -> bool:
 	var now = world_view.get("frame_generation")
 	if now == null:
 		return true
+	if boot.visible:
+		return int(now) == int(session.status().generation)
 	var before = _loading.get("frame")
 	return before == null or int(now) != int(before)
 
 
 func _follow_loading() -> void:
 	_drive_load_bar()
-	if not loading.visible or int(_loading.get("installed_ms", -1)) < 0:
+	if int(_loading.get("installed_ms", -1)) < 0:
 		return
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
 	var drawn := _loading_drawn()
-	if drawn or waited >= loading_draw_wait_s:
+	if drawn or (waited >= loading_draw_wait_s and (not boot.visible or graphics_warns(_graphics_state()))):
 		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
 		# of this size (the view's only when it was drawn, not given up on).
 		load_bar.finish(Time.get_ticks_msec())
-		loading.show_progress(1.0, loading.part_says())
+		if loading.visible:
+			loading.show_progress(1.0, loading.part_says())
 		var seconds: Dictionary = load_bar.measured.duplicate()
 		if not drawn:
 			seconds.erase("view")
 		record_load_s(_loading.get("key", ""), seconds)
 		_close_loading(false)
-	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false) \
+	elif loading.visible and waited >= LOADING_NOTE_S and not _loading.get("noted", false) \
 			and str(_graphics_state().get("state", "")) != "failed":
 		_loading["noted"] = true
 		loading.open(loading.said() + "\nPreparing the view for the first time on this build can take a minute.", false)
@@ -1740,11 +1764,13 @@ func _follow_loading() -> void:
 ## Clear the loading screen. `failed`: the load didn't happen; the screen it was asked from
 ## comes back (the caller says why, in a notice and on the slots' status line).
 func _close_loading(failed: bool) -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		return
 	var from: String = _loading.get("from", "")
 	_loading = {}
 	loading.close()
+	if boot.visible and not failed:
+		boot.ready_to_play()
 	_sync_view_hold()
 	if not failed:
 		return
@@ -1765,7 +1791,7 @@ func _close_loading(failed: bool) -> void:
 ## Separate from the player's pause (`set_player_paused`): neither reads nor changes it, and
 ## shows no paused badge.
 func _view_wait() -> bool:
-	if loading != null and loading.visible:
+	if boot.visible or (loading != null and loading.visible):
 		return true
 	return picker != null and picker.has_method("is_founding") and picker.is_founding()
 
@@ -1833,6 +1859,10 @@ func _on_autosave_notice(n: Dictionary) -> void:
 	# CAM-POSE: the running world's autosave keeps the camera as it is now that it is done.
 	if n.get("path", "") == String(session.home()):
 		SaveCamera.write(n["path"], _camera_pose())
+		var err := SaveAI.write(n["path"], _ai_identity())
+		if err != OK:
+			_autosave_failed(reason, "Couldn't save the AI identity: " + error_string(err))
+			return
 	if DisplayServer.get_name() != "headless" and n.get("path", "") == String(session.home()):
 		pending_thumbnail = {"path": n["path"], "generation": session.status()["generation"]}
 	if reason == "load" and not quit_after_save:
@@ -1971,6 +2001,10 @@ func _commit_save() -> void:
 	# CAM-POSE: the camera as it was when the save was asked, in the save before it is moved
 	# into its slot (no file in the locked view or without the free camera's frames).
 	SaveCamera.write(pending_save["dir"], pending_save.get("camera", {}))
+	var err := SaveAI.write(pending_save["dir"], pending_save["ai"])
+	if err != OK:
+		_on_notice({"kind": "save_failed", "path": pending_save["dir"], "text": "Couldn't save the AI identity: " + error_string(err)})
+		return
 	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"],
 		pending_save.get("backdrop", {})))
 
@@ -2126,6 +2160,7 @@ func _on_notice(n: Dictionary) -> void:
 		"loaded":
 			var name := pending_load
 			pending_load = ""
+			_set_ai(SaveAI.read(saves.path_of(name)) if name != "" else SaveAI.factory())
 			if name != "":
 				_remember_slot(saves.home_of(name))
 			notices.add("Loaded \"%s\"." % name if name != "" else "Loaded.")
@@ -2162,6 +2197,41 @@ func _on_notice(n: Dictionary) -> void:
 
 # --- New worlds ---------------------------------------------------------------------
 
+## Only the menu button opts into naming. Scripts can use open_picker, found_candidate
+## and on_founded directly, including in a window.
+func _picker_founding_started() -> void:
+	if _player_picker:
+		boot.open(settings.get_value("shell", "boot_stream_seen", false))
+
+
+func _picker_founding_failed() -> void:
+	if boot.visible:
+		boot.hide()
+		boot.set_process(false)
+		picker.focus_first()
+
+
+func _remember_boot() -> void:
+	settings.set_value("shell", "boot_stream_seen", true)
+	settings.save(settings_path)
+
+
+func _ai_identity() -> Dictionary:
+	return {"name": drone_screen.ai_name, "colour": "#" + drone_screen.ink.to_html(false).to_upper()}
+
+
+func _set_ai(identity: Dictionary) -> void:
+	drone_screen.ai_name = identity.name
+	drone_screen.ink = Color(identity.colour)
+
+
+func _boot_confirmed() -> void:
+	# If the picker is still founding, on_founded installs this choice with the new world.
+	if not picker.is_founding():
+		_set_ai(boot.identity())
+		_request_autosave("initial")
+
+
 ## Found candidate `i` on its own terrain: "" once it has started, or why not. The
 ## picker follows it (`session.founding()`) and calls `on_founded` when it runs.
 func found_candidate(i: int, map_dir := "", map_spec := {}) -> String:
@@ -2193,7 +2263,9 @@ func on_founded(_founding: Dictionary) -> void:
 	world_view.reset_framing()
 	set_player_paused(false)
 	_remember_slot(String(session.home()).get_file())
-	_request_autosave("initial")
+	_set_ai(boot.identity() if boot.visible and boot.accepted else SaveAI.factory())
+	if not boot.visible or boot.accepted:
+		_request_autosave("initial")
 	_loading_installed()
 
 
