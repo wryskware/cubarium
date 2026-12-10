@@ -2171,16 +2171,15 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for a build slot ({len(slot_commits)}/{slot_cap} "
                                       "in use by other commits)")
                     continue
-            # A host's shared targets ("SHARED_TARGETS" above): all held, the task goes elsewhere or waits.
+            # A host's shared targets ("SHARED_TARGETS" above): all held, the task goes elsewhere or waits,
+            # and its reason names the targets' holders.
+            target_notes = {}
             if holds_shared_target(task):
-                full = [h for h in candidates if h.kind != "local" and len(target_users.get(h.name, ())) >= target_cap]
-                if full:
-                    candidates = [h for h in candidates if h not in full]
-                    if not candidates:
-                        held = "; ".join(f"{h.name}: {', '.join(target_users[h.name])}" for h in full)
-                        self.store.update("tasks", key, reason=f"waiting for a shared target ({target_cap} a host, "
-                                          f"all held: {held})")
-                        continue
+                target_notes = {h.name: f"{h.name}: all {target_cap} shared targets held by "
+                                        f"{', '.join(target_users[h.name])}"
+                                for h in candidates
+                                if h.kind != "local" and len(target_users.get(h.name, ())) >= target_cap}
+                candidates = [h for h in candidates if h.name not in target_notes]
             # Desktop GPU reserve (labkit/reserve.py): a CPU task that can run elsewhere tries the other
             # hosts first; none starts there into the reserve, or reserves it, while one of its GPU tasks
             # waits. A task that can run only there is never held: priority and reservations decide.
@@ -2308,6 +2307,8 @@ class Daemon:
                 note = refusal or None
                 if disk_notes:
                     note = "; ".join(n for n in (note, *disk_notes.values()) if n)
+                if target_notes:
+                    note = "; ".join(n for n in (note, *target_notes.values()) if n)
                 if idle_reasons:
                     note = "; ".join(f"{name}: {reason}" for name, reason in idle_reasons.items())
                     if refusal:
@@ -2331,7 +2332,7 @@ class Daemon:
                 eligible = [h for h in candidates if h.up and could_ever_fit(task, h)
                             and (not task.l3 or h.groups)]
                 if not eligible and not any(h.up and could_ever_fit(task, h) for h in closed) \
-                        and not barred and not disk_notes:
+                        and not barred and not disk_notes and not target_notes:
                     # No host can take it now (a pinned host down, every host out of reach): say why.
                     try:
                         why = no_host_reason(self, task)
@@ -2355,6 +2356,8 @@ class Daemon:
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
                 elif not eligible and disk_notes:
                     self.store.update("tasks", key, reason="waiting for disk space: " + note)
+                elif not eligible and target_notes:
+                    self.store.update("tasks", key, reason="waiting for a shared target: " + note)
                 elif held:
                     host = held[0]
                     self.store.update("tasks", key, reason=reserve.hold_reason(host, waiters[host.name])
