@@ -21,6 +21,8 @@ var ai_name := ""
 var shell
 var selected := -1
 var opened := false
+enum Parts { NONE, SYSTEM, CLOCK, FLIGHT, ALL }
+var _parts := Parts.ALL
 var hints_left := 0.0
 var height_value: Label
 var speed_value: Label
@@ -152,8 +154,19 @@ func _words(l: Label, value: String) -> void:
 		l.text = value
 		l.reset_size()
 
+## Cinematic reveal in reading order. Normal drone entry enables all parts.
+func reveal(parts: Parts) -> void:
+	_parts = parts
+	mark.visible = parts >= Parts.SYSTEM
+	clock.visible = parts >= Parts.CLOCK and (shell.top_bar.clock_text != "" or shell.player_paused)
+	flight.visible = parts >= Parts.FLIGHT
+	hints.visible = parts == Parts.ALL and hints_left > 0
+	if parts != Parts.ALL:
+		notice.hide()
+
 func enter() -> void:
 	hints_left = HINT_SECONDS
+	reveal(Parts.ALL)
 	pick(-1)
 
 func pick(id: int) -> void:
@@ -173,9 +186,10 @@ func _process(delta: float) -> void:
 		return
 	_update_top()
 	_update_flight()
-	hints.visible = hints_left > 0
+	hints.visible = _parts == Parts.ALL and hints_left > 0
 	hints.position = Vector2(roundf((size.x - hints.size.x) / 2), flight.position.y - GAP - hints.size.y)
-	_update_notice()
+	if _parts == Parts.ALL:
+		_update_notice()
 	if selected >= 0:
 		_read_in -= delta
 		if _read_in <= 0:
@@ -202,7 +216,7 @@ func _update_top() -> void:
 	paused.visible = shell.player_paused
 	_words(day, "DAY %d" % bar.day)
 	_words(time, bar.clock_text)
-	clock.visible = known or shell.player_paused
+	clock.visible = _parts >= Parts.CLOCK and (known or shell.player_paused)
 	_top_row(clock)
 	clock.position = Vector2(size.x - EDGE - clock.size.x, EDGE)
 

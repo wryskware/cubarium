@@ -21,6 +21,9 @@ extends Control
 ## click selects a card; Found this world founds the selected one.
 
 signal back
+signal founding_started
+signal founding_failed
+signal founding_progress(value: float)
 
 const WorldViews := preload("res://ui/world_views.gd")
 const CARD := preload("res://ui/terrain_card.tscn")
@@ -877,6 +880,7 @@ func _pick(i: int) -> void:
 	_status.text = ""
 	_refresh_controls()
 	_found_cancel.grab_focus()
+	founding_started.emit()
 
 
 func is_founding() -> bool:
@@ -891,6 +895,7 @@ func _follow_founding() -> void:
 			var label: String = f.get("phase_label", "")
 			_found_phase.text = (label if label != "" else "Starting") + "…"
 			_found_bar.value = clampf(float(f.get("progress", 0.0)), 0.0, 1.0)
+			founding_progress.emit(_found_bar.value)
 			var detail := "seed %s  ·  %d s" % [str(f.get("seed", "")), int(f.get("elapsed_s", 0.0))]
 			if int(f.get("attempt", 0)) > 1:
 				detail += "  ·  placing the founders again, try %d of %d" % [f["attempt"], f["attempts"]]
@@ -914,9 +919,11 @@ func _follow_founding() -> void:
 				_set_card_note(_cards[_found_index], str(f.get("error", "The founding failed.")))
 			_end_founding()
 			_status.text = str(f.get("error", "The founding failed."))
+			founding_failed.emit()
 		"cancelled":
 			_end_founding()
 			_status.text = "Founding cancelled."
+			founding_failed.emit()
 
 
 func _end_founding() -> void:

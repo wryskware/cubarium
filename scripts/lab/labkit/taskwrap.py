@@ -118,11 +118,8 @@ def ps_tree_mem_gb(root):
     return sum(rss for pid, _, _, rss in rows if pid in members) / 1024**2
 
 
-def tree_mem_gb(root):
-    """Private resident memory (RssAnon + RssShmem) of the child's session and descendants, in GB.
-    Shared libraries and file cache are left out: this is what the task takes from the host."""
-    if not Path("/proc").is_dir():
-        return ps_tree_mem_gb(root)
+def tree_pids(root):
+    """Linux: the child's session (its session leader is `root`) and every descendant of `root`."""
     parents, members = {}, set()
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -144,8 +141,16 @@ def tree_mem_gb(root):
         pid = stack.pop()
         members.add(pid)
         stack.extend(children.get(pid, ()))
+    return members
+
+
+def tree_mem_gb(root):
+    """Private resident memory (RssAnon + RssShmem) of the child's session and descendants, in GB.
+    Shared libraries and file cache are left out: this is what the task takes from the host."""
+    if not Path("/proc").is_dir():
+        return ps_tree_mem_gb(root)
     kb = 0
-    for pid in members:
+    for pid in tree_pids(root):
         try:
             for line in Path(f"/proc/{pid}/status").read_text().splitlines():
                 if line.startswith(("RssAnon:", "RssShmem:")):
@@ -173,12 +178,46 @@ def compute_gpu_present(device, root="/sys/bus/pci/devices"):
     return False
 
 
-def sample_peak(root, peak, every=2.0):
+def tree_cpu_s(root):
+    """Linux: CPU seconds (user + system, with the reaped children each one counts) of the child's
+    session and descendants, or None off Linux. A process moved into another cgroup (a
+    `systemd-run --scope` inside a task) is still a descendant, so it counts here. A process that
+    ended and is not yet reaped drops out until its parent reaps it: the total can dip briefly."""
+    if not Path("/proc").is_dir():
+        return None
+    ticks = 0
+    for pid in tree_pids(root):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            fields = stat[stat.rindex(")") + 2:].split()
+            ticks += sum(int(x) for x in fields[11:15])   # utime stime cutime cstime
+        except (OSError, ValueError):
+            pass
+    return ticks / os.sysconf("SC_CLK_TCK")
+
+
+# CPU_FILE: the task's CPU time so far, written every CPU_EVERY_S while it runs, so labd's poll can
+# tell a task on another host that uses no CPU (labkit/runwatch.py `idle` events): {"cpu_s", "at"}.
+CPU_FILE = "cpu.json"
+WAIT_FILE = "wait.json"   # labkit/snaprun.py write_wait: what the task's wrapper waits for
+CPU_EVERY_S = 30.0
+
+
+def sample_peak(root, peak, every=2.0, lab=None, cpu_every=CPU_EVERY_S):
+    last_cpu = -cpu_every
     while True:
         try:
             peak[0] = max(peak[0], tree_mem_gb(root))
         except Exception:  # noqa: BLE001 - sampling must never take the task down
             pass
+        if lab is not None and time.monotonic() - last_cpu >= cpu_every:
+            last_cpu = time.monotonic()
+            try:
+                cpu = tree_cpu_s(root)
+                if cpu is not None:
+                    atomic(lab / CPU_FILE, json.dumps(dict(cpu_s=round(cpu, 2), at=time.time())))
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(every)
 
 
@@ -247,6 +286,8 @@ def main():
     boot = boot_id()
     (lab / "gpu-failure.json").unlink(missing_ok=True)
     (lab / "released.json").unlink(missing_ok=True)   # hosts.RELEASE_FILE: a new attempt starts with none
+    for name in (CPU_FILE, WAIT_FILE):
+        (lab / name).unlink(missing_ok=True)   # the last attempt's readings are not this one's
     log = (lab / "wrap.log").open("a")
     env = os.environ.copy()
     for name in DISPLAY_VARS + tuple(spec.get("env_unset", [])):
@@ -275,6 +316,8 @@ def main():
     if rlimit_as_gb and DARWIN:
         log.write(f"rlimit_as_gb {rlimit_as_gb} not applied on macOS\n")
         rlimit_as_gb = None
+    # snaprun.py writes what it waits for here (a shared target another job holds); labd's poll reads it.
+    env["LABD_WAIT_FILE"] = str(lab / WAIT_FILE)
     if instances:
         env["LABD_INSTANCE_CPUS"] = ";".join(cpu_text(group) for group in instances)
         # The launcher lists instances it gives back here (hosts.py header: released instances).
@@ -318,7 +361,7 @@ def main():
         if cpus:
             threading.Thread(target=verify, args=(child.pid, cpus, log), daemon=True).start()
         peak = [0.0]
-        threading.Thread(target=sample_peak, args=(child.pid, peak), daemon=True).start()
+        threading.Thread(target=sample_peak, args=(child.pid, peak), kwargs=dict(lab=lab), daemon=True).start()
         watchdog_stop = threading.Event()
         if spec.get("gpu_watch_unit"):
             threading.Thread(target=watch_display_vram,

@@ -231,6 +231,9 @@ var config_path := ""
 
 var session = null
 var renderer = null
+## CAM-POSE: a loaded save's camera pose asked (`open_at`) before the renderer started, for it
+## to take when it does; null none.
+var _opening = null
 ## The colony HUD while colony mode is on (see the header), else null.
 var tool = null
 ## PLAN-VIEW: the plan view mode as asked for (`set_plan_mode`), its treatment ("" the
@@ -804,11 +807,14 @@ func show_view(view: Dictionary) -> void:
 		push_warning("WorldView: a view that names no candidate (source, candidate) cannot be rendered")
 
 
-func reset_framing() -> void:
+## `keep_pose`: a loaded world opening at its saved camera pose (`open_at`): the free camera is
+## left as the renderer frames the new world, which is at that pose (or framed as ever, when the
+## pose does not fit), not framed again here.
+func reset_framing(keep_pose := false) -> void:
 	_map_pending = not _map_info.is_empty()
 	drone = false
 	drone_velocity = Vector3.ZERO
-	if free_camera and renderer != null:
+	if free_camera and renderer != null and not keep_pose:
 		renderer.free_reset()
 	stop_follow()
 	_zoom_anchor_active = false
@@ -817,6 +823,28 @@ func reset_framing() -> void:
 	_center = Vector2(baseline_size) * 0.5
 	_center_to = _center
 	_apply_pan()
+
+
+## CAM-POSE: the regular (orbit) camera's pose to keep with a save (`WorldRenderer.
+## free_orbit_pose`: focus, yaw, pitch, zoom, slice; the drone view's as it would be on leaving
+## it); {} without the free camera's frames, or in the locked or orthographic view.
+func orbit_pose() -> Dictionary:
+	if renderer == null or not free_camera or not renderer.has_method("free_orbit_pose"):
+		return {}
+	return renderer.free_orbit_pose()
+
+
+## CAM-POSE: the next world installed opens at `pose` (a loaded save's, ui/save_camera.gd), its
+## first frame already there; {} drops one not yet taken. Asked before the load is sent. Whether
+## the renderer took it (kept for a renderer not started yet).
+func open_at(pose: Dictionary) -> bool:
+	if renderer == null:
+		_opening = null if pose.is_empty() else pose
+		return _opening != null
+	_opening = null
+	if not renderer.has_method("free_open_at"):
+		return false
+	return renderer.free_open_at(pose)
 
 
 ## Installation can finish before the new renderer and its free rig exist. Keep the
@@ -1578,6 +1606,10 @@ func _begin() -> void:
 			if renderer.has_method("set_core_only"):
 				renderer.set_core_only(true)
 				set_free_camera(true)
+			# CAM-POSE: a pose asked before the renderer started, for the world it attaches to.
+			if _opening != null and renderer.has_method("free_open_at"):
+				renderer.free_open_at(_opening)
+			_opening = null
 			renderer.attach(what[1])
 			_open_frame_log()
 		"candidate":

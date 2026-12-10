@@ -2802,7 +2802,93 @@ fn header_line(fauna_cfg: &cubarium_voxel_fauna::FaunaConfig) -> String {
     for p in cubarium_voxel_fauna::pigment::Pigment::ALL {
         header.push_str(&format!(",pigment_{}_bellwing", p.name()));
     }
+    census_plus_header(&mut header);
     header
+}
+
+/// CENSUS-PLUS (2026-12-10): the causes of every departure kind other than a kill (killers
+/// are `kills_*_*`) and dispersal (`dispersed_*`), in [`Departure::ALL`] order.
+fn census_plus_causes() -> impl Iterator<Item = Departure> {
+    Departure::ALL.into_iter().filter(|d| !matches!(d, Departure::Killed { .. } | Departure::Dispersed))
+}
+
+/// CENSUS-PLUS (2026-12-10), last so no column before it moves. Per lineage:
+/// - deaths by cause, cumulative with the world (`died_<cause>_<lineage>`: starved, drowned,
+///   aged, removed (no corpse), desiccated, fell, groomed; `died_killed_` by any killer), and
+///   the desiccated split: `died_thirst_` (a wild drinker's or a colonist's thirst) and
+///   `died_dried_` (an amphibian dried out: desiccated less thirst);
+/// - births, this process only (0 at a load): `born_` every paid newborn (live births,
+///   hatchlings, fledglings, emerged larvae), `born_live_` the live births alone (hatchlings
+///   are `eggs_hatched_`); and `young_` standing now, the bodies `query::stage_of` does not
+///   call adult (riders, pups, juveniles);
+/// - food swallowed, dry kg after any spill, this process only, by food class
+///   (`ate_<food>_<lineage>`, [`Food::name`]: litter, cap_tissue, carrion, foliage, film,
+///   nectar, fruit, larva), the leaf by host (`ate_leaf_stand_`, `ate_leaf_field_`: a
+///   stand's foliage or a ground-cover field cell's; vines are eaten only by larvae and
+///   rimlings, whose books are `larva_leaf_eaten` and `rimling_leaf_vine`), and the carrion
+///   of live prey (`ate_kill_`: a killed or groomed body, or a rimling struck at a lure).
+///
+/// Then the world: the standing glowcap cap mass (`glowcap_caps_kg`, the glowcap stands'
+/// foliage) and the bellwing nests' books, cumulative with the world (broods laid, eggs in
+/// them, hatched, fledged).
+fn census_plus_header(header: &mut String) {
+    use cubarium_voxel_fauna::Food;
+    for f in Founder::ALL {
+        let n = f.name();
+        for d in census_plus_causes() {
+            header.push_str(&format!(",died_{}_{n}", d.name()));
+        }
+        header.push_str(&format!(",died_killed_{n},died_thirst_{n},died_dried_{n}"));
+        header.push_str(&format!(",born_{n},born_live_{n},young_{n}"));
+        for food in Food::ALL {
+            header.push_str(&format!(",ate_{}_{n}", food.name()));
+        }
+        header.push_str(&format!(",ate_leaf_stand_{n},ate_leaf_field_{n},ate_kill_{n}"));
+    }
+    header.push_str(",glowcap_caps_kg,bellwing_broods,bellwing_nest_eggs,bellwing_nest_hatched,bellwing_fledged");
+}
+
+/// The [`census_plus_header`] cells.
+fn census_plus_row(sim: &Sim, row: &mut Vec<String>) {
+    use cubarium_observatory::query::{stage_of, LifeStage};
+    use cubarium_voxel_fauna::Food;
+    let fauna = sim.fauna();
+    let a = fauna.view();
+    let l = &a.ledger;
+    let born = fauna.born_by_founder();
+    let books = fauna.census_books();
+    for f in Founder::ALL {
+        let k = f.index();
+        let causes = &l.deaths_by_founder_cause[k];
+        for d in census_plus_causes() {
+            row.push(causes[d.index()].to_string());
+        }
+        let killed: u64 = Founder::ALL.iter().map(|&by| causes[Departure::Killed { by }.index()]).sum();
+        // A colonist's thirst is booked desiccated and not in the wild drinkers' books.
+        let desiccated = causes[Departure::Desiccation.index()];
+        let thirst = if f == Founder::Colonist { desiccated } else { l.thirst.deaths[k] };
+        row.push(killed.to_string());
+        row.push(thirst.to_string());
+        row.push(desiccated.saturating_sub(thirst).to_string());
+        row.push(born[k].to_string());
+        row.push(books.live_born_by_founder[k].to_string());
+        let young = a
+            .animals
+            .iter()
+            .filter(|b| b.founder == Some(f) && stage_of(fauna.config(), b) != LifeStage::Adult)
+            .count();
+        row.push(young.to_string());
+        for food in Food::ALL {
+            row.push(format!("{:.6}", books.swallowed_by_founder_food[k][food.index()]));
+        }
+        for x in [books.leaf_swallowed_by_founder_host[k][0], books.leaf_swallowed_by_founder_host[k][1], books.kill_swallowed_by_founder[k]] {
+            row.push(format!("{x:.6}"));
+        }
+    }
+    let caps: f64 = sim.flora().view().stands.iter().filter(|s| s.species == Plant::Glowcap).map(|s| s.foliage).sum();
+    row.push(format!("{caps:.6}"));
+    let n = &l.nesting;
+    row.extend([n.broods, n.eggs, n.hatched, n.fledged].map(|x| x.to_string()));
 }
 
 /// THIRST-A: straight-line proximity radius (m) and minimum free-water depth (m, 5 mm) for
@@ -3701,6 +3787,7 @@ fn row_cells(
         let (mean, _) = cubarium_voxel_fauna::pigment::mean_of(a.animals.iter(), Founder::Bellwing);
         row.extend(mean.iter().map(|m| format!("{m:.4}")));
     }
+    census_plus_row(sim, &mut row);
     row
 }
 
@@ -5151,6 +5238,131 @@ mod session_summary_tests {
         assert_eq!(map["springturf_cured_share"], format!("{want_share:.4}"));
         // Only g1 (at x=15, 1 m across wrapped seam from 10 mm water at x=0) counts.
         assert_eq!(map["drinkers_near_water_4m"], "1");
+    }
+
+    /// CENSUS-PLUS: a known meal books its dry kg under its food, its host and its lineage
+    /// (after the spill), and known deaths book their causes, thirst apart from drying out.
+    #[test]
+    fn census_plus_books_a_known_meal_and_known_deaths_by_lineage() {
+        use cubarium_voxel::{Config as WorldCfg, Material};
+        use cubarium_voxel_fauna::{Actions, Activity, Command as FaunaCmd, FaunaConfig, Food, Scripted, StartingStores};
+        use cubarium_voxel_flora::{Command as FloraCmd, FloraConfig, Site, SpeciesConfig};
+        use std::collections::BTreeMap;
+
+        let mut world = World::empty(WorldCfg {
+            width: 16,
+            height: 12,
+            depth: 4,
+            voxel_m: 1.0,
+            seed: 29,
+            day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+            ..WorldCfg::default()
+        });
+        for x in 0..16 {
+            for z in 0..4 {
+                for y in 1..=2 {
+                    world.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+                }
+            }
+        }
+        let mut fcfg = FloraConfig { groundcover_field: true, groundcover_founder_cover: 0.5, plant_slices: 1, step_every: 1, ..FloraConfig::default() };
+        fcfg.springturf.wood_max = 1.0;
+        fcfg.springturf.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.5)]);
+        fcfg.springturf.crown_height_m = [0.25; 2];
+        fcfg.springturf.crown_radius_m = [0.5; 2];
+        fcfg.springturf.graze_refuge = 0.0;
+        fcfg.springturf.defence_per_bite = 0.0;
+        fcfg.springturf.maintenance = 0.0;
+        fcfg.springturf.senescence = 0.0;
+        fcfg.springturf.assimilation = 0.0;
+        fcfg.springturf.propagule_rate = 0.0;
+        let mut flora = Flora::new(fcfg);
+        assert!(flora.apply(&mut world, FloraCmd::SeedOnFace { site: Site { x: 3, y: 2, z: 1 }, species: Plant::Springturf, wood: 1.0 }));
+        flora.step(&mut world);
+
+        let mut acfg = FaunaConfig::default();
+        acfg.wild_thirst.on = true;
+        let spill = 0.25;
+        let phys = &mut acfg.founders[Founder::Browser.index()];
+        phys.active = Activity::Always;
+        phys.core.maintenance_per_s = 0.0;
+        phys.gut.s0 = 0.0;
+        phys.gut.stomach_k = 0.002;
+        phys.gut.bite_per_body_s = 1.0;
+        phys.bite_spill_fraction = spill;
+        phys.diet = cubarium_voxel_fauna::Diet::only(Food::Foliage);
+        let mut fauna = Fauna::new(acfg);
+        let introduce = |fauna: &mut Fauna, x: i64, founder: Founder, actions: Actions| {
+            assert!(fauna.apply(&world, FaunaCmd::IntroduceFounder {
+                x, z: 1, founder, stores: StartingStores { body: 1.0, reserve: 0.5 }, heading_rad: 0.0
+            }));
+            let id = fauna.animals().last().unwrap().id;
+            assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![actions]))));
+            id
+        };
+        // The eater stands on the turf; the old one is past its lifespan; the thirsty one is
+        // three days of its need short (past the wild drinker's lethal shortfall).
+        let eater = introduce(&mut fauna, 3, Founder::Browser, Actions { feed: 1.0, ..Actions::REST });
+        let old = introduce(&mut fauna, 10, Founder::Browser, Actions::REST);
+        let thirsty = introduce(&mut fauna, 13, Founder::Browser, Actions::REST);
+        fauna.body_mut(old).lifespan_ticks = 1;
+        fauna.body_mut(old).age_ticks = 2;
+        let need = cubarium_voxel_fauna::wild_thirst::body_need_m3_per_day(fauna.config(), fauna.view().animal(thirsty).unwrap());
+        fauna.body_mut(thirsty).thirst_m3 = 3.0 * need;
+
+        let bi = Founder::Browser.index();
+        for _ in 0..=Founder::Browser.manifest().cadence_ticks() {
+            fauna.step_with(&world, &mut flora, 1);
+            if fauna.view().ledger.bites_by_founder[bi] > 0 {
+                break;
+            }
+        }
+        assert_eq!(fauna.view().ledger.bites_by_founder[bi], 1, "fixture: one bite");
+        let swallowed = fauna.view().animal(eater).unwrap().stomach.pools[Food::Foliage.index()].organic;
+        let bitten = fauna.view().ledger.eaten_by_founder_food[bi][Food::Foliage.index()];
+        assert!(swallowed > 0.0, "fixture: the eater swallowed leaf");
+        assert!((swallowed - bitten * (1.0 - spill)).abs() <= 1e-12 * bitten, "fixture: the spill took its share");
+        let young_want = fauna
+            .view()
+            .animals
+            .iter()
+            .filter(|b| b.founder == Some(Founder::Browser) && b.body < fauna.config().founder(Founder::Browser).core.birth_body)
+            .count();
+
+        let mut sim = Sim::ambient(world, flora, fauna, SimConfig::experiment());
+        let colony_run = colony_manager::Driver::from_args(&[], &mut sim, 0, false);
+        let lj = LjChain::new(&sim);
+        let laying = sim.fauna_mut().sample_larva_laying();
+        let hdr = header_line(sim.fauna().config());
+        let cols: Vec<&str> = hdr.split(',').collect();
+        let cells = row_cells(0, &sim, 1.0, MEADOW_PATCH_MIN_FACES, &colony_run, &lj, laying);
+        assert_eq!(cols.len(), cells.len(), "header and row column counts must match");
+        let map: BTreeMap<&str, &str> = cols.iter().copied().zip(cells.iter().map(String::as_str)).collect();
+        let kg = |x: f64| format!("{x:.6}");
+
+        // The meal: its swallowed kg under foliage and the field host, nowhere else.
+        assert_eq!(map["ate_foliage_frondgrazer"], kg(swallowed));
+        assert_eq!(map["ate_leaf_field_frondgrazer"], kg(swallowed));
+        assert_eq!(map["ate_leaf_stand_frondgrazer"], kg(0.0));
+        assert_eq!(map["ate_kill_frondgrazer"], kg(0.0));
+        for food in Food::ALL.into_iter().filter(|f| *f != Food::Foliage) {
+            assert_eq!(map[format!("ate_{}_frondgrazer", food.name()).as_str()], kg(0.0), "{}", food.name());
+        }
+        assert_eq!(map["ate_foliage_seedporter"], kg(0.0), "another lineage ate nothing");
+        // The deaths: one of age, one of thirst (desiccated, and not dried out).
+        assert_eq!(map["died_aged_frondgrazer"], "1");
+        assert_eq!(map["died_desiccated_frondgrazer"], "1");
+        assert_eq!(map["died_thirst_frondgrazer"], "1");
+        assert_eq!(map["died_dried_frondgrazer"], "0");
+        for cause in ["starved", "drowned", "removed", "fell", "groomed", "killed"] {
+            assert_eq!(map[format!("died_{cause}_frondgrazer").as_str()], "0", "{cause}");
+        }
+        assert_eq!(map["died_aged_seedporter"], "0");
+        // No births; the eater alone is left, young or not by its size.
+        assert_eq!(map["born_frondgrazer"], "0");
+        assert_eq!(map["born_live_frondgrazer"], "0");
+        assert_eq!(map["founders_frondgrazer"], "1");
+        assert_eq!(map["young_frondgrazer"], young_want.to_string());
     }
 
     #[test]

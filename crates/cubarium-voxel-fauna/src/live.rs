@@ -809,6 +809,12 @@ macro_rules! book_writes {
             &mut self.books_core().born_by_founder.0
         }
 
+        /// CENSUS-PLUS: the census's books, to write ([`Books`]).
+        #[allow(dead_code)] // the same surface on each holder; not each writes each
+        pub(crate) fn census_books_mut(&mut self) -> &mut crate::CensusBooks {
+            &mut self.books_core().census_books.0
+        }
+
         /// The laying refusals by gate and lineage, to write ([`Books`]).
         #[allow(dead_code)] // the same surface on each holder; not each writes each
         pub(crate) fn lay_refusals_mut(&mut self) -> &mut [[u64; crate::LAY_GATES.len()]; crate::Founder::COUNT] {

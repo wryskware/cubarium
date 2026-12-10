@@ -847,6 +847,36 @@ impl WorldRenderer {
         d
     }
 
+    /// CAM-POSE: the regular (orbit) camera's pose to keep with a save: `focus` (Vector3,
+    /// voxels), `yaw`, `pitch` (degrees), `zoom` (voxels, the eye's distance) and `slice` (−1:
+    /// all); in the drone view, the orbit camera's as it would be on leaving it. {} while off,
+    /// before its first frame, or in the locked or orthographic view.
+    #[func]
+    fn free_orbit_pose(&self) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(p) = self.hosted.as_ref().and_then(|h| h.free_orbit_pose()) else { return d };
+        d.set("focus", Vector3::new(p.focus[0], p.focus[1], p.focus[2]));
+        d.set("yaw", f64::from(p.yaw_deg));
+        d.set("pitch", f64::from(p.pitch_deg));
+        d.set("zoom", f64::from(p.zoom));
+        d.set("slice", p.slice.map_or(-1, i64::from));
+        d
+    }
+
+    /// CAM-POSE: open the next world installed at `pose` (`free_orbit_pose`'s keys; `slice`
+    /// may be left out): its first frame is drawn there, with no ease from the framed view. A
+    /// pose that does not fit that world, or a locked or orthographic view, frames it as
+    /// ever. Call it before the load is sent. Whether the pose was taken: {} or a malformed
+    /// one (a key missing or not a number) is not, and drops any pose not yet used.
+    #[func]
+    fn free_open_at(&self, pose: VarDictionary) -> bool {
+        let pose = orbit_pose_of(&pose);
+        if let Some(h) = &self.hosted {
+            h.free_open_at(pose);
+        }
+        pose.is_some()
+    }
+
     /// Where animal `id` is in the free camera's newest frame, picture pixels; (−1, −1) when
     /// it is not known.
     #[func]
@@ -1478,6 +1508,31 @@ fn toml_of(v: &Variant) -> Option<toml::Value> {
         VariantType::STRING | VariantType::STRING_NAME => Some(toml::Value::String(v.stringify().to_string())),
         _ => None,
     }
+}
+
+/// CAM-POSE: `free_orbit_pose`'s dictionary as a pose (`None`: a key missing or not a number;
+/// `slice` may be left out). Whether it fits a world is the renderer's question.
+fn orbit_pose_of(d: &VarDictionary) -> Option<cubarium::sink::gpu::voxel::hosted::free_cam::OrbitPose> {
+    let number = |key: &str| {
+        let v = d.get(key)?;
+        match v.get_type() {
+            VariantType::INT => Some(v.to::<i64>() as f64),
+            VariantType::FLOAT => Some(v.to::<f64>()),
+            _ => None,
+        }
+    };
+    let focus = d.get("focus").filter(|v| v.get_type() == VariantType::VECTOR3)?.to::<Vector3>();
+    let slice = match d.get("slice") {
+        None => None,
+        Some(_) => Some(number("slice")?).filter(|s| *s >= 0.0).map(|s| s.min(i32::MAX as f64) as i32),
+    };
+    Some(cubarium::sink::gpu::voxel::hosted::free_cam::OrbitPose {
+        focus: [focus.x, focus.y, focus.z],
+        yaw_deg: number("yaw")? as f32,
+        pitch_deg: number("pitch")? as f32,
+        zoom: number("zoom")? as f32,
+        slice,
+    })
 }
 
 /// DEV-ROWS: a config value for a panel row (nil for tables, arrays and dates: no row's).

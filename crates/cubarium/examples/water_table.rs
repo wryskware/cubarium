@@ -1112,7 +1112,9 @@ fn render_outlines(cols: &Cols, lake: &[bool], other: &[bool], wet_at: &[Vec<boo
 // water and the ledger's closure, the sleeping water's awake columns (CPU water only: the GPU
 // has no sleep), and the window's tick time (mean and p95 of `Sim::step`, per tick). Pictures
 // (drawdown arm): `lake-start.png`, `lake-lowest.png`, `lake-end.png`, and `levels.png` (both
-// arms against game time); `summary.json`.
+// arms against game time); `summary.json`. RAIN-SPELLS (2026-12-10) adds the weather to each row:
+// the rain since the start, the evaporation and transpiration into the sky since the start (mm
+// over the footprint), the sky's moisture `M`, the drawn cloud cover and the rain mode.
 
 /// The lake as the world names it: its floor columns (`World::lake_drain`) with standing water.
 struct Lake {
@@ -1188,6 +1190,12 @@ struct Sample {
     tick_ms_mean: f64,
     tick_ms_p95: f64,
     ticks_timed: usize,
+    rain_mm: f64,
+    evap_mm: f64,
+    transp_mm: f64,
+    moisture: f64,
+    cloud_cover: f64,
+    mode: String,
 }
 
 fn render_lake(cols: &Cols, start: &[bool], now: &[bool], vm: f64, title: &str, sub: &str, path: &Path) {
@@ -1353,7 +1361,11 @@ fn drawdown_arm(save: &Path, arm: &str, out: &Path, threads: usize, sample_game_
     let max_tick = start_tick + (max_days * day_ticks as f64) as u64;
     let start_lake = lake_now(sim.world());
     let mut csv = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{arm}.csv"))).unwrap());
-    writeln!(csv, "tick,world_days,season,in_dry,lake_surface_m,head_m,lake_area_m2,lake_share_of_start,reservoir_m3,aquifer_m3,total_water_m3,ledger_residual_m3,reservoir_residual_m3,awake_cols,tick_ms_mean,tick_ms_p95,ticks_timed,gpu_ran").unwrap();
+    writeln!(csv, "tick,world_days,season,in_dry,lake_surface_m,head_m,lake_area_m2,lake_share_of_start,reservoir_m3,aquifer_m3,total_water_m3,ledger_residual_m3,reservoir_residual_m3,awake_cols,tick_ms_mean,tick_ms_p95,ticks_timed,gpu_ran,rain_mm,evap_mm,transp_mm,moisture,cloud_cover,mode").unwrap();
+    // The weather's columns: mm over the footprint since the start.
+    let footprint_m2 = f64::from(c.width) * f64::from(c.depth) * c.cell_area();
+    let l0 = sim.world().view().ledger.clone();
+    let mm = move |m3: f64| m3 / footprint_m2 * 1000.0;
     let mut rows: Vec<Sample> = Vec::new();
     let mut take = |sim: &Sim, times: &mut Vec<f64>, sleep0: &mut (u64, u64, u64)| -> Sample {
         let w = sim.world();
@@ -1384,12 +1396,19 @@ fn drawdown_arm(save: &Path, arm: &str, out: &Path, threads: usize, sample_game_
             tick_ms_mean: mean,
             tick_ms_p95: p95(times),
             ticks_timed: n,
+            rain_mm: mm(w.view().ledger.rain_in - l0.rain_in),
+            evap_mm: mm(w.view().ledger.evaporation_out - l0.evaporation_out),
+            transp_mm: mm(w.view().ledger.transpiration_out - l0.transpiration_out),
+            moisture: w.moisture(),
+            cloud_cover: f64::from(w.view().weather.cloud_cover),
+            mode: format!("{:?}", w.weather().mode()),
         };
         times.clear();
         writeln!(
             csv,
-            "{},{:.4},{},{},{:.4},{:.4},{:.2},{:.4},{:.3},{:.3},{:.4},{:.3e},{:.3e},{:.0},{:.3},{:.3},{},{:?}",
-            s.tick, s.days, s.season, s.in_dry as u8, s.lake_surface_m, s.head_m, s.lake_area_m2, s.lake_share, s.reservoir_m3, s.aquifer_m3, s.total_m3, s.residual_m3, s.reservoir_residual_m3, s.awake_cols, s.tick_ms_mean, s.tick_ms_p95, s.ticks_timed, sim.water_backend().ran
+            "{},{:.4},{},{},{:.4},{:.4},{:.2},{:.4},{:.3},{:.3},{:.4},{:.3e},{:.3e},{:.0},{:.3},{:.3},{},{:?},{:.3},{:.3},{:.3},{:.4},{:.3},{}",
+            s.tick, s.days, s.season, s.in_dry as u8, s.lake_surface_m, s.head_m, s.lake_area_m2, s.lake_share, s.reservoir_m3, s.aquifer_m3, s.total_m3, s.residual_m3, s.reservoir_residual_m3, s.awake_cols, s.tick_ms_mean, s.tick_ms_p95, s.ticks_timed, sim.water_backend().ran,
+            s.rain_mm, s.evap_mm, s.transp_mm, s.moisture, s.cloud_cover, s.mode
         )
         .unwrap();
         csv.flush().unwrap();
@@ -1505,6 +1524,16 @@ fn drawdown_arm(save: &Path, arm: &str, out: &Path, threads: usize, sample_game_
         "ledger_residual_max_abs_m3": rows.iter().map(|s| s.residual_m3.abs()).fold(0.0, f64::max),
         "reservoir_residual_max_abs_m3": rows.iter().map(|s| s.reservoir_residual_m3.abs()).fold(0.0, f64::max),
         "total_water_change_m3": last.total_m3 - rows[0].total_m3,
+        "rain_mm": {
+            "total": last.rain_mm,
+            "before_dry": dry_spans.first().and_then(|&(a, _)| rows.iter().rev().find(|s| s.days <= a)).map(|s| s.rain_mm),
+            "in_dry": dry_spans.first().map(|&(a, b)| {
+                let at = |d: f64| rows.iter().rev().find(|s| s.days <= d).map_or(0.0, |s| s.rain_mm);
+                at(b) - at(a)
+            }),
+            "evap_mm": last.evap_mm,
+            "transp_mm": last.transp_mm,
+        },
         "phases": phases,
         "wall_s": began.elapsed().as_secs_f64(),
     });
@@ -1547,6 +1576,7 @@ fn drawdown_main(args: &[String]) {
     let panels = vec![
         ("LAKE SURFACE AND WATER TABLE (M ABOVE Y=0)", levels),
         ("CORE RESERVOIR (M3)", series(&|s| s.reservoir_m3, 2, "RESERVOIR")),
+        ("RAIN SINCE THE START (MM OVER THE MAP)", series(&|s| s.rain_mm, 0, "RAIN")),
         ("TICK TIME, MEAN PER 15 GAME MIN (MS)", series(&|s| s.tick_ms_mean, 0, "MS")),
     ];
     let dry = runs.first().map(|(_, (_, d, _))| d.clone()).unwrap_or_default();

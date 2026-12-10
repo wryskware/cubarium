@@ -37,6 +37,15 @@ Nothing here is built. The picks below are Wrysk's answers on cards on 2026-12-0
   and observation before-hand will exist but its a mode that gets unlocked after playing through your first
   scenario in the world." Recorded in `design/colony.md` and `design/game-pillars.md`.
 
+- The opening world and story mode (2026-12-10, card 20261210-ry2qe, with the go for the waking's first
+  beats): "i want to settle the opening world at the same time. we can definitely ship a handful or even just
+  one fully grown world with the game. oh btw random thought but the dry CubeOS is also going to be our
+  tutorial agent. i suppose if we are going more of the rpg route for story mode, then custom worlds is much
+  harder to pull off. i mean it might be challenging already with a player build colony as the setting for
+  cutscenes, but i think its something we can figure out. the harder part is like, what happens if the camp is
+  next to a rock face and the default camera angle would no longer be possible. i mean i think we'll have to
+  resolve problems like this regardless even in a known map."
+
 ## The name
 
 CubeOS (card 20261209-pvbdw; from CubeOS, Cubarium OS, cubOS, VoxOS). It is the plain factory label the
@@ -114,6 +123,22 @@ humans are stand-in figures pasted from the colonist model sheet, and its wordin
 
 ## Open
 
+- The opening world: which grown world ships with the game, what the menu's New World becomes, where the
+  landing is on it, how it ships. Being brought to Wrysk one decision at a time (from 2026-12-10). So far
+  (Wrysk, 2026-12-10, cards 20261210-uvvzj and 20261210-sjwm6):
+  - Three worlds are grown for the purpose on the game's Square 512 (seeds 4, 6 and 23, chosen by eye from
+    terrain previews of seeds 1 to 24), each until it passes the landing check; Wrysk picks one from pictures,
+    with a proposed landing site on each.
+  - The choice that is kept is the seed and the landing site, not the save. The save formats still change
+    (the animal format six times from 12-02 to 12-07) and there is no migration, so these saves are
+    throwaway and the save that ships is grown again once the format holds still.
+  - Nothing is built for shipping the save until then. What New World becomes is not yet asked.
+- Cutscenes in a place the player built: a shot's planned camera angle may be blocked (a camp against a rock
+  face). Wrysk expects this to need solving even on a known map. Not designed.
+- CubeOS as the tutorial's voice (Wrysk: "the dry CubeOS is also going to be our tutorial agent"). Not designed;
+  it sits beside "the system speaks rarely, at milestones" (card 20261210-6cbvq), which was about play, not
+  teaching.
+
 - What "known" means for a species: what turns UNKNOWN into a name, and what the read-out and the species
   records show before that.
 - Whether the colour can be changed after boot.
@@ -130,17 +155,29 @@ lines without plates (O1) and the visor wash (O3), the deeper blue #2F8CFF, plat
 waking over the dimmed world (W1), and the AI arriving first and watching alone as the first game's start. The
 mock-up page still draws them.
 
-## Build order (a proposal; nothing is started)
+## Build order (a proposal; stage 1 is built)
 
-1. **The drone's screen.** The overlay in the drone view in the stock cyan, with the standard interface hidden
-   there: mark, day and time, heading tape, the picked animal's brackets and read-out, key hints. The game has
-   every fact it shows; the pinned read-out and the tape are new drawing.
+1. **The drone's screen.** Built and in the game since 2026-12-10 (Wrysk's go, card 20261210-yy7wx): the
+   overlay in the drone view in the stock cyan, with the standard interface hidden there: mark, day and time,
+   heading tape, the picked animal's brackets and read-out, key hints.
 2. **The boot screen.** The streamed lines, Wrysk's line, the name and the colour, on starting a game; the
    colour then drives the overlay. Needs: the AI's name and colour kept in the save.
 3. **The cinematic.** Needs things the game does not have: a camera path player for the drone view, the feed
    effects, colonists placed for the scene with an arguing pose or clip, the "UNKNOWN" read-out and some notion
    of a species being known, a way to skip. It also needs the scenario start (a grown world with the colonists
    just landed), which is larger than this plan.
+   Wrysk's order for it (2026-12-10, card 20261210-bjcz5, A): the boot screen, then the waking and the flight
+   on a prepared world, with the argument told in the system's text lines until colonists can act; the acted
+   argument comes when colonist acting exists. What the engine can do today, checked that day: the camera
+   beats are scriptable (the drone's fly and turn, an exact pose with no glide); the feed effects are shaders
+   on the world picture, none written; there is no acting (no staged poses, no argue motion) and no prepared
+   opening world.
+   Tooling, from Wrysk's question on the same card (my proposal; Wrysk, 2026-12-10: "sounds good"): cut the sequence on Godot's
+   own timeline (AnimationPlayer) through hooks, namely a camera node whose pose is pushed to the renderer, effect
+   amounts as properties, and an actor track that plays a named clip on a placed colonist; make the motion
+   itself in Blender through the bake the animals already use (`scripts/blender/bake_*.py`), extended to
+   one-off acted clips. Godot's skeleton animation is not used: Godot draws none of the world's bodies. Known
+   cost: the timeline previews only with the game running, since the renderer does not run in the editor.
 4. **The names and the voice.** Species records, census, and the rare system lines.
 
 ## For the build, found while drawing

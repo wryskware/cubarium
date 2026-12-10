@@ -802,6 +802,72 @@ impl FreeRig {
         self.current.set_slice(level);
     }
 
+    /// CAM-POSE: the orbit camera's pose to keep with a save: the asked camera, as it would be
+    /// on leaving the drone view (flying, the drone's look and focus held as [`Self::set_drone`]
+    /// leaves them). `None` while locked or orthographic (the locked view is a setting, and its
+    /// zoom is a picture height, not an orbit's distance).
+    pub fn orbit_pose(&self) -> Option<OrbitPose> {
+        let mut rig = *self;
+        rig.set_drone(false);
+        let c = rig.target;
+        if rig.lock.is_some() || !matches!(c.projection, Projection::Perspective { .. }) {
+            return None;
+        }
+        Some(OrbitPose { focus: c.focus, yaw_deg: c.yaw_deg, pitch_deg: c.pitch_deg, zoom: c.zoom, slice: c.slice })
+    }
+}
+
+/// CAM-POSE (Wrysk 2026-12-10, card 20261210-55wqs: "Open where you left it"): the regular
+/// (orbit) camera's pose as a save keeps it beside itself, and a loaded world opens at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitPose {
+    /// The point orbited, voxels.
+    pub focus: [f32; 3],
+    /// Turn and tilt, degrees ([`CoreCamera`]'s).
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    /// The eye's distance from the focus, voxels.
+    pub zoom: f32,
+    /// The max visible level (`None`: all).
+    pub slice: Option<i32>,
+}
+
+impl OrbitPose {
+    /// The perspective camera this pose asks for in world `p`, or `None` when it does not fit
+    /// it: a value not finite, a zoom of zero or less or beyond [`ZOOM_MAX`], a tilt past
+    /// straight up or down, or a focus further from the world than the furthest zoom reaches
+    /// (under its floor, over its top, or off a ring's walls in z). Every view the game leaves
+    /// fits: the wheel may leave the zoom under [`ZOOM_MIN`] (the eye in foliage), and the
+    /// focus may hang outside the world's box (the drone view keeps it ahead of the eye, a
+    /// pan may carry it past a ring's wall). Where an axis wraps (x always; z on a torus) the
+    /// focus is taken to its first lap. The tilt is kept as saved (the rig holds it to its
+    /// lowest on the next frame, as for any asked camera); a slice outside the world shows all.
+    ///
+    /// [`ZOOM_MIN`]: cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN
+    /// [`ZOOM_MAX`]: cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MAX
+    pub fn camera_in(&self, p: &cubarium_gpu::voxel::VoxelParams) -> Option<CoreCamera> {
+        use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MAX, ZOOM_MAX};
+        let finite = self.focus.iter().chain([&self.yaw_deg, &self.pitch_deg, &self.zoom]).all(|v| v.is_finite());
+        if !finite || self.zoom <= 0.0 || self.zoom > ZOOM_MAX || !(-PITCH_MAX..=PITCH_MAX).contains(&self.pitch_deg) {
+            return None;
+        }
+        let (w, h, d) = (p.width.max(1) as f32, p.height as f32, p.depth.max(1) as f32);
+        let [x, y, z] = self.focus;
+        if !(-ZOOM_MAX..=h + ZOOM_MAX).contains(&y) || (!p.wrap_z && !(-ZOOM_MAX..=d + ZOOM_MAX).contains(&z)) {
+            return None;
+        }
+        let focus = [x.rem_euclid(w), y, if p.wrap_z { z.rem_euclid(d) } else { z }];
+        let mut c = CoreCamera::perspective(focus, self.yaw_deg.rem_euclid(360.0), self.pitch_deg, FOV_Y_DEG, self.zoom);
+        // `perspective` holds the tilt to today's range; a horizon setting may allow lower.
+        c.pitch_deg = self.pitch_deg;
+        c.zoom = self.zoom;
+        c.set_slice(self.slice.filter(|&s| s >= 0 && (s as f32) < h));
+        Some(c)
+    }
+}
+
+impl FreeRig {
+
     /// Move the asked focus to `focus` (following an animal): x is taken the short way round
     /// a ring `wraps.x` voxels wide, and z the short way too on a torus (`wraps.z`; a bare
     /// width is a ring's).
@@ -3949,3 +4015,132 @@ mod cloud_voxels_config_tests;
 #[cfg(test)]
 #[path = "free_cam_drone_indep_tests.rs"]
 mod drone_indep_tests;
+
+/// CAM-POSE-TESTS: a loaded world opens where its save left the camera (independent pass).
+#[cfg(test)]
+#[path = "free_cam_pose_indep_tests.rs"]
+mod pose_indep_tests;
+
+/// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
+#[cfg(test)]
+mod orbit_pose_tests {
+    use super::*;
+    use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MIN, ZOOM_MAX, ZOOM_MIN};
+
+    /// A `width x height x depth` world's params (a torus when `torus`).
+    fn world(width: u32, height: u32, depth: u32, torus: bool) -> cubarium_gpu::voxel::VoxelParams {
+        let cfg = crate::voxel::VoxelConfig::default();
+        let projection = crate::voxel::project::Projection {
+            s: 1, rise: 1, width, height, depth,
+            raster_w: width as u16, raster_h: (height + depth) as u16, base: (height + depth) as i32, cropped: false,
+        };
+        let mut p = crate::sink::gpu::voxel::params_of(&cfg, projection, false);
+        p.wrap_z = torus;
+        p
+    }
+
+    fn pose(focus: [f32; 3], yaw: f32, pitch: f32, zoom: f32, slice: Option<i32>) -> OrbitPose {
+        OrbitPose { focus, yaw_deg: yaw, pitch_deg: pitch, zoom, slice }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3], tol: f32) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() <= tol)
+    }
+
+    #[test]
+    fn a_pose_set_reads_back_the_same() {
+        let ring = world(128, 64, 48, false);
+        for asked in [
+            pose([40.0, 20.0, 30.0], 75.0, 30.0, 50.0, None),
+            pose([127.5, 0.0, 0.0], 359.0, 89.0, ZOOM_MIN, Some(20)),
+            pose([0.0, 64.0, 48.0], 0.0, PITCH_MIN, 900.0, Some(0)),
+        ] {
+            let cam = asked.camera_in(&ring).expect("a pose inside the world opens");
+            let rig = FreeRig::new(cam);
+            assert_eq!(rig.target, rig.current, "opened at once, no ease");
+            assert_eq!(rig.orbit_pose(), Some(asked), "read back as set");
+        }
+    }
+
+    #[test]
+    fn a_tilt_under_todays_lowest_is_kept() {
+        // HORIZON: the app's lowest tilt may be under PITCH_MIN; the saved one stands.
+        let cam = pose([40.0, 20.0, 30.0], 10.0, -12.0, 60.0, None).camera_in(&world(128, 64, 48, false)).unwrap();
+        assert_eq!(cam.pitch_deg, -12.0);
+        assert_eq!(cam.zoom, 60.0);
+    }
+
+    #[test]
+    fn a_wrapping_axis_takes_the_focus_to_its_first_lap() {
+        let ring = world(128, 64, 48, false);
+        let torus = world(64, 32, 64, true);
+        let f = |p: OrbitPose, w| p.camera_in(w).map(|c| c.focus);
+        // x wraps on every world: 138 is 10, -6 is 122.
+        assert!(close(f(pose([138.0, 10.0, 5.0], 0.0, 30.0, 40.0, None), &ring).unwrap(), [10.0, 10.0, 5.0], 1e-4));
+        assert!(close(f(pose([-6.0, 10.0, 5.0], 0.0, 30.0, 40.0, None), &ring).unwrap(), [122.0, 10.0, 5.0], 1e-4));
+        // z wraps on a torus: 70 is 6, -4 is 60.
+        assert!(close(f(pose([5.0, 10.0, 70.0], 0.0, 30.0, 40.0, None), &torus).unwrap(), [5.0, 10.0, 6.0], 1e-4));
+        assert!(close(f(pose([5.0, 10.0, -4.0], 0.0, 30.0, 40.0, None), &torus).unwrap(), [5.0, 10.0, 60.0], 1e-4));
+        // A yaw past a turn is the same look.
+        assert_eq!(pose([5.0, 10.0, 5.0], 400.0, 30.0, 40.0, None).camera_in(&ring).unwrap().yaw_deg, 40.0);
+    }
+
+    #[test]
+    fn a_pose_outside_the_world_is_refused() {
+        let ring = world(128, 64, 48, false);
+        let ok = pose([40.0, 20.0, 30.0], 0.0, 30.0, 50.0, None);
+        assert!(ok.camera_in(&ring).is_some());
+        let refused = [
+            ("further past a ring's far wall than any zoom", OrbitPose { focus: [40.0, 20.0, 48.0 + ZOOM_MAX + 1.0], ..ok }),
+            ("further before a ring's near wall than any zoom", OrbitPose { focus: [40.0, 20.0, -ZOOM_MAX - 1.0], ..ok }),
+            ("further under the floor than any zoom", OrbitPose { focus: [40.0, -ZOOM_MAX - 1.0, 30.0], ..ok }),
+            ("further over the top than any zoom", OrbitPose { focus: [40.0, 64.0 + ZOOM_MAX + 1.0, 30.0], ..ok }),
+            ("no zoom at all", OrbitPose { zoom: 0.0, ..ok }),
+            ("a zoom further than the furthest", OrbitPose { zoom: ZOOM_MAX + 1.0, ..ok }),
+            ("a tilt past straight down", OrbitPose { pitch_deg: 91.0, ..ok }),
+            ("a tilt past straight up", OrbitPose { pitch_deg: -91.0, ..ok }),
+            ("a focus not a number", OrbitPose { focus: [f32::NAN, 20.0, 30.0], ..ok }),
+            ("a turn not finite", OrbitPose { yaw_deg: f32::INFINITY, ..ok }),
+        ];
+        for (why, p) in refused {
+            assert_eq!(p.camera_in(&ring), None, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_slice_outside_the_world_shows_all() {
+        let ring = world(128, 64, 48, false);
+        let at = |s| pose([40.0, 20.0, 30.0], 0.0, 30.0, 50.0, s).camera_in(&ring).unwrap().slice;
+        assert_eq!(at(Some(63)), Some(63));
+        assert_eq!(at(Some(64)), None);
+        assert_eq!(at(Some(-1)), None);
+    }
+
+    #[test]
+    fn the_drone_keeps_the_orbit_pose_it_would_leave_at() {
+        // Flying, the focus is held DRONE_REACH ahead of the eye; leaving keeps the eye and
+        // the look, so the pose kept is the eye's, DRONE_REACH out.
+        let mut rig = FreeRig::new(CoreCamera::perspective([60.0, 10.0, 150.0], 30.0, 35.0, FOV_Y_DEG, 120.0));
+        let eye = rig.target.eye();
+        assert!(rig.set_drone(true));
+        let kept = rig.orbit_pose().expect("the drone keeps an orbit pose");
+        assert!(rig.drone, "reading the pose does not leave the drone view");
+        assert_eq!(kept.zoom, DRONE_REACH);
+        assert_eq!((kept.yaw_deg, kept.pitch_deg), (30.0, 35.0));
+        let back = kept.camera_in(&world(128, 64, 256, false)).expect("a focus inside the world");
+        assert!(close(back.eye(), eye, 1e-3), "the same eye: {:?} vs {eye:?}", back.eye());
+        let mut left = rig;
+        left.set_drone(false);
+        assert_eq!(Some(kept), left.orbit_pose(), "what leaving the drone view gives");
+    }
+
+    #[test]
+    fn the_locked_or_orthographic_view_keeps_no_pose() {
+        let mut locked = FreeRig::new(CoreCamera::orthographic([60.0, 10.0, 20.0], 0.0, 33.7, 400.0));
+        locked.lock(33.7);
+        assert_eq!(locked.orbit_pose(), None);
+        let mut ortho = FreeRig::new(CoreCamera::perspective([60.0, 10.0, 20.0], 0.0, 33.7, FOV_Y_DEG, 80.0));
+        ortho.set_perspective(false);
+        assert_eq!(ortho.orbit_pose(), None);
+    }
+}

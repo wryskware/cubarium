@@ -1151,6 +1151,10 @@ pub(crate) fn swallow_cured(fauna: &mut crate::live::Cx<'_>, i: usize, food: Foo
         // A bite covers its controller interval: the balance measures' eating ticks.
         l.eating_ticks_by_founder[f.index()] += cadence;
     }
+    if let Some(f) = founder {
+        // CENSUS-PLUS: by food (books only).
+        fauna.census_books_mut().swallowed_by_founder_food[f.index()][food.index()] += t.organic;
+    }
     settle_full(fauna, i);
 }
 

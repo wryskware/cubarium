@@ -43,6 +43,9 @@ fn frozen() -> Climate {
     c.dry_season_jitter_days = 0.0;
     c.dry_season_lead_days = 0.0;
     c.dry_season_lag_days = 0.0;
+    // RAIN-SPELLS: the spell machine would rain whatever the hazards say. These tests pin the
+    // hazard-driven events it replaced (its own tests cover it), so it is off here.
+    c.spells = false;
     c
 }
 

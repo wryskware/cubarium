@@ -544,7 +544,8 @@ def task_rows(store, job, now):
 
 def run_marks(row, live, now):
     """A running task's run watch (labkit/runwatch.py): ran_s (frozen time left out), overrun_level,
-    idle_s and idle_what (the longest idle streak past a threshold), test_failed; None when not set."""
+    idle_s and idle_what (the longest idle streak past a threshold), test_failed, and wrapper_wait: what its
+    wrapper waits for, {what, holder, since} (Daemon.note_wait); None when not set."""
     running = row["state"] == "running"
     started = row["started"] if "started" in row.keys() else None
     ran = None
@@ -556,13 +557,21 @@ def run_marks(row, live, now):
         if isinstance(entry, dict) and isinstance(entry.get("since"), (int, float)) and entry.get("level"):
             if idle is None or now - entry["since"] > idle:
                 idle, what = round(now - entry["since"], 1), name
+    wrapper_wait = live.get("wrapper_wait") if running and isinstance(live.get("wrapper_wait"), dict) else None
     return dict(ran_s=ran, overrun_level=level if running and isinstance(level, int) and level else None,
-                idle_s=idle, idle_what=what, test_failed=live.get("test_failed") or None)
+                idle_s=idle, idle_what=what, test_failed=live.get("test_failed") or None,
+                wrapper_wait=wrapper_wait)
 
 
 def run_note(item):
     """The `lab status` note for a running task's run watch marks (run_marks), or ''."""
     note = ""
+    wait = item.get("wrapper_wait")
+    if wait:
+        since = wait.get("since")
+        for_how_long = f" {fmt_h((time.time() - since) / 3600)}" if isinstance(since, (int, float)) else ""
+        note += f"  WAITING{for_how_long} for {wait.get('what')}" + (
+            f", held by {wait['holder']}" if wait.get("holder") else "") + " (not started its command)"
     if item["overrun_level"]:
         note += f"  overrun level {item['overrun_level']}"
     if item["idle_s"] is not None:
