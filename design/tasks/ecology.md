@@ -14,7 +14,10 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
 ## Planned
 - Ecology rebalance from the food pyramid down, orchestrated by an agent thread, not by Wrysk picking dials.
   Wrysk 2026-12-03; 2026-12-08: now, in one pass with the rimling, the skewgaze and thirst (thirst shipped
-  3ae4354e8, unbalanced). Status: first probes running; plan design/thirst-plan-2026-12-08.md (package F).
+  3ae4354e8, unbalanced). Status (12-10): its own topic, "Ecology rebalance topic routing", owns package F of
+  design/thirst-plan-2026-12-08.md. Census readouts per lineage and fruit following root water are on main; round 1
+  (a 40-day control on two seeds and five arms: lanternjaw on the litter's young, leaner litter, bellwing broods,
+  dry fruit) is running; plan /build/scratch/ECO-REBALANCE/plan/plan.md.
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
