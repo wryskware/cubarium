@@ -5952,7 +5952,7 @@ pub struct FaunaCore {
     /// layer's totals.
     #[serde(default)]
     pub(crate) pods: pods::PodField,
-    /// **The flying pods binned for the senses** (RS-SEAMS, [`pods::PodBins`]): rebuilt once a
+    /// **The pods, flying or settled, binned for the senses** (RS-SEAMS, [`pods::PodBins`]): rebuilt once a
     /// tick before the controller stage, read from the frozen view. Not saved.
     #[serde(skip)]
     pub(crate) pod_bins: pods::PodBins,

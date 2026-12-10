@@ -322,7 +322,7 @@ pub(crate) fn read(
         if fauna.config.founders.iter().any(|p| p.nest.is_some()) {
             fauna.claims = crate::nesting::claim_maps(&view, &fauna.config, bodies.roster().iter(), fauna.tick);
         }
-        // RS-SEAMS: the flying pods binned for this tick's senses ([`crate::pods::PodBins`]),
+        // RS-SEAMS: the pods, flying or settled, binned for this tick's senses ([`crate::pods::PodBins`]),
         // from the pods as the last tick left them; read from the frozen view.
         if !fauna.pods.is_empty() || !fauna.pod_bins.is_empty() {
             let bin_m = fauna.config.rimling.pod_bin_m;

@@ -1,5 +1,5 @@
 //! **The skewgaze** (RS-SKEWGAZE; working name): a jay-size bird, about 80 g live and 24 g dry,
-//! living in bonded territorial pairs that hunt flying rimlings by day, fall back to fruit, and
+//! living in bonded territorial pairs that hunt rimlings by day, fall back to fruit, and
 //! carry prey to chicks in a nest (plan `/build/scratch/RIMLING-PLAN/plan.md` §2 "Skewgaze",
 //! design note `design/rimling-bird-bellwing-2026-12-03.md`, the owner's "Pest review" and
 //! "Bonded groups review" in `design/fauna.md`, "The new bird, the skewgaze" and "Bonded groups and territory").
@@ -26,7 +26,8 @@
 //!   hunt and eat on ground no pair holds, and pair or settle where a ground is free. A
 //!   bellwing's patch and a skewgaze's ground are in two maps and never block each other.
 //! - **Hunting** ([`steer_own`], then the act's catch claims and [`deliver_catch`]): by day,
-//!   flying pods within its sight ([`crate::pods::PodBins`]), outside other pairs' grounds; it
+//!   pods within its sight, flying or settled on a plant (Wrysk 2026-12-10: it takes rimlings
+//!   that are not flying too; [`crate::pods::PodBins`]), outside other pairs' grounds; it
 //!   flies at the nearest on its ordinary flight controller and claims one head
 //!   ([`crate::pods::claim_catch`]) only when its mouth is within
 //!   [`SkewgazeConfig::bill_reach_m`] of the pod, one catch per
@@ -299,7 +300,7 @@ fn holder_of(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<A
 /// order: a shunning body flies out of the ground; a chase goes on; a resident that sees a
 /// stranger inside its ground starts a chase with its call; a parent with cargo flies to the
 /// nest while a chick is hungry; by day a hungry bird or a parent with an empty bill and a
-/// hungry chick hunts the nearest flying pod (claiming a head in reach), a hungry one the
+/// hungry chick hunts the nearest pod, flying or settled (claiming a head in reach), a hungry one the
 /// nearest small prey it sees, then fruit; a resident outside its ground flies home; a hungry
 /// bird with nothing found ranges on. Its mouth never sips (feed 0): it eats by its catches,
 /// takes and fruit bites. Reads its own body and the frozen view; its writes are its own

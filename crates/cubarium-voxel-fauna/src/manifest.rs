@@ -196,7 +196,7 @@ pub enum Founder {
     /// no controller ever reads it. `founding_count` 0.
     Rimling,
     /// **The skewgaze** (RS-SEAMS, working name): a jay-size territorial bird, 80 g live,
-    /// 24 g dry, that hunts flying rimlings by day ([`crate::skewgaze`]). Ordinary animal
+    /// 24 g dry, that hunts rimlings, flying or settled, by day ([`crate::skewgaze`]). Ordinary animal
     /// bodies; the bellwing's flyer layout on its own body. `founding_count` 0.
     Skewgaze,
 }
