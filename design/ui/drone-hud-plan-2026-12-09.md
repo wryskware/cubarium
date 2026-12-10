@@ -147,7 +147,7 @@ mock-up page still draws them.
    beats are scriptable (the drone's fly and turn, an exact pose with no glide); the feed effects are shaders
    on the world picture, none written; there is no acting (no staged poses, no argue motion) and no prepared
    opening world.
-   A leaning on tooling, from Wrysk's question on the same card (not decided): cut the sequence on Godot's
+   Tooling, from Wrysk's question on the same card (my proposal; Wrysk, 2026-12-10: "sounds good"): cut the sequence on Godot's
    own timeline (AnimationPlayer) through hooks, namely a camera node whose pose is pushed to the renderer, effect
    amounts as properties, and an actor track that plays a named clip on a placed colonist; make the motion
    itself in Blender through the bake the animals already use (`scripts/blender/bake_*.py`), extended to
