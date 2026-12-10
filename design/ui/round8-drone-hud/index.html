@@ -152,6 +152,60 @@ body.shot .caret{animation:none}
 .wk.go .wscrim,.wk.go .wdark{opacity:0 !important}
 .wk.go .up{opacity:1 !important;transform:none !important}
 .wk.go .d1{transition-delay:.5s}.wk.go .d2{transition-delay:1s}.wk.go .d3{transition-delay:1.6s}
+
+/* ---------- round 8b: the drone view as its own OLED blue overlay (proposals) ---------- */
+/* one blue for every line, word and mark of a reading: --ob. P the palette's accent, D a deeper display blue (new) */
+.oled{--ob:#42C5F8;color:var(--ob)}
+.oled.bd{--ob:#2F8CFF}
+.oled .o{position:absolute;white-space:nowrap;color:var(--ob)}
+.oled .dm{opacity:.68}                          /* the dim step of the one blue: labels, units, other letters */
+.oled .lt{letter-spacing:2px}
+/* O1 and O3: no plates; every glyph and line carries a near-black edge: 1 px (four chained 1 px drop shadows),
+   or 2 px on the Edge switch (the same chain twice) */
+.oled{--edge:drop-shadow(1px 0 0 #010208) drop-shadow(-1px 0 0 #010208) drop-shadow(0 1px 0 #010208) drop-shadow(0 -1px 0 #010208)}
+.oled.e2{--edge:drop-shadow(1px 0 0 #010208) drop-shadow(-1px 0 0 #010208) drop-shadow(0 1px 0 #010208) drop-shadow(0 -1px 0 #010208) drop-shadow(1px 0 0 #010208) drop-shadow(-1px 0 0 #010208) drop-shadow(0 1px 0 #010208) drop-shadow(0 -1px 0 #010208)}
+.oled.o1 .o,.oled.o3 .o,.oled.o2 .ed{filter:var(--edge)}
+/* O2: each read-out on a plate of true black, square corners, no border */
+.oled.o2 .pl{background:#000;padding:6px 14px}
+/* O1 and O3: Gridlite's letters without its unlit dot field (in the game the field is a separate layer,
+   NeonDotField; drawn over the open picture it would be a backing, and the edge turns it into a dark mesh) */
+.oled.o1 .lt,.oled.o3 .lt{--lfv:'wght' 691,'BACK' 1,'RECT' 1,'ELSH' 2.65;font-variation-settings:var(--lfv)}
+/* O3: the picture seen through the drone's blue visor: a light wash and a soft darkening toward the edges */
+.visor{position:absolute;inset:0;background:var(--ob);opacity:.15;pointer-events:none}
+.vign{position:absolute;inset:0;background:radial-gradient(ellipse 72% 72% at 50% 50%,transparent 58%,rgba(0,2,12,.5) 100%);pointer-events:none}
+.oc{position:absolute;width:36px;height:36px}
+.oseg{display:flex;align-items:center;gap:18px;height:40px}
+.ostep{display:inline-flex;gap:4px;align-items:center}
+.ostep i{width:7px;height:7px;flex:none;background:var(--ob)}
+.ostep i.off{opacity:.28}
+.oled .u{color:var(--ob);opacity:.68}
+/* the heading tape */
+.otape{position:relative;width:440px;height:44px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 22%,#000 78%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 22%,#000 78%,transparent 100%)}
+.otape .tk{position:absolute;bottom:0;width:2px;background:var(--ob)}
+.otape .tl{position:absolute;top:0;width:80px;text-align:center}
+.otape .ix{position:absolute;left:219px;bottom:0;width:2px;height:22px;background:var(--ob)}
+.otape .ix::before{content:'';position:absolute;left:-4px;bottom:20px;width:10px;height:2px;background:var(--ob)}
+.oflt{display:flex;align-items:center;gap:22px;height:50px}
+.oflt.rest>*{opacity:.55}               /* at rest the tape is dimmer; an O2 plate stays true black */
+/* the picked animal: thin brackets, a joining line, the read-out */
+.otgb{position:absolute;pointer-events:none}
+.otgl{position:absolute;height:2px;background:var(--ob);pointer-events:none}
+.otag{display:flex;flex-direction:column;gap:0}
+.otag .nm{height:38px;display:flex;align-items:center}
+.otag .ol{font-size:var(--t3);line-height:24px}
+.ofacts{display:grid;grid-template-columns:auto auto;column-gap:22px;row-gap:0;margin:8px 0 0;padding-top:8px;border-top:2px solid var(--ob)}
+.ofacts dt,.ofacts dd{margin:0;height:34px;display:flex;align-items:center}
+.ofacts dd{font-size:var(--t2);justify-content:flex-end}
+/* key hints and keys: an outlined cap in O1 and O3, an inverted block in O2 (Gridlite's negative setting) */
+.ohints{display:flex;flex-direction:column;align-items:center}
+.ohints .hr{display:flex;align-items:center;height:44px;gap:8px}
+.ohints .w{font-size:var(--t3);margin:0 20px 0 4px}
+.ohints .w:last-child{margin-right:0}
+.ohints .or{font-size:var(--t3);margin:0 2px}
+.okey{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 8px;letter-spacing:0;text-transform:none;line-height:1}
+.o1 .okey,.o3 .okey{box-shadow:inset 0 0 0 2px var(--ob)}
+.o2 .okey{font-variation-settings:var(--neg);padding:0}
+.onote{font-size:var(--t3)}
 </style>
 </head>
 <body>
@@ -161,6 +215,11 @@ body.shot .caret{animation:none}
   <div class="ctl">Page <div class="seg" data-k="pg"><button data-v="drone">Drone view</button><button data-v="wake">The waking</button></div></div>
   <div class="grp" data-pg="drone">
     <h3>Drone view</h3>
+    <div class="ctl">Look (round 8b) <div class="seg" data-k="look"><button data-v="o1">O1 · Line overlay</button><button data-v="o2">O2 · OLED plates</button><button data-v="o3">O3 · Visor</button><button data-v="oall">O1 O2 O3</button><button data-v="std">Round 8 layouts</button></div></div>
+    <div class="ctl">Blue (round 8b) <div class="seg" data-k="blue"><button data-v="p">P · #42C5F8 accent</button><button data-v="d">D · #2F8CFF deeper</button></div></div>
+    <div class="ctl">Edge, O1 and O3 (round 8b) <div class="seg" data-k="edge"><button data-v="1">1 px</button><button data-v="2">2 px</button></div></div>
+    <div class="ctl">Read-out (round 8b) <div class="seg" data-k="tagx"><button data-v="closed">Closed</button><button data-v="opened">Opened</button></div></div>
+    <div class="legend"><b>Round 8b:</b> the drone view as its own OLED blue overlay, none of today's HUD: the heading tape (B's compass), the picked animal's brackets and pinned read-out (T1's), the system mark, the day and time, the key hints on entering and a notice, all in one blue. Opened is the read-out after a second click, grown with four facts. Layout, Target tag and HUD below apply to the round 8 layouts only.</div>
     <div class="ctl">Layout <div class="seg" data-k="lay"><button data-v="a">A · Corner mark</button><button data-v="b">B · System strip</button><button data-v="c">C · Viewfinder</button><button data-v="all">All</button></div></div>
     <div class="ctl">State <div class="seg" data-k="state"><button data-v="rest">At rest</button><button data-v="busy">Busy</button></div></div>
     <div class="ctl">Target tag <div class="seg" data-k="tag"><button data-v="t1">T1 · Pinned tag</button><button data-v="t2">T2 · As today</button></div></div>
@@ -175,14 +234,14 @@ body.shot .caret{animation:none}
     <div class="acts"><button class="act" id="play">Play the sequence</button></div>
     <div class="legend">1 · the system's first lines being typed. 2 · your line and the name field, empty. 3 · a name typed, Enter offered. 4 · the HUD coming up over the brightening world (layout A's parts, half of them in). The three system lines are a proposal, yours to rewrite.</div>
   </div>
-  <div class="legend">Frames are scaled to fit. Shots for headless pictures: <code>#shot=one&amp;lay=a&amp;state=busy&amp;tag=t1&amp;pic=seed</code>, <code>#shot=abc&amp;state=rest</code>, <code>#shot=tags</code>, <code>#shot=wsheet&amp;wk=w1</code>, <code>#shot=wone&amp;wk=w2&amp;step=3</code>; add <code>&amp;dump=1</code> for a font and spacing check.</div>
+  <div class="legend">Frames are scaled to fit. Shots for headless pictures: <code>#shot=one&amp;lay=a&amp;state=busy&amp;tag=t1&amp;pic=seed</code>, <code>#shot=abc&amp;state=rest</code>, <code>#shot=tags</code>, <code>#shot=wsheet&amp;wk=w1</code>, <code>#shot=wone&amp;wk=w2&amp;step=3</code>; round 8b: <code>#shot=oled&amp;state=busy&amp;blue=p&amp;pic=seed&amp;tagx=closed</code>, <code>#shot=oone&amp;look=o2&amp;state=busy</code>, <code>#shot=otags&amp;blue=p</code>; add <code>&amp;dump=1</code> for a font and spacing check.</div>
 </aside>
 <main class="page" id="page"></main>
 <script>
 // ======================================================================================
 // state
 // ======================================================================================
-const st={pg:'drone',lay:'all',state:'busy',tag:'t1',hud:'on',pic:'seed',wk:'w1',step:'all'};
+const st={pg:'drone',look:'oall',lay:'all',state:'busy',tag:'t1',tagx:'closed',blue:'p',edge:'1',hud:'on',pic:'seed',wk:'w1',step:'all'};
 const D='·';
 const AI='Juniper';                               // sample
 const FLY={h:'3.2',v:'4.0',hd:'NE',deg:45,step:2,steps:5};   // samples
@@ -285,6 +344,109 @@ const tgBrackets=P=>{const [a,b,c,d]=tgBox(P);return `<div class="tgb" style="le
 const tagT1=P=>`<div class="brk tag8" style="left:0;top:0;visibility:hidden"><span class="lt ink">${P.sp}</span><span class="tl">${P.line}</span></div><div class="tgl" style="display:none"></div>`;
 
 // ======================================================================================
+// round 8b: the drone view as its own OLED blue overlay. None of today's HUD; one blue.
+// O1 line overlay, O2 true-black OLED plates, O3 visor (O1's overlay over a blue-washed picture)
+// ======================================================================================
+const OLOOK={o1:['O1 · Line overlay','Thin blue lines and blue words straight on the picture, no plates, like a camera’s on-screen display. Every glyph and line has a near-black edge (1 px, or 2 px on the Edge switch) so it reads over bright ground. Small ticks at the screen’s corners.'],
+  o2:['O2 · OLED plates','Each read-out on a small plate of true black with blue pixels on it, like a monochrome OLED display module: the tape one black strip, the tag one plate, the mark one plate. On the open picture only the animal’s brackets and the joining line.'],
+  o3:['O3 · Visor','O1’s lines and words, and the whole picture seen through the drone’s blue visor: a 15 % wash of the blue over the picture and a soft darkening toward the edges.']};
+const OBLUE={p:['Blue P','#42C5F8','the palette’s accent'],d:['Blue D','#2F8CFF','a deeper display blue (new, a proposal)']};
+const OM=40;                                    // the read-outs' inset from the screen's edges
+const OFACTS=[['Age','2.1 h of 9.0 h'],['Energy','0.81'],['Fullness','71 %'],['Group','none']];   // samples
+const oSp=(t,cls='')=>`<span class="lt ${cls}">${t}</span>`;
+const oKey=t=>`<span class="okey lt">${lit(t)}</span>`;
+const oStep=()=>`<span class="ostep">${Array.from({length:FLY.steps},(_,i)=>`<i class="${i<FLY.step?'':'off'}"></i>`).join('')}</span>`;
+const oVal=(n,u)=>`<span class="lt">${n}${u?`<span class="u"> ${u}</span>`:''}</span>`;
+function oTape(){
+  const W=440,S=2.5,c=W/2;let h='';
+  for(let d=FLY.deg-90;d<=FLY.deg+90;d+=15){
+    const x=Math.round(c+(d-FLY.deg)*S),dd=((d%360)+360)%360;
+    if(x<0||x>W)continue;
+    const major=dd%45===0;
+    h+=`<i class="tk" style="left:${x-1}px;height:${major?12:7}px;${major?'':'opacity:.6'}"></i>`;
+    if(major)h+=`<span class="tl lt${d===FLY.deg?'':' dm'}" style="left:${x-40}px">${['N','NE','E','SE','S','SW','W','NW'][dd/45]}</span>`;
+  }
+  return `<div class="otape">${h}<i class="ix"></i></div>`;
+}
+// the corner ticks (O1 and O3 only): 2 px, 36 px arms, 16 px in from the corners
+const oCorners=()=>[['left:16px;top:16px','0 0'],['right:16px;top:16px','100% 0'],['left:16px;bottom:16px','0 100%'],['right:16px;bottom:16px','100% 100%']]
+  .map(([pos,p])=>`<div class="o oc" style="${pos};background:linear-gradient(var(--ob),var(--ob)) ${p}/36px 2px no-repeat,linear-gradient(var(--ob),var(--ob)) ${p}/2px 36px no-repeat"></div>`).join('');
+const oBR=a=>['0 0','100% 0','0 100%','100% 100%'].flatMap(p=>[`linear-gradient(var(--ob),var(--ob)) ${p}/${a} 2px no-repeat`,`linear-gradient(var(--ob),var(--ob)) ${p}/2px ${a} no-repeat`]).join(',');
+function oledScreen(look,state,o={}){
+  const pic=o.pic||st.pic,blue=o.blue||st.blue,tagx=o.tagx||st.tagx;
+  const busy=state==='busy',P=busy?PIC[pic]:PIC.rest;
+  const e=look==='o2'?'ed':'';                   // O2: the marks on the open picture keep O1's edge
+  let h=`<img class="world" src="${P.src}" alt="">`;
+  if(look==='o3')h+=`<div class="visor"></div><div class="vign"></div>`;
+  if(look!=='o2')h+=oCorners();
+  if(busy){const [a,b,c,d]=tgBox(P);h+=`<div class="o otgb ofr ${e}" style="left:${a}px;top:${b}px;width:${c-a}px;height:${d-b}px;background:${oBR('20px')}"></div>`;}
+  h+=`<div class="o ofr pl oseg" style="left:${OM}px;top:${OM}px">${oSp('CubeOS','dm')}${oSp(AI)}${oSp('Drone')}</div>`;
+  h+=`<div class="o ofr pl oseg" style="right:${OM}px;top:${OM}px">${oSp('Day 6','dm')}${oSp('18:56')}</div>`;
+  h+=`<div class="o ofr pl oflt ${busy?'':'rest'}" data-ocx style="bottom:${OM}px">${oVal(FLY.h,'m')}${oTape()}<span class="oseg" style="gap:14px">${oVal(busy?FLY.v:'0.0','m/s')}${oStep()}</span></div>`;
+  if(busy){
+    h+=`<div class="o ofr pl ohints" data-ocx data-above="1">
+      <div class="hr">${oKey('W')}${oKey('A')}${oKey('S')}${oKey('D')}<span class="w">Fly</span>${oKey('Space')}<span class="w">Up</span>${oKey('Ctrl')}<span class="w">Down</span>${oKey('Shift')}<span class="w">Fast</span></div>
+      <div class="hr">${oKey('Wheel')}<span class="w">Speed</span>${oKey('Right drag')}<span class="w">Turn</span>${oKey('V')}<span class="or dm">or</span>${oKey('Home')}<span class="w">Leave</span></div></div>`;
+    h+=`<div class="o ofr pl onote" style="left:${OM}px;bottom:${OM}px">Saved "World 6".</div>`;
+    const facts=tagx==='opened'?`<dl class="ofacts">${OFACTS.map(([k,v])=>`<dt class="lt dm">${k}</dt><dd>${v}</dd>`).join('')}</dl>`:'';
+    h+=`<div class="o ofr pl otag" style="left:0;top:0;visibility:hidden"><span class="nm">${oSp(P.sp)}</span><span class="ol">${P.line}</span>${facts}</div><div class="o otgl ${e}" style="display:none"></div>`;
+  }
+  return `<div class="screen neon oled ${look} b${blue} e${o.edge||st.edge}">${h}</div>`;
+}
+// after layout: centre the tape and the hints, stack the hints 24 px above the tape, then place the tag
+// beside the brackets (right first, then left), its top level with theirs or moved down until it keeps 24 px
+// from every other read-out and 40 px from the screen's edges
+function oledLayout(sc){
+  const ks=[...sc.children];
+  const tapeEl=ks.find(k=>k.classList.contains('oflt'));
+  ks.forEach(k=>{if(k.hasAttribute('data-ocx'))k.style.left=Math.round((1920-k.offsetWidth)/2)+'px';
+    if(k.hasAttribute('data-above')&&tapeEl)k.style.bottom=(OM+tapeEl.offsetHeight+24)+'px';});
+  const tag=sc.querySelector(':scope>.otag'),tgb=sc.querySelector(':scope>.otgb'),ln=sc.querySelector(':scope>.otgl');
+  if(!tag||!tgb)return;
+  const b=rect(tgb),tw=tag.offsetWidth,th=tag.offsetHeight,L=40,GAP=24;
+  const obs=ks.filter(k=>k.classList.contains('ofr')&&k!==tag&&k!==tgb).map(rect);
+  let best=null;
+  for(const side of ['r','l']){
+    for(let y=b.y;y<=b.y+b.h-38;y+=6){
+      const x=side==='r'?b.x+b.w+L:b.x-L-tw;
+      if(x<OM||x+tw>1920-OM||y<OM||y+th>1080-OM)continue;
+      if(obs.every(r=>gap({x,y,w:tw,h:th},r)>=GAP)){best={x,y,side};break;}
+    }
+    if(best)break;
+  }
+  if(!best){best={x:b.x+b.w+L,y:Math.max(OM,b.y),side:'r',forced:true};}
+  tag.style.left=best.x+'px';tag.style.top=best.y+'px';tag.style.visibility='';
+  const o2=sc.classList.contains('o2'),pad=o2?6:0,lw=o2?L:L-10;   // O1, O3: the line stops 10 px short of the name
+  Object.assign(ln.style,{display:'',top:(best.y+pad+18)+'px',left:(best.side==='r'?b.x+b.w:best.x+tw+L-lw)+'px',width:lw+'px'});
+  if(best.forced)tag.dataset.forced='1';
+}
+// the check for the new screens: read-outs closer than 24 px, anything past the 40 px inset, and every
+// colour the overlay uses (it should be the one blue, plus true black in O2)
+function oledCheck(sc,i){
+  const ks=[...sc.children].filter(k=>k.classList.contains('o')&&k.offsetWidth&&getComputedStyle(k).display!=='none');
+  const near=[],outside=[],cols=new Set();
+  const nm=k=>k.className.split(' ').filter(c=>c&&!['o','ofr','pl','ed'].includes(c)).join('.');
+  for(let a=0;a<ks.length;a++)for(let c=a+1;c<ks.length;c++){
+    const A=ks[a],B=ks[c];
+    if([A,B].some(k=>k.matches('.oc')))continue;   // the corner ticks are L lines along the edges, 22 px clear of the inset
+    if([A,B].some(k=>k.matches('.otgb,.otgl'))&&!([A,B].some(k=>k.matches('.oseg,.oflt,.ohints,.onote'))))continue;
+    const g=gap(rect(A),rect(B));
+    if(g<24)near.push(`${nm(A)} @${A.offsetLeft},${A.offsetTop} ~ ${nm(B)} @${B.offsetLeft},${B.offsetTop}: ${g}px`);
+  }
+  ks.filter(k=>k.matches('.ofr:not(.otgb)')).forEach(k=>{const r=rect(k);if(r.x<OM||r.y<OM||r.x+r.w>1920-OM||r.y+r.h>1080-OM)outside.push(`${nm(k)} ${r.x},${r.y} ${r.w}x${r.h}`);});
+  const all=[...ks,...ks.flatMap(k=>[...k.querySelectorAll('*')])];
+  all.forEach(el=>{const s=getComputedStyle(el);
+    if(el.textContent.trim()&&[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim()))cols.add('text '+s.color);
+    if(s.backgroundColor!=='rgba(0, 0, 0, 0)')cols.add('fill '+s.backgroundColor);
+    if(s.backgroundImage!=='none')(s.backgroundImage.match(/rgba?\([^)]*\)/g)||[]).forEach(c=>cols.add('line '+c));
+    if(s.boxShadow!=='none')(s.boxShadow.match(/rgba?\([^)]*\)/g)||[]).forEach(c=>cols.add('cap '+c));
+    if(s.borderTopStyle!=='none')cols.add('rule '+s.borderTopColor);});
+  const tag=sc.querySelector('.otag');
+  return {i,look:[...sc.classList].find(c=>/^o\d$/.test(c)),blue:getComputedStyle(sc).getPropertyValue('--ob').trim(),near,outside,colours:[...cols],
+    tag:tag?{x:tag.offsetLeft,y:tag.offsetTop,w:tag.offsetWidth,h:tag.offsetHeight,forced:!!tag.dataset.forced}:null};
+}
+
+// ======================================================================================
 // one drone-view screen
 // ======================================================================================
 function droneScreen(lay,state,o={}){
@@ -381,6 +543,7 @@ function check(){
   const out={fonts:{gridlite:document.fonts.check("26px 'gridlite-pe-variable'"),pixelify:document.fonts.check("23px 'Pixelify Sans'"),
     faces:[...document.fonts].map(f=>f.family.replace(/"/g,'')+':'+f.status).filter((v,i,a)=>a.indexOf(v)===i)},screens:[]};
   document.querySelectorAll('.screen').forEach((sc,i)=>{
+    if(sc.classList.contains('oled')){out.screens.push(oledCheck(sc,i));return;}
     const ks=[...sc.children].filter(k=>isFrame(k)&&k.offsetWidth&&getComputedStyle(k).display!=='none');
     const near=[];
     for(let a=0;a<ks.length;a++)for(let c=a+1;c<ks.length;c++){
@@ -412,8 +575,14 @@ function render(){
   if(shot){document.body.classList.add('shot');page.innerHTML=SHOTS[shot]?SHOTS[shot]():'unknown shot';afterLayout();return;}
   document.querySelectorAll('.grp[data-pg]').forEach(g=>g.classList.toggle('hide',g.dataset.pg!==st.pg));
   if(st.pg==='drone'){
-    const ks=st.lay==='all'?['a','b','c']:[st.lay];
     const picNote=st.state==='busy'?(st.pic==='seed'?'busy-seedporter.jpg (a seedporter, adult, resting)':'busy-loftstrider.jpg (a loftstrider close up over bright ground)'):'rest-riverside.jpg';
+    if(st.look!=='std'){
+      const os=st.look==='oall'?['o1','o2','o3']:[st.look];
+      page.innerHTML=`<div><h2>The drone view as its own overlay · ${SNAME[st.state]} · ${OBLUE[st.blue][0]} ${OBLUE[st.blue][1]}${st.state==='busy'?` · read-out ${st.tagx}`:''}</h2><div class="sub">Picture: ${picNote}, World 6 kept at dusk, day 6. ${OBLUE[st.blue][0]} is ${OBLUE[st.blue][2]}. ${st.state==='rest'?'At rest: the drone hovers (speed 0.0, the tape dimmer), nothing is picked, no hints.':'Busy: the drone moving, a seedporter picked, the key hints showing as on entering, a notice.'}</div></div>`
+        +os.map(k=>`<section><h4>${OLOOK[k][0]}</h4><div class="sub">${OLOOK[k][1]}</div>${frameHTML(oledScreen(k,st.state))}</section>`).join('');
+      afterLayout();fit();return;
+    }
+    const ks=st.lay==='all'?['a','b','c']:[st.lay];
     page.innerHTML=`<div><h2>The drone view · ${SNAME[st.state]} · ${st.tag==='t1'?'T1 pinned tag':'T2 the animal panel as today'}${st.hud==='off'?' · HUD hidden':''}</h2><div class="sub">Picture: ${picNote}, World 6 kept at dusk, day 6. ${st.state==='rest'?'Nothing is picked at rest, so the tag switch shows nothing here.':''}</div></div>`
       +ks.map(k=>`<section><h4>${LAY[k][0]}</h4><div class="sub">${LAY[k][1]}</div>${frameHTML(droneScreen(k,st.state))}</section>`).join('');
   }else{
@@ -424,7 +593,7 @@ function render(){
   afterLayout();fit();
 }
 function afterLayout(){
-  document.querySelectorAll('.screen').forEach(layoutPass);
+  document.querySelectorAll('.screen').forEach(sc=>sc.classList.contains('oled')?oledLayout(sc):layoutPass(sc));
   if(new URLSearchParams(location.hash.slice(1)).get('dump'))check();
 }
 function fit(){document.querySelectorAll('#page .frame').forEach(fr=>{const w=Math.min(1920,fr.parentElement.clientWidth);fr.style.width=w+'px';fr.style.height=(1080*w/1920)+'px';fr.firstElementChild.style.transform=`scale(${w/1920})`;});}
@@ -433,12 +602,18 @@ const WSTEP={1:'the system’s first lines being typed',2:'your line and the nam
 // ---- shots: tiles at 1:1, each with a labelled header band ----
 const tile=(lbl,inner,w=1920,h=1080)=>`<div class="tile" style="width:${w}px"><div class="band">${lbl}</div><div class="crop" style="width:${w}px;height:${h}px">${inner}</div></div>`;
 const cropTo=(html,x,y)=>html.replace('<div class="screen','<div style="position:absolute;left:'+(-x)+'px;top:'+(-y)+'px"><div class="screen').replace(/<\/div>$/,'</div></div>');
+const oBand=k=>`${OLOOK[k][0]} · ${SNAME[st.state]} · ${OBLUE[st.blue][0]} ${OBLUE[st.blue][1]}${st.state==='busy'?` · ${PIC[st.pic].sp.toLowerCase()} · read-out ${st.tagx}`:''}`;
+const OTCROP=[820,360,660,500];   // the opened read-out shot: x, y, width, height of the crop (seedporter)
 const SHOTS={
   one:()=>`<div class="sheet" style="gap:0">${droneScreen(st.lay==='all'?'a':st.lay,st.state)}</div>`,
   abc:()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${['a','b','c'].map(k=>tile(`${LAY[k][0]} · ${SNAME[st.state]}${st.state==='busy'?` · ${st.tag==='t1'?'T1 pinned tag':'T2 as today'}`:''}`,droneScreen(k,st.state))).join('')}</div>`,
   tags:()=>{const x=0,y=330,w=1480,h=530;
     return `<div class="sheet" style="grid-template-columns:repeat(2,${w}px)">${[['t1','T1 · pinned tag'],['t2','T2 · as today (the animal panel)']].map(([t,l])=>tile(`${l} · layout A, busy, 1:1`,cropTo(droneScreen('a','busy',{tag:t}),x,y),w,h)).join('')}</div>`;},
   wsheet:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${[1,2,3,4].map(s=>tile(`${st.wk==='w1'?'W1 · over the world':'W2 · boot screen'} · step ${s}: ${WSTEP[s]}`,wakeScreen(st.wk,STEP[s]))).join('')}</div>`,
+  oled:()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${['o1','o2','o3'].map(k=>tile(oBand(k),oledScreen(k,st.state))).join('')}</div>`,
+  oone:()=>`<div class="sheet" style="gap:0">${oledScreen(['o1','o2','o3'].includes(st.look)?st.look:'o1',st.state)}</div>`,
+  otags:()=>{const [x,y,w,h]=OTCROP;
+    return `<div class="sheet" style="grid-template-columns:repeat(3,${w}px)">${['o1','o2','o3'].map(k=>tile(`${OLOOK[k][0]} · opened · ${st.blue.toUpperCase()}`,cropTo(oledScreen(k,'busy',{tagx:'opened'}),x,y),w,h)).join('')}</div>`;},
   wone:()=>`<div class="sheet" style="gap:0">${wakeScreen(st.wk,STEP[st.step==='all'?1:+st.step])}</div>`};
 
 // ---- the waking, played: the typing, the name, then the HUD coming up ----
