@@ -54,6 +54,10 @@ fn climate() -> Climate {
     c.spell_storm_edge_h = 1.0;
     c.spell_storm_tail_r0 = 0.4;
     c.spell_overcast = 0.9;
+    // A fuller sky's sooner spells (Wrysk 12-10, kqqkt A) off: these skies are kept full so a
+    // spell is never held, and the draws' ranges are what is tested. The fullness rule has its
+    // own tests in rain_spells_tests.rs.
+    c.spell_full_m = c.spell_floor_m;
     c
 }
 

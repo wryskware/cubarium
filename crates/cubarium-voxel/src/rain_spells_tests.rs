@@ -29,6 +29,9 @@ fn spell_climate() -> Climate {
         m.g_front = 0.0;
     }
     c.spells = true;
+    // A fuller sky's sooner spells off (at the floor): these tests' skies are full so a spell is
+    // never held; the fullness rule's own tests set it.
+    c.spell_full_m = c.spell_floor_m;
     c
 }
 
@@ -383,4 +386,77 @@ fn with_spells_off_no_spell_runs() {
     }
     assert_eq!(w.weather().spell().drawn, 0);
     assert_eq!(w.ledger.rain_in, 0.0);
+}
+
+/// **A fuller sky brings the next spell sooner** (Wrysk 2026-12-10, card 20261208-kqqkt, A): in
+/// the wet season a fair stretch is divided by the sky's water above the floor over
+/// `spell_full_m`'s, when that is over 1; a sky under `spell_full_m` keeps the stretch as drawn;
+/// the dry season's heart takes none of it; `spell_full_m` at the floor turns it off.
+#[test]
+fn a_fuller_sky_brings_the_next_spell_sooner_in_the_wet_season_only() {
+    let mut c = spell_climate();
+    c.spell_floor_m = 0.5;
+    c.spell_full_m = 0.7;
+    c.dry_season = true;
+    c.dry_season_phase_days = 1.0;
+    c.dry_season_every_days = 4.0;
+    c.dry_season_len_days = 2.0;
+    c.dry_season_len_step_days = 0.0;
+    c.dry_season_wet_step_days = 0.0;
+    c.dry_season_jitter_days = 0.0;
+    c.dry_season_lead_days = 0.0;
+    c.dry_season_lag_days = 0.0;
+    c.dry_season_rain = 0.25;
+    c.dry_season_warm_c = 0.0;
+    let day = 24 * HOUR;
+    let (wet_tick, dry_tick) = (day / 2, 2 * day);
+    // The fair stretch drawn at `at` with the sky at moisture `m`, ticks (draw number 3).
+    let stretch = |c: Climate, at: u64, m: f64| {
+        let mut w = spell_world(c, 1.0, 1e-5);
+        let cap = c.capacity_m3(w.ledger.expected_total(), c.temperature_c + w.weather.season_c);
+        w.atmosphere_m3 = m * cap;
+        w.cloud_m3 = 0.0;
+        assert!((w.moisture() - m).abs() < 1e-12);
+        w.weather.spell = Spell { drawn: 3, ..Spell::default() };
+        fair_from(&mut w, &c, at);
+        (w.weather.spell.end_tick - at) as f64
+    };
+    let close = |a: f64, b: f64| (a - b).abs() <= 1.0 + 1e-9 * b;
+    let wet = stretch(c, wet_tick, 0.6);
+    assert!(wet > 0.0);
+    // Under spell_full_m: as drawn, the same as at spell_full_m itself.
+    assert!(close(stretch(c, wet_tick, 0.7), wet));
+    // M 0.9: twice the water above the floor of M 0.7, so half as long; M 1.1, a third.
+    assert!(close(stretch(c, wet_tick, 0.9), wet / 2.0), "{} vs {}", stretch(c, wet_tick, 0.9), wet / 2.0);
+    assert!(close(stretch(c, wet_tick, 1.1), wet / 3.0));
+    // The dry season's heart: the season's divisor alone, however full the sky.
+    let dry = stretch(c, dry_tick, 0.6);
+    assert!(close(dry, wet / 0.25));
+    assert!(close(stretch(c, dry_tick, 1.1), dry));
+    // Off at the floor.
+    let mut off = c;
+    off.spell_full_m = off.spell_floor_m;
+    assert!(close(stretch(off, wet_tick, 1.1), wet));
+}
+
+/// **A fair stretch follows the sky as it fills**: one drawn under a sky at `spell_full_m` is
+/// re-timed when the sky fills, its rest run out at the fuller sky's rate.
+#[test]
+fn a_fair_stretch_runs_out_sooner_as_the_sky_fills() {
+    let mut c = spell_climate();
+    c.spell_floor_m = 0.5;
+    c.spell_full_m = 0.7;
+    let mut w = spell_world(c, 1.0, 1e-5);
+    let cap = c.capacity_m3(w.ledger.expected_total(), c.temperature_c);
+    w.atmosphere_m3 = 0.6 * cap;
+    w.tick = 1_000 * TICK_HZ as u64;
+    w.weather.spell = Spell { drawn: 5, ..Spell::default() };
+    let at = w.tick;
+    fair_from(&mut w, &c, at);
+    let left = w.weather.spell.end_tick - w.tick;
+    // The sky fills to M 0.9 (twice the water above the floor of M 0.7): the rest halves.
+    w.atmosphere_m3 = 0.9 * cap;
+    fair_follow(&mut w, &c);
+    let now = w.weather.spell.end_tick - w.tick;
+    assert!((now as f64 - left as f64 / 2.0).abs() <= 1.0, "{now} ticks left of {left}");
 }
