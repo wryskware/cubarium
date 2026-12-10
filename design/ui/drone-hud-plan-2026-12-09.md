@@ -127,3 +127,24 @@ the plainest reading). Sheets, not in git: `art/gen/runs/ui-round8-2026-12-09/`.
   placeholder.
 - Found while drawing, for the build: the key hints need two rows; a mark round an animal larger than the clear
   screen runs behind the frames; white brackets read weakly over bright cyan ground.
+
+## Wrysk on round 8 (2026-12-10, card 20261209-qua46)
+
+"i like the drone compass in B, and i like the part where it selects animals and gives an info readout. i was
+sortof imagining a different UI look almost though. like the OLED blue overlay and without the standard ui's
+elements. so then idk like forinstance whether or not we'd allow building/planning/management from the drone
+view. it might actually be that when we arent in drone view, we can actually see the drone moving around in the
+world. like when we plan things it goes there and like projects a hologram or like idk maybe theres some other
+idle behavior it can have so youd see it flitting around as you play"
+
+- **Liked:** B's heading tape (the compass), and picking an animal with a read-out pinned to it (T1).
+- **A different look for the drone view** (imagined, not picked): an "OLED blue overlay", with none of the
+  standard interface's parts on screen. So the drone view is its own screen, not today's HUD with a mark added;
+  layouts A, B and C as drawn are set aside. What "OLED blue overlay" looks like is asked next with readings
+  side by side (round 8b).
+- **Open, Wrysk's "idk":** whether building, planning and managing are allowed from the drone view at all.
+- **An idea:** outside the drone view the drone is seen in the world. When the player plans something it flies
+  there and projects a hologram, and it has some idle behaviour, so it is seen flitting about during play. This
+  sits well with what is already held: the plan view's amber ghosts would be what the drone projects, and the
+  orders brainstorm already has drones flying out to lay marks. It needs the drone as a body in the world (the
+  drone camera thread is making its model).
