@@ -10,8 +10,8 @@ use cubarium_voxel_fauna::{BirthMode, Food, Founder, Founding};
 use cubarium_voxel_flora::Species;
 use cubarium_voxel_sim::params::Params;
 
-/// A CSV table by column name. The census's water-ledger column holds JSON with commas,
-/// so a row is only read up to that column; every column used here comes before it.
+/// A CSV table by column name. A quoted cell (the census's water-ledger JSON, with commas
+/// and doubled quotes inside) is one cell, so the columns after it read as well.
 struct Table {
     cols: BTreeMap<String, usize>,
     rows: Vec<Vec<String>>,
@@ -26,10 +26,9 @@ impl Table {
     }
     fn parse(text: &str) -> Table {
         let mut lines = text.lines();
-        let head: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
-        let cut = head.iter().position(|c| *c == "water_ledger_json").unwrap_or(head.len());
-        let cols = head[..cut].iter().enumerate().map(|(i, c)| ((*c).to_string(), i)).collect();
-        let rows = lines.map(|l| l.split(',').take(cut).map(str::to_string).collect()).collect();
+        let head = split_csv(lines.next().unwrap_or_default());
+        let cols = head.into_iter().enumerate().map(|(i, c)| (c, i)).collect();
+        let rows = lines.map(split_csv).collect();
         Table { cols, rows, missing: RefCell::new(None) }
     }
     /// A number from `row`; 0 when the cell does not parse. A column the table lacks reads
@@ -57,6 +56,28 @@ impl Table {
             None => Ok(()),
         }
     }
+}
+
+/// One CSV line's cells: a cell in double quotes may hold commas, and `""` inside it is one
+/// quote.
+fn split_csv(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            ('"', _) => quoted = !quoted,
+            (',', false) => out.push(std::mem::take(&mut cell)),
+            _ => cell.push(c),
+        }
+    }
+    out.push(cell);
+    out
 }
 
 /// The foods the levels are drawn on.
@@ -256,6 +277,17 @@ pub struct Production {
     pub mean_alive: [f64; Founder::COUNT],
     /// Thirst and water readouts over the window (`None` on older CSVs without thirst columns).
     pub water: Option<WaterWindow>,
+    /// CENSUS-PLUS: each lineage's food swallowed over the window (`ate_<food>_<lineage>`, dry
+    /// kg after spill) per living body-second (all ages: the window's body-days), by
+    /// [`Food::index`]. `None` for a census without the columns, a lineage with no body-time
+    /// in the window, or a window across a reload (the counters restart at a load).
+    pub ate_per_body_s: [Option<[f64; Food::COUNT]>; Founder::COUNT],
+    /// The bodies the census founded each lineage with, and what the count is: the bodies
+    /// that arrived (`arrival_bodies_<lineage>`, eggs for an egg bank) for a lineage on the
+    /// arrival roster, else the living bodies and eggs of the census's founding row (minute
+    /// 0). `None` when the census has no arrival columns, or the lineage is off the roster
+    /// and the census does not start at a founding.
+    pub founded: [Option<(f64, String)>; Founder::COUNT],
 }
 
 impl Production {
@@ -328,12 +360,18 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
     per_s.insert(Level::Litter, fall);
     basis.insert(Level::Litter, "measured stand and field leaf fall: leaf built - leaf eaten - change in standing foliage".into());
     // Caps: the standing caps (mean) turned over at the glowcap's senescence (steady state).
-    let caps_standing = mean("gc_foliage");
-    let caps = caps_standing * flora.glowcap.senescence;
-    per_s.insert(Level::Caps, caps);
-    basis.insert(Level::Caps, format!(
-        "census standing caps {:.1} kg x config glowcap senescence {:.3e}/s (turnover at steady state)",
-        caps_standing, flora.glowcap.senescence));
+    // The cap mass is `glowcap_caps_kg` (CENSUS-PLUS); an older census has none (its
+    // `gc_foliage` is the ground covers' foliage, not caps), and the caps are unknown.
+    let (caps_standing, caps_basis) = if t.cols.contains_key("glowcap_caps_kg") {
+        let c = mean("glowcap_caps_kg");
+        (c, format!(
+            "census standing caps (glowcap_caps_kg) {c:.1} kg x config glowcap senescence {:.3e}/s (turnover at steady state)",
+            flora.glowcap.senescence))
+    } else {
+        (f64::NAN, "unknown: this census has no glowcap_caps_kg column (gc_foliage is the ground covers' foliage, not caps)".into())
+    };
+    per_s.insert(Level::Caps, caps_standing * flora.glowcap.senescence);
+    basis.insert(Level::Caps, caps_basis);
     // Film: the lake area at the film's best logistic yield, growth x capacity / 4 while lit.
     let lake = mean("lake_m2");
     let film_m2_s = flora.film_growth_per_s * flora.film_capacity_per_m2 / 4.0 * clocks.daylight;
@@ -398,6 +436,39 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
             cured_leaf_eaten_kg: opt_delta(&format!("cured_leaf_eaten_kg_{n}")).unwrap_or(0.0),
         })
     });
+    // CENSUS-PLUS: intake per body-second; the counters restart at a load, so a window across
+    // a segment boundary has none.
+    let same_segment = t.opt_num(a, "segment") == t.opt_num(b, "segment");
+    let ate_per_body_s = Founder::ALL.map(|f| {
+        let n = f.name();
+        let cols = Food::ALL.map(|food| format!("ate_{}_{n}", food.name()));
+        let bd_s = body_days[f.index()] * clocks.day_s;
+        if !same_segment || !(bd_s > 0.0) || cols.iter().any(|c| !t.cols.contains_key(c)) {
+            return None;
+        }
+        Some(cols.map(|c| (t.get(b, &c) - t.get(a, &c)).max(0.0) / bd_s))
+    });
+    let first = &t.rows[0];
+    let founding_row = t.opt_num(first, "sim_min") == Some(0.0);
+    let founded = Founder::ALL.map(|f| {
+        let n = f.name();
+        let state_col = format!("arrival_{n}");
+        if !t.cols.contains_key(&state_col) {
+            return None;
+        }
+        match t.text(last, &state_col) {
+            "off" if founding_row => {
+                let bodies = t.opt_num(first, &format!("founders_{n}")).unwrap_or(0.0);
+                let eggs = t.opt_num(first, &format!("eggs_{n}")).unwrap_or(0.0);
+                Some((bodies + eggs, format!("census founding row: {bodies:.0} bodies + {eggs:.0} eggs")))
+            }
+            "off" => None,
+            state => {
+                let arrived = t.opt_num(last, &format!("arrival_bodies_{n}")).unwrap_or(0.0);
+                Some((arrived, format!("census arrivals ({state}; eggs for an egg bank)")))
+            }
+        }
+    });
     let has_water = t.cols.contains_key("springturf_cured_share")
         || t.cols.contains_key("drinkers_near_water_4m")
         || lineages_water.iter().any(Option::is_some);
@@ -445,6 +516,8 @@ fn census_from_table(t: &Table, from: Option<f64>, to: Option<f64>, p: &Params, 
             drinkers_near_water_4m: opt_mean("drinkers_near_water_4m"),
             lineages: lineages_water,
         }),
+        ate_per_body_s,
+        founded,
     };
     t.check()?;
     Ok(prod)
@@ -912,6 +985,85 @@ mod tests {
         assert_eq!(r.catches.map(|c| c.heads_per_s), [3.0, 4.0, 0.0, 2.0, 1.0].map(|n| n / 60.0));
         assert_eq!(r.skewgaze_deliveries, CatchRate { heads_per_s: 2.0 / 60.0, organic_per_s: 0.0008 / 60.0 });
         assert!(c.water.is_none() && c.lake_m3.is_none(), "older CSV without thirst columns reads as unknown");
+    }
+
+    /// CENSUS-PLUS: columns after the quoted water-ledger JSON read; caps come from the
+    /// glowcap cap mass, not the ground covers' foliage, and are unknown without it; intake is
+    /// per living body-second; the founding is the census's arrivals or its founding row.
+    #[test]
+    fn census_plus_columns_after_the_json_give_caps_intake_and_founding() {
+        let p = Params::defaults();
+        let day_s = p.world.ecology_clocks().day_s;
+        let day_min = day_s / 60.0;
+        let fg = Founder::Browser.name();
+        let cg = Founder::Capgnawer.name();
+        let mut cols: Vec<(String, [String; 2])> = Vec::new();
+        let mut num = |name: &str, v: [f64; 2]| cols.push((name.to_string(), v.map(|x| x.to_string())));
+        num("sim_min", [0.0, day_min]);
+        num("voxel_m", [0.25, 0.25]);
+        num("support_sites", [400.0, 400.0]);
+        num("floor_area_m2", [25.0, 25.0]);
+        for name in ["leaf_produced", "leaf_eaten", "standing_foliage", "fixed_in", "fruit_set_floor", "fruit_set_visited",
+            "bloomcrown_in_flower", "lanternberry_in_flower", "vine_faces", "lake_m2", "segment"] {
+            num(name, [0.0, 0.0]);
+        }
+        // Ground covers' foliage, which must not be read as caps.
+        num("gc_foliage", [999.0, 999.0]);
+        for s in [Species::Bloomcrown, Species::Lanternberry, Species::Vaulttree] {
+            num(&format!("{}_fruit_made", s.name()), [0.0, 0.0]);
+            num(&format!("{}_fruit_set", s.name()), [0.0, 0.0]);
+        }
+        // Four frondgrazers all day (4 body-days); founded at minute 0 with 4 bodies and 2 eggs.
+        num(&format!("founders_{fg}"), [4.0, 4.0]);
+        num(&format!("eggs_{fg}"), [2.0, 0.0]);
+        num(&format!("founders_{cg}"), [0.0, 0.0]);
+        let mut cols_before = cols.clone();
+        cols_before.push(("water_ledger_json".into(), ["\"{\"\"a\"\":1,\"\"b\"\":2}\"".into(), "\"{\"\"a\"\":3}\"".into()]));
+        cols = cols_before;
+        let mut text = |name: &str, v: [&str; 2]| cols.push((name.to_string(), v.map(str::to_string)));
+        text(&format!("arrival_{fg}"), ["off", "off"]);
+        text(&format!("arrival_bodies_{fg}"), ["0", "0"]);
+        text(&format!("arrival_{cg}"), ["pending", "arrived"]);
+        text(&format!("arrival_bodies_{cg}"), ["0", "32"]);
+        let mut with_caps = cols.clone();
+        for c in [&mut with_caps, &mut cols] {
+            for f in [fg, cg] {
+                for food in Food::ALL {
+                    // 8 kg of leaf over the day for the frondgrazers; nothing else.
+                    let end = if f == fg && food == Food::Foliage { "10" } else { "0" };
+                    let start = if f == fg && food == Food::Foliage { "2" } else { "0" };
+                    c.push((format!("ate_{}_{f}", food.name()), [start.into(), end.into()]));
+                }
+            }
+        }
+        with_caps.push(("glowcap_caps_kg".into(), ["10".into(), "30".into()]));
+        let csv = |c: &[(String, [String; 2])]| {
+            let line = |k: usize| c.iter().map(|x| if k == 2 { x.0.clone() } else { x.1[k].clone() }).collect::<Vec<_>>().join(",");
+            format!("{}\n{}\n{}\n", line(2), line(0), line(1))
+        };
+
+        let c = census_from_table(&Table::parse(&csv(&with_caps)), Some(0.0), Some(day_min), &p, (0.6, 0.3)).unwrap();
+        // Caps: the mean of the two rows' cap mass (20 kg), at the glowcap's senescence.
+        assert!(close(c.caps_standing_kg, 20.0));
+        assert!(close(c.per_s[&Level::Caps], 20.0 * p.flora_for_world().glowcap.senescence));
+        assert!(c.basis[&Level::Caps].contains("glowcap_caps_kg"));
+        // Intake: 8 kg over 4 body-days.
+        let per_s = c.ate_per_body_s[Founder::Browser.index()].expect("frondgrazer intake");
+        assert!(close(per_s[Food::Foliage.index()] * day_s, 2.0));
+        assert!(Food::ALL.iter().filter(|f| **f != Food::Foliage).all(|f| per_s[f.index()] == 0.0));
+        assert_eq!(c.ate_per_body_s[Founder::Capgnawer.index()], None, "no body-time, no rate");
+        // Founding: the founding row for a lineage off the roster, the arrivals for one on it.
+        let (n, basis) = c.founded[Founder::Browser.index()].clone().expect("founding row");
+        assert_eq!(n, 6.0);
+        assert!(basis.contains("founding row"), "{basis}");
+        let (n, basis) = c.founded[Founder::Capgnawer.index()].clone().expect("arrivals");
+        assert_eq!(n, 32.0);
+        assert!(basis.contains("arrivals"), "{basis}");
+
+        // Without the cap column the caps are unknown, not the ground covers' foliage.
+        let old = census_from_table(&Table::parse(&csv(&cols)), Some(0.0), Some(day_min), &p, (0.6, 0.3)).unwrap();
+        assert!(old.per_s[&Level::Caps].is_nan());
+        assert!(old.basis[&Level::Caps].starts_with("unknown"));
     }
 
     fn close(a: f64, b: f64) -> bool {
