@@ -142,7 +142,10 @@ idle behavior it can have so youd see it flitting around as you play"
   standard interface's parts on screen. So the drone view is its own screen, not today's HUD with a mark added;
   layouts A, B and C as drawn are set aside. What "OLED blue overlay" looks like is asked next with readings
   side by side (round 8b).
-- **Open, Wrysk's "idk":** whether building, planning and managing are allowed from the drone view at all.
+- **The drone view is for watching only** (Wrysk's pick, 2026-12-10, card 20261210-tytq4, from watching only,
+  everything, watching plus a quick mark, or deciding later). The player flies, looks and picks an animal to read
+  it. Building, beacons and orders stay in the plan view, where the drone would be seen flying out to project
+  the plan. The drone's screen stays clean: the compass and the read-out, nothing else.
 - **An idea:** outside the drone view the drone is seen in the world. When the player plans something it flies
   there and projects a hologram, and it has some idle behaviour, so it is seen flitting about during play. This
   sits well with what is already held: the plan view's amber ghosts would be what the drone projects, and the
