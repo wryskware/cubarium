@@ -167,6 +167,8 @@ body.shot .caret{animation:none}
 .oled.o1 .o,.oled.o3 .o,.oled.o2 .ed{filter:var(--edge)}
 /* O2: each read-out on a plate of true black, square corners, no border */
 .oled.o2 .pl{background:rgba(0,0,0,var(--pa,1));padding:6px 14px}
+/* O2: no letter spacing, so Gridlite's unlit dot field runs unbroken behind a word (2 px of spacing left an empty line between every two glyphs) */
+.oled.o2 .lt{letter-spacing:0}
 /* O1 and O3: Gridlite's letters without its unlit dot field (in the game the field is a separate layer,
    NeonDotField; drawn over the open picture it would be a backing, and the edge turns it into a dark mesh) */
 .oled.o1 .lt,.oled.o3 .lt{--lfv:'wght' 691,'BACK' 1,'RECT' 1,'ELSH' 2.65;font-variation-settings:var(--lfv)}
@@ -204,7 +206,7 @@ body.shot .caret{animation:none}
 .ohints .or{font-size:var(--t3);margin:0 2px}
 .okey{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 8px;letter-spacing:0;text-transform:none;line-height:1}
 .o1 .okey,.o3 .okey{box-shadow:inset 0 0 0 2px var(--ob)}
-.o2 .okey{font-variation-settings:var(--neg);padding:0}
+.o2 .okey{font-variation-settings:'wght' 1,'BACK' 900,'RECT' 900,'ELSH' 3;padding:0}   /* a solid inverted block: no seams between its glyphs */
 .onote{font-size:var(--t3)}
 </style>
 </head>
@@ -242,7 +244,7 @@ body.shot .caret{animation:none}
 // ======================================================================================
 // state
 // ======================================================================================
-const st={pg:'drone',look:'oall',lay:'all',state:'busy',tag:'t1',tagx:'closed',blue:'p',edge:'1',plate:'100',hud:'on',pic:'seed',wk:'w1',step:'all'};
+const st={pg:'drone',look:'oall',lay:'all',state:'busy',tag:'t1',tagx:'closed',blue:'p',edge:'1',plate:'85',hud:'on',pic:'seed',wk:'w1',step:'all'};
 const D='·';
 const AI='Juniper';                               // sample
 const FLY={h:'3.2',v:'4.0',hd:'NE',deg:45,step:2,steps:5};   // samples

@@ -166,3 +166,6 @@ dark edge; the plates (O2) read everywhere.
 Wrysk on the three (2026-12-10, card 20261210-cnam9): "something between 1 and 2. like 2 but maybe some
 transparency?" So: O2's plates with the black let through; O1 and O3 are set aside. How much shows through is
 asked next (round 8c: 85, 70, 55 and 40 % side by side).
+
+Wrysk (2026-12-10, card 20261210-9dkdu): the plates' black at **85 %**; and no empty lines between glyphs: the
+unlit dot field runs unbroken behind each word, and keycaps are solid blocks. Drawn so in the page.

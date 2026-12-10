@@ -196,3 +196,11 @@ black let through. The Plate switch sets the black's opacity (100, 85, 70, 55, 4
 `#shot=oplate&pic=seed|loft&tagx=closed|opened` puts 85, 70, 55 and 40 % on one sheet (3852 × 2260). Pictures:
 `art/gen/runs/ui-round8-2026-12-09/oled-plate-seedporter.png` and `oled-plate-loftstrider.png` (read-out opened).
 Seen: over the bright loftstrider ground the dim labels start to fade at 55 % and are hard to read at 40 %.
+
+Wrysk's pick (2026-12-10, card 20261210-9dkdu): **85 %**, and "can we also fix the letter spacing or fill in the
+gaps so theres not those awkward empty lines between each glyph?" Done in O2: Gridlite has no letter spacing on
+the plates, so its unlit dot field runs unbroken behind a word, and a keycap is a solid inverted block
+(`'BACK' 900, 'RECT' 900, 'ELSH' 3`) with no seams between its glyphs. The Plate switch now starts at 85 %.
+Pictures: `oled-85-seedporter.png`, `oled-85-loftstrider-opened.png`, `oled-85-rest.png`, and the two blues on
+this look, `oled-85-blue-p-d.png`. For the build: in the game the dot field is drawn by `NeonDotField` across the
+whole label, so it must cover the spacing between glyphs too.
