@@ -14,7 +14,8 @@ and settle clip names repeat the beat and fold for the flyer's existing clip slo
 
 The tongue (Wrysk, 2026-12-10: "rig the tongue ... flick in and out and also be floppy") is
 its own mesh on three bones hung from the head, a slim stalk and the look card's ball
-(`bird.tongue`), resting inside the bill. A flick slides it out along the bill's middle line
+(`bird.tongue`), resting out past the bill's tip where the look card's nub was (Wrysk 2026-12-10:
+"its not supposed to be tucked at rest"). A flick slides it further out along the bill's middle line
 past the tip and back, the outer bones lagging, whipping over and wobbling on the way. It is
 baked into the clips: once in each `idle` loop (the landed loop, `landed_s` long) and once in
 each `feed` loop. The sculpt's painted tongue tip is left off: the rigged tongue replaces it.
@@ -45,8 +46,8 @@ WRIST_DEG = 10.0                # interim outer wing flex relative to the should
 LAND_S = 0.40                   # interim, first to last landing key
 # The tongue: its bones' joints along the bill's middle line at rest (design units from the
 # bill's base, as `bird.TONGUE_ROOT_S`), how far a flick slides it out, and the flick's timing.
-TONGUE_HINGES = (-5.0, 1.0)     # root bone | middle bone | tip bone
-TONGUE_OUT = 21.0               # slide: the ball's middle ends 14 units (16 fine voxels) past the bill's tip
+TONGUE_HINGES = (15.0, 19.5)    # root bone | middle bone | tip bone: both bends just past the bill's tip (13.5)
+TONGUE_OUT = 14.0               # slide: the ball's middle goes from 10 to 24 units past the bill's tip
 FLICK_OUT_S, FLICK_HOLD_S, FLICK_S = 0.07, 0.21, 0.34   # out by, starts back in at, home at
 WOBBLE_HZ, WOBBLE_DECAY_S = 10.0, 0.09
 BEND_DEG = (28.0, 38.0)         # the overshoot's swing at each joint (the tip's the larger)
