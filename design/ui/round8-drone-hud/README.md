@@ -241,3 +241,10 @@ Wrysk's pick (2026-12-10, card 20261210-e3dbq): the boot lines are the check lis
 with more dull lines (mounting file systems, drivers) streaming like a terminal. The storyboard (`#shot=open`,
 `opening-storyboard.png`) now shows them, in factory white, and its second panel has the colour swatches. The
 page draws the lines still; the stream is not animated here.
+
+Wrysk's pick (2026-12-10, card 20261210-6cbvq): after the opening the system speaks rarely, one dry line at a
+milestone.
+
+`#shot=oswatch`, picture `overlay-colours.png`: the drone's screen in six candidate colours for the boot
+screen's swatches (cyan, mint, lime, violet, pink, amber). All six read on the plates; pink is the interface's
+lit colour and amber its pending colour.

@@ -246,3 +246,8 @@ before the joke lands: `CUBEOS 1.0` / `DRONE LINK ... OK` / `COLONISTS ... 3, AW
 `SELF-CHECK ... UNEXPECTED RESULT`. And: "could even add a few more dull lines or like mounting file systems,
 drivers, etc. and theyd be animated like a tty stream." So the lines stream past like a terminal's boot log,
 with more dull ones among them; the extra lines in the storyboard (memory, mounting, drivers) are samples.
+
+**The system speaks rarely after the opening** (Wrysk's pick, 2026-12-10, card 20261210-6cbvq, from never, rarely
+at milestones, or often): one dry system line when something first happens, such as the first species
+identified, the first death or the dry season arriving (the example shown was `SPECIES RECORDS ... 1 OF MANY`).
+A handful across a whole game; it is not a running narrator. Which moments, and the lines, are not written yet.
