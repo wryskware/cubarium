@@ -37,6 +37,15 @@ Nothing here is built. The picks below are Wrysk's answers on cards on 2026-12-0
   and observation before-hand will exist but its a mode that gets unlocked after playing through your first
   scenario in the world." Recorded in `design/colony.md` and `design/game-pillars.md`.
 
+- The opening world and story mode (2026-12-10, card 20261210-ry2qe, with the go for the waking's first
+  beats): "i want to settle the opening world at the same time. we can definitely ship a handful or even just
+  one fully grown world with the game. oh btw random thought but the dry CubeOS is also going to be our
+  tutorial agent. i suppose if we are going more of the rpg route for story mode, then custom worlds is much
+  harder to pull off. i mean it might be challenging already with a player build colony as the setting for
+  cutscenes, but i think its something we can figure out. the harder part is like, what happens if the camp is
+  next to a rock face and the default camera angle would no longer be possible. i mean i think we'll have to
+  resolve problems like this regardless even in a known map."
+
 ## The name
 
 CubeOS (card 20261209-pvbdw; from CubeOS, Cubarium OS, cubOS, VoxOS). It is the plain factory label the
@@ -113,6 +122,14 @@ humans are stand-in figures pasted from the colonist model sheet, and its wordin
   read-outs that come online as the colony builds sensors; controller prompts and sound.
 
 ## Open
+
+- The opening world: which grown world ships with the game, what the menu's New World becomes, where the
+  landing is on it, how it ships. Being brought to Wrysk one decision at a time (from 2026-12-10).
+- Cutscenes in a place the player built: a shot's planned camera angle may be blocked (a camp against a rock
+  face). Wrysk expects this to need solving even on a known map. Not designed.
+- CubeOS as the tutorial's voice (Wrysk: "the dry CubeOS is also going to be our tutorial agent"). Not designed;
+  it sits beside "the system speaks rarely, at milestones" (card 20261210-6cbvq), which was about play, not
+  teaching.
 
 - What "known" means for a species: what turns UNKNOWN into a name, and what the read-out and the species
   records show before that.
