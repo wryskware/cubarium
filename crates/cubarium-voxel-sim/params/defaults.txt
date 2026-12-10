@@ -9980,7 +9980,7 @@ render.fine.bellwing_perch	"folded"
 render.fine.bellwing_perch_fold_s	0.35
 render.fine.bellwing_perch_idle_s	4.0
 render.fine.clip_fade_s	0.3
-render.fine.colonist_bodies	false
+render.fine.colonist_bodies	true
 render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0

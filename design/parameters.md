@@ -10930,7 +10930,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
 | `render.fine.bellwing_perch` | "folded" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
-| `render.fine.colonist_bodies` | false | bool | [0, 1] | colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before) |
+| `render.fine.colonist_bodies` | true | bool | [0, 1] | colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 
