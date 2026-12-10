@@ -382,6 +382,10 @@ fn main() {
                     1 => pl.founding,
                     _ => prod.as_ref().map_or(0.0, |(_, c)| c.alive[q.index()]),
                 };
+                if n.is_nan() {
+                    parts.push(format!("{} capacity unknown, left out", display_founder(*q)));
+                    continue;
+                }
                 let y = py::prey_yield(n, pl.young, pl.carcass, edible);
                 total += y;
                 parts.push(format!("{} {:.0} x {:.2} x {:.3} = {:.0}", display_founder(*q), n, pl.young, pl.carcass, y));
