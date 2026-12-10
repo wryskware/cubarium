@@ -63,6 +63,10 @@ name = "colonist_body_capture"
 required-features = ["rtx"]
 
 [[example]]
+name = "drone_capture"
+path = "../../art/drone/capture.rs"
+
+[[example]]
 name = "warm_exit_probe"
 required-features = ["rtx"]
 
