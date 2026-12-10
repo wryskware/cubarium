@@ -142,7 +142,7 @@ pub fn map_face(model: &mut Model, screen: &[usize], size: [u32; 2]) -> Result<F
         let (origin, s) = (level.origin, level.size);
         for f in level.faces.iter_mut().filter(|f| is_screen(f[1])) {
             let c = word_voxel(f[0]);
-            let mid = std::array::from_fn(|a| origin[a] + (c[a] as f32 + 0.5) * s);
+            let mid: [f32; 3] = std::array::from_fn(|a| origin[a] + (c[a] as f32 + 0.5) * s);
             // A coarse voxel past the finest glass's margin keeps the nearest pixel.
             let u = (((mid[2] - left) / pixel - 0.25).floor().max(0.0) as u32).min(size[0] - 1);
             let v = (((top - mid[1]) / pixel - 0.25).floor().max(0.0) as u32).min(size[1] - 1);

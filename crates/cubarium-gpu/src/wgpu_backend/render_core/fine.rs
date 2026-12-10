@@ -1431,7 +1431,11 @@ fn model_bounds(m: &Model) -> Vec<super::vine_bounds::ModelBounds> {
 }
 
 fn palette_rows(m: &Model) -> Vec<[f32; 8]> {
-    m.palette.iter().map(|c| {
+    colour_rows(&m.palette)
+}
+
+fn colour_rows(palette: &[fine::Colour]) -> Vec<[f32; 8]> {
+    palette.iter().map(|c| {
         let e = c.emit.unwrap_or([0.0; 3]);
         [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
     }).collect()
@@ -2296,6 +2300,22 @@ impl FinePass {
     /// thread alone). The frame is the same either way.
     pub(super) fn set_helpers(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
         self.helpers = pool;
+    }
+
+    /// **DRONE-THIRD: palette rows `first..` of model `index` set to `colours`** in place (the
+    /// drone's face image: its glass voxels name these rows). Only those rows' bytes go up; the
+    /// model kept by the pass takes them too, so a whole list set again keeps them. `false`
+    /// (nothing changed): no such model, or the rows pass its palette.
+    pub(super) fn put_colours(&mut self, gpu: &Gpu, index: usize, first: usize, colours: &[fine::Colour]) -> bool {
+        let (Some(at), Some(model)) = (self.models.get(index), self.scene.models.get_mut(index)) else { return false };
+        let end = first + colours.len();
+        if colours.is_empty() || end > model.palette.len() || end > at.palette_room as usize {
+            return false;
+        }
+        model.palette[first..end].copy_from_slice(colours);
+        let rows = colour_rows(colours);
+        gpu.queue.write_buffer(&self.arena, (u64::from(at.palette) + first as u64) * 32, bytemuck::cast_slice(&rows));
+        true
     }
 
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
