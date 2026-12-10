@@ -151,3 +151,14 @@ idle behavior it can have so youd see it flitting around as you play"
   sits well with what is already held: the plan view's amber ghosts would be what the drone projects, and the
   orders brainstorm already has drones flying out to lay marks. It needs the drone as a body in the world (the
   drone camera thread is making its model).
+
+## Round 8b (2026-12-10): the blue overlay, three readings
+
+In the same page (`design/ui/round8-drone-hud/`, Look switch); sheets `oled-*.png` in
+`art/gen/runs/ui-round8-2026-12-09/`. Nothing picked yet. O1 blue lines and words straight on the picture; O2
+each read-out on a small true-black plate, like an OLED module; O3 O1 under a light blue visor wash. Each in the
+palette's cyan and in a deeper blue (#2F8CFF, a proposal). All keep the heading tape, the pinned read-out (closed,
+and opened to four facts in place of the animal panel), the system mark, the day and time, and nothing else.
+
+Found: the world is itself blue and cyan, so bare blue lines (O1, O3) disappear into it and read only by their
+dark edge; the plates (O2) read everywhere.
