@@ -74,13 +74,12 @@ TONGUE_BALL = 3.4
 # where the nub was (Wrysk 2026-12-10: "its not supposed to be tucked at rest").
 TONGUE_NUB = True
 # The rigged tongue at rest, along the bill's axis (from BILL_A towards BILL_B, design units):
-# its root this far along (inside the bill), its ball's middle this far along (24: the nub's
-# ball; the bill's rounded end reaches about 18 on the axis), and their radii.
-TONGUE_ROOT_S, TONGUE_TIP_S = 2.0, 24.0
-# The model holds the tongue this much further out than its rest, clear of the bill: the drawn
-# model keeps one voxel a place, so a tongue part modelled inside the bill would be the bill's
-# and would be missing once the tongue slid out. Every clip draws it back by this much.
-TONGUE_BIND_S = 18.0
+# its stalk's root this far along, just clear of the bill's rounded end (about 18 on the axis;
+# the stalk's rounded start reaches 1.4 back), its ball's middle this far along (24: the nub's
+# ball), and their radii. None of it lies inside the bill: the drawn model keeps one voxel a
+# place, so a part modelled inside the bill would be the bill's, and the perched model is bound
+# in the landed pose, so the tongue is modelled where it rests and a flick stretches it out.
+TONGUE_ROOT_S, TONGUE_TIP_S = 19.6, 24.0
 TONGUE_R, TONGUE_TIP_R = 1.4, 2.4
 TIP_WING, TIP_TAIL = 3.0, 5.0     # cyan length before the rounded end
 FEATHER_TH = 3.0
@@ -136,9 +135,8 @@ def tongue_axis(c):
 
 def tongue(v, c):
     """The rigged tongue as modelled: a slim stalk along the bill's middle line ending in the
-    look card's ball, in the tongue colour, `TONGUE_BIND_S` further out than it rests."""
+    look card's ball past the bill's tip, in the tongue colour, where it rests."""
     a, d = tongue_axis(c)
-    a = a + TONGUE_BIND_S * d
     v.paint(v.cap(a + TONGUE_ROOT_S * d, a + (TONGUE_TIP_S - TONGUE_TIP_R) * d, TONGUE_R, 0.85 * TONGUE_R), "tongue", "tongue")
     v.paint(v.ell(a + TONGUE_TIP_S * d, (TONGUE_TIP_R,) * 3), "tongue", "tongue")
 
