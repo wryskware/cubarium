@@ -299,7 +299,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.rain_draw_s", "s of sim time", positive, "a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600))")
             .search(5.0, 60.0)
             .prov("placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw)"),
-        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off)")
+        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards and, with spells, the fair stretches' divisor (0: off)")
             .search(0.0, 1.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales)"),
@@ -307,6 +307,52 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.5, 4.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING)"),
+        // The spell machine (RAIN-SPELLS; its `spells` switch is a bool, no row).
+        p("climate.spell_fair_min_h", "game hours", nonneg, "spells: the shortest fair stretch after a spell in the wet season (divided by the natural rain's multiplier)")
+            .search(0.0, 24.0)
+            .grade("C")
+            .prov("placeholder (RAIN-SPELLS; Wrysk 2026-12-10: fair days between rainy days and storm fronts)"),
+        p("climate.spell_fair_max_h", "game hours", nonneg, "spells: the longest fair stretch after a spell in the wet season (divided by the natural rain's multiplier)")
+            .search(12.0, 96.0)
+            .grade("C")
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_floor_m", "moisture M", nonneg, "spells: a spell's rain never draws the sky's moisture below this, and a spell waits until the sky holds its rain at its least rate above it")
+            .search(0.2, 0.8)
+            .grade("C")
+            .prov("placeholder (RAIN-SPELLS: the downpour's old stop, 0.5)"),
+        p("climate.spell_rainy_share", "fraction of spells", Range::fraction(), "spells: the share of the wet season's spells that are rainy days (times the season's rain multiplier); the rest are storm fronts")
+            .search(0.2, 0.8)
+            .grade("C")
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_rainy_min_h", "game hours", nonneg, "spells: the shortest rainy day")
+            .search(3.0, 12.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours)"),
+        p("climate.spell_rainy_max_h", "game hours", nonneg, "spells: the longest rainy day")
+            .search(12.0, 24.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours)"),
+        p("climate.spell_rainy_r0_min", "x R0", nonneg, "spells: a rainy day rains at least this while the sky holds water above the floor")
+            .search(0.05, 0.5)
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_rainy_r0_max", "x R0", nonneg, "spells: a rainy day rains at most this, however much the sky holds")
+            .search(0.3, 1.5)
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_storm_min_h", "game hours", nonneg, "spells: a storm front's shortest hard rain")
+            .search(0.25, 1.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-10: a storm front comes in for an hour)"),
+        p("climate.spell_storm_max_h", "game hours", nonneg, "spells: a storm front's longest hard rain")
+            .search(1.0, 3.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-10: a storm front comes in for an hour)"),
+        p("climate.spell_storm_edge_h", "game hours", nonneg, "spells: a storm front's clouds roll in over this before its hard rain, and it clears over this after")
+            .search(0.25, 2.0)
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_storm_tail_r0", "x R0", nonneg, "spells: the rain a storm front clears with")
+            .search(0.0, 1.0)
+            .prov("placeholder (RAIN-SPELLS)"),
+        p("climate.spell_overcast", "fraction of the sky", Range::fraction(), "spells: the least cloud cover through a rainy day and a storm's hard rain (visual only)").prov("visual"),
         p("climate.dry_season_every_days", "world days", nonneg, "base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none)")
             .search(3.0, 20.0)
             .grade("C")
@@ -339,7 +385,7 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 2.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start \"should be somewhat hard to predict\")"),
-        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain)")
+        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain); with spells, the fair stretches are divided by it and the rainy days' share multiplied")
             .search(0.0, 1.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)")

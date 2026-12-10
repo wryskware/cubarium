@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (822 rows)
+**`world.*`** (835 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -106,8 +106,21 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_gap_max_s` | 180.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
 | `world.climate.bio_year_days` | 40.0 | world days | [0, inf) | 10–120 | C | decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days) | biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle |
 | `world.climate.rain_draw_s` | 10.0 | s of sim time | (0, inf) | 5–60 | - | placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw) | a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600)) |
-| `world.climate.wet_trend_sd` | 0.5 | log units | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales) | rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off) |
+| `world.climate.wet_trend_sd` | 0.5 | log units | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales) | rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards and, with spells, the fair stretches' divisor (0: off) |
 | `world.climate.wet_trend_days` | 1.5 | world days | (0, inf) | 0.5–4 | C | placeholder (WEATHER-TIMING) | the wetness trend draws a new value this many world days apart and eases between them |
+| `world.climate.spell_fair_min_h` | 6.0 | game hours | [0, inf) | 0–24 | C | placeholder (RAIN-SPELLS; Wrysk 2026-12-10: fair days between rainy days and storm fronts) | spells: the shortest fair stretch after a spell in the wet season (divided by the natural rain's multiplier) |
+| `world.climate.spell_fair_max_h` | 36.0 | game hours | [0, inf) | 12–96 | C | placeholder (RAIN-SPELLS) | spells: the longest fair stretch after a spell in the wet season (divided by the natural rain's multiplier) |
+| `world.climate.spell_floor_m` | 0.5 | moisture M | [0, inf) | 0.2–0.8 | C | placeholder (RAIN-SPELLS: the downpour's old stop, 0.5) | spells: a spell's rain never draws the sky's moisture below this, and a spell waits until the sky holds its rain at its least rate above it |
+| `world.climate.spell_rainy_share` | 0.5 | fraction of spells | [0, 1] | 0.2–0.8 | C | placeholder (RAIN-SPELLS) | spells: the share of the wet season's spells that are rainy days (times the season's rain multiplier); the rest are storm fronts |
+| `world.climate.spell_rainy_min_h` | 6.0 | game hours | [0, inf) | 3–12 | C | decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours) | spells: the shortest rainy day |
+| `world.climate.spell_rainy_max_h` | 24.0 | game hours | [0, inf) | 12–24 | C | decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours) | spells: the longest rainy day |
+| `world.climate.spell_rainy_r0_min` | 0.15 | x R0 | [0, inf) | 0.05–0.5 | - | placeholder (RAIN-SPELLS) | spells: a rainy day rains at least this while the sky holds water above the floor |
+| `world.climate.spell_rainy_r0_max` | 0.8 | x R0 | [0, inf) | 0.3–1.5 | - | placeholder (RAIN-SPELLS) | spells: a rainy day rains at most this, however much the sky holds |
+| `world.climate.spell_storm_min_h` | 0.5 | game hours | [0, inf) | 0.25–1 | C | decision (Wrysk 2026-12-10: a storm front comes in for an hour) | spells: a storm front's shortest hard rain |
+| `world.climate.spell_storm_max_h` | 1.5 | game hours | [0, inf) | 1–3 | C | decision (Wrysk 2026-12-10: a storm front comes in for an hour) | spells: a storm front's longest hard rain |
+| `world.climate.spell_storm_edge_h` | 1.0 | game hours | [0, inf) | 0.25–2 | - | placeholder (RAIN-SPELLS) | spells: a storm front's clouds roll in over this before its hard rain, and it clears over this after |
+| `world.climate.spell_storm_tail_r0` | 0.4 | x R0 | [0, inf) | 0–1 | - | placeholder (RAIN-SPELLS) | spells: the rain a storm front clears with |
+| `world.climate.spell_overcast` | 0.95 | fraction of the sky | [0, 1] |  | - | visual | spells: the least cloud cover through a rainy day and a storm's hard rain (visual only) |
 | `world.climate.dry_season_every_days` | 9.5 | world days | [0, inf) | 3–20 | C | tuned (ECO-C2 working default; Wrysk 5-10 day first dry window) | base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none) |
 | `world.climate.dry_season_len_days` | 2.5 | world days | [0, inf) | 0.25–5 | C | tuned (ECO-C2 working default) | cycle-0 dry season length in world days (0: none) |
 | `world.climate.dry_season_phase_days` | 7.0 | world days | [0, inf) | 3–15 | C | decision (Wrysk 2026-12-02: first dry season 5-10 days in) | world days from founding to the first dry season |
@@ -116,7 +129,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_season_wet_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | tuned (ECO-C2 working default; Wrysk: wet seasons shorten over time) | world days subtracted from each subsequent wet spell (0: flat) |
 | `world.climate.dry_season_wet_min_days` | 3.0 | world days | [0, inf) | 1–10 | C | tuned (ECO-C2 working default) | lower floor on a progressive wet spell's length |
 | `world.climate.dry_season_jitter_days` | 1.0 | world days | [0, inf) | 0–2 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start "should be somewhat hard to predict") | each dry season starts up to this many world days early or late, a seeded draw per cycle (held under 0.45 of the shortest wet spell and under the first's phase) |
-| `world.climate.dry_season_rain` | 0.3 | x the natural hazards | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's) | the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain) |
+| `world.climate.dry_season_rain` | 0.3 | x the natural hazards | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's) | the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain); with spells, the fair stretches are divided by it and the rainy days' share multiplied |
 | `world.climate.dry_season_lead_days` | 2.0 | world days | [0, inf) | 0–4 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: rain comes less often into the dry season, not a switch) | the rain hazards ease from the wet level to dry_season_rain over this many world days before a dry season starts (0: a step) |
 | `world.climate.dry_season_lag_days` | 1.0 | world days | [0, inf) | 0–3 | C | placeholder (WEATHER-TIMING) | the rain hazards ease back to the wet level over this many world days after a dry season ends (0: a step) |
 | `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
