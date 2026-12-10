@@ -179,3 +179,9 @@ choice, shared by the overlay, the drone's visor display and its under-glow, as 
 plates of 85 % black with cyan pixels; a heading tape with height and speed; the picked animal's brackets and a
 pinned read-out that opens to its facts; the system mark, the day and time, key hints on entering. Pictures:
 `art/gen/runs/ui-round8-2026-12-09/oled-85-seedporter.png`, `oled-85-loftstrider-opened.png`, `oled-85-rest.png`.
+
+**The waking is a boot screen** (Wrysk's pick, 2026-12-10, card 20261210-xj5tp, from over the dimmed world, a
+boot screen, or a boot screen with the camera flickering on behind it): a plain black screen with only the
+system's lines and the name field; the world is not seen until the player has named the AI, then it fades in.
+The world is the reveal. To redraw in the picked look (cyan on black); what the world fades in to (the drone
+view or the orbit view) is asked next.
