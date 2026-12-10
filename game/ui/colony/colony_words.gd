@@ -230,8 +230,6 @@ const TOP_BAR := {
 	"air": "{t} °C · RH {rh} %",
 	"sky": "Cloud {cloud} % · fog {fog} %",
 	"front": "Cold front −{c} °C",
-	# DRONE-FEEL: the line under the top bar's row while the camera flies as a drone.
-	"drone": "Drone camera · V or Home to leave",
 }
 const HUD := {
 	"brush": "Brush",

@@ -52,12 +52,6 @@ var clock_text := ""
 var day := 0
 ## The second line's text ("" with the switch off or nothing published).
 var weather_text := ""
-## DRONE-FEEL (Wrysk 2026-12-09: "the user interface should also indicate what mode its in"):
-## the world view whose drone camera the Drone line shows (its `drone`); the shell sets it. One
-## line under the row, on while the camera flies as a drone. Small on purpose: a later HUD may
-## take its place (remove the Drone node, this and `_sync_drone`).
-var view = null
-
 var _since := READ_S
 var _buttons: Array[BaseButton] = []
 var _pause: BaseButton
@@ -71,9 +65,7 @@ func _ready() -> void:
 		var b := _add_button(Words.TOP_BAR["speed"].format({"x": _num(x)}))
 		b.pressed.connect(set_speed.bind(x))
 	(_row().get_node("Paused") as Label).text = Words.TOP_BAR["paused"]
-	($Margin/Lines/Drone as Label).text = Words.TOP_BAR["drone"]
 	_sync_status()
-	_sync_drone()
 
 
 func setup(next_session, next_shell = null) -> void:
@@ -114,7 +106,6 @@ func _process(delta: float) -> void:
 	if not visible:
 		return
 	_sync_status()
-	_sync_drone()
 	_since += delta
 	if _since >= READ_S:
 		_since = 0.0
@@ -195,12 +186,6 @@ func _sync_status() -> void:
 		odd.text = Words.TOP_BAR["speed"].format({"x": _num(speed)})
 
 
-## DRONE-FEEL: the Drone line shows while the view's camera flies as a drone.
-func _sync_drone() -> void:
-	var line: Label = $Margin/Lines/Drone
-	line.visible = view != null and is_instance_valid(view) and view.get("drone") == true
-
-
 ## The clock, and with Full weather on the second line.
 func _read() -> void:
 	if session == null:
@@ -216,6 +201,8 @@ func _read() -> void:
 		day = int(c.get("day", 0))
 		(row.get_node("Day") as Label).text = Words.HUD["day"].format({"day": day})
 		(row.get_node("Time") as Label).text = clock_text
+	else:
+		clock_text = ""
 	weather_text = ""
 	if full_weather and known:
 		var e = session.query("environment", null)

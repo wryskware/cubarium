@@ -319,6 +319,15 @@ func escape() -> bool:
 	return false
 
 
+## The pointer leaves the colony tools for the drone. Keep the equipped tool and
+## its settings, and discard a partial drag whose release will go to the camera.
+func cancel_pointer_gesture() -> void:
+	_picks.drop()
+	brush.cancel()
+	dev_box_from = null
+	_sync_ring()
+
+
 ## Pointer input from the WorldView, positions in its pixels. True when the HUD used it (the
 ## view then does nothing with it).
 func tool_input(event: InputEvent) -> bool:

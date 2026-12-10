@@ -4466,6 +4466,42 @@ impl Hosted {
         Some((s[0], s[1]))
     }
 
+    /// Picture-space bounds of the picked body's cells on the nearest world lap. Only
+    /// the selected body is visited. Use the same posed axes as the pick pass.
+    pub fn free_animal_bounds(&self, id: u64) -> Option<[f32; 4]> {
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let view = cam.view(size).with_bend(self.shared.bend_for(&cam));
+        let map = self.pick_map()?;
+        let wraps = map.wraps();
+        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut include = |p| {
+            if let Some([x, y, _]) = view.project_drawn(p, size) {
+                bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+            }
+        };
+        let corners = (0..8).map(|n| [(n & 1) as f32, ((n >> 1) & 1) as f32, ((n >> 2) & 1) as f32]);
+        if let Some(figures) = self.figure_pick()
+            && let Some(f) = figures.figures.iter().find(|f| f.id == id)
+        {
+            let pos = wraps.nearest(cam.focus, f.pos);
+            for voxel in figures.voxels.get(f.first as usize..(f.first + f.count) as usize)? {
+                let [x, y, z] = voxel.offset().map(f32::from);
+                for [dx, dy, dz] in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + f.axes[0][i] * (x + dx - 0.5)
+                        + f.axes[1][i] * (y + dy) + f.axes[2][i] * (z + dz - 0.5)));
+                }
+            }
+        } else {
+            for &(x, y, z) in map.cells_of(id) {
+                let pos = wraps.nearest(cam.focus, [x as f32, y as f32, z as f32]);
+                for offset in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + offset[i]));
+                }
+            }
+        }
+        bounds[0].is_finite().then_some(bounds)
+    }
+
     /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point
     /// uses the nearest lap of the ring (and of the torus in z); `None` before a frame or
     /// behind the camera.
