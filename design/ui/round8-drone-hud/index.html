@@ -224,6 +224,9 @@ body.shot .caret{animation:none}
 .ofx .wash{position:absolute;inset:0;background:var(--ob);mix-blend-mode:multiply}
 .ofx .scan{position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(0,0,0,.42) 0 2px,transparent 2px 6px)}
 .ofx.soft img{filter:blur(13px) saturate(.85)}
+.osw{display:inline-flex;gap:14px;align-items:center;height:56px}
+.osw i{width:40px;height:40px;flex:none}
+.osw i.on{outline:2px solid var(--ob);outline-offset:5px}
 .ofcs{position:absolute;left:760px;top:390px;width:400px;height:300px}
 </style>
 </head>
@@ -533,7 +536,8 @@ function wakeScreen(wk,p,cls=''){
 // colonist model sheet pasted on a capture, not the game.
 // ======================================================================================
 PIC.land={src:'assets/standin-landing.jpg',men:[[1346,550,1495,850],[1530,552,1621,852],[1598,542,1722,812]]};
-const oShell=h=>`<div class="screen neon oled o2 bp e1" style="--pa:.85">${h}</div>`;
+let OCOL='';   // round 8e: a colour other than the palette's cyan for one screen
+const oShell=h=>`<div class="screen neon oled o2 bp e1" style="--pa:.85${OCOL?`;--ob:${OCOL}`:''}">${h}</div>`;
 const oMark=()=>`<div class="o ofr pl oseg" style="left:${OM}px;top:${OM}px">${oSp('CubeOS','dm')}${oSp(AI)}${oSp('Drone')}</div>`;
 const oClock=()=>`<div class="o ofr pl oseg" style="right:${OM}px;top:${OM}px">${oSp('Day 1','dm')}${oSp('18:56')}</div>`;
 const oFlt=(v,st2='')=>`<div class="o ofr pl oflt" data-ocx style="bottom:${OM}px;${st2}">${oVal(FLY.h,'m')}${oTape()}<span class="oseg" style="gap:14px">${oVal(v,'m/s')}${oStep()}</span></div>`;
@@ -541,9 +545,11 @@ const oHintRows=()=>`<div class="o ofr pl ohints" data-ocx data-above="1">
   <div class="hr">${oKey('W')}${oKey('A')}${oKey('S')}${oKey('D')}<span class="w">Fly</span>${oKey('Space')}<span class="w">Up</span>${oKey('Ctrl')}<span class="w">Down</span>${oKey('Shift')}<span class="w">Fast</span></div>
   <div class="hr">${oKey('Wheel')}<span class="w">Speed</span>${oKey('Right drag')}<span class="w">Turn</span>${oKey('V')}<span class="or dm">or</span>${oKey('Home')}<span class="w">Orbit view</span></div></div>`;
 const oFeed=(word,n)=>`<div class="o ofr pl oseg" data-ocx style="bottom:${OM}px">${oSp('Camera','dm')}${oSp(word)}<span class="ostep">${Array.from({length:5},(_,i)=>`<i class="${i<n?'':'off'}"></i>`).join('')}</span></div>`;
-const oBoot=(sys,wry,field,enter)=>{
+const SWATCH=['#42C5F8','#F25BDB','#FDA243','#7DF0A8','#B48CFF'];   // samples: three palette colours and two more
+const oSwatches=sel=>`<div class="fl" style="margin-top:14px"><span class="lt dm" style="width:84px">Colour</span><span class="osw">${SWATCH.map((c,i)=>`<i class="${i===sel?'on':''}" style="background:${c}"></i>`).join('')}</span></div>`;
+const oBoot=(sys,wry,field,enter,swatch)=>{
   let h=sysLines(sys).map(t=>`<div class="lt sys dm">${t||'&nbsp;'}</div>`).join('');
-  if(wry)h+=`<div class="wryo">${WRY}</div><div class="fl"><span class="lt dm" style="width:84px">Name</span><span class="fld">${field}<span class="car"></span></span></div>
+  if(wry)h+=`<div class="wryo">${WRY}</div><div class="fl"><span class="lt dm" style="width:84px">Name</span><span class="fld">${field}${swatch==null?'<span class="car"></span>':''}</span></div>${swatch==null?'':oSwatches(swatch)}
     <div class="go ${enter?'':'off'}">${oKey('Enter')}<span>Begin</span></div>`;
   return oShell(`<div class="ofx"></div><div class="obt">${h}</div>`);
 };
@@ -565,6 +571,13 @@ const OPEN=[
     <div class="otgb ofr" style="left:${a}px;top:${b}px;width:${c-a}px;height:${d-b}px"></div>
     <div class="o ofr pl otag" style="left:0;top:0;visibility:hidden"><span class="nm">${oSp('Humans')}${oSp('&nbsp;3','dm')}</span><span class="ol">Sentience ${D} dubious</span></div><div class="o otgl ed" style="display:none"></div>`);}],
   ['Hand-over: the drone is yours, the hints show',()=>oShell(`<img class="world" src="${PIC.land.src}" alt="">${oMark()}${oClock()}${oFlt('0.0')}${oHintRows()}`)]];
+// round 8e: where the colour comes from. Row 1: cyan from the first line. Row 2: factory white until you choose
+const withCol=(c,f)=>{OCOL=c;const h=f();OCOL='';return h;};
+const WHITE='#E6EAF5',AMBER=SWATCH[2];
+const colSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(4,1920px)">${[
+  ['A · cyan from the first line · boot',OPEN[0][1]()],['A · you name yourself',OPEN[1][1]()],['A · the feed comes on in cyan',OPEN[2][1]()],['A · the drone’s screen is cyan',OPEN[8][1]()],
+  ['B · factory white until you choose · boot',withCol(WHITE,OPEN[0][1])],['B · a name, then your colour (amber chosen: the screen takes it)',withCol(AMBER,()=>oBoot(1e9,true,AI,true,2))],['B · the feed comes on in your colour',withCol(AMBER,OPEN[2][1])],['B · the drone’s screen is your colour',withCol(AMBER,OPEN[8][1])]
+ ].map(([l,h])=>tile(l,h)).join('')}</div>`;
 const openSheet=()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${OPEN.map(([l,f],i)=>tile(`${i+1} · ${l}`,f())).join('')}</div>`;
 
 // ======================================================================================
@@ -674,6 +687,7 @@ const SHOTS={
   oled:()=>`<div class="sheet" style="grid-template-columns:repeat(3,1920px)">${['o1','o2','o3'].map(k=>tile(oBand(k),oledScreen(k,st.state))).join('')}</div>`,
   oplate:()=>`<div class="sheet" style="grid-template-columns:repeat(2,1920px)">${['85','70','55','40'].map(p=>tile(`O2 · OLED plates · the black at ${p} % · ${PIC[st.pic].sp.toLowerCase()} · read-out ${st.tagx}`,oledScreen('o2','busy',{plate:p}))).join('')}</div>`,
   open:()=>openSheet(),
+  ocol:()=>colSheet(),
   openone:()=>`<div class="sheet" style="gap:0">${OPEN[Math.max(0,(+st.step||1)-1)][1]()}</div>`,
   oone:()=>`<div class="sheet" style="gap:0">${oledScreen(['o1','o2','o3'].includes(st.look)?st.look:'o1',st.state)}</div>`,
   otags:()=>{const [x,y,w,h]=OTCROP;

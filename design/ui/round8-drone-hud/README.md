@@ -220,3 +220,16 @@ dubious"). The humans' picture, `assets/standin-landing.jpg`, is a stand-in: thr
 model sheet (`art/gen/runs/colonist-model-2026-12-07/round-2/colonist-four-sheet.png`) and pasted on the
 seedporter capture. It is not a game picture: no save that loads today holds colonists on a grown world, and
 there is no arguing pose yet.
+
+Wrysk on the storyboard (2026-12-10, card 20261210-ezmec): the beats are good as drawn, the feed starting in one
+colour included. Panels 6 and 7 stand for two longer beats that are there in the cinematic: the drone looks
+around, then flies around. And: "i think the initial boot screen might not be monochrome cyan. not sure. might
+also be where you select your "favorite color" and that changes the color of the monochrome text (and the
+monochrome initial feed)."
+
+## Round 8e (2026-12-10): where the colour comes from
+
+`#shot=ocol`, picture `opening-colour-a-b.png`. Row A: cyan from the first line. Row B: the boot screen in a
+factory white until the player, after the name, chooses a colour from a row of swatches; the screen, the
+one-colour feed and the drone's overlay take it (amber in the picture). The five swatches are samples. To settle
+if B is picked: amber, white and red already mean pending, highlighted and blocked in the interface.

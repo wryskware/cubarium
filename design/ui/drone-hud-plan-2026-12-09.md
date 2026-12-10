@@ -226,3 +226,9 @@ becomes a mode unlocked after the first scenario, and the scenario leans toward 
 The opening is drawn as a nine-panel storyboard in the picked look: `design/ui/round8-drone-hud/`, "Round 8d";
 picture `art/gen/runs/ui-round8-2026-12-09/opening-storyboard.png`. Its wordings are samples and its humans are
 stand-in figures.
+
+Wrysk on the storyboard (2026-12-10, card 20261210-ezmec): the beats are good, with the look-around and the
+flight as real beats of their own (the storyboard only stands for them in two panels), and the feed starts in
+one colour. Open, in their words: "the initial boot screen might not be monochrome cyan. not sure. might also be
+where you select your "favorite color" and that changes the color of the monochrome text (and the monochrome
+initial feed)." Drawn both ways in round 8e (`opening-colour-a-b.png`) and asked.
