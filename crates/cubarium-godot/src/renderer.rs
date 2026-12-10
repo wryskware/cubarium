@@ -858,6 +858,14 @@ impl WorldRenderer {
             .map_or(Vector2::new(-1.0, -1.0), |(x, y)| Vector2::new(x, y))
     }
 
+    /// The picked body's bounds in picture pixels, empty when no body projects.
+    #[func]
+    fn free_animal_bounds(&self, id: i64) -> Rect2 {
+        let Some([x, y, right, bottom]) = u64::try_from(id).ok()
+            .and_then(|id| self.hosted.as_ref()?.free_animal_bounds(id)) else { return Rect2::default() };
+        Rect2::new(Vector2::new(x, y), Vector2::new(right - x, bottom - y))
+    }
+
     /// Where world point `p` (voxels) is in the free camera's newest frame, picture pixels;
     /// (−1, −1) behind the camera or before its first frame.
     #[func]
