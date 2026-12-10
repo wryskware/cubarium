@@ -19,6 +19,92 @@ waking is the game's opening: the system tells the AI it has just become sentien
   `drone-b-busy.png`, `drone-c-busy.png`, `drone-a-busy-loftstrider.png`, `tag-t1-t2.png`, `waking-w1.png`,
   `waking-w2.png`).
 
+## Round 8b: the drone view as its own OLED blue overlay
+
+Wrysk on round 8 (card 20261209-qua46, the plan's last section): they liked B's heading tape and T1's pinned
+read-out, and imagined "the OLED blue overlay and without the standard ui's elements". What that looks like is
+not settled, so it is drawn three ways side by side. Nothing is picked.
+
+What it is in the game: what the colony AI sees through its drone's camera, with a few lines and words drawn over
+the picture in one blue, as a camera's or a visor's overlay (2D shapes and text over the 3D view). None of
+today's HUD shows: no tools, top bar, rail, log line, goal line, notice frames, bracket frames or view tabs.
+Layouts A, B and C stay on the page unchanged (Look: Round 8 layouts).
+
+- **Switches** (the drone page; the page opens on O1 O2 O3): **Look** O1, O2, O3, all three, or the round 8
+  layouts; **Blue** P or D; **Edge** 1 px or 2 px (O1 and O3); **Read-out** closed or opened. State and Picture
+  work as in round 8.
+- **Shots**, at 1:1 (add `&dump=1` as before):
+  - `#shot=oled&state=rest|busy&blue=p|d&pic=seed|loft&tagx=closed|opened&edge=1|2`: O1, O2, O3 side by side,
+    each under a labelled band (5784 × 1124).
+  - `#shot=oone&look=o1|o2|o3&state=..&blue=..&pic=..&tagx=..&edge=..`: one screen (1920 × 1080).
+  - `#shot=otags&blue=p|d`: the opened read-out in each reading, cropped to the seedporter and its read-out
+    (2004 × 544; crop x 820, y 360, 660 × 500).
+  - The dump for these screens lists, per screen, the reading and its blue, read-outs closer than 24 px to each
+    other, anything past the 40 px inset, the tag's place, and every colour the overlay draws with (it should be
+    the one blue, plus true black in O2).
+- **Pictures** (not in git), `art/gen/runs/ui-round8-2026-12-09/`: `oled-busy-123.png`, `oled-rest-123.png`,
+  `oled-busy-123-deep.png` (Blue D), `oled-o1-busy.png`, `oled-o2-busy.png`, `oled-o3-busy.png`,
+  `oled-loftstrider-123.png`, `oled-tag-opened-123.png`.
+
+### The three readings
+
+| Reading | What it draws |
+|---|---|
+| **O1 Line overlay** | Thin blue lines and blue words straight on the picture, no plates, like a camera's on-screen display. Every glyph and line carries a near-black (#010208) edge: four chained 1 px drop shadows, a 1 px outline all round; the Edge switch doubles the chain to 2 px. Small corner ticks (2 px, 36 px arms, 16 px in). |
+| **O2 OLED plates** | Each read-out on a plate of true black (#000, square corners, no border, 6 px × 14 px padding): the mark, the day and time, the tape (one strip with the height and the speed), the key hints (one plate for both rows), the notice and the tag. On the open picture only the brackets and the joining line, which keep O1's edge. No corner ticks. |
+| **O3 Visor** | O1's lines and words over the picture seen through the drone's blue visor: the reading's blue at 15 % over the whole picture, and a radial darkening toward the edges (clear inside 58 % of the half-axes, 50 % near-black at the corners). No scanlines, noise or glitch. |
+
+**Blue:** P is the palette's accent `#42C5F8`. **D `#2F8CFF`** is a new colour, a deeper display blue:
+**proposal**, Wrysk's to accept or change. One blue per reading carries every line, word, key and mark; the
+dimmer step (labels such as `CUBEOS` and `DAY 6`, units, the tape's other letters, `or`) is the same blue at
+68 % opacity, and unlit step dots at 28 %.
+
+### Where things sit (the same in all three)
+
+- Everything keeps a 40 px inset from the screen's edges.
+- **System mark** top left, one line: `CUBEOS` (dim) `JUNIPER` `DRONE`. **Day and time** top right: `DAY 6`
+  (dim) `18:56`, drawn running (no `PAUSED`).
+- **Heading tape** bottom centre, 734 px wide in all (762 px in O2 with its plate's padding): the height (3.2 m) at its left end, a 440 px scale
+  (2.5 px a degree, letters every 45°, ticks every 15°, the current letter full and the others dim, a centre
+  index 22 px tall with a 10 px cap, the ends faded over 22 % each), the speed (4.0 m/s) and the wheel's step (2
+  of 5 as square dots) at its right end. At rest the speed reads 0.0 and the tape's contents are at 55 %.
+- **Picked animal** (busy): corner brackets 2 px, 20 px arms, 12 px outside the body; a 2 px joining line 40 px
+  long (in O1 and O3 it stops 10 px short of the name, since there is no plate edge to meet); the read-out beside
+  it: the species in chrome, then the line in Pixelify 18 px. The tag sits to the right of the brackets with its
+  top level with theirs, moved down 6 px at a time (then to the left) until it keeps 24 px from every other
+  read-out and 40 px from the screen's edges. **Opened** (a second click in the game) grows the same block down
+  under a 2 px rule: Age, Energy, Fullness, Group (labels in dim chrome, values in Pixelify 21 px, right-aligned).
+- **Key hints** (busy, as on entering): round 8's two rows, 24 px above the tape. Keys are outlined caps (a 2 px
+  inner line) in O1 and O3, and Gridlite's negative setting (the lit dot plate with the letters cut out, as the
+  game's keycaps) in O2.
+- **Notice** (busy): `Saved "World 6".` as one line of Pixelify 18 px at the bottom left.
+
+### Drawn as the plainest reading
+
+- **Gridlite without its unlit dot field in O1 and O3** (`'BACK' 1, 'RECT' 1`). In the game the field is a
+  separate layer (`NeonDotField`), and over the open picture it would act as a backing; with the dark edge it
+  became a dark mesh round every word. O2 keeps the field: it reads as the module's unlit pixels.
+- The tape's "about 720 px" is the whole read-out (height, scale and speed), not the scale alone.
+- The notice shows only while busy, as in round 8. The corner ticks are drawn in O1 and O3 (allowed), not in O2.
+- O2's brackets and joining line carry O1's 1 px edge, since they are the only marks on the open picture.
+- On the loftstrider the read-out line is that animal's own ("Adult · resting and feeding").
+
+### Samples (not facts), in addition to round 8's
+
+The opened read-out's facts: Age "2.1 h of 9.0 h", Energy "0.81", Fullness "71 %", Group "none".
+
+### Seen in the pictures
+
+- **Over the loftstrider** (bright cyan ground): in O1 and O3 the blue is all but lost against the ground and the
+  words read by their dark edge, as dark lettering; they stay readable at 1:1, the small Pixelify words
+  ("Speed", "Leave", the read-out's line) only just. The 2 px edge reads more surely and makes the words look
+  near-black. In O1 and O3, at 1 px, Gridlite's 6 can look like an 8 over busy ground (`DAY 6`). O2 reads
+  cleanly everywhere.
+- On the loftstrider the brackets (top 18 px, bottom 877 px) are larger than the clear screen and run behind the
+  key hints, as in round 8; the tag lands in the clock's row in O1 and O3 (24 px rule kept, about 80 px apart),
+  so `LOFTSTRIDER` and `DAY 6 18:56` read as one line.
+- At rest the dimmed tape is faint over the riverside's bright water in O1 and O3.
+
 ## The pictures behind it
 
 Clean drone-view frames of Wrysk's World 6 kept (512 planned landform, day 6, dusk), four-sample antialiasing,
