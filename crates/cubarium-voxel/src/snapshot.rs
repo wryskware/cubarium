@@ -308,9 +308,10 @@ pub mod v29 {
 
     /// `Weather` as schema 29 wrote it, field for field in its order: before RAIN-SPELLS' spell
     /// machine (`Weather::spell`, which a converted save takes at its default). The skipped
-    /// fields (the injected wall clock, the held year) were never written.
+    /// fields (the injected wall clock, the held year) were never written. A map's `water.bin`
+    /// at its schema 1 wrote `Weather` the same way (`crate::map`).
     #[derive(Serialize, Deserialize)]
-    struct WeatherV29 {
+    pub(crate) struct WeatherV29 {
         sun: Sun,
         temp_c: f64,
         drift_c: f64,
