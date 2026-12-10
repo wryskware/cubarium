@@ -382,6 +382,15 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     vine_epoch: Option<u64>,
     fine_config: crate::voxel::FineConfig,
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
+    /// DRONE-THIRD: the drone's model in the fine scene ([`crate::voxel::drone`]), once loaded
+    /// with the animals' rigs (`None`: not loaded, or it could not be, said once).
+    drone: Option<FineDrone>,
+    /// DRONE-THIRD: where the drone is drawn this frame ([`Self::set_drone`]; `None`: not drawn).
+    drone_draw: Option<DroneDraw>,
+    /// DRONE-THIRD: the face image's rows ([`Self::set_drone_face`]); `None`: the glass clear.
+    drone_face: Option<Vec<cubarium_gpu::fine::Colour>>,
+    /// DRONE-THIRD: the last `prepare_fine` drew the drone.
+    drone_drawn: bool,
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
     /// retried a frame).
     fine_unavailable: Option<String>,
@@ -611,6 +620,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             vine_epoch: None,
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
+            drone: None,
+            drone_draw: None,
+            drone_face: None,
+            drone_drawn: false,
             fine_unavailable: None,
             cover: Default::default(),
             cover_scene: Default::default(),
@@ -1196,6 +1209,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_plant_model = None;
         self.fine_plants = None;
         self.fine_live = None;
+        self.drone = None;
         if let Some((core, _)) = &mut self.core {
             if core.fine_stats().is_some() {
                 core.set_fine(&self.gpu, &self.renderer, None)?;
@@ -1369,11 +1383,44 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         &self.fine_config
     }
 
+    /// DRONE-THIRD: draw the drone at `draw` from the next frame (`None`: not drawn). It is
+    /// drawn while the fine animals are, and its model loaded.
+    pub fn set_drone(&mut self, draw: Option<DroneDraw>) {
+        self.drone_draw = draw;
+    }
+
+    /// DRONE-THIRD: the drone's face from the next frame drawn: an image of
+    /// [`crate::voxel::drone::FACE_W`] x [`crate::voxel::drone::FACE_H`] RGBA8 pixels, row 0 at
+    /// the top ([`crate::voxel::drone::face_rows`]); `None` clears it. `false`: the drone's model
+    /// is not loaded (yet), or the image is another size.
+    pub fn set_drone_face(&mut self, rgba: Option<&[u8]>) -> bool {
+        let Some(d) = &self.drone else { return false };
+        match rgba {
+            None => {
+                self.drone_face = None;
+                true
+            }
+            Some(rgba) => match crate::voxel::drone::face_rows(&d.face, rgba) {
+                Some(rows) => {
+                    self.drone_face = Some(rows);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// DRONE-THIRD: the last fine frame drew the drone.
+    pub fn drone_drawn(&self) -> bool {
+        self.drone_drawn
+    }
+
     /// Whether the fine pass's last frame left something moving on a still camera: a level
-    /// fading, or a rigged animal walking, grazing or changing clip.
+    /// fading, or a rigged animal walking, grazing or changing clip; DRONE-THIRD: the drone
+    /// hovering.
     pub fn fine_animating(&self) -> bool {
         (self.fine_config.enabled || self.buildings.config.enabled)
-            && (self.fine_rigged.iter().any(|r| r.driver.animating())
+            && (self.drone_drawn || self.fine_rigged.iter().any(|r| r.driver.animating())
                 || self.core.as_ref().and_then(|(core, _)| core.fine_stats()).is_some_and(|s| s.fading > 0))
     }
 
@@ -1453,6 +1500,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let animals_on = self.fine_config.enabled;
+        self.drone_drawn = false;
         let buildings_on = self.buildings.config.enabled;
         // COVER-WIRE: the newest cover build, when one came in (its paint owed to the core
         // with its models), and the next started from the packer's faces.
@@ -1541,6 +1589,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 let body = l.body.map(|(index, count)| FineBody { index, count, model });
                 self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver, tints: l.tints, stages, upright_intents: l.upright_intents, perched, body });
             }
+            // DRONE-THIRD: the drone's chain after the animals' (drawn only in the drone's
+            // third-person view); a missing one leaves that view without it, said once.
+            self.drone = match crate::voxel::drone::load(std::path::Path::new(crate::voxel::drone::DIR), unit_m) {
+                Ok(d) => {
+                    models.push(d.model);
+                    Some(FineDrone { model: models.len() - 1, rig: d.rig, face: d.face })
+                }
+                Err(e) => {
+                    eprintln!("cubarium: the drone's fine model is unavailable, the third-person drone view draws none: {e:#}");
+                    None
+                }
+            };
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
             // models, said once.
@@ -1762,6 +1822,38 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
         instances.extend(grown);
+        // DRONE-THIRD: the drone, hovering in its rest clip where the view asks, its face's rows
+        // put each frame it is drawn (a few kilobytes; a whole list set again keeps them too).
+        self.drone_drawn = false;
+        if let (Some(d), Some(draw), true) = (&self.drone, self.drone_draw, animals_on) {
+            let bones = d.rig.bones.len();
+            let clip = d.rig.clip(crate::voxel::drone::HOVER_CLIP);
+            let first = rows.len() as u32;
+            rows.extend(clip.map_or_else(|| vec![cubarium_gpu::frig::IDENTITY; bones], |c| c.rows_at(now, bones, self.fine_voxel_m as f32)));
+            let bob = DRONE_BOB_VOXELS * (std::f64::consts::TAU * now / DRONE_BOB_S).sin() as f32;
+            instances.push(cubarium_gpu::wgpu_backend::render_core::FineInstance {
+                key: DRONE_KEY,
+                model: d.model,
+                place: cubarium_gpu::wgpu_backend::render_core::FinePlace::Posed {
+                    pos: [draw.pos[0], draw.pos[1] + bob, draw.pos[2]],
+                    heading: draw.yaw_deg.to_radians(),
+                    first,
+                    count: bones as u32,
+                },
+            });
+            if let Some((core, _)) = &mut self.core {
+                let clear;
+                let face = match &self.drone_face {
+                    Some(rows) => rows.as_slice(),
+                    None => {
+                        clear = vec![d.face.glass; (d.face.size[0] * d.face.size[1]) as usize];
+                        clear.as_slice()
+                    }
+                };
+                core.put_fine_colours(&self.gpu, d.model, d.face.first as usize, face);
+            }
+            self.drone_drawn = true;
+        }
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
         if let Some(lib) = self.buildings.lib.clone() {
@@ -4082,6 +4174,29 @@ fn landed(driver: &cubarium_gpu::fine_pose::PoseDriver, id: u64) -> bool {
 
 /// SHREDDER-APP: a rigged species in the fine scene and its poses (its model is its
 /// `fine_species` entry's).
+/// DRONE-THIRD: the drone's model in the fine scene, its rig's clips and its face's rows.
+struct FineDrone {
+    model: usize,
+    rig: cubarium_gpu::frig::Rig,
+    face: crate::voxel::drone::Face,
+}
+
+/// DRONE-THIRD: where the drone is drawn: its middle (world voxels) and the way it faces (yaw,
+/// degrees, as the camera's: from +z toward +x), upright and level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DroneDraw {
+    pub pos: [f32; 3],
+    pub yaw_deg: f32,
+}
+
+/// DRONE-THIRD: the drone's instance key (apart from the animals' ids, the plants' `1 << 63`
+/// and the buildings' `1 << 62`).
+const DRONE_KEY: u64 = (3 << 62) | 0xd20e;
+/// DRONE-THIRD: the drone's hover bob: up and down by this much, world voxels (3 cm), once
+/// every this many seconds.
+const DRONE_BOB_VOXELS: f32 = 0.24;
+const DRONE_BOB_S: f64 = 2.6;
+
 struct FineRigged {
     founder: cubarium_voxel_fauna::Founder,
     /// Its chain's shift from the rig's frame (`render.fine.rigs.<lineage>.offset`).
