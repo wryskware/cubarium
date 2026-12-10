@@ -1,0 +1,52 @@
+{
+  "format": "SKIN1",
+  "blank_screen": true,
+  "materials": {
+    "porcelain": {
+      "srgb": "f2f3f6",
+      "emissive": false,
+      "shades": [
+        "b9bfcb",
+        "c4cad5",
+        "cfd4de",
+        "dadee6",
+        "e4e7ed",
+        "eceef3",
+        "f2f3f6",
+        "fafbfc"
+      ]
+    },
+    "rim": {
+      "srgb": "fcfcff",
+      "emissive": false
+    },
+    "seam": {
+      "srgb": "a6a9b6",
+      "emissive": false
+    },
+    "screen": {
+      "srgb": "111724",
+      "emissive": false
+    },
+    "eye": {
+      "srgb": "2a6cff",
+      "emissive": true
+    },
+    "socket": {
+      "srgb": "20283c",
+      "emissive": false
+    },
+    "trim": {
+      "srgb": "37435b",
+      "emissive": false
+    },
+    "cyan": {
+      "srgb": "48ecff",
+      "emissive": true
+    },
+    "magenta": {
+      "srgb": "ff3ae8",
+      "emissive": true
+    }
+  }
+}

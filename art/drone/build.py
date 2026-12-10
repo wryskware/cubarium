@@ -47,6 +47,13 @@ def bake_leds(mesh):
     mesh['t'],mesh['material'] = mesh['t'][keep],mesh['material'][keep]
 
 
+def lift_leds(mesh):
+    """The blank screen (DRONE-THIRD): the LED film lifted off, the glass left whole. The game
+    draws the face onto the glass from an image of its own."""
+    keep = mesh['material'] != NAMES.index('eye')
+    mesh['t'],mesh['material'] = mesh['t'][keep],mesh['material'][keep]
+
+
 def extents(mesh, matrices):
     # Linear blend skinning, including mixed weights at both kinds of joint.
     p = mesh['p']
@@ -59,7 +66,7 @@ def extents(mesh, matrices):
     return (np.ptp(skinned,axis=0)/PITCH).tolist()
 
 
-def main(run):
+def main(run, blank=False):
     run.mkdir(parents=True,exist_ok=True)
     mesh = sculpt()
     mesh['materials'] = materials()
@@ -76,7 +83,7 @@ def main(run):
     names,parents,joints,mesh,clips,unit = rig_io.read_rigged_glb(glb)
     assert names == BONES and parents.tolist() == PARENTS and unit == PITCH
     assert list(clips)==['rest','arms_out','wave'] and all(c['loop'] for c in clips.values())
-    bake_leds(mesh)
+    lift_leds(mesh) if blank else bake_leds(mesh)
     out = run/'rig'
     doc = rig_io.write_rig(out,names,parents,joints,mesh,clips,unit,stem='drone')
     # Keep the baked six-bit glass colour in the default row. In the blank
@@ -87,6 +94,9 @@ def main(run):
         dict(name='blank glass',colours=[COLOURS['screen']]*2)],
         kept=dict(colours=sorted({COLOURS[k] for k in NAMES if k not in ('eye','screen')} | set(PEARL))),
         materials={k:dict(srgb=v,emissive=k in EMITTERS) for k,v in COLOURS.items()})
+    if blank:
+        # One glass colour, no eye pixels: the tint rows have nothing to switch.
+        skin = dict(format='SKIN1', blank_screen=True, materials=skin['materials'])
     # Every interpolated pearl colour survives FRIG1 as a still, non-emitting
     # hull shade. The named glass, emitters and trim never share its palette bins.
     skin['materials']['porcelain']['shades'] = PEARL
@@ -111,4 +121,4 @@ def main(run):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), blank='--blank-screen' in sys.argv[2:])

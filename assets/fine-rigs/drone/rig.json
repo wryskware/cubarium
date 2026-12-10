@@ -1,0 +1,92 @@
+{
+  "format": "FRIG1",
+  "units": "m",
+  "length_m": 0.5,
+  "vertex_stride": 32,
+  "voxel_m": 0.0078125,
+  "per_world": 16,
+  "levels": 5,
+  "box_voxels": [
+    64,
+    61,
+    77
+  ],
+  "bones": [
+    {
+      "name": "body",
+      "parent": -1,
+      "head": [
+        0.0,
+        0.0,
+        -0.0
+      ]
+    },
+    {
+      "name": "arm_l",
+      "parent": 0,
+      "head": [
+        0.011718749068677425,
+        0.0039062497671693563,
+        0.2593750059604645
+      ]
+    },
+    {
+      "name": "arm_r",
+      "parent": 0,
+      "head": [
+        0.011718749068677425,
+        0.0039062497671693563,
+        -0.2593750059604645
+      ]
+    },
+    {
+      "name": "antenna_l",
+      "parent": 0,
+      "head": [
+        0.011718749068677425,
+        0.17031249403953552,
+        0.12343748658895493
+      ]
+    },
+    {
+      "name": "antenna_r",
+      "parent": 0,
+      "head": [
+        0.011718749068677425,
+        0.17031249403953552,
+        -0.12343748658895493
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "name": "drone-surface",
+      "vertices": 57559,
+      "triangles": 105408,
+      "file": "drone-surface.bin"
+    }
+  ],
+  "clips": [
+    {
+      "name": "rest",
+      "frames": 120,
+      "fps": 60,
+      "loop": true,
+      "file": "drone-motion-0.bin"
+    },
+    {
+      "name": "arms_out",
+      "frames": 120,
+      "fps": 60,
+      "loop": true,
+      "file": "drone-motion-1.bin"
+    },
+    {
+      "name": "wave",
+      "frames": 90,
+      "fps": 60,
+      "loop": true,
+      "file": "drone-motion-2.bin"
+    }
+  ]
+}
