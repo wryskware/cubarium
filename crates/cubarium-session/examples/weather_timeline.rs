@@ -20,7 +20,8 @@
 //! RAIN-SPELLS adds the sky's budget: what the sky holds (`sky_mm`, vapour and cloud over the
 //! footprint), what it holds at saturation (`cap_mm`, at the mean temperature plus the season's
 //! warmth: `M = sky_mm / cap_mm`), the cumulative evaporation and transpiration into it
-//! (`evap_mm`, `transp_mm`), the running event's cause, and the rain falling in R0 (`rain_r0`, events and the cloud's own).
+//! (`evap_mm`, `transp_mm`), the running event's cause, the rain falling in R0 (`rain_r0`,
+//! events and the cloud's own), and the spell machine's kind (`spell`: `Fair` between spells).
 //! `spells`: one row per rain spell (any rain falling, events or the cloud's own): start and
 //! end in seconds, the heaviest mode, the rain in mm, and whether a hazard event ran in it.
 //! `climate.KEY=VALUE` sets one `[world.climate]` key over the file's (`climate.shower.rate_r0=1`).
@@ -113,7 +114,7 @@ fn main() -> anyhow::Result<()> {
     writeln!(
         rows,
         "t_s,day,in_dry,rain_mm,mode,moisture,rh,cloud_cover,season_c,temp_c,hazard_scale,\
-         sky_mm,cap_mm,evap_mm,transp_mm,cause,rain_r0"
+         sky_mm,cap_mm,evap_mm,transp_mm,cause,rain_r0,spell"
     )?;
     let mm = |m3: f64| m3 / footprint_m2 * 1000.0;
     writeln!(spells, "start_s,end_s,peak_mode,rain_mm,event")?;
@@ -164,7 +165,7 @@ fn main() -> anyhow::Result<()> {
             let event = w.weather().event();
             writeln!(
                 rows,
-                "{:.1},{:.4},{},{:.5},{:?},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.3},{:.3},{},{:.3}",
+                "{:.1},{:.4},{},{:.5},{:?},{:.4},{:.4},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.3},{:.3},{},{:.3},{:?}",
                 tick as f64 * DT,
                 tick as f64 * DT / day_s,
                 u8::from(w.in_dry_season()),
@@ -182,6 +183,7 @@ fn main() -> anyhow::Result<()> {
                 mm(view.ledger.transpiration_out),
                 event.map_or("-".to_string(), |e| format!("{:?}", e.cause)),
                 f64::from(v.weather.rain_m_per_s) / cfg.rain_m_per_s.max(1e-12),
+                w.weather().spell_kind(),
             )?;
             row_start = now;
         }

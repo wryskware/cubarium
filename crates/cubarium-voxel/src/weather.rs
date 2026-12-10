@@ -145,6 +145,11 @@ const TAG_SEASON_JITTER: u64 = 9;
 const TAG_TREND_A: u64 = 10;
 const TAG_TREND_B: u64 = 11;
 const TAG_STRIKE_COLUMN: u64 = 16;
+// The spell machine's draws are keyed by the count of draws, not the tick ([`Spell::drawn`]):
+// tags apart from every tick-keyed one (`TAG_STRIKE_COLUMN` takes 16..16 + STRIKE_COLUMNS).
+const TAG_SPELL_FAIR: u64 = 32;
+const TAG_SPELL_KIND: u64 = 33;
+const TAG_SPELL_LEN: u64 = 34;
 
 /// A uniform draw in `[0, 1)` from the weather stream.
 pub(crate) fn draw(seed: u64, key: u64, tag: u64) -> f64 {
@@ -858,6 +863,46 @@ pub struct Climate {
     /// world seed and the tick: nothing saved. `wet_trend_sd = 0` turns it off.
     pub wet_trend_sd: f64,
     pub wet_trend_days: f64,
+    /// **Rain comes in spells sized on the game clock** (RAIN-SPELLS, Wrysk 2026-12-10, card
+    /// 20261208-kqqkt: "irl you get days where half or the entire day is rain. other days have a
+    /// storm front come in for an hour and thats it"): a weather state machine ([`Spell`]). After
+    /// a spell a fair stretch is drawn; when it is over, the next spell is drawn, its kind and
+    /// its length first, and it starts once the sky holds its rain at its least rate above
+    /// `spell_floor_m` (fair days load the sky). It runs:
+    ///
+    /// - a **rainy day**: steady rain for `spell_rainy_min_h..spell_rainy_max_h` game hours, at the
+    ///   rate the sky's water above `spell_floor_m` lasts the rest of the spell, held to
+    ///   `spell_rainy_r0_min..spell_rainy_r0_max` R₀ (none once the sky is at the floor: the spell
+    ///   keeps its overcast);
+    /// - a **storm front**: `spell_storm_edge_h` game hours of clouds rolling in, then
+    ///   `spell_storm_min_h..spell_storm_max_h` of hard rain at the downpour's `rate_r0`, with its
+    ///   lightning, then `spell_storm_edge_h` of clearing rain at `spell_storm_tail_r0`.
+    ///
+    /// A spell is a rainy day with probability `spell_rainy_share` times the season's rain
+    /// multiplier ([`Climate::season_rain_scale`]), else a storm front. A fair stretch is
+    /// `spell_fair_min_h..spell_fair_max_h` game hours divided by the natural rain's multiplier
+    /// ([`Climate::rain_scale`]: the season and the day-scale trend), so a dry season draws long
+    /// fair stretches and few rainy days. Between spells the shower's own hazard still draws a
+    /// brief convective shower; the downpour's natural draw is the storm front's now. Every draw
+    /// is uniform in its range. A game hour is a 24th of [`DayClock::day_s`] (30 s on the
+    /// 12-minute day), not scaled by the weather speed. `spells = false`: WEATHER-TIMING's
+    /// hazard draws for every mode, each event ending at its `stop_rh`.
+    pub spells: bool,
+    pub spell_fair_min_h: f64,
+    pub spell_fair_max_h: f64,
+    pub spell_floor_m: f64,
+    pub spell_rainy_share: f64,
+    pub spell_rainy_min_h: f64,
+    pub spell_rainy_max_h: f64,
+    pub spell_rainy_r0_min: f64,
+    pub spell_rainy_r0_max: f64,
+    pub spell_storm_min_h: f64,
+    pub spell_storm_max_h: f64,
+    pub spell_storm_edge_h: f64,
+    pub spell_storm_tail_r0: f64,
+    /// The cloud cover a spell's sky has at least (visual only): all through a rainy day, and
+    /// through a storm front's hard rain, ramped up over its build-up and down over its clearing.
+    pub spell_overcast: f64,
     /// **The biological year** (ECO-C2, Wrysk 2026-12-02: "i think 8h is fine", decoupled from
     /// the Core's wet/dry maintenance cycle): world days (`DayClock::day_s`) per biological
     /// year. Default `40.0` world days (`40 × 12 min = 8.0 h = 28,800 s`, `K_year = 1,095×`
@@ -1027,6 +1072,7 @@ macro_rules! climate_keys {
             pub dry_season: Option<bool>,
             pub dry_season_hold_valve: Option<bool>,
             pub cloud_stage: Option<bool>,
+            pub spells: Option<bool>,
             $(pub $k: Option<f64>,)*
             pub drizzle: Option<RainSpec>,
             pub shower: Option<RainSpec>,
@@ -1038,6 +1084,7 @@ macro_rules! climate_keys {
                 if let Some(v) = self.dry_season { to.dry_season = v; }
                 if let Some(v) = self.dry_season_hold_valve { to.dry_season_hold_valve = v; }
                 if let Some(v) = self.cloud_stage { to.cloud_stage = v; }
+                if let Some(v) = self.spells { to.spells = v; }
                 $(if let Some(v) = self.$k { to.$k = v; })*
                 if let Some(s) = &self.drizzle { s.apply(&mut to.drizzle); }
                 if let Some(s) = &self.shower { s.apply(&mut to.shower); }
@@ -1052,6 +1099,7 @@ macro_rules! climate_keys {
                     dry_season: Some(c.dry_season),
                     dry_season_hold_valve: Some(c.dry_season_hold_valve),
                     cloud_stage: Some(c.cloud_stage),
+                    spells: Some(c.spells),
                     $($k: Some(c.$k),)*
                     drizzle: Some(RainSpec::capture(&c.drizzle)),
                     shower: Some(RainSpec::capture(&c.shower)),
@@ -1081,6 +1129,19 @@ climate_keys!(
     rain_draw_s,
     wet_trend_sd,
     wet_trend_days,
+    spell_fair_min_h,
+    spell_fair_max_h,
+    spell_floor_m,
+    spell_rainy_share,
+    spell_rainy_min_h,
+    spell_rainy_max_h,
+    spell_rainy_r0_min,
+    spell_rainy_r0_max,
+    spell_storm_min_h,
+    spell_storm_max_h,
+    spell_storm_edge_h,
+    spell_storm_tail_r0,
+    spell_overcast,
     bio_year_days,
     dry_season_every_days,
     dry_season_len_days,
@@ -1195,6 +1256,34 @@ impl Climate {
             // trend holds for a day or two: new values every 1.5 days, eased between.
             wet_trend_sd: 0.5,
             wet_trend_days: 1.5,
+            // RAIN-SPELLS (Wrysk 2026-12-10, card 20261208-kqqkt): rain in spells on the game
+            // clock. A fair stretch of 6-36 game hours in the wet season (three to twelve real
+            // minutes at 1x), longer by 1 / 0.3 in a dry season's heart.
+            spells: true,
+            spell_fair_min_h: 6.0,
+            spell_fair_max_h: 36.0,
+            // A spell's rain leaves at least M 0.5 aloft (the downpour's old stop), and a spell
+            // waits until the sky holds its rain above that: fair days load the sky a rainy day
+            // rains out.
+            spell_floor_m: 0.5,
+            // About half the wet season's spells are rainy days (0.15 in a dry season's heart,
+            // times dry_season_rain 0.3): the rest storm fronts.
+            spell_rainy_share: 0.5,
+            // Wrysk: "days where half or the entire day is rain"; the brief's 6-24 game hours.
+            spell_rainy_min_h: 6.0,
+            spell_rainy_max_h: 24.0,
+            // A rainy day falls at 0.15-0.8 R0 (0.15-0.85 mm a game hour): what the sky's
+            // water lasts it, never so light it stops reading as rain.
+            spell_rainy_r0_min: 0.15,
+            spell_rainy_r0_max: 0.8,
+            // Wrysk: "a storm front come in for an hour and thats it": 0.5-1.5 game hours of
+            // the downpour's rate, an hour of clouds rolling in before and of clearing after.
+            spell_storm_min_h: 0.5,
+            spell_storm_max_h: 1.5,
+            spell_storm_edge_h: 1.0,
+            spell_storm_tail_r0: 0.4,
+            // A rainy day looks overcast all day, whatever the cloud store reads.
+            spell_overcast: 0.95,
             // ECO-C2 (Wrysk 2026-12-02): 8 h biological year (40 × 12-min world days, K_year = 1095x),
             // cleanly decoupled from the progressive Core wet/dry maintenance cycle.
             bio_year_days: 40.0,
@@ -1692,6 +1781,67 @@ pub struct Front {
     pub depth_c: f64,
 }
 
+/// What the weather is doing on the spell machine's clock (RAIN-SPELLS, [`Climate::spells`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpellKind {
+    /// Between spells: fair weather. A brief convective shower may still fall.
+    #[default]
+    Fair,
+    /// Steady rain for half to all of a game day, under an overcast.
+    RainyDay,
+    /// Clouds roll in, about an hour of hard rain with lightning, then it clears.
+    StormFront,
+}
+
+/// **The spell machine's state** (RAIN-SPELLS, [`Climate::spells`]): the fair stretch or the
+/// spell running, and the draws made so far. A spell is the running event
+/// ([`Cause::Spell`]); this says how long it lasts and how it rains. Part of the snapshot; a
+/// save made before it loads at the default, and the machine draws a fair stretch from the
+/// tick it first steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spell {
+    pub kind: SpellKind,
+    /// When this spell or fair stretch began.
+    pub start_tick: u64,
+    /// A spell: the first tick after it. A fair stretch: the earliest tick the next spell may
+    /// start (it waits there for the sky to hold the next spell's rain).
+    pub end_tick: u64,
+    /// A storm front's hard rain falls from `hard_from` until `hard_to`: its build-up before,
+    /// its clearing after. A rainy day's are its start and end.
+    pub hard_from: u64,
+    pub hard_to: u64,
+    /// Fair stretches and spells drawn so far: the key of the next draw. Zero before the
+    /// machine has run.
+    pub drawn: u64,
+    /// What the spell is raining now, multiples of [`crate::Config::rain_m_per_s`].
+    pub rate_r0: f64,
+}
+
+impl Spell {
+    /// The cloud cover the spell's sky has at least at `tick` (visual only,
+    /// [`Climate::spell_overcast`]): all of it through a rainy day and a storm's hard rain,
+    /// ramped up over the storm's build-up and down over its clearing; none when fair.
+    pub fn overcast(&self, c: &Climate, tick: u64) -> f64 {
+        let share = |from: u64, to: u64| {
+            if to > from { (tick.saturating_sub(from) as f64 / (to - from) as f64).clamp(0.0, 1.0) } else { 1.0 }
+        };
+        let o = c.spell_overcast.clamp(0.0, 1.0);
+        match self.kind {
+            SpellKind::Fair => 0.0,
+            SpellKind::RainyDay => o,
+            SpellKind::StormFront if tick < self.hard_from => o * share(self.start_tick, self.hard_from),
+            SpellKind::StormFront if tick < self.hard_to => o,
+            SpellKind::StormFront => o * (1.0 - share(self.hard_to, self.end_tick)),
+        }
+    }
+}
+
+/// Ticks in a game hour: a 24th of the day clock's day, at least one.
+fn game_hour_ticks(day: &DayClock) -> f64 {
+    (day.day_s() / 24.0 * f64::from(TICK_HZ)).max(1.0)
+}
+
 /// Why an event started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cause {
@@ -1703,6 +1853,8 @@ pub enum Cause {
     Opening,
     /// A development command ([`World::force_rain`]).
     Commanded,
+    /// The spell machine ([`Climate::spells`]): a rainy day or a storm front ([`Weather::spell`]).
+    Spell,
 }
 
 /// One rain event, running or finished: the `--weather-log` row.
@@ -1780,6 +1932,9 @@ pub struct Weather {
     pub(crate) cloud_mode: RainMode,
     pub(crate) cloud_rain_m_s: f64,
     pub counts: WeatherCounts,
+    /// The spell machine (RAIN-SPELLS, [`Climate::spells`]). Saves before it load at the default.
+    #[serde(default)]
+    pub(crate) spell: Spell,
     /// A wall time injected in place of the machine's clock, for a `local` day clock.
     #[serde(skip)]
     pub(crate) wall_clock_s: Option<f64>,
@@ -1822,6 +1977,7 @@ impl Weather {
             cloud_mode: RainMode::Clear,
             cloud_rain_m_s: 0.0,
             counts: WeatherCounts::default(),
+            spell: Spell::default(),
             wall_clock_s,
             year_hold: None,
         }
@@ -1881,6 +2037,18 @@ impl Weather {
     /// What the cloud stage's own rain dropped last tick, metres per second over the sky.
     pub fn cloud_rain_m_s(&self) -> f64 {
         self.cloud_rain_m_s
+    }
+    /// The spell machine's state: the fair stretch or the spell running ([`Climate::spells`]).
+    pub fn spell(&self) -> &Spell {
+        &self.spell
+    }
+    /// The running spell's kind: `Fair` between spells, with the machine off, and while an
+    /// event that is not a spell falls.
+    pub fn spell_kind(&self) -> SpellKind {
+        match self.event {
+            Some(e) if e.cause == Cause::Spell => self.spell.kind,
+            _ => SpellKind::Fair,
+        }
     }
 }
 
@@ -2075,14 +2243,18 @@ fn cloud_rain(w: &World, c: &Climate) -> (f64, RainMode) {
 }
 
 /// The closed budget's rain: end an event past its longest, force a downpour at the hard
-/// limit, draw once a minute, and rain the running event's mode and the cloud's own rain.
+/// limit, run the spell machine or draw the natural starts, and rain the running event and the
+/// cloud's own rain.
 fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     let tick = w.tick;
     let seed = w.config.seed;
     // The natural start's draw cadence ([`Climate::rain_draw_s`]), at least one tick.
     let draw_ticks = crate::ticks_at_least_one(c.rain_draw_s);
 
-    if let Some(e) = w.weather.event {
+    // A spell lasts its drawn length ([`spell_machine`]); every other event its mode's longest.
+    if let Some(e) = w.weather.event
+        && e.cause != Cause::Spell
+    {
         let longest = c.mode(e.mode).map_or(0.0, |m| m.longest_min) * 60.0 * f64::from(TICK_HZ);
         if (tick - e.start_tick) as f64 >= longest.round() {
             end(w, c, tick);
@@ -2103,39 +2275,10 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
             end(w, c, tick);
         }
         start(w, c, RainMode::Downpour, Cause::Forced);
+    } else if c.spells {
+        spell_machine(w, c, rh, a, f, draw_ticks);
     } else if w.weather.event.is_none() && tick % draw_ticks == 0 {
-        let k = w.weather.cooling_c_per_h;
-        let moist = w.moisture();
-        // The season and the day-scale trend scale the natural hazards (WEATHER-TIMING).
-        let scale = c.rain_scale(&w.config.day, seed, tick).max(0.0);
-        let draw_h = draw_ticks as f64 * DT / 3600.0;
-        let p = MODES.map(|mode| {
-            // Under the cloud stage the cloud's own rain is the drizzle.
-            if c.cloud_stage && mode == RainMode::Drizzle {
-                return 0.0;
-            }
-            let m = c.mode(mode).expect("a rain mode");
-            let h = if reads_moisture(mode) { moist } else { rh };
-            let mut l = hazard(m, h, a, k, f);
-            if scale != 1.0 {
-                l = if scale > 0.0 { l * scale } else { 0.0 };
-            }
-            1.0 - (-l * draw_h).exp()
-        });
-        let scale = p.iter().sum::<f64>().max(1.0);
-        let u = draw(seed, tick / draw_ticks, TAG_RAIN);
-        let mut acc = 0.0;
-        let chosen = (0..3).find(|&m| {
-            acc += p[m] / scale;
-            u < acc
-        });
-        if let Some(m) = chosen {
-            if tick < w.weather.gap_until {
-                w.weather.counts.gap_blocked[m] += 1;
-            } else {
-                start(w, c, MODES[m], Cause::Natural);
-            }
-        }
+        natural_draw(w, c, rh, a, f, draw_ticks, &MODES);
     }
 
     // The cloud's own rain: a spell starts when it first reads as rain.
@@ -2150,15 +2293,26 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
         }
         w.ledger.rain_events += 1;
     }
-    if cloud_mode == RainMode::Downpour && was != RainMode::Downpour {
-        w.weather.next_strike = tick + strike_wait(c, seed, tick);
-    }
     w.weather.cloud_mode = cloud_mode;
 
+    // The running event's rate and the mode it falls as now: a spell's follow the sky's water
+    // and its phase; any other event's are its mode's.
     let event = w.weather.event;
-    let params = event.map(|e| *c.mode(e.mode).expect("an event has a mode"));
-    let event_rate = params.map_or(0.0, |p| p.rate_r0 * w.config.rain_m_per_s);
-    w.weather.mode = event.map_or(cloud_mode, |e| e.mode);
+    let (event_r0, event_mode) = match event {
+        Some(e) if e.cause == Cause::Spell => spell_rain(w, c),
+        Some(e) => (c.mode(e.mode).map_or(0.0, |m| m.rate_r0), e.mode),
+        None => (0.0, RainMode::Clear),
+    };
+    if event.is_some_and(|e| e.cause == Cause::Spell) {
+        w.weather.spell.rate_r0 = event_r0;
+    }
+    let event_rate = event_r0 * w.config.rain_m_per_s;
+    let mode_was = w.weather.mode;
+    w.weather.mode = if event_mode != RainMode::Clear { event_mode } else { cloud_mode };
+    // Lightning starts with the downpour, whichever rain it is.
+    if w.weather.mode == RainMode::Downpour && mode_was != RainMode::Downpour {
+        w.weather.next_strike = tick + strike_wait(c, seed, tick);
+    }
     w.weather.cloud_rain_m_s = 0.0;
     if event.is_none() && cloud_volume <= 0.0 {
         return;
@@ -2166,13 +2320,14 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     let fell = crate::water::deliver_sky_on(w, event_rate, cloud_volume, threads);
     w.weather.cloud_rain_m_s = fell.cloud_m_per_s;
     let q = ((w.weather.sun.phase * 4.0) as usize).min(3);
-    if let Some(e) = event {
-        let m = mode_index(e.mode).expect("an event has a mode");
+    if let Some(m) = mode_index(event_mode) {
         w.weather.counts.rain_by_mode_m3[m] += fell.event_m3;
         w.weather.counts.rain_by_quarter_m3[q] += fell.event_m3;
-        if let Some(ev) = w.weather.event.as_mut() {
-            ev.volume_m3 += fell.event_m3;
-        }
+    }
+    if event.is_some()
+        && let Some(ev) = w.weather.event.as_mut()
+    {
+        ev.volume_m3 += fell.event_m3;
     }
     if let Some(m) = mode_index(cloud_mode) {
         w.weather.counts.rain_by_mode_m3[m] += fell.cloud_m3;
@@ -2183,9 +2338,11 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
         strike(w, c);
     }
 
-    let (Some(e), Some(params)) = (event, params) else {
+    // A spell ends at its drawn end ([`spell_machine`]), not at a stop humidity.
+    let Some(e) = event.filter(|e| e.cause != Cause::Spell) else {
         return;
     };
+    let params = *c.mode(e.mode).expect("an event has a mode");
     let opening = (c.opening_min_s * f64::from(TICK_HZ)).round() as u64;
     let early = e.cause == Cause::Opening && tick + 1 - e.start_tick < opening;
     let reading = if reads_moisture(e.mode) { w.moisture() } else { w.rh() };
@@ -2196,11 +2353,211 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     }
 }
 
+/// The natural starts' draw over `modes` (WX1's hazards): at most one start, its mode drawn by
+/// the hazards' shares; one blocked inside a dry gap is counted.
+fn natural_draw(w: &mut World, c: &Climate, rh: f64, a: f64, f: f64, draw_ticks: u64, modes: &[RainMode]) {
+    let tick = w.tick;
+    let seed = w.config.seed;
+    let k = w.weather.cooling_c_per_h;
+    let moist = w.moisture();
+    // The season and the day-scale trend scale the natural hazards (WEATHER-TIMING).
+    let scale = c.rain_scale(&w.config.day, seed, tick).max(0.0);
+    let draw_h = draw_ticks as f64 * DT / 3600.0;
+    let p = MODES.map(|mode| {
+        // Under the cloud stage the cloud's own rain is the drizzle.
+        if !modes.contains(&mode) || (c.cloud_stage && mode == RainMode::Drizzle) {
+            return 0.0;
+        }
+        let m = c.mode(mode).expect("a rain mode");
+        let h = if reads_moisture(mode) { moist } else { rh };
+        let mut l = hazard(m, h, a, k, f);
+        if scale != 1.0 {
+            l = if scale > 0.0 { l * scale } else { 0.0 };
+        }
+        1.0 - (-l * draw_h).exp()
+    });
+    let scale = p.iter().sum::<f64>().max(1.0);
+    let u = draw(seed, tick / draw_ticks, TAG_RAIN);
+    let mut acc = 0.0;
+    let chosen = (0..3).find(|&m| {
+        acc += p[m] / scale;
+        u < acc
+    });
+    if let Some(m) = chosen {
+        if tick < w.weather.gap_until {
+            w.weather.counts.gap_blocked[m] += 1;
+        } else {
+            start(w, c, MODES[m], Cause::Natural);
+        }
+    }
+}
+
+/// **The spell machine** (RAIN-SPELLS, [`Climate::spells`]): ends a spell at its drawn end, and
+/// once a fair stretch is over and the sky is moist enough, draws and starts the next spell.
+/// Between spells the shower's own hazard may start a brief convective shower. While any
+/// other event falls the machine waits.
+fn spell_machine(w: &mut World, c: &Climate, rh: f64, a: f64, f: f64, draw_ticks: u64) {
+    let tick = w.tick;
+    if w.weather.spell.drawn == 0 {
+        fair_from(w, c, tick);
+    }
+    match w.weather.event {
+        Some(e) if e.cause == Cause::Spell => {
+            if tick >= w.weather.spell.end_tick {
+                end(w, c, tick);
+            }
+            return;
+        }
+        Some(_) => return,
+        None => {}
+    }
+    if w.weather.spell.kind != SpellKind::Fair {
+        // A spell whose event was taken away (a save, a command): fair from here.
+        fair_from(w, c, tick);
+    }
+    // The fair stretch is over: the next spell starts once the sky holds its rain.
+    let plan = (tick >= w.weather.spell.end_tick).then(|| plan_spell(w, c));
+    if let Some(plan) = plan
+        && spell_above_m3(w, c) >= spell_need_m3(w, c, &plan)
+    {
+        start_spell(w, c, plan);
+    } else if tick % draw_ticks == 0 {
+        natural_draw(w, c, rh, a, f, draw_ticks, &[RainMode::Shower]);
+    }
+}
+
+/// A uniform draw in `lo..hi` (either order).
+fn between(lo: f64, hi: f64, u: f64) -> f64 {
+    let (lo, hi) = if hi < lo { (hi, lo) } else { (lo, hi) };
+    lo + (hi - lo) * u
+}
+
+/// Begin a fair stretch at `from`: `spell_fair_min_h..spell_fair_max_h` game hours divided by
+/// the natural rain's multiplier then ([`Climate::rain_scale`]).
+fn fair_from(w: &mut World, c: &Climate, from: u64) {
+    let seed = w.config.seed;
+    let day = w.config.day;
+    let n = w.weather.spell.drawn;
+    let scale = c.rain_scale(&day, seed, from).max(1e-3);
+    let hours = between(c.spell_fair_min_h, c.spell_fair_max_h, draw(seed, n, TAG_SPELL_FAIR)).max(0.0) / scale;
+    let ticks = (hours * game_hour_ticks(&day)).min(1e15).round() as u64;
+    w.weather.spell = Spell {
+        kind: SpellKind::Fair,
+        start_tick: from,
+        end_tick: from.saturating_add(ticks),
+        hard_from: from,
+        hard_to: from,
+        drawn: n + 1,
+        rate_r0: 0.0,
+    };
+}
+
+/// The next spell as drawn: its kind and mode, and its build-up, hard (or steady) rain and
+/// clearing, game hours. Drawn from the machine's count and the season at the end of the fair
+/// stretch before it, so it stays the same however long it waits on the sky.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SpellPlan {
+    kind: SpellKind,
+    mode: RainMode,
+    build_h: f64,
+    rain_h: f64,
+    clear_h: f64,
+}
+
+fn plan_spell(w: &World, c: &Climate) -> SpellPlan {
+    let seed = w.config.seed;
+    let s = w.weather.spell;
+    let rainy_p = c.spell_rainy_share * c.season_rain_scale(&w.config.day, seed, s.end_tick).max(0.0);
+    let u = draw(seed, s.drawn, TAG_SPELL_LEN);
+    if draw(seed, s.drawn, TAG_SPELL_KIND) < rainy_p {
+        let h = between(c.spell_rainy_min_h, c.spell_rainy_max_h, u).max(0.0);
+        SpellPlan { kind: SpellKind::RainyDay, mode: RainMode::Shower, build_h: 0.0, rain_h: h, clear_h: 0.0 }
+    } else {
+        let edge = c.spell_storm_edge_h.max(0.0);
+        let h = between(c.spell_storm_min_h, c.spell_storm_max_h, u).max(0.0);
+        SpellPlan { kind: SpellKind::StormFront, mode: RainMode::Downpour, build_h: edge, rain_h: h, clear_h: edge }
+    }
+}
+
+/// What the sky must hold above [`Climate::spell_floor_m`] for `plan` to start, cubic metres:
+/// its rain at its least rate over the world's footprint (a rainy day at
+/// [`Climate::spell_rainy_r0_min`], a storm's hard rain and its clearing).
+fn spell_need_m3(w: &World, c: &Climate, plan: &SpellPlan) -> f64 {
+    let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
+    let hour_s = w.config.day.day_s() / 24.0;
+    let r0_h = match plan.kind {
+        SpellKind::Fair => 0.0,
+        SpellKind::RainyDay => c.spell_rainy_r0_min.max(0.0) * plan.rain_h,
+        SpellKind::StormFront => c.downpour.rate_r0.max(0.0) * plan.rain_h + c.spell_storm_tail_r0.max(0.0) * plan.clear_h,
+    };
+    r0_h * hour_s * w.config.rain_m_per_s * footprint
+}
+
+/// The sky's water above [`Climate::spell_floor_m`], cubic metres (negative under it): what a
+/// spell may rain. The floor is read against what the air holds at the mean temperature and the
+/// season's warmth, as the moisture `M` is ([`World::moisture`]).
+fn spell_above_m3(w: &World, c: &Climate) -> f64 {
+    let cap = w.config.climate.capacity_m3(
+        w.ledger.expected_total(),
+        w.config.climate.temperature_c + w.weather.season_c,
+    );
+    w.atmosphere_m3 + w.cloud_m3 - c.spell_floor_m * cap
+}
+
+/// Start `plan` now.
+fn start_spell(w: &mut World, c: &Climate, plan: SpellPlan) {
+    let tick = w.tick;
+    let hour = game_hour_ticks(&w.config.day);
+    let at = |h: f64| tick.saturating_add((h.max(0.0) * hour).min(1e15).round() as u64);
+    let hard_from = at(plan.build_h);
+    let hard_to = at(plan.build_h + plan.rain_h).max(hard_from + 1);
+    let end_tick = at(plan.build_h + plan.rain_h + plan.clear_h).max(hard_to);
+    let drawn = w.weather.spell.drawn + 1;
+    w.weather.spell = Spell { kind: plan.kind, start_tick: tick, end_tick, hard_from, hard_to, drawn, rate_r0: 0.0 };
+    start(w, c, plan.mode, Cause::Spell);
+}
+
+/// What the running spell rains now, R₀, and the mode it falls as: a rainy day at the rate
+/// the sky's water above [`Climate::spell_floor_m`] lasts the rest of it, held to its range; a
+/// storm front nothing over its build-up, the downpour's rate over its hard rain and
+/// [`Climate::spell_storm_tail_r0`] over its clearing. Nothing once the sky is at the floor.
+fn spell_rain(w: &World, c: &Climate) -> (f64, RainMode) {
+    let tick = w.tick;
+    let s = w.weather.spell;
+    let r0 = w.config.rain_m_per_s;
+    let above = spell_above_m3(w, c);
+    if !(r0 > 0.0) || !(above > 0.0) {
+        return (0.0, RainMode::Clear);
+    }
+    match s.kind {
+        SpellKind::Fair => (0.0, RainMode::Clear),
+        SpellKind::RainyDay => {
+            let footprint = f64::from(w.config.width) * f64::from(w.config.depth) * w.config.cell_area();
+            let left_s = (s.end_tick.saturating_sub(tick).max(1)) as f64 * DT;
+            let lasts = if footprint > 0.0 { above / left_s / footprint / r0 } else { 0.0 };
+            let (lo, hi) = (c.spell_rainy_r0_min.max(0.0), c.spell_rainy_r0_max.max(0.0));
+            (lasts.clamp(lo.min(hi), hi), RainMode::Shower)
+        }
+        SpellKind::StormFront if tick < s.hard_from => (0.0, RainMode::Clear),
+        SpellKind::StormFront if tick < s.hard_to => (c.downpour.rate_r0.max(0.0), RainMode::Downpour),
+        SpellKind::StormFront => (c.spell_storm_tail_r0.max(0.0), RainMode::Shower),
+    }
+}
+
+/// How hard the running event rains, R₀: a spell's rate now, any other event's mode's.
+fn event_rate_r0(w: &World, c: &Climate) -> f64 {
+    match w.weather.event {
+        Some(e) if e.cause == Cause::Spell => w.weather.spell.rate_r0,
+        Some(e) => c.mode(e.mode).map_or(0.0, |m| m.rate_r0),
+        None => 0.0,
+    }
+}
+
 /// The stream swell: toward the gain times how hard it is raining, against a downpour,
 /// while it rains; back toward nothing after.
 fn swell(w: &mut World, c: &Climate) {
     // How hard it is raining, in R₀: the event's mode and the cloud's own rain.
-    let event_r0 = w.weather.event.and_then(|e| c.mode(e.mode)).map_or(0.0, |m| m.rate_r0);
+    let event_r0 = event_rate_r0(w, c);
     let r0 = w.config.rain_m_per_s;
     let cloud_r0 = if r0 > 0.0 { w.weather.cloud_rain_m_s / r0 } else { 0.0 };
     let (target, tau) = if w.weather.mode != RainMode::Clear && c.downpour.rate_r0 > 0.0 {
@@ -2252,6 +2609,10 @@ fn start(w: &mut World, c: &Climate, mode: RainMode, cause: Cause) {
 /// End the running event; its rain stops before `end_tick`. Draws the dry gap.
 fn end(w: &mut World, c: &Climate, end_tick: u64) {
     let seed = w.config.seed;
+    // A spell's end begins the next fair stretch.
+    if w.weather.event.is_some_and(|e| e.cause == Cause::Spell) {
+        fair_from(w, c, end_tick);
+    }
     let wx = &mut w.weather;
     let Some(mut e) = wx.event.take() else {
         return;
@@ -2346,11 +2707,7 @@ pub(crate) fn view(w: &World) -> WeatherView {
     let rain = match wx.mode {
         RainMode::Clear => 0.0,
         _ if w.config.closed_water_budget => {
-            wx.event
-                .and_then(|e| c.mode(e.mode))
-                .map_or(0.0, |m| m.rate_r0)
-                * w.config.rain_m_per_s
-                + wx.cloud_rain_m_s
+            event_rate_r0(w, c) * w.config.rain_m_per_s + wx.cloud_rain_m_s
         }
         _ => w.config.rain_m_per_s,
     };
@@ -2374,7 +2731,12 @@ pub(crate) fn view(w: &World) -> WeatherView {
     } else {
         (rh - c.cloud_start_rh) / c.cloud_span_rh
     };
-    let cloud = cover.clamp(0.0, 1.0).max(cloud_floor(c, wx.mode));
+    // A spell's sky is overcast whatever the cloud store reads (RAIN-SPELLS).
+    let overcast = match wx.event {
+        Some(e) if e.cause == Cause::Spell => wx.spell.overcast(c, w.tick),
+        _ => 0.0,
+    };
+    let cloud = cover.clamp(0.0, 1.0).max(cloud_floor(c, wx.mode)).max(overcast);
     WeatherView {
         temperature_c: wx.temp_c as f32,
         rh: rh as f32,
@@ -2689,3 +3051,7 @@ mod weather_timing_tests;
 #[cfg(test)]
 #[path = "weather_timing_indep_tests.rs"]
 mod weather_timing_indep_tests;
+
+#[cfg(test)]
+#[path = "rain_spells_tests.rs"]
+mod rain_spells_tests;

@@ -301,10 +301,97 @@ mod raw {
 pub mod v29 {
     use serde::{Deserialize, Serialize};
 
-    use crate::weather::Weather;
+    use crate::weather::{EventRecord, Front, RainMode, Strike, Sun, Weather, WeatherCounts};
     use crate::{Ledger, Material, World};
 
     pub const SCHEMA: u32 = 29;
+
+    /// `Weather` as schema 29 wrote it, field for field in its order: before RAIN-SPELLS' spell
+    /// machine (`Weather::spell`, which a converted save takes at its default). The skipped
+    /// fields (the injected wall clock, the held year) were never written.
+    #[derive(Serialize, Deserialize)]
+    struct WeatherV29 {
+        sun: Sun,
+        temp_c: f64,
+        drift_c: f64,
+        front: Option<Front>,
+        rain_cool_c: f64,
+        smooth_c: f64,
+        cooling_c_per_h: f64,
+        mode: RainMode,
+        event: Option<EventRecord>,
+        gap_until: u64,
+        last_end: Option<u64>,
+        fog: f64,
+        last_strike: Option<Strike>,
+        next_strike: u64,
+        last_finished: Option<EventRecord>,
+        swell: f64,
+        stream_m3_s: f64,
+        season_c: f64,
+        cloud_mode: RainMode,
+        cloud_rain_m_s: f64,
+        counts: WeatherCounts,
+    }
+
+    impl From<WeatherV29> for Weather {
+        fn from(v: WeatherV29) -> Weather {
+            Weather {
+                sun: v.sun,
+                temp_c: v.temp_c,
+                drift_c: v.drift_c,
+                front: v.front,
+                rain_cool_c: v.rain_cool_c,
+                smooth_c: v.smooth_c,
+                cooling_c_per_h: v.cooling_c_per_h,
+                mode: v.mode,
+                event: v.event,
+                gap_until: v.gap_until,
+                last_end: v.last_end,
+                fog: v.fog,
+                last_strike: v.last_strike,
+                next_strike: v.next_strike,
+                last_finished: v.last_finished,
+                swell: v.swell,
+                stream_m3_s: v.stream_m3_s,
+                season_c: v.season_c,
+                cloud_mode: v.cloud_mode,
+                cloud_rain_m_s: v.cloud_rain_m_s,
+                counts: v.counts,
+                spell: Default::default(),
+                wall_clock_s: None,
+                year_hold: None,
+            }
+        }
+    }
+
+    impl From<&Weather> for WeatherV29 {
+        fn from(w: &Weather) -> WeatherV29 {
+            WeatherV29 {
+                sun: w.sun,
+                temp_c: w.temp_c,
+                drift_c: w.drift_c,
+                front: w.front,
+                rain_cool_c: w.rain_cool_c,
+                smooth_c: w.smooth_c,
+                cooling_c_per_h: w.cooling_c_per_h,
+                mode: w.mode,
+                event: w.event,
+                gap_until: w.gap_until,
+                last_end: w.last_end,
+                fog: w.fog,
+                last_strike: w.last_strike,
+                next_strike: w.next_strike,
+                last_finished: w.last_finished,
+                swell: w.swell,
+                stream_m3_s: w.stream_m3_s,
+                season_c: w.season_c,
+                cloud_mode: w.cloud_mode,
+                cloud_rain_m_s: w.cloud_rain_m_s,
+                counts: w.counts,
+            }
+        }
+    }
 
     #[derive(Deserialize)]
     struct Envelope {
@@ -324,7 +411,7 @@ pub mod v29 {
         atmosphere_m3: f64,
         cloud_m3: f64,
         reservoir_m3: f64,
-        weather: Weather,
+        weather: WeatherV29,
         outlet_open: bool,
         tick: u64,
         terrain_version: u64,
@@ -356,7 +443,7 @@ pub mod v29 {
             atmosphere_m3: p.atmosphere_m3,
             cloud_m3: p.cloud_m3,
             reservoir_m3: p.reservoir_m3,
-            weather: p.weather,
+            weather: p.weather.into(),
             outlet_open: p.outlet_open,
             tick: p.tick,
             terrain_version: p.terrain_version,
@@ -389,7 +476,7 @@ pub mod v29 {
         atmosphere_m3: f64,
         cloud_m3: f64,
         reservoir_m3: f64,
-        weather: &'a Weather,
+        weather: WeatherV29,
         outlet_open: bool,
         tick: u64,
         terrain_version: u64,
@@ -416,7 +503,7 @@ pub mod v29 {
                 atmosphere_m3: world.atmosphere_m3,
                 cloud_m3: world.cloud_m3,
                 reservoir_m3: world.reservoir_m3,
-                weather: &world.weather,
+                weather: (&world.weather).into(),
                 outlet_open: world.outlet_open,
                 tick: world.tick,
                 terrain_version: world.terrain_version,
