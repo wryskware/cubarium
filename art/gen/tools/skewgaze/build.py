@@ -69,6 +69,13 @@ HEAD_R = (22.0, 21.0, 22.0)
 EYE_AT, EYE_R = (11.0, 5.0, 19.0), (8.0, 7.5, 5.5)
 BILL_A, BILL_B, BILL_R = (14.0, -2.0), (27.0, -5.5), (11.0, 4.6)
 TONGUE_BALL = 3.4
+# The look card's tongue tip, painted on the sculpt past the bill. The rig (skewgaze_rig.py)
+# leaves it off and draws its own rigged tongue, `tongue()`, which rests inside the bill.
+TONGUE_NUB = True
+# The rigged tongue at rest, along the bill's axis (from BILL_A towards BILL_B, design units):
+# its root this far behind the bill's base, its ball's middle this far along, and their radii.
+TONGUE_ROOT_S, TONGUE_TIP_S = -13.5, 6.5
+TONGUE_R, TONGUE_TIP_R = 1.4, 2.4
 TIP_WING, TIP_TAIL = 3.0, 5.0     # cyan length before the rounded end
 FEATHER_TH = 3.0
 
@@ -105,12 +112,28 @@ def head(v, c, dorsal):
     v.paint(m, "bill", "bill")
     v.paint(m & under, "bill_shade", "bill")
     # the tongue's tip: a short stalk and a ball
-    v.paint(v.cap(c + (26, -8, 0), c + (34, -10.5, 0), 1.6), "tongue", "tongue")
-    v.paint(v.ell(c + (36.5, -11, 0), (TONGUE_BALL,) * 3), "tongue", "tongue")
+    if TONGUE_NUB:
+        v.paint(v.cap(c + (26, -8, 0), c + (34, -10.5, 0), 1.6), "tongue", "tongue")
+        v.paint(v.ell(c + (36.5, -11, 0), (TONGUE_BALL,) * 3), "tongue", "tongue")
     for sz in (-1, 1):
         e = c + (EYE_AT[0], EYE_AT[1], sz * EYE_AT[2])
         v.paint(v.ell(e, EYE_R), "eye", "eyes")
         v.paint(v.ell(e + (2.5, 3.0, sz * 4.0), (2.6, 2.6, 2.2)), "eye_hi", "eyes")
+
+
+def tongue_axis(c):
+    """The bill's middle line: its base and unit direction (design units, head centre `c`)."""
+    a = np.asarray(c, float) + (BILL_A[0], BILL_A[1], 0.0)
+    d = np.array((BILL_B[0] - BILL_A[0], BILL_B[1] - BILL_A[1], 0.0))
+    return a, d / np.linalg.norm(d)
+
+
+def tongue(v, c):
+    """The rigged tongue at rest, drawn back inside the bill and head: a slim stalk along the
+    bill's middle line ending in the look card's ball, in the tongue colour."""
+    a, d = tongue_axis(c)
+    v.paint(v.cap(a + TONGUE_ROOT_S * d, a + (TONGUE_TIP_S - TONGUE_TIP_R) * d, TONGUE_R, 0.85 * TONGUE_R), "tongue", "tongue")
+    v.paint(v.ell(a + TONGUE_TIP_S * d, (TONGUE_TIP_R,) * 3), "tongue", "tongue")
 
 
 # --- the throat ---------------------------------------------------------------------------------
