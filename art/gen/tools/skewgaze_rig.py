@@ -46,8 +46,8 @@ WRIST_DEG = 10.0                # interim outer wing flex relative to the should
 LAND_S = 0.40                   # interim, first to last landing key
 # The tongue: its bones' joints along the bill's middle line at rest (design units from the
 # bill's base, as `bird.TONGUE_ROOT_S`), how far a flick slides it out, and the flick's timing.
-TONGUE_HINGES = (19.9, 21.3)    # root stalk | middle stalk | ball, along the bill's axis as modelled
-TONGUE_OUT = 14.0               # the flick: the stalk stretches so the ball's middle goes from 24 to 38 units along it
+TONGUE_HINGES = (12.0, 19.0)    # root bone | middle bone | tip bone, at rest (a bend applies only once past the bill)
+TONGUE_OUT = 14.0               # slide: the ball's middle goes from 24 to 38 units along the bill's axis
 FLICK_OUT_S, FLICK_HOLD_S, FLICK_S = 0.07, 0.21, 0.34   # out by, starts back in at, home at
 WOBBLE_HZ, WOBBLE_DECAY_S = 10.0, 0.09
 BEND_DEG = (28.0, 38.0)         # the overshoot's swing at each joint (the tip's the larger)
@@ -105,6 +105,14 @@ def build_pose(flying):
     # flying() translates the finished grid to its anchor after painting.
     design_low = np.rint([ax.flat[0] * bird.SCALE - 0.5 for ax in (grid.X, grid.Y, grid.Z)])
     shift = grid.lo - design_low
+    # The tongue's channel: the bill and head cells where the tongue lies at rest are left
+    # empty, so every tongue cell is the tongue's own (the drawn model keeps one voxel a place: a
+    # tongue cell inside the bill would be the bill's, and missing once the tongue slid out).
+    # Seen from outside the bill is whole; with the tongue out, its tip shows a small mouth.
+    a, d = bird.tongue_axis(FLYING_HEAD if flying else PERCHED_HEAD)
+    channel = grid.cap(a + (bird.TONGUE_ROOT_S - 1.0) * d, a + (bird.TONGUE_TIP_S - bird.TONGUE_TIP_R) * d, bird.TONGUE_R + 0.4)
+    grid.g[channel] = 0
+    grid.f[channel] = 0
     # The tongue on a grid of its own (the same cells), its whole surface kept.
     tongue = copy.copy(grid)
     tongue.g, tongue.f, tongue.features = np.zeros_like(grid.g), np.zeros_like(grid.f), []
@@ -268,7 +276,7 @@ def tongue_mesh(grid, joints):
     along = unit(end - root)
     s = (vertices[:, :3] - root) @ along
     dense = np.zeros((len(vertices), len(joints)), np.float32)
-    blend = 1.0 * bird.SCALE
+    blend = 2.0 * bird.SCALE
     share = [np.clip((s - (joints[k].head - root) @ along) / blend + 0.5, 0, 1) for k in ids[1:]]
     dense[:, ids[0]] = 1 - share[0]
     dense[:, ids[1]] = share[0] - share[1]
@@ -324,58 +332,60 @@ def about_axis(axis, deg):
 
 def flick(joints, t):
     """The tongue bones' motion `t` seconds into a flick, in the bind's frame (4 x 4 each,
-    applied before the head's): the two stalk bones stretch out along the bill's line from the
-    bill's end, the ball riding at the tip unstretched, the outer bones trailing; at full
-    stretch they whip over, sag and wobble, then the tongue straightens and draws back in.
-    Outside a flick every matrix is the identity: the tongue rests as modelled (the perched
-    model is bound in the landed pose, so a clip may not hold it anywhere else at rest)."""
+    applied before the head's): out along the bill, the outer bones trailing; at full stretch
+    they whip over, sag and wobble, then the tongue straightens and slides home. Outside a flick
+    every matrix is the identity: the tongue rests as modelled (the perched model is bound in the
+    landed pose, so a clip may not hold it anywhere else at rest)."""
     ids = [next(i for i, j in enumerate(joints) if j.name == n) for n in TONGUE_BONES]
     root, end = joints[ids[0]].head, joints[ids[-1]].tip
-    h1, h2 = joints[ids[1]].head, joints[ids[2]].head
     along = unit(end - root)
     side = np.array([0.0, 0.0, 1.0])      # bends turn about the bird's side axis (up and down)
     up = np.cross(side, along)            # sways turn about the tongue's own up (left and right)
-    # how far the tip has gone out, voxels, and the stalk bones' stretch that carries it there
+    # how far the tongue has slid out, voxels
     reach = TONGUE_OUT * bird.SCALE
     if t <= 0 or t >= FLICK_S:
-        ext = 0.0
+        slide = 0.0
     elif t < FLICK_OUT_S:
         x = t / FLICK_OUT_S
-        ext = reach * (0.5 - 0.5 * math.cos(math.pi * x))
+        slide = reach * (0.5 - 0.5 * math.cos(math.pi * x))
     elif t < FLICK_HOLD_S:
-        ext = reach
+        slide = reach
     else:
         x = (t - FLICK_HOLD_S) / (FLICK_S - FLICK_HOLD_S)
-        ext = reach * (1 - x * x * x * (x * (6 * x - 15) + 10))
-    stalk = (h2 - root) @ along
-    k = 1.0 + ext / stalk
-    stretch = np.eye(3) + (k - 1.0) * np.outer(along, along)
+        slide = reach * (1 - x * x * x * (x * (6 * x - 15) + 10))
     bends, sway = [], 0.0
     tau = t - FLICK_OUT_S
-    for i in range(2):
+    for k in range(2):
         if 0 < t < FLICK_OUT_S:
-            deg = LAG_DEG[i] * math.sin(math.pi * t / FLICK_OUT_S)
+            deg = LAG_DEG[k] * math.sin(math.pi * t / FLICK_OUT_S)
         elif tau >= 0 and t < FLICK_S:
-            lag = 0.025 * i            # the tip swings a moment after the middle
+            lag = 0.025 * k            # the tip swings a moment after the middle
             onset = 1 - math.exp(-max(tau - lag, 0) / 0.02)
             wobble = math.exp(-tau / WOBBLE_DECAY_S) * math.sin(2 * math.pi * WOBBLE_HZ * max(tau - lag, 0))
-            deg = DROOP_DEG[i] * (1 - math.exp(-tau / 0.03)) + BEND_DEG[i] * onset * wobble
-            if i == 1:
+            deg = DROOP_DEG[k] * (1 - math.exp(-tau / 0.03)) + BEND_DEG[k] * onset * wobble
+            if k == 1:
                 sway = SWAY_DEG * math.exp(-tau / WOBBLE_DECAY_S) * math.sin(2 * math.pi * 0.7 * WOBBLE_HZ * tau)
         else:
             deg = 0.0
-        # Straight again as it draws back in.
-        home = 1 - np.clip((t - FLICK_HOLD_S + 0.005) / (0.035 + 0.025 * i), 0, 1) if t > FLICK_HOLD_S - 0.005 else 1.0
-        bends.append(deg * home)
-        if i == 1:
-            sway *= home
-    point = lambda m, p: (m @ np.append(p, 1.0))[:3]
-    m0 = around(stretch, root, root)
-    r1 = about_axis(side, bends[0])
-    m1 = around(r1 @ stretch, h1, point(m0, h1))
-    r2 = r1 @ about_axis(up, sway) @ about_axis(side, bends[1])
-    m2 = around(r2, h2, point(m1, h2))
-    return ids, [m0, m1, m2]
+        # Straight again before the joint is drawn back in, and never bent inside the bill.
+        hinge = joints[ids[k + 1]].head
+        # the bill's rounded end on the axis, and the hinge's place along it now (from rest)
+        tip_s = (np.linalg.norm(np.subtract(bird.BILL_B, bird.BILL_A)) + bird.BILL_R[1]) * bird.SCALE
+        out_s = (hinge - root) @ along + slide - (tip_s - bird.TONGUE_ROOT_S * bird.SCALE)
+        gate = np.clip(out_s / (1.5 * bird.SCALE), 0, 1)
+        home = 1 - np.clip((t - FLICK_HOLD_S + 0.005) / (0.035 + 0.025 * k), 0, 1) if t > FLICK_HOLD_S - 0.005 else 1.0
+        bends.append(deg * gate * home)
+        if k == 1:
+            sway *= gate * home
+    out = []
+    move = np.eye(4)
+    move[:3, 3] = slide * along
+    out.append(move)
+    hinge = joints[ids[1]].head
+    out.append(out[0] @ around(about_axis(side, bends[0]), hinge, hinge))
+    hinge = joints[ids[2]].head
+    out.append(out[1] @ around(about_axis(up, sway) @ about_axis(side, bends[1]), hinge, hinge))
+    return ids, out
 
 
 def with_flick(joints, rows, t):
