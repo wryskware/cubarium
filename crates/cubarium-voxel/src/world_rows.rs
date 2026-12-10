@@ -299,7 +299,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.rain_draw_s", "s of sim time", positive, "a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600))")
             .search(5.0, 60.0)
             .prov("placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw)"),
-        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off)")
+        p("climate.wet_trend_sd", "log units", nonneg, "rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards and, with spells, the fair stretches' divisor (0: off)")
             .search(0.0, 1.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales)"),
@@ -385,7 +385,7 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.0, 2.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start \"should be somewhat hard to predict\")"),
-        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain)")
+        p("climate.dry_season_rain", "x the natural hazards", nonneg, "the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain); with spells, the fair stretches are divided by it and the rainy days' share multiplied")
             .search(0.0, 1.0)
             .grade("C")
             .prov("placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's)")
