@@ -175,7 +175,7 @@ func scenario(row: Dictionary, size_label: String, fine: bool, near: bool, drone
 	if floor_at.x >= 0:
 		await trial(view.animal_screen(id), id, false, fixed + ["centre", "quick move"])
 		await probe(view.animal_screen(id))
-		await trial(floor_at, -1, false, ["empty ground", tags[1], tags[3]])
+		await trial(floor_at, -1, false, ["empty ground"])
 	else:
 		skip("no clear ground")
 	var yaw: float = view.renderer.free_camera().drawn_yaw
@@ -226,10 +226,10 @@ func run() -> void:
 	view.renderer.free_set_perspective(true)
 	var rows: Array = session.query("animals", null)
 	for i in 2:
-		var species := ["bellwing", "frondgrazer"][i] as String
+		var species: String = ["bellwing", "frondgrazer"][i]
 		var target := {}
 		for row in rows:
-			if row.species == species or (species == "frondgrazer" and str(row.label).to_lower() == species):
+			if row.species == species:
 				target = row
 				break
 		if target.is_empty():
