@@ -233,3 +233,6 @@ monochrome initial feed)."
 factory white until the player, after the name, chooses a colour from a row of swatches; the screen, the
 one-colour feed and the drone's overlay take it (amber in the picture). The five swatches are samples. To settle
 if B is picked: amber, white and red already mean pending, highlighted and blocked in the interface.
+
+Wrysk's pick (2026-12-10, card 20261210-e6gzv): **B**, factory white until the player chooses a colour after the
+name; cyan is one of the swatches.

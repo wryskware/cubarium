@@ -232,3 +232,11 @@ flight as real beats of their own (the storyboard only stands for them in two pa
 one colour. Open, in their words: "the initial boot screen might not be monochrome cyan. not sure. might also be
 where you select your "favorite color" and that changes the color of the monochrome text (and the monochrome
 initial feed)." Drawn both ways in round 8e (`opening-colour-a-b.png`) and asked.
+
+**The boot screen is factory white until the player chooses a colour** (Wrysk's pick, 2026-12-10, card
+20261210-e6gzv, from cyan throughout, white until chosen, or the colour asked later): after the name, the player
+picks a colour from a row of swatches, and the boot text, the one-colour camera feed and the drone's screen all
+take it. Cyan is one of the swatches. So the overlay's colour is the player's, with cyan as the stock one; this
+brings forward the "custom option later" idea from card 20261210-he2g2. Open: which swatches (amber, white and
+red already mean pending, highlighted and blocked in the interface), whether the choice can be changed later,
+and whether the drone's visor display and under-glow follow it.
