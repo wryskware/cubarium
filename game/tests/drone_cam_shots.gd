@@ -226,6 +226,8 @@ func run() -> void:
 		return finish()
 	view = View.new()
 	view.config_path = config
+	# The fine models on, as the app's shell sets them (main.gd FINE_DEFAULT): the drone is one.
+	view.set_fine_enabled(true)
 	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(view)
 	view.show_view(session.candidate_ref(0))
@@ -391,7 +393,11 @@ func run() -> void:
 	var f0: Dictionary = view.renderer.free_camera()
 	check(not bool(f0.get("third", true)) and not bool(f0.get("drone_shown", true)), "first person draws no drone (%s)" % f0.get("drone_shown"))
 	check(line_text().contains("first person"), "the Drone line names first person (%s)" % line_text())
-	# Down a little nearer the ground, so the terrain is in the picture behind the drone.
+	# Face back into the world (the flights above end near its far side), looking down a little,
+	# and come down nearer the ground, so the terrain is in the picture behind the drone.
+	var c5: Dictionary = view.renderer.free_camera()
+	view.renderer.free_orbit(180.0 - float(c5["yaw"]), 15.0 - float(c5["pitch"]))
+	await settle()
 	await hold_until(KEY_CTRL, func(): return height() < View.DRONE_HEIGHT_UNIT * 1.5, 8.0)
 	key(View.THIRD_KEY, true)
 	key(View.THIRD_KEY, false)
