@@ -755,6 +755,9 @@ mod route_walk_tests;
 #[path = "../hunker_tests.rs"]
 mod hunker_tests;
 #[cfg(test)]
+#[path = "../grazer_drink_tests.rs"]
+mod grazer_drink_tests;
+#[cfg(test)]
 #[path = "../gait_tests.rs"]
 mod gait_tests;
 
