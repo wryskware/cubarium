@@ -758,6 +758,9 @@ mod hunker_tests;
 #[path = "../grazer_drink_tests.rs"]
 mod grazer_drink_tests;
 #[cfg(test)]
+#[path = "../grazer_drink_indep_tests.rs"]
+mod grazer_drink_indep_tests;
+#[cfg(test)]
 #[path = "../gait_tests.rs"]
 mod gait_tests;
 
