@@ -262,3 +262,54 @@ fn fed_veilhound_drinks_between_hunts() {
     for _ in 0..20 { sim.step(); }
     assert!(booked(&sim, Founder::Chorister) > 0.0);
 }
+
+/// A hunter lying awake: it holds still and never feeds.
+struct LyingStill;
+
+impl cubarium_voxel_fauna::Controller for LyingStill {
+    fn drive(&mut self, _observation: &[f64]) -> cubarium_voxel_fauna::Response {
+        cubarium_voxel_fauna::Response::Bounded(cubarium_voxel_fauna::Actions::REST)
+    }
+    fn reset(&mut self) {}
+}
+
+/// **GRAZER-DRINK**: a thirsty grazer one step from a bank with a lanternjaw lying awake beside
+/// it, in contact (within `still_threat_near_m`), its head toward it. The grazer senses it as a
+/// threat lying still (posture REST), which before GRAZER-DRINK clamped it down for good; it
+/// walks to the water and drinks within the hunker's calm, the stillness window and 20 s for
+/// the step and the sip. The lanternjaw lies still throughout. (Its head toward the grazer
+/// keeps FEAR's walk-off from a watched rester, another rule, out of the case.)
+#[test]
+fn a_thirsty_grazer_drinks_beside_a_resting_hunter() {
+    use cubarium_voxel_fauna::perception::{class, posture};
+    let mut sim = arena(1, 12.0);
+    let mut config = sim.fauna().config().clone();
+    config.founders[Founder::Lanternjaw.index()].active = Activity::Always;
+    sim.fauna_mut().replace_config(config).unwrap();
+    let grazer = introduce(&mut sim, Founder::Browser, 9, Z);
+    pond(&mut sim, 10, 2, 0.01);
+    make_thirsty(&mut sim, grazer, 0.65);
+    let lj = introduce(&mut sim, Founder::Lanternjaw, 8, Z + 1);
+    assert!(sim.fauna_mut().set_controller(lj, Box::new(LyingStill)));
+    let (g, h) = (animal(&sim, grazer).pose, animal(&sim, lj).pose);
+    let (dx, dz) = (g.x - h.x, g.z - h.z);
+    sim.fauna_mut().body_mut(lj).pose.heading_rad = dx.atan2(dz);
+    let c = sim.fauna().config();
+    assert!(dx.hypot(dz) <= c.predation.still_threat_near_m, "fixture: the lanternjaw is in contact");
+    let bound = ((c.founder(Founder::Browser).hunker.calm_s + c.predation.still_after_s + 20.0) * f64::from(cubarium_voxel_fauna::TICK_HZ)).ceil() as usize;
+    let (mut sensed, mut drank) = (false, false);
+    for _ in 0..bound {
+        sim.step();
+        sensed |= sim.fauna().percept(grazer).is_some_and(|p| {
+            p.tracks().iter().any(|t| t.id == lj && t.class == class::THREAT && !t.moving && t.posture == posture::REST)
+        });
+        if booked(&sim, Founder::Browser) > 0.0 {
+            drank = true;
+            break;
+        }
+    }
+    assert!(sensed, "fixture: the grazer senses the lanternjaw as a threat lying still");
+    assert!(drank, "the grazer drinks within {bound} ticks beside the resting lanternjaw");
+    let now = animal(&sim, lj).pose;
+    assert!((now.x - h.x).hypot(now.z - h.z) < 1e-9, "the lanternjaw lay still");
+}
