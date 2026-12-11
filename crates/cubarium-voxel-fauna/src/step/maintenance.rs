@@ -1111,6 +1111,16 @@ pub(crate) fn settle_full(fauna: &mut crate::live::Cx<'_>, i: usize) {
     if a.stomach.organic() < gut.full_tolerance * gut.capacity(a.body) {
         return;
     }
+    end_meal(fauna, i);
+}
+
+/// **A meal ends** ([`settle_full`]'s booking, also for a body full by its own rule, the
+/// skewgaze's next head with no room, SKEWGAZE-FILL): the eating latch goes off and the bout is
+/// booked as a meal of its kind with its duration.
+pub(crate) fn end_meal(fauna: &mut crate::live::Cx<'_>, i: usize) {
+    let Some(f) = fauna.animals[i].founder else {
+        return;
+    };
     let tick = fauna.tick;
     let a = &mut fauna.animals[i];
     a.eating = false;
