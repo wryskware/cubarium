@@ -30,8 +30,12 @@
 //!   that are not flying too; [`crate::pods::PodBins`]), outside other pairs' grounds; it
 //!   flies at the nearest on its ordinary flight controller and claims one head
 //!   ([`crate::pods::claim_catch`]) only when its mouth is within
-//!   [`SkewgazeConfig::bill_reach_m`] of the pod, one catch per
-//!   [`SkewgazeConfig::catch_cooldown_s`]. Perched on a crown or a vine it also gleans a
+//!   [`SkewgazeConfig::bill_reach_m`] of the pod, one catch per handling time
+//!   ([`SkewgazeConfig::catch_cooldown_s`]). Feeding itself, it takes a head only while that
+//!   head fits its stomach (stomach plus head within the full event,
+//!   `full_tolerance · capacity`); when a swallowed head leaves no room for another its meal ends
+//!   (the full event, its eating latch off) and it digests until its latch asks again. A parent
+//!   filling its bill for the nest is not gated by its own stomach (SKEWGAZE-FILL). Perched on a crown or a vine it also gleans a
 //!   settled pod straight below it (within bill reach on the plane, no deeper below its perch
 //!   than [`SkewgazeConfig::glean_depth_m`]), sitting still, as a jay picks insects off the
 //!   plant it sits in (SKEWGAZE-GLEAN); a pod it has not closed on for
@@ -95,9 +99,12 @@ pub struct SkewgazeConfig {
     pub hunt_light_min: f64,
     /// Its mouth takes a rimling, a small animal or fruit within this, metres. 0.3.
     pub bill_reach_m: f64,
-    /// At most one catch (a rimling or a small animal) per this, seconds. 18 (about twice
-    /// a pair's need while it feeds a brood: the note's "most a bird can take is 2x its
-    /// average").
+    /// Its handling time (SKEWGAZE-FILL, Wrysk 2026-12-11, card 20261211-67pfm): at most one
+    /// catch (a rimling or a small animal) per this, seconds, the time to seize, handle and
+    /// swallow one. 2 (a jay handles and swallows a small insect in about 1-3 s). Its gut, not
+    /// this, sets its pace: it takes heads for itself only while the next fits its stomach
+    /// ([`hunts`], the room rule in [`steer_own`]). Was 18 (a fixed gap of about twice a
+    /// pair's need), retired.
     pub catch_cooldown_s: f64,
     /// SKEWGAZE-GLEAN: perched on a crown or a vine, it gleans a settled pod straight below it
     /// (within [`SkewgazeConfig::bill_reach_m`] of its mouth on the plane) no deeper than this
@@ -173,7 +180,7 @@ impl SkewgazeConfig {
             young_grace_s: day,
             hunt_light_min: 0.25,
             bill_reach_m: 0.3,
-            catch_cooldown_s: 18.0,
+            catch_cooldown_s: 2.0,
             glean_depth_m: 1.5,
             glean_give_up_s: 5.0,
             glean_skip_s: 60.0,
@@ -312,6 +319,14 @@ pub(crate) fn hunts(config: &crate::FaunaConfig, a: &Animal) -> bool {
     a.eating || (a.emergency && a.stomach.organic() < gut.full_tolerance * gut.capacity(a.body))
 }
 
+/// **Whether a head of `organic` fits body `a`'s stomach** (SKEWGAZE-FILL): its stomach with the
+/// head swallowed stays within the full event (`full_tolerance · capacity`), so a bird feeding
+/// itself never overfills.
+pub(crate) fn room_for(config: &crate::FaunaConfig, a: &Animal, organic: f64) -> bool {
+    let gut = config.founder(Founder::Skewgaze).gut;
+    a.stomach.organic() + organic <= gut.full_tolerance * gut.capacity(a.body)
+}
+
 /// Whether `nest` has hatched chicks, one of them hungry.
 pub(crate) fn wants_food(t: &SkewgazeConfig, body_max: f64, nest: &Nest) -> bool {
     nest.hatched && nest.chicks[..nest.count as usize].iter().any(|c| hungry(t, body_max, nest, c))
@@ -415,11 +430,23 @@ pub(crate) fn steer_own(
     let provisioning = chick_hungry && me.nesting.bill.is_none();
     let claims = fauna.base.get().claims.of(Founder::Skewgaze);
     let mine = |x: f64, z: f64| claims.at(x, z).is_none_or(|d| ground.is_some_and(|(hid, _)| d.owner == hid));
-    let hunting = hunts(&fauna.config, &me);
+    let mut hunting = hunts(&fauna.config, &me);
     if daylight >= t.hunt_light_min && (hunting || provisioning) {
         let sight = fauna.config.founder(Founder::Skewgaze).senses.sight_m;
         let mut pods = Vec::new();
         fauna.pod_bins.around(me.pose.x, me.pose.z, sight, &mut pods);
+        // SKEWGAZE-FILL: feeding itself, it hunts only a pod whose next head fits its stomach;
+        // with pods in sight and none fitting it is full: it stops hunting (no prey, fruit or
+        // ranging) and digests. A parent filling its bill for the nest is not gated by its
+        // stomach.
+        if !provisioning {
+            let head = |id: u64| fauna.pods.get(id).map_or(0.0, |q| q.organic() / f64::from(q.count.max(1)));
+            let any = !pods.is_empty();
+            pods.retain(|&(id, _)| room_for(&fauna.config, &me, head(id)));
+            if any && pods.is_empty() {
+                hunting = false;
+            }
+        }
         let m = mouth(&fauna.config, &me);
         // SKEWGAZE-GLEAN: perched on leaves, a settled pod straight below within the glean
         // depth is in reach too; pods it gave up on are skipped while their skip lasts.
@@ -612,10 +639,15 @@ pub(crate) fn deliver_catch(
     eat_parcel(fauna, i, parcel);
 }
 
-/// A rimling eaten by body `i`: into its stomach (booked swallowed), its dose into its body.
+/// A rimling eaten by body `i`: into its stomach (booked swallowed), its dose into its body. A
+/// head that leaves no room for another of its size is the full event (SKEWGAZE-FILL): its meal
+/// ends and its eating latch goes off until its stomach empties to its start.
 fn eat_parcel(fauna: &mut crate::live::Cx<'_>, i: usize, parcel: crate::pods::Parcel) {
     fauna.animals[i].dose += parcel.dose;
     crate::step::swallow(fauna, i, Food::Larva, Taken { organic: parcel.organic, mineral: parcel.mineral, energy: parcel.energy });
+    if fauna.animals[i].eating && !room_for(&fauna.config, &fauna.animals[i], parcel.organic) {
+        crate::step::end_meal(fauna, i);
+    }
 }
 
 /// The litter at `site` takes `t` (booked), counted in the books' litter.

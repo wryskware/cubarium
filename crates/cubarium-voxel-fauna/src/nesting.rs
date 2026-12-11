@@ -365,7 +365,7 @@ pub struct NestState {
     /// RS-SKEWGAZE: a caught rimling carried in the bill to the nest (cargo, counted in its
     /// stored matter: [`NestState::nest_total`]).
     pub bill: Option<crate::pods::Parcel>,
-    /// RS-SKEWGAZE: the tick of its last catch (one catch per
+    /// RS-SKEWGAZE: the tick of its last catch (one catch per handling time,
     /// [`crate::skewgaze::SkewgazeConfig::catch_cooldown_s`]).
     pub catch_tick: Option<u64>,
     /// RS-SKEWGAZE: the small animal (its id) it is flying at to take.
