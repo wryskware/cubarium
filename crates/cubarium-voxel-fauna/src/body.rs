@@ -148,7 +148,7 @@ pub const SMALL_YOUNG_GROWTH_RESERVE_FLOOR: f64 = 0.25;
 /// (`runs/young-growth-2-2026-10-27/prediction.md`). Plausible, untuned.
 pub const SMALL_YOUNG_GUT_MASS_EXPONENT: f64 = 0.5;
 
-/// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
+/// Reference litter yield for the fallback food tables.
 const LITTER_YIELD: f64 = 0.5;
 
 /// LJ-GROW (Wrysk 2026-10-10): the lanternjaw's assimilation yield, every food class. A
@@ -196,7 +196,7 @@ fn default_protein_digestibility() -> [f64; crate::Food::COUNT] {
 
 /// What a grazer builds out of a unit of foliage (ECO-C3, Stage B P4).
 const FOLIAGE_YIELD: f64 = 0.45;
-/// What a detritivore/fungivore/film-grazer builds out of cap tissue or film.
+/// Reference yield for film and for cap tissue outside the capgnawer's diet.
 const CAP_FILM_YIELD: f64 = 0.50;
 /// Nectar sugar absorption (ECO-C3, Stage B P4).
 const NECTAR_YIELD: f64 = 0.90;
@@ -2599,13 +2599,12 @@ impl FounderPhysiology {
                 bite_spill_fraction: 0.0,
                 contact_height_fraction: CONTACT_HEIGHT_FRACTION,
                 mouth_reach_length_fraction: MOUTH_REACH_LENGTH_FRACTION,
-                // Litter keeps the yield it has; cap tissue takes the foliage yield;
-                // carrion takes the litter yield. `Foliage` is the browser's class and
-                // the shredder never takes one, so it carries the same number its
-                // fungal foliage does.
+                // ECO-REBALANCE working default 2026-12-11: real litter eaters retain about
+                // 15–30% of intake. With both lean yields, the 512 world had 138 shredders
+                // at day 40, down from about 460 (/build/scratch/ECO-REBALANCE/arms/out-f-lean2).
                 // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
                 yield_by_food: [
-                    LITTER_YIELD,
+                    0.25,
                     CAP_FILM_YIELD,
                     MEAT_YIELD,
                     FOLIAGE_YIELD,
@@ -3016,12 +3015,12 @@ impl FounderPhysiology {
                     adult_length_m: 0.25,
                     adult_width_m: 0.21,
                     adult_height_m: 0.19,
-                    // Cap tissue at the shredder's cap yield; litter (conditioned, a weak
-                    // fallback) at half the shredder's litter yield. Carrion and foliage
-                    // are not its food and carry the cap yield so none is a silent zero.
+                    // ECO-REBALANCE working default 2026-12-11: real fungus eaters retain about
+                    // 15–30% of intake. With both lean yields, the 512 world had 144 gnawers at
+                    // day 40, down from about 2,600 (/build/scratch/ECO-REBALANCE/arms/out-f-lean2).
                     yield_by_food: [
                         0.5 * LITTER_YIELD,
-                        CAP_FILM_YIELD,
+                        0.17,
                         MEAT_YIELD,
                         FOLIAGE_YIELD,
                         CAP_FILM_YIELD,
@@ -3465,7 +3464,9 @@ impl FounderPhysiology {
             //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
             //   stays 0 and is not read.
             Founder::Colony => {
-                let shredder = FounderPhysiology::derived(Founder::Blind, clocks);
+                let mut shredder = FounderPhysiology::derived(Founder::Blind, clocks);
+                // Keep the colony's unused litter yield independent of the shredder's diet.
+                shredder.yield_by_food[crate::Food::Litter.index()] = LITTER_YIELD;
                 let t = derive::colony_derived(clocks);
                 let mut core = shredder.core;
                 core.body_min = t.min_workers * t.worker_organic;

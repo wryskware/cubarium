@@ -881,7 +881,14 @@ fn rows() -> Vec<Row> {
                 (Founder::Chorister, "pack.provision_rate_per_s") => row.retired(&[0.01, 1.6e-4]),
                 (Founder::Chorister, "gut.mass_exponent") => row.retired(&[0.75]),
                 (Founder::Chorister, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5, 0.6]),
-                (Founder::Blind | Founder::Colony, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5]),
+                (Founder::Blind, "yield_by_food.*") => row
+                    .retired_at(&["carrion"], &[0.5])
+                    .retired_at(&["litter"], &[0.5])
+                    .prov("ECO-REBALANCE working default 2026-12-11"),
+                (Founder::Capgnawer, "yield_by_food.*") => row
+                    .retired_at(&["cap_tissue"], &[0.5])
+                    .prov("ECO-REBALANCE working default 2026-12-11"),
+                (Founder::Colony, "yield_by_food.*") => row.retired_at(&["carrion"], &[0.5]),
                 (Founder::Seedporter, "yield_by_food.*") => row
                     .retired_at(&["carrion"], &[0.5])
                     .retired_at(&["larva"], &[0.5]),

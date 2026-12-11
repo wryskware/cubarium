@@ -276,7 +276,7 @@ fn column_of(fauna: &Fauna, id: u64) -> u32 {
 // ------------------------------------------------------------------ the decisions
 
 /// The R2b table's structure (brief R2b): the lineage's name and role; the film diet;
-/// the yield the browser's foliage yield; the shredder's table scaled by the two tables'
+/// the shredder's table scaled by the two tables'
 /// body volumes, with the shredder's reproduction mode and timings; `aquatic`; eggs on
 /// film where the shredder and the capgnawer keep litter; founding at food; on no
 /// hunter's list; its own manifest at the shredder's width with `Chem(film)` in the
@@ -296,10 +296,6 @@ fn the_r2b_physiology_table_scales_the_shredders() {
 
     // Food.
     assert_eq!(snail.diet, Diet::only(Food::Film));
-    assert!(
-        close(snail.yield_for(Food::Film), gnawer.yield_for(Food::CapTissue)),
-        "algal film shares the cap/biofilm tissue yield"
-    );
 
     // The shredder's table by the two tables' body volumes, as the capgnawer's is built.
     let r = (snail.adult_length_m * snail.adult_width_m * snail.adult_height_m)
@@ -389,8 +385,12 @@ fn a_snail_on_submerged_film_takes_film_the_books_close_and_the_pool_falls() {
     let l = &fauna.view().ledger;
     assert!(l.bites_by_food[Food::Film.index()] >= 1, "a film bite: {:?}", l.bites_by_food);
     assert!(l.bites_by_founder[SNAIL.index()] >= 1);
-    assert!(l.eaten_by_food[Food::Film.index()] > 0.0);
-    assert!(l.assimilated_by_founder[SNAIL.index()] > 0.0, "it built tissue out of it");
+    let eaten = l.eaten_by_food[Food::Film.index()];
+    assert!(eaten > 0.0);
+    let assimilated = l.assimilated_by_founder[SNAIL.index()];
+    let yield_film = fauna.config().founder(SNAIL).yield_for(Food::Film);
+    assert!(assimilated > 0.0 && assimilated <= yield_film * eaten + 1e-15,
+        "the snail assimilated {assimilated} of {eaten} at a yield of {yield_film}");
     assert!(film_at(&flora, face) < film, "the film pool fell");
     assert!(flora.view().ledger.film_consumed > 0.0, "the plant layer booked it consumed");
     assert!(
