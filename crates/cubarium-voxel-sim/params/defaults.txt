@@ -9193,7 +9193,7 @@ flora.springturf.cap_flush_wet	0.0
 flora.springturf.clonal_share	0.4
 flora.springturf.crown_height_m.*	0.125, 0.1875
 flora.springturf.crown_radius_m.*	0.125, 0.25
-flora.springturf.cure_after_s	1800.0
+flora.springturf.cure_after_s	360.0
 flora.springturf.cure_cover	1.0
 flora.springturf.cure_max_s	0.0
 flora.springturf.cure_resume_water	0.25
@@ -10085,7 +10085,7 @@ render.fine.rigs.littershredder.walk_rate	0.28
 render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
 render.fine.rigs.skewgaze.howl_loops	1
-render.fine.rigs.skewgaze.land_s	0.4
+render.fine.rigs.skewgaze.land_s	0.2833333333333333
 render.fine.rigs.skewgaze.landed_s	4.0
 render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0
@@ -10184,6 +10184,8 @@ world.climate.dry_season_warm_c	4.0
 world.climate.dry_season_warm_min	6.0
 world.climate.dry_season_wet_min_days	3.0
 world.climate.dry_season_wet_step_days	0.5
+world.climate.dry_soil_evaporation_depth_m	0.5
+world.climate.dry_soil_evaporation_m_per_s	0.00006944444444444444
 world.climate.evaporation_rh_span	0.4
 world.climate.fog_burn_after	0.1
 world.climate.fog_clear_min	15.0

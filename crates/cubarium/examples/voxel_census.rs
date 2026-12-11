@@ -2746,6 +2746,9 @@ fn header_line(fauna_cfg: &cubarium_voxel_fauna::FaunaConfig) -> String {
     // sky, of it out of the cloud, condensed, cloud burned off, the Core's seep and pump.
     header.push_str(",cloud_m3,reservoir_m3,sky_rh,cloud_cover,season_c,cloud_mode,cloud_rain_m_s");
     header.push_str(",evap_out,transp_out,outlet_out,atm_out,cloud_rain,condensed,cloud_evap,core_seep,core_pumped");
+    // ECO-REBALANCE DRY-SOIL (2026-12-11): of evap_out, the pore water the dry season's sun took
+    // out of exposed topsoil (cumulative m3; evap_out less this is the free water's).
+    header.push_str(",soil_evap_out");
     // BLOOMCROWN-FRUIT (2026-10-22): the fruit lines per fruiting species (`fruit_set_*` above
     // lump them): crops set unvisited and visited, the fruit they set at, made, fallen
     // uneaten and sown from the fall (all cumulative, organic), eaten by animals (cumulative),
@@ -3716,6 +3719,7 @@ fn row_cells(
             l.cloud_evaporated,
             l.core_seep,
             l.core_pumped,
+            l.soil_evaporation_out,
         ] {
             row.push(format!("{x:.4}"));
         }

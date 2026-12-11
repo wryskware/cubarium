@@ -408,6 +408,14 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.dry_season_warm_min", "min of sim time", nonneg, "the season's warmth comes in and goes out over this")
             .search(5.0, 60.0)
             .prov("placeholder"),
+        p("climate.dry_soil_evaporation_m_per_s", "m of water/s over a column (0.05/720 = 50 mm a 12-min world day)", nonneg, "the dry season's sun dries exposed topsoil: a dry-surfaced column's soil gives this times the dry season's level, the air's demand and the near sun's heat, out of its upper dry_soil_evaporation_depth_m, into the air (0: off)")
+            .search(0.0, 0.1 / 720.0)
+            .grade("C")
+            .prov("ECO-REBALANCE working default"),
+        p("climate.dry_soil_evaporation_depth_m", "m (whole rows)", nonneg, "the dry season's soil evaporation draws from the surface soil run's rows within this depth; a column whose water table reaches into it keeps its water")
+            .search(0.125, 1.0)
+            .grade("C")
+            .prov("ECO-REBALANCE working default"),
         p("climate.fog_form_rh", "RH", nonneg_inf, "fog forms at or above (visual only)").prov("visual"),
         p("climate.fog_clear_rh", "RH", nonneg_inf, "fog clears below (visual only)").prov("visual"),
         p("climate.fog_span_rh", "RH", nonneg_inf, "fog density span (visual only)").prov("visual"),

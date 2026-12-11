@@ -41,6 +41,8 @@
 //!    capacity drips too, just very slowly, and soil stops draining at `field_capacity`
 //!    rather than at zero — that fraction is the retained water ecology gets to read. A
 //!    run's top two layers are single rows, so near the surface this is the old cell rule.
+//!    Before it, in a dry season, the sun dries exposed topsoil ([`dry_soil`]): pore water
+//!    out of a dry-surfaced column's upper soil into the air, booked as evaporation.
 //! 5. **Water table**: every permeable voxel whose centre lies at or below the aquifer's
 //!    head is saturated **by rule** — the rows the table has reached hold full pores, and
 //!    water moves between them and the aquifer only when the head crosses a row — and the
@@ -777,15 +779,17 @@ pub fn step(world: &mut World, threads: usize) {
     });
 }
 
-/// The phases after the substeps, on a water step: drainage and the water table, the
-/// spring, then the outlet. The spring and outlet run every water step; drainage and the
-/// table and lake floor seepage only on the slow water clock, each run covering
-/// [`World::slow_water_steps`] steps' time. With `slow_water_every` 1 this is exactly
-/// `drain`, `water_table`, `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
+/// The phases after the substeps, on a water step: the dry season's soil evaporation
+/// ([`dry_soil`]), drainage and the water table, the spring, then the outlet. The spring and
+/// outlet run every water step; the soil evaporation, drainage and the table and lake floor
+/// seepage only on the slow water clock, each run covering [`World::slow_water_steps`] steps'
+/// time. With `slow_water_every` 1 this is exactly `dry_soil`, `drain`, `water_table`,
+/// `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
 /// too, so the two keep one order.
 pub fn slow_phases(world: &mut World, threads: usize) {
     let slow = world.slow_water_due().then(|| world.slow_water_steps());
     if let Some(n) = slow {
+        dry_soil(world, threads, n);
         drain_over(world, threads, n);
         water_table_over(world, threads, n);
     }
@@ -3201,6 +3205,124 @@ pub fn drain_over(w: &mut World, threads: usize, steps: u32) {
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// **The dry season's sun dries the topsoil** (ECO-REBALANCE DRY-SOIL): over `steps` water
+/// steps' time, each column whose sky-open run holds no free water gives up to
+///
+/// ```text
+/// dry_soil_evaporation_m_per_s · level · air · heat · dt · cell_area
+/// ```
+///
+/// of the pore water in its **surface soil run** — the `Material::Soil` run whose top row is the
+/// ground the sky meets — from its rows within `dry_soil_evaporation_depth_m` of the surface
+/// (rounded to whole rows), top layer first, each layer giving at most its water in those rows.
+/// `level` is the dry season's ([`crate::weather::Climate::dry_season_level`]: 0 in the wet
+/// season, easing in over the lead and out over the lag), `air` the closed budget's humidity
+/// and warmth ([`crate::weather::evaporation_scale`]; 1 under the open budget) and `heat` the
+/// near sun's ([`World::life_heat`]). A column keeps its soil water when free water stands or
+/// falls in its sky's run (rain, a puddle, a lake), when its surface is not soil, and when the
+/// saturated zone reaches into the drying depth (the shore over the water table): the rows the
+/// table holds full are never in a layer.
+///
+/// What it takes is evaporation: booked in [`crate::Ledger::evaporation_out`], its share in
+/// [`crate::Ledger::soil_evaporation_out`], and under the closed budget handed to the
+/// atmosphere ([`release`], so `atmosphere_in` carries it to the weather). It reads the free
+/// water only, so it runs the same whichever backend stepped the substeps; the changed layers
+/// are marked in the pore journal, which the GPU's infiltration rooms follow. Every transfer
+/// is inside one column, so the columns split across `threads`; the totals are summed in
+/// column order.
+pub fn dry_soil(w: &mut World, threads: usize, steps: u32) {
+    let c = &w.config.climate;
+    let rate = c.dry_soil_evaporation_m_per_s;
+    if !(rate > 0.0) {
+        return;
+    }
+    let level = c.dry_season_level(&w.config.day, w.config.seed, w.tick);
+    if !(level > 0.0) {
+        return;
+    }
+    let air = if w.config.closed_water_budget {
+        crate::weather::evaporation_scale(c, w.rh(), w.weather.temp_c)
+    } else {
+        1.0
+    };
+    let depth_m = c.dry_soil_evaporation_depth_m;
+    let per_column = rate * level * air * w.life_heat() * w.water_dt() * f64::from(steps.max(1)) * w.config.cell_area();
+    let rows = (depth_m / w.config.voxel_m).round();
+    if !(per_column > 0.0) || !(rows >= 1.0) {
+        return;
+    }
+    let rows = rows.min(f64::from(u32::MAX)) as u32;
+    ensure_sets(w);
+    let top = sky_tops_on(w, threads);
+    let plane = top.len();
+    let height = w.config.height;
+    let sat = w.soil.sat_rows();
+    // Per column: the ground row whose soil run the sun dries, or `u32::MAX`.
+    let surface: Vec<u32> = (0..plane)
+        .map(|col| {
+            let floor = w.void_runs.sky_floor[col];
+            if top[col] != u32::MAX || floor == 0 || floor >= height {
+                return u32::MAX;
+            }
+            let ground = floor - 1;
+            let soil = w.material[ground as usize * plane + col] == Material::Soil;
+            // The window is rows `floor - rows ..= ground`; the table reaching into it keeps it wet.
+            if !soil || u64::from(sat) + u64::from(rows) > u64::from(floor) {
+                return u32::MAX;
+            }
+            ground
+        })
+        .collect();
+    let taken = bucket_columns(w, threads, |b| {
+        let mut taken = 0.0;
+        for j in 0..b.chunk.columns() {
+            let ground = surface[b.chunk.first + j];
+            if ground == u32::MAX {
+                continue;
+            }
+            let Some(r) = b.chunk.runs(j).rev().find(|&r| u32::from(b.chunk.slots[r].run.hi) == ground) else {
+                continue;
+            };
+            if b.chunk.slots[r].run.material != Material::Soil {
+                continue;
+            }
+            let window_lo = (ground + 1).saturating_sub(rows);
+            let mut left = per_column;
+            let layers = b.chunk.slots[r].layers as usize;
+            for k in 0..layers {
+                if !(left > 0.0) {
+                    break;
+                }
+                let (n, low, high) = b.geo.unsat(b.mats, &b.chunk.slots[r], k);
+                if high < window_lo {
+                    break;
+                }
+                if n == 0 {
+                    continue;
+                }
+                let inside = high - low.max(window_lo) + 1;
+                let have = b.chunk.slots[r].water[k] * f64::from(inside) / f64::from(n);
+                let got = b.geo.take_raw(&mut b.chunk.slots[r], k, left.min(have));
+                if got > 0.0 {
+                    b.chunk.mark_layer(&b.geo, j, r, k);
+                    left -= got;
+                    taken += got;
+                }
+            }
+            if left < per_column {
+                b.geo.mark(b.mats, &mut b.chunk.slots[r]);
+            }
+        }
+        taken
+    });
+    let total: f64 = taken.iter().sum();
+    if total > 0.0 {
+        w.ledger.evaporation_out += total;
+        w.ledger.soil_evaporation_out += total;
+        release(w, total);
+    }
 }
 
 /// [`drain`] of one run (local slot `r` of chunk column `j`, world column `col`): what the
@@ -7926,6 +8048,10 @@ mod lake_seepage_indep_tests;
 #[cfg(test)]
 #[path = "lake_drawdown_tests.rs"]
 mod lake_drawdown_tests;
+
+#[cfg(test)]
+#[path = "dry_soil_tests.rs"]
+mod dry_soil_tests;
 
 #[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]

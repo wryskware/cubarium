@@ -74,6 +74,13 @@ pub struct Ledger {
     pub core_seep: f64,
     /// What the Core's pump lifted out of its reservoir to the spring.
     pub core_pumped: f64,
+    /// **The dry season's soil evaporation** (ECO-REBALANCE DRY-SOIL, [`crate::water::dry_soil`]):
+    /// of [`Ledger::evaporation_out`], the pore water the dry season's sun lifted out of exposed
+    /// topsoil, cubic metres. Reporting only, like `cloud_rain`: the conservation arithmetic
+    /// already has it in `evaporation_out` (and, under the closed budget, in `atmosphere_in`).
+    /// A save without it reads 0.
+    #[serde(default)]
+    pub soil_evaporation_out: f64,
 }
 
 impl Ledger {

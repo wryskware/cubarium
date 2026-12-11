@@ -979,6 +979,21 @@ pub struct Climate {
     /// Whether a dry season holds the forced downpour at `rh_max` off (DRY-SEASON's rule;
     /// off since CORE-SEASON, kept for comparison).
     pub dry_season_hold_valve: bool,
+    /// **The dry season's sun dries the topsoil** (ECO-REBALANCE DRY-SOIL): exposed ground
+    /// loses pore water to the air at this reference rate, metres of water a second over a
+    /// column's footprint, times the dry season's level ([`Climate::dry_season_level`], so it
+    /// eases in and out with the season), the air's demand ([`evaporation_scale`] under the
+    /// closed budget) and the near sun's heat ([`crate::World::life_heat`]). A column gives it
+    /// only once its sky-open run holds no free water, from the soil run under its surface,
+    /// to `dry_soil_evaporation_depth_m` deep, top layer first, limited by the water held
+    /// there; a column whose saturated zone reaches into that depth keeps its water. What it
+    /// takes is evaporation ([`crate::Ledger::evaporation_out`], its share
+    /// [`crate::Ledger::soil_evaporation_out`]) into the atmosphere ([`crate::water::dry_soil`]).
+    /// 0: soil water leaves only through leaves and drainage.
+    pub dry_soil_evaporation_m_per_s: f64,
+    /// How deep under the surface the dry season's sun draws soil water from, metres (rounded
+    /// to whole rows).
+    pub dry_soil_evaporation_depth_m: f64,
     /// Fog forms at or above `fog_form_rh` (with no shower or downpour falling) in the
     /// dawn window — from `fog_dawn_before` of the cycle before sunrise to
     /// `fog_dawn_after` after — or while the air cools faster than
@@ -1166,6 +1181,8 @@ climate_keys!(
     dry_season_lag_days,
     dry_season_warm_c,
     dry_season_warm_min,
+    dry_soil_evaporation_m_per_s,
+    dry_soil_evaporation_depth_m,
     fog_form_rh,
     fog_clear_rh,
     fog_span_rh,
@@ -1326,6 +1343,11 @@ impl Climate {
             dry_season_warm_c: 4.0,
             dry_season_warm_min: 6.0,
             dry_season_hold_valve: false,
+            // ECO-REBALANCE DRY-SOIL working default: 50 mm a 12-minute world day at reference
+            // air, so a 0.5 m turf box dries from field capacity to the cure line in about two
+            // days of the first dry spell (the rebalance's dry-land diagnosis, 2026-12-11).
+            dry_soil_evaporation_m_per_s: 0.05 / 720.0,
+            dry_soil_evaporation_depth_m: 0.5,
             fog_form_rh: 0.9,
             fog_clear_rh: 0.85,
             fog_span_rh: 0.15,
