@@ -274,12 +274,13 @@ fn a_veilhound_still_and_facing_away_is_watched_in_any_awake_state() {
     }
 }
 
-/// **An awake hunter in contact keeps a hunkered frondgrazer clamped down, facing away or
-/// not**: within the predation table's `still_threat_near_m`, still, its heading away from
-/// the grazer, standing or lying awake, it holds the hunker past the hunker's calm; asleep
-/// there it does not (the grazer comes out by its calm).
+/// **A still hunter in contact does not keep a hunkered frondgrazer clamped down**
+/// (GRAZER-DRINK, 2026-12-11, superseding FEAR-2's hold of the hunker by an awake still hunter
+/// in contact): within the predation table's `still_threat_near_m`, still and not at work,
+/// standing or lying awake or asleep, it does not hold the hunker past the hunker's calm. A
+/// hunter moving, striking or feeding there does (`grazer_drink_tests`).
 #[test]
-fn an_awake_hunter_in_contact_keeps_a_hunkered_grazer_clamped_down() {
+fn a_still_hunter_in_contact_does_not_keep_a_hunkered_grazer_clamped_down() {
     let world = world(55);
     let flora = Flora::new(FloraConfig::default());
     for state in [State::Walking, State::Resting, State::Asleep] {
@@ -305,10 +306,6 @@ fn an_awake_hunter_in_contact_keeps_a_hunkered_grazer_clamped_down() {
             }
             sense(&mut fauna, &world);
         }
-        if state == State::Asleep {
-            assert!(out_at.is_some(), "asleep in contact: it comes out by its calm");
-        } else {
-            assert!(out_at.is_none(), "{state:?} in contact, facing away: it stays clamped down (out at {out_at:?})");
-        }
+        assert!(out_at.is_some(), "{state:?} in contact, still: it comes out by its calm");
     }
 }
