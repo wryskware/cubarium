@@ -161,6 +161,8 @@ fn every_mix_of_states_picks_its_clip_by_the_required_priority() {
                 Act::Walk | Act::Run => t[2].abs() < 1e-4 && ((t[0] * t[0] + t[1] * t[1]).sqrt() - 1.0).abs() < 0.01,
                 // VEILHOUND-CLIPS' acts: never wanted here (no display or howl clip named).
                 Act::Display | Act::Howl => false,
+                // SKEWGAZE-GLIDE's: never wanted here (no glide clip named).
+                Act::Glide => false,
             };
             if got != Some((want, false)) || !pose_ok {
                 wrong.push(format!("v {v} eating {eating} asleep {asleep} alert {alert}: {got:?} at {t:?}, want {want:?}"));

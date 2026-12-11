@@ -435,6 +435,8 @@ fn vine_rows() -> Vec<Row> {
 /// - Stonecushion, ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): its clonal
 ///   share.
 /// - Siphonreed, REED-ROOTSTOCK (2026-12-08): its die-back and dormant upkeep.
+/// - Springturf, ECO-REBALANCE DRY-SOIL (2026-12-11): its curing delay.
+/// - Bloomcrown, FRUIT-DROP (2026-12-11): its fruit hang time and the defaults derived from the crop cycle.
 fn retire_species_defaults(species: Species, row: Row) -> Row {
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
@@ -457,6 +459,17 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         // them takes the default by serde), so neither is retired.
         (Species::Siphonreed, "cure_shed") => &[0.0],
         (Species::Siphonreed, "cure_upkeep") => &[1.0],
+        // ECO-REBALANCE DRY-SOIL (2026-12-11): turf cures after half a world day, not 1800 s.
+        (Species::Springturf, "cure_after_s") => &[1800.0],
+        (Species::Bloomcrown, "fruit_drop_s") => {
+            return row.prov("Wrysk 2026-12-11, card 20261211-awd8e").retired(&[27_000.0]);
+        }
+        // The saved config carries these derived defaults too. Retire their old values
+        // together with the hang time so the fruit and nectar budgets follow the new cycle.
+        (Species::Bloomcrown, "fruit_cap") => &[0.20248546400090464],
+        (Species::Bloomcrown, "fruit_per_s") => &[0.00006715935787758031],
+        (Species::Bloomcrown, "nectar_cap") => &[0.0031480949005115774],
+        (Species::Bloomcrown, "nectar_per_s") => &[0.00006296189801023155],
         _ => return row,
     };
     row.retired(old)

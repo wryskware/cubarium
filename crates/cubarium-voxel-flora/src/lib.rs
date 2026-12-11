@@ -2519,14 +2519,14 @@ impl SpeciesConfig {
             // lanternberry's crop machine, untuned starts):
             // - rest a mean 2 h after a crop ends (`fruit_rest_s` 7,200), then flower 1.5 h
             //   (`flower_s` 5,400): nectar only while in flower, so the crown is no longer a
-            //   standing buffet; the cycle rest + flower + 7.5 h of fruit is ~11 h, about one
-            //   crop per 10-h year;
+            //   standing buffet;
             // - the set: a full crop after 3 pollinator visits, a fifth of it with none
             //   (`pollination_visits` 3, `pollination_floor` 0.2: the plan's reading);
-            // - one fruit of 4 org (`fruit_cap`; the leaf map's 0.038 kg dry per org puts it at
-            //   ~150 g dry, ~1 kg fresh, a pineapple on a 1-m plant), swelling at 2.8e-4/s by
-            //   day (and the night scale's 0.3 of it at night): ~4 daylight hours to full;
-            // - it hangs 7.5 h from the set (`fruit_drop_s` 27,000), ripe ~2 h, then falls;
+            // - the crop size and swelling rate follow the annual fruit budget in derive.rs;
+            // - the fruit hangs about three world days from the set, then falls
+            //   (Wrysk 2026-12-11, card 20261211-awd8e). Real ripe fruit drops within days to
+            //   weeks. The shorter hang leaves less fruit on crowns and carries little into
+            //   a dry season;
             // - `fruit_cost` 2.0 (the vaulttree's: plates and stalk respired as overhead),
             //   `fruit_mineral_fraction` 0.01 (the lanternberry's: energy-rich pulp);
             // - eaten as plain fruit seen from afar (`fruit_handling` 1, `fruit_sight_m` 0); its
@@ -2538,7 +2538,7 @@ impl SpeciesConfig {
             flower_s: 5_400.0,
             pollination_visits: 3.0,
             pollination_floor: 0.2,
-            fruit_drop_s: 27_000.0,
+            fruit_drop_s: 2_160.0,
             fruit_cost: 2.0,
             fruit_mineral_fraction: 0.025,
             fruit_handling: 1.0,
@@ -2795,7 +2795,9 @@ impl SpeciesConfig {
             // stand lives on its stores, its reserve and then its crown, with no fixed cap
             // (the six-hour cap was shorter than the dry spells of the high ground).
             cure_water: 0.1,
-            cure_after_s: 1800.0,
+            // ECO-REBALANCE DRY-SOIL (2026-12-11): half a world day (was 1800 s, which alone
+            // outlasted the first dry season), so turf dried out in a dry spell browns in it.
+            cure_after_s: 360.0,
             cure_shed: 0.8,
             cure_upkeep: 0.1,
             cure_resume_water: 0.25,

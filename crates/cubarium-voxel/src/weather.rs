@@ -979,6 +979,35 @@ pub struct Climate {
     /// Whether a dry season holds the forced downpour at `rh_max` off (DRY-SEASON's rule;
     /// off since CORE-SEASON, kept for comparison).
     pub dry_season_hold_valve: bool,
+    /// **The dry season's sun dries the topsoil** (ECO-REBALANCE DRY-SOIL): exposed ground
+    /// loses pore water to the air at this reference rate, metres of water a second over a
+    /// column's footprint, times the dry season's level ([`Climate::dry_season_level`], so it
+    /// eases in and out with the season), the air's demand ([`evaporation_scale`] under the
+    /// closed budget) and the near sun's heat ([`crate::World::life_heat`]). A column gives it
+    /// only once its sky-open run holds no free water, from the soil run under its surface,
+    /// to `dry_soil_evaporation_depth_m` deep, top layer first, limited by the water held
+    /// there; a column whose saturated zone reaches into that depth keeps its water. What it
+    /// takes is evaporation ([`crate::Ledger::evaporation_out`], its share
+    /// [`crate::Ledger::soil_evaporation_out`]) into the atmosphere ([`crate::water::dry_soil`]).
+    /// 0: soil water leaves only through leaves and drainage.
+    pub dry_soil_evaporation_m_per_s: f64,
+    /// How deep under the surface the dry season's sun draws soil water from, metres (rounded
+    /// to whole rows).
+    pub dry_soil_evaporation_depth_m: f64,
+    /// **The dry season's air is desert-dry** (ECO-REBALANCE DRY-AIR, Wrysk 2026-12-11, card
+    /// 20261211-rv2zb: "about 20 % humidity", Arizona): under the closed budget, with the Core
+    /// on, the Core draws the sky's vapour above `1 − level · (1 − dry_season_rh)` of what the
+    /// air holds at the season's mean temperature (the climate's mean plus the season's warmth,
+    /// [`crate::World::moisture`]'s basis, so the draw follows the store and not the hour's
+    /// warmth) into its reservoir, `level` the dry season's ([`Climate::dry_season_level`]), so
+    /// the target eases down over the lead and back up over the lag. The vapour relaxes to it
+    /// over `dry_air_draw_s` ([`crate::water::core_draw`]). The cloud is not drawn: in air this
+    /// dry it burns off into vapour (`cloud_evaporate_min`) and the draw takes that. 1: off.
+    pub dry_season_rh: f64,
+    /// The dry season's draw's time constant, seconds of simulated time (not scaled by the
+    /// weather speed): the vapour above the target goes `1 − e^(−dt / dry_air_draw_s)` of the way
+    /// each water step. 0: all of it at once.
+    pub dry_air_draw_s: f64,
     /// Fog forms at or above `fog_form_rh` (with no shower or downpour falling) in the
     /// dawn window — from `fog_dawn_before` of the cycle before sunrise to
     /// `fog_dawn_after` after — or while the air cools faster than
@@ -1166,6 +1195,10 @@ climate_keys!(
     dry_season_lag_days,
     dry_season_warm_c,
     dry_season_warm_min,
+    dry_soil_evaporation_m_per_s,
+    dry_soil_evaporation_depth_m,
+    dry_season_rh,
+    dry_air_draw_s,
     fog_form_rh,
     fog_clear_rh,
     fog_span_rh,
@@ -1326,6 +1359,18 @@ impl Climate {
             dry_season_warm_c: 4.0,
             dry_season_warm_min: 6.0,
             dry_season_hold_valve: false,
+            // ECO-REBALANCE DRY-SOIL working default: 50 mm a 12-minute world day at reference
+            // air, so a 0.5 m turf box dries from field capacity to the cure line in about two
+            // days of the first dry spell (the rebalance's dry-land diagnosis, 2026-12-11).
+            dry_soil_evaporation_m_per_s: 0.05 / 720.0,
+            dry_soil_evaporation_depth_m: 0.5,
+            // ECO-REBALANCE DRY-AIR (Wrysk 2026-12-11): a desert's air, about 20 % (Arizona).
+            dry_season_rh: 0.2,
+            // A third of a game hour on the 12-minute day (30 s): the dry season's inflow (the
+            // probe's soil and open-water evaporation, ~0.1 m³/s at RH 0.85 and some 5x that at
+            // 0.2 by the air's demand) holds the vapour only inflow x tau (~5 m³, 0.02 RH) over the
+            // target in a sky that holds ~235 m³, and a wet sky's excess is gone in a minute.
+            dry_air_draw_s: 10.0,
             fog_form_rh: 0.9,
             fog_clear_rh: 0.85,
             fog_span_rh: 0.15,

@@ -52,9 +52,10 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     fauna.horizon = if clock_on { crate::Horizon::of(&sun) } else { crate::Horizon::NOON };
     // Contract v3: the day's phase, for the v3 observation's clock.
     fauna.day_phase = if clock_on { sun.phase } else { 0.5 };
+    let game_second_s = crate::flight::sim_seconds_per_game_second(&view.config.day);
     let sky = Sky {
         downpour: view.weather.mode == cubarium_voxel::weather::RainMode::Downpour,
-        rain_m_per_s: f64::from(view.weather.rain_m_per_s).max(0.0),
+        rain_m_per_s: f64::from(view.weather.rain_m_per_s).max(0.0) * game_second_s,
         clock_on,
         daylight,
         life_daylight: world.life_daylight(),
@@ -81,7 +82,7 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         cubarium_voxel::voxel_seq_next!(spots, "maint.circadian");
         circadian(fauna, bodies, &view, &flora.view(), clock_on, daylight, threads);
         cubarium_voxel::voxel_seq_next!(spots, "maint.passes");
-        rain_latch(fauna, bodies, sky.rain_m_per_s, threads);
+        rain_latch(fauna, bodies, sky.rain_m_per_s, game_second_s, threads);
         maintenance(fauna, bodies, threads);
         drain_riders(fauna, bodies, threads);
         // The minimal gut: the stomach digests into the room upkeep and the rider's

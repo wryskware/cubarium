@@ -4,6 +4,7 @@ mod agent_guard;
 mod cistern_pit_indep;
 mod gpu_bookends_indep;
 mod gpu_downpour;
+mod gpu_dry_soil;
 mod gpu_int64;
 mod gpu_int64_edges;
 mod gpu_lake_seepage_indep;

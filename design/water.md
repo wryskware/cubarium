@@ -73,6 +73,14 @@ this page.
   pump shuts down for maintenance (maybe leaving a trickle), the air runs warmer
   and the skies are clear: an overcast dry season "will feel weird". Open:
   whether showers come in the middle to late dry season.
+- **Dry air, the Core takes the excess** (Wrysk 2026-12-11, card 20261211-rv2zb,
+  given cautiously as a likely hybrid): the dry season's sun dries exposed
+  upland soil, and in a closed cycle that water rained straight back from
+  clouds. "Dry" should mean desert air, about 20 % humidity, not haze that only
+  slows the drying; the Core draws what would push the air above that into its
+  reservoir, so the land keeps parching however long the season runs. The plan
+  (the rebalance's): it returns through the spring and streams when the wet
+  season restarts the pump.
 - **The lake's return** (Wrysk 2026-12-08, a direction): after the early dry
   seasons the lake rises all the way back to its old shore; later, as dry
   seasons lengthen and wet ones shorten, it comes back a little less each

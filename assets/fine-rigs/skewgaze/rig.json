@@ -373,6 +373,13 @@
    "file": "hover.bin"
   },
   {
+   "name": "glide",
+   "fps": 60,
+   "frames": 120,
+   "loop": true,
+   "file": "glide.bin"
+  },
+  {
    "name": "feed",
    "fps": 60,
    "frames": 24,
