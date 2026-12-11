@@ -20,6 +20,11 @@ past the tip and back, the outer bones lagging, whipping over and wobbling on th
 baked into the clips: once in each `idle` loop (the landed loop, `landed_s` long) and once in
 each `feed` loop. The sculpt's painted tongue tip is left off: the rigged tongue replaces it.
 
+The glide (Wrysk, 2026-12-11: "yes, add a glide when it coasts or comes down") is the `glide` loop:
+the wings held out a little above level, rising and settling slightly once a loop, the primaries
+lifted at the wrist. The app plays it in the air in place of the beat while the bird comes down or
+cruises level at speed (the registry's skewgaze entry says when).
+
     skewgaze_rig.py                     # install (today's motion)
     skewgaze_rig.py --out DIR --beat-s 0.14 --beat-deg 38 --land-s 0.28   # a trial build
 """
@@ -58,6 +63,10 @@ LAG_DEG = (-6.0, -16.0)         # trailing on the way out
 SWAY_DEG = 14.0                 # the tip's side to side
 IDLE_S, IDLE_FLICK_AT = 4.0, 2.0   # the landed loop (the entry's landed_s) and its flick
 FEED_BEATS, FEED_FLICK_AT = 3, 0.04
+GLIDE_S = 2.0                   # the glide's loop
+GLIDE_DEG = 5.0                 # the shoulders held this far above level (a slight dihedral)
+GLIDE_SWAY_DEG = 2.0            # their slow rise and settle about it, once a loop
+GLIDE_TIP_DEG = 4.0             # the primaries lifted at the wrist (half again at the loop's top)
 TONGUE_BONES = ("tongue_0", "tongue_1", "tongue_2")
 FLYING_HEAD, PERCHED_HEAD = (26.0, 4.0, 0.0), (9.0, 76.0, 0.0)   # each builder's head centre
 RGB = np.array([[0, 0, 0], *[list(bytes.fromhex(h[1:])) for _, h, _ in bird.MATERIALS]], np.uint8)
@@ -325,6 +334,24 @@ def flight(joints, phase):
     return np.array(rows)[:, :3]
 
 
+def glide(joints, phase):
+    """The wings held out at `phase` (0..1) of the glide's loop: the shoulders a little above
+    level and slowly rising and settling, the wrists a moment behind them."""
+    rows = []
+    for j in joints:
+        side = np.sign(j.head[2])
+        if j.name.startswith("wing_"):
+            angle = -side * (GLIDE_DEG + GLIDE_SWAY_DEG * math.sin(2 * math.pi * phase))
+            matrix = around(frig.rot("x", angle), j.head, j.head)
+        elif j.name.startswith("primary_"):
+            lift = -side * GLIDE_TIP_DEG * (1 + 0.5 * math.sin(2 * math.pi * (phase - 0.1)))
+            matrix = rows[j.parent] @ around(frig.rot("x", lift), j.head, j.head)
+        else:
+            matrix = IDENT
+        rows.append(matrix)
+    return np.array(rows)[:, :3]
+
+
 def about_axis(axis, deg):
     x, y, z = unit(np.asarray(axis, float))
     skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
@@ -422,10 +449,10 @@ def landing(joints, t):
     return np.array([m[:3] for m, _ in rows])
 
 
-def export(out, grid, tongue, joints, beat, feed, fold, idle, *, perched=False):
+def export(out, grid, tongue, joints, beat, glided, feed, fold, idle, *, perched=False):
     bones = [(j.name, j.parent, j.head, j.tip) for j in joints]
     surface = joined(mesh(grid, cell_weights(grid, joints, perched=perched)), tongue_mesh(tongue, joints))
-    clips = [("hover", True, None, beat, {}), ("feed", True, None, feed, {}),
+    clips = [("hover", True, None, beat, {}), ("glide", True, None, glided, {}), ("feed", True, None, feed, {}),
              ("perch", False, None, fold, {}), ("settle", False, None, fold, {}),
              ("idle", True, None, idle, {})]
     lo, hi = grid.bounds()
@@ -460,15 +487,17 @@ def main():
     frames = round(BEAT_S * frig.FPS)
     # Every clip draws the tongue back to rest (with_flick outside a flick).
     beat = np.array([with_flick(joints, flight(joints, i / frames), -1.0) for i in range(frames)])
+    glided = np.array([with_flick(joints, glide(joints, i / round(GLIDE_S * frig.FPS)), -1.0)
+                       for i in range(round(GLIDE_S * frig.FPS))])
     feed = np.array([with_flick(joints, flight(joints, (i % frames) / frames), i / frig.FPS - FEED_FLICK_AT)
                      for i in range(FEED_BEATS * frames)])
     unfolded = [landing(joints, t) for t in np.linspace(0, 1, round(LAND_S * frig.FPS) + 1)]
     fold = np.array([with_flick(joints, rows, -1.0) for rows in unfolded])
     idle = np.array([with_flick(joints, unfolded[-1], i / frig.FPS - IDLE_FLICK_AT)
                      for i in range(round(IDLE_S * frig.FPS))])
-    export(args.out, air[0], air[3], joints, beat, feed, fold, idle)
-    posed, (beat, feed, fold, idle) = from_folded_bind(joints, (beat, feed, fold, idle))
-    export(args.out / "perched", perch[0], perch[3], posed, beat, feed, fold, idle, perched=True)
+    export(args.out, air[0], air[3], joints, beat, glided, feed, fold, idle)
+    posed, (beat, glided, feed, fold, idle) = from_folded_bind(joints, (beat, glided, feed, fold, idle))
+    export(args.out / "perched", perch[0], perch[3], posed, beat, glided, feed, fold, idle, perched=True)
 
 
 if __name__ == "__main__":

@@ -922,13 +922,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.bloomcrown.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.bloomcrown.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.bloomcrown.nectar_per_s` | 0.00006296189801023155 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.bloomcrown.nectar_cap` | 0.0031480949005115774 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.bloomcrown.nectar_per_s` | 0.000023467616531086306 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.bloomcrown.nectar_cap` | 0.0011733808265543151 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
 | `flora.bloomcrown.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
-| `flora.bloomcrown.fruit_per_s` | 0.00006715935787758031 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 0.20248546400090464 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
-| `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
+| `flora.bloomcrown.fruit_per_s` | 0.0003129015537478173 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 0.07547185476397354 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_drop_s` | 2160.0 | s | [0, inf) |  | N | Wrysk 2026-12-11, card 20261211-awd8e | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.bloomcrown.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
@@ -10596,7 +10596,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.rimling.egg_step_s` | 10.0 | s | (0, inf) | 1–60 log | - | placeholder | RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s) |
 | `fauna.rimling.egg_cohorts_max` | 4 | cohorts | [0, inf) |  | - | placeholder | RS-SEAMS: egg cohorts one soil face holds at most (plan: 4) |
 | `fauna.rimling.pod_age_bins` | 4 | bins | [0, inf) |  | - | placeholder | RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young) |
-| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology) |
+| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the pods' grid the hunters query (a compute bound, not ecology) |
 | `fauna.rimling.cruise_m_s` | 1.2 | m/s | (0, inf) | 0.3–4 log | - | placeholder | RS-RIMLING: a flying pod's speed (a small insect's flight) |
 | `fauna.rimling.cruise_height_m` | 0.8 | m | [0, inf) | 0.2–3 | - | placeholder | RS-RIMLING: the height a flying pod cruises at over the ground under it |
 | `fauna.rimling.band_min_m` | 0.15 | m | [0, inf) |  | - | placeholder | RS-RIMLING: a flying pod never flies lower than this over the ground |
@@ -10858,6 +10858,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.plant_glow_haze.glowcap` | 5.0 | x glow | [1, inf) | fine plants: a species' glow in the bloom's haze is its glow times this (its faces drawn as before; a species not listed 1) |
 | `render.fine.plant_put_mb` | 4.0 | MB a frame | [0, inf) | fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs) |
 | `render.fine.plant_slots` | 768 | models | [1, inf) | fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model) |
+| `render.fine.rigs.bellwing.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.bellwing.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.bellwing.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.bellwing.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.bellwing.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.bellwing.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.bellwing.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10875,6 +10880,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.age_stages.0.from` | 0.4 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
 | `render.fine.rigs.chorister.age_stages.1.from` | 0.5 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
 | `render.fine.rigs.chorister.age_stages.2.from` | 0.6 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
+| `render.fine.rigs.chorister.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.chorister.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.chorister.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.chorister.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.chorister.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.chorister.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.chorister.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.chorister.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10889,6 +10899,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.chorister.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.chorister.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.colonist.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.colonist.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.colonist.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.colonist.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.colonist.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.colonist.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.colonist.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.colonist.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10903,6 +10918,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.colonist.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.colonist.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.colonist.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.frondgrazer.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.frondgrazer.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.frondgrazer.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.frondgrazer.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.frondgrazer.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.frondgrazer.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.frondgrazer.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.frondgrazer.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10917,6 +10937,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.frondgrazer.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.frondgrazer.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.frondgrazer.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.littershredder.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.littershredder.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.littershredder.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.littershredder.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.littershredder.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.littershredder.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.littershredder.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.littershredder.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10931,8 +10956,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.littershredder.walk_rate` | 0.28 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.skewgaze.glide_burst_s` | 0.6 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.skewgaze.glide_climb_m_s` | 0.44999999999999996 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.skewgaze.glide_level_s` | 1.2 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.skewgaze.glide_min_bl_s` | 6.6 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.skewgaze.glide_sink_m_s` | 0.44999999999999996 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.skewgaze.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
-| `render.fine.rigs.skewgaze.land_s` | 0.4 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
+| `render.fine.rigs.skewgaze.land_s` | 0.2833333333333333 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.skewgaze.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
 | `render.fine.rigs.skewgaze.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.skewgaze.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
