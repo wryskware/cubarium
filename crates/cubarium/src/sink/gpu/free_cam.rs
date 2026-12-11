@@ -4044,3 +4044,8 @@ mod drone_indep_tests;
 #[cfg(test)]
 #[path = "free_cam_third_tests.rs"]
 mod third_tests;
+
+/// DRONE-THIRD: the independent pass over the chase camera.
+#[cfg(test)]
+#[path = "free_cam_third_indep_tests.rs"]
+mod third_indep_tests;

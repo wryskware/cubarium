@@ -175,3 +175,7 @@ pub fn face_rows(face: &Face, rgba: &[u8]) -> Option<Vec<Colour>> {
 #[cfg(test)]
 #[path = "drone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "drone_indep_tests.rs"]
+mod indep_tests;
