@@ -855,8 +855,8 @@ fauna.founders.capgnawer.glider.roost_search_m	(absent)
 fauna.founders.capgnawer.grooming.groom_radius_m	0.0
 fauna.founders.capgnawer.grooming.groom_s	0.0
 fauna.founders.capgnawer.grooming.groom_seek_m	0.0
-fauna.founders.capgnawer.gut.bite_per_body_s	0.0006340579710144927
-fauna.founders.capgnawer.gut.digestion_s.*	39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143
+fauna.founders.capgnawer.gut.bite_per_body_s	0.0018648763853367433
+fauna.founders.capgnawer.gut.digestion_s.*	39.42857142857143, 26.811428571428575, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143
 fauna.founders.capgnawer.gut.full_tolerance	0.98
 fauna.founders.capgnawer.gut.mass_exponent	0.55
 fauna.founders.capgnawer.gut.refill_gap	0.1
@@ -1261,7 +1261,7 @@ fauna.founders.capgnawer.wall_climb_cost_factor	2.0
 fauna.founders.capgnawer.water_margin_m	0.0
 fauna.founders.capgnawer.water_need_m3_per_day	0.0
 fauna.founders.capgnawer.yaw_cap_rad_per_s	2.0
-fauna.founders.capgnawer.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
+fauna.founders.capgnawer.yield_by_food.*	0.25, 0.17, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.capgnawer.young.arrive_m	0.0
 fauna.founders.capgnawer.young.excursion_m	0.0
 fauna.founders.capgnawer.young.excursion_per_h.*	0.0, 0.0
@@ -4545,8 +4545,8 @@ fauna.founders.littershredder.glider.roost_search_m	(absent)
 fauna.founders.littershredder.grooming.groom_radius_m	0.0
 fauna.founders.littershredder.grooming.groom_s	0.0
 fauna.founders.littershredder.grooming.groom_seek_m	0.0
-fauna.founders.littershredder.gut.bite_per_body_s	0.0007133152173913043
-fauna.founders.littershredder.gut.digestion_s.*	70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715
+fauna.founders.littershredder.gut.bite_per_body_s	0.0014266304347826087
+fauna.founders.littershredder.gut.digestion_s.*	35.04761904761905, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715
 fauna.founders.littershredder.gut.full_tolerance	0.98
 fauna.founders.littershredder.gut.mass_exponent	0.55
 fauna.founders.littershredder.gut.refill_gap	0.1
@@ -4951,7 +4951,7 @@ fauna.founders.littershredder.wall_climb_cost_factor	2.0
 fauna.founders.littershredder.water_margin_m	0.0
 fauna.founders.littershredder.water_need_m3_per_day	0.0
 fauna.founders.littershredder.yaw_cap_rad_per_s	2.0
-fauna.founders.littershredder.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
+fauna.founders.littershredder.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.littershredder.young.arrive_m	0.0
 fauna.founders.littershredder.young.excursion_m	0.0
 fauna.founders.littershredder.young.excursion_per_h.*	0.0, 0.0
@@ -10085,7 +10085,7 @@ render.fine.rigs.littershredder.walk_rate	0.28
 render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
 render.fine.rigs.skewgaze.howl_loops	1
-render.fine.rigs.skewgaze.land_s	0.4
+render.fine.rigs.skewgaze.land_s	0.2833333333333333
 render.fine.rigs.skewgaze.landed_s	4.0
 render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0

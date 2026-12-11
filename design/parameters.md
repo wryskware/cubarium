@@ -2363,7 +2363,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.littershredder.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.littershredder.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.littershredder.yield_by_food.*` | 0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.littershredder.yield_by_food.*` | 0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | ECO-REBALANCE working default 2026-12-11 | assimilation yield of one food class |
 | `fauna.founders.littershredder.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.littershredder.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.littershredder.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -2389,8 +2389,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.littershredder.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.littershredder.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.0007133152173913043 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.littershredder.gut.digestion_s.*` | 70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.0014266304347826087 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.littershredder.gut.digestion_s.*` | 35.04761904761905, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.littershredder.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.littershredder.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.littershredder.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -4208,7 +4208,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.capgnawer.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.capgnawer.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.17, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | ECO-REBALANCE working default 2026-12-11 | assimilation yield of one food class |
 | `fauna.founders.capgnawer.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.capgnawer.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.capgnawer.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -4234,8 +4234,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.capgnawer.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.capgnawer.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.0006340579710144927 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.capgnawer.gut.digestion_s.*` | 39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.0018648763853367433 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.capgnawer.gut.digestion_s.*` | 39.42857142857143, 26.811428571428575, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.capgnawer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.capgnawer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.capgnawer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -10596,7 +10596,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.rimling.egg_step_s` | 10.0 | s | (0, inf) | 1–60 log | - | placeholder | RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s) |
 | `fauna.rimling.egg_cohorts_max` | 4 | cohorts | [0, inf) |  | - | placeholder | RS-SEAMS: egg cohorts one soil face holds at most (plan: 4) |
 | `fauna.rimling.pod_age_bins` | 4 | bins | [0, inf) |  | - | placeholder | RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young) |
-| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology) |
+| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the pods' grid the hunters query (a compute bound, not ecology) |
 | `fauna.rimling.cruise_m_s` | 1.2 | m/s | (0, inf) | 0.3–4 log | - | placeholder | RS-RIMLING: a flying pod's speed (a small insect's flight) |
 | `fauna.rimling.cruise_height_m` | 0.8 | m | [0, inf) | 0.2–3 | - | placeholder | RS-RIMLING: the height a flying pod cruises at over the ground under it |
 | `fauna.rimling.band_min_m` | 0.15 | m | [0, inf) |  | - | placeholder | RS-RIMLING: a flying pod never flies lower than this over the ground |
@@ -10932,7 +10932,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.rigs.skewgaze.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
-| `render.fine.rigs.skewgaze.land_s` | 0.4 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
+| `render.fine.rigs.skewgaze.land_s` | 0.2833333333333333 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.skewgaze.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
 | `render.fine.rigs.skewgaze.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.skewgaze.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
