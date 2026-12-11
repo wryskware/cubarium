@@ -8444,6 +8444,9 @@ fauna.skewgaze.chick_upkeep_share	1.0
 fauna.skewgaze.egg_fraction	0.1
 fauna.skewgaze.fledge_body_share	0.85
 fauna.skewgaze.fledge_fraction	1.0
+fauna.skewgaze.glean_depth_m	1.5
+fauna.skewgaze.glean_give_up_s	5.0
+fauna.skewgaze.glean_skip_s	60.0
 fauna.skewgaze.ground_radius_m	5.077706251929807
 fauna.skewgaze.hunt_light_min	0.25
 fauna.skewgaze.incubation_s	3600.0

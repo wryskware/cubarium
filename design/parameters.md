@@ -2190,7 +2190,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8517 rows)
+**`fauna.*`** (8520 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10656,6 +10656,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.skewgaze.hunt_light_min` | 0.25 | fraction | [0, 1] |  | - | placeholder | RS-SKEWGAZE: it hunts rimlings only while the daylight is at least this |
 | `fauna.skewgaze.bill_reach_m` | 0.3 | m | (0, inf) | 0.1–1 | - | placeholder | RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle) |
 | `fauna.skewgaze.catch_cooldown_s` | 18.0 | s | [0, inf) | 4–120 log | - | placeholder | RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood) |
+| `fauna.skewgaze.glean_depth_m` | 1.5 | m | [0, inf) | 0.3–3 | - | placeholder | SKEWGAZE-GLEAN: perched on a crown or a vine, it gleans a settled pod within bill reach of its mouth on the plane and no deeper than this below its perch (1.5: about one crown's depth; settled pods sit ~1.1 m under the leaf top it lands on) |
+| `fauna.skewgaze.glean_give_up_s` | 5.0 | s | [0, inf) | 1–30 log | - | placeholder | SKEWGAZE-GLEAN: a pod it has not closed on (a bill's reach nearer than its nearest yet, or into reach) for this long is given up (5: a few seconds, about a flight across its sight) |
+| `fauna.skewgaze.glean_skip_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SKEWGAZE-GLEAN: a pod given up is skipped this long while it hunts another (60: a world minute, time to try the pods around it) |
 | `fauna.skewgaze.nest_reach_m` | 0.5 | m | (0, inf) | 0.2–2 | - | placeholder | RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D) |
 | `fauna.skewgaze.prey_max_ratio` | 0.5 | x own structure | [0, inf) | 0.05–0.5 | - | placeholder | RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big) |
 | `fauna.skewgaze.brood` | 2 | eggs | [0, inf) |  | - | placeholder | RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots |

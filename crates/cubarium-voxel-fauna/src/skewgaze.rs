@@ -31,7 +31,13 @@
 //!   flies at the nearest on its ordinary flight controller and claims one head
 //!   ([`crate::pods::claim_catch`]) only when its mouth is within
 //!   [`SkewgazeConfig::bill_reach_m`] of the pod, one catch per
-//!   [`SkewgazeConfig::catch_cooldown_s`]. A hungry adult also takes small littershredders and
+//!   [`SkewgazeConfig::catch_cooldown_s`]. Perched on a crown or a vine it also gleans a
+//!   settled pod straight below it (within bill reach on the plane, no deeper below its perch
+//!   than [`SkewgazeConfig::glean_depth_m`]), sitting still, as a jay picks insects off the
+//!   plant it sits in (SKEWGAZE-GLEAN); a pod it has not closed on for
+//!   [`SkewgazeConfig::glean_give_up_s`] is skipped for [`SkewgazeConfig::glean_skip_s`] and
+//!   it hunts another. It hunts while its eating latch is on, or while starving with room in
+//!   its stomach ([`hunts`]). A hungry adult also takes small littershredders and
 //!   free lanternjaw young no heavier than [`SkewgazeConfig::prey_max_ratio`] of itself (never a
 //!   carcass), and, with neither in sight, fruit from stands and vines.
 //! - **The nest and its young** ([`step`]): a pair holding a ground lays a clutch of
@@ -93,6 +99,20 @@ pub struct SkewgazeConfig {
     /// a pair's need while it feeds a brood: the note's "most a bird can take is 2x its
     /// average").
     pub catch_cooldown_s: f64,
+    /// SKEWGAZE-GLEAN: perched on a crown or a vine, it gleans a settled pod straight below it
+    /// (within [`SkewgazeConfig::bill_reach_m`] of its mouth on the plane) no deeper than this
+    /// below its perch, reaching down through the leaves as a jay picks insects off the plant it
+    /// sits in, metres. 1.5 (about one crown's depth: a pod on a stand sits at the crown's
+    /// middle, a vine pod half a voxel off its face, both found ~1.1 m under the leaf top a
+    /// bird lands on).
+    pub glean_depth_m: f64,
+    /// SKEWGAZE-GLEAN: a pod it has not closed on (come a bill's reach nearer than its nearest
+    /// yet, or into reach) for this long is given up, seconds. 5 (a few seconds: a flight
+    /// across its sight takes about that).
+    pub glean_give_up_s: f64,
+    /// SKEWGAZE-GLEAN: a pod given up is skipped this long, and it hunts another, seconds. 60
+    /// (a world minute: time to try the other pods around it, a few seconds each).
+    pub glean_skip_s: f64,
     /// A parent delivers its bill's cargo within this of the nest's point (3D), metres. 0.5.
     pub nest_reach_m: f64,
     /// A littershredder or a free lanternjaw young is its prey at most this × its own
@@ -154,6 +174,9 @@ impl SkewgazeConfig {
             hunt_light_min: 0.25,
             bill_reach_m: 0.3,
             catch_cooldown_s: 18.0,
+            glean_depth_m: 1.5,
+            glean_give_up_s: 5.0,
+            glean_skip_s: 60.0,
             nest_reach_m: 0.5,
             prey_max_ratio: 0.5,
             brood: 2,
@@ -280,6 +303,15 @@ fn hungry(t: &SkewgazeConfig, body_max: f64, nest: &Nest, c: &Chick) -> bool {
     c.organic < egg + (target - egg).max(0.0) * share
 }
 
+/// **Whether body `a` hunts for itself** (SKEWGAZE-GLEAN): its eating latch is on, or it is
+/// starving (its emergency latch on) with room in its stomach below the full event. A starving
+/// bird hunts: the latch alone is off from each full event until the stomach falls back to its
+/// start, which a starving bird sitting on a fruiting crown spends most of its day in.
+pub(crate) fn hunts(config: &crate::FaunaConfig, a: &Animal) -> bool {
+    let gut = config.founder(Founder::Skewgaze).gut;
+    a.eating || (a.emergency && a.stomach.organic() < gut.full_tolerance * gut.capacity(a.body))
+}
+
 /// Whether `nest` has hatched chicks, one of them hungry.
 pub(crate) fn wants_food(t: &SkewgazeConfig, body_max: f64, nest: &Nest) -> bool {
     nest.hatched && nest.chicks[..nest.count as usize].iter().any(|c| hungry(t, body_max, nest, c))
@@ -300,7 +332,8 @@ fn holder_of(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal) -> Option<A
 /// order: a shunning body flies out of the ground; a chase goes on; a resident that sees a
 /// stranger inside its ground starts a chase with its call; a parent with cargo flies to the
 /// nest while a chick is hungry; by day a hungry bird or a parent with an empty bill and a
-/// hungry chick hunts the nearest pod, flying or settled (claiming a head in reach), a hungry one the
+/// hungry chick hunts a pod in reach (gleaning from its perch) or else the nearest, flying or settled,
+/// skipping those it gave up on (claiming a head in reach), a hungry one the
 /// nearest small prey it sees, then fruit; a resident outside its ground flies home; a hungry
 /// bird with nothing found ranges on. Its mouth never sips (feed 0): it eats by its catches,
 /// takes and fruit bites. Reads its own body and the frozen view; its writes are its own
@@ -382,28 +415,81 @@ pub(crate) fn steer_own(
     let provisioning = chick_hungry && me.nesting.bill.is_none();
     let claims = fauna.base.get().claims.of(Founder::Skewgaze);
     let mine = |x: f64, z: f64| claims.at(x, z).is_none_or(|d| ground.is_some_and(|(hid, _)| d.owner == hid));
-    if daylight >= t.hunt_light_min && (me.eating || provisioning) {
+    let hunting = hunts(&fauna.config, &me);
+    if daylight >= t.hunt_light_min && (hunting || provisioning) {
         let sight = fauna.config.founder(Founder::Skewgaze).senses.sight_m;
         let mut pods = Vec::new();
         fauna.pod_bins.around(me.pose.x, me.pose.z, sight, &mut pods);
         let m = mouth(&fauna.config, &me);
-        let best = pods
+        // SKEWGAZE-GLEAN: perched on leaves, a settled pod straight below within the glean
+        // depth is in reach too; pods it gave up on are skipped while their skip lasts.
+        let on_leaves = me.mobility.perch.is_some_and(|p| matches!(p.kind, crate::PerchKind::CrownTop | crate::PerchKind::VineFace));
+        let skipped = |id: u64| me.nesting.skips.iter().any(|k| k.pod == id && tick < k.until);
+        let gleans = |p: [f64; 3]| {
+            on_leaves
+                && ring.dist2((m.0, m.2), (p[0], p[2])) <= t.bill_reach_m * t.bill_reach_m
+                && p[1] <= m.1
+                && me.pose.y_m - p[1] <= t.glean_depth_m
+        };
+        // Each pod it may hunt: whether it is out of reach, its distance from the mouth (3D),
+        // its id and point.
+        let seen: Vec<(bool, f64, u64, [f64; 3])> = pods
             .iter()
-            .filter(|(_, p)| mine(p[0], p[2]))
-            .map(|&(id, p)| (dist3(ring, m, (p[0], p[1], p[2])), id, p))
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        if let Some((d, pod, p)) = best {
+            .filter(|&&(id, p)| mine(p[0], p[2]) && !skipped(id))
+            .map(|&(id, p)| {
+                let d = dist3(ring, m, (p[0], p[1], p[2]));
+                let settled = fauna.pods.get(id).is_some_and(|q| !q.flying());
+                (!(d <= t.bill_reach_m || (settled && gleans(p))), d, id, p)
+            })
+            .collect();
+        // A pod in reach first, then the nearest, then the lower id.
+        let pick = |skip: Option<u64>| {
+            seen.iter()
+                .filter(|x| Some(x.2) != skip)
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+                .copied()
+        };
+        let mut best = pick(None);
+        // The give-up clock: a pod not closed on (into reach, or a bill's reach nearer than
+        // its nearest yet) for `glean_give_up_s` is skipped for `glean_skip_s`.
+        if let Some((out, d, pod, _)) = best {
+            let held = me.nesting.glean.filter(|g| g.pod == pod);
+            match held {
+                Some(g) if out && d > g.nearest_m - t.bill_reach_m => {
+                    if tick.saturating_sub(g.closed_tick) >= SkewgazeConfig::ticks(t.glean_give_up_s) {
+                        let skips = &mut fauna.me.nesting.skips;
+                        let slot = (0..skips.len()).min_by_key(|&k| skips[k].until).unwrap_or(0);
+                        skips[slot] = crate::nesting::Skip { pod, until: tick + SkewgazeConfig::ticks(t.glean_skip_s) };
+                        fauna.me.nesting.glean = None;
+                        best = pick(Some(pod));
+                        if let Some((_, d2, pod2, _)) = best {
+                            fauna.me.nesting.glean = Some(crate::nesting::Glean { pod: pod2, nearest_m: d2, closed_tick: tick });
+                        }
+                    }
+                }
+                _ => fauna.me.nesting.glean = Some(crate::nesting::Glean { pod, nearest_m: d, closed_tick: tick }),
+            }
+        } else {
+            fauna.me.nesting.glean = None;
+        }
+        if let Some((out, _, pod, p)) = best {
             let ready = me.nesting.catch_tick.is_none_or(|c| tick.saturating_sub(c) >= SkewgazeConfig::ticks(t.catch_cooldown_s));
-            if d <= t.bill_reach_m && ready {
+            if !out && ready {
                 crate::pods::claim_catch(fauna, pod, provisioning);
                 fauna.me.nesting.catch_tick = Some(tick);
             }
             fauna.me.nesting.strike = None;
+            // Gleaning from its perch it sits still; otherwise it flies at the pod.
+            if !out && me.mobility.perch.is_some() {
+                return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0, Steer::Search));
+            }
             let (a, l) = go(at((p[0], p[1], p[2])), 0.0);
             return Some((a, l, Steer::Search));
         }
+    } else {
+        fauna.me.nesting.glean = None;
     }
-    if daylight >= t.hunt_light_min && me.eating {
+    if daylight >= t.hunt_light_min && hunting {
         // Small animals it sees.
         let prey = fauna.percept(me.id).and_then(|pc| {
             let see = fauna.see();
@@ -436,7 +522,7 @@ pub(crate) fn steer_own(
         return Some((a, l, Steer::Nest));
     }
     // 7. Hungry with nothing found: it ranges on, turning gently.
-    if me.eating {
+    if hunting {
         return Some((Actions { forward: 1.0, turn: 0.25, feed: 0.0 }, 0.0, Steer::Roam));
     }
     None
@@ -1105,7 +1191,7 @@ fn prey_step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut 
         let (Some(i), Some(j)) = (index_of(fauna, hid), index_of(fauna, pid)) else { continue };
         let (me, o) = (fauna.animals[i], fauna.animals[j]);
         let ready = me.nesting.catch_tick.is_none_or(|c| tick.saturating_sub(c) >= SkewgazeConfig::ticks(t.catch_cooldown_s));
-        if !ready || !me.eating || !small_prey(&fauna.config, &me, &o) {
+        if !ready || !hunts(&fauna.config, &me) || !small_prey(&fauna.config, &me, &o) {
             continue;
         }
         if dist3(ring, mouth(&fauna.config, &me), mouth(&fauna.config, &o)) > t.bill_reach_m {
