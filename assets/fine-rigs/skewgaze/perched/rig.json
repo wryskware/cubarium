@@ -368,28 +368,28 @@
   {
    "name": "hover",
    "fps": 60,
-   "frames": 12,
+   "frames": 8,
    "loop": true,
    "file": "hover.bin"
   },
   {
    "name": "feed",
    "fps": 60,
-   "frames": 36,
+   "frames": 24,
    "loop": true,
    "file": "feed.bin"
   },
   {
    "name": "perch",
    "fps": 60,
-   "frames": 25,
+   "frames": 18,
    "loop": false,
    "file": "perch.bin"
   },
   {
    "name": "settle",
    "fps": 60,
-   "frames": 25,
+   "frames": 18,
    "loop": false,
    "file": "settle.bin"
   },
