@@ -8124,5 +8124,9 @@ mod dry_soil_indep_tests;
 mod dry_air_tests;
 
 #[cfg(test)]
+#[path = "dry_air_indep_tests.rs"]
+mod dry_air_indep_tests;
+
+#[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]
 mod lake_drawdown_indep_tests;

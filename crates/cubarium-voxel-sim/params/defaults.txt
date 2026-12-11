@@ -8437,7 +8437,7 @@ fauna.skewgaze.bond_half_fade_days	20.0
 fauna.skewgaze.bond_slots	4
 fauna.skewgaze.brood	2
 fauna.skewgaze.brood_interval_s	28800.0
-fauna.skewgaze.catch_cooldown_s	18.0
+fauna.skewgaze.catch_cooldown_s	2.0
 fauna.skewgaze.chase_s	3.0
 fauna.skewgaze.chick_starve_s	720.0
 fauna.skewgaze.chick_upkeep_share	1.0

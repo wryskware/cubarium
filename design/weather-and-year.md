@@ -90,6 +90,10 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 - **The dry seasons are not tied to the year.** They are the Core's cycle, which lengthens the dry seasons and
   shortens the wet ones as the game goes on: `design/ecology-balance.md`, "Clocks and pace"; the lake's answer to
   it: `design/water.md`, "The water cycle" ("The lake's return").
+- **Repairing the Core caps the dry seasons; it does not end them** (Wrysk 2026-12-11, card 20261211-rv2zb, "just
+  a thought"). So there is still a reason to terraform: one ending is colonists irrigating the map until it is more
+  lush than they found it and carries them through dry seasons. Plants dying or dying back in a dry season is not
+  necessarily bad, and may be wanted.
 - **Harsh years are a second pressure** (a leaning). Because the year's seasons slip against the sun's distance
   (see "What drives the year"), some years are harsher; a dry season would bite harder in one, and so would heat
   and drought. Wrysk sees this as a second challenge as the game goes on, beside the lengthening dry seasons, and

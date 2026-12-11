@@ -695,3 +695,46 @@ fn dry_soil_the_archived_schema_1_map_loads_its_water_and_steps_with_the_soil_dr
     assert!(back.ledger.evaporation_out >= back.ledger.soil_evaporation_out);
     assert!(back.view().water_residual().abs() < 1e-9, "the books after stepping: {:e}", back.view().water_residual());
 }
+
+/// **TESTS-DRYAIR: a schema-3 `water.bin` carries the Core's draw.** A world whose Core has
+/// drawn some of its sky into the reservoir (moved and booked by hand as the draw books it:
+/// out of the sky, into the reservoir, `core_drawn`) saves and loads with the term, the
+/// reservoir and the sky as they were, every book closed. A writer or reader that dropped the
+/// term would open the reservoir's and the in-world books by the drawn amount.
+#[test]
+fn dry_air_a_schema_3_water_bin_round_trips_the_cores_draw() {
+    let f = Fixture::new();
+    let mut w = dry_season_wet();
+    // The sun dries some soil into the sky first, so there is vapour to draw.
+    crate::water::dry_soil(&mut w, 1, 20);
+    assert!(w.atmosphere_m3 > 0.0, "fixture: a sky to draw on");
+    let d = 0.5 * w.atmosphere_m3;
+    w.atmosphere_m3 -= d;
+    w.reservoir_m3 += d;
+    w.ledger.atmosphere_out += d;
+    w.ledger.core_drawn += d;
+    for (name, r) in [
+        ("in-world", w.view().water_residual()),
+        ("sky", w.view().atmosphere_residual()),
+        ("reservoir", w.view().reservoir_residual()),
+    ] {
+        assert!(r.abs() < 1e-12, "fixture: the {name} books are off by {r:e} after the draw");
+    }
+    save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
+    let (meta, dry) = load_map(f.map()).unwrap();
+    let raw = zstd::decode_all(fs::read(f.map().join("water.bin")).unwrap().as_slice()).unwrap();
+    assert_eq!(raw[0], 3, "a schema-3 file");
+    let back = load_water(f.map(), &meta, &dry).unwrap().expect("schema 3 loads");
+    assert_eq!(back.ledger.core_drawn, d, "the draw is kept");
+    assert_eq!(back.ledger, w.ledger);
+    assert_eq!(back.reservoir_m3, w.reservoir_m3);
+    assert_eq!(back.atmosphere_m3, w.atmosphere_m3);
+    for (name, r) in [
+        ("in-world", back.view().water_residual()),
+        ("sky", back.view().atmosphere_residual()),
+        ("reservoir", back.view().reservoir_residual()),
+        ("total", back.view().total_residual()),
+    ] {
+        assert!(r.abs() < 1e-12, "the loaded {name} books are off by {r:e}");
+    }
+}

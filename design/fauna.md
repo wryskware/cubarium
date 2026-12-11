@@ -227,8 +227,11 @@ wanted for the rimling).
   under a plant's leaves and a flying bird lands on top of the canopy, so a hungry skewgaze perched on a crown or
   vine picks off a settled pod within its bill's reach on the plane and up to about a crown's depth below, as a
   jay works through a bush; a pod it cannot close on is skipped for a while. A starving bird hunts while its
-  stomach has room, even when fruit has half-filled it. Next (Wrysk 12-11): it takes rimlings as fast as it can
-  swallow them until full, then digests, in place of a fixed gap between catches.
+  stomach has room, even when fruit has half-filled it.
+- **It eats rimlings until it is full** (Wrysk 2026-12-11): feeding itself it takes one head per handling time
+  (about 2 s, as a jay handles and swallows a small insect) while the next head fits its stomach; when one would
+  not, its meal ends and it digests until it is hungry again. Its gut sets its pace, not a fixed gap between
+  catches. A parent filling its bill for a hungry chick takes heads at the same pace whatever its own stomach holds.
 
 ### The lanternjaw's place in the web
 
