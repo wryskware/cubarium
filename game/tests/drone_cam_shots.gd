@@ -175,10 +175,10 @@ func line_text() -> String:
 	return (bar.get_node("Margin/Lines/Drone") as Label).text
 
 
-## The chase camera's boom (free_cam.rs CHASE_BACK 12 back along the look, CHASE_UP 3.2 up),
-## voxels, for camera `c`'s look.
+## The chase camera's boom (free_cam.rs CHASE_BACK 16 back along the look, CHASE_UP 4 up),
+## voxels, for camera `c`'s asked look (the drone's).
 func boom(c: Dictionary) -> float:
-	return (look(c) * -12.0 + Vector3(0.0, 3.2, 0.0)).length()
+	return (look(c) * -16.0 + Vector3(0.0, 4.0, 0.0)).length()
 
 
 ## Frames the drawn eye was found inside the terrain's clearance while `code` was held for
