@@ -85,6 +85,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
 - **Fruit needs a pollinator.** Lanternberries set fruit only where a bellwing visited. The chain is lanternjaw →
   bellwing → berries → seedporter → seed spread.
 - **The bloomcrown's nectar** is cut to a quarter. Its fruit, the "swelling heart", feeds seedporters and colonists.
+- **Ripe fruit falls in days** (Wrysk 2026-12-11, card 20261211-awd8e): a bloomcrown's fruit hangs about three world
+  days, not most of a year, so crowns show a fraction of the old crop and little carries into a dry season. The
+  year's fruit is unchanged: smaller crops come more often. Fruit is also set only while the plant's root water is
+  above half (FRUIT-RAIN), so it thins as the rain does.
 - **Vine flowers grow in clusters.**
 
 ## Glassfilm
