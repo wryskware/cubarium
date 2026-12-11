@@ -2090,6 +2090,24 @@ pub struct FineRig {
     /// one of them, picked by its id (`cubarium::voxel::fine::stand_in`). Empty: every body
     /// draws `dir`.
     pub bodies: Vec<std::path::PathBuf>,
+    /// SKEWGAZE-GLIDE (Wrysk 2026-12-11: "add a glide when it coasts or comes down"): the clip
+    /// a body in the air plays, looped, while it glides (`cubarium_gpu::fine_pose::PoseClips::
+    /// glide`): sinking at `glide_sink_m_s` or more, or level (climbing under
+    /// `glide_climb_m_s`) at a drawn ground speed of `glide_min_bl_s` rig lengths a second or
+    /// more, a level glide lasting `glide_level_s` and then `glide_burst_s` of beats before it
+    /// may glide again (0: never level). Each line is left below 0.8 of it. Empty, or a clip
+    /// the rig lacks: not used (it beats in the air the whole time).
+    pub glide_clip: String,
+    /// Metres a second of drawn sink from which it glides.
+    pub glide_sink_m_s: f64,
+    /// Metres a second of drawn climb from which it beats.
+    pub glide_climb_m_s: f64,
+    /// Rig lengths a second of drawn ground speed from which it glides level.
+    pub glide_min_bl_s: f64,
+    /// Seconds a level glide lasts before a burst of beats (0: it never glides level).
+    pub glide_level_s: f64,
+    /// Seconds of that burst.
+    pub glide_burst_s: f64,
 }
 
 /// VH-AGES: one age stage of a species' rig (`[[render.fine.rigs.<lineage>.age_stages]]`): a
@@ -2164,6 +2182,12 @@ impl Default for FineRig {
             landed_s: 4.0,
             perched_dir: std::path::PathBuf::new(),
             bodies: Vec::new(),
+            glide_clip: String::new(),
+            glide_sink_m_s: 0.5,
+            glide_climb_m_s: 0.5,
+            glide_min_bl_s: 4.0,
+            glide_level_s: 0.0,
+            glide_burst_s: 0.5,
         }
     }
 }
@@ -2261,6 +2285,14 @@ impl FineRig {
     ///   perched or at the nest; taking off plays `perch` backward.
     /// - **Perched mesh**: from touchdown (the landing's end) until it starts to take off it
     ///   draws `perched/`, the folded sculpt with its grasping toes.
+    /// - **Glide** (SKEWGAZE-GLIDE, Wrysk 2026-12-11, card 20261210-3tdmy): `glide`, wings held
+    ///   out, coming down or cruising level; it beats climbing, hovering or flying slowly. The
+    ///   lines from the sim's flight (`cubarium_voxel_fauna`: cruise 12 body lengths a second of
+    ///   its 0.25 m body, 3 m/s; vertical pace `lift_speed_fraction` 0.5 of cruise, 1.5 m/s at
+    ///   full lift): it glides sinking at 0.3 of the full lift's pace (0.45 m/s) and beats
+    ///   climbing at the same; level, it glides from 0.6 of cruise (1.8 m/s, 6.6 lengths a
+    ///   second of the 0.273 m rig) for 1.2 s, then beats for 0.6 s (four or five beats of
+    ///   0.133 s).
     pub fn skewgaze() -> FineRig {
         FineRig {
             dir: "assets/fine-rigs/skewgaze".into(),
@@ -2276,6 +2308,12 @@ impl FineRig {
             landed_clip: "idle".into(),
             landed_s: 4.0,
             perched_dir: "assets/fine-rigs/skewgaze/perched".into(),
+            glide_clip: "glide".into(),
+            glide_sink_m_s: 0.3 * 1.5,
+            glide_climb_m_s: 0.3 * 1.5,
+            glide_min_bl_s: 6.6,
+            glide_level_s: 1.2,
+            glide_burst_s: 0.6,
             ..FineRig::default()
         }
     }
@@ -2437,6 +2475,11 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.age_stages.*.from", "share of lifespan", Range::fraction(), "a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it)"),
         Row::new("render.fine.rigs.*.land_s", "s", Range::positive(), "a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off"),
         Row::new("render.fine.rigs.*.landed_s", "s", Range::positive(), "a species' rig: one loop of its landed clip"),
+        Row::new("render.fine.rigs.*.glide_sink_m_s", "m/s", Range::positive(), "a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.glide_climb_m_s", "m/s", Range::positive(), "a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.glide_min_bl_s", "rig lengths/s", Range::positive(), "a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it)"),
+        Row::new("render.fine.rigs.*.glide_level_s", "s", Range::nonneg(), "a species' rig: a level glide lasts this before a burst of beats (0: it never glides level)"),
+        Row::new("render.fine.rigs.*.glide_burst_s", "s", Range::positive(), "a species' rig: the burst of beats that breaks a level glide"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
