@@ -1652,6 +1652,17 @@ impl Climate {
         self.dry_season_cycle(day, seed, tick).is_some_and(|c| c.in_dry)
     }
 
+    /// **The dry season's air target** (DRY-AIR, [`Climate::dry_season_rh`]): the share of what
+    /// the air holds at the season's mean temperature that the Core's draw leaves the sky's vapour
+    /// at the dry season's `level` ([`Climate::dry_season_level`]): 1 (no draw) at level 0,
+    /// `dry_season_rh` at level 1. 1 when `dry_season_rh` is 1 or more (off).
+    pub fn dry_air_target(&self, level: f64) -> f64 {
+        if !(self.dry_season_rh < 1.0) {
+            return 1.0;
+        }
+        1.0 - level.clamp(0.0, 1.0) * (1.0 - self.dry_season_rh.max(0.0))
+    }
+
     /// **How far into the dry season the weather is**, 0 (the wet season's heart) to 1 (inside
     /// a dry season): eased up with a smoothstep over the `dry_season_lead_days` before each
     /// dry season starts and back down over the `dry_season_lag_days` after it ends, on the
@@ -2627,18 +2638,24 @@ fn spell_above_m3(w: &World, c: &Climate) -> f64 {
     w.atmosphere_m3 + w.cloud_m3 - c.spell_floor_m * cap
 }
 
-/// Whether a dry season has taken the sky under [`Climate::spell_floor_m`]: the Core's draw
-/// holds its air desert-dry ([`Climate::dry_season_rh`], [`crate::water::core_draw`]), so a
-/// running spell has nothing left to rain until the season eases out, and ends rather than hold
-/// its overcast over dry ground for the rest of its length. In the wet season a sky at the floor
-/// rains what evaporation brings it ([`spell_rain`]) and the spell runs on. A spell's own rain
-/// stops at the floor, so the margin under it covers rounding only.
+/// Whether a dry season has taken the sky under [`Climate::spell_floor_m`]: the Core's draw holds
+/// its air under the floor ([`Climate::dry_air_target`] below it, [`crate::water::core_draw`]),
+/// so a running spell has nothing left to rain until the season eases out, and ends rather than
+/// hold its overcast over dry ground for the rest of its length. While the target is still over
+/// the floor (the wet season, early in the lead) a sky at the floor rains what evaporation brings
+/// it ([`spell_rain`]) and the spell runs on: the season's warmth raises the floor's basis over
+/// the lead, so a sky a spell has rained to the floor sits a hair under it then, and only the
+/// target says the draw holds it there. The margin covers rounding.
 fn dry_season_took_the_sky(w: &World, c: &Climate, tick: u64) -> bool {
+    let level = c.dry_season_level(&w.config.day, w.config.seed, tick);
+    if !(level > 0.0 && c.dry_air_target(level) < c.spell_floor_m) {
+        return false;
+    }
     let cap = w.config.climate.capacity_m3(
         w.ledger.expected_total(),
         w.config.climate.temperature_c + w.weather.season_c,
     );
-    spell_above_m3(w, c) < -1e-9 * c.spell_floor_m * cap && c.dry_season_level(&w.config.day, w.config.seed, tick) > 0.0
+    spell_above_m3(w, c) < -1e-9 * c.spell_floor_m * cap
 }
 
 /// Start `plan` now.

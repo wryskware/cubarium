@@ -280,47 +280,50 @@ fn a_spell_running_through_the_lead_ends_once_the_draw_takes_the_sky_and_the_hea
     }
 }
 
-/// **The level, not the sky alone, ends a spell; and it does so on the first dry tick.** A sky
-/// under the floor (0.9 of it, set by hand) through the last game hours of the wet season: a
-/// rainy day and a storm front in its hard rain run on under their overcast while the level is
-/// 0, and end on the step of the first tick whose level is above 0, the storm inside its hard
-/// rain. (Rejects a gate on the sky alone, on the `dry_season` switch, on the heart only, or
-/// one tick off.)
+/// **The draw's target, not the sky alone, ends a spell; and it does so on the first tick the
+/// target is under the floor.** A sky under the floor (0.9 of it, set by hand) through the last
+/// game hours before the draw's target crosses the floor, partway through the lead: a rainy day
+/// and a storm front in its hard rain run on under their overcast while the level is above 0 but
+/// the target over the floor, and end on the step of the first tick whose target is under it, the
+/// storm inside its hard rain. (Rejects a gate on the sky alone, on the level alone, on the
+/// `dry_season` switch, on the heart only, or one tick off.) Restated by the parent after this
+/// pass found the level-alone rule ending spells early in the lead.
 #[test]
-fn a_spell_over_a_sky_under_the_floor_runs_through_the_wet_season_and_ends_on_the_first_dry_tick() {
+fn a_spell_over_a_sky_under_the_floor_runs_until_the_draws_target_is_under_it_and_ends_on_that_tick() {
     let c = climate(false);
     let probe = world(c, 0, 0.0);
-    let first_dry = (0..DAY).find(|&t| level(&c, &probe, t) > 0.0).expect("a dry season on day 0.5");
-    assert!(first_dry > DAY / 4 && level(&c, &probe, first_dry - 1) == 0.0, "fixture: wet until {first_dry}");
+    let first_under = (0..DAY).find(|&t| target_share(&c, &probe, t) < FLOOR).expect("the target crosses the floor in the lead");
+    assert!(first_under > DAY / 2 && target_share(&c, &probe, first_under - 1) >= FLOOR, "fixture: target over the floor until {first_under}");
+    assert!(level(&c, &probe, first_under - 3 * HOUR / 2) > 0.0, "fixture: the spell starts inside the lead");
     let rainy = SpellPlan { kind: SpellKind::RainyDay, mode: RainMode::Shower, build_h: 0.0, rain_h: 12.0, clear_h: 0.0 };
     let storm = SpellPlan { kind: SpellKind::StormFront, mode: RainMode::Downpour, build_h: 1.0, rain_h: 1.0, clear_h: 1.0 };
     for plan in [rainy, storm] {
         let what = format!("{:?}", plan.kind);
-        let mut w = world(c, first_dry - 3 * HOUR / 2 - 1, FLOOR * 0.9);
+        let mut w = world(c, first_under - 3 * HOUR / 2 - 1, FLOOR * 0.9);
         w.step_with(1);
         start_spell(&mut w, &c, plan);
         let spell = *w.weather().spell();
-        assert!(spell.end_tick > first_dry + 1, "{what}: fixture: drawn past the first dry tick");
+        assert!(spell.end_tick > first_under + 1, "{what}: fixture: drawn past the crossing");
         if plan.kind == SpellKind::StormFront {
-            assert!(spell.hard_from < first_dry && first_dry < spell.hard_to, "{what}: fixture: hard rain at the first dry tick");
+            assert!(spell.hard_from < first_under && first_under < spell.hard_to, "{what}: fixture: hard rain at the crossing");
         }
-        while w.tick < first_dry {
+        while w.tick < first_under {
             let t = w.tick;
             w.step_with(1);
             assert!(sky_fraction(&w) < FLOOR, "{what}: fixture: the sky stays under the floor");
-            assert!(spell_running(&w), "{what}: the wet season's spell ended at tick {t}");
+            assert!(spell_running(&w), "{what}: the spell ended at tick {t}, with the target over the floor");
             assert_eq!(w.weather().spell().kind, plan.kind);
             let cover = f64::from(w.view().weather.cloud_cover);
             let want = spell.overcast(&c, w.tick);
             assert!(cover >= want - 1e-6, "{what}: the spell keeps its overcast: {cover} under {want} at tick {t}");
         }
-        assert!(w.weather().spell().overcast(&c, w.tick) > 0.9, "{what}: fixture: under full overcast at the first dry tick");
+        assert!(w.weather().spell().overcast(&c, w.tick) > 0.9, "{what}: fixture: under full overcast at the crossing");
         w.step_with(1);
-        assert!(w.weather.event.is_none(), "{what}: still running after the first dry tick");
+        assert!(w.weather.event.is_none(), "{what}: still running after the target crossed the floor");
         let last = *w.weather().last_finished().expect("finished");
-        assert_eq!((last.cause, last.end_tick), (Cause::Spell, first_dry), "{what}: ends on the first dry tick");
+        assert_eq!((last.cause, last.end_tick), (Cause::Spell, first_under), "{what}: ends on the tick the target crossed the floor");
         let fair = *w.weather().spell();
-        assert_eq!((fair.kind, fair.start_tick), (SpellKind::Fair, first_dry), "{what}: a fair stretch begins there");
+        assert_eq!((fair.kind, fair.start_tick), (SpellKind::Fair, first_under), "{what}: a fair stretch begins there");
         assert_eq!(w.weather().mode(), RainMode::Clear, "{what}");
         books_close(&w, &what);
     }

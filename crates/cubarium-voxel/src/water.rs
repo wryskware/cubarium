@@ -3370,7 +3370,7 @@ pub fn core_draw(w: &mut World) {
     if !(level > 0.0) {
         return;
     }
-    let target_rh = 1.0 - level.min(1.0) * (1.0 - cl.dry_season_rh.max(0.0));
+    let target_rh = cl.dry_air_target(level);
     let cap = cl.capacity_m3(w.ledger.expected_total(), cl.temperature_c + w.weather.season_c);
     let excess = w.atmosphere_m3 - target_rh * cap;
     if !(excess > 0.0) {
