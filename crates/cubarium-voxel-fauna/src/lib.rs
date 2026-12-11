@@ -288,6 +288,8 @@ mod skewgaze_glean_indep_tests;
 #[cfg(test)]
 mod skewgaze_fill_tests;
 #[cfg(test)]
+mod skewgaze_fill_indep_tests;
+#[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
 mod bellwing_decline_indep_tests;
