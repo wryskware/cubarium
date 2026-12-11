@@ -884,7 +884,9 @@ pub struct Climate {
     /// multiplier ([`Climate::rain_scale`]: the season and the day-scale trend) as it changes, so
     /// a dry season brings long fair stretches and few rainy days, and the rain's return ends
     /// one soon after; in the wet season a fuller sky runs it out faster
-    /// ([`Climate::spell_full_m`]). Between spells the shower's own hazard still draws a
+    /// ([`Climate::spell_full_m`]). A running spell ends early once a dry season has taken the
+    /// sky under `spell_floor_m` (the Core's draw, [`Climate::dry_season_rh`]): it has nothing
+    /// left to rain until the season eases out, so it does not hold its overcast over dry ground. Between spells the shower's own hazard still draws a
     /// brief convective shower; the downpour's natural draw is the storm front's now. Every draw
     /// is uniform in its range. A game hour is a 24th of [`DayClock::day_s`] (30 s on the
     /// 12-minute day), not scaled by the weather speed. `spells = false`: WEATHER-TIMING's
@@ -1648,6 +1650,17 @@ impl Climate {
     /// `seed`. World days count [`DayClock::day_s`] from tick 0.
     pub fn in_dry_season(&self, day: &DayClock, seed: u64, tick: u64) -> bool {
         self.dry_season_cycle(day, seed, tick).is_some_and(|c| c.in_dry)
+    }
+
+    /// **The dry season's air target** (DRY-AIR, [`Climate::dry_season_rh`]): the share of what
+    /// the air holds at the season's mean temperature that the Core's draw leaves the sky's vapour
+    /// at the dry season's `level` ([`Climate::dry_season_level`]): 1 (no draw) at level 0,
+    /// `dry_season_rh` at level 1. 1 when `dry_season_rh` is 1 or more (off).
+    pub fn dry_air_target(&self, level: f64) -> f64 {
+        if !(self.dry_season_rh < 1.0) {
+            return 1.0;
+        }
+        1.0 - level.clamp(0.0, 1.0) * (1.0 - self.dry_season_rh.max(0.0))
     }
 
     /// **How far into the dry season the weather is**, 0 (the wet season's heart) to 1 (inside
@@ -2481,7 +2494,7 @@ fn spell_machine(w: &mut World, c: &Climate, rh: f64, a: f64, f: f64, draw_ticks
     }
     match w.weather.event {
         Some(e) if e.cause == Cause::Spell => {
-            if tick >= w.weather.spell.end_tick {
+            if tick >= w.weather.spell.end_tick || dry_season_took_the_sky(w, c, tick) {
                 end(w, c, tick);
             }
             return;
@@ -2623,6 +2636,26 @@ fn spell_above_m3(w: &World, c: &Climate) -> f64 {
         w.config.climate.temperature_c + w.weather.season_c,
     );
     w.atmosphere_m3 + w.cloud_m3 - c.spell_floor_m * cap
+}
+
+/// Whether a dry season has taken the sky under [`Climate::spell_floor_m`]: the Core's draw holds
+/// its air under the floor ([`Climate::dry_air_target`] below it, [`crate::water::core_draw`]),
+/// so a running spell has nothing left to rain until the season eases out, and ends rather than
+/// hold its overcast over dry ground for the rest of its length. While the target is still over
+/// the floor (the wet season, early in the lead) a sky at the floor rains what evaporation brings
+/// it ([`spell_rain`]) and the spell runs on: the season's warmth raises the floor's basis over
+/// the lead, so a sky a spell has rained to the floor sits a hair under it then, and only the
+/// target says the draw holds it there. The margin covers rounding.
+fn dry_season_took_the_sky(w: &World, c: &Climate, tick: u64) -> bool {
+    let level = c.dry_season_level(&w.config.day, w.config.seed, tick);
+    if !(level > 0.0 && c.dry_air_target(level) < c.spell_floor_m) {
+        return false;
+    }
+    let cap = w.config.climate.capacity_m3(
+        w.ledger.expected_total(),
+        w.config.climate.temperature_c + w.weather.season_c,
+    );
+    spell_above_m3(w, c) < -1e-9 * c.spell_floor_m * cap
 }
 
 /// Start `plan` now.
@@ -3191,3 +3224,7 @@ mod rain_spells_tests;
 #[cfg(test)]
 #[path = "rain_spells_indep_tests.rs"]
 mod rain_spells_indep_tests;
+
+#[cfg(test)]
+#[path = "spell_dry_end_indep_tests.rs"]
+mod spell_dry_end_indep_tests;
