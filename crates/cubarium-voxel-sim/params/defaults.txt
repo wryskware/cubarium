@@ -10085,7 +10085,7 @@ render.fine.rigs.littershredder.walk_rate	0.28
 render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
 render.fine.rigs.skewgaze.howl_loops	1
-render.fine.rigs.skewgaze.land_s	0.4
+render.fine.rigs.skewgaze.land_s	0.2833333333333333
 render.fine.rigs.skewgaze.landed_s	4.0
 render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0

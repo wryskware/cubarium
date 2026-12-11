@@ -1499,6 +1499,7 @@ fn flyer_motion_in(
     let (mut motor_paid, mut motor_body) = (0.0, 0.0);
     if !falling {
         let factor = flight.hover_factor + (flight.flight_factor - flight.hover_factor) * forward;
+        // Both rates are metres per game second.
         let shower = if flight.shower_rain_reference_m_per_s > 0.0 {
             1.0 + sky.rain_m_per_s / flight.shower_rain_reference_m_per_s
         } else {

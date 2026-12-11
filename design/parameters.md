@@ -2620,12 +2620,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.littershredder.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.littershredder.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.littershredder.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.littershredder.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.littershredder.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.littershredder.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.littershredder.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.littershredder.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.littershredder.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.littershredder.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.littershredder.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.littershredder.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.littershredder.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.littershredder.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -3235,12 +3235,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.frondgrazer.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.frondgrazer.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.frondgrazer.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.frondgrazer.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.frondgrazer.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.frondgrazer.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.frondgrazer.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.frondgrazer.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.frondgrazer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.frondgrazer.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.frondgrazer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.frondgrazer.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.frondgrazer.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.frondgrazer.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -3850,12 +3850,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.lanternjaw.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.lanternjaw.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.lanternjaw.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.lanternjaw.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.lanternjaw.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.lanternjaw.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.lanternjaw.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.lanternjaw.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.lanternjaw.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.lanternjaw.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.lanternjaw.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.lanternjaw.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.lanternjaw.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.lanternjaw.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -4465,12 +4465,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.capgnawer.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.capgnawer.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.capgnawer.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.capgnawer.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.capgnawer.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.capgnawer.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.capgnawer.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.capgnawer.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.capgnawer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.capgnawer.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.capgnawer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.capgnawer.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.capgnawer.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.capgnawer.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -5080,12 +5080,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.loftstrider.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.loftstrider.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.loftstrider.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.loftstrider.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.loftstrider.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.loftstrider.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.loftstrider.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.loftstrider.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.loftstrider.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.loftstrider.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.loftstrider.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.loftstrider.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.loftstrider.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.loftstrider.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -5695,12 +5695,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.ripple-snail.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.ripple-snail.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.ripple-snail.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.ripple-snail.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.ripple-snail.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.ripple-snail.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.ripple-snail.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.ripple-snail.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.ripple-snail.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.ripple-snail.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.ripple-snail.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.ripple-snail.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.ripple-snail.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.ripple-snail.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -6310,12 +6310,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.bellwing.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.bellwing.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.bellwing.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.bellwing.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.bellwing.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.bellwing.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.bellwing.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.bellwing.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.bellwing.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.bellwing.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.bellwing.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.bellwing.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.bellwing.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.bellwing.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -6925,12 +6925,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.seedporter.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.seedporter.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.seedporter.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.seedporter.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.seedporter.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.seedporter.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.seedporter.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.seedporter.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.seedporter.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.seedporter.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.seedporter.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.seedporter.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.seedporter.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.seedporter.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -7540,12 +7540,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.chorister.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.chorister.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.chorister.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.chorister.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.chorister.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.chorister.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.chorister.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.chorister.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.chorister.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.chorister.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.chorister.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.chorister.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.chorister.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.chorister.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -8155,12 +8155,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.colony.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.colony.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.colony.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.colony.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.colony.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.colony.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.colony.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.colony.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.colony.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.colony.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.colony.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.colony.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.colony.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.colony.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -8770,12 +8770,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.colonist.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.colonist.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.colonist.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.colonist.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.colonist.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.colonist.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.colonist.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.colonist.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.colonist.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.colonist.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.colonist.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.colonist.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.colonist.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.colonist.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -9385,12 +9385,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.rimling.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.rimling.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.rimling.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.rimling.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.rimling.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.rimling.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.rimling.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.rimling.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.rimling.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.rimling.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.rimling.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.rimling.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.rimling.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.rimling.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -10000,12 +10000,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.skewgaze.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.skewgaze.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.skewgaze.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.skewgaze.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.skewgaze.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.skewgaze.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.skewgaze.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.skewgaze.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.skewgaze.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.skewgaze.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.skewgaze.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.skewgaze.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.skewgaze.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.skewgaze.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -10596,7 +10596,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.rimling.egg_step_s` | 10.0 | s | (0, inf) | 1–60 log | - | placeholder | RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s) |
 | `fauna.rimling.egg_cohorts_max` | 4 | cohorts | [0, inf) |  | - | placeholder | RS-SEAMS: egg cohorts one soil face holds at most (plan: 4) |
 | `fauna.rimling.pod_age_bins` | 4 | bins | [0, inf) |  | - | placeholder | RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young) |
-| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology) |
+| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the pods' grid the hunters query (a compute bound, not ecology) |
 | `fauna.rimling.cruise_m_s` | 1.2 | m/s | (0, inf) | 0.3–4 log | - | placeholder | RS-RIMLING: a flying pod's speed (a small insect's flight) |
 | `fauna.rimling.cruise_height_m` | 0.8 | m | [0, inf) | 0.2–3 | - | placeholder | RS-RIMLING: the height a flying pod cruises at over the ground under it |
 | `fauna.rimling.band_min_m` | 0.15 | m | [0, inf) |  | - | placeholder | RS-RIMLING: a flying pod never flies lower than this over the ground |
@@ -10932,7 +10932,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.rigs.skewgaze.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
-| `render.fine.rigs.skewgaze.land_s` | 0.4 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
+| `render.fine.rigs.skewgaze.land_s` | 0.2833333333333333 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.skewgaze.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
 | `render.fine.rigs.skewgaze.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.skewgaze.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
