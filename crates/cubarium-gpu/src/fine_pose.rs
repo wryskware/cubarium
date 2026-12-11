@@ -1715,3 +1715,8 @@ mod clips_indep_tests;
 #[cfg(test)]
 #[path = "fine_pose_glide_tests.rs"]
 mod glide_tests;
+
+/// GLIDE-TESTS: SKEWGAZE-GLIDE's glide in the air against its requirement (independent pass).
+#[cfg(test)]
+#[path = "fine_pose_glide_indep_tests.rs"]
+mod glide_indep_tests;

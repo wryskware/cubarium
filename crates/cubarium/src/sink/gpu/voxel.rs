@@ -119,6 +119,11 @@ mod skewgaze_draw_tests;
 #[path = "skewgaze_draw_indep_tests.rs"]
 mod skewgaze_draw_indep_tests;
 
+/// GLIDE-TESTS: the skewgaze's glide through the app's fine pass (independent pass).
+#[cfg(test)]
+#[path = "skewgaze_glide_indep_tests.rs"]
+mod skewgaze_glide_indep_tests;
+
 /// TESTS-CLIPS: the call's edge, the leads' validation and the older entries (independent pass).
 #[cfg(test)]
 #[path = "veilhound_clips_indep_tests.rs"]
