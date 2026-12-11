@@ -3207,3 +3207,7 @@ mod rain_spells_tests;
 #[cfg(test)]
 #[path = "rain_spells_indep_tests.rs"]
 mod rain_spells_indep_tests;
+
+#[cfg(test)]
+#[path = "spell_dry_end_indep_tests.rs"]
+mod spell_dry_end_indep_tests;
