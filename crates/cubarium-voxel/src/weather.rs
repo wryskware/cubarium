@@ -884,7 +884,9 @@ pub struct Climate {
     /// multiplier ([`Climate::rain_scale`]: the season and the day-scale trend) as it changes, so
     /// a dry season brings long fair stretches and few rainy days, and the rain's return ends
     /// one soon after; in the wet season a fuller sky runs it out faster
-    /// ([`Climate::spell_full_m`]). Between spells the shower's own hazard still draws a
+    /// ([`Climate::spell_full_m`]). A running spell ends early once a dry season has taken the
+    /// sky under `spell_floor_m` (the Core's draw, [`Climate::dry_season_rh`]): it has nothing
+    /// left to rain until the season eases out, so it does not hold its overcast over dry ground. Between spells the shower's own hazard still draws a
     /// brief convective shower; the downpour's natural draw is the storm front's now. Every draw
     /// is uniform in its range. A game hour is a 24th of [`DayClock::day_s`] (30 s on the
     /// 12-minute day), not scaled by the weather speed. `spells = false`: WEATHER-TIMING's
@@ -2481,7 +2483,7 @@ fn spell_machine(w: &mut World, c: &Climate, rh: f64, a: f64, f: f64, draw_ticks
     }
     match w.weather.event {
         Some(e) if e.cause == Cause::Spell => {
-            if tick >= w.weather.spell.end_tick {
+            if tick >= w.weather.spell.end_tick || dry_season_took_the_sky(w, c, tick) {
                 end(w, c, tick);
             }
             return;
@@ -2623,6 +2625,20 @@ fn spell_above_m3(w: &World, c: &Climate) -> f64 {
         w.config.climate.temperature_c + w.weather.season_c,
     );
     w.atmosphere_m3 + w.cloud_m3 - c.spell_floor_m * cap
+}
+
+/// Whether a dry season has taken the sky under [`Climate::spell_floor_m`]: the Core's draw
+/// holds its air desert-dry ([`Climate::dry_season_rh`], [`crate::water::core_draw`]), so a
+/// running spell has nothing left to rain until the season eases out, and ends rather than hold
+/// its overcast over dry ground for the rest of its length. In the wet season a sky at the floor
+/// rains what evaporation brings it ([`spell_rain`]) and the spell runs on. A spell's own rain
+/// stops at the floor, so the margin under it covers rounding only.
+fn dry_season_took_the_sky(w: &World, c: &Climate, tick: u64) -> bool {
+    let cap = w.config.climate.capacity_m3(
+        w.ledger.expected_total(),
+        w.config.climate.temperature_c + w.weather.season_c,
+    );
+    spell_above_m3(w, c) < -1e-9 * c.spell_floor_m * cap && c.dry_season_level(&w.config.day, w.config.seed, tick) > 0.0
 }
 
 /// Start `plan` now.

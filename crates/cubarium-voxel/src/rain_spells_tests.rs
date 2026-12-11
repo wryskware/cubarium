@@ -460,3 +460,53 @@ fn a_fair_stretch_runs_out_sooner_as_the_sky_fills() {
     let now = w.weather.spell.end_tick - w.tick;
     assert!((now as f64 - left as f64 / 2.0).abs() <= 1.0, "{now} ticks left of {left}");
 }
+
+/// **A dry season that has taken the sky ends the running spell** (DRY-AIR: the Core's draw
+/// holds a dry season's air under the floor): a rainy day or a storm front with nothing left to
+/// rain ends on that step, and a fair stretch begins there, rather than hold its overcast over
+/// dry ground to its drawn end. The same sky in the wet season keeps the spell (it rains what
+/// evaporation brings it, under its overcast).
+#[test]
+fn a_dry_season_that_has_taken_the_sky_ends_the_running_spell() {
+    let mut c = spell_climate();
+    c.dry_season = true;
+    c.dry_season_phase_days = 1.0;
+    c.dry_season_every_days = 4.0;
+    c.dry_season_len_days = 2.0;
+    c.dry_season_len_step_days = 0.0;
+    c.dry_season_wet_step_days = 0.0;
+    c.dry_season_jitter_days = 0.0;
+    c.dry_season_lead_days = 0.0;
+    c.dry_season_lag_days = 0.0;
+    let day = 24 * HOUR;
+    let (wet_tick, dry_tick) = (day / 2, 2 * day);
+    let rainy = SpellPlan { kind: SpellKind::RainyDay, mode: RainMode::Shower, build_h: 0.0, rain_h: 12.0, clear_h: 0.0 };
+    let storm = SpellPlan { kind: SpellKind::StormFront, mode: RainMode::Downpour, build_h: 1.0, rain_h: 1.0, clear_h: 1.0 };
+    for plan in [rainy, storm] {
+        for (at, dry) in [(wet_tick, false), (dry_tick, true)] {
+            let mut w = spell_world(c, 1.0, 1e-5);
+            w.tick = at;
+            w.step_with(1);
+            assert_eq!(c.dry_season_level(&w.config.day, w.config.seed, w.tick) > 0.0, dry);
+            // Under the floor at the season's warmth, as the draw leaves it.
+            let cl = &w.config.climate;
+            let cap = cl.capacity_m3(w.ledger.expected_total(), cl.temperature_c + w.weather.season_c);
+            w.atmosphere_m3 = 0.9 * c.spell_floor_m * cap;
+            start_spell(&mut w, &c, plan);
+            let started = w.tick;
+            w.step_with(1);
+            let s = w.weather().spell();
+            if dry {
+                assert_eq!(s.kind, SpellKind::Fair, "{:?} in the dry season ends", plan.kind);
+                assert!(s.start_tick >= started && s.start_tick <= w.tick, "a fair stretch begins where it ended");
+                assert!(w.weather.event.is_none());
+                assert_eq!(w.weather().mode(), RainMode::Clear);
+                let cover = f64::from(w.view().weather.cloud_cover);
+                assert!(cover < c.spell_overcast - 0.1, "the overcast goes with it: cover {cover}");
+            } else {
+                assert_eq!(s.kind, plan.kind, "{:?} in the wet season runs on", plan.kind);
+                assert!(w.weather.event.is_some_and(|e| e.cause == Cause::Spell));
+            }
+        }
+    }
+}
