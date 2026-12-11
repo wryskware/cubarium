@@ -75,6 +75,8 @@ fn main() {
     let caught0 = sim.fauna().view().ledger.rimling.adults_caught;
     let ticks = (seconds * TICK_HZ as f64).round() as u64;
     let mut prev_target: std::collections::BTreeMap<u64, (u64, f64)> = Default::default();
+    // SKEWGAZE-GLEAN: catches per bird (a new catch tick seen at a sample; at most one per cooldown).
+    let mut catches: std::collections::BTreeMap<u64, (Option<u64>, u32)> = Default::default();
     for k in 0..ticks {
         sim.step();
         if k % every != 0 {
@@ -120,6 +122,22 @@ fn main() {
                 format!("pod {} {} n{} d3 {:.2} plane {:.2} dy {:+.2} closing {closing}", b.3, if b.4 { "fly" } else { "set" }, b.5, b.0, b.1, b.2)
             });
             let bm = fauna.config().founder(sg).core.body_min;
+            let e = catches.entry(a.id).or_insert((a.nesting.catch_tick, 0));
+            if a.nesting.catch_tick != e.0 {
+                *e = (a.nesting.catch_tick, e.1 + 1);
+            }
+            let gut = fauna.config().founder(sg).gut;
+            let pools: Vec<String> = cubarium_voxel_fauna::Food::ALL
+                .iter()
+                .filter(|f| a.stomach.pools[f.index()].organic > 0.0)
+                .map(|f| format!("{f:?}:{:.5}", a.stomach.pools[f.index()].organic))
+                .collect();
+            println!(
+                "  stomach={:.5}/{:.5} (K) {pools:?} glean={:?}",
+                a.stomach.organic(),
+                gut.capacity(a.body),
+                a.nesting.glean,
+            );
             println!(
                 "  rain_mm_h={:.1} held={:?} lift={:.2} rain_grounded={} emergency={} fuel={:.5} body_min={bm:.4} perch={:?}",
                 f64::from(wv.weather.rain_m_per_s) * 3.6e6,
@@ -149,6 +167,9 @@ fn main() {
                 a.nesting.bill.is_some(),
             );
         }
+    }
+    for (id, (_, n)) in &catches {
+        eprintln!("bird {id}: {n} catches");
     }
     let c1 = sim.fauna().view().ledger.rimling.adults_caught;
     eprintln!(
