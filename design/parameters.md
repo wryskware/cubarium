@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (838 rows)
+**`world.*`** (840 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -137,6 +137,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_season_warm_min` | 6.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
 | `world.climate.dry_soil_evaporation_m_per_s` | 0.00006944444444444444 | m of water/s over a column (0.05/720 = 50 mm a 12-min world day) | [0, inf) | 0–0.0001388888888888889 | C | ECO-REBALANCE working default | the dry season's sun dries exposed topsoil: a dry-surfaced column's soil gives this times the dry season's level, the air's demand and the near sun's heat, out of the water above the wilting point in its upper dry_soil_evaporation_depth_m, into the air (0: off) |
 | `world.climate.dry_soil_evaporation_depth_m` | 0.5 | m (whole rows) | [0, inf) | 0.125–1 | C | ECO-REBALANCE working default | the dry season's soil evaporation draws from the surface soil run's rows within this depth; a column whose water table reaches into it keeps its water |
+| `world.climate.dry_season_rh` | 0.2 | RH at the season's mean temperature | [0, 1] | 0.1–0.5 | C | Wrysk 2026-12-11, card 20261211-rv2zb (about 20 %, Arizona) | the dry season's air: the Core draws the sky's vapour above 1 - level x (1 - this) of what the air holds at the season's mean temperature into its reservoir (desert air, no clouds or showers in the season's heart; 1: off) |
+| `world.climate.dry_air_draw_s` | 10.0 | s of sim time | [0, inf) | 2–30 | C | ECO-REBALANCE working default | the dry season's draw: the vapour over the target relaxes to it over this (0: at once); well under a game hour, so the sky follows the drying land |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |

@@ -587,6 +587,7 @@ impl Sim {
                 sys_dry_soil.run_if(slow_water_due),
                 sys_drain.run_if(slow_water_due),
                 sys_water_table.run_if(slow_water_due),
+                sys_core_draw.run_if(water_due),
                 sys_spring.run_if(water_due),
                 sys_outlet.run_if(water_due),
             )
@@ -1309,6 +1310,12 @@ fn sys_exchange(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<
 fn sys_dry_soil(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
     let n = w.0.slow_water_steps();
     water::dry_soil(&mut w.0, water_threads(&config, pool.as_deref()), n);
+}
+
+/// The Core's draw on the dry season's sky, every water step before the spring
+/// ([`water::core_draw`], as `water::slow_phases` orders it).
+fn sys_core_draw(mut w: ResMut<VoxelWorld>) {
+    water::core_draw(&mut w.0);
 }
 
 fn sys_drain(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {

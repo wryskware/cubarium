@@ -780,10 +780,11 @@ pub fn step(world: &mut World, threads: usize) {
 }
 
 /// The phases after the substeps, on a water step: the dry season's soil evaporation
-/// ([`dry_soil`]), drainage and the water table, the spring, then the outlet. The spring and
-/// outlet run every water step; the soil evaporation, drainage and the table and lake floor
-/// seepage only on the slow water clock, each run covering [`World::slow_water_steps`] steps'
-/// time. With `slow_water_every` 1 this is exactly `dry_soil`, `drain`, `water_table`,
+/// ([`dry_soil`]), drainage and the water table, the Core's draw on the dry season's sky
+/// ([`core_draw`]), the spring, then the outlet. The draw, the spring and the outlet run every
+/// water step; the soil evaporation, drainage and the table and lake floor seepage only on the
+/// slow water clock, each run covering [`World::slow_water_steps`] steps' time. With
+/// `slow_water_every` 1 this is exactly `dry_soil`, `drain`, `water_table`, `core_draw`,
 /// `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
 /// too, so the two keep one order.
 pub fn slow_phases(world: &mut World, threads: usize) {
@@ -793,6 +794,7 @@ pub fn slow_phases(world: &mut World, threads: usize) {
         drain_over(world, threads, n);
         water_table_over(world, threads, n);
     }
+    core_draw(world);
     spring(world);
     // The sill can be re-fed between water steps. Batching its withdrawals would cap
     // export at one cell per slow period, regardless of the configured weir rate.
@@ -3329,6 +3331,60 @@ pub fn dry_soil(w: &mut World, threads: usize, steps: u32) {
         w.ledger.soil_evaporation_out += total;
         release(w, total);
     }
+}
+
+/// **The dry season's air is desert-dry; the Core takes the excess** (ECO-REBALANCE DRY-AIR,
+/// Wrysk 2026-12-11, card 20261211-rv2zb): over one water step, the vapour above the target
+///
+/// ```text
+/// target = (1 − level · (1 − dry_season_rh)) · C(temperature_c + season_c)
+/// ```
+///
+/// goes `1 − e^(−dt / dry_air_draw_s)` of the way into the Core's reservoir
+/// ([`World::reservoir_m3`]), `level` the dry season's ([`crate::weather::Climate::dry_season_level`]:
+/// 0 in the wet season, so nothing moves; easing in over the lead and out over the lag) and `C`
+/// what the air holds at the season's mean temperature ([`World::moisture`]'s basis, so the draw
+/// follows the store, not the hour's warmth: a draw on the hour's capacity would take vapour
+/// every night and give none back by day). So no cloud forms and no shower falls in the heart
+/// of a dry season however much the drying land gives the air, and the wet season's pump returns
+/// the water through the spring and the streams ([`core_pump`]'s surge over the set point and
+/// the drawdown's return). The cloud store is not drawn: in air this dry it burns off into
+/// vapour ([`crate::weather::Climate::cloud_evaporate_min`]) and this takes that.
+///
+/// Only under the closed budget and with a Core that pumps the reservoir out (the Core on, the
+/// stream fed from the aquifer, a spring cell): otherwise the water would have no way back.
+/// `dry_season_rh` 1 or more is off.
+/// Booked as [`crate::Ledger::core_drawn`] and `atmosphere_out`, so the sky's and the
+/// in-world books close term for term. Scalars only: the same under either water backend.
+pub fn core_draw(w: &mut World) {
+    let c = &w.config;
+    if !(c.closed_water_budget && c.core.enabled && c.reentry_from_aquifer && w.spring_cell.is_some()) {
+        return;
+    }
+    let cl = &c.climate;
+    // 1 (or more) is off: the cloud stage's own saturation adjustment rules the sky.
+    if !(cl.dry_season_rh < 1.0) {
+        return;
+    }
+    let level = cl.dry_season_level(&c.day, c.seed, w.tick);
+    if !(level > 0.0) {
+        return;
+    }
+    let target_rh = 1.0 - level.min(1.0) * (1.0 - cl.dry_season_rh.max(0.0));
+    let cap = cl.capacity_m3(w.ledger.expected_total(), cl.temperature_c + w.weather.season_c);
+    let excess = w.atmosphere_m3 - target_rh * cap;
+    if !(excess > 0.0) {
+        return;
+    }
+    let share = if cl.dry_air_draw_s > 0.0 { 1.0 - (-w.water_dt() / cl.dry_air_draw_s).exp() } else { 1.0 };
+    let drawn = (excess * share).min(w.atmosphere_m3);
+    if !(drawn > 0.0) {
+        return;
+    }
+    w.atmosphere_m3 -= drawn;
+    w.reservoir_m3 += drawn;
+    w.ledger.atmosphere_out += drawn;
+    w.ledger.core_drawn += drawn;
 }
 
 /// [`drain`] of one run (local slot `r` of chunk column `j`, world column `col`): what the
@@ -8062,6 +8118,10 @@ mod dry_soil_tests;
 #[cfg(test)]
 #[path = "dry_soil_indep_tests.rs"]
 mod dry_soil_indep_tests;
+
+#[cfg(test)]
+#[path = "dry_air_tests.rs"]
+mod dry_air_tests;
 
 #[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]

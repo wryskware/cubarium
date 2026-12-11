@@ -617,14 +617,16 @@ fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_
     let three = load_water(f.map(), &meta, &dry).unwrap().expect("schema 3 loads");
     assert_eq!(three.ledger, w.ledger, "schema 3 round trip");
 
-    // Schema 2: the same content without the ledger's last field.
+    // Schema 2: the same content without the ledger's last two fields (DRY-SOIL's soil term and
+    // DRY-AIR's draw, both new in schema 3).
     let path = f.map().join("water.bin");
     let mut raw = zstd::decode_all(fs::read(&path).unwrap().as_slice()).unwrap();
     assert_eq!(raw[0], 3, "fixture: a schema-3 file");
     let tail = varint_len(w.tick());
-    let at = raw.len() - tail - 8;
-    assert_eq!(raw[at..at + 8], x.to_le_bytes(), "fixture: the soil term sits just before the tick");
-    raw.drain(at..at + 8);
+    let at = raw.len() - tail - 16;
+    assert_eq!(raw[at..at + 8], x.to_le_bytes(), "fixture: the soil term sits just before the draw");
+    assert_eq!(raw[at + 8..at + 16], w.ledger.core_drawn.to_le_bytes(), "fixture: the draw sits just before the tick");
+    raw.drain(at..at + 16);
     raw[0] = 2;
     let bytes = crate::savefile::compress(&raw);
     fs::write(&path, &bytes).unwrap();
@@ -633,7 +635,8 @@ fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_
     let mut back = load_water_why(f.map(), &meta, &dry).expect("a schema-2 water.bin loads").expect("and is used");
     let mut want = w.ledger.clone();
     want.soil_evaporation_out = 0.0;
-    assert_eq!(back.ledger, want, "schema 2's ledger reads field for field, the soil term at 0");
+    want.core_drawn = 0.0;
+    assert_eq!(back.ledger, want, "schema 2's ledger reads field for field, the soil term and the draw at 0");
     assert_eq!(back.view().free, w.view().free);
     assert_eq!(back.tick(), w.tick());
     assert!((back.view().water_residual() - w.view().water_residual()).abs() < 1e-12);

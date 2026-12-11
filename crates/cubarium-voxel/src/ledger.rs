@@ -81,11 +81,19 @@ pub struct Ledger {
     /// A save without it reads 0.
     #[serde(default)]
     pub soil_evaporation_out: f64,
+    /// **The Core's draw on the dry season's sky** (ECO-REBALANCE DRY-AIR,
+    /// [`crate::water::core_draw`]): vapour the Core took out of the atmosphere store into its
+    /// reservoir ([`crate::World::reservoir_m3`]) to hold the dry season's air desert-dry,
+    /// cubic metres. Out of the sky, so counted again in `atmosphere_out` (as `reentry_in` is);
+    /// into the in-world stores, so an inflow in [`Ledger::net_in`] and the reservoir's in
+    /// [`Ledger::expected_reservoir`]. A save without it reads 0.
+    #[serde(default)]
+    pub core_drawn: f64,
 }
 
 impl Ledger {
     pub fn net_in(&self) -> f64 {
-        self.rain_in + self.user_in + self.reentry_in
+        self.rain_in + self.user_in + self.reentry_in + self.core_drawn
             - self.evaporation_out
             - self.outlet_out
             - self.transpiration_out
@@ -124,8 +132,9 @@ impl Ledger {
         self.condensed - self.cloud_evaporated - self.cloud_rain
     }
 
-    /// What the Core's reservoir should hold: what seeped in less what the pump lifted.
+    /// What the Core's reservoir should hold: what seeped in and what it drew from the dry
+    /// season's sky, less what the pump lifted.
     pub fn expected_reservoir(&self) -> f64 {
-        self.core_seep - self.core_pumped
+        self.core_seep + self.core_drawn - self.core_pumped
     }
 }

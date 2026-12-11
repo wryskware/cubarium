@@ -26,7 +26,8 @@ pub const POPULATION_AROUND_CAPABILITY: &str = "population-around-v1";
 pub const WATER_BIN_ENCODING: &str = "postcard-zstd-water-v1";
 const WATER_BIN: &str = "water.bin";
 /// `water.bin`'s content schema ([`WaterState`]): 3 since DRY-SOIL added
-/// `Ledger::soil_evaporation_out`; 2 since RAIN-SPELLS added the spell machine's state to
+/// `Ledger::soil_evaporation_out` and DRY-AIR `Ledger::core_drawn` (one bump for both, on one
+/// branch); 2 since RAIN-SPELLS added the spell machine's state to
 /// `Weather`. Schema 2 wrote `Ledger` as it was before
 /// ([`crate::snapshot::v29::LedgerV29`]) and still reads ([`WaterStateV2`]); schema 1 wrote
 /// `Weather` as it was before that too ([`crate::snapshot::v29::WeatherV29`], [`WaterStateV1`]).
@@ -935,7 +936,7 @@ struct WaterStateV1 {
 }
 
 /// `water.bin` at schema 2, read back: [`WaterState`] with the ledger as it was written before
-/// DRY-SOIL's soil evaporation term (positional, so a field added to `Ledger` moves every byte
+/// DRY-SOIL's soil evaporation term and DRY-AIR's draw (positional, so a field added to `Ledger` moves every byte
 /// after it). Never written now.
 #[derive(Deserialize)]
 struct WaterStateV2 {

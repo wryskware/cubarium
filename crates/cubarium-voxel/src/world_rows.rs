@@ -416,6 +416,14 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(0.125, 1.0)
             .grade("C")
             .prov("ECO-REBALANCE working default"),
+        p("climate.dry_season_rh", "RH at the season's mean temperature", Range::fraction(), "the dry season's air: the Core draws the sky's vapour above 1 - level x (1 - this) of what the air holds at the season's mean temperature into its reservoir (desert air, no clouds or showers in the season's heart; 1: off)")
+            .search(0.1, 0.5)
+            .grade("C")
+            .prov("Wrysk 2026-12-11, card 20261211-rv2zb (about 20 %, Arizona)"),
+        p("climate.dry_air_draw_s", "s of sim time", nonneg, "the dry season's draw: the vapour over the target relaxes to it over this (0: at once); well under a game hour, so the sky follows the drying land")
+            .search(2.0, 30.0)
+            .grade("C")
+            .prov("ECO-REBALANCE working default"),
         p("climate.fog_form_rh", "RH", nonneg_inf, "fog forms at or above (visual only)").prov("visual"),
         p("climate.fog_clear_rh", "RH", nonneg_inf, "fog clears below (visual only)").prov("visual"),
         p("climate.fog_span_rh", "RH", nonneg_inf, "fog density span (visual only)").prov("visual"),

@@ -779,22 +779,36 @@ fn living(threads_seed: u64) -> World {
 /// every new flux actually ran** (a stage that did nothing would conserve too).
 #[test]
 fn the_books_close_over_a_season_end_with_every_new_flux_running() {
-    let mut w = living(1);
-    let total = w.view().total_water_m3();
-    for t in 0..8 * MIN {
-        w.step_with(1);
-        let v = w.view();
-        assert!(v.total_residual().abs() < 1e-10, "tick {t}: total residual {:e}", v.total_residual());
-        assert!(v.cloud_residual().abs() < 1e-10, "tick {t}: cloud residual {:e}", v.cloud_residual());
-        assert!(v.reservoir_residual().abs() < 1e-10, "tick {t}: reservoir residual {:e}", v.reservoir_residual());
-        assert!((v.total_water_m3() - total).abs() < 1e-10, "tick {t}: water {} against {total}", v.total_water_m3());
+    // DRY-AIR's draw on and off: on, it holds the season's sky dry, so its cloud never rains;
+    // off, the cloud stage runs its whole course.
+    for draw in [true, false] {
+        let mut w = living(1);
+        if !draw {
+            w.config.climate.dry_season_rh = 1.0;
+        }
+        let total = w.view().total_water_m3();
+        for t in 0..8 * MIN {
+            w.step_with(1);
+            let v = w.view();
+            assert!(v.total_residual().abs() < 1e-10, "draw {draw}, tick {t}: total residual {:e}", v.total_residual());
+            assert!(v.atmosphere_residual().abs() < 1e-10, "draw {draw}, tick {t}: sky residual {:e}", v.atmosphere_residual());
+            assert!(v.water_residual().abs() < 1e-10, "draw {draw}, tick {t}: in-world residual {:e}", v.water_residual());
+            assert!(v.cloud_residual().abs() < 1e-10, "draw {draw}, tick {t}: cloud residual {:e}", v.cloud_residual());
+            assert!(v.reservoir_residual().abs() < 1e-10, "draw {draw}, tick {t}: reservoir residual {:e}", v.reservoir_residual());
+            assert!((v.total_water_m3() - total).abs() < 1e-10, "draw {draw}, tick {t}: water {} against {total}", v.total_water_m3());
+        }
+        let l = w.view().ledger.clone();
+        assert!(l.condensed > 0.0, "draw {draw}: condensed");
+        assert!(l.cloud_evaporated > 0.0, "draw {draw}: burned off in the warm season");
+        if draw {
+            assert!(l.core_drawn > 0.0, "the Core drew on the season's sky");
+        } else {
+            assert!(l.cloud_rain > 0.0, "rained out");
+            assert_eq!(l.core_drawn, 0.0, "no draw with the target at 1");
+        }
+        assert!(l.core_seep > 30.0 * BASE, "draw {draw}: seeped");
+        assert!(l.core_pumped > 0.0, "draw {draw}: pumped after the season");
     }
-    let l = w.view().ledger.clone();
-    assert!(l.condensed > 0.0, "condensed");
-    assert!(l.cloud_evaporated > 0.0, "burned off in the warm season");
-    assert!(l.cloud_rain > 0.0, "rained out");
-    assert!(l.core_seep > 30.0 * BASE, "seeped");
-    assert!(l.core_pumped > 0.0, "pumped after the season");
 }
 
 /// **Serial = parallel across a season boundary**: one thread and four hold the same water in
@@ -829,6 +843,9 @@ fn one_thread_and_four_agree_across_the_season_end() {
 #[test]
 fn a_snapshot_round_trips_the_cloud_reservoir_and_season_state() {
     let mut w = living(5);
+    // DRY-AIR's draw clears a dry season's sky (its vapour to 0.2, so the cloud burns off and
+    // the Core takes it): off here, so there is cloud to carry.
+    w.config.climate.dry_season_rh = 1.0;
     for _ in 0..3 * MIN {
         w.step_with(1);
     }

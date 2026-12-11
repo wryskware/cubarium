@@ -10202,6 +10202,7 @@ world.climate.drizzle.rate_r0	0.1
 world.climate.drizzle.rh50	0.98
 world.climate.drizzle.stop_rh	0.8
 world.climate.drizzle.width	0.03
+world.climate.dry_air_draw_s	10.0
 world.climate.dry_gap_max_s	180.0
 world.climate.dry_gap_min_s	60.0
 world.climate.dry_season_every_days	9.5
@@ -10213,6 +10214,7 @@ world.climate.dry_season_len_max_days	6.0
 world.climate.dry_season_len_step_days	0.5
 world.climate.dry_season_phase_days	7.0
 world.climate.dry_season_rain	0.3
+world.climate.dry_season_rh	0.2
 world.climate.dry_season_warm_c	4.0
 world.climate.dry_season_warm_min	6.0
 world.climate.dry_season_wet_min_days	3.0
