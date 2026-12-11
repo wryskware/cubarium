@@ -552,3 +552,143 @@ fn map_compat_canonical_older_document_resaves_without_inserting_defaults() {
     let doc: serde_json::Value = serde_json::from_slice(&fs::read(f.map().join("map.json")).unwrap()).unwrap();
     assert!(doc["declarations"].get("lake_datum_y").is_none(), "no edit inserts no defaults");
 }
+
+// ---- TESTS-DRYSOIL (ECO-REBALANCE DRY-SOIL, 2026-12-11): older water.bin schemas load and
+// ---- dry on. Independent of the reader's own schema structs: schema 2 is made from a schema-3
+// ---- file by removing the one field DRY-SOIL appended (the ledger's last f64, just before
+// ---- the tick), and schema 1 is the archived map an older build wrote.
+
+/// A small world of the map tests' shape in a dry season (two days of four, from day 0, no
+/// lead, lag or jitter), the sun drying one row of topsoil.
+fn dry_season_wet() -> World {
+    let mut c = config(Topology::Ring);
+    let cl = &mut c.climate;
+    cl.dry_season = true;
+    cl.dry_season_every_days = 4.0;
+    cl.dry_season_len_days = 2.0;
+    cl.dry_season_phase_days = 0.0;
+    cl.dry_season_len_step_days = 0.0;
+    cl.dry_season_wet_step_days = 0.0;
+    cl.dry_season_jitter_days = 0.0;
+    cl.dry_season_lead_days = 0.0;
+    cl.dry_season_lag_days = 0.0;
+    cl.dry_soil_evaporation_m_per_s = 1e-4;
+    cl.dry_soil_evaporation_depth_m = c.voxel_m;
+    // Dry air, so the closed budget's air has demand.
+    c.initial_atmosphere_m3 = 0.0;
+    let mut w = flat_blank(c, Some(0.8)).unwrap();
+    w.charge_and_hydrate().unwrap();
+    assert!(w.rh() < 1.0, "fixture: the air is not saturated");
+    // The soil row (row 3) at field capacity, its water the world's founding store.
+    let m = w.config.materials;
+    let row = m.field_capacity(Material::Soil) * m.pore_capacity(Material::Soil) * w.config.voxel_volume();
+    for z in 0..w.config.depth {
+        for x in 0..w.config.width {
+            let i = w.config.index(i64::from(x), 3, z);
+            assert_eq!(w.material[i], Material::Soil, "fixture: soil on row 3");
+            assert!((w.add_pore_at(i, row) - row).abs() < 1e-15, "fixture: the soil takes its water");
+        }
+    }
+    w.rebuild_active_sets();
+    w.ledger.initial_stored = w.view().stored_m3();
+    w
+}
+
+/// The postcard varint length of `v`.
+fn varint_len(mut v: u64) -> usize {
+    let mut n = 1;
+    while v >= 0x80 {
+        v >>= 7;
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_world_it_saved() {
+    let f = Fixture::new();
+    let mut w = dry_season_wet();
+    crate::water::dry_soil(&mut w, 1, 20);
+    let x = w.ledger.soil_evaporation_out;
+    assert!(x > 0.0, "fixture: the soil dried before the save");
+    save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
+    let (meta, dry) = load_map(f.map()).unwrap();
+    // Schema 3 carries the soil term.
+    let three = load_water(f.map(), &meta, &dry).unwrap().expect("schema 3 loads");
+    assert_eq!(three.ledger, w.ledger, "schema 3 round trip");
+
+    // Schema 2: the same content without the ledger's last field.
+    let path = f.map().join("water.bin");
+    let mut raw = zstd::decode_all(fs::read(&path).unwrap().as_slice()).unwrap();
+    assert_eq!(raw[0], 3, "fixture: a schema-3 file");
+    let tail = varint_len(w.tick());
+    let at = raw.len() - tail - 8;
+    assert_eq!(raw[at..at + 8], x.to_le_bytes(), "fixture: the soil term sits just before the tick");
+    raw.drain(at..at + 8);
+    raw[0] = 2;
+    let bytes = crate::savefile::compress(&raw);
+    fs::write(&path, &bytes).unwrap();
+    edit_meta(&f, |v| v["water_bin"]["digest"] = format!("{:x}", Sha256::digest(&bytes)).into());
+    let (meta, dry) = load_map(f.map()).unwrap();
+    let mut back = load_water_why(f.map(), &meta, &dry).expect("a schema-2 water.bin loads").expect("and is used");
+    let mut want = w.ledger.clone();
+    want.soil_evaporation_out = 0.0;
+    assert_eq!(back.ledger, want, "schema 2's ledger reads field for field, the soil term at 0");
+    assert_eq!(back.view().free, w.view().free);
+    assert_eq!(back.tick(), w.tick());
+    assert!((back.view().water_residual() - w.view().water_residual()).abs() < 1e-12);
+    assert!((back.view().atmosphere_residual() - w.view().atmosphere_residual()).abs() < 1e-12);
+
+    // It dries on exactly as the world it was saved from.
+    let (pore0, res0, ares0) = (back.pore_m3(), back.view().water_residual(), back.view().atmosphere_residual());
+    crate::water::dry_soil(&mut back, 1, 20);
+    crate::water::dry_soil(&mut w, 1, 20);
+    let second = w.ledger.soil_evaporation_out - x;
+    assert!(second > 0.0, "fixture: the second call dried soil");
+    assert!((back.ledger.soil_evaporation_out - second).abs() <= 1e-12 * second);
+    assert_eq!(back.ledger.evaporation_out, w.ledger.evaporation_out);
+    assert!((pore0 - back.pore_m3() - second).abs() <= 1e-9 * second);
+    assert!((back.view().water_residual() - res0).abs() < 1e-12, "in-world books moved");
+    assert!((back.view().atmosphere_residual() - ares0).abs() < 1e-12, "sky books moved");
+}
+
+#[test]
+fn dry_soil_the_archived_schema_1_map_loads_its_water_and_steps_with_the_soil_drying() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-session/tests/data/map-9187b737");
+    let raw = zstd::decode_all(fs::read(Path::new(dir).join("water.bin")).unwrap().as_slice()).unwrap();
+    assert_eq!(raw[0], 1, "fixture: the archived map's water.bin is schema 1");
+    let (meta, dry) = load_map(dir).unwrap();
+    let mut back = load_water_why(dir, &meta, &dry).expect("the schema-1 water.bin loads").expect("and is used");
+    assert_eq!(back.ledger.soil_evaporation_out, 0.0);
+    assert!(back.ledger.user_in > 0.0, "the hose pour is in the old ledger");
+    assert!(back.view().water_residual().abs() < 1e-9, "the old ledger's books close: {:e}", back.view().water_residual());
+    // Switch the dry season on (from day 0, every day of the first two) and step.
+    let cl = &mut back.config.climate;
+    cl.dry_season = true;
+    cl.dry_season_every_days = 4.0;
+    cl.dry_season_len_days = 2.0;
+    cl.dry_season_phase_days = 0.0;
+    cl.dry_season_len_step_days = 0.0;
+    cl.dry_season_wet_step_days = 0.0;
+    cl.dry_season_jitter_days = 0.0;
+    cl.dry_season_lead_days = 0.0;
+    cl.dry_season_lag_days = 0.0;
+    cl.dry_soil_evaporation_m_per_s = 1e-3;
+    cl.dry_soil_evaporation_depth_m = back.config.voxel_m;
+    // Pore water in a soil cell far from the hose's puddle (row 3 is the soil), booked as the
+    // player's water so the books stay whole; that soil has open sky and dries.
+    let i = back.config.index(14, 3, 1);
+    assert_eq!(back.material[i], Material::Soil, "fixture: soil at (14, 3, 1)");
+    let far = back.add_pore_at(i, 0.002);
+    assert!(far > 0.0, "fixture: water in the far soil");
+    back.ledger.user_in += far;
+    assert!(back.view().water_residual().abs() < 1e-9, "fixture: the added water is booked");
+    let mut steps = 0;
+    while back.ledger.soil_evaporation_out == 0.0 && steps < 40 {
+        back.step_with(1);
+        steps += 1;
+    }
+    assert!(back.ledger.soil_evaporation_out > 0.0, "the old map's soil never dried in {steps} ticks");
+    assert!(back.ledger.evaporation_out >= back.ledger.soil_evaporation_out);
+    assert!(back.view().water_residual().abs() < 1e-9, "the books after stepping: {:e}", back.view().water_residual());
+}
