@@ -199,7 +199,7 @@ pub(crate) mod rove;
 pub(crate) struct Sky {
     /// A downpour is falling: no takeoff, and a flyer aloft comes down (§3.8).
     pub downpour: bool,
-    /// The rain rate now, m/s (the shower cost's numerator).
+    /// The rain rate now, metres per game second (the shower cost's numerator).
     pub rain_m_per_s: f64,
     pub clock_on: bool,
     /// The drawn sun's daylight (WAKE-SUN, [`cubarium_voxel::World::drawn_sun`]): what the
