@@ -235,26 +235,30 @@ fn a_column_the_table_reaches_keeps_its_soil_water() {
     assert!(near(before - column(&below, 0, 0), want), "a column under a low table gave {} not {want}", before - column(&below, 0, 0));
 }
 
-/// **Limited by the water held in the window**: a draw far larger than the soil holds empties
-/// the rows within the drying depth and no deeper. At a 3-row depth (rows 4..=6) the layer of
-/// rows 3-4 gives only its row 4's share, half its water.
+/// **Limited by the water above wilting in the window**: a draw far larger than the soil holds
+/// dries the rows within the drying depth to the wilting point, no further and no deeper. At a
+/// 3-row depth (rows 4..=6) the layer of rows 3-4 gives only its row 4's share, half its water
+/// above wilting.
 #[test]
-fn the_draw_stops_at_the_water_held_within_the_depth() {
+fn the_draw_stops_at_the_wilting_point_within_the_depth() {
     let mut c = config(false);
     c.climate.dry_soil_evaporation_m_per_s = 1.0;
     c.climate.dry_soil_evaporation_depth_m = 3.0 * V;
     let mut w = world(c);
+    let wilt = w.config.materials.wilting_point(Material::Soil) * w.config.materials.pore_capacity(Material::Soil) * V * V * V;
+    assert!(wilt > 0.0, "fixture: soil has a wilting point");
     let before = rows(&w, 0, 0);
-    let held = before[SOIL_TOP as usize] + before[SOIL_TOP as usize - 1] + before[4];
-    assert!(allowance(&w, DT * 20.0) > 2.0 * held, "fixture: the draw outstrips the water");
+    let held = (before[SOIL_TOP as usize] - wilt) + (before[SOIL_TOP as usize - 1] - wilt) + (before[4] - wilt);
+    assert!(held > 0.0 && allowance(&w, DT * 20.0) > 2.0 * held, "fixture: the draw outstrips the water");
     dry_soil(&mut w, 1, 20);
     let after = rows(&w, 0, 0);
     let gave: f64 = before.iter().sum::<f64>() - after.iter().sum::<f64>();
-    assert!(near(gave, held), "the column gave {gave}, the window held {held}");
-    assert_eq!(after[SOIL_TOP as usize], 0.0, "row 6 dry");
-    assert_eq!(after[SOIL_TOP as usize - 1], 0.0, "row 5 dry");
-    // Rows 3 and 4 share one layer: it lost half, so each reads half.
-    assert!(near(after[3], 0.5 * before[3]) && near(after[4], 0.5 * before[4]), "rows 3-4 read {} {}", after[3], after[4]);
+    assert!(near(gave, held), "the column gave {gave}, the window held {held} above wilting");
+    assert!(near(after[SOIL_TOP as usize], wilt), "row 6 at wilting: {}", after[SOIL_TOP as usize]);
+    assert!(near(after[SOIL_TOP as usize - 1], wilt), "row 5 at wilting: {}", after[SOIL_TOP as usize - 1]);
+    // Rows 3 and 4 share one layer: it lost half its water above wilting, read across both rows.
+    let shared = 0.5 * (before[3] + wilt);
+    assert!(near(after[3], shared) && near(after[4], shared), "rows 3-4 read {} {}, want {shared}", after[3], after[4]);
     assert_eq!((after[1], after[2]), (before[1], before[2]), "rows under the window untouched");
     assert!(near(w.ledger.soil_evaporation_out, held * f64::from(N * N)));
 }

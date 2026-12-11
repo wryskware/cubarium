@@ -3216,7 +3216,8 @@ pub fn drain_over(w: &mut World, threads: usize, steps: u32) {
 ///
 /// of the pore water in its **surface soil run** — the `Material::Soil` run whose top row is the
 /// ground the sky meets — from its rows within `dry_soil_evaporation_depth_m` of the surface
-/// (rounded to whole rows), top layer first, each layer giving at most its water in those rows.
+/// (rounded to whole rows), top layer first, each layer giving at most its water above the
+/// wilting point in those rows: the sun dries the soil as far as roots can, no further.
 /// `level` is the dry season's ([`crate::weather::Climate::dry_season_level`]: 0 in the wet
 /// season, easing in over the lead and out over the lag), `air` the closed budget's humidity
 /// and warmth ([`crate::weather::evaporation_scale`]; 1 under the open budget) and `heat` the
@@ -3303,7 +3304,12 @@ pub fn dry_soil(w: &mut World, threads: usize, steps: u32) {
                     continue;
                 }
                 let inside = high - low.max(window_lo) + 1;
-                let have = b.chunk.slots[r].water[k] * f64::from(inside) / f64::from(n);
+                // The sun dries the soil to the wilting point, not past it: what roots cannot
+                // draw, the air does not take either (the turf's cure line and the fruit's stop
+                // both lie above it).
+                let slot = &b.chunk.slots[r];
+                let floor = b.mats.wilting_point(slot.run.material) * f64::from(n) * b.geo.unit(b.mats, slot);
+                let have = (slot.water[k] - floor).max(0.0) * f64::from(inside) / f64::from(n);
                 let got = b.geo.take_raw(&mut b.chunk.slots[r], k, left.min(have));
                 if got > 0.0 {
                     b.chunk.mark_layer(&b.geo, j, r, k);

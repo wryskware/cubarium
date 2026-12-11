@@ -408,7 +408,7 @@ pub(crate) fn rows() -> Vec<Row> {
         p("climate.dry_season_warm_min", "min of sim time", nonneg, "the season's warmth comes in and goes out over this")
             .search(5.0, 60.0)
             .prov("placeholder"),
-        p("climate.dry_soil_evaporation_m_per_s", "m of water/s over a column (0.05/720 = 50 mm a 12-min world day)", nonneg, "the dry season's sun dries exposed topsoil: a dry-surfaced column's soil gives this times the dry season's level, the air's demand and the near sun's heat, out of its upper dry_soil_evaporation_depth_m, into the air (0: off)")
+        p("climate.dry_soil_evaporation_m_per_s", "m of water/s over a column (0.05/720 = 50 mm a 12-min world day)", nonneg, "the dry season's sun dries exposed topsoil: a dry-surfaced column's soil gives this times the dry season's level, the air's demand and the near sun's heat, out of the water above the wilting point in its upper dry_soil_evaporation_depth_m, into the air (0: off)")
             .search(0.0, 0.1 / 720.0)
             .grade("C")
             .prov("ECO-REBALANCE working default"),
