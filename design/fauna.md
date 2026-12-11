@@ -223,6 +223,12 @@ wanted for the rimling).
   worms or other bugs: unhosted lanternjaw larvae fit that niche, and littershredders too if their numbers allow
   (not fully grown ones, which are probably too big).
 - **Pesticide reaches it** through the sprayed rimlings it eats.
+- **It gleans rimlings through the leaves** (2026-12-11, a routine call, Wrysk may veto): settled rimlings sit
+  under a plant's leaves and a flying bird lands on top of the canopy, so a hungry skewgaze perched on a crown or
+  vine picks off a settled pod within its bill's reach on the plane and up to about a crown's depth below, as a
+  jay works through a bush; a pod it cannot close on is skipped for a while. A starving bird hunts while its
+  stomach has room, even when fruit has half-filled it. Next (Wrysk 12-11): it takes rimlings as fast as it can
+  swallow them until full, then digests, in place of a fixed gap between catches.
 
 ### The lanternjaw's place in the web
 

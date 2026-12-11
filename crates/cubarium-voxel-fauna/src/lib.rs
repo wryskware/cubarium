@@ -263,6 +263,8 @@ mod maps_catch_independent_tests;
 mod sp_shredder_tests;
 #[cfg(test)]
 mod roost_rain_tests;
+#[cfg(test)]
+mod rain_clock_indep_tests;
 mod flight;
 pub mod larva;
 pub mod nesting;
@@ -279,6 +281,10 @@ mod rs_seams_indep_tests;
 mod rimling_indep_tests;
 #[cfg(test)]
 mod skewgaze_indep_tests;
+#[cfg(test)]
+mod skewgaze_glean_tests;
+#[cfg(test)]
+mod skewgaze_glean_indep_tests;
 #[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]

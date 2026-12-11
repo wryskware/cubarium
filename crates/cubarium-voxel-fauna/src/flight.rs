@@ -18,6 +18,7 @@
 //!   solid overhang's) it rises into.
 
 use cubarium_voxel::VoxelView;
+use cubarium_voxel::weather::{DayClock, EcologyClocks, NATURE_DAY_S};
 use cubarium_voxel_flora::{Face as VineFace, FaceDir, FaceLayer, FloraView, Site, SpurPhase, StandLayer};
 
 use crate::{Animal, Bloom, ConeHit, Flight, FounderPhysiology, MobilityMode, Perch, PerchAnchor, PerchKind, surface_m};
@@ -36,6 +37,13 @@ pub(crate) const PERCH_SLACK_M: f64 = 1e-3;
 /// A horizontal move shorter than this went nowhere, metres: float dust from a slide's
 /// bisection against a wall (BW-STARVE-FIX's unmoved takeoff).
 pub(crate) const STILL_M: f64 = 1e-6;
+
+/// Multiply a rate per sim second by this to get the rate per game second.
+pub(crate) fn sim_seconds_per_game_second(day: &DayClock) -> f64 {
+    let day_s = day.day_s();
+    let day_s = if day_s > 0.0 { day_s } else { EcologyClocks::DEFAULT.day_s };
+    day_s / NATURE_DAY_S
+}
 
 /// A flyer's body for collision: the disc's radius and the body's height, metres.
 #[derive(Clone, Copy, Debug, PartialEq)]

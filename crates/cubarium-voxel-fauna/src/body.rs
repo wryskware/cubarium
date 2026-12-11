@@ -1845,7 +1845,8 @@ pub struct Flight {
     pub takeoff_s: f64,
     /// The speed cap inside a crown's foliage layers, × the open-air cap. 0.5.
     pub foliage_speed_factor: f64,
-    /// `R₀` of the shower cost: flight costs × `(1 + rain rate / this)`, m/s of rain.
+    /// `R₀` of the shower cost: flight costs × `(1 + rain rate / this)`, with rain
+    /// measured in metres per game second.
     pub shower_rain_reference_m_per_s: f64,
     /// The vertical speed at full `lift` (either way), × the cruise speed. Bellwing 0.5:
     /// half a metre a second, a full band (2.5 m) in five seconds.
@@ -1865,15 +1866,14 @@ pub struct Flight {
     #[serde(default = "egg_air_refresh")]
     pub egg_air_refresh_s: f64,
     /// **Rain grounds it** (backlog §12, Wrysk 2026-10-08: "rain should ground bellwings"):
-    /// at or above this rain rate, m/s, a flyer aloft comes down (up under reachable cover
-    /// overhead, else down onto what is below), and a perched one does not take off or sip,
-    /// until the rate falls under this less `rain_ground_hysteresis_m_per_s`. A downpour
-    /// grounds it whatever the rate (§3.8). 20 mm/h: a shower grounds it, a drizzle does
-    /// not.
+    /// At or above this rain rate, metres per game second, a flyer aloft comes down (up under
+    /// reachable cover overhead, else down onto what is below). A perched one does not take off
+    /// or sip until the rate falls under this less `rain_ground_hysteresis_m_per_s`. A downpour
+    /// grounds it whatever the rate (§3.8). The default is 20 mm per game hour.
     #[serde(default = "rain_ground")]
     pub rain_ground_m_per_s: f64,
     /// How far under `rain_ground_m_per_s` the rain must fall before a rain-grounded flyer
-    /// flies again, m/s. 5 mm/h.
+    /// flies again, metres per game second. 5 mm per game hour.
     #[serde(default = "rain_ground_hysteresis")]
     pub rain_ground_hysteresis_m_per_s: f64,
     /// **Looking for a nest** (VINE-C, [`EggSite::Vine`]): a flyer ready to lay with no vine
@@ -6405,8 +6405,9 @@ fn flyer_observation(
         );
     }
     if flight.shower_rain_reference_m_per_s > 0.0 {
-        obs[am.offset + 3] =
-            clamp01(f64::from(view.weather.rain_m_per_s) / flight.shower_rain_reference_m_per_s);
+        let rain = f64::from(view.weather.rain_m_per_s)
+            * crate::flight::sim_seconds_per_game_second(&view.config.day);
+        obs[am.offset + 3] = clamp01(rain / flight.shower_rain_reference_m_per_s);
     }
     // The weather grounds it: a downpour, or its rain latch (backlog §12).
     obs[am.offset + 4] = f64::from(

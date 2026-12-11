@@ -512,10 +512,10 @@ pub(super) fn void_guts(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, flor
 
 /// **Rain grounds flyers** (backlog §12, Wrysk 2026-10-08: "rain should ground
 /// bellwings"): each flying lineage's latch ([`Mobility::rain_grounded`]) goes on at the
-/// world's rain rate (`rain`, m/s; the weather's one rate, what the plants read too) at or
-/// over its [`crate::Flight::rain_ground_m_per_s`], and off once the rain is under that
-/// less [`crate::Flight::rain_ground_hysteresis_m_per_s`] or has stopped.
-pub(super) fn rain_latch(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, rain: f64, threads: usize) {
+/// rain rate per game second at or over its [`crate::Flight::rain_ground_m_per_s`],
+/// and off once the rain is under that less [`crate::Flight::rain_ground_hysteresis_m_per_s`]
+/// or has stopped.
+pub(super) fn rain_latch(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, rain: f64, game_second_s: f64, threads: usize) {
     let config: &crate::FaunaConfig = &fauna.config;
     // ECS-S2: each body's own latch, from its own state and the config.
     bodies.each_body(fauna, threads, |_, a, _: &mut Emit<'_, ()>| {
@@ -526,12 +526,15 @@ pub(super) fn rain_latch(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, rai
             return;
         };
         let m = &mut a.mobility;
-        m.rain_grounded = rain > 0.0
-            && if m.rain_grounded {
-                rain >= flight.rain_ground_m_per_s - flight.rain_ground_hysteresis_m_per_s
-            } else {
-                rain >= flight.rain_ground_m_per_s
-            };
+        let threshold = if m.rain_grounded {
+            flight.rain_ground_m_per_s - flight.rain_ground_hysteresis_m_per_s
+        } else {
+            flight.rain_ground_m_per_s
+        };
+        // Weather publishes its sim-time rate as f32. Use the nearest rate it can
+        // represent at the cutoff so that this sample counts at the inclusive boundary.
+        let threshold = f64::from((threshold / game_second_s) as f32) * game_second_s;
+        m.rain_grounded = rain > 0.0 && rain >= threshold;
     });
 }
 
