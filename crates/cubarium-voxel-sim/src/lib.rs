@@ -584,8 +584,10 @@ impl Sim {
                 sys_rain.run_if(cpu_weather),
                 sys_evaporate.run_if(cpu_weather),
                 sys_substeps.run_if(cpu_substeps),
+                sys_dry_soil.run_if(slow_water_due),
                 sys_drain.run_if(slow_water_due),
                 sys_water_table.run_if(slow_water_due),
+                sys_core_draw.run_if(water_due),
                 sys_spring.run_if(water_due),
                 sys_outlet.run_if(water_due),
             )
@@ -1301,6 +1303,19 @@ fn sys_fall(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<
 
 fn sys_exchange(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
     water::exchange(&mut w.0, water_threads(&config, pool.as_deref()));
+}
+
+/// The dry season's sun drying the topsoil, on the slow water clock before drainage
+/// ([`water::dry_soil`], as `water::slow_phases` orders it).
+fn sys_dry_soil(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    let n = w.0.slow_water_steps();
+    water::dry_soil(&mut w.0, water_threads(&config, pool.as_deref()), n);
+}
+
+/// The Core's draw on the dry season's sky, every water step before the spring
+/// ([`water::core_draw`], as `water::slow_phases` orders it).
+fn sys_core_draw(mut w: ResMut<VoxelWorld>) {
+    water::core_draw(&mut w.0);
 }
 
 fn sys_drain(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {

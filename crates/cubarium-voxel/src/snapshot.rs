@@ -394,6 +394,84 @@ pub mod v29 {
         }
     }
 
+    /// `Ledger` as schema 29 wrote it, field for field in its order: before DRY-SOIL's
+    /// `Ledger::soil_evaporation_out` and DRY-AIR's `Ledger::core_drawn` (a converted save reads
+    /// 0 for both). A map's `water.bin` at its
+    /// schemas 1 and 2 wrote `Ledger` the same way (`crate::map`).
+    #[derive(Serialize, Deserialize)]
+    pub(crate) struct LedgerV29 {
+        rain_in: f64,
+        user_in: f64,
+        evaporation_out: f64,
+        outlet_out: f64,
+        transpiration_out: f64,
+        displaced_out: f64,
+        initial_stored: f64,
+        atmosphere_in: f64,
+        atmosphere_out: f64,
+        user_atmosphere_in: f64,
+        initial_atmosphere: f64,
+        rain_events: u64,
+        reentry_in: f64,
+        condensed: f64,
+        cloud_evaporated: f64,
+        cloud_rain: f64,
+        core_seep: f64,
+        core_pumped: f64,
+    }
+
+    impl From<LedgerV29> for Ledger {
+        fn from(v: LedgerV29) -> Ledger {
+            Ledger {
+                rain_in: v.rain_in,
+                user_in: v.user_in,
+                evaporation_out: v.evaporation_out,
+                outlet_out: v.outlet_out,
+                transpiration_out: v.transpiration_out,
+                displaced_out: v.displaced_out,
+                initial_stored: v.initial_stored,
+                atmosphere_in: v.atmosphere_in,
+                atmosphere_out: v.atmosphere_out,
+                user_atmosphere_in: v.user_atmosphere_in,
+                initial_atmosphere: v.initial_atmosphere,
+                rain_events: v.rain_events,
+                reentry_in: v.reentry_in,
+                condensed: v.condensed,
+                cloud_evaporated: v.cloud_evaporated,
+                cloud_rain: v.cloud_rain,
+                core_seep: v.core_seep,
+                core_pumped: v.core_pumped,
+                soil_evaporation_out: 0.0,
+                core_drawn: 0.0,
+            }
+        }
+    }
+
+    impl From<&Ledger> for LedgerV29 {
+        fn from(l: &Ledger) -> LedgerV29 {
+            LedgerV29 {
+                rain_in: l.rain_in,
+                user_in: l.user_in,
+                evaporation_out: l.evaporation_out,
+                outlet_out: l.outlet_out,
+                transpiration_out: l.transpiration_out,
+                displaced_out: l.displaced_out,
+                initial_stored: l.initial_stored,
+                atmosphere_in: l.atmosphere_in,
+                atmosphere_out: l.atmosphere_out,
+                user_atmosphere_in: l.user_atmosphere_in,
+                initial_atmosphere: l.initial_atmosphere,
+                rain_events: l.rain_events,
+                reentry_in: l.reentry_in,
+                condensed: l.condensed,
+                cloud_evaporated: l.cloud_evaporated,
+                cloud_rain: l.cloud_rain,
+                core_seep: l.core_seep,
+                core_pumped: l.core_pumped,
+            }
+        }
+    }
+
     #[derive(Deserialize)]
     struct Envelope {
         _schema: u32,
@@ -416,7 +494,7 @@ pub mod v29 {
         outlet_open: bool,
         tick: u64,
         terrain_version: u64,
-        ledger: Ledger,
+        ledger: LedgerV29,
         outlet_cell: Option<(u32, u32, u32)>,
         spring_cell: Option<(u32, u32, u32)>,
         #[serde(default)]
@@ -448,7 +526,7 @@ pub mod v29 {
             outlet_open: p.outlet_open,
             tick: p.tick,
             terrain_version: p.terrain_version,
-            ledger: p.ledger,
+            ledger: p.ledger.into(),
             outlet_cell: p.outlet_cell,
             spring_cell: p.spring_cell,
             lake_drain: p.lake_drain,
@@ -481,7 +559,7 @@ pub mod v29 {
         outlet_open: bool,
         tick: u64,
         terrain_version: u64,
-        ledger: &'a Ledger,
+        ledger: LedgerV29,
         outlet_cell: Option<(u32, u32, u32)>,
         spring_cell: Option<(u32, u32, u32)>,
         lake_drain: &'a [(u32, u32, u32)],
@@ -508,7 +586,7 @@ pub mod v29 {
                 outlet_open: world.outlet_open,
                 tick: world.tick,
                 terrain_version: world.terrain_version,
-                ledger: &world.ledger,
+                ledger: (&world.ledger).into(),
                 outlet_cell: world.outlet_cell,
                 spring_cell: world.spring_cell,
                 lake_drain: &world.lake_drain,

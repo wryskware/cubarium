@@ -2795,7 +2795,9 @@ impl SpeciesConfig {
             // stand lives on its stores, its reserve and then its crown, with no fixed cap
             // (the six-hour cap was shorter than the dry spells of the high ground).
             cure_water: 0.1,
-            cure_after_s: 1800.0,
+            // ECO-REBALANCE DRY-SOIL (2026-12-11): half a world day (was 1800 s, which alone
+            // outlasted the first dry season), so turf dried out in a dry spell browns in it.
+            cure_after_s: 360.0,
             cure_shed: 0.8,
             cure_upkeep: 0.1,
             cure_resume_water: 0.25,
