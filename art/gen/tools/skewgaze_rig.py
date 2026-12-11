@@ -40,10 +40,12 @@ import org_rig as frig
 from skewgaze import build as bird
 
 OUT = Path(__file__).resolve().parents[3] / "assets/fine-rigs/skewgaze"
-BEAT_S = 0.20                   # interim, five beats per second
-BEAT_DEG = 32.0                 # interim shoulder excursion either side of level
+# Wrysk 2026-12-11 (card 20261210-3tdmy) picked B, the quicker motion, over today's (0.20 s,
+# 32 degrees, 0.40 s): a beat of 8 frames at 60 fps (0.14 s asked), a 17-frame landing.
+BEAT_S = 8 / 60                 # one wing beat, 0.133 s
+BEAT_DEG = 38.0                 # shoulder excursion either side of level
 WRIST_DEG = 10.0                # interim outer wing flex relative to the shoulder
-LAND_S = 0.40                   # interim, first to last landing key
+LAND_S = 17 / 60                # first to last landing key, 0.283 s (the registry's land_s)
 # The tongue: its bones' joints along the bill's middle line at rest (design units from the
 # bill's base, as `bird.TONGUE_ROOT_S`), how far a flick slides it out, and the flick's timing.
 TONGUE_HINGES = (12.0, 19.0)    # root bone | middle bone | tip bone, at rest (a bend applies only once past the bill)

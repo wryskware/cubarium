@@ -2256,7 +2256,8 @@ impl FineRig {
     /// - **Size**: its own (scale 1), about 29 cm long flying, 21 cm folded.
     /// - **Clips**: `hover`, the wing beat, in flight whether it moves or not, at its authored
     ///   rate; `feed` while it eats in the air. Landing (`perch`/`Perched`) plays `perch` over
-    ///   its own 0.4 s (25 frames at 60 fps) and holds `idle` (`perch`'s last frame) landed,
+    ///   its own 0.283 s (18 frames at 60 fps; Wrysk 2026-12-11 picked the quicker motion: a
+    ///   0.133 s beat, +/-38 degrees) and holds `idle` (`perch`'s last frame) landed,
     ///   perched or at the nest; taking off plays `perch` backward.
     /// - **Perched mesh**: from touchdown (the landing's end) until it starts to take off it
     ///   draws `perched/`, the folded sculpt with its grasping toes.
@@ -2271,7 +2272,7 @@ impl FineRig {
             walk_rate_min: 1.0,
             walk_rate_max: 1.0,
             land_clip: "perch".into(),
-            land_s: 0.4,
+            land_s: 17.0 / 60.0,
             landed_clip: "idle".into(),
             landed_s: 4.0,
             perched_dir: "assets/fine-rigs/skewgaze/perched".into(),
