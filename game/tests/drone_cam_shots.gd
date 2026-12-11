@@ -263,6 +263,15 @@ func run() -> void:
 	await process_frame
 	check(line_shown(), "the top bar shows the Drone line in drone mode (%s)" % bar.get_node("Margin/Lines/Drone").text)
 	save("b-drone-on")
+	# DRONE-THIRD, a picture: the drone from behind over the opening view's terrain, then back.
+	key(View.THIRD_KEY, true)
+	key(View.THIRD_KEY, false)
+	await until(func(): return bool(view.renderer.free_camera().get("drone_shown", false)), 30.0)
+	await settle()
+	save("b2-third-over-terrain")
+	key(View.THIRD_KEY, true)
+	key(View.THIRD_KEY, false)
+	await settle()
 
 	# A right drag: right and up, so the view turns right and looks up past the horizon.
 	var mid: Vector2 = view.size * 0.5
