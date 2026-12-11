@@ -20,7 +20,14 @@
 //!   pack a howl (one call, `howl_loops` loops of the clip, once it stands).
 //! - **The order** (asleep first): asleep; moving (run, walk); eating; a due howl; display;
 //!   alert (upright); rest. Eating beats the shows (a body at a kill that calls goes on
-//!   feeding); a calling or displaying body that moves walks.
+//!   feeding); a calling or displaying body that moves walks. In the air: eating; gliding
+//!   (SKEWGAZE-GLIDE); else the walk clip (its wing beat).
+//! - **Glide** (SKEWGAZE-GLIDE, Wrysk 2026-12-11: "add a glide when it coasts or comes down";
+//!   [`PoseClips::glide`]): a body in the air glides (its glide clip, looped at its own rate)
+//!   while it comes down, and flaps while it climbs; level, it glides at speed and flaps slowly,
+//!   a level glide broken by a short burst of beats every so often. Speeds are its drawn ones,
+//!   smoothed ([`States::height`] gives the vertical). The beat keeps its phase while it glides;
+//!   a gliding body lands as a flapping one does.
 //! - **When a call is howled**: a call (the body entering the calling set) is due while the
 //!   signal that carries it lasts; it howls once the body stands (still, awake, not eating)
 //!   with the signal still there, and is dropped when the signal ends before that, so a call
@@ -84,11 +91,13 @@ pub enum Act {
     Display,
     /// VEILHOUND-CLIPS: still and calling its pack ([`States::calling`]).
     Howl,
+    /// SKEWGAZE-GLIDE: in the air, not eating, gliding ([`PoseClips::glide`]).
+    Glide,
 }
 
 /// The acts a state's lead may belong to (the moving ones never have one; rest's is the
 /// landing).
-const ACTS: usize = 8;
+const ACTS: usize = 9;
 
 impl Act {
     fn ix(self) -> usize {
@@ -153,6 +162,23 @@ pub struct PoseClips {
     /// BELLWING-PERCH: how it comes to rest; `None`: it holds `rest` (the look before). With a
     /// landing, `rest` and `rest_plays` are not used.
     pub perch: Option<PerchClips>,
+    /// SKEWGAZE-GLIDE: a body in the air, not eating, plays this clip, looped at its own rate,
+    /// while it glides (module note); empty, or a clip the rig lacks: not used (it beats the
+    /// whole time, the look before). It glides, by its drawn speeds smoothed:
+    /// - sinking at `glide_sink_m_s` or more (metres a second);
+    /// - not when climbing at `glide_climb_m_s` or more;
+    /// - level (between the two), at a drawn ground speed of `glide_min_bl_s` body lengths a
+    ///   second or more, for at most `glide_level_s` seconds from the level glide's start, then
+    ///   it beats for `glide_burst_s`, then may glide again (`glide_level_s` 0: never level).
+    ///
+    /// Each line is left only past [`RUN_HOLD`] of it (a sink or a speed below it, a climb
+    /// below it), so a speed at a line does not flicker.
+    pub glide: String,
+    pub glide_sink_m_s: f64,
+    pub glide_climb_m_s: f64,
+    pub glide_min_bl_s: f64,
+    pub glide_level_s: f64,
+    pub glide_burst_s: f64,
 }
 
 /// VEILHOUND-CLIPS: **a state's lead-in and lead-out**: `state` names a looping state clip
@@ -215,6 +241,12 @@ impl Default for PoseClips {
             howl_when: Vec::new(),
             leads: Vec::new(),
             perch: None,
+            glide: String::new(),
+            glide_sink_m_s: 0.5,
+            glide_climb_m_s: 0.5,
+            glide_min_bl_s: 4.0,
+            glide_level_s: 0.0,
+            glide_burst_s: 0.5,
         }
     }
 }
@@ -234,6 +266,9 @@ pub struct States {
     pub calling: std::collections::HashSet<u64>,
     /// BELLWING-WALL: at rest on a wall's face, see [`PerchClips`] and [`Cling`].
     pub clinging: HashMap<u64, Cling>,
+    /// SKEWGAZE-GLIDE: each body's drawn height (world voxels, as [`Seen::pos`]), from which
+    /// its vertical speed is read ([`PoseClips::glide`]). A body missing from it has none.
+    pub height: HashMap<u64, f32>,
 }
 
 /// BELLWING-WALL: **a body landed on a wall** (the sim's vine-face perch): the face it clings
@@ -356,6 +391,18 @@ struct Track {
     /// HOWL-FIRST: the due call came with a display signal (or a display opened before it
     /// stood): it stays due while either signal lasts (module note, a call at a display).
     howl_display: bool,
+    /// SKEWGAZE-GLIDE: its drawn height last frame (world voxels; `None`: not given), and its
+    /// drawn vertical speed (world voxels a second, up), smoothed.
+    height: Option<f32>,
+    climb: f64,
+    /// SKEWGAZE-GLIDE: past each glide line, held there until below [`RUN_HOLD`] of it
+    /// ([`PoseClips::glide`]): sinking, climbing, fast enough to glide level.
+    sinking: bool,
+    climbing: bool,
+    fast: bool,
+    /// SKEWGAZE-GLIDE: seconds since its level glide began (gliding while under
+    /// `glide_level_s`, then beating its burst); `None`: not level and fast.
+    level: Option<f64>,
 }
 
 /// A state's lead (a [`LeadClips`] or a [`PerchClips`] landing) found in a rig.
@@ -388,6 +435,17 @@ struct Perch {
     reach: f32,
 }
 
+/// SKEWGAZE-GLIDE: a rig's glide clip and its lines ([`PoseClips::glide`]).
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    clip: usize,
+    sink_m_s: f64,
+    climb_m_s: f64,
+    min_bl_s: f64,
+    level_s: f64,
+    burst_s: f64,
+}
+
 /// Two poses meet when no row entry differs by more than this.
 const JOIN_GAP: f32 = 1e-4;
 
@@ -409,6 +467,8 @@ pub struct PoseDriver {
     howl_s: f64,
     howl_when: Vec<String>,
     leads: [Option<Lead>; ACTS],
+    /// SKEWGAZE-GLIDE: the glide, when the rig has its clip.
+    glide: Option<Glide>,
     /// Body lengths a second above which it runs.
     run_min_bl_s: f64,
     clips: Vec<crate::frig::Clip>,
@@ -513,6 +573,14 @@ impl PoseDriver {
             howl_s: howl.map_or(0.0, |k| rig.clips[k].seconds() * f64::from(clips.howl_loops.max(1))),
             howl_when: clips.howl_when.clone(),
             leads: [None; ACTS],
+            glide: find(&clips.glide).map(|clip| Glide {
+                clip,
+                sink_m_s: clips.glide_sink_m_s,
+                climb_m_s: clips.glide_climb_m_s,
+                min_bl_s: clips.glide_min_bl_s,
+                level_s: clips.glide_level_s,
+                burst_s: clips.glide_burst_s,
+            }),
             run_min_bl_s: clips.run_min_bl_s,
             clips: rig.clips.clone(),
             length,
@@ -679,6 +747,7 @@ impl PoseDriver {
             Act::Upright => (self.upright, tr.t),
             Act::Display => (self.display, tr.t),
             Act::Howl => (self.howl, tr.t),
+            Act::Glide => (self.glide.map(|g| g.clip), tr.t),
         }
     }
 
@@ -763,6 +832,8 @@ impl PoseDriver {
     /// falls through. A state with a lead is entered and left through it (module note).
     /// BELLWING-PERCH: with a landing ([`PerchClips`]), at rest the landing runs on and any
     /// other act waits for it to run back (`hanging` as [`PoseDriver::step_aloft`] says).
+    /// SKEWGAZE-GLIDE: in the air, not eating, a body that glides by its drawn speeds plays
+    /// the glide clip in place of the walk's ([`PoseClips::glide`], [`States::height`]).
     pub fn step_states(&mut self, now: f64, seen: &[Seen], states: &States, look: &PoseLook) {
         let hanging = &states.hanging;
         let dt = self.now.map_or(0.0, |t| (now - t).max(0.0));
@@ -823,6 +894,12 @@ impl PoseDriver {
                     howl_due: act == Act::Howl,
                     howl_stood: act == Act::Howl,
                     howl_display: false,
+                    height: states.height.get(&s.id).copied(),
+                    climb: 0.0,
+                    sinking: false,
+                    climbing: false,
+                    fast: false,
+                    level: None,
                 });
                 continue;
             };
@@ -833,8 +910,28 @@ impl PoseDriver {
             if dt > 0.0 && dist <= self.length {
                 tr.speed += (dist / dt - tr.speed) * smooth;
             }
+            // SKEWGAZE-GLIDE: its vertical speed the same way (none without a height).
+            match (tr.height, states.height.get(&s.id).copied()) {
+                (Some(was), Some(h)) => {
+                    let dy = f64::from(h - was);
+                    if dt > 0.0 && dy.abs() <= self.length {
+                        tr.climb += (dy / dt - tr.climb) * smooth;
+                    }
+                }
+                (_, None) => tr.climb = 0.0,
+                (None, Some(_)) => {}
+            }
+            tr.height = states.height.get(&s.id).copied();
+            let glides = match self.glide {
+                Some(g) if flies => self.glides(&mut tr, &g, dt),
+                _ => {
+                    (tr.sinking, tr.climbing, tr.fast, tr.level) = (false, false, false, None);
+                    false
+                }
+            };
             let bl_s = tr.speed / self.length.max(1e-6);
-            let moving = matches!(tr.act, Act::Walk | Act::Run);
+            // A glide is the walk's flight with its wings held out: it lands and stops as a walk.
+            let moving = matches!(tr.act, Act::Walk | Act::Run | Act::Glide);
             let walking = if moving { bl_s > 0.5 * look.walk_min_bl_s } else { bl_s > look.walk_min_bl_s };
             let running = self.run.is_some() && if tr.act == Act::Run { bl_s > RUN_HOLD * self.run_min_bl_s } else { bl_s > self.run_min_bl_s };
             // A call (the body entering `calling`) makes a howl due; one howled through is done.
@@ -862,6 +959,8 @@ impl PoseDriver {
             }
             let act = if flies && s.eating && self.graze.is_some() {
                 Act::Graze
+            } else if glides {
+                Act::Glide
             } else if flies && self.walk.is_some() {
                 Act::Walk
             } else if asleep {
@@ -892,7 +991,7 @@ impl PoseDriver {
             // by the display's signal too (a hound that walks up as the meeting opens); once
             // stood for, by its own signal alone.
             let still_held = if tr.howl_stood { calling } else { held };
-            if !still_held && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze) {
+            if !still_held && matches!(act, Act::Asleep | Act::Walk | Act::Run | Act::Graze | Act::Glide) {
                 tr.howl_due = false;
             }
             // Leads (and BELLWING-PERCH's landing, rest's lead): into the act's posture (or on
@@ -935,7 +1034,7 @@ impl PoseDriver {
                     }
                 }
             } else if let Some(l) = self.lead(was).copied().filter(|_| tr.lead > 0.0) {
-                if l.holds || !matches!(act, Act::Walk | Act::Run) {
+                if l.holds || !matches!(act, Act::Walk | Act::Run | Act::Glide) {
                     if tr.lead >= 1.0 {
                         // Out of the state's loop wherever it was: faded to the lead-out's path.
                         if l.looped.is_some() {
@@ -966,7 +1065,9 @@ impl PoseDriver {
             if matches!(act, Act::Walk | Act::Run) && matches!(was, Act::Walk | Act::Run) && act != was {
                 tr.walk_t *= self.cycle(act) / self.cycle(was);
             }
-            tr.walk_t += dt * self.moving_clip_rate(act, tr.speed, matches!(act, Act::Walk | Act::Run));
+            // SKEWGAZE-GLIDE: gliding, the beat's phase runs on at the walk's rate, so beating
+            // again does not restart it in step with every other bird.
+            tr.walk_t += dt * self.moving_clip_rate(act, tr.speed, matches!(act, Act::Walk | Act::Run | Act::Glide));
             if let Some(from) = from {
                 tr.from = Some((from, now));
                 tr.act = act;
@@ -986,6 +1087,31 @@ impl PoseDriver {
             }
             self.tracks.insert(s.id, tr);
         }
+    }
+
+    /// SKEWGAZE-GLIDE: whether a body in the air glides this frame by its smoothed speeds
+    /// (`g`'s lines, [`PoseClips::glide`]), its held lines and its level glide's clock moved on
+    /// by `dt`.
+    fn glides(&self, tr: &mut Track, g: &Glide, dt: f64) -> bool {
+        let up_m_s = tr.climb * f64::from(self.unit_m);
+        let bl_s = tr.speed / self.length.max(1e-6);
+        let past = |held: bool, v: f64, line: f64| v >= if held { RUN_HOLD * line } else { line };
+        tr.sinking = past(tr.sinking, -up_m_s, g.sink_m_s);
+        tr.climbing = !tr.sinking && past(tr.climbing, up_m_s, g.climb_m_s);
+        tr.fast = past(tr.fast, bl_s, g.min_bl_s);
+        if tr.sinking {
+            tr.level = None;
+            return true;
+        }
+        if tr.climbing || !tr.fast || !(g.level_s > 0.0) {
+            tr.level = None;
+            return false;
+        }
+        // Level and fast: a glide of `level_s` from its start, then a burst of beats, again.
+        let period = g.level_s + g.burst_s.max(0.0);
+        let at = tr.level.map_or(0.0, |c| (c + dt).rem_euclid(period));
+        tr.level = Some(at);
+        at < g.level_s
     }
 
     /// Seconds of the moving clip `act` plays (the walk's, or the run's), 1 when it has none.
@@ -1584,3 +1710,8 @@ mod lead_tests;
 #[cfg(test)]
 #[path = "fine_pose_clips_indep_tests.rs"]
 mod clips_indep_tests;
+
+/// SKEWGAZE-GLIDE: the glide in the air (the public interface, with the module's helpers).
+#[cfg(test)]
+#[path = "fine_pose_glide_tests.rs"]
+mod glide_tests;

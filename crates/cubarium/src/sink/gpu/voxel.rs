@@ -413,6 +413,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_live_arm: Option<warm::LiveArmSlot>,
     /// The fine animals' drawn places (world voxels x, z) at the last figure move.
     fine_seen: Vec<(u64, cubarium_voxel_fauna::Founder, [f32; 2])>,
+    /// SKEWGAZE-GLIDE: the same bodies' drawn heights (world voxels), for their vertical speed.
+    fine_heights: std::collections::HashMap<u64, f32>,
     fine_turn: bool,
     fine_exponent: f32,
     fine_emission: bool,
@@ -635,6 +637,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_live: None,
             fine_live_arm: None,
             fine_seen: Vec::new(),
+            fine_heights: std::collections::HashMap::new(),
             fine_turn: cfg.plants.turn,
             fine_exponent: cfg.plants.bend_exponent as f32,
             fine_emission: cfg.light.emission,
@@ -1689,7 +1692,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let look = self.pose_look();
         let mut rows = Vec::new();
         let animals = if animals_on && self.fine_models.is_some() {
-            pose_fine_animals(&mut self.fine_rigged, &self.fine_species, &self.packer.fine_animals, &self.fine_seen, now, &look, &mut rows)
+            pose_fine_animals_at(&mut self.fine_rigged, &self.fine_species, &self.packer.fine_animals, &self.fine_seen, &self.fine_heights, now, &look, &mut rows)
         } else {
             Vec::new()
         };
@@ -2196,6 +2199,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // Frame-tagged picks retain the same model cells the frame drew.
         let voxels = models.voxels();
         self.fine_seen.clear();
+        self.fine_heights.clear();
         if self.fine_config.enabled && !self.fine_rigged.is_empty() && !self.packer.fine_animals.is_empty() {
             let rigged: rustc_hash::FxHashMap<u64, cubarium_voxel_fauna::Founder> = self.packer.fine_animals.iter()
                 .filter(|a| self.fine_rigged.iter().any(|r| r.founder == a.founder))
@@ -2205,6 +2209,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // PIC-COST: the fine poses walk on out of view (a body coming back mid-stride
             // is mid-stride): the unposed figures' places too.
             self.fine_seen.extend(track.unposed().iter().filter_map(|&(id, pos)| Some((id, *rigged.get(&id)?, [pos[0], pos[2]]))));
+            // SKEWGAZE-GLIDE: their heights alongside.
+            self.fine_heights.extend(frame.figures.iter().filter(|f| rigged.contains_key(&f.id)).map(|f| (f.id, f.a.pos[1])));
+            self.fine_heights.extend(track.unposed().iter().filter(|(id, _)| rigged.contains_key(id)).map(|&(id, pos)| (id, pos[1])));
         }
         let set_at = Instant::now();
         self.figure_laps.seen_ms = (set_at - seen_at).as_secs_f64() * 1e3;
@@ -4001,12 +4008,30 @@ pub fn age_share(age: u64, lifespan: u64) -> u8 {
 
 /// SHREDDER-APP: the fine figures this frame: each of `animals` whose species has a model in
 /// `species`, with that model and, when its species is rigged, its pose (rows appended to
-/// `rows`, its own species' driver stepped with that species' bodies `seen` alone).
+/// `rows`, its own species' driver stepped with that species' bodies `seen` alone). Its tests'
+/// form: no heights ([`pose_fine_animals_at`]).
+#[cfg(test)]
 fn pose_fine_animals(
     rigged: &mut [FineRigged],
     species: &[(cubarium_voxel_fauna::Founder, usize)],
     animals: &[FineAnimal],
     seen: &[(u64, cubarium_voxel_fauna::Founder, [f32; 2])],
+    now: f64,
+    look: &cubarium_gpu::fine_pose::PoseLook,
+    rows: &mut Vec<cubarium_gpu::frig::Rows>,
+) -> Vec<(u64, usize, Option<(u32, u32)>)> {
+    pose_fine_animals_at(rigged, species, animals, seen, &std::collections::HashMap::new(), now, look, rows)
+}
+
+/// SHREDDER-APP's fine figures this frame (as `pose_fine_animals` says), SKEWGAZE-GLIDE: with
+/// the bodies' drawn `heights` (world voxels; a body missing from it has no vertical speed).
+#[allow(clippy::too_many_arguments)]
+fn pose_fine_animals_at(
+    rigged: &mut [FineRigged],
+    species: &[(cubarium_voxel_fauna::Founder, usize)],
+    animals: &[FineAnimal],
+    seen: &[(u64, cubarium_voxel_fauna::Founder, [f32; 2])],
+    heights: &std::collections::HashMap<u64, f32>,
     now: f64,
     look: &cubarium_gpu::fine_pose::PoseLook,
     rows: &mut Vec<cubarium_gpu::frig::Rows>,
@@ -4034,6 +4059,8 @@ fn pose_fine_animals(
             calling: of().filter(|a| !a.call.is_empty() && r.driver.howl_when().iter().any(|c| c == a.call)).map(|a| a.id).collect(),
             // BELLWING-WALL: perched on a wall's face.
             clinging: of().filter_map(|a| Some((a.id, a.cling?))).collect(),
+            // SKEWGAZE-GLIDE: drawn heights, for the glide's vertical speed.
+            height: mine.iter().filter_map(|m| Some((m.id, *heights.get(&m.id)?))).collect(),
         };
         r.driver.step_states(now, &mine, &states, look);
         // BODY-DRAW: a body of a lineage with several draws its own body's model.
