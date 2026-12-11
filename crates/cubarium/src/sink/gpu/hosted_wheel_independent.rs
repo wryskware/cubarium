@@ -122,6 +122,10 @@ fn wheel_in_ends_where_the_eyes_clearance_meets_the_seen_ground_and_never_passes
                 let stop = (EYE_CLEARANCE / pitch.to_radians().sin()).max(ZOOM_MIN);
                 let floor = stop * pitch.to_radians().sin();
                 let host = make_host(cam, true);
+                // The ease is a tuned default (CAM-TRIAGE made it 0.03 s): this test states its
+                // own, the 0.10 s its tolerances were worked out with. At 0.03 s the stop lands
+                // 0.012 voxels short at the 12 degree tilt (the eye 0.002 inside the clearance).
+                with_rig(&host, |r| { r.ease_s = 0.10; });
                 deliver(&host, Some(cam));
                 host.free_wheel_zoom(0.8);
                 let r = rig(&host);

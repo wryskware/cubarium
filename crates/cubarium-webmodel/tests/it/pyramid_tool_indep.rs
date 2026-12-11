@@ -64,7 +64,7 @@ fn leaf_here(c: &Production, cfg: &Path, land: Option<f64>) -> f64 {
 fn census(dir: &Path, floor_m2: f64) -> PathBuf {
     let stands = [Species::Bloomcrown, Species::Lanternberry, Species::Vaulttree];
     let mut cols: Vec<String> = [
-        "sim_min", "voxel_m", "support_sites", "floor_area_m2", "leaf_produced", "gc_foliage", "fixed_in", "leaf_eaten",
+        "sim_min", "voxel_m", "support_sites", "floor_area_m2", "leaf_produced", "glowcap_caps_kg", "fixed_in", "leaf_eaten",
         "larva_leaf_eaten", "standing_foliage", "fruit_set_floor", "fruit_set_visited", "bloomcrown_in_flower",
         "lanternberry_in_flower", "vine_faces", "lake_m2",
     ]

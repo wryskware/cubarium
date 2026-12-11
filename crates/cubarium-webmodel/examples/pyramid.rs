@@ -73,6 +73,13 @@ struct Lineage {
     young_cost: f64,
     food_yield: f64,
     swallowed: f64,
+    /// Where `swallowed` came from: always `estimate` (spend and young over yield). What a
+    /// lineage needs is what its body costs, not what it managed to eat: a starving lineage
+    /// must not read as needing less. The measured intake is `ate`, printed beside it.
+    swallowed_basis: &'static str,
+    /// CENSUS-PLUS: the census's measured intake of the main food per living body (all ages) a
+    /// year (`ate_*` over the window), where it has one.
+    ate: Option<f64>,
     removal: f64,
     spill: f64,
     per_event: f64,
@@ -196,11 +203,32 @@ fn main() {
         };
         let young_cost = young * unit;
         let food_yield = ph.yield_for(food);
-        let swallowed = py::swallowed_need(spend, young_cost, food_yield);
+        let swallowed_estimate = py::swallowed_need(spend, young_cost, food_yield);
+        // CENSUS-PLUS: the census's measured intake of this food per living body, where it
+        // has one (and the lineage ate it in the window).
+        let measured = prod
+            .as_ref()
+            .and_then(|(_, c)| c.ate_per_body_s[f.index()])
+            .map(|per_s| per_s[food.index()] * year_s)
+            .filter(|y| *y > 0.0);
+        // The need stays the body's cost; the measured intake is shown beside it (`ate`).
+        let (swallowed, swallowed_basis) = (swallowed_estimate, "estimate");
         let spill = if level == Level::Hunter { 0.0 } else { ph.bite_spill_fraction };
         let removal = py::removal_need(swallowed, spill);
         let first_breed_h = first_breed_hours(&audit, f, food);
-        let (founding, founding_note) = tool::founding_bodies(&p, f, land);
+        // The founding compared with: the census's own arrivals on a census of this world,
+        // else the config's founding on this ground.
+        let census_founded = prod
+            .as_ref()
+            .filter(|(_, c)| (c.floor_m2 - footprint).abs() < 1.0)
+            .and_then(|(_, c)| c.founded[f.index()].clone());
+        let (founding, founding_note) = match census_founded {
+            Some((n, note)) => (n, note),
+            None => {
+                let (n, note) = tool::founding_bodies(&p, f, land);
+                (n, format!("config: {note}"))
+            }
+        };
         let mut prey: Vec<Founder> = ph.hunter.map_or(Vec::new(), |h| {
             Founder::ALL.into_iter().filter(|q| h.prey[q.index()] && *q != f).collect()
         });
@@ -221,6 +249,8 @@ fn main() {
             young_cost,
             food_yield,
             swallowed,
+            swallowed_basis,
+            ate: measured,
             removal,
             spill,
             per_event,
@@ -235,20 +265,39 @@ fn main() {
     }
 
     println!("\n## 2. Each lineage, per adult body per year ({year_h:.1} h)");
-    println!("spend = upkeep + movement (measured from vitals where given, else config at the awake share and effort {effort}); young = greatest young per adult a year (litters x young, one breeder per pack); need = (spend + young x birth package) / yield; take = need / (1 - bite spill). carcass = body_max + {carcass_reserve} x reserve cap.");
+    println!("spend = upkeep + movement (measured from vitals where given, else config at the awake share and effort {effort}); young = greatest young per adult a year (litters x young, one breeder per pack); need = (spend + young x birth package) / yield; ate = the census's measured intake of the main food per living body (all ages) a year, and ate as a share of need; take = need / (1 - bite spill). carcass = body_max + {carcass_reserve} x reserve cap. found: the census's arrivals on a census of this world, else the config's founding (basis in the last column).");
     println!(
-        "  {:<15} {:>7} {:>7} {:>6} {:>9} {:>9} {:>6} {:>8} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6}  {}",
-        "lineage", "body", "carcass", "awake", "spend.cfg", "spend.mes", "yield", "need", "take", "young/a", "n/ev", "preg.h", "int.h", "1st.h", "life.h", "found", "founding"
+        "  {:<15} {:>7} {:>7} {:>6} {:>9} {:>9} {:>6} {:>8} {:>10} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6}  {}",
+        "lineage", "body", "carcass", "awake", "spend.cfg", "spend.mes", "yield", "need", "ate", "take", "young/a", "n/ev", "preg.h", "int.h", "1st.h", "life.h", "found", "founding"
     );
     for l in &rows {
         println!(
-            "  {:<15} {:>7.3} {:>7.3} {:>4.2}{} {:>9.3} {:>9} {:>6.2} {:>8.3} {:>8.3} {:>8.2} {:>6.0} {:>6.2} {:>6.2} {:>6} {:>7.1} {:>6.0}  {} ({} {})",
+            "  {:<15} {:>7.3} {:>7.3} {:>4.2}{} {:>9.3} {:>9} {:>6.2} {:>8.3} {:>8} {} {:>8.3} {:>8.2} {:>6.0} {:>6.2} {:>6.2} {:>6} {:>7.1} {:>6.0}  {} ({} {})",
             display_founder(l.f), l.body_max, l.carcass, l.awake, if l.awake_basis == "measured" { "m" } else { "d" },
-            l.spend_config, l.spend_measured.map_or("-".into(), |s| format!("{s:.3}")), l.food_yield, l.swallowed, l.removal,
+            l.spend_config, l.spend_measured.map_or("-".into(), |s| format!("{s:.3}")), l.food_yield, l.swallowed,
+            l.ate.map_or("-".into(), |a| format!("{a:.3}")),
+            l.ate.map_or("    ".into(), |a| format!("{:>3.0}%", 100.0 * a / l.swallowed.max(1e-12))), l.removal,
             l.young, l.per_event, l.pregnancy_h, l.interval_h,
             l.first_breed_h.map_or("-".into(), |h| format!("{h:.1}")), l.life_h, l.founding, l.founding_note,
             Level::name(l.level), if l.spill > 0.0 { format!("spill {:.2}", l.spill) } else { String::new() }
         );
+    }
+
+    if let Some((_, c)) = &prod {
+        println!("\n## 2b. Measured intake per living body (all ages) a year, kg dry swallowed, by food (census ate_* over {})", c.window_label());
+        let mut head = format!("  {:<15}", "lineage");
+        for food in Food::ALL {
+            head += &format!(" {:>10}", food.name());
+        }
+        println!("{head}");
+        for f in Founder::ALL {
+            let Some(per_s) = c.ate_per_body_s[f.index()] else { continue };
+            let mut line = format!("  {:<15}", display_founder(f));
+            for food in Food::ALL {
+                line += &format!(" {:>10.4}", per_s[food.index()] * year_s);
+            }
+            println!("{line}");
+        }
     }
 
     let wrows = tool::water_rows(&p, &vitals, effort, land);
@@ -308,11 +357,17 @@ fn main() {
     println!("prey yield = prey adults x young per adult a year x carcass x edible {edible} (a ceiling: every young grows up). Prey adults at their 20 % capacity (3a) and at founding.");
     let by_f: BTreeMap<usize, &Lineage> = rows.iter().map(|l| (l.f.index(), l)).collect();
     for h in rows.iter().filter(|l| !l.prey.is_empty()) {
-        let hunter_need = py::swallowed_need(h.spend, h.young_cost, p.fauna.founder(h.f).yield_for(Food::Carrion));
+        // A hunter's need is its row's (measured carrion where the census has it); a plant-eater
+        // that also hunts is read as if it lived on prey alone, from its config.
+        let (hunter_need, need_basis) = if h.level == Level::Hunter {
+            (h.swallowed, h.swallowed_basis)
+        } else {
+            (py::swallowed_need(h.spend, h.young_cost, p.fauna.founder(h.f).yield_for(Food::Carrion)), "estimate")
+        };
         println!(
-            "  {} (need {:.2} kg carrion a year each{}; founding {:.0}):",
+            "  {} (need {:.2} kg carrion a year each, {need_basis}{}; founding {:.0}, {}):",
             display_founder(h.f), hunter_need,
-            if h.level == Level::Hunter { "" } else { ", as if it lived on prey alone" }, h.founding
+            if h.level == Level::Hunter { "" } else { ", as if it lived on prey alone" }, h.founding, h.founding_note
         );
         let same_world = prod.as_ref().is_some_and(|(_, c)| (c.floor_m2 - footprint).abs() < 1.0);
         for (tag, basis) in [("prey at capacity", 0), ("prey at founding", 1), ("prey as counted at the census end", 2)] {
@@ -329,6 +384,10 @@ fn main() {
                     1 => pl.founding,
                     _ => prod.as_ref().map_or(0.0, |(_, c)| c.alive[q.index()]),
                 };
+                if n.is_nan() {
+                    parts.push(format!("{} capacity unknown, left out", display_founder(*q)));
+                    continue;
+                }
                 let y = py::prey_yield(n, pl.young, pl.carcass, edible);
                 total += y;
                 parts.push(format!("{} {:.0} x {:.2} x {:.3} = {:.0}", display_founder(*q), n, pl.young, pl.carcass, y));
@@ -348,9 +407,9 @@ fn main() {
     // ---- The Veilhound's three ways out.
     if let (Some(vh), Some(fg)) = (by_f.get(&Founder::Chorister.index()), by_f.get(&Founder::Browser.index())) {
         let vh_yield = p.fauna.founder(Founder::Chorister).yield_for(Food::Carrion);
-        let vh_need = py::swallowed_need(vh.spend, vh.young_cost, vh_yield);
+        let vh_need = vh.swallowed;
         let fg_cap = cap20.get(&Founder::Browser.index()).copied().unwrap_or(0.0);
-        println!("\n## 4. The Veilhound on frondgrazers alone (need {vh_need:.2} kg a year each; frondgrazer {:.2} young a year, carcass {:.2} kg)", fg.young, fg.carcass);
+        println!("\n## 4. The Veilhound on frondgrazers alone (need {vh_need:.2} kg a year each, {}; frondgrazer {:.2} young a year, carcass {:.2} kg)", vh.swallowed_basis, fg.young, fg.carcass);
         for pack in [2.0, 4.0] {
             let herds: Vec<String> = shares2.iter()
                 .map(|&s| format!("{:.0}", py::herd_for_hunters(pack, vh_need, s, fg.young, fg.carcass, edible)))
@@ -410,6 +469,9 @@ fn first_breed_hours(report: &AuditReport, f: Founder, food: Food) -> Option<f64
 /// Classify a founding count against capacity at the upper and middle shares, pushing a
 /// flag when it is over the middle one.
 fn verdict(found: f64, upper: f64, middle: f64, upper_name: &str, flags: &mut Vec<(f64, String)>, who: &str, against: &str) -> String {
+    if middle.is_nan() {
+        return "unknown (no measured supply)".into();
+    }
     match py::excess(found, middle) {
         None => "within".into(),
         Some(x) => {

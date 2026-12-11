@@ -16,7 +16,19 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 ## The weather
 
 - **Rain comes from the air.** It is drawn from humidity, temperature and the time of day, by a climate preset
-  for each world (the default is tropical jungle). Storms are short and intense.
+  for each world (the default is tropical jungle).
+- **Rain comes in spells sized on the game clock** (Wrysk, 2026-12-10, card 20261208-kqqkt: "irl you get days
+  where half or the entire day is rain. other days have a storm front come in for an hour and thats it"):
+  - rainy days: steady rain for half to all of a game day, under an overcast sky;
+  - storm fronts: clouds roll in, about an hour of hard rain, often with lightning, then it clears;
+  - fair days between, perhaps with a brief afternoon shower;
+  - the dry season draws mostly fair days, so the accumulated rain is clearly flatter across it; in its heart the
+    air is desert-dry (Wrysk 2026-12-11, card 20261211-rv2zb, about 20 %), so no rain falls there, and a spell
+    still running as the air dries ends then rather than stay overcast over dry ground;
+  - a fuller sky brings the next spell sooner in the wet season (Wrysk 2026-12-10, same card, A), so a lake
+    world's extra evaporation rains out then, not later in a dry season.
+  - Built as a weather state machine on the closed water cycle (`Climate::spells`, RAIN-SPELLS): the rain of a
+    spell follows the water the sky holds, and a spell waits for the sky to hold it.
 - **The day clock is a setting.** Its working length (12 real minutes) and the year's:
   `design/ecology-balance.md`, "Clocks and pace".
 - **The day sky is a red dwarf's**: dimmer and redder than ours, with a lilac zenith. The noon sunlight itself is
@@ -78,6 +90,10 @@ air warms, and the dry season as the Core's pump going off): `design/water.md`, 
 - **The dry seasons are not tied to the year.** They are the Core's cycle, which lengthens the dry seasons and
   shortens the wet ones as the game goes on: `design/ecology-balance.md`, "Clocks and pace"; the lake's answer to
   it: `design/water.md`, "The water cycle" ("The lake's return").
+- **Repairing the Core caps the dry seasons; it does not end them** (Wrysk 2026-12-11, card 20261211-rv2zb, "just
+  a thought"). So there is still a reason to terraform: one ending is colonists irrigating the map until it is more
+  lush than they found it and carries them through dry seasons. Plants dying or dying back in a dry season is not
+  necessarily bad, and may be wanted.
 - **Harsh years are a second pressure** (a leaning). Because the year's seasons slip against the sun's distance
   (see "What drives the year"), some years are harsher; a dry season would bite harder in one, and so would heat
   and drought. Wrysk sees this as a second challenge as the game goes on, beside the lengthening dry seasons, and

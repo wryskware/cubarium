@@ -59,6 +59,9 @@ fn scene(seed: u64, topology: Topology) -> (World, Flora) {
     }
     let mut c = FloraConfig::default();
     c.lanternberry.fruit_per_s = 1e-3;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    c.lanternberry.fruit_dry_water = 0.0;
+    c.lanternberry.fruit_wet_water = 0.0;
     c.lanternberry.fruit_cap = 2e-3;
     c.lanternberry.fruit_drop_s = 1e9;
     c.lanternberry.flower_s = 0.0;

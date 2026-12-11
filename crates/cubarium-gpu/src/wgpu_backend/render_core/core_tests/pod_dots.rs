@@ -5,16 +5,17 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::particles::Pod;
-use crate::wgpu_backend::render_core::particles::Instance;
-use crate::wgpu_backend::render_core::pod_dots::{PodBook, PodLook, evaluate_pods, instance_id};
+use crate::particles::{Class, Emitter, EmitterId, Kind, Packet, Pod, Schedule};
+use crate::wgpu_backend::render_core::horizon::Bend;
+use crate::wgpu_backend::render_core::particles::{Instance, ParticleBook, ParticleLook, evaluate, kind_index};
+use crate::wgpu_backend::render_core::pod_dots::{DotShape, PodBook, PodLook, evaluate_pods, instance_id, quad_screen_half};
 
 const RING: [f32; 3] = [256.0, 32.0, 256.0];
 const SIZE: (u32, u32) = (320, 180);
 
 /// Every dot drawn whatever its distance (thinning is `dots_for`'s own test).
 fn look(budget: u32) -> PodLook {
-    PodLook { on: true, dots_max: 30, budget, full_vox: 1.0e6, dot_vox: 0.1, flying_spread_vox: 2.0, settled_spread_vox: 3.0, rgb: [0.5; 3] }
+    PodLook { on: true, dots_max: 30, budget, full_vox: 1.0e6, dot_vox: 0.1, flying_spread_vox: 2.0, settled_spread_vox: 3.0, rgb: [0.5; 3], shape: DotShape::Disc }
 }
 
 /// The game's 45-degree pitch, looking at the middle of the ring from 60 voxels.
@@ -84,4 +85,118 @@ fn a_pod_out_of_view_draws_nothing_and_a_settled_one_keeps_to_its_spread() {
 fn off_draws_no_swarm() {
     let off = PodLook { on: false, ..look(1000) };
     assert!(dots(&book(off, &[Pod { id: 3, at: [128.0, 8.0, 128.0], count: 12, flying: true, crown: None }]), 3).is_empty());
+}
+
+#[test]
+fn pod_instances_carry_the_chosen_shape_while_particles_stay_discs() {
+    assert_eq!(PodLook::default().shape, DotShape::Disc);
+    let pod = Pod { id: 9, at: [128.0, 8.0, 128.0], count: 8, flying: true, crown: None };
+
+    let mut p_book = ParticleBook::default();
+    let mut p_look = ParticleLook { fade_s: 0.0, max: 64, ..ParticleLook::default() };
+    p_look.kinds[kind_index(Kind::Probe)] = true;
+    p_book.set_look(p_look);
+    let emitter = Emitter {
+        id: EmitterId(1),
+        kind: Kind::Probe,
+        class: Class::Event,
+        seed: 7,
+        schedule: Schedule::Once { life_s: 10.0 },
+        start_s: 0.0,
+        stop_s: None,
+        weight: 1.0,
+        anchor: [128.0, 8.0, 128.0],
+        to: [1.0, 1.0, 1.0],
+        path: None,
+        count: 6,
+        size_vox: 0.5,
+        bound_vox: 3.0,
+        tone: 0,
+    };
+    p_book.take(&Packet { generation: 1, sim_s: 1.0, emitters: &[emitter], paths: &[] });
+    p_book.take(&Packet { generation: 1, sim_s: 2.0, emitters: &[emitter], paths: &[] });
+
+    let base_dots = dots(&book(look(1000), &[pod]), 9);
+    assert_eq!(base_dots.len(), 8);
+
+    for (shape, code) in [(DotShape::Disc, 0), (DotShape::Square, 1), (DotShape::Cube, 2)] {
+        let mut out = Vec::new();
+        evaluate(&p_book, &view(), RING, &mut out);
+        let n_part = out.len();
+        assert!(n_part > 0, "fixture: live particles");
+        assert!(out.iter().all(|i| i.shape == DotShape::Disc && i.shape.code() == 0));
+
+        let pod_look = PodLook { shape, ..look(1000) };
+        evaluate_pods(&book(pod_look, &[pod]), &view(), RING, false, &mut out);
+        assert_eq!(out.len(), n_part + 8);
+        assert!(out[..n_part].iter().all(|i| i.shape == DotShape::Disc));
+
+        let mut mine: Vec<&Instance> = out[n_part..].iter().collect();
+        mine.sort_by_key(|i| i.slot);
+        for (got, want) in mine.iter().zip(&base_dots) {
+            assert_eq!(got.shape, shape);
+            assert_eq!(got.shape.code(), code);
+            assert_eq!((got.slot, got.p.pos, got.p.radius, got.p.rgb, got.p.alpha), (want.slot, want.p.pos, want.p.radius, want.p.rgb, want.p.alpha));
+        }
+    }
+}
+
+#[test]
+fn cube_billboard_quad_covers_its_projection_and_clamps_subpixel_to_one_pixel() {
+    let screen = (1920, 1080);
+    let views = [
+        CoreCamera::perspective([128.0, 8.0, 128.0], 25.0, 45.0, 35.0, 20.0).view(screen),
+        CoreCamera::perspective([128.0, 8.0, 128.0], 70.0, 75.0, 60.0, 6.0).view(screen),
+        CoreCamera::perspective([128.0, 8.0, 128.0], 140.0, 12.0, 45.0, 14.0).view(screen),
+        CoreCamera::perspective([128.0, 8.0, 128.0], 25.0, 35.0, 40.0, 30.0)
+            .view(screen)
+            .with_bend(Bend { at: [128.0, 128.0], k: 1.0e-3, flat: 4.0 }),
+        CoreCamera::orthographic([128.0, 8.0, 128.0], 35.0, 45.0, 24.0).view(screen),
+        CoreView::oblique(4, 2, 320, 0.0, 0.0, 1.0, screen),
+    ];
+    let pods = [
+        Pod { id: 1, at: [128.0, 8.0, 128.0], count: 16, flying: true, crown: None },
+        Pod { id: 2, at: [122.0, 11.0, 124.0], count: 16, flying: true, crown: None },
+        Pod { id: 3, at: [134.0, 6.0, 133.0], count: 16, flying: false, crown: Some([3.0, 2.0]) },
+    ];
+    let cube_look = PodLook { dot_vox: 0.25, flying_spread_vox: 3.0, shape: DotShape::Cube, ..look(1000) };
+    let b = book(cube_look, &pods);
+
+    for (vi, v) in views.iter().enumerate() {
+        let mut out = Vec::new();
+        evaluate_pods(&b, v, RING, false, &mut out);
+        assert!(!out.is_empty(), "view {vi} saw no cube dots");
+        for inst in &out {
+            let (centre_px, half) = quad_screen_half(inst, v, screen, 64.0).expect("submitted dot in front of camera");
+            let bc = v.bend.bent(inst.p.pos);
+            let h = inst.p.radius;
+            for sx in [-1.0f32, 1.0] {
+                for sy in [-1.0f32, 1.0] {
+                    for sz in [-1.0f32, 1.0] {
+                        let corner = [bc[0] + sx * h, bc[1] + sy * h, bc[2] + sz * h];
+                        let q = v.project(corner, screen).expect("cube corner in front of camera");
+                        let dx = (q[0] - centre_px[0]).abs();
+                        let dy = (q[1] - centre_px[1]).abs();
+                        assert!(
+                            dx <= half - 0.45 && dy <= half - 0.45,
+                            "view {vi}: cube corner {corner:?} projected to ({:.2}, {:.2}), outside half {half:.2} round {centre_px:?}",
+                            q[0],
+                            q[1]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Sub-pixel far cube and square both clamp to a 1x1 full-pixel quad (`half == 0.5`).
+    let far_view = CoreCamera::perspective([128.0, 8.0, 128.0], 25.0, 45.0, 45.0, 2000.0).view(SIZE);
+    for shape in [DotShape::Square, DotShape::Cube] {
+        let far_book = book(PodLook { dot_vox: 0.25, shape, ..look(100) }, &[pods[0]]);
+        let mut far_out = Vec::new();
+        evaluate_pods(&far_book, &far_view, RING, false, &mut far_out);
+        assert!(!far_out.is_empty());
+        let (_, half) = quad_screen_half(&far_out[0], &far_view, SIZE, 64.0).unwrap();
+        assert!((half - 0.5).abs() < 1e-6, "{shape:?} sub-pixel quad half {half} != 0.5");
+    }
 }

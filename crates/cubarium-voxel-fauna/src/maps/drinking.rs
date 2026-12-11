@@ -191,6 +191,15 @@ impl DrinkField {
         &self.graph
     }
 
+    /// A copy for readers: what [`Self::route`] and [`Self::distance`] need, without the
+    /// brick index only a pass in progress uses.
+    fn shown(&self) -> DrinkField {
+        DrinkField {
+            graph: self.graph.clone(), terrain: self.terrain, water: self.water, reach: self.reach,
+            distances: self.distances.clone(), sources: self.sources.clone(), bricks: FxHashMap::default(),
+        }
+    }
+
     /// Distance at a live face, or no route. A source is zero steps away.
     pub fn distance(&self, face: Site) -> Option<u32> {
         let d = self.distances[self.graph.face(face)?];
@@ -235,6 +244,13 @@ struct Entry {
     graph_water: Option<Key>,
     pending: Option<Pending>,
     catching_up: bool,
+    /// The latest complete field, which readers see while `field` is built or repaired behind
+    /// it (THIRST-SHOWN: the lake's water moves every few ticks, and a hidden field left the
+    /// animals with no way to water most of the time). Kept across a rebuild for a new
+    /// walking graph; absent only until the first pass completes.
+    shown: Option<Arc<DrinkField>>,
+    /// Whether `shown` is the field as it stands (no pass has started since it was copied).
+    shown_current: bool,
 }
 
 impl Entry {
@@ -247,13 +263,30 @@ impl Entry {
             graph_water: water,
             pending: Some(Pending::Build(VecDeque::new())),
             catching_up: false,
+            shown: None,
+            shown_current: false,
+        }
+    }
+
+    /// A fresh build that keeps showing this entry's latest complete field until it completes.
+    fn rebuild(&mut self, graph: Arc<RouteGraph>, terrain: Option<Key>, water: Option<Key>, reach: Reach) {
+        let shown = self.shown.take();
+        *self = Self::build(graph, terrain, water, reach);
+        self.shown = shown;
+    }
+
+    /// Copy the field for readers when a pass has completed since the last copy.
+    fn publish(&mut self) {
+        if self.pending.is_none() && !self.shown_current {
+            self.shown = Some(Arc::new(self.field.shown()));
+            self.shown_current = true;
         }
     }
 
     fn refresh(&mut self, view: &VoxelView<'_>, water: Option<Key>, work: &mut DrinkWork) {
         let changes = self.field.water.and_then(|key| view.free_water_changes_since(key));
         let Some(changes) = changes.filter(|changes| !changes.is_dense()) else {
-            *self = Self::build(self.field.graph.clone(), self.field.terrain, water, self.field.reach);
+            self.rebuild(self.field.graph.clone(), self.field.terrain, water, self.field.reach);
             work.builds += 1;
             return;
         };
@@ -261,6 +294,7 @@ impl Entry {
         // some faces have already read them by the time the pass completes.
         self.field.water = Some(changes.key());
         if !changes.is_empty() {
+            self.shown_current = false;
             self.pending = Some(Pending::Dirty(Box::new(Dirty {
                 changes: changes.iter().collect(), tile: 0, face: 0,
                 seen: FxHashSet::default(), repair: Repair::default(), flipped: false,
@@ -391,7 +425,10 @@ impl DrinkingFields {
         let changed = entry.as_ref().is_none_or(|e|
             !Arc::ptr_eq(&e.field.graph, &graph) || e.field.terrain != terrain || e.field.reach != reach);
         if changed {
-            *entry = Some(Entry::build(graph, terrain, water, reach));
+            match entry {
+                Some(e) => e.rebuild(graph, terrain, water, reach),
+                None => *entry = Some(Entry::build(graph, terrain, water, reach)),
+            }
             work.builds += 1;
         }
 
@@ -410,6 +447,7 @@ impl DrinkingFields {
             e.catching_up = true;
             e.advance(view, &self.protected, stop, work);
         }
+        e.publish();
     }
 }
 
@@ -442,10 +480,17 @@ impl FaunaCore {
         Arc::new(shape.graph(&keep))
     }
 
-    /// The latest complete drinking field; absent while a rebuild or repair is in progress.
+    /// The latest complete drinking field. While a rebuild or repair is in progress behind it,
+    /// this is the last one completed (never a part-done pass); absent only until the first
+    /// pass for the lineage completes, and when the lineage has no living drinker.
     pub fn drinking_field(&self, founder: Founder) -> Option<&DrinkField> {
-        let entry = self.maps.drinking.fields[founder.index()].as_ref()?;
-        entry.pending.is_none().then_some(&entry.field)
+        self.maps.drinking.fields[founder.index()].as_ref()?.shown.as_deref()
+    }
+
+    /// Whether a build or repair is in progress behind the field [`Self::drinking_field`]
+    /// shows, so that a newer field is still to come.
+    pub fn drinking_field_updating(&self, founder: Founder) -> bool {
+        self.maps.drinking.fields[founder.index()].as_ref().is_some_and(|e| e.pending.is_some())
     }
     /// Warm from the frozen roster and world the controllers read. In copied overlap,
     /// warm on the authoritative world just before lending its water to the read copy,

@@ -4,23 +4,21 @@ extends SceneTree
 ## drag (the eye must stay put, asked and drawn), flies forward with W, sets the speed with the
 ## wheel, and saves a picture at each step. DRONE-FEEL (Wrysk 2026-12-09): the flight eases in
 ## and ramps up with a held key, flies faster higher above the ground, a left drag no longer pans
-## it, and the top bar shows a Drone line while it flies. DRONE-THIRD (Wrysk, card 20261209-s5pmk):
-## C switches to the drone seen from behind and back; the drone is drawn only then, flying moves
-## it, the camera stays behind it and never ends in the terrain, and the line names the view.
-## The default face's two pictures (open, shut) are saved for `drone_face_capture`.
+## it. The shell overlay is covered by drone_screen_test.gd. DRONE-THIRD (Wrysk, card
+## 20261209-s5pmk): C switches to the drone seen from behind and back; the drone is drawn only
+## then, flying moves it, and the camera stays behind it and never ends in the terrain. The
+## default face's two pictures (open, shut) are saved for `drone_face_capture`.
 ##
 ##   godot --headless --path game --resolution 1920x1080 --script res://tests/drone_cam_shots.gd \
 ##     -- --out DIR [--config config/desktop/terrarium-wide.toml] [--seed 1]
 
 const View := preload("res://world/world_view.gd")
-const TopBarScene := preload("res://ui/top_bar.tscn")
 var failures := 0
 var out := "/tmp/cubarium-drone-cam"
 var config := "config/desktop/terrarium-wide.toml"
 var seed := "1"
 var session
 var view
-var bar
 
 
 func _initialize() -> void:
@@ -52,16 +50,17 @@ func until(condition: Callable, timeout_s := 120.0) -> bool:
 
 
 func settle() -> void:
+	# The live presenter can keep delivering identical camera frames indefinitely.
+	# Wait for a fresh frame showing the requested pose, including after a key release.
 	var last: int = view.frames_shown
-	var quiet := 0
-	var end := Time.get_ticks_msec() + 20000
-	while quiet < 8 and Time.get_ticks_msec() < end:
-		await process_frame
-		if view.frames_shown == last:
-			quiet += 1
-		else:
-			quiet = 0
-			last = view.frames_shown
+	await process_frame
+	await until(func():
+		var camera: Dictionary = view.renderer.free_camera()
+		return view.frames_shown > last and camera.has("drawn_focus") and \
+				Vector3(camera.focus).distance_to(Vector3(camera.drawn_focus)) < 0.05 and \
+				absf(float(camera.zoom) - float(camera.drawn_zoom)) < 0.05 and \
+				absf(angle_difference(deg_to_rad(camera.yaw), deg_to_rad(camera.drawn_yaw))) < 0.001 and \
+				absf(float(camera.pitch) - float(camera.drawn_pitch)) < 0.05, 2.0)
 
 
 func save(name: String) -> void:
@@ -171,10 +170,6 @@ func height_factor(h: float) -> float:
 	return clampf(h / View.DRONE_HEIGHT_UNIT, 1.0, View.DRONE_HEIGHT_MAX)
 
 
-func line_text() -> String:
-	return (bar.get_node("Margin/Lines/Drone") as Label).text
-
-
 ## The chase camera's boom (free_cam.rs CHASE_BACK 16 back along the look, CHASE_UP 4 up),
 ## voxels, for camera `c`'s asked look (the drone's).
 func boom(c: Dictionary) -> float:
@@ -206,11 +201,6 @@ func clear_while(code: Key, seconds: float) -> Vector2i:
 	return Vector2i(bad, read)
 
 
-func line_shown() -> bool:
-	var line: Label = bar.get_node("Margin/Lines/Drone")
-	return line.is_visible_in_tree() and line.text.contains("V")
-
-
 func run() -> void:
 	DirAccess.make_dir_recursive_absolute(out)
 	root.size = Vector2i(1920, 1080)
@@ -233,11 +223,6 @@ func run() -> void:
 	view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(view)
 	view.show_view(session.candidate_ref(0))
-	# The top bar, as the shell wires it (main.gd `_sync_top_bar`: `view` is the world view).
-	bar = TopBarScene.instantiate()
-	root.add_child(bar)
-	bar.setup(session, null)
-	bar.view = view
 	check(await until(func(): return view.frames_shown > 0 and view.lighting_ready, 180.0), "today's view drawn and lit")
 	var shown: int = view.frames_shown
 	view.set_free_camera(true)
@@ -249,7 +234,6 @@ func run() -> void:
 	var c0: Dictionary = view.renderer.free_camera()
 	print("CAMERA orbit ", c0)
 	await process_frame
-	check(not line_shown(), "no Drone line while the camera orbits")
 
 	key(View.DRONE_KEY, true)
 	key(View.DRONE_KEY, false)
@@ -261,7 +245,6 @@ func run() -> void:
 	check(look(c1).distance_to(look(c0)) < 1e-3, "and the look")
 	check(float(c1["zoom"]) <= 48.01, "the focus is brought in ahead of the eye (zoom %.1f)" % float(c1["zoom"]))
 	await process_frame
-	check(line_shown(), "the top bar shows the Drone line in drone mode (%s)" % bar.get_node("Margin/Lines/Drone").text)
 	save("b-drone-on")
 	# DRONE-THIRD, a picture: the drone from behind over the opening view's terrain, then back.
 	key(View.THIRD_KEY, true)
@@ -403,7 +386,6 @@ func run() -> void:
 	# DRONE-THIRD. First person draws no drone.
 	var f0: Dictionary = view.renderer.free_camera()
 	check(not bool(f0.get("third", true)) and not bool(f0.get("drone_shown", true)), "first person draws no drone (%s)" % f0.get("drone_shown"))
-	check(line_text().contains("first person"), "the Drone line names first person (%s)" % line_text())
 	# Face back into the world (the flights above end near its far side), looking down a little,
 	# and come down nearer the ground, so the terrain is in the picture behind the drone.
 	var c5: Dictionary = view.renderer.free_camera()
@@ -424,7 +406,6 @@ func run() -> void:
 	check(behind.normalized().dot(look(t1)) > 0.5, "looking toward it (dot %.2f)" % behind.normalized().dot(look(t1)))
 	check(bool(t1.get("drawn_clear", false)), "the camera is clear of the terrain")
 	await process_frame
-	check(line_text().contains("third person") and line_text().contains("C"), "the Drone line names third person (%s)" % line_text())
 	save("h-third-behind")
 
 	# Flying moves the drone, and the camera with it.
@@ -470,7 +451,6 @@ func run() -> void:
 	var c4: Dictionary = view.renderer.free_camera()
 	check(not view.drone and not bool(c4.get("drone", true)), "the key turns drone mode off")
 	await process_frame
-	check(not line_shown(), "the Drone line goes when the drone does")
 	key(View.THIRD_KEY, true)
 	key(View.THIRD_KEY, false)
 	await settle()

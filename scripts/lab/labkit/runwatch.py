@@ -21,7 +21,10 @@ Events in events.jsonl (`lab wait --job` returns on each, exit 3, as on `stuck`)
                what = "cpu": its unit (and the scopes it started) used under [lab] idle_cpu_fraction
                (default 0.05) of one core, measured over windows of at least CPU_WINDOW_S from the
                cgroup CPU times labd already reads each pass for outside load (Daemon.note_unit_cpu).
-               Local tasks only: no other host reports a task's CPU time. A task with a card is not
+               On another host the figure is the task's process tree's CPU time, which its wrapper
+               writes every 30 s (taskwrap.py CPU_FILE) and the poll reads (Daemon.remote_cpu); a
+               task whose wrapper waits for a shared target or a tree reads idle there too (its
+               `wrapper_wait` note says for what). A task with a card is not
                CPU-idle while its card reads busy (a GPU-bound task waits on its card, not the CPU).
                what = "gpu": a task holding its card alone, the card's whole utilisation under
                gpuguard.UTIL_IDLE_PCT (5 %) in every in-use probe reading since (GpuGuard.record_use;
@@ -222,13 +225,19 @@ class RunWatch:
         """When the task's current CPU-idle streak began, or None (busy, unknown or frozen). Moves
         live cpu_mark on once a window of CPU_WINDOW_S has passed."""
         host = self.d.host(row["host"])
-        reading = getattr(self.d, "unit_cpu", None)
         mark = live.get("cpu_mark")
         mark = mark if isinstance(mark, list) and len(mark) == 3 and number(mark[0]) and number(mark[1]) else None
-        usec = None
-        if host is not None and host.kind == "local" and reading and row["unit"] and not frozen \
-                and now - reading[0] <= READING_MAX_S:
-            usec = reading[1].get(row["unit"])
+        usec = reading = None
+        if host is not None and host.kind == "local":
+            reading = getattr(self.d, "unit_cpu", None)
+            usec = reading[1].get(row["unit"]) if reading and row["unit"] else None
+        elif host is not None and row["unit"]:
+            # Another host: the task's process tree's CPU from taskwrap's cpu.json, read by the poll.
+            remote = (getattr(self.d, "remote_cpu", None) or {}).get(row["unit"])
+            if remote is not None:
+                reading, usec = remote, remote[1]
+        if frozen or reading is None or now - reading[0] > READING_MAX_S:
+            usec = None
         if usec is None or (number(row["started"]) and reading[0] < row["started"]):
             live.pop("cpu_mark", None)   # unknown: the streak ends, nothing is guessed
             return None

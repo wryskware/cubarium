@@ -44,6 +44,9 @@ fn eaten(fauna: &Fauna, food: Food) -> f64 {
 fn fruit_flora() -> FloraConfig {
     let mut c = FloraConfig::default();
     c.lanternberry.fruit_per_s = 1e-3;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    c.lanternberry.fruit_dry_water = 0.0;
+    c.lanternberry.fruit_wet_water = 0.0;
     c.lanternberry.fruit_cap = 2e-3;
     c.lanternberry.fruit_drop_s = 1e9;
     c.lanternberry.fruit_mineral_fraction = 0.01;
@@ -361,6 +364,9 @@ fn a_hungry_colonist_eats_the_fruit_of_a_bloomcrown_beneath_a_sward() {
     let mut fc = FloraConfig::default();
     fc.groundcover_field = false;
     fc.bloomcrown.fruit_per_s = 1e-3;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    fc.bloomcrown.fruit_dry_water = 0.0;
+    fc.bloomcrown.fruit_wet_water = 0.0;
     fc.bloomcrown.fruit_cap = 2e-3;
     fc.bloomcrown.fruit_drop_s = 1e9;
     fc.bloomcrown.fruit_mineral_fraction = 0.01;

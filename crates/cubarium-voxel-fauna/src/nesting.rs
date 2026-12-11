@@ -365,11 +365,38 @@ pub struct NestState {
     /// RS-SKEWGAZE: a caught rimling carried in the bill to the nest (cargo, counted in its
     /// stored matter: [`NestState::nest_total`]).
     pub bill: Option<crate::pods::Parcel>,
-    /// RS-SKEWGAZE: the tick of its last catch (one catch per
+    /// RS-SKEWGAZE: the tick of its last catch (one catch per handling time,
     /// [`crate::skewgaze::SkewgazeConfig::catch_cooldown_s`]).
     pub catch_tick: Option<u64>,
     /// RS-SKEWGAZE: the small animal (its id) it is flying at to take.
     pub strike: Option<u64>,
+    /// SKEWGAZE-GLEAN: the pod it is hunting and how it is closing on it (the give-up clock).
+    pub glean: Option<Glean>,
+    /// SKEWGAZE-GLEAN: pods it gave up on, each with the tick its skip ends (a slot whose end
+    /// has passed is free).
+    pub skips: [Skip; SKIP_SLOTS],
+}
+
+/// The pods a skewgaze remembers giving up on ([`NestState::skips`]).
+pub const SKIP_SLOTS: usize = 8;
+
+/// **The pod a skewgaze is hunting** ([`NestState::glean`]): its id, the nearest its mouth has
+/// come to it (metres), and the tick it last closed on it (came a bill's reach nearer than
+/// that, or into reach).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Glean {
+    pub pod: u64,
+    pub nearest_m: f64,
+    pub closed_tick: u64,
+}
+
+/// **A pod given up** ([`NestState::skips`]): its id and the tick the skip ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Skip {
+    pub pod: u64,
+    pub until: u64,
 }
 
 /// **A floater's goal** ([`NestState::seek`]): the patch's disc, centre and radius, metres.

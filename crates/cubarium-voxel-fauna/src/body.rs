@@ -148,7 +148,7 @@ pub const SMALL_YOUNG_GROWTH_RESERVE_FLOOR: f64 = 0.25;
 /// (`runs/young-growth-2-2026-10-27/prediction.md`). Plausible, untuned.
 pub const SMALL_YOUNG_GUT_MASS_EXPONENT: f64 = 0.5;
 
-/// What a shredder builds out of a unit of litter — and, by the decision, of carrion.
+/// Reference litter yield for the fallback food tables.
 const LITTER_YIELD: f64 = 0.5;
 
 /// LJ-GROW (Wrysk 2026-10-10): the lanternjaw's assimilation yield, every food class. A
@@ -196,7 +196,7 @@ fn default_protein_digestibility() -> [f64; crate::Food::COUNT] {
 
 /// What a grazer builds out of a unit of foliage (ECO-C3, Stage B P4).
 const FOLIAGE_YIELD: f64 = 0.45;
-/// What a detritivore/fungivore/film-grazer builds out of cap tissue or film.
+/// Reference yield for film and for cap tissue outside the capgnawer's diet.
 const CAP_FILM_YIELD: f64 = 0.50;
 /// Nectar sugar absorption (ECO-C3, Stage B P4).
 const NECTAR_YIELD: f64 = 0.90;
@@ -1845,7 +1845,8 @@ pub struct Flight {
     pub takeoff_s: f64,
     /// The speed cap inside a crown's foliage layers, × the open-air cap. 0.5.
     pub foliage_speed_factor: f64,
-    /// `R₀` of the shower cost: flight costs × `(1 + rain rate / this)`, m/s of rain.
+    /// `R₀` of the shower cost: flight costs × `(1 + rain rate / this)`, with rain
+    /// measured in metres per game second.
     pub shower_rain_reference_m_per_s: f64,
     /// The vertical speed at full `lift` (either way), × the cruise speed. Bellwing 0.5:
     /// half a metre a second, a full band (2.5 m) in five seconds.
@@ -1865,15 +1866,14 @@ pub struct Flight {
     #[serde(default = "egg_air_refresh")]
     pub egg_air_refresh_s: f64,
     /// **Rain grounds it** (backlog §12, Wrysk 2026-10-08: "rain should ground bellwings"):
-    /// at or above this rain rate, m/s, a flyer aloft comes down (up under reachable cover
-    /// overhead, else down onto what is below), and a perched one does not take off or sip,
-    /// until the rate falls under this less `rain_ground_hysteresis_m_per_s`. A downpour
-    /// grounds it whatever the rate (§3.8). 20 mm/h: a shower grounds it, a drizzle does
-    /// not.
+    /// At or above this rain rate, metres per game second, a flyer aloft comes down (up under
+    /// reachable cover overhead, else down onto what is below). A perched one does not take off
+    /// or sip until the rate falls under this less `rain_ground_hysteresis_m_per_s`. A downpour
+    /// grounds it whatever the rate (§3.8). The default is 20 mm per game hour.
     #[serde(default = "rain_ground")]
     pub rain_ground_m_per_s: f64,
     /// How far under `rain_ground_m_per_s` the rain must fall before a rain-grounded flyer
-    /// flies again, m/s. 5 mm/h.
+    /// flies again, metres per game second. 5 mm per game hour.
     #[serde(default = "rain_ground_hysteresis")]
     pub rain_ground_hysteresis_m_per_s: f64,
     /// **Looking for a nest** (VINE-C, [`EggSite::Vine`]): a flyer ready to lay with no vine
@@ -2599,13 +2599,12 @@ impl FounderPhysiology {
                 bite_spill_fraction: 0.0,
                 contact_height_fraction: CONTACT_HEIGHT_FRACTION,
                 mouth_reach_length_fraction: MOUTH_REACH_LENGTH_FRACTION,
-                // Litter keeps the yield it has; cap tissue takes the foliage yield;
-                // carrion takes the litter yield. `Foliage` is the browser's class and
-                // the shredder never takes one, so it carries the same number its
-                // fungal foliage does.
+                // ECO-REBALANCE working default 2026-12-11: real litter eaters retain about
+                // 15–30% of intake. With both lean yields, the 512 world had 138 shredders
+                // at day 40, down from about 460 (/build/scratch/ECO-REBALANCE/arms/out-f-lean2).
                 // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
                 yield_by_food: [
-                    LITTER_YIELD,
+                    0.25,
                     CAP_FILM_YIELD,
                     MEAT_YIELD,
                     FOLIAGE_YIELD,
@@ -3016,12 +3015,12 @@ impl FounderPhysiology {
                     adult_length_m: 0.25,
                     adult_width_m: 0.21,
                     adult_height_m: 0.19,
-                    // Cap tissue at the shredder's cap yield; litter (conditioned, a weak
-                    // fallback) at half the shredder's litter yield. Carrion and foliage
-                    // are not its food and carry the cap yield so none is a silent zero.
+                    // ECO-REBALANCE working default 2026-12-11: real fungus eaters retain about
+                    // 15–30% of intake. With both lean yields, the 512 world had 144 gnawers at
+                    // day 40, down from about 2,600 (/build/scratch/ECO-REBALANCE/arms/out-f-lean2).
                     yield_by_food: [
                         0.5 * LITTER_YIELD,
-                        CAP_FILM_YIELD,
+                        0.17,
                         MEAT_YIELD,
                         FOLIAGE_YIELD,
                         CAP_FILM_YIELD,
@@ -3465,7 +3464,9 @@ impl FounderPhysiology {
             //   vine while `fauna.colony.found_per_host` is on (the default); `founding_count`
             //   stays 0 and is not read.
             Founder::Colony => {
-                let shredder = FounderPhysiology::derived(Founder::Blind, clocks);
+                let mut shredder = FounderPhysiology::derived(Founder::Blind, clocks);
+                // Keep the colony's unused litter yield independent of the shredder's diet.
+                shredder.yield_by_food[crate::Food::Litter.index()] = LITTER_YIELD;
                 let t = derive::colony_derived(clocks);
                 let mut core = shredder.core;
                 core.body_min = t.min_workers * t.worker_organic;
@@ -6405,8 +6406,9 @@ fn flyer_observation(
         );
     }
     if flight.shower_rain_reference_m_per_s > 0.0 {
-        obs[am.offset + 3] =
-            clamp01(f64::from(view.weather.rain_m_per_s) / flight.shower_rain_reference_m_per_s);
+        let rain = f64::from(view.weather.rain_m_per_s)
+            * crate::flight::sim_seconds_per_game_second(&view.config.day);
+        obs[am.offset + 3] = clamp01(rain / flight.shower_rain_reference_m_per_s);
     }
     // The weather grounds it: a downpour, or its rain latch (backlog §12).
     obs[am.offset + 4] = f64::from(

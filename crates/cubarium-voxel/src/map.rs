@@ -25,7 +25,13 @@ pub const POPULATION_AROUND_CAPABILITY: &str = "population-around-v1";
 /// `water.bin`'s encoding ([`WaterBin::encoding`]).
 pub const WATER_BIN_ENCODING: &str = "postcard-zstd-water-v1";
 const WATER_BIN: &str = "water.bin";
-const WATER_STATE_SCHEMA: u32 = 1;
+/// `water.bin`'s content schema ([`WaterState`]): 3 since DRY-SOIL added
+/// `Ledger::soil_evaporation_out` and DRY-AIR `Ledger::core_drawn` (one bump for both, on one
+/// branch); 2 since RAIN-SPELLS added the spell machine's state to
+/// `Weather`. Schema 2 wrote `Ledger` as it was before
+/// ([`crate::snapshot::v29::LedgerV29`]) and still reads ([`WaterStateV2`]); schema 1 wrote
+/// `Weather` as it was before that too ([`crate::snapshot::v29::WeatherV29`], [`WaterStateV1`]).
+const WATER_STATE_SCHEMA: u32 = 3;
 const WATER_DIGEST_PREFIX: &[u8] = b"cubarium-map-water-v1\0";
 const AXIS_ORDER: &str = "(y*depth+z)*width+x";
 /// Reader resource limit, not a terrain tuning parameter (128 Mi cells).
@@ -895,7 +901,8 @@ struct WaterStateRef<'a> {
 /// `water.bin`'s content, read back.
 #[derive(Deserialize)]
 struct WaterState {
-    schema: u32,
+    /// Read first, alone, to pick the layout ([`load_water_why`]).
+    _schema: u32,
     free: Vec<(u32, f64)>,
     soil: crate::soil::Soil,
     pipe_flow: crate::water::PipeFlow,
@@ -907,6 +914,82 @@ struct WaterState {
     weather: crate::weather::Weather,
     ledger: crate::Ledger,
     tick: u64,
+}
+
+/// `water.bin` at schema 1, read back: [`WaterState`] with the weather as it was written before
+/// the spell machine (positional, so a field added to `Weather` moves every byte after it).
+/// Never written now.
+#[derive(Deserialize)]
+struct WaterStateV1 {
+    _schema: u32,
+    free: Vec<(u32, f64)>,
+    soil: crate::soil::Soil,
+    pipe_flow: crate::water::PipeFlow,
+    aquifer_m3: f64,
+    reservoir_m3: f64,
+    atmosphere_m3: f64,
+    cloud_m3: f64,
+    outlet_open: bool,
+    weather: crate::snapshot::v29::WeatherV29,
+    ledger: crate::snapshot::v29::LedgerV29,
+    tick: u64,
+}
+
+/// `water.bin` at schema 2, read back: [`WaterState`] with the ledger as it was written before
+/// DRY-SOIL's soil evaporation term and DRY-AIR's draw (positional, so a field added to `Ledger` moves every byte
+/// after it). Never written now.
+#[derive(Deserialize)]
+struct WaterStateV2 {
+    _schema: u32,
+    free: Vec<(u32, f64)>,
+    soil: crate::soil::Soil,
+    pipe_flow: crate::water::PipeFlow,
+    aquifer_m3: f64,
+    reservoir_m3: f64,
+    atmosphere_m3: f64,
+    cloud_m3: f64,
+    outlet_open: bool,
+    weather: crate::weather::Weather,
+    ledger: crate::snapshot::v29::LedgerV29,
+    tick: u64,
+}
+
+impl From<WaterStateV2> for WaterState {
+    fn from(v: WaterStateV2) -> WaterState {
+        WaterState {
+            _schema: v._schema,
+            free: v.free,
+            soil: v.soil,
+            pipe_flow: v.pipe_flow,
+            aquifer_m3: v.aquifer_m3,
+            reservoir_m3: v.reservoir_m3,
+            atmosphere_m3: v.atmosphere_m3,
+            cloud_m3: v.cloud_m3,
+            outlet_open: v.outlet_open,
+            weather: v.weather,
+            ledger: v.ledger.into(),
+            tick: v.tick,
+        }
+    }
+}
+
+impl From<WaterStateV1> for WaterState {
+    fn from(v: WaterStateV1) -> WaterState {
+        WaterState {
+            _schema: v._schema,
+            free: v.free,
+            soil: v.soil,
+            pipe_flow: v.pipe_flow,
+            aquifer_m3: v.aquifer_m3,
+            reservoir_m3: v.reservoir_m3,
+            atmosphere_m3: v.atmosphere_m3,
+            cloud_m3: v.cloud_m3,
+            outlet_open: v.outlet_open,
+            weather: v.weather.into(),
+            ledger: v.ledger.into(),
+            tick: v.tick,
+        }
+    }
 }
 
 fn encode_water(w: &World) -> Result<Vec<u8>> {
@@ -987,12 +1070,18 @@ pub fn load_water_why(
         raw.len() as u64 <= limit,
         "water.bin exceeds its size limit"
     );
-    let state: WaterState = postcard::from_bytes(&raw).context("decode water.bin")?;
-    ensure!(
-        state.schema == WATER_STATE_SCHEMA,
-        "water.bin schema {}",
-        state.schema
-    );
+    // The schema is the content's first field: read it, then the content as that schema wrote it.
+    let (schema, _) = postcard::take_from_bytes::<u32>(&raw).context("decode water.bin")?;
+    let state: WaterState = match schema {
+        WATER_STATE_SCHEMA => postcard::from_bytes(&raw).context("decode water.bin")?,
+        2 => postcard::from_bytes::<WaterStateV2>(&raw)
+            .context("decode water.bin (schema 2)")?
+            .into(),
+        1 => postcard::from_bytes::<WaterStateV1>(&raw)
+            .context("decode water.bin (schema 1)")?
+            .into(),
+        other => anyhow::bail!("water.bin schema {other}"),
+    };
     let mut w = terrain.clone();
     w.free.replace(vec![0.0; n]);
     for (i, f) in state.free {

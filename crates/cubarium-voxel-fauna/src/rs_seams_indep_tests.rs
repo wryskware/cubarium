@@ -183,7 +183,7 @@ fn many_catches_over_many_pods_conserve_every_store() {
 
 // ------------------------------------------------------------------ PodBins
 
-/// **The flying pods' grid at the corner where both seams meet.** On a 32 m torus, from
+/// **The pods' grid at the corner where both seams meet.** On a 32 m torus, from
 /// `(31.5, 31.5)` within 1.5 m (distances by hand, wrapped):
 /// - `(0.5, 0.5)`: 1 m over each seam, sqrt(2) = 1.41 m: found;
 /// - `(0.5, 31.5)`: 1 m over the x seam: found;
@@ -193,7 +193,8 @@ fn many_catches_over_many_pods_conserve_every_store() {
 /// - `(1.0, 1.0)`: 1.5 m over each seam, 2.12 m: not found;
 /// - `(31.5, 16.0)` flying at a height of 31.5 m: 15.5 m off on the plane (the height is not
 ///   a plane coordinate): not found;
-/// - a settled pod at `(31.5, 31.5)` itself: not binned.
+/// - a settled pod at `(31.5, 31.5)` itself: found, last (the highest id); a hunter takes
+///   settled rimlings too (Wrysk 2026-12-10).
 ///
 /// The answer is the same with cells of 2 m, 3 m and 5 m (3 and 5 do not divide 32 m, so the
 /// last cell before each seam is short), ids ascend, each with its stored position, and a
@@ -214,10 +215,11 @@ fn the_pod_grid_finds_pods_over_both_seams_and_keeps_to_the_reach() {
     let ids: Vec<u64> = places.iter().map(|&at| f.add(flier(3, at)).expect("a pod")).collect();
     let settled = f.add(flier(3, [31.5, 1.0, 31.5])).expect("a pod");
     f.get_mut(settled).expect("it").state = PodState::Settled { host: LarvaHost::Stand(2) };
-    let wanted: Vec<(u64, [f64; 3])> = (0..4).map(|k| (ids[k], places[k])).collect();
+    let mut wanted: Vec<(u64, [f64; 3])> = (0..4).map(|k| (ids[k], places[k])).collect();
+    wanted.push((settled, [31.5, 1.0, 31.5]));
     for bin_m in [2.0, 3.0, 5.0] {
         let grid = PodBins::build(&f, c.wrap_m(), bin_m, 9);
-        assert_eq!(grid.len(), places.len(), "every flier and no settled pod, cell {bin_m} m");
+        assert_eq!(grid.len(), places.len() + 1, "every flier and the settled pod, cell {bin_m} m");
         let mut out = vec![(999, [0.0; 3])];
         grid.around(31.5, 31.5, 1.5, &mut out);
         assert_eq!(out, wanted, "cell {bin_m} m");

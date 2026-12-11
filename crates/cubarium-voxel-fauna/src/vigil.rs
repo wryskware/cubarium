@@ -122,6 +122,18 @@
 //!   most `ring_kin_max`). At progress 1 it is turned over: **opened** for `opened_s`, its shield
 //!   and its armour gone. One member below the resistance cannot open it; several can, slowly.
 //!
+//! **GRAZER-DRINK** (2026-12-11): a lineage that hunkers stays clamped only while a hunter is
+//! working at it. A hunter it sees lying still beside it ([`crate::perception::posture::REST`]:
+//! awake, still, no strike, not feeding; neither heard nor felt) does not press it in
+//! `herd_own`: it neither clamps it down nor holds the hunker shut, nor starts its flight or
+//! its stand, so after the calm a thirsty grazer opens up, walks the last steps and drinks,
+//! as gazelles drink near resting lions (FEAR, LS-CALM). A hunter moving, at work (a strike or
+//! a meal), or only heard or felt still presses: a strike is active through its windup, lunge
+//! and recovery (3.4 s for the lanternjaw and the Veilhound, inside the 20 s calm), and a hunter
+//! that then lies still past the calm lets it out. Evidence: on the day-20
+//! save of the 512 world, four thirsty adults (0.9–2.1 days) sat hunkered 0–2 steps from a bank
+//! for 2 world minutes, their calm reset every sample by four lanternjaws resting 0.4–0.5 m off.
+//!
 //! **S2's bite collapse** (HUNKER's diagnosis): a flight's hold read every threat in the
 //! record, so a hunter lying still within `flee_stop_m` — or a flight pinned against a wall,
 //! unable to get beyond it — kept the grazer fleeing for good, standing and never eating. Only
@@ -702,7 +714,8 @@ pub(crate) struct Threat {
     pub(crate) id: u64,
     /// Seen moving or near, heard, or felt: an approaching body, not a still shape. Never
     /// for a watched one (`calm`). LS-CALM: under `read_hunt`, one seen presses only while
-    /// sight shows it hunting ([`hunting_seen`]).
+    /// sight shows it hunting ([`hunting_seen`]). GRAZER-DRINK: a hunker lineage's `herd_own`
+    /// clears it for one `resting`.
     pub(crate) pressing: bool,
     /// **FEAR**: seen asleep, or resting and not facing it, by a lineage that watches.
     pub(crate) calm: bool,
@@ -712,6 +725,9 @@ pub(crate) struct Threat {
     pub(crate) seen: bool,
     /// Gait inferred from a fresh moving track's lineage and visible length, m/s.
     pub(crate) gait: f64,
+    /// **GRAZER-DRINK**: seen lying still, awake ([`crate::perception::posture::REST`]: still,
+    /// no strike, not feeding), neither moving nor heard nor felt. Not at work.
+    pub(crate) resting: bool,
 }
 
 /// **FEAR's judgement** of track `t` by the body at `a` with response `vg` (module note):
@@ -813,6 +829,8 @@ pub(crate) fn threats(config: &FaunaConfig, a: &Animal, p: &Percept, now: u64, r
                 gait: if t.moving {
                     Founder::ALL.get(usize::from(t.lineage)).map_or(0.0, |&f| config.founder(f).cruise_body_lengths_per_s * t.size_m)
                 } else { 0.0 },
+                resting: t.modes & SIGHT != 0 && t.modes & (HEARING | TREMOR) == 0 && !t.moving
+                    && t.posture == crate::perception::posture::REST,
             }
         })
         .collect();
@@ -1239,7 +1257,16 @@ fn herd_own(fauna: &mut crate::own::Own<'_>, i: usize, view: &VoxelView<'_>, fv:
     let p = fauna.percept(a.id).copied().unwrap_or_default();
     let mut v = p.vigil;
     v.calm_walk = false;
-    let th = threats(&fauna.config, &a, &p, now, ring, view.config.voxel_m);
+    let mut th = threats(&fauna.config, &a, &p, now, ring, view.config.voxel_m);
+    // GRAZER-DRINK: a lineage that hunkers is held only by a hunter working at it. One it sees
+    // lying still beside it (`resting`) does not press: it neither clamps it down, nor holds
+    // its hunker shut, nor starts its flight or its stand facing it (FEAR-2's contact rule is
+    // for the hunter at work; LS-CALM's reading of the same body).
+    if hk.enabled {
+        for t in th.iter_mut().filter(|t| t.resting) {
+            t.pressing = false;
+        }
+    }
     let adult = a.body >= phys.core.birth_body;
     // LS-DEFEND: with the defence layer on, `group_min` is retired: a grown body never starts
     // a flight (it guards), and a young one only while it knows no adult to run to.

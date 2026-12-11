@@ -515,6 +515,34 @@ layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 20
 
+[node name="Follow" type="BaseButton" parent="Margin/Stack/Actions"]
+layout_mode = 2
+size_flags_vertical = 4
+theme_type_variation = &"SecondaryButton"
+toggle_mode = true
+script = ExtResource("2_button")
+
+[node name="Content" type="HBoxContainer" parent="Margin/Stack/Actions/Follow"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Keycap" type="Label" parent="Margin/Stack/Actions/Follow/Content"]
+layout_mode = 2
+theme_type_variation = &"Keycap"
+text = " F "
+vertical_alignment = 1
+
+[node name="Label" type="Label" parent="Margin/Stack/Actions/Follow/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Follow "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("3_label")
+look = &"ButtonLabelSecondary"
+pressed_look = &"TabLabelSelected"
+
 [node name="Close" type="BaseButton" parent="Margin/Stack/Actions"]
 layout_mode = 2
 size_flags_vertical = 4

@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use cubarium_gpu::particles::Pod;
+pub use cubarium_gpu::wgpu_backend::render_core::pod_dots::DotShape;
 use cubarium_voxel::TICK_HZ;
 use cubarium_voxel_fauna::FaunaView;
 use cubarium_voxel_flora::FloraView;
@@ -39,15 +40,19 @@ pub struct RimlingDots {
     /// World voxels from the eye within which a swarm draws all its dots; beyond, fewer in
     /// proportion (at least one).
     pub full_vox: f32,
-    /// A dot's radius, world voxels: 0.25 (Wrysk 2026-12-08, "a quarter voxel": the swarm
-    /// reads as a speckle crawling over the plant and a cloud lifting off it), about 6 cm
-    /// across at the 12.5 cm world voxel; the sim rimling's true size is 0.06 (1.5 cm long).
+    /// A dot's radius (a cube's half-edge), world voxels: 0.125, a dot a quarter voxel across,
+    /// about 3 cm at the 12.5 cm world voxel (Wrysk 2026-12-08, "a quarter voxel, about 3 cm";
+    /// 2026-12-10 on the 6 cm cubes, "these seem kind of big"); the sim rimling's true size is
+    /// 0.06 (1.5 cm long).
     pub dot_vox: f32,
     /// A flying swarm's dots lie in a ball of this radius, world voxels.
     pub flying_spread_vox: f32,
     /// A settled swarm's dots lie within this radius of its host's landing point across (half
     /// of it up and down), world voxels.
     pub settled_spread_vox: f32,
+    /// A dot's shape: `"cube"` (default: a hard, opaque, shaded block; Wrysk 2026-12-10, card
+    /// 20261210-9rhnb, "cube works"), `"square"`, or `"disc"` (the soft round dot before).
+    pub shape: DotShape,
 }
 
 impl Default for RimlingDots {
@@ -58,9 +63,10 @@ impl Default for RimlingDots {
             dots_max: 24,
             budget: 4096,
             full_vox: 64.0,
-            dot_vox: 0.25,
+            dot_vox: 0.125,
             flying_spread_vox: 2.0,
             settled_spread_vox: 3.0,
+            shape: DotShape::Cube,
         }
     }
 }
@@ -83,6 +89,7 @@ impl RimlingDots {
             flying_spread_vox: self.flying_spread_vox,
             settled_spread_vox: self.settled_spread_vox,
             rgb: [linear((c >> 16) as u8), linear((c >> 8) as u8), linear(c as u8)],
+            shape: self.shape,
         }
     }
 }
@@ -241,5 +248,24 @@ mod tests {
         assert!(l.on);
         assert!((l.rgb[0] - 1.0).abs() < 1e-6 && l.rgb[1].abs() < 1e-6, "{:?}", l.rgb);
         assert!((l.rgb[2] - 0.2158).abs() < 1e-3, "{:?}", l.rgb);
+    }
+
+    #[test]
+    fn dot_shape_parses_all_three_and_rejects_unknown_values() {
+        let def = RimlingDots::default();
+        assert_eq!(def.look().shape, def.shape, "the look carries the default shape");
+
+        for (raw, want) in [("disc", DotShape::Disc), ("square", DotShape::Square), ("cube", DotShape::Cube)] {
+            let d: RimlingDots = toml::from_str(&format!("shape = \"{raw}\"")).expect(raw);
+            assert_eq!(d.shape, want);
+            assert_eq!(d.look().shape, want);
+            assert_eq!(d.srgb, def.srgb, "only the shape changes");
+            assert_eq!(d.dot_vox, def.dot_vox, "only the shape changes");
+            assert_eq!(raw.parse::<DotShape>().expect(raw), want);
+        }
+
+        assert!(toml::from_str::<RimlingDots>("shape = \"sphere\"").is_err());
+        assert!("sphere".parse::<DotShape>().is_err());
+        assert!(toml::from_str::<RimlingDots>("unknown_field = true").is_err());
     }
 }

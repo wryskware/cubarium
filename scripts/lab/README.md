@@ -279,7 +279,8 @@ the 5090 alone for 1.6 h at 0 %, a test already failed). After each pass labd ch
 (`labkit/runwatch.py`) and writes, once per level and never again after a restart: `overrun` past each of
 `[lab] overrun_factors` (default 2, 5) times its expected time (the learned high bound `lab status` prints,
 else `est_h`), never before `overrun_min_min` (20) minutes; `idle` after each of `idle_after_min` (15, 60)
-minutes of a local task's unit using under `idle_cpu_fraction` (0.05) of one core (`what` "cpu"), or of an
+minutes of a task using under `idle_cpu_fraction` (0.05) of one core (`what` "cpu": a local task's unit
+and its scopes; on another host its process tree, which taskwrap writes to `cpu.json` every 30 s), or of an
 exclusive holder's card reading under 5 % in every in-use probe reading (`what` "gpu"; no event where labd
 has no figure); `test-failed` the first time a running cargo-test's log shows a failed test. `lab status`
 shows `overrun level N`, `idle N min (gpu)` and `test failed: ...` on the task's line, and `lab wait --job`
@@ -451,7 +452,16 @@ a 251 GB target and 65 GB of artifacts.
   sets the count): a job takes the first one free and waits only while all are held, so one long run
   no longer stops every other job there (a 30-day run held eidolon's only one ~5 h on 12-08 and a job
   spent its whole timeout waiting). Each keeps its own record; remote_prune trims both, oldest units
-  first.
+  first. labd counts them when it places a task (`[lab] shared_targets`, default 2, which it also
+  passes to snaprun): with every target of a host held by its running tasks, the next one goes to
+  another host or waits pending ("waiting for a shared target ..."), holding nothing.
+- **One tree per job, not per commit (LAB-TWIN, 2026-12-10).** A job holds its tree's lock for its
+  whole command, so a second job of the same commit on one host used to wait silently for the first
+  one's whole run (1210-102519-opening-world-seed-6-8478 sat 3 h, shown as running). It now takes the
+  next free copy, `trees/<commit16>-2`, `-3` ... (snaprun `pick_tree`); the janitors prune those as any
+  tree. A wrapper that still waits (for a shared target, or past eight copies) writes what for to the
+  task's `wait.json` (`$LABD_WAIT_FILE`); labd's poll reads it and `lab status` prints
+  `WAITING ... for a shared target, held by ...` on the running task's line.
 - Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
   source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
   oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree

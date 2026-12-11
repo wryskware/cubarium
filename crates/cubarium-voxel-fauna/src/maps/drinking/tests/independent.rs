@@ -54,7 +54,7 @@ fn warm(f: &mut Fauna, w: &World, founders: &[Founder]) -> DrinkWork {
 fn finish_initial_field(f: &mut Fauna, w: &World, budget: usize) {
     for _ in 0..W * D {
         assert!(warm(f, w, &[GRAZER]).work_items <= budget);
-        if f.drinking_field(GRAZER).is_some() {
+        if f.drinking_field(GRAZER).is_some() && !f.drinking_field_updating(GRAZER) {
             return;
         }
     }
@@ -272,7 +272,7 @@ fn a_new_pond_across_the_torus_corner_beats_the_existing_bank() {
 }
 
 #[test]
-fn sliced_repair_hides_the_old_field_until_all_routes_match_a_fresh_search() {
+fn sliced_repair_shows_the_old_field_until_all_routes_match_a_fresh_search() {
     let mut w = flat(Topology::Torus);
     let start = at(3, 1, 4);
     let old_pond = [4, 2, 4];
@@ -296,11 +296,15 @@ fn sliced_repair_hides_the_old_field_until_all_routes_match_a_fresh_search() {
         let work = warm(&mut f, &w, &[GRAZER]);
         assert_eq!(work.builds, 0, "water-only edit on tick {tick}");
         assert!(work.work_items <= budget, "work {work:?} on tick {tick}");
-        if let Some(field) = f.drinking_field(GRAZER) {
-            assert!(hidden_relaxations > 1, "distance repair itself should span hidden ticks");
+        // THIRST-SHOWN: the last complete field stays shown while the repair runs behind it.
+        let field = f.drinking_field(GRAZER).expect("the last complete field stays shown");
+        if !f.drinking_field_updating(GRAZER) {
+            assert!(hidden_relaxations > 1, "distance repair itself should span several ticks");
             check_routes(field, &level_sources(&[survivor, new_pond]), "completed mixed repair");
             return;
         }
+        assert_eq!(field.route(start), Some(DrinkRoute::Drink { cell: old_pond }),
+            "the old field is shown on tick {tick} while the repair runs");
         hidden_relaxations += usize::from(work.relaxed > 0);
     }
     panic!("the sliced repair never completed");
@@ -321,15 +325,18 @@ fn a_pond_drained_mid_repair_is_never_published_as_a_donor() {
     water(&mut w, pond, SHALLOW);
     let repairing = (0..W * D).any(|_| {
         let work = warm(&mut f, &w, &[GRAZER]);
-        assert!(f.drinking_field(GRAZER).is_none(), "fixture: repair must still be hidden");
+        assert!(f.drinking_field_updating(GRAZER), "fixture: repair must still be running");
+        assert_eq!(f.drinking_field(GRAZER).and_then(|field| field.route(bank)), None,
+            "the old field, before the pond, is shown");
         work.relaxed > 0
     });
     assert!(repairing, "fixture: pond must already have been read");
     water(&mut w, pond, -SHALLOW);
     for _ in 0..W * D {
         warm(&mut f, &w, &[GRAZER]);
-        if let Some(field) = f.drinking_field(GRAZER) {
-            assert_eq!(field.route(bank), None, "first published field after the last pond drained");
+        let field = f.drinking_field(GRAZER).expect("a complete field stays shown");
+        assert_eq!(field.route(bank), None, "no shown field has the drained pond as a donor");
+        if !f.drinking_field_updating(GRAZER) {
             return;
         }
     }
@@ -349,7 +356,7 @@ fn a_repair_publishes_while_water_keeps_changing() {
 
     water(&mut w, pond, SHALLOW);
     assert!(warm(&mut f, &w, &[GRAZER]).work_items <= budget);
-    assert!(f.drinking_field(GRAZER).is_none());
+    assert!(f.drinking_field_updating(GRAZER), "fixture: the repair spans ticks");
     let mut key = w.free_water_key();
     for tick in 0..W * D {
         // This puddle changes the journal every tick and stays below drinking depth.
@@ -362,12 +369,13 @@ fn a_repair_publishes_while_water_keeps_changing() {
         let work = warm(&mut f, &w, &[GRAZER]);
         assert_eq!(work.builds, 0, "sparse edit on tick {tick}");
         assert!(work.work_items <= budget, "work {work:?} on tick {tick}");
-        if let Some(field) = f.drinking_field(GRAZER) {
+        if !f.drinking_field_updating(GRAZER) {
+            let field = f.drinking_field(GRAZER).expect("a complete field");
             check_routes(field, &level_sources(&[pond]), "published during water edits");
             return;
         }
     }
-    panic!("ongoing water edits kept the field hidden");
+    panic!("ongoing water edits kept the repair from completing");
 }
 
 #[test]

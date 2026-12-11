@@ -3,6 +3,7 @@ use crate::{Command, FaunaConfig, StartingStores};
 use cubarium_voxel::{Command as Edit, Config, Material, Topology, World};
 
 mod independent;
+mod shown_indep;
 
 const V: f64 = 0.25;
 const GRAZER: Founder = Founder::Browser;
@@ -107,7 +108,7 @@ fn warm(f: &mut Fauna, w: &World, protected: &FxHashSet<WaterCell>) -> DrinkWork
         total.rechecked += work.rechecked;
         total.relaxed += work.relaxed;
         total.work_items += work.work_items;
-        if f.drinking_field(GRAZER).is_some() {
+        if f.drinking_field(GRAZER).is_some() && !f.drinking_field_updating(GRAZER) {
             return total;
         }
     }

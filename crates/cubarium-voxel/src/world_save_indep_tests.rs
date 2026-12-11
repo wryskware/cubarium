@@ -9,7 +9,7 @@
 
 use ciborium::Value;
 
-use crate::weather::{Cause, EventRecord, Front, RainMode, Strike, Sun, Weather, WeatherCounts};
+use crate::weather::{Cause, EventRecord, Front, RainMode, Spell, SpellKind, Strike, Sun, Weather, WeatherCounts};
 use crate::{Config, Ledger, Material, World};
 
 type Map = Vec<(Value, Value)>;
@@ -173,9 +173,17 @@ fn busy_weather() -> Weather {
             events_finished: 9,
             max_rh: 0.97,
         },
+        // RAIN-SPELLS' spell machine came after schema 29, which never held it: its own case
+        // below ("weather (spell)") sets it and goes through the named saves only.
+        spell: Spell::default(),
         wall_clock_s: None,
         year_hold: None,
     }
+}
+
+/// A spell machine's state away from the default, every field distinct.
+fn busy_spell() -> Spell {
+    Spell { kind: SpellKind::StormFront, start_tick: 4_000, end_tick: 4_300, hard_from: 4_100, hard_to: 4_200, drawn: 7, rate_r0: 1.25, sky_in_m3: Some(2.5), fair_scale: 0.75 }
 }
 
 /// Every ledger term set, distinct. A struct literal: a new term must be given a value.
@@ -199,6 +207,9 @@ fn busy_ledger() -> Ledger {
         cloud_rain: 16.0,
         core_seep: 17.0,
         core_pumped: 18.0,
+        // DRY-SOIL's term postdates schema 29: its own case sets it (named saves only).
+        soil_evaporation_out: 0.0,
+        core_drawn: 0.0,
     }
 }
 
@@ -236,10 +247,13 @@ fn every_saved_field_survives_a_save_alone() {
         ("cloud_m3", |w| w.cloud_m3 = 0.25),
         ("reservoir_m3", |w| w.reservoir_m3 = 0.125),
         ("weather", |w| w.weather = busy_weather()),
+        ("weather (spell)", |w| w.weather.spell = busy_spell()),
         ("outlet_open", |w| w.outlet_open = !w.outlet_open),
         ("tick", |w| w.tick = 4_242),
         ("terrain_version", |w| w.terrain_version = 17),
         ("ledger", |w| w.ledger = busy_ledger()),
+        ("ledger (soil evaporation)", |w| w.ledger.soil_evaporation_out = 19.0),
+        ("ledger (the Core's draw)", |w| w.ledger.core_drawn = 20.0),
         ("outlet_cell", |w| w.outlet_cell = Some((1, 2, 0))),
         ("spring_cell", |w| w.spring_cell = Some((5, 3, 1))),
         ("lake_drain", |w| w.lake_drain = vec![(0, 2, 1), (4, 3, 0)]),
@@ -265,11 +279,16 @@ fn every_saved_field_survives_a_save_alone() {
         let mut w = base.clone();
         edit(&mut w);
         assert!(!differing(&w, &base).is_empty(), "{name}: the edit changed nothing");
+        // Schema 29 predates the spell machine and DRY-SOIL's ledger term: a converted save
+        // takes them at their defaults.
+        let schema29 = !name.starts_with("weather (spell)") && !name.starts_with("ledger (soil evaporation)")
+            && !name.starts_with("ledger (the Core's draw)");
         for (form, bytes) in [
-            ("the named save", w.save()),
-            ("a schema-29 save", super::v29::encode_for_tests(&w)),
-            ("a compressed named save", crate::savefile::compress(&w.save())),
+            ("the named save", Some(w.save())),
+            ("a schema-29 save", schema29.then(|| super::v29::encode_for_tests(&w))),
+            ("a compressed named save", Some(crate::savefile::compress(&w.save()))),
         ] {
+            let Some(bytes) = bytes else { continue };
             let back = World::load(&bytes).unwrap_or_else(|e| panic!("{name} through {form}: {e:#}"));
             assert_same(&back, &w, &format!("{name} through {form}"));
         }
@@ -428,15 +447,22 @@ fn a_stepped_world_loads_and_steps_on_as_the_original_through_both_formats() {
     }
     for (form, bytes) in [("the named save", &named), ("a schema-29 save", &schema29)] {
         let mut back = World::load(bytes).unwrap_or_else(|e| panic!("{form}: {e:#}"));
-        assert_same(&back, &w, &format!("{form}, as loaded"));
-        let mut expected = w.clone();
+        let expected;
         if bytes == &schema29 {
+            // The positional writer predates RAIN-SPELLS' spell machine: it loads at its
+            // default, and the machine draws a fair stretch from the tick it next steps.
+            let mut as_saved = w.clone();
+            as_saved.weather.spell = Default::default();
+            assert_same(&back, &as_saved, &format!("{form}, as loaded"));
             // The positional writer predates water sleep history.
-            expected.water_sleep = Default::default();
-            expected.solid_log = Default::default();
-            assert!(back.save() == expected.save(), "{form}: the old default");
-            for _ in 0..ON { expected.step_with(1); }
+            let mut old = as_saved;
+            old.water_sleep = Default::default();
+            old.solid_log = Default::default();
+            assert!(back.save() == old.save(), "{form}: the old default");
+            for _ in 0..ON { old.step_with(1); }
+            expected = old;
         } else {
+            assert_same(&back, &w, &format!("{form}, as loaded"));
             assert!(back.save() == named, "{form}: a loaded world saves to the same bytes");
             expected = original.clone();
         }

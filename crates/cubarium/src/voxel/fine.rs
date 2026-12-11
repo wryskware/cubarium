@@ -511,6 +511,12 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
     }
     ensure!(entry.howl_loops >= 1, "render.fine.rigs.{name}.howl_loops must be at least 1");
+    // SKEWGAZE-GLIDE: the glide's lines. Its clip may be missing from the rig (not used: the
+    // body beats in the air the whole time, the look before the clip was made).
+    for (key, v) in [("glide_sink_m_s", entry.glide_sink_m_s), ("glide_climb_m_s", entry.glide_climb_m_s), ("glide_min_bl_s", entry.glide_min_bl_s), ("glide_burst_s", entry.glide_burst_s)] {
+        ensure!(v.is_finite() && v > 0.0, "render.fine.rigs.{name}.{key} {v} must be finite and positive");
+    }
+    ensure!(entry.glide_level_s.is_finite() && entry.glide_level_s >= 0.0, "render.fine.rigs.{name}.glide_level_s {} must be finite and not negative", entry.glide_level_s);
     // VEILHOUND-CLIPS: a lead names one of the entry's state clips and two one-shot clips of
     // the rig (each played over its own length).
     let states = [&entry.asleep_clip, &entry.upright_clip, &entry.display_clip, &entry.howl_clip, &entry.eat_clip];
@@ -580,6 +586,12 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         howl_when: entry.howl_calls.clone(),
         leads: entry.leads.iter().map(|l| cubarium_gpu::fine_pose::LeadClips { state: l.state.clone(), into: l.lead_in.clone(), out: l.lead_out.clone() }).collect(),
         perch: None,
+        glide: entry.glide_clip.clone(),
+        glide_sink_m_s: entry.glide_sink_m_s,
+        glide_climb_m_s: entry.glide_climb_m_s,
+        glide_min_bl_s: entry.glide_min_bl_s,
+        glide_level_s: entry.glide_level_s,
+        glide_burst_s: entry.glide_burst_s,
     };
     let (perched, perched_error) = if entry.perched_dir.as_os_str().is_empty() {
         (None, None)

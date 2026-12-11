@@ -34,15 +34,22 @@ impl Drop for Scratch {
 /// The session tests' tiny founding (32 × 24 × 4 at 0.25 m, the lake gate open, a short
 /// opening shower), written as a config file.
 fn tiny_spec(dir: &Path, seed: u64) -> WorldSpec {
+    tiny_spec_with(dir, seed, "")
+}
+
+/// [`tiny_spec`] with `climate` added to its `[world.climate]` table.
+fn tiny_spec_with(dir: &Path, seed: u64, climate: &str) -> WorldSpec {
     let path = dir.join("tiny.toml");
     std::fs::write(
         &path,
-        "threads = 1\n\
-         [world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
-         [world.landform]\npreset = \"default\"\n\
-         [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
-         [world.climate]\nopening_min_s = 1.0\n\
-         [world.founding]\nwater_preroll = \"simulate\"\n",
+        format!(
+            "threads = 1\n\
+             [world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
+             [world.landform]\npreset = \"default\"\n\
+             [world.landform.water]\nmin_lake_m2 = 0.0\nmin_tier_pools = 0\n\
+             [world.climate]\nopening_min_s = 1.0\n{climate}\
+             [world.founding]\nwater_preroll = \"simulate\"\n"
+        ),
     )
     .unwrap();
     WorldSpec { config: Some(path), seed: Some(seed), ..WorldSpec::default() }
@@ -85,7 +92,9 @@ fn layer_bytes(dir: &Path, tick: u64) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn a_founded_stepped_save_written_at_schema_29_loads_and_steps_on_as_today() {
     let scratch = Scratch::new("live29");
-    let spec = tiny_spec(&scratch.0, 7);
+    // Schema 29 predates the rain's spell machine (RAIN-SPELLS) and cannot hold its state: a
+    // world saved at 29 is one without it, so this one runs with spells off.
+    let spec = tiny_spec_with(&scratch.0, 7, "spells = false\n");
     let prepared = prepare_new(&spec.sim_params().unwrap(), &spec).expect("a tiny world founds");
     let mut sim = Sim::ambient(prepared.world, prepared.flora, prepared.fauna, serial());
     for _ in 0..120 {

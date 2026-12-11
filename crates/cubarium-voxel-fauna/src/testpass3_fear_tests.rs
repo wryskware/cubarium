@@ -162,6 +162,7 @@ fn calm_margin_boundary_uses_height_and_walks_without_food() {
         calm: true,
         seen: true,
         pressing: false,
+        resting: false,
     };
     let act = calm_walk(&f, &w.view(), &a, &vg(&f), &[t], w.config().wrap_m()).expect("on the 3D margin");
     assert_eq!((act.forward, act.feed), (1.0, 0.0));
@@ -202,6 +203,7 @@ fn refused_calm_walk_stops_at_replan_boundary() {
         calm: true,
         seen: true,
         pressing: false,
+        resting: false,
     };
     let limit = cubarium_voxel::ticks_at_least_one(f.config.teachers.press_replan_s);
     f.side_mut(|s| { s.pressed.insert(a.id, limit - 1); });
@@ -269,6 +271,7 @@ fn a_reappearing_hunter_restarts_the_lost_clock() {
         calm: false,
         seen: true,
         pressing: true,
+        resting: false,
     };
     let now = 10 + ticks(vg(&f).lost_calm_s);
     flight(&mut v, &vg(&f), &a, &[t], 1, now, w.config().wrap_m());

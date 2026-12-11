@@ -20,7 +20,8 @@
 //! - `stills`: `[{ "name" (a .png under OUT), ...panel }]`, the panel's `size` the picture's.
 //! - a panel: `{ "rig" (a name), "clip" (a clip's name; absent: the rest pose), "t0" (clip
 //!   seconds at the film's start), "rate" (clip seconds a film second, 1), "speed_mps" (how
-//!   fast the body travels along its heading; the camera follows), "at": [x, y], "size": [w, h],
+//!   fast the body travels along its heading; the camera follows), "lift" (world voxels the body
+//!   stands above the ground, 0), "at": [x, y], "size": [w, h],
 //!   "yaw", "pitch", "fov", "across" (world voxels the frame spans), "focus": [x, y, z] (from
 //!   the body's anchor, world voxels), "target_px" (a still's own), "level" (one level for
 //!   all, no pick) }`. Yaw 0 looks along +z with +x at the picture's right; the body heads +x.
@@ -139,7 +140,7 @@ fn panel(st: &mut Stage, p: &Value, t: f64, target_px: f32) -> Result<(Vec<u8>, 
         None => vec![frig::IDENTITY; nb],
     };
     let travel = num(p, "speed_mps", 0.0) * t as f32 / VOXEL_M as f32;
-    let pos = [st.home[0] + travel, st.home[1], st.home[2]];
+    let pos = [st.home[0] + travel, st.home[1] + num(p, "lift", 0.0), st.home[2]];
     let level = p.get("level").and_then(Value::as_u64).map(|l| l as u8);
     let look = LodLook { target_px: num(p, "target_px", target_px), ..LodLook::default() };
     st.core.set_fine_instances(

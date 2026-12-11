@@ -263,6 +263,8 @@ mod maps_catch_independent_tests;
 mod sp_shredder_tests;
 #[cfg(test)]
 mod roost_rain_tests;
+#[cfg(test)]
+mod rain_clock_indep_tests;
 mod flight;
 pub mod larva;
 pub mod nesting;
@@ -279,6 +281,14 @@ mod rs_seams_indep_tests;
 mod rimling_indep_tests;
 #[cfg(test)]
 mod skewgaze_indep_tests;
+#[cfg(test)]
+mod skewgaze_glean_tests;
+#[cfg(test)]
+mod skewgaze_glean_indep_tests;
+#[cfg(test)]
+mod skewgaze_fill_tests;
+#[cfg(test)]
+mod skewgaze_fill_indep_tests;
 #[cfg(test)]
 mod nesting_indep_tests;
 #[cfg(test)]
@@ -4002,6 +4012,29 @@ pub fn herd_labels(bodies: &[&Animal], comfort_m: f64, ring_m: impl Into<cubariu
     (0..n).map(|i| root(&mut label, i)).collect()
 }
 
+/// **CENSUS-PLUS: the census's intake and birth books** ([`Fauna::census_books`]), by lineage,
+/// since construction or load: never saved, never compared with a saved ledger, and read by
+/// no rule. Each counter only counts where the matter already moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CensusBooks {
+    /// CENSUS-PLUS: raw food that entered a lineage's stomachs, dry kg, by [`Food`] class,
+    /// over every path that swallows ([`crate::step::swallow`]: bites after spill, sips,
+    /// fruit, larvae, a kill's first bite, a colonist's ration). A diagnostic only: no rule
+    /// reads it (zero after a load).
+    pub swallowed_by_founder_food: [[f64; Food::COUNT]; Founder::COUNT],
+    /// CENSUS-PLUS: the leaf share of that by where the mouth took it, `[stand, field]` (a
+    /// plant stand's foliage, or a ground-cover field cell's), dry kg after spill. A diagnostic.
+    pub leaf_swallowed_by_founder_host: [[f64; 2]; Founder::COUNT],
+    /// CENSUS-PLUS: the carrion share of `swallowed_by_founder_food` taken off a body that
+    /// was killed by a strike ([`Departure::Killed`]): a killer's first bite and later bites
+    /// of that body's remains, by the eater's lineage, dry kg. Live prey, as against
+    /// scavenged carrion. A diagnostic.
+    pub kill_swallowed_by_founder: [f64; Founder::COUNT],
+    /// CENSUS-PLUS: live births (young out of a gestation, a litter or a pack's den birth) by
+    /// lineage; hatchlings are [`Self::eggs_hatched_by_founder`]. A diagnostic.
+    pub live_born_by_founder: [u64; Founder::COUNT],
+}
+
 /// Every unit of organic matter, mineral and energy that has crossed this layer's
 /// boundary, and the counters of what happened.
 ///
@@ -5952,7 +5985,7 @@ pub struct FaunaCore {
     /// layer's totals.
     #[serde(default)]
     pub(crate) pods: pods::PodField,
-    /// **The flying pods binned for the senses** (RS-SEAMS, [`pods::PodBins`]): rebuilt once a
+    /// **The pods, flying or settled, binned for the senses** (RS-SEAMS, [`pods::PodBins`]): rebuilt once a
     /// tick before the controller stage, read from the frozen view. Not saved.
     #[serde(skip)]
     pub(crate) pod_bins: pods::PodBins,
@@ -5982,6 +6015,9 @@ pub struct FaunaCore {
     /// only, never saved; no rule reads it.
     #[serde(skip)]
     lay_refusals_by_founder: live::Books<[[u64; LAY_GATES.len()]; Founder::COUNT]>,
+    /// CENSUS-PLUS: the census's intake and birth books ([`CensusBooks`]); never saved.
+    #[serde(skip)]
+    census_books: live::Books<CensusBooks>,
     #[serde(skip)]
     census_readout: live::Books<Option<CensusReadout>>,
     #[serde(skip)]
@@ -7917,6 +7953,7 @@ impl FaunaCore {
             ledger: live::Books::new(Box::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
+            census_books: live::Books::new(CensusBooks::default()),
             census_readout: live::Books::new(None),
             larva_laying: None,
             births_enabled: true,
@@ -8187,6 +8224,12 @@ impl FaunaCore {
 
     pub fn born_by_founder(&self) -> [u64; Founder::COUNT] {
         *self.born_by_founder
+    }
+
+    /// CENSUS-PLUS: intake by food and host, live prey and live births by lineage since
+    /// construction or load ([`CensusBooks`]); never saved.
+    pub fn census_books(&self) -> &CensusBooks {
+        &self.census_books
     }
 
     /// Whether paid births run. Live-world default: `true`.

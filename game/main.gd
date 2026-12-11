@@ -19,6 +19,8 @@ extends Node
 ## the pause menu when it came from there; inside, LB / RB (or Q / E) switch tabs and Y
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
+## A click on an animal opens the inspect panel and leaves the camera where it is; the panel's
+## Follow (or F) follows the animal, and again (or a pan) stops (CAM-FOLLOW).
 ##
 ## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
 ## toggle (Shift + backquote, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
@@ -55,6 +57,8 @@ const PausedBadge := preload("res://ui/paused_badge.tscn")
 const BusyPanel := preload("res://ui/busy_panel.tscn")
 const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
+const SaveAI := preload("res://ui/save_ai.gd")
+const SaveCamera := preload("res://ui/save_camera.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const TopBarScene := preload("res://ui/top_bar.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
@@ -62,7 +66,7 @@ const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## kept under it for the notices.
 const COLONY_EDGE := 24.0
 const COLONY_INSPECT_LEFT := 24.0
-const COLONY_INSPECT_W := 440.0
+const COLONY_INSPECT_W := 470.0
 const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
@@ -138,6 +142,7 @@ var tabbed_from_menu := false
 var inspect
 var dialog
 var notices
+var standard_notices := Control.new()
 var tooltip: PanelContainer
 var tooltip_label: Label
 var busy_panel: PanelContainer
@@ -148,6 +153,11 @@ var busy_label: Label
 ## load began: a different one is the new world drawn) and `installed_ms` (when the world
 ## was installed; -1 before).
 var loading: Control
+var boot := preload("res://ui/boot_screen.gd").new()
+var waking = preload("res://ui/waking.tscn").instantiate()
+var _restore_fixed_camera := false
+var _restore_dev_panel := false
+var _player_picker := false
 var _loading := {}
 ## LOAD-PROGRESS: the loading screen's bar, by the load's weighted parts (ui/load_bar.gd).
 var load_bar = LoadBar.new()
@@ -155,6 +165,8 @@ var paused_label: Control
 ## TOP-BAR: the top bar (ui/top_bar.gd): the day, the time and the speed buttons, on screen
 ## whenever a world is shown and nothing full-screen covers it (`_sync_top_bar`).
 var top_bar
+var standard_hud := Control.new()
+var drone_screen := preload("res://ui/drone_screen.gd").new()
 ## The colony HUD, and colony mode: forced by the dev toggle (null: follow the colonists),
 ## whether colonists were seen, and the free camera's state before colony mode turned it on.
 var colony
@@ -172,6 +184,8 @@ var _free_before := false
 var player_paused := false
 var pending_save := {}
 var pending_load := ""
+## CAM-POSE: the load under way opens at its save's camera pose (the renderer took it).
+var _load_pose := false
 var pending_autosave := ""
 var queued_load := ""
 var pending_thumbnail := {}
@@ -369,7 +383,9 @@ func _actions() -> void:
 			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]],
 			# DEV-PANEL: the dev panel. The apostrophe: on the main block, and bound to nothing
 			# else (the backquote is the colony's dev menu, Shift + backquote dev colony mode).
-			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]]]:
+			["shell_dev_panel", [key.call(KEY_APOSTROPHE)]],
+			# CAM-FOLLOW: F follows the animal in the open inspect panel, as its Follow button does.
+			["shell_follow", [key.call(KEY_F)]]]:
 		if InputMap.has_action(a[0]):
 			continue
 		InputMap.add_action(a[0])
@@ -397,27 +413,36 @@ func _build_ui() -> void:
 
 	# The neon screens (ui/*.tscn) carry ui/neon/neon_theme.tres themselves; the picker,
 	# Settings and the dev metrics keep the dev theme above.
+	standard_hud.name = "StandardHUD"
+	standard_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_hud)
+	standard_hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	paused_label = PausedBadge.instantiate()
 	paused_label.visible = false
-	ui.add_child(paused_label)
+	standard_hud.add_child(paused_label)
 
 	# Under every panel and screen: the colony HUD (off until colony mode).
 	colony = ColonyHudScene.instantiate()
-	ui.add_child(colony)
+	standard_hud.add_child(colony)
 	colony.setup(session, world_view)
 
 	# TOP-BAR: over the HUD (whose rail sits under it), under every panel and screen.
 	top_bar = TopBarScene.instantiate()
 	top_bar.visible = false
-	ui.add_child(top_bar)
+	standard_hud.add_child(top_bar)
 	top_bar.setup(session, self)
 	colony.set_top_bar(top_bar)
 
 	inspect = InspectPanel.instantiate()
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
-	ui.add_child(inspect)
+	standard_hud.add_child(inspect)
 	colony.avoid(inspect)
+	drone_screen.shell = self
+	ui.add_child(waking)
+	ui.add_child(drone_screen)
+	if world_view.has_signal("drone_changed"):
+		world_view.drone_changed.connect(_on_drone_changed)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -426,7 +451,7 @@ func _build_ui() -> void:
 
 	menu = PauseMenu.instantiate()
 	menu.shell = self
-	menu.chosen.connect(_on_menu)
+	menu.chosen.connect(_on_menu.bind(true))
 	ui.add_child(menu)
 
 	summon_page = SummonPage.instantiate()
@@ -442,6 +467,11 @@ func _build_ui() -> void:
 
 	picker = NewWorld.instantiate()
 	picker.shell = self
+	picker.founding_started.connect(_picker_founding_started)
+	picker.founding_failed.connect(_picker_founding_failed)
+	picker.founding_progress.connect(func(value):
+		if boot.visible:
+			boot.progress("FOUNDING WORLD", value))
 	picker.back.connect(func(): close_screen(picker))
 	ui.add_child(picker)
 	picker.setup()
@@ -505,7 +535,15 @@ func _build_ui() -> void:
 
 	notices = Notices.instantiate()
 	notices.shell = self
-	ui.add_child(notices)
+	standard_notices.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(standard_notices)
+	standard_notices.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	standard_notices.add_child(notices)
+	ui.add_child(boot)
+	boot.stream_seen.connect(_remember_boot)
+	boot.confirmed.connect(_boot_confirmed)
+	boot.finished.connect(_start_waking)
+	waking.finished.connect(_hand_over_drone)
 	get_viewport().size_changed.connect(_fit_ui)
 	_fit_ui()
 
@@ -579,7 +617,7 @@ func busy() -> String:
 ## Whether anything covers the world: the menu, a screen, a dialog or the loading screen.
 func overlay_open() -> bool:
 	return menu.visible or summon_page.visible or slots.visible or picker.visible or tabbed.visible or metrics.visible or dialog.is_open() \
-		or loading.visible
+		or loading.visible or boot.visible or waking.visible
 
 
 func species_label(name: String) -> String:
@@ -660,6 +698,16 @@ func _input(event: InputEvent) -> void:
 		_mouse_moved_ms = Time.get_ticks_msec()
 	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
 	# or the mouse.
+	if waking.visible:
+		get_viewport().set_input_as_handled()
+		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE \
+				and settings.get_value("shell", "waking_seen", false):
+			waking.finish()
+		return
+	if boot.visible:
+		if boot.takes(event):
+			get_viewport().set_input_as_handled()
+		return
 	if loading.visible:
 		get_viewport().set_input_as_handled()
 		return
@@ -711,6 +759,10 @@ func _input(event: InputEvent) -> void:
 		if not dialog.is_open() and not (_typing() and event is InputEventKey):
 			get_viewport().set_input_as_handled()
 			tabbed.step(-1 if event.is_action_pressed("shell_tab_prev") else 1)
+	elif event.is_action_pressed("shell_follow") and inspect.is_visible_in_tree() and not inspect.dead \
+			and not overlay_open() and not dialog.is_open() and not _typing():
+		get_viewport().set_input_as_handled()
+		toggle_follow()
 	elif event.is_action_pressed("shell_pause") and not overlay_open() and not _typing():
 		get_viewport().set_input_as_handled()
 		set_player_paused(not player_paused)
@@ -746,7 +798,10 @@ func back_one(start := false) -> bool:
 	if editor_mode:
 		leave_map_editor()
 		return true
-	if not overlay_open() and colony.escape():
+	if drone_screen.visible and drone_screen.selected >= 0 and not start:
+		drone_screen.pick(-1)
+		return true
+	if standard_hud.visible and not overlay_open() and colony.escape():
 		return true
 	if summon_page.visible:
 		close_summon_page()
@@ -764,7 +819,7 @@ func back_one(start := false) -> bool:
 	if tabbed.visible:
 		close_tabbed()
 		return true
-	if inspect.visible and not menu.visible and not start:
+	if inspect.is_visible_in_tree() and not menu.visible and not start:
 		inspect.close()
 		return true
 	if menu.visible and not start and has_world():
@@ -800,7 +855,7 @@ func close_menu() -> void:
 		session.resume()
 
 
-func _on_menu(item: String) -> void:
+func _on_menu(item: String, player_choice := false) -> void:
 	match item:
 		"summon":
 			open_summon_page()
@@ -814,7 +869,7 @@ func _on_menu(item: String) -> void:
 		"load":
 			slots.open("load")
 		"new":
-			open_picker()
+			open_picker(player_choice)
 		"map":
 			open_map_editor()
 		"settings":
@@ -827,7 +882,8 @@ func _on_menu(item: String) -> void:
 			request_quit()
 
 
-func open_picker() -> void:
+func open_picker(player_choice := false) -> void:
+	_player_picker = player_choice
 	if has_world() and busy() == "":
 		_request_autosave("switch")
 	picker.open()
@@ -1004,12 +1060,13 @@ func _process(delta: float) -> void:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
 	_sync_top_bar()
+	_sync_drone_visibility()
 	# TOP-BAR: Paused is the top bar's wherever it shows; the badge only where it does not.
 	paused_label.visible = player_paused and not overlay_open() and not top_bar.visible
 	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
-	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
+	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible and not boot.visible and not waking.visible
 	_follow_loading()
 	_sync_view_hold()
 	if tooltip.visible:
@@ -1019,6 +1076,7 @@ func _process(delta: float) -> void:
 		tooltip.position = at
 	if inspect.visible and inspect.dead:
 		world_view.stop_follow()
+	inspect.set_following(inspect.visible and inspect.animal_id >= 0 and world_view.following == inspect.animal_id)
 	_take_summon_replies()
 	_colony_check += delta
 	if _colony_check >= COLONY_CHECK_S:
@@ -1046,12 +1104,35 @@ func _rest_cursor() -> void:
 ## Shown with a world and nothing full-screen over it; hidden in the colony's plan view, whose
 ## time line stands in for it. Kept left of the dev panel when that is docked on the right.
 func _sync_top_bar() -> void:
-	var want: bool = has_world() and not overlay_open() and not (colony.active and colony.plan_open())
+	var want: bool = has_world() and (waking.visible or not overlay_open()) and not (colony.active and colony.plan_open())
 	if want and not top_bar.visible:
 		top_bar.sync()
 	top_bar.visible = want
-	top_bar.view = world_view
 	top_bar.right_inset = DevPanel.WIDTH + DevPanel.EDGE if dev_panel.visible and dev_panel.dock == "right" else 0.0
+
+
+func _on_drone_changed(on: bool) -> void:
+	standard_hud.visible = not on
+	if on:
+		_hover_off()
+		colony.cancel_pointer_gesture()
+		if not waking.visible:
+			drone_screen.enter()
+		if inspect.visible:
+			drone_screen.pick(inspect.animal_id)
+			world_view.set_highlight(-1)
+	else:
+		if _restore_fixed_camera:
+			_restore_fixed_camera = false
+			world_view.set_camera_locked(current_fixed_camera())
+		if inspect.visible and not inspect.dead:
+			world_view.set_highlight(inspect.animal_id)
+	_sync_drone_visibility()
+
+
+func _sync_drone_visibility() -> void:
+	drone_screen.visible = not standard_hud.visible and (waking.visible or not overlay_open())
+	standard_notices.visible = not drone_screen.visible
 
 
 # --- Colony mode --------------------------------------------------------------------
@@ -1230,7 +1311,7 @@ func _on_show_in_world(lineage: String) -> void:
 		return
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(pick)
+	_on_clicked(pick, true)
 
 
 ## MENU-TABS: the HUD rail's shortcut: the tabbed page straight onto Colonists with colonist
@@ -1247,7 +1328,7 @@ func open_colonists_page(id: int) -> void:
 func _on_follow_colonist(id: int) -> void:
 	tabbed.close()
 	tabbed_from_menu = false
-	_on_clicked(id)
+	_on_clicked(id, true)
 
 
 # --- Settings -----------------------------------------------------------------------
@@ -1466,7 +1547,7 @@ func save_slot(name: String) -> String:
 	_save_serial += 1
 	var serial := _save_serial
 	pending_save = {"name": name, "dir": dir, "thumb": null, "backdrop": {}, "home": String(session.home()).get_file(),
-		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0}
+		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0, "camera": _camera_pose(), "ai": _ai_identity()}
 	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
 	# back from the GPU a frame or two later; the save waits for it before it is committed.
 	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
@@ -1520,6 +1601,10 @@ func _load_now(name: String) -> void:
 	load_bar.enter("read", Time.get_ticks_msec())
 	if slots.visible:
 		slots.say("Loading \"%s\"…" % name)
+	# CAM-POSE: the world opens where its save left the camera: handed to the renderer before
+	# the load is sent, so the world's first frame is drawn there. A save without one (or one
+	# that does not read) drops any pose left over and opens framed.
+	_load_pose = _open_at(SaveCamera.read(saves.path_of(name)))
 	session.load_with_home(saves.path_of(name), saves.path_of(saves.home_of(name)))
 
 
@@ -1530,7 +1615,7 @@ func _load_now(name: String) -> void:
 ## it only says the new words. `parts`: the load's parts for its bar (ui/load_bar.gd), taken
 ## when it opens.
 func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		var from := ""
 		if slots.visible:
 			from = "slots"
@@ -1548,15 +1633,16 @@ func _open_loading(name: String, what: String, parts: Array = ["view"]) -> void:
 	# No world to show through the scrim (or none drawn yet): the title's stand-in picture.
 	var drawn = world_view.get("frame_generation")
 	# SAVE-BACKDROP: the save being opened shows its own picture there, when it has one.
-	loading.open(what, not has_world() or (drawn != null and int(drawn) < 0),
-		saves.path_of(name) if name != "" and saves.name_problem(name) == "" and saves.exists(name) else "")
+	if not boot.visible:
+		loading.open(what, not has_world() or (drawn != null and int(drawn) < 0),
+			saves.path_of(name) if name != "" and saves.name_problem(name) == "" and saves.exists(name) else "")
 	# LOAD-HOLD: held before the load or founding is sent on, so its install lands held.
 	_sync_view_hold()
 
 
 ## The world is installed: the screen stays until the view draws it.
 func _loading_installed() -> void:
-	if loading.visible:
+	if not _loading.is_empty():
 		var now := Time.get_ticks_msec()
 		_loading["installed_ms"] = now
 		# The session's own times for the read and the rebuild, when this load finished there.
@@ -1598,7 +1684,7 @@ func _load_key(name: String) -> String:
 
 ## LOAD-PROGRESS: move the bar by the part under way, and name it under the bar.
 func _drive_load_bar() -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		return
 	var now := Time.get_ticks_msec()
 	var line := ""
@@ -1639,7 +1725,10 @@ func _drive_load_bar() -> void:
 				line = graphics
 		"done":
 			return
-	loading.show_progress(load_bar.value, line)
+	if boot.visible:
+		boot.progress("PREPARING VIEW", load_bar.value)
+	else:
+		loading.show_progress(load_bar.value, line)
 
 
 ## The render thread's warm-up counter (`WorldRenderer.warm_progress()`: done, total, phase,
@@ -1659,27 +1748,30 @@ func _loading_drawn() -> bool:
 	var now = world_view.get("frame_generation")
 	if now == null:
 		return true
+	if boot.visible:
+		return int(now) == int(session.status().generation)
 	var before = _loading.get("frame")
 	return before == null or int(now) != int(before)
 
 
 func _follow_loading() -> void:
 	_drive_load_bar()
-	if not loading.visible or int(_loading.get("installed_ms", -1)) < 0:
+	if int(_loading.get("installed_ms", -1)) < 0:
 		return
 	var waited := (Time.get_ticks_msec() - int(_loading["installed_ms"])) / 1000.0
 	var drawn := _loading_drawn()
-	if drawn or waited >= loading_draw_wait_s:
+	if drawn or (waited >= loading_draw_wait_s and (not boot.visible or graphics_warns(_graphics_state()))):
 		# LOAD-PROGRESS: the bar is full only now; each part's time is kept for the next load
 		# of this size (the view's only when it was drawn, not given up on).
 		load_bar.finish(Time.get_ticks_msec())
-		loading.show_progress(1.0, loading.part_says())
+		if loading.visible:
+			loading.show_progress(1.0, loading.part_says())
 		var seconds: Dictionary = load_bar.measured.duplicate()
 		if not drawn:
 			seconds.erase("view")
 		record_load_s(_loading.get("key", ""), seconds)
 		_close_loading(false)
-	elif waited >= LOADING_NOTE_S and not _loading.get("noted", false) \
+	elif loading.visible and waited >= LOADING_NOTE_S and not _loading.get("noted", false) \
 			and str(_graphics_state().get("state", "")) != "failed":
 		_loading["noted"] = true
 		loading.open(loading.said() + "\nPreparing the view for the first time on this build can take a minute.", false)
@@ -1688,11 +1780,13 @@ func _follow_loading() -> void:
 ## Clear the loading screen. `failed`: the load didn't happen; the screen it was asked from
 ## comes back (the caller says why, in a notice and on the slots' status line).
 func _close_loading(failed: bool) -> void:
-	if not loading.visible:
+	if _loading.is_empty():
 		return
 	var from: String = _loading.get("from", "")
 	_loading = {}
 	loading.close()
+	if boot.visible and not failed:
+		boot.ready_to_play()
 	_sync_view_hold()
 	if not failed:
 		return
@@ -1713,7 +1807,7 @@ func _close_loading(failed: bool) -> void:
 ## Separate from the player's pause (`set_player_paused`): neither reads nor changes it, and
 ## shows no paused badge.
 func _view_wait() -> bool:
-	if loading != null and loading.visible:
+	if boot.visible or (loading != null and loading.visible):
 		return true
 	return picker != null and picker.has_method("is_founding") and picker.is_founding()
 
@@ -1747,6 +1841,8 @@ func deleting_active_world(name: String) -> bool:
 
 func deleted_slot(name: String) -> void:
 	if deleting_active_world(name):
+		# The world goes: the drone view goes with it, and the standard interface is back.
+		world_view.set_drone(false)
 		session.close()
 		inspect.close()
 		close_all()
@@ -1776,6 +1872,13 @@ func _on_autosave_notice(n: Dictionary) -> void:
 		# them waiting for their own.
 		_autosave_failed(reason, n.get("text", ""))
 		return
+	# CAM-POSE: the running world's autosave keeps the camera as it is now that it is done.
+	if n.get("path", "") == String(session.home()):
+		SaveCamera.write(n["path"], _camera_pose())
+		var err := SaveAI.write(n["path"], _ai_identity())
+		if err != OK:
+			_autosave_failed(reason, "Couldn't save the AI identity: " + error_string(err))
+			return
 	if DisplayServer.get_name() != "headless" and n.get("path", "") == String(session.home()):
 		pending_thumbnail = {"path": n["path"], "generation": session.status()["generation"]}
 	if reason == "load" and not quit_after_save:
@@ -1815,6 +1918,17 @@ func quit_unsaved() -> void:
 	quit_save_done = false
 	quit_called = true
 	quit_hook.call()
+
+
+## CAM-POSE: the regular camera's pose to keep with a save (world_view.gd `orbit_pose`); {} from
+## a view without it.
+func _camera_pose() -> Dictionary:
+	return world_view.orbit_pose() if world_view.has_method("orbit_pose") else {}
+
+
+## CAM-POSE: the next world installed opens at `pose` ({} drops one); whether the view took it.
+func _open_at(pose: Dictionary) -> bool:
+	return world_view.open_at(pose) if world_view.has_method("open_at") else false
 
 
 ## Whether the view shows a frame a thumbnail can be taken from: never the previous world's
@@ -1900,6 +2014,13 @@ func _save_thumbnail_overdue() -> void:
 ## Put the saved world in its slot, off the app's thread (save_files.gd); the outcome comes to
 ## `_on_file_done`.
 func _commit_save() -> void:
+	# CAM-POSE: the camera as it was when the save was asked, in the save before it is moved
+	# into its slot (no file in the locked view or without the free camera's frames).
+	SaveCamera.write(pending_save["dir"], pending_save.get("camera", {}))
+	var err := SaveAI.write(pending_save["dir"], pending_save["ai"])
+	if err != OK:
+		_on_notice({"kind": "save_failed", "path": pending_save["dir"], "text": "Couldn't save the AI identity: " + error_string(err)})
+		return
 	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"],
 		pending_save.get("backdrop", {})))
 
@@ -2055,13 +2176,19 @@ func _on_notice(n: Dictionary) -> void:
 		"loaded":
 			var name := pending_load
 			pending_load = ""
+			_set_ai(SaveAI.read(saves.path_of(name)) if name != "" else SaveAI.factory())
 			if name != "":
 				_remember_slot(saves.home_of(name))
 			notices.add("Loaded \"%s\"." % name if name != "" else "Loaded.")
 			_colony_new_world()
 			inspect.close()
 			close_all()
-			world_view.reset_framing()
+			# CAM-POSE: opening at its save's pose, the renderer frames the new world there.
+			if _load_pose:
+				world_view.reset_framing(true)
+			else:
+				world_view.reset_framing()
+			_load_pose = false
 			set_player_paused(false)
 			_loading_installed()
 			if not DirAccess.dir_exists_absolute(String(session.home())):
@@ -2071,6 +2198,9 @@ func _on_notice(n: Dictionary) -> void:
 		"load_failed":
 			var name := pending_load
 			pending_load = ""
+			if _load_pose:
+				_open_at({})
+			_load_pose = false
 			_close_loading(true)
 			var text := "Couldn't load \"%s\": %s" % [name, n.get("text", "")]
 			notices.add(text, true)
@@ -2082,6 +2212,70 @@ func _on_notice(n: Dictionary) -> void:
 
 
 # --- New worlds ---------------------------------------------------------------------
+
+## Only the menu button opts into naming. Scripts can use open_picker, found_candidate
+## and on_founded directly, including in a window.
+func _picker_founding_started() -> void:
+	if _player_picker:
+		boot.open(settings.get_value("shell", "boot_stream_seen", false))
+
+
+func _picker_founding_failed() -> void:
+	if boot.visible:
+		boot.hide()
+		boot.set_process(false)
+		picker.focus_first()
+
+
+func _start_waking() -> void:
+	_sync_view_hold()
+	# The player flies this drone even if their orbit view is normally locked.
+	_restore_fixed_camera = world_view.locked_view()
+	if _restore_fixed_camera:
+		world_view.set_camera_locked(false)
+	waking.show()
+	if not world_view.set_drone(true):
+		# The load screen also dismisses on a graphics failure. Leave its notice accessible.
+		waking.hide()
+		if _restore_fixed_camera:
+			world_view.set_camera_locked(true)
+			_restore_fixed_camera = false
+		return
+	_restore_dev_panel = dev_panel.visible
+	dev_panel.hide()
+	world_view.input_enabled = false
+	busy_panel.hide()
+	waking.start(world_view, drone_screen)
+
+
+func _hand_over_drone() -> void:
+	dev_panel.visible = _restore_dev_panel
+	if not settings.get_value("shell", "waking_seen", false):
+		settings.set_value("shell", "waking_seen", true)
+		settings.save(settings_path)
+	world_view.input_enabled = not overlay_open() and not _typing()
+
+
+func _remember_boot() -> void:
+	settings.set_value("shell", "boot_stream_seen", true)
+	settings.save(settings_path)
+
+
+func _ai_identity() -> Dictionary:
+	return {"name": drone_screen.ai_name, "colour": "#" + drone_screen.ink.to_html(false).to_upper()}
+
+
+func _set_ai(identity: Dictionary) -> void:
+	drone_screen.ai_name = identity.name
+	drone_screen.ink = Color(identity.colour)
+
+
+func _boot_confirmed() -> void:
+	# If the picker is still founding, on_founded installs this choice with the new world.
+	if not picker.is_founding():
+		_set_ai(boot.identity())
+		_request_autosave("initial")
+
 
 ## Found candidate `i` on its own terrain: "" once it has started, or why not. The
 ## picker follows it (`session.founding()`) and calls `on_founded` when it runs.
@@ -2114,7 +2308,9 @@ func on_founded(_founding: Dictionary) -> void:
 	world_view.reset_framing()
 	set_player_paused(false)
 	_remember_slot(String(session.home()).get_file())
-	_request_autosave("initial")
+	_set_ai(boot.identity() if boot.visible and boot.accepted else SaveAI.factory())
+	if not boot.visible or boot.accepted:
+		_request_autosave("initial")
 	_loading_installed()
 
 
@@ -2131,7 +2327,7 @@ func _colony_new_world() -> void:
 
 func _on_hovered(id: int) -> void:
 	_hovered = id
-	if id < 0 or overlay_open():
+	if id < 0 or overlay_open() or not standard_hud.visible:
 		_hover_off()
 		return
 	var q = session.query("animal", {"id": id})
@@ -2148,16 +2344,27 @@ func _hover_off() -> void:
 	tooltip.visible = false
 
 
-func _on_clicked(id: int) -> void:
+## An animal picked: a click in the world (CAM-FOLLOW, Wrysk 12-10, card 20261210-49sdw: "A
+## click only picks") opens its panel and highlights it, and the camera stays where it is;
+## opening the panel on another animal stops a follow. `go`: an explicit "go there" (Show in
+## world, the Colonists tab's Follow) also follows it.
+func _on_clicked(id: int, go := false) -> void:
 	_click_animal = id
 	if overlay_open():
+		return
+	if drone_screen.visible:
+		drone_screen.pick(id)
 		return
 	if id < 0:
 		inspect.close()
 		return
 	inspect.open(id)
 	world_view.set_highlight(id)
-	world_view.follow(id)
+	if go:
+		world_view.follow(id)
+	elif world_view.following >= 0 and world_view.following != id:
+		world_view.stop_follow()
+	inspect.set_following(world_view.following == id)
 	# A colonist picked in the world slides the HUD's rail out to the table on it.
 	if colony.active:
 		colony.pick_colonist(id)
@@ -2167,9 +2374,21 @@ func _on_clicked(id: int) -> void:
 ## click that picked no animal asks the colony HUD which building is there: a crafting building
 ## (or a store) opens the colony window on it. Animal picking is unchanged.
 func _on_cell_clicked(cell: Vector3i) -> void:
-	if _click_animal >= 0 or overlay_open() or not colony.active:
+	if not standard_hud.visible or _click_animal >= 0 or overlay_open() or not colony.active:
 		return
 	colony.pick_building_at(cell)
+
+
+## CAM-FOLLOW: the inspect panel's Follow button and F: follow its animal, or stop when the
+## camera already follows it.
+func toggle_follow() -> void:
+	if not inspect.visible or inspect.animal_id < 0 or inspect.dead:
+		return
+	if world_view.following == inspect.animal_id:
+		world_view.stop_follow()
+	else:
+		world_view.follow(inspect.animal_id)
+	inspect.set_following(world_view.following == inspect.animal_id)
 
 
 func _on_inspect_closed() -> void:

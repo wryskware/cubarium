@@ -141,6 +141,12 @@ pub(crate) fn insert(list: &mut Vec<Remains>, r: Remains) {
     }
 }
 
+/// CENSUS-PLUS: whether a body that died of `cause` was live prey (killed by a strike, or
+/// a rider groomed off its host and eaten), as against a body that died otherwise.
+pub(crate) fn is_prey(cause: crate::Departure) -> bool {
+    matches!(cause, crate::Departure::Killed { .. } | crate::Departure::Groomed)
+}
+
 /// The record of dead body `id` in the id-ordered `list`.
 pub(crate) fn find(list: &[Remains], id: u64) -> Option<&Remains> {
     list.binary_search_by_key(&id, |r| r.id).ok().map(|i| &list[i])

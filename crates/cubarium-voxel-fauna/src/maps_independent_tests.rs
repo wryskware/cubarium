@@ -35,6 +35,9 @@ fn configured_scene(topology: Topology, configure: impl FnOnce(&mut FloraConfig)
     let mut fc = FloraConfig::default();
     fc.step_every = 4;
     fc.lanternberry.fruit_per_s = 0.01;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    fc.lanternberry.fruit_dry_water = 0.0;
+    fc.lanternberry.fruit_wet_water = 0.0;
     fc.lanternberry.fruit_cap = 0.1;
     fc.lanternberry.flower_s = 0.0;
     fc.lanternberry.fruit_rest_s = 0.0;
@@ -267,6 +270,9 @@ fn maps_real_ticks_remain_exact_while_food_regrows_seeds_land_and_support_dies()
         sc.donor_reserve_floor = 0.0;
         sc.donor_min = 0.0;
         sc.fruit_per_s = 0.05;
+        // FRUIT-RAIN off: this fixture's root water is not its question.
+        sc.fruit_dry_water = 0.0;
+        sc.fruit_wet_water = 0.0;
         sc.fruit_cap = 0.001;
     });
     let victim = flora.view().stands[0].site;

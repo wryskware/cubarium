@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (822 rows)
+**`world.*`** (840 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -106,8 +106,22 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_gap_max_s` | 180.0 | s | [0, inf] | 0–1800 | C | decision | longest wait after an event before a natural start |
 | `world.climate.bio_year_days` | 40.0 | world days | [0, inf) | 10–120 | C | decision (Wrysk 2026-12-02: 8 h bio-year = 40 twelve-minute days) | biological year length in world days (0: no year clock); decoupled from the Core dry-season cycle |
 | `world.climate.rain_draw_s` | 10.0 | s of sim time | (0, inf) | 5–60 | - | placeholder (WEATHER-TIMING: 10 s = 20 minutes of a 12-minute day; 60 was the old once-a-minute draw) | a natural storm start is drawn every this many seconds (each with probability 1 - exp(-hazard * rain_draw_s / 3600)) |
-| `world.climate.wet_trend_sd` | 0.5 | log units | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales) | rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards (0: off) |
+| `world.climate.wet_trend_sd` | 0.5 | log units | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: weather trends over day+ scales) | rainier and drier days: the sd of the seeded log-normal trend on the natural rain hazards and, with spells, the fair stretches' divisor (0: off) |
 | `world.climate.wet_trend_days` | 1.5 | world days | (0, inf) | 0.5–4 | C | placeholder (WEATHER-TIMING) | the wetness trend draws a new value this many world days apart and eases between them |
+| `world.climate.spell_fair_min_h` | 6.0 | game hours | [0, inf) | 0–24 | C | placeholder (RAIN-SPELLS; Wrysk 2026-12-10: fair days between rainy days and storm fronts) | spells: the shortest fair stretch after a spell in the wet season (divided by the natural rain's multiplier) |
+| `world.climate.spell_fair_max_h` | 36.0 | game hours | [0, inf) | 12–96 | C | placeholder (RAIN-SPELLS) | spells: the longest fair stretch after a spell in the wet season (divided by the natural rain's multiplier) |
+| `world.climate.spell_floor_m` | 0.5 | moisture M | [0, inf) | 0.2–0.8 | C | placeholder (RAIN-SPELLS: the downpour's old stop, 0.5) | spells: a spell's rain never draws the sky's moisture below this, and a spell waits until the sky holds its rain at its least rate above it |
+| `world.climate.spell_rainy_share` | 0.5 | fraction of spells | [0, 1] | 0.2–0.8 | C | placeholder (RAIN-SPELLS) | spells: the share of the wet season's spells that are rainy days (times the season's rain multiplier); the rest are storm fronts |
+| `world.climate.spell_rainy_min_h` | 6.0 | game hours | [0, inf) | 3–12 | C | decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours) | spells: the shortest rainy day |
+| `world.climate.spell_rainy_max_h` | 24.0 | game hours | [0, inf) | 12–24 | C | decision (Wrysk 2026-12-10: half or the entire day; the brief's 6-24 game hours) | spells: the longest rainy day |
+| `world.climate.spell_rainy_r0_min` | 0.15 | x R0 | [0, inf) | 0.05–0.5 | - | placeholder (RAIN-SPELLS) | spells: a rainy day rains at least this while the sky holds water above the floor |
+| `world.climate.spell_rainy_r0_max` | 0.8 | x R0 | [0, inf) | 0.3–1.5 | - | placeholder (RAIN-SPELLS) | spells: a rainy day rains at most this, however much the sky holds |
+| `world.climate.spell_storm_min_h` | 0.5 | game hours | [0, inf) | 0.25–1 | C | decision (Wrysk 2026-12-10: a storm front comes in for an hour) | spells: a storm front's shortest hard rain |
+| `world.climate.spell_storm_max_h` | 1.5 | game hours | [0, inf) | 1–3 | C | decision (Wrysk 2026-12-10: a storm front comes in for an hour) | spells: a storm front's longest hard rain |
+| `world.climate.spell_storm_edge_h` | 1.0 | game hours | [0, inf) | 0.25–2 | - | placeholder (RAIN-SPELLS) | spells: a storm front's clouds roll in over this before its hard rain, and it clears over this after |
+| `world.climate.spell_storm_tail_r0` | 0.4 | x R0 | [0, inf) | 0–1 | - | placeholder (RAIN-SPELLS) | spells: the rain a storm front clears with |
+| `world.climate.spell_overcast` | 0.95 | fraction of the sky | [0, 1] |  | - | visual | spells: the least cloud cover through a rainy day and a storm's hard rain (visual only) |
+| `world.climate.spell_full_m` | 0.7 | moisture M | [0, inf) | 0.55–1 | - | placeholder (RAIN-SPELLS; Wrysk 2026-12-10 kqqkt A: spells come sooner when the sky is fuller) | spells: in the wet season a sky fuller than this brings the next spell sooner, by its water above spell_floor_m over this one's (at or under spell_floor_m: off) |
 | `world.climate.dry_season_every_days` | 9.5 | world days | [0, inf) | 3–20 | C | tuned (ECO-C2 working default; Wrysk 5-10 day first dry window) | base Core wet+dry reference period in world days (wet_0 = max(every - len, 0); 0: none) |
 | `world.climate.dry_season_len_days` | 2.5 | world days | [0, inf) | 0.25–5 | C | tuned (ECO-C2 working default) | cycle-0 dry season length in world days (0: none) |
 | `world.climate.dry_season_phase_days` | 7.0 | world days | [0, inf) | 3–15 | C | decision (Wrysk 2026-12-02: first dry season 5-10 days in) | world days from founding to the first dry season |
@@ -116,11 +130,15 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_season_wet_step_days` | 0.5 | world days per cycle | [0, inf) | 0–2 | C | tuned (ECO-C2 working default; Wrysk: wet seasons shorten over time) | world days subtracted from each subsequent wet spell (0: flat) |
 | `world.climate.dry_season_wet_min_days` | 3.0 | world days | [0, inf) | 1–10 | C | tuned (ECO-C2 working default) | lower floor on a progressive wet spell's length |
 | `world.climate.dry_season_jitter_days` | 1.0 | world days | [0, inf) | 0–2 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: the start "should be somewhat hard to predict") | each dry season starts up to this many world days early or late, a seeded draw per cycle (held under 0.45 of the shortest wet spell and under the first's phase) |
-| `world.climate.dry_season_rain` | 0.3 | x the natural hazards | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's) | the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain) |
+| `world.climate.dry_season_rain` | 0.3 | x the natural hazards | [0, inf) | 0–1 | C | placeholder (WEATHER-TIMING: 0.3; 1 from CORE-SEASON, 0.05 DRY-SEASON's) | the natural rain hazards' multiplier in the heart of a dry season, eased in over the lead and out over the lag (0: no natural rain); with spells, the fair stretches are divided by it and the rainy days' share multiplied |
 | `world.climate.dry_season_lead_days` | 2.0 | world days | [0, inf) | 0–4 | C | placeholder (WEATHER-TIMING; Wrysk 2026-12-07: rain comes less often into the dry season, not a switch) | the rain hazards ease from the wet level to dry_season_rain over this many world days before a dry season starts (0: a step) |
 | `world.climate.dry_season_lag_days` | 1.0 | world days | [0, inf) | 0–3 | C | placeholder (WEATHER-TIMING) | the rain hazards ease back to the wet level over this many world days after a dry season ends (0: a step) |
 | `world.climate.dry_season_warm_c` | 4.0 | degC | (-inf, inf) | 0–6 | C | decision (Wrysk 2026-10-19: warmer, clear skies); a tropical dry season's 2-4 degC | the air runs this much warmer inside a dry season (the Core's cooling is off) |
 | `world.climate.dry_season_warm_min` | 6.0 | min of sim time | [0, inf) | 5–60 | - | placeholder | the season's warmth comes in and goes out over this |
+| `world.climate.dry_soil_evaporation_m_per_s` | 0.00006944444444444444 | m of water/s over a column (0.05/720 = 50 mm a 12-min world day) | [0, inf) | 0–0.0001388888888888889 | C | ECO-REBALANCE working default | the dry season's sun dries exposed topsoil: a dry-surfaced column's soil gives this times the dry season's level, the air's demand and the near sun's heat, out of the water above the wilting point in its upper dry_soil_evaporation_depth_m, into the air (0: off) |
+| `world.climate.dry_soil_evaporation_depth_m` | 0.5 | m (whole rows) | [0, inf) | 0.125–1 | C | ECO-REBALANCE working default | the dry season's soil evaporation draws from the surface soil run's rows within this depth; a column whose water table reaches into it keeps its water |
+| `world.climate.dry_season_rh` | 0.2 | RH at the season's mean temperature | [0, 1] | 0.1–0.5 | C | Wrysk 2026-12-11, card 20261211-rv2zb (about 20 %, Arizona) | the dry season's air: the Core draws the sky's vapour above 1 - level x (1 - this) of what the air holds at the season's mean temperature into its reservoir (desert air, no clouds or showers in the season's heart; 1: off) |
+| `world.climate.dry_air_draw_s` | 10.0 | s of sim time | [0, inf) | 2–30 | C | ECO-REBALANCE working default | the dry season's draw: the vapour over the target relaxes to it over this (0: at once); well under a game hour, so the sky follows the drying land |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -831,7 +849,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1320 rows)
+**`flora.*`** (1340 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -908,16 +926,18 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.graze_refuge` | 0.15 | fraction of each layer's capacity | [0, 1) | 0–0.6 | B | placeholder | foliage no bite can take |
 | `flora.bloomcrown.defence_per_bite` | 0.003 | fraction toward 1 per bite | [0, 1] | yes | D | measured | induced defence rise |
 | `flora.bloomcrown.defence_half_life_s` | 1200.0 | s (<= 0: no decay) | (-inf, inf) | yes | D | placeholder | induced defence half-life once grazing stops |
-| `flora.bloomcrown.nectar_per_s` | 0.00006296189801023155 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
-| `flora.bloomcrown.nectar_cap` | 0.0031480949005115774 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
+| `flora.bloomcrown.nectar_per_s` | 0.000023467616531086306 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into nectar per second, in daylight |
+| `flora.bloomcrown.nectar_cap` | 0.0011733808265543151 | org-units per stand | [0, inf) |  | N | decision | the most nectar an adult stand holds |
 | `flora.bloomcrown.nectar_mineral_fraction` | 0.015 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of nectar carries (pollen lumped in) |
 | `flora.bloomcrown.nectar_pigment_strength` | 1.0 | x full-strength pigment nectar | [0, inf) |  | - | placeholder | BELLWING-PIGMENT: a unit of this nectar counts as this many units of full-strength pigment nectar toward a feeder's nectar_pigment (0: none); the pigment itself (nectar_pigment: none, Magenta, Amber) is a switch, no row |
-| `flora.bloomcrown.fruit_per_s` | 0.00006715935787758031 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
-| `flora.bloomcrown.fruit_cap` | 0.20248546400090464 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
-| `flora.bloomcrown.fruit_drop_s` | 27000.0 | s | [0, inf) |  | N | decision | ripe fruit left uneaten this long falls to the litter at the stand's site |
+| `flora.bloomcrown.fruit_per_s` | 0.0003129015537478173 | org-units/s per stand | [0, inf) |  | N | decision | reserve an adult stand moves into hanging fruit per second, in daylight |
+| `flora.bloomcrown.fruit_cap` | 0.07547185476397354 | org-units per stand | [0, inf) |  | N | decision | the most fruit an adult stand holds |
+| `flora.bloomcrown.fruit_drop_s` | 2160.0 | s | [0, inf) |  | N | Wrysk 2026-12-11, card 20261211-awd8e | ripe fruit left uneaten this long falls to the litter at the stand's site |
 | `flora.bloomcrown.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.bloomcrown.flower_s` | 5400.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.bloomcrown.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.bloomcrown.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.bloomcrown.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.bloomcrown.pollination_floor` | 0.2 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.bloomcrown.pollination_visits` | 3.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.bloomcrown.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1052,6 +1072,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.umbrellafrond.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.umbrellafrond.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.umbrellafrond.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.umbrellafrond.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.umbrellafrond.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.umbrellafrond.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.umbrellafrond.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1186,6 +1208,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.springturf.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.springturf.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.springturf.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.springturf.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.springturf.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.springturf.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.springturf.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1211,7 +1235,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.burr_retention_mean_m` | 3.0 | m walked | [0, inf) | 0.5–16 log | - | placeholder | burrs: mean distance a seed rides before it falls off (Weibull) |
 | `flora.springturf.burr_retention_shape` | 0.7 | - | (0, inf) | 0.3–2 | - | placeholder | burrs: Weibull shape k of the retention curve (1 exponential, < 1 a falling detachment rate) |
 | `flora.springturf.cure_water` | 0.1 | available water (0 wp, 1 fc) | [0, inf) | 0–0.5 | - | placeholder | curing: the root box counts as dry below this |
-| `flora.springturf.cure_after_s` | 1800.0 | s (0 = never cures) | [0, inf) | 0–7200 | - | placeholder | curing: dry this long, the stand drops its foliage and goes dormant |
+| `flora.springturf.cure_after_s` | 360.0 | s (0 = never cures) | [0, inf) | 0–7200 | - | placeholder | curing: dry this long, the stand drops its foliage and goes dormant |
 | `flora.springturf.cure_shed` | 0.8 | fraction of foliage | [0, 1] | 0–1 | - | placeholder | curing: share of the foliage dropped to the litter at once |
 | `flora.springturf.cure_upkeep` | 0.1 | fraction of maintenance | [0, 1] | 0–1 | - | placeholder | curing: a dormant stand's maintenance against its waking rate |
 | `flora.springturf.cure_resume_water` | 0.25 | available water | [0, inf) | 0–1 | - | placeholder | curing: a dormant stand wakes and reflushes at and above this |
@@ -1320,6 +1344,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.stonecushion.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.stonecushion.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.stonecushion.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.stonecushion.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.stonecushion.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.stonecushion.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.stonecushion.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1454,6 +1480,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.velvetpad.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.velvetpad.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.velvetpad.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.velvetpad.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.velvetpad.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.velvetpad.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.velvetpad.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1588,6 +1616,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.glowcap.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.glowcap.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.glowcap.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.glowcap.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.glowcap.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.glowcap.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.glowcap.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1722,6 +1752,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.fruit_rest_s` | 7200.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.vaulttree.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.vaulttree.fruit_cost` | 2.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.vaulttree.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.vaulttree.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.vaulttree.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.vaulttree.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.vaulttree.fruit_mineral_fraction` | 0.04 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1856,6 +1888,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.fruit_rest_s` | 900.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.lanternberry.flower_s` | 900.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.lanternberry.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.lanternberry.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.lanternberry.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.lanternberry.pollination_floor` | 0.1 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.lanternberry.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.lanternberry.fruit_mineral_fraction` | 0.025 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -1990,6 +2024,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.fruit_rest_s` | 0.0 | s | [0, inf) | 0–14400 | - | placeholder | mean rest (exponential, per stand) after a crop falls uneaten or is eaten out before the stand flowers again; 0 none |
 | `flora.siphonreed.flower_s` | 0.0 | s | [0, inf) | 0–7200 | - | decision | FLOWER-FRUIT: a crop's flowers stand open this long (nectar, near-IR, visits counted) before the fruit sets; 0 no flowering stage, every crop sets in full |
 | `flora.siphonreed.fruit_cost` | 1.0 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired |
+| `flora.siphonreed.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set |
+| `flora.siphonreed.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this |
 | `flora.siphonreed.pollination_floor` | 1.0 | fraction of a full crop | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets |
 | `flora.siphonreed.pollination_visits` | 1.0 | visits | [0, inf) | 0–10 | - | decision | FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit |
 | `flora.siphonreed.fruit_mineral_fraction` | 0.0 | fraction of organic | [0, 1] |  | N | decision | mineral a unit of fruit carries (small, not zero) |
@@ -2079,6 +2115,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.bunch_handful` | 3.0 | ordinary bites | [0, inf) | 1–6 | - | placeholder | FRUIT-BUNCH: an eater's bite at a vine bunch is this many of its ordinary fruit bites (within its gut's room and the bunch's stock) |
 | `flora.latticevine.fruit_per_face_s` | 0.00000703125 | org-units/s per reference face | [0, inf) | yes | C | placeholder | long-run bead fruit a covered face sets: production per unit of vine area (a bunch holds this times the mean cycle) when every flower is pollinated |
 | `flora.latticevine.fruit_cost` | 2.5 | reserve per unit of fruit | [1, inf) | 1–4 | - | decision | FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired |
+| `flora.latticevine.fruit_dry_water` | 0.2 | available water (0 wp, 1 fc) | [0, 1] | 0–0.4 | - | ECO-REBALANCE working default | FRUIT-RAIN: a vine sets none of its part of a bunch when its water (mean over its faces of root box or wall, the wetter) is at or below this (a ramp to fruit_wet_water); both 0: water never limits the set |
+| `flora.latticevine.fruit_wet_water` | 0.5 | available water (0 wp, 1 fc) | [0, 1] | 0.3–0.8 | - | ECO-REBALANCE working default | FRUIT-RAIN: a vine sets its full part of a bunch when its water is at or above this |
 | `flora.latticevine.pollination_floor` | 0.1 | fraction of a full bunch | [0, 1] | 0–0.5 | - | decision | FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets |
 | `flora.latticevine.pollination_visits` | 1.0 | visits | [0, inf) | 0–4 | - | decision | FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit |
 | `flora.latticevine.energy_density` | 1.0 | energy per org-unit | [0, inf) |  | D | placeholder | vine tissue energy |
@@ -2156,7 +2194,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
 
-**`fauna.*`** (8517 rows)
+**`fauna.*`** (8520 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2329,7 +2367,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.littershredder.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.littershredder.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.littershredder.yield_by_food.*` | 0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.littershredder.yield_by_food.*` | 0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | ECO-REBALANCE working default 2026-12-11 | assimilation yield of one food class |
 | `fauna.founders.littershredder.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.littershredder.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.littershredder.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -2355,8 +2393,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.littershredder.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.littershredder.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.0007133152173913043 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.littershredder.gut.digestion_s.*` | 70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.littershredder.gut.bite_per_body_s` | 0.0014266304347826087 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.littershredder.gut.digestion_s.*` | 35.04761904761905, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.littershredder.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.littershredder.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.littershredder.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -2586,12 +2624,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.littershredder.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.littershredder.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.littershredder.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.littershredder.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.littershredder.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.littershredder.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.littershredder.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.littershredder.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.littershredder.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.littershredder.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.littershredder.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.littershredder.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.littershredder.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.littershredder.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -3201,12 +3239,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.frondgrazer.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.frondgrazer.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.frondgrazer.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.frondgrazer.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.frondgrazer.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.frondgrazer.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.frondgrazer.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.frondgrazer.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.frondgrazer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.frondgrazer.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.frondgrazer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.frondgrazer.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.frondgrazer.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.frondgrazer.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -3816,12 +3854,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.lanternjaw.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.lanternjaw.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.lanternjaw.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.lanternjaw.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.lanternjaw.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.lanternjaw.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.lanternjaw.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.lanternjaw.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.lanternjaw.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.lanternjaw.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.lanternjaw.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.lanternjaw.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.lanternjaw.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.lanternjaw.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -4174,7 +4212,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.capgnawer.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.capgnawer.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.capgnawer.yield_by_food.*` | 0.25, 0.17, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75 | fraction | [0, 1] | 0.05–0.99 | - | ECO-REBALANCE working default 2026-12-11 | assimilation yield of one food class |
 | `fauna.founders.capgnawer.protein_digestibility.*` | 0.75, 0.75, 0.9, 0.7, 0.75, 0.85, 0.8, 0.9 | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.capgnawer.organ_structure_fraction` | 0.05 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.capgnawer.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -4200,8 +4238,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.wake_hunger` | 0.9 | hunger 0..1 | [0, 1] | 0.1–1 | - | placeholder | the emergency latch goes on (awake in any phase) at this reserve hunger |
 | `fauna.founders.capgnawer.emergency_clear_hunger` | 0.6 | hunger 0..1 | [0, 1] | 0–0.9 | - | decision | the emergency latch goes off below this reserve hunger |
 | `fauna.founders.capgnawer.gut.stomach_k` | 0.025 | raw org-units per unit current body | [0, inf) | 0.002–1 log | - | decision | k: stomach capacity K = k x body |
-| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.0006340579710144927 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
-| `fauna.founders.capgnawer.gut.digestion_s.*` | 39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
+| `fauna.founders.capgnawer.gut.bite_per_body_s` | 0.0018648763853367433 | raw org-units/s per unit current body | [0, inf) | 0.00001–0.05 log | - | derived | b: a bite's rate at full effort (default 2k / tau) |
+| `fauna.founders.capgnawer.gut.digestion_s.*` | 39.42857142857143, 26.811428571428575, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143 | s | (0, inf) | 5–10000 log | - | decision | tau: a food class's pool empties at S / tau into the reserve's room |
 | `fauna.founders.capgnawer.gut.s0` | 0.15 | fraction of K | [0, 1] | 0–0.8 | - | decision | appetite floor: a fed body wants food at S <= s0 K |
 | `fauna.founders.capgnawer.gut.full_tolerance` | 0.98 | fraction of K | (0, 1] |  | - | decision | the eating latch goes off at S >= this x K |
 | `fauna.founders.capgnawer.gut.refill_gap` | 0.1 | fraction of K | [0, 1] | 0–0.5 | - | decision | s_start is capped at full_tolerance - this, so appetite never overlaps the full event |
@@ -4431,12 +4469,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.capgnawer.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.capgnawer.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.capgnawer.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.capgnawer.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.capgnawer.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.capgnawer.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.capgnawer.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.capgnawer.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.capgnawer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.capgnawer.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.capgnawer.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.capgnawer.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.capgnawer.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.capgnawer.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -5046,12 +5084,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.loftstrider.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.loftstrider.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.loftstrider.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.loftstrider.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.loftstrider.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.loftstrider.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.loftstrider.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.loftstrider.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.loftstrider.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.loftstrider.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.loftstrider.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.loftstrider.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.loftstrider.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.loftstrider.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -5661,12 +5699,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.ripple-snail.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.ripple-snail.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.ripple-snail.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.ripple-snail.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.ripple-snail.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.ripple-snail.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.ripple-snail.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.ripple-snail.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.ripple-snail.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.ripple-snail.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.ripple-snail.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.ripple-snail.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.ripple-snail.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.ripple-snail.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -6276,12 +6314,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.bellwing.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.bellwing.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.bellwing.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.bellwing.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.bellwing.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.bellwing.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.bellwing.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.bellwing.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.bellwing.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.bellwing.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.bellwing.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.bellwing.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.bellwing.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.bellwing.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -6891,12 +6929,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.seedporter.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.seedporter.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.seedporter.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.seedporter.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.seedporter.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.seedporter.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.seedporter.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.seedporter.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.seedporter.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.seedporter.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.seedporter.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.seedporter.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.seedporter.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.seedporter.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -7506,12 +7544,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.chorister.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.chorister.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.chorister.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.chorister.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.chorister.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.chorister.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.chorister.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.chorister.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.chorister.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.chorister.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.chorister.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.chorister.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.chorister.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.chorister.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -8121,12 +8159,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.colony.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.colony.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.colony.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.colony.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.colony.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.colony.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.colony.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.colony.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.colony.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.colony.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.colony.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.colony.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.colony.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.colony.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -8736,12 +8774,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.flight.climb_work_per_m` | (absent) | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.colonist.flight.takeoff_s` | (absent) | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.colonist.flight.foliage_speed_factor` | (absent) | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.colonist.flight.shower_rain_reference_m_per_s` | (absent) | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.colonist.flight.shower_rain_reference_m_per_s` | (absent) | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.colonist.flight.lift_speed_fraction` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.colonist.flight.egg_headroom_m` | (absent) | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.colonist.flight.egg_air_refresh_s` | (absent) | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.colonist.flight.rain_ground_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.colonist.flight.rain_ground_hysteresis_m_per_s` | (absent) | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.colonist.flight.rain_ground_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.colonist.flight.rain_ground_hysteresis_m_per_s` | (absent) | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.colonist.flight.nest_search_m` | (absent) | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.colonist.flight.flush_reaction_s` | (absent) | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.colonist.flight.flush_speed_factor` | (absent) | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -9351,12 +9389,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.rimling.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.rimling.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.rimling.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.rimling.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.rimling.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.rimling.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.rimling.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.rimling.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.rimling.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.rimling.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.rimling.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.rimling.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.rimling.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.rimling.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -9966,12 +10004,12 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.flight.climb_work_per_m` | 0.00065 | org-units per m per unit body | [0, inf) |  | - | placeholder | lift work going up; descent is free |
 | `fauna.founders.skewgaze.flight.takeoff_s` | 1.0 | s of flight | [0, inf) |  | - | decision | a takeoff's cost |
 | `fauna.founders.skewgaze.flight.foliage_speed_factor` | 0.5 | x speed cap | [0, 1] |  | - | decision | the speed cap inside a crown's foliage layers |
-| `fauna.founders.skewgaze.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m/s of rain | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
+| `fauna.founders.skewgaze.flight.shower_rain_reference_m_per_s` | 0.000002777777777777778 | m per game second | (0, inf) |  | - | placeholder | R0: flight costs x (1 + rain rate / R0) in a shower |
 | `fauna.founders.skewgaze.flight.lift_speed_fraction` | 0.5 | x cruise speed | [0, inf) |  | - | placeholder | vertical speed at full lift, either way |
 | `fauna.founders.skewgaze.flight.egg_headroom_m` | 1.0 | m | [0, inf) |  | - | placeholder | a flyer lays only on a face with this clear over its hatchling's body |
 | `fauna.founders.skewgaze.flight.egg_air_refresh_s` | 600.0 | s | [0, inf) |  | - | placeholder | the open air a flyer's egg site must reach is rebuilt at most this often |
-| `fauna.founders.skewgaze.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m/s of rain | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
-| `fauna.founders.skewgaze.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m/s of rain | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
+| `fauna.founders.skewgaze.flight.rain_ground_m_per_s` | 0.000005555555555555556 | m per game second | [0, inf) |  | - | placeholder | at or over this rain rate a flyer comes down (under cover when it can) and neither takes off nor sips |
+| `fauna.founders.skewgaze.flight.rain_ground_hysteresis_m_per_s` | 0.000001388888888888889 | m per game second | [0, inf) |  | - | placeholder | a rain-grounded flyer flies again once the rain is under the threshold less this |
 | `fauna.founders.skewgaze.flight.nest_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | VINE-C: a vine nester ready to lay with no vine face in reach flies to the nearest covered wall face within this that would take its clutch |
 | `fauna.founders.skewgaze.flight.flush_reaction_s` | 0.05 | s | [0, inf) |  | - | placeholder | FLUSH: a hunter sensed looming (its strike begun, or closing) within loom_m sends it off this long after |
 | `fauna.founders.skewgaze.flight.flush_speed_factor` | 3.0 | x cruise speed | [0, inf) |  | - | placeholder | FLUSH: its escape burst's speed, off the threat's line (0: no flush) |
@@ -10562,7 +10600,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.rimling.egg_step_s` | 10.0 | s | (0, inf) | 1–60 log | - | placeholder | RS-SEAMS: the rimling's soil egg bank clock (the larva field's 10 s) |
 | `fauna.rimling.egg_cohorts_max` | 4 | cohorts | [0, inf) |  | - | placeholder | RS-SEAMS: egg cohorts one soil face holds at most (plan: 4) |
 | `fauna.rimling.pod_age_bins` | 4 | bins | [0, inf) |  | - | placeholder | RS-SEAMS: age bins one pod holds at most (merging pods add their bins, so joining young adults never makes old ones young) |
-| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the flying pods' grid the hunters query (a compute bound, not ecology) |
+| `fauna.rimling.pod_bin_m` | 2.0 | m | (0, inf) | 0.5–8 log | - | placeholder | RS-SEAMS: the side of a cell of the pods' grid the hunters query (a compute bound, not ecology) |
 | `fauna.rimling.cruise_m_s` | 1.2 | m/s | (0, inf) | 0.3–4 log | - | placeholder | RS-RIMLING: a flying pod's speed (a small insect's flight) |
 | `fauna.rimling.cruise_height_m` | 0.8 | m | [0, inf) | 0.2–3 | - | placeholder | RS-RIMLING: the height a flying pod cruises at over the ground under it |
 | `fauna.rimling.band_min_m` | 0.15 | m | [0, inf) |  | - | placeholder | RS-RIMLING: a flying pod never flies lower than this over the ground |
@@ -10621,7 +10659,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.skewgaze.young_grace_s` | 720.0 | s | [0, inf) |  | - | placeholder | RS-SKEWGAZE: the residents tolerate their own fledged young inside the ground this long after fledging (1 world day) |
 | `fauna.skewgaze.hunt_light_min` | 0.25 | fraction | [0, 1] |  | - | placeholder | RS-SKEWGAZE: it hunts rimlings only while the daylight is at least this |
 | `fauna.skewgaze.bill_reach_m` | 0.3 | m | (0, inf) | 0.1–1 | - | placeholder | RS-SKEWGAZE: its mouth takes a rimling, a small animal or fruit within this (3D, from the body's middle) |
-| `fauna.skewgaze.catch_cooldown_s` | 18.0 | s | [0, inf) | 4–120 log | - | placeholder | RS-SKEWGAZE: at most one catch (a rimling or a small animal) per this (18: about twice a pair's need while it feeds a brood) |
+| `fauna.skewgaze.catch_cooldown_s` | 2.0 | s | [0, inf) | 0.5–10 log | - | decision | SKEWGAZE-FILL (Wrysk 2026-12-11, card 20261211-67pfm): its handling time, at most one catch (a rimling or a small animal) per this (2: a jay handles and swallows a small insect in about 1-3 s); its gut sets its pace, a head for itself only while it fits its stomach (was 18, a fixed gap) |
+| `fauna.skewgaze.glean_depth_m` | 1.5 | m | [0, inf) | 0.3–3 | - | placeholder | SKEWGAZE-GLEAN: perched on a crown or a vine, it gleans a settled pod within bill reach of its mouth on the plane and no deeper than this below its perch (1.5: about one crown's depth; settled pods sit ~1.1 m under the leaf top it lands on) |
+| `fauna.skewgaze.glean_give_up_s` | 5.0 | s | [0, inf) | 1–30 log | - | placeholder | SKEWGAZE-GLEAN: a pod it has not closed on (a bill's reach nearer than its nearest yet, or into reach) for this long is given up (5: a few seconds, about a flight across its sight) |
+| `fauna.skewgaze.glean_skip_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SKEWGAZE-GLEAN: a pod given up is skipped this long while it hunts another (60: a world minute, time to try the pods around it) |
 | `fauna.skewgaze.nest_reach_m` | 0.5 | m | (0, inf) | 0.2–2 | - | placeholder | RS-SKEWGAZE: a parent delivers its bill's rimling to a hungry chick only within this of the nest's point (3D) |
 | `fauna.skewgaze.prey_max_ratio` | 0.5 | x own structure | [0, inf) | 0.05–0.5 | - | placeholder | RS-SKEWGAZE: a littershredder or a free lanternjaw young is its prey at most this x its own structure (Wrysk 2026-12-03: fully grown littershredders are too big) |
 | `fauna.skewgaze.brood` | 2 | eggs | [0, inf) |  | - | placeholder | RS-SKEWGAZE: eggs a clutch, paid by the mother (the note's brood of 2), at most the nest record's 4 slots |
@@ -10824,6 +10865,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.plant_glow_haze.glowcap` | 5.0 | x glow | [1, inf) | fine plants: a species' glow in the bloom's haze is its glow times this (its faces drawn as before; a species not listed 1) |
 | `render.fine.plant_put_mb` | 4.0 | MB a frame | [0, inf) | fine plants: plant models put on the device a frame (at least one; a world's first list puts all it needs) |
 | `render.fine.plant_slots` | 768 | models | [1, inf) | fine plants: model slots the fine pass keeps for plants (a plant past them keeps its coarse model) |
+| `render.fine.rigs.bellwing.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.bellwing.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.bellwing.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.bellwing.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.bellwing.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.bellwing.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.bellwing.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.bellwing.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10841,6 +10887,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.age_stages.0.from` | 0.4 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
 | `render.fine.rigs.chorister.age_stages.1.from` | 0.5 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
 | `render.fine.rigs.chorister.age_stages.2.from` | 0.6 | share of lifespan | [0, 1] | a species' rig: an age stage's share of a body's whole lifespan since birth from which it draws that stage's rig (stages in order of it) |
+| `render.fine.rigs.chorister.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.chorister.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.chorister.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.chorister.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.chorister.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.chorister.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.chorister.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.chorister.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10855,6 +10906,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.chorister.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.chorister.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.chorister.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.colonist.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.colonist.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.colonist.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.colonist.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.colonist.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.colonist.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.colonist.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.colonist.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10869,6 +10925,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.colonist.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.colonist.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.colonist.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.frondgrazer.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.frondgrazer.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.frondgrazer.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.frondgrazer.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.frondgrazer.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.frondgrazer.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.frondgrazer.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.frondgrazer.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10883,6 +10944,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.frondgrazer.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.frondgrazer.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.frondgrazer.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.littershredder.glide_burst_s` | 0.5 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.littershredder.glide_climb_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.littershredder.glide_level_s` | 0.0 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.littershredder.glide_min_bl_s` | 4.0 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.littershredder.glide_sink_m_s` | 0.5 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.littershredder.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
 | `render.fine.rigs.littershredder.land_s` | 0.35 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.littershredder.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
@@ -10897,8 +10963,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.rigs.littershredder.walk_rate` | 0.28 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
 | `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
 | `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.skewgaze.glide_burst_s` | 0.6 | s | (0, inf) | a species' rig: the burst of beats that breaks a level glide |
+| `render.fine.rigs.skewgaze.glide_climb_m_s` | 0.44999999999999996 | m/s | (0, inf) | a species' rig: drawn climb from which a body in the air beats rather than glides (it may glide again below 0.8 of it) |
+| `render.fine.rigs.skewgaze.glide_level_s` | 1.2 | s | [0, inf) | a species' rig: a level glide lasts this before a burst of beats (0: it never glides level) |
+| `render.fine.rigs.skewgaze.glide_min_bl_s` | 6.6 | rig lengths/s | (0, inf) | a species' rig: drawn ground speed from which a body flying level glides (it beats again below 0.8 of it) |
+| `render.fine.rigs.skewgaze.glide_sink_m_s` | 0.44999999999999996 | m/s | (0, inf) | a species' rig: drawn sink from which a body in the air plays glide_clip (it beats again below 0.8 of it) |
 | `render.fine.rigs.skewgaze.howl_loops` | 1 | loops | [1, inf) | a species' rig: loops of howl_clip one call of its pack plays |
-| `render.fine.rigs.skewgaze.land_s` | 0.4 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
+| `render.fine.rigs.skewgaze.land_s` | 0.2833333333333333 | s | (0, inf) | a species' rig: its landing clip plays over this as it lands, and backward over it before it takes off |
 | `render.fine.rigs.skewgaze.landed_s` | 4.0 | s | (0, inf) | a species' rig: one loop of its landed clip |
 | `render.fine.rigs.skewgaze.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
 | `render.fine.rigs.skewgaze.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
@@ -10917,7 +10988,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.detail` | "normal" | mode (normal, fine) | (-inf, inf) | which on-screen fine voxel size: normal_px or fine_px |
 | `render.fine.animal_draw` | "skin" | mode (skin, live) | (-inf, inf) | how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live) |
 | `render.fine.bellwing_perch` | "folded" | mode (hover, folded, idle) | (-inf, inf) | a landed bellwing: the hovering pose held still (hover), settled with its vanes folded along the bell (folded), or settled with its vanes spread and drifting (idle) |
-| `render.fine.colonist_bodies` | false | bool | [0, 1] | colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before) |
+| `render.fine.colonist_bodies` | true | bool | [0, 1] | colonists drawn as their base bodies (man, woman), walking and standing, on the fine pass (false: the colonist figure as before) |
 
 **`light.*`** (pitch-aware free-camera zoom; `[light]` in the desktop config)
 

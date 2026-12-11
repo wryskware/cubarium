@@ -186,6 +186,9 @@ fn fruit_at_mouth(mut world: World, mut fauna: Fauna, sp: u64, neighbor: u64) ->
     config.latticevine.spent_s = 0.5;
     config.latticevine.nectar_per_face_s = 0.01 / 61.5;
     config.latticevine.fruit_per_face_s = 0.02 / 61.5;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    config.latticevine.fruit_dry_water = 0.0;
+    config.latticevine.fruit_wet_water = 0.0;
     config.latticevine.spread_cost = 1e12;
     config.latticevine.sister_cost = 1e12;
     let mut flora = Flora::new(config);

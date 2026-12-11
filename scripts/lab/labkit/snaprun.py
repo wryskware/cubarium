@@ -17,7 +17,9 @@ is seeded once from the newest candidate profile dir: when that candidate's targ
 subvolume, target/ becomes a writable snapshot of it (one metadata operation); otherwise
 target/ is a new subvolume (a plain directory off btrfs) and the profile is copied in with
 `cp -a --reflink=always`; when reflink fails it builds cold, never a full copy. The seed runs
-once per tree under the tree's lock, into a temporary name renamed into place (seed()). labd's janitor
+once per tree under the tree's lock, into a temporary name renamed into place (seed()). A job holds
+its tree's lock to its end, so a second job of the commit on the host takes the next tree,
+<commit16>-2 and on (pick_tree), rather than waiting for the first job's run. labd's janitor
 deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
 under /tmp (tmpfs).
 With --target-dir (a remote host's shared target) the job holds that target, or the host's next one
@@ -273,6 +275,64 @@ def tree_lock(trees, name, mode=fcntl.LOCK_EX):
     return stream
 
 
+# One commit, several trees. A job holds its tree's lock for its whole command (the snapshot, the
+# seed or the shared target's presentation, the build and the run), so a second job of the same
+# commit on one host used to wait silently for the first one's whole run: three hours behind a
+# grow job, 1210-102519-opening-world-seed-6-8478. A second job now takes its own copy of the
+# source, as a second checkout would: <commit16>-2, -3 ... (pick_tree). The trees cannot be
+# shared: each job's tree/target links to the shared target that job holds, and each presents the
+# tree's mtimes against its own target.
+TREE_COPIES = 8   # most trees of one commit on a host; past them a job waits for one (wait note)
+
+
+def tree_names(commit):
+    """A commit's tree names on a host, in the order a job tries them."""
+    base = commit[:16]
+    return [base] + [f"{base}-{k}" for k in range(2, TREE_COPIES + 1)]
+
+
+def pick_tree(trees, commit, log, poll_s=5.0):
+    """Lock the first of the commit's trees no other job holds (tree_names) and return (its path,
+    the lock). While all are held (TREE_COPIES jobs of one commit on one host) it waits for any,
+    with a wait note (write_wait)."""
+    names, waited = tree_names(commit), False
+    try:
+        while True:
+            for name in names:
+                stream = tree_lock(trees, name, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if stream is not None:
+                    if name != names[0]:
+                        log.write(f"tree {names[0]} is in use by another job of this commit: using {name}\n")
+                    return Path(trees) / name, stream
+            if not waited:
+                log.write(f"waiting for a tree of {commit[:16]}: all {len(names)} are in use by jobs of this commit\n")
+                log.flush()
+                write_wait(f"a tree of commit {commit[:16]}", f"{len(names)} jobs of this commit")
+                waited = True
+            time.sleep(poll_s)
+    finally:
+        if waited:
+            write_wait(None)
+
+
+def write_wait(what, holder=None):
+    """Tell labd what this task waits for (labd's poll reads $LABD_WAIT_FILE, which taskwrap.py
+    sets, into `lab status`), or that it waits no longer (what = None). Without the variable (run
+    by hand, or by an older wrapper) it does nothing. Never fails the job."""
+    path = os.environ.get("LABD_WAIT_FILE")
+    if not path:
+        return
+    try:
+        if what is None:
+            Path(path).unlink(missing_ok=True)
+            return
+        temporary = Path(path).with_name(f".{Path(path).name}.{os.getpid()}")
+        temporary.write_text(json.dumps(dict(what=what, holder=holder, since=time.time())) + "\n")
+        os.replace(temporary, path)
+    except OSError:
+        pass
+
+
 def run_with_tree_leases(trees, commits, command):
     """Keep every named tree available until the job command exits (including its builds)."""
     with ExitStack() as leases:
@@ -495,16 +555,23 @@ def hold_target(target, tree, log, poll_s=5.0):
             break
         if stream is None:
             if not waited:
+                holders = []
                 for candidate in targets:
                     try:
                         holder = json.loads((candidate / HOLDER).read_text())
                     except (OSError, ValueError):
                         holder = {}
+                    holder = holder if isinstance(holder, dict) else {}
                     log.write(f"waiting for a shared target: {candidate} held by {holder.get('tree', '?')} "
                               f"(pid {holder.get('pid', '?')}); one tree builds and runs in each at a time\n")
+                    holders.append(f"{candidate.name}: {Path(str(holder.get('tree', '?'))).name} "
+                                   f"(pid {holder.get('pid', '?')})")
                 log.flush()
+                write_wait("a shared target", "; ".join(holders))
                 waited = True
             time.sleep(poll_s)
+    if waited:
+        write_wait(None)
     try:
         (target / HOLDER).write_text(json.dumps(dict(tree=str(tree), pid=os.getpid(), since=time.time())) + "\n")
         started = time.monotonic()
@@ -928,8 +995,8 @@ def main():
         args.slots, args.trees = str(pool), None
         return run_in_slot(args, command, out, log)
     trees = pool
-    tree = trees / args.commit[:16]
-    with tree_lock(trees, args.commit[:16]), ExitStack() as held:
+    tree, lock = pick_tree(trees, args.commit, log)
+    with lock, ExitStack() as held:
         snapshot(args, tree)
         hold, note = None, ""
         if args.target_dir:

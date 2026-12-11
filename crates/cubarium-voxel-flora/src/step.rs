@@ -5032,7 +5032,12 @@ pub(crate) fn grow_stand_cause(
         if sc.flower_s > 0.0 {
             stand.crop = Crop { phase: CropPhase::Flower, flower_left_s: sc.flower_s, visits: 0, to_make: 0.0 };
         } else {
-            set_crop(stand, sc, false, (sc.fruit_cap * prod).max(0.0), book);
+            let water = fruit_water_share(sc, drink.available);
+            if water > 0.0 {
+                set_crop(stand, sc, false, water * (sc.fruit_cap * prod).max(0.0), book);
+            } else {
+                end_crop(stand, sc, draw_key);
+            }
         }
     }
 
@@ -5074,7 +5079,14 @@ pub(crate) fn grow_stand_cause(
             stand.reserve += std::mem::replace(&mut stand.nectar, 0.0);
             let visits = stand.crop.visits;
             let share = pollinated_share(sc.pollination_floor, sc.pollination_visits, f64::from(visits));
-            set_crop(stand, sc, visits > 0, share * (sc.fruit_cap * prod).max(0.0), book);
+            // FRUIT-RAIN: the set follows the root water; too dry to set any, the flowers
+            // drop and the stand rests as after a crop.
+            let water = fruit_water_share(sc, drink.available);
+            if water > 0.0 {
+                set_crop(stand, sc, visits > 0, water * share * (sc.fruit_cap * prod).max(0.0), book);
+            } else {
+                end_crop(stand, sc, draw_key);
+            }
         }
     }
 
@@ -5252,6 +5264,14 @@ pub fn pollinated_share(floor: f64, visits_full: f64, visits: f64) -> f64 {
     let v = visits.max(0.0);
     let got = if visits_full > 0.0 { (v / visits_full).min(1.0) } else if v > 0.0 { 1.0 } else { 0.0 };
     floor + (1.0 - floor) * got
+}
+
+/// **FRUIT-RAIN: the share of a full set a stand's roots let it set**: a ramp over its root
+/// box's mean available water (0 at the wilting point, 1 at field capacity), nothing at or
+/// below [`SpeciesConfig::fruit_dry_water`], all at or above
+/// [`SpeciesConfig::fruit_wet_water`]. Both 0: always all.
+pub(crate) fn fruit_water_share(sc: &SpeciesConfig, available: f64) -> f64 {
+    ramp(available, sc.fruit_dry_water, sc.fruit_wet_water)
 }
 
 /// The crop sets at `size` organic (nothing made yet): the fruit phase, its clock at zero,
@@ -6507,6 +6527,12 @@ pub(crate) fn standing_water_beside(view: &VoxelView<'_>, site: Site) -> f64 {
 #[cfg(test)]
 #[path = "night_budget_tests.rs"]
 mod night_budget_tests;
+#[cfg(test)]
+#[path = "fruit_rain_tests.rs"]
+mod fruit_rain_tests;
+#[cfg(test)]
+#[path = "fruit_rain_indep_tests.rs"]
+mod fruit_rain_indep_tests;
 #[cfg(test)]
 #[path = "runner_support_tests.rs"]
 mod runner_support_tests;

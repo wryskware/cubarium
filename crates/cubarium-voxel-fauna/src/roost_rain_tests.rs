@@ -11,7 +11,7 @@
 //! clock and its rain stay put); a rain changes by stepping the fauna against a twin world.
 //! Every number asserted is read from the config. No run is longer than 600 ticks.
 
-use cubarium_voxel::weather::{DayClock, DayMode};
+use cubarium_voxel::weather::{DayClock, DayMode, NATURE_DAY_S};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, DT, Material, World};
 use cubarium_voxel_flora::{
     Command as FloraCommand, Face, FaceDir, Flora, FloraConfig, Site, Species as Plant, VineSeed,
@@ -24,6 +24,7 @@ const SP: Founder = Founder::Seedporter;
 const BW: Founder = Founder::Bellwing;
 const SURFACE: f64 = 0.75;
 const EAST: f64 = std::f64::consts::FRAC_PI_2;
+const COMPRESSED_DAY_S: f64 = 720.0;
 
 // ------------------------------------------------------------------ fixtures
 
@@ -71,14 +72,14 @@ fn night_plain(width: u32, height: u32, depth: u32) -> World {
     w
 }
 
-/// A plain with the clock off (the bellwing awake), raining at `rain` m/s (the open
-/// budget's prescribed shower from the first tick; 0 is dry).
-fn rain_plain(rain: f64) -> World {
-    let day = DayClock { mode: DayMode::Off, ..DayClock::default() };
+/// A plain with steady daylight, raining at `rain` metres per simulation second (the
+/// open budget's prescribed shower from the first tick; 0 is dry).
+fn rain_plain(day_s: f64, rain: f64) -> World {
+    let day = DayClock { mode: DayMode::Off, length_min: day_s / 60.0, ..DayClock::default() };
     let mut w = World::empty(config(20, 24, 8, day, rain));
     soil(&mut w);
-    let got = f64::from(w.view().weather.rain_m_per_s);
-    assert!((got - rain).abs() <= 1e-6 * rain, "fixture: the rain rate {got} (f32) for {rain}");
+    assert_eq!(w.config().day.day_s(), day_s, "fixture: world day length");
+    assert_eq!(w.view().weather.rain_m_per_s, rain as f32, "fixture: reported rain");
     w
 }
 
@@ -308,6 +309,40 @@ fn flight(fauna: &Fauna) -> crate::Flight {
     fauna.config().founder(BW).flight.expect("the bellwing flies")
 }
 
+#[test]
+fn the_rain_latch_counts_game_seconds_for_grounding_and_release() {
+    let probe = Fauna::new(crate::rhythm::fixed_config());
+    let f = flight(&probe);
+    let ground = f.rain_ground_m_per_s;
+    let release = ground - f.rain_ground_hysteresis_m_per_s;
+    assert!(0.0 < release && release < ground, "fixture: a hysteresis band");
+    // Weather publishes f32 samples. Check each cutoff at its nearest sample and the
+    // immediately lower sample, with the same high-rate pair on both clocks.
+    let sim_rate = |game_rate, day_s| (game_rate * (NATURE_DAY_S / day_s)) as f32;
+    let compressed_ground = sim_rate(ground, COMPRESSED_DAY_S);
+    for (day_s, below_compressed_cutoff_grounds) in [(COMPRESSED_DAY_S, false), (NATURE_DAY_S, true)] {
+        let ground = sim_rate(ground, day_s);
+        let release = sim_rate(release, day_s);
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(crate::rhythm::fixed_config());
+        let dry = rain_plain(day_s, 0.0);
+        let id = on_ground(&mut fauna, &dry, BW, 8, 4);
+        fly(&mut fauna, id, 0.0, 0.0);
+        for (rain, grounded, check) in [
+            (compressed_ground.next_down(), below_compressed_cutoff_grounds, "just below the 720 s cutoff"),
+            (compressed_ground, true, "at the 720 s cutoff"),
+            (release, true, "at this day's release cutoff"),
+            (release.next_down(), false, "just below this day's release cutoff"),
+            (ground.next_down(), false, "just below this day's grounding cutoff"),
+            (ground, true, "at this day's grounding cutoff"),
+        ] {
+            let world = rain_plain(day_s, f64::from(rain));
+            fauna.step(&world, &mut flora);
+            assert_eq!(animal(&fauna, id).mobility.rain_grounded, grounded, "{check}, day length {day_s} s");
+        }
+    }
+}
+
 /// **A bellwing lands when the rain crosses the threshold, stays down through the
 /// hysteresis band, and takes off under it.** Hovering 1.5 m up in the dry it stays aloft;
 /// at the threshold it comes down and perches, latched; at a rate between the threshold
@@ -319,7 +354,10 @@ fn rain_over_the_threshold_grounds_a_bellwing_until_it_falls_under_the_hysteresi
     let f = flight(&probe);
     let (thr, hyst) = (f.rain_ground_m_per_s, f.rain_ground_hysteresis_m_per_s);
     assert!(thr > 0.0 && hyst > 0.0 && hyst < thr, "fixture: a band to test");
-    let (dry, wet, band, under) = (rain_plain(0.0), rain_plain(thr * (1.0 + 1e-4)), rain_plain(thr - 0.5 * hyst), rain_plain(thr - 1.5 * hyst));
+    let dry = rain_plain(NATURE_DAY_S, 0.0);
+    let wet = rain_plain(NATURE_DAY_S, thr * (1.0 + 1e-4));
+    let band = rain_plain(NATURE_DAY_S, thr - 0.5 * hyst);
+    let under = rain_plain(NATURE_DAY_S, thr - 1.5 * hyst);
     let mut flora = Flora::new(FloraConfig::default());
     let mut fauna = Fauna::new(crate::rhythm::fixed_config());
     let (x, z) = ((8.5) * V, 4.5 * V);
@@ -354,7 +392,7 @@ fn rain_over_the_threshold_grounds_a_bellwing_until_it_falls_under_the_hysteresi
 #[test]
 fn a_rain_grounded_bellwing_hangs_under_cover_it_can_reach_else_lands_below() {
     let probe = Fauna::new(crate::rhythm::fixed_config());
-    let wet = rain_plain(flight(&probe).rain_ground_m_per_s * 2.0);
+    let wet = rain_plain(NATURE_DAY_S, flight(&probe).rain_ground_m_per_s * 2.0);
     let mut flora = Flora::new(FloraConfig::default());
     let wood = flora.config().species(Plant::Umbrellafrond).wood_max;
     let site = seed(&mut flora, &wet, Plant::Umbrellafrond, 8, 4, wood);
@@ -406,8 +444,8 @@ fn a_rain_grounded_perched_bellwing_pays_its_sleep_upkeep() {
         let paid = fauna.view().ledger.respired_maintenance_out - before;
         (paid / (n as f64 * DT), animal(&fauna, id).mobility.rain_grounded)
     };
-    let (dry, dry_latched) = rate(&rain_plain(0.0));
-    let (wet, wet_latched) = rate(&rain_plain(flight(&probe).rain_ground_m_per_s * 2.0));
+    let (dry, dry_latched) = rate(&rain_plain(NATURE_DAY_S, 0.0));
+    let (wet, wet_latched) = rate(&rain_plain(NATURE_DAY_S, flight(&probe).rain_ground_m_per_s * 2.0));
     assert!(!dry_latched && wet_latched);
     assert!(dry > 0.0);
     assert!((wet / dry - sleep).abs() < 1e-6, "rain upkeep {wet} = {sleep} x dry {dry}");

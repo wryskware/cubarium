@@ -12,8 +12,8 @@
 //! - [`PodField`]: every pod, sorted by id, saved by name, counted in the layer's organic,
 //!   mineral and energy totals ([`crate::FaunaView::organic`]);
 //! - [`PodField::take_one`]: a hunter's catch, exactly one head and its share of every store;
-//! - [`PodBins`]: the flying pods binned on the plane, rebuilt once a tick before the senses
-//!   ([`crate::step`]), for a hunter's radius query;
+//! - [`PodBins`]: every pod, flying or settled on its host, binned on the plane, rebuilt once a
+//!   tick before the senses ([`crate::step`]), for a hunter's radius query;
 //! - [`PodCatch`]: a hunter's claim on one head of one pod, resolved in the act's serial pass
 //!   in id order ([`crate::step`]'s act), the parcel handed to [`crate::skewgaze::deliver_catch`];
 //! - [`RimlingConfig`]: the clocks, bounds and rates (`fauna.rimling.*`).
@@ -532,7 +532,8 @@ impl cubarium_voxel::memory::HeapBytes for PodField {
     }
 }
 
-/// **The flying pods binned on the plane** (the frozen sensing view's: rebuilt once a tick,
+/// **The pods binned on the plane, flying or settled** (Wrysk 2026-12-10: the skewgaze takes
+/// rimlings that are not flying too; the frozen sensing view's: rebuilt once a tick,
 /// before the senses, from the pods' positions as they stand): a hunter's radius query reads
 /// the bins its reach meets and keeps the pods within it by the world's wrapped distance
 /// (across every seam the world wraps), as [`crate::body_bins`] does for bodies.
@@ -547,14 +548,14 @@ pub struct PodBins {
 }
 
 impl PodBins {
-    /// The flying pods of `field` on the world `ring`, in cells at least `bin_m` on a side.
+    /// Every pod of `field` on the world `ring`, in cells at least `bin_m` on a side.
     pub fn build(field: &PodField, ring: cubarium_voxel::WrapM, bin_m: f64, tick: u64) -> PodBins {
-        let at: Vec<(u64, [f64; 3])> = field.pods.iter().filter(|p| p.flying()).map(|p| (p.id, p.pos)).collect();
+        let at: Vec<(u64, [f64; 3])> = field.pods.iter().map(|p| (p.id, p.pos)).collect();
         let bins = crate::body_bins::BodyBins::build(ring, bin_m, at.iter().enumerate().map(|(k, (_, pos))| (k as u32, pos[0], pos[2])));
         PodBins { bins, at, ring: Some(ring), built: Some(tick) }
     }
 
-    /// How many flying pods it holds.
+    /// How many pods it holds.
     pub fn len(&self) -> usize {
         self.at.len()
     }
@@ -563,7 +564,7 @@ impl PodBins {
         self.at.is_empty()
     }
 
-    /// The flying pods within `reach` metres of `(x, z)` on the plane (the wrapped distance),
+    /// The pods within `reach` metres of `(x, z)` on the plane (the wrapped distance),
     /// as `(pod id, position)`, in ascending id, into `out` (cleared first).
     pub fn around(&self, x: f64, z: f64, reach: f64, out: &mut Vec<(u64, [f64; 3])>) {
         out.clear();

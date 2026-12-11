@@ -855,8 +855,8 @@ fauna.founders.capgnawer.glider.roost_search_m	(absent)
 fauna.founders.capgnawer.grooming.groom_radius_m	0.0
 fauna.founders.capgnawer.grooming.groom_s	0.0
 fauna.founders.capgnawer.grooming.groom_seek_m	0.0
-fauna.founders.capgnawer.gut.bite_per_body_s	0.0006340579710144927
-fauna.founders.capgnawer.gut.digestion_s.*	39.42857142857143, 78.85714285714286, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143
+fauna.founders.capgnawer.gut.bite_per_body_s	0.0018648763853367433
+fauna.founders.capgnawer.gut.digestion_s.*	39.42857142857143, 26.811428571428575, 118.2857142857143, 70.97142857142859, 78.85714285714286, 141.94285714285718, 102.51428571428572, 118.2857142857143
 fauna.founders.capgnawer.gut.full_tolerance	0.98
 fauna.founders.capgnawer.gut.mass_exponent	0.55
 fauna.founders.capgnawer.gut.refill_gap	0.1
@@ -1261,7 +1261,7 @@ fauna.founders.capgnawer.wall_climb_cost_factor	2.0
 fauna.founders.capgnawer.water_margin_m	0.0
 fauna.founders.capgnawer.water_need_m3_per_day	0.0
 fauna.founders.capgnawer.yaw_cap_rad_per_s	2.0
-fauna.founders.capgnawer.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
+fauna.founders.capgnawer.yield_by_food.*	0.25, 0.17, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.capgnawer.young.arrive_m	0.0
 fauna.founders.capgnawer.young.excursion_m	0.0
 fauna.founders.capgnawer.young.excursion_per_h.*	0.0, 0.0
@@ -4545,8 +4545,8 @@ fauna.founders.littershredder.glider.roost_search_m	(absent)
 fauna.founders.littershredder.grooming.groom_radius_m	0.0
 fauna.founders.littershredder.grooming.groom_s	0.0
 fauna.founders.littershredder.grooming.groom_seek_m	0.0
-fauna.founders.littershredder.gut.bite_per_body_s	0.0007133152173913043
-fauna.founders.littershredder.gut.digestion_s.*	70.0952380952381, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715
+fauna.founders.littershredder.gut.bite_per_body_s	0.0014266304347826087
+fauna.founders.littershredder.gut.digestion_s.*	35.04761904761905, 70.0952380952381, 105.14285714285715, 63.085714285714296, 70.0952380952381, 126.17142857142859, 91.12380952380953, 105.14285714285715
 fauna.founders.littershredder.gut.full_tolerance	0.98
 fauna.founders.littershredder.gut.mass_exponent	0.55
 fauna.founders.littershredder.gut.refill_gap	0.1
@@ -4951,7 +4951,7 @@ fauna.founders.littershredder.wall_climb_cost_factor	2.0
 fauna.founders.littershredder.water_margin_m	0.0
 fauna.founders.littershredder.water_need_m3_per_day	0.0
 fauna.founders.littershredder.yaw_cap_rad_per_s	2.0
-fauna.founders.littershredder.yield_by_food.*	0.5, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
+fauna.founders.littershredder.yield_by_food.*	0.25, 0.5, 0.75, 0.45, 0.5, 0.9, 0.65, 0.75
 fauna.founders.littershredder.young.arrive_m	0.0
 fauna.founders.littershredder.young.excursion_m	0.0
 fauna.founders.littershredder.young.excursion_per_h.*	0.0, 0.0
@@ -8437,13 +8437,16 @@ fauna.skewgaze.bond_half_fade_days	20.0
 fauna.skewgaze.bond_slots	4
 fauna.skewgaze.brood	2
 fauna.skewgaze.brood_interval_s	28800.0
-fauna.skewgaze.catch_cooldown_s	18.0
+fauna.skewgaze.catch_cooldown_s	2.0
 fauna.skewgaze.chase_s	3.0
 fauna.skewgaze.chick_starve_s	720.0
 fauna.skewgaze.chick_upkeep_share	1.0
 fauna.skewgaze.egg_fraction	0.1
 fauna.skewgaze.fledge_body_share	0.85
 fauna.skewgaze.fledge_fraction	1.0
+fauna.skewgaze.glean_depth_m	1.5
+fauna.skewgaze.glean_give_up_s	5.0
+fauna.skewgaze.glean_skip_s	60.0
 fauna.skewgaze.ground_radius_m	5.077706251929807
 fauna.skewgaze.hunt_light_min	0.25
 fauna.skewgaze.incubation_s	3600.0
@@ -8583,16 +8586,18 @@ flora.bloomcrown.founder_cap	200
 flora.bloomcrown.founder_colony	4
 flora.bloomcrown.founder_per_m2	0.6
 flora.bloomcrown.founder_spread	0.0
-flora.bloomcrown.fruit_cap	0.20248546400090464
+flora.bloomcrown.fruit_cap	0.07547185476397354
 flora.bloomcrown.fruit_cost	2.0
-flora.bloomcrown.fruit_drop_s	27000.0
+flora.bloomcrown.fruit_drop_s	2160.0
+flora.bloomcrown.fruit_dry_water	0.2
 flora.bloomcrown.fruit_fall_seed_share	0.1
 flora.bloomcrown.fruit_handling	1.0
 flora.bloomcrown.fruit_mineral_fraction	0.025
-flora.bloomcrown.fruit_per_s	0.00006715935787758031
+flora.bloomcrown.fruit_per_s	0.0003129015537478173
 flora.bloomcrown.fruit_rest_s	7200.0
 flora.bloomcrown.fruit_seeds_in_gut	true
 flora.bloomcrown.fruit_sight_m	0.0
+flora.bloomcrown.fruit_wet_water	0.5
 flora.bloomcrown.full_water	0.5
 flora.bloomcrown.graze_refuge	0.15
 flora.bloomcrown.hop	2
@@ -8601,9 +8606,9 @@ flora.bloomcrown.maintenance	0.00031752257830851516
 flora.bloomcrown.mycelium_graze_fraction	0.0
 flora.bloomcrown.n_tissue	0.03
 flora.bloomcrown.nectar_between_share	0.0
-flora.bloomcrown.nectar_cap	0.0031480949005115774
+flora.bloomcrown.nectar_cap	0.0011733808265543151
 flora.bloomcrown.nectar_mineral_fraction	0.015
-flora.bloomcrown.nectar_per_s	0.00006296189801023155
+flora.bloomcrown.nectar_per_s	0.000023467616531086306
 flora.bloomcrown.nectar_pigment_strength	1.0
 flora.bloomcrown.night_bloom_scale	0.3
 flora.bloomcrown.night_floor	0.2
@@ -8754,6 +8759,7 @@ flora.glowcap.founder_spread	0.0
 flora.glowcap.fruit_cap	0.0
 flora.glowcap.fruit_cost	1.0
 flora.glowcap.fruit_drop_s	0.0
+flora.glowcap.fruit_dry_water	0.2
 flora.glowcap.fruit_fall_seed_share	0.0
 flora.glowcap.fruit_handling	1.0
 flora.glowcap.fruit_mineral_fraction	0.0
@@ -8761,6 +8767,7 @@ flora.glowcap.fruit_per_s	0.0
 flora.glowcap.fruit_rest_s	0.0
 flora.glowcap.fruit_seeds_in_gut	true
 flora.glowcap.fruit_sight_m	0.0
+flora.glowcap.fruit_wet_water	0.5
 flora.glowcap.full_water	0.9
 flora.glowcap.graze_refuge	0.15
 flora.glowcap.hop	6
@@ -8893,6 +8900,7 @@ flora.lanternberry.founder_spread	0.0
 flora.lanternberry.fruit_cap	0.049608938680221634
 flora.lanternberry.fruit_cost	2.5
 flora.lanternberry.fruit_drop_s	1800.0
+flora.lanternberry.fruit_dry_water	0.2
 flora.lanternberry.fruit_fall_seed_share	0.0
 flora.lanternberry.fruit_handling	1.0
 flora.lanternberry.fruit_mineral_fraction	0.025
@@ -8900,6 +8908,7 @@ flora.lanternberry.fruit_per_s	0.0002468106402001076
 flora.lanternberry.fruit_rest_s	900.0
 flora.lanternberry.fruit_seeds_in_gut	true
 flora.lanternberry.fruit_sight_m	0.0
+flora.lanternberry.fruit_wet_water	0.5
 flora.lanternberry.full_water	0.5
 flora.lanternberry.graze_refuge	0.15
 flora.lanternberry.hop	2
@@ -8991,8 +9000,10 @@ flora.latticevine.founder_spread_m	3.0
 flora.latticevine.founders	6
 flora.latticevine.founders_per_m2	0.0625
 flora.latticevine.fruit_cost	2.5
+flora.latticevine.fruit_dry_water	0.2
 flora.latticevine.fruit_per_face_s	0.00000703125
 flora.latticevine.fruit_s	240.0
+flora.latticevine.fruit_wet_water	0.5
 flora.latticevine.full_water	0.5
 flora.latticevine.leaf_fall_s	60.0
 flora.latticevine.leaf_mass	0.00625
@@ -9090,6 +9101,7 @@ flora.siphonreed.founder_spread	0.0
 flora.siphonreed.fruit_cap	0.0
 flora.siphonreed.fruit_cost	1.0
 flora.siphonreed.fruit_drop_s	0.0
+flora.siphonreed.fruit_dry_water	0.2
 flora.siphonreed.fruit_fall_seed_share	0.0
 flora.siphonreed.fruit_handling	1.0
 flora.siphonreed.fruit_mineral_fraction	0.0
@@ -9097,6 +9109,7 @@ flora.siphonreed.fruit_per_s	0.0
 flora.siphonreed.fruit_rest_s	0.0
 flora.siphonreed.fruit_seeds_in_gut	true
 flora.siphonreed.fruit_sight_m	0.0
+flora.siphonreed.fruit_wet_water	0.5
 flora.siphonreed.full_water	1.5
 flora.siphonreed.graze_refuge	0.15
 flora.siphonreed.hop	6
@@ -9183,7 +9196,7 @@ flora.springturf.cap_flush_wet	0.0
 flora.springturf.clonal_share	0.4
 flora.springturf.crown_height_m.*	0.125, 0.1875
 flora.springturf.crown_radius_m.*	0.125, 0.25
-flora.springturf.cure_after_s	1800.0
+flora.springturf.cure_after_s	360.0
 flora.springturf.cure_cover	1.0
 flora.springturf.cure_max_s	0.0
 flora.springturf.cure_resume_water	0.25
@@ -9225,6 +9238,7 @@ flora.springturf.founder_spread	0.0
 flora.springturf.fruit_cap	0.0
 flora.springturf.fruit_cost	1.0
 flora.springturf.fruit_drop_s	0.0
+flora.springturf.fruit_dry_water	0.2
 flora.springturf.fruit_fall_seed_share	0.0
 flora.springturf.fruit_handling	1.0
 flora.springturf.fruit_mineral_fraction	0.0
@@ -9232,6 +9246,7 @@ flora.springturf.fruit_per_s	0.0
 flora.springturf.fruit_rest_s	0.0
 flora.springturf.fruit_seeds_in_gut	true
 flora.springturf.fruit_sight_m	0.0
+flora.springturf.fruit_wet_water	0.5
 flora.springturf.full_water	0.3
 flora.springturf.graze_refuge	0.4
 flora.springturf.hop	3
@@ -9362,6 +9377,7 @@ flora.stonecushion.founder_spread	1.0
 flora.stonecushion.fruit_cap	0.0
 flora.stonecushion.fruit_cost	1.0
 flora.stonecushion.fruit_drop_s	0.0
+flora.stonecushion.fruit_dry_water	0.2
 flora.stonecushion.fruit_fall_seed_share	0.0
 flora.stonecushion.fruit_handling	1.0
 flora.stonecushion.fruit_mineral_fraction	0.0
@@ -9369,6 +9385,7 @@ flora.stonecushion.fruit_per_s	0.0
 flora.stonecushion.fruit_rest_s	0.0
 flora.stonecushion.fruit_seeds_in_gut	true
 flora.stonecushion.fruit_sight_m	0.0
+flora.stonecushion.fruit_wet_water	0.5
 flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
@@ -9498,6 +9515,7 @@ flora.umbrellafrond.founder_spread	0.0
 flora.umbrellafrond.fruit_cap	0.0
 flora.umbrellafrond.fruit_cost	1.0
 flora.umbrellafrond.fruit_drop_s	0.0
+flora.umbrellafrond.fruit_dry_water	0.2
 flora.umbrellafrond.fruit_fall_seed_share	0.0
 flora.umbrellafrond.fruit_handling	1.0
 flora.umbrellafrond.fruit_mineral_fraction	0.0
@@ -9505,6 +9523,7 @@ flora.umbrellafrond.fruit_per_s	0.0
 flora.umbrellafrond.fruit_rest_s	0.0
 flora.umbrellafrond.fruit_seeds_in_gut	true
 flora.umbrellafrond.fruit_sight_m	0.0
+flora.umbrellafrond.fruit_wet_water	0.5
 flora.umbrellafrond.full_water	1.5
 flora.umbrellafrond.graze_refuge	0.15
 flora.umbrellafrond.hop	6
@@ -9633,6 +9652,7 @@ flora.vaulttree.founder_spread	0.0
 flora.vaulttree.fruit_cap	0.9676890771219959
 flora.vaulttree.fruit_cost	2.0
 flora.vaulttree.fruit_drop_s	14400.0
+flora.vaulttree.fruit_dry_water	0.2
 flora.vaulttree.fruit_fall_seed_share	0.0
 flora.vaulttree.fruit_handling	1.0
 flora.vaulttree.fruit_mineral_fraction	0.04
@@ -9640,6 +9660,7 @@ flora.vaulttree.fruit_per_s	0.000601796689752485
 flora.vaulttree.fruit_rest_s	7200.0
 flora.vaulttree.fruit_seeds_in_gut	false
 flora.vaulttree.fruit_sight_m	2.0
+flora.vaulttree.fruit_wet_water	0.5
 flora.vaulttree.full_water	0.5
 flora.vaulttree.graze_refuge	0.15
 flora.vaulttree.hop	4
@@ -9767,6 +9788,7 @@ flora.velvetpad.founder_spread	0.0
 flora.velvetpad.fruit_cap	0.0
 flora.velvetpad.fruit_cost	1.0
 flora.velvetpad.fruit_drop_s	0.0
+flora.velvetpad.fruit_dry_water	0.2
 flora.velvetpad.fruit_fall_seed_share	0.0
 flora.velvetpad.fruit_handling	1.0
 flora.velvetpad.fruit_mineral_fraction	0.0
@@ -9774,6 +9796,7 @@ flora.velvetpad.fruit_per_s	0.0
 flora.velvetpad.fruit_rest_s	0.0
 flora.velvetpad.fruit_seeds_in_gut	true
 flora.velvetpad.fruit_sight_m	0.0
+flora.velvetpad.fruit_wet_water	0.5
 flora.velvetpad.full_water	0.9
 flora.velvetpad.graze_refuge	0.3
 flora.velvetpad.hop	6
@@ -9980,7 +10003,7 @@ render.fine.bellwing_perch	"folded"
 render.fine.bellwing_perch_fold_s	0.35
 render.fine.bellwing_perch_idle_s	4.0
 render.fine.clip_fade_s	0.3
-render.fine.colonist_bodies	false
+render.fine.colonist_bodies	true
 render.fine.detail	"normal"
 render.fine.enabled	false
 render.fine.fine_px	2.0
@@ -9991,6 +10014,11 @@ render.fine.plant_first_build_s	10.0
 render.fine.plant_glow_haze.glowcap	5.0
 render.fine.plant_put_mb	4.0
 render.fine.plant_slots	768
+render.fine.rigs.bellwing.glide_burst_s	0.5
+render.fine.rigs.bellwing.glide_climb_m_s	0.5
+render.fine.rigs.bellwing.glide_level_s	0.0
+render.fine.rigs.bellwing.glide_min_bl_s	4.0
+render.fine.rigs.bellwing.glide_sink_m_s	0.5
 render.fine.rigs.bellwing.howl_loops	1
 render.fine.rigs.bellwing.land_s	0.35
 render.fine.rigs.bellwing.landed_s	4.0
@@ -10008,6 +10036,11 @@ render.fine.rigs.bellwing.walk_rate_min	1.0
 render.fine.rigs.chorister.age_stages.0.from	0.4
 render.fine.rigs.chorister.age_stages.1.from	0.5
 render.fine.rigs.chorister.age_stages.2.from	0.6
+render.fine.rigs.chorister.glide_burst_s	0.5
+render.fine.rigs.chorister.glide_climb_m_s	0.5
+render.fine.rigs.chorister.glide_level_s	0.0
+render.fine.rigs.chorister.glide_min_bl_s	4.0
+render.fine.rigs.chorister.glide_sink_m_s	0.5
 render.fine.rigs.chorister.howl_loops	1
 render.fine.rigs.chorister.land_s	0.35
 render.fine.rigs.chorister.landed_s	4.0
@@ -10022,6 +10055,11 @@ render.fine.rigs.chorister.scale	1.0
 render.fine.rigs.chorister.walk_rate	1.0
 render.fine.rigs.chorister.walk_rate_max	1000.0
 render.fine.rigs.chorister.walk_rate_min	0.0
+render.fine.rigs.colonist.glide_burst_s	0.5
+render.fine.rigs.colonist.glide_climb_m_s	0.5
+render.fine.rigs.colonist.glide_level_s	0.0
+render.fine.rigs.colonist.glide_min_bl_s	4.0
+render.fine.rigs.colonist.glide_sink_m_s	0.5
 render.fine.rigs.colonist.howl_loops	1
 render.fine.rigs.colonist.land_s	0.35
 render.fine.rigs.colonist.landed_s	4.0
@@ -10036,6 +10074,11 @@ render.fine.rigs.colonist.scale	1.0
 render.fine.rigs.colonist.walk_rate	1.0
 render.fine.rigs.colonist.walk_rate_max	1000.0
 render.fine.rigs.colonist.walk_rate_min	0.0
+render.fine.rigs.frondgrazer.glide_burst_s	0.5
+render.fine.rigs.frondgrazer.glide_climb_m_s	0.5
+render.fine.rigs.frondgrazer.glide_level_s	0.0
+render.fine.rigs.frondgrazer.glide_min_bl_s	4.0
+render.fine.rigs.frondgrazer.glide_sink_m_s	0.5
 render.fine.rigs.frondgrazer.howl_loops	1
 render.fine.rigs.frondgrazer.land_s	0.35
 render.fine.rigs.frondgrazer.landed_s	4.0
@@ -10050,6 +10093,11 @@ render.fine.rigs.frondgrazer.scale	1.0
 render.fine.rigs.frondgrazer.walk_rate	1.0
 render.fine.rigs.frondgrazer.walk_rate_max	1000.0
 render.fine.rigs.frondgrazer.walk_rate_min	0.0
+render.fine.rigs.littershredder.glide_burst_s	0.5
+render.fine.rigs.littershredder.glide_climb_m_s	0.5
+render.fine.rigs.littershredder.glide_level_s	0.0
+render.fine.rigs.littershredder.glide_min_bl_s	4.0
+render.fine.rigs.littershredder.glide_sink_m_s	0.5
 render.fine.rigs.littershredder.howl_loops	1
 render.fine.rigs.littershredder.land_s	0.35
 render.fine.rigs.littershredder.landed_s	4.0
@@ -10064,8 +10112,13 @@ render.fine.rigs.littershredder.scale	1.0
 render.fine.rigs.littershredder.walk_rate	0.28
 render.fine.rigs.littershredder.walk_rate_max	2.0
 render.fine.rigs.littershredder.walk_rate_min	0.75
+render.fine.rigs.skewgaze.glide_burst_s	0.6
+render.fine.rigs.skewgaze.glide_climb_m_s	0.44999999999999996
+render.fine.rigs.skewgaze.glide_level_s	1.2
+render.fine.rigs.skewgaze.glide_min_bl_s	6.6
+render.fine.rigs.skewgaze.glide_sink_m_s	0.44999999999999996
 render.fine.rigs.skewgaze.howl_loops	1
-render.fine.rigs.skewgaze.land_s	0.4
+render.fine.rigs.skewgaze.land_s	0.2833333333333333
 render.fine.rigs.skewgaze.landed_s	4.0
 render.fine.rigs.skewgaze.levels	7
 render.fine.rigs.skewgaze.offset.0	0.0
@@ -10149,6 +10202,7 @@ world.climate.drizzle.rate_r0	0.1
 world.climate.drizzle.rh50	0.98
 world.climate.drizzle.stop_rh	0.8
 world.climate.drizzle.width	0.03
+world.climate.dry_air_draw_s	10.0
 world.climate.dry_gap_max_s	180.0
 world.climate.dry_gap_min_s	60.0
 world.climate.dry_season_every_days	9.5
@@ -10160,10 +10214,13 @@ world.climate.dry_season_len_max_days	6.0
 world.climate.dry_season_len_step_days	0.5
 world.climate.dry_season_phase_days	7.0
 world.climate.dry_season_rain	0.3
+world.climate.dry_season_rh	0.2
 world.climate.dry_season_warm_c	4.0
 world.climate.dry_season_warm_min	6.0
 world.climate.dry_season_wet_min_days	3.0
 world.climate.dry_season_wet_step_days	0.5
+world.climate.dry_soil_evaporation_depth_m	0.5
+world.climate.dry_soil_evaporation_m_per_s	0.00006944444444444444
 world.climate.evaporation_rh_span	0.4
 world.climate.fog_burn_after	0.1
 world.climate.fog_clear_min	15.0
@@ -10195,6 +10252,20 @@ world.climate.shower.rate_r0	1.0
 world.climate.shower.rh50	1.0
 world.climate.shower.stop_rh	0.7
 world.climate.shower.width	0.08
+world.climate.spell_fair_max_h	36.0
+world.climate.spell_fair_min_h	6.0
+world.climate.spell_floor_m	0.5
+world.climate.spell_full_m	0.7
+world.climate.spell_overcast	0.95
+world.climate.spell_rainy_max_h	24.0
+world.climate.spell_rainy_min_h	6.0
+world.climate.spell_rainy_r0_max	0.8
+world.climate.spell_rainy_r0_min	0.15
+world.climate.spell_rainy_share	0.5
+world.climate.spell_storm_edge_h	1.0
+world.climate.spell_storm_max_h	1.5
+world.climate.spell_storm_min_h	0.5
+world.climate.spell_storm_tail_r0	0.4
 world.climate.storm_stream_gain	4.0
 world.climate.stream_floor_rh	0.5
 world.climate.strike_max_s	60.0

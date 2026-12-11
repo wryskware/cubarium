@@ -48,7 +48,7 @@ extends Control
 ## UI is Wrysk's): `set_free_camera(on)`. The Rust renderer draws the world through its
 ## render core from a camera it eases toward the one asked: right or middle drag orbits
 ## (turn and tilt), the wheel zooms toward the focus, Alt+wheel steps the max visible level,
-## WASD/arrows, the left stick and the screen's edge pan, Q/E turn, left drag pans, Home
+## WASD/arrows and the left stick pan, Q/E turn, left drag pans, Home
 ## frames it from today's view again. CAM (Wrysk 2026-12-01: "panning should feel 1:1 with
 ## the mouse movement at all zoom levels"): a left drag holds the surface under its press
 ## under the cursor (`free_pan_begin`, `free_pan_to`, `free_pan_end`), and the keys' pan moves
@@ -80,6 +80,8 @@ signal animal_hovered(id: int)
 signal animal_clicked(id: int)
 ## Free camera only: the voxel under a click (−1s for sky).
 signal cell_clicked(cell: Vector3i)
+## DRONE-SCREEN: the drone view went on or off (`drone`).
+signal drone_changed(on: bool)
 
 ## The presentation config (lighting tier, `[light]`, haze, `px_per_voxel`), relative to the
 ## repository root.
@@ -104,7 +106,7 @@ const CLICK_SLOP_PX := 5.0
 ## The smallest pick box round an animal, screen pixels.
 const PICK_MIN_PX := 10.0
 ## The free camera's controls (study choices): degrees a dragged pixel turns and tilts,
-## degrees a second Q/E turns, and the screen edge that pans, pixels.
+## degrees a second Q/E turns.
 ## APP-LOCKED-ORTHO's placeholder keys: the locked view's quarter turns and its top-down view.
 const SIDE_PREV_KEY := KEY_Q
 const SIDE_NEXT_KEY := KEY_E
@@ -116,7 +118,6 @@ const FREE_STREAM_DEFAULT := "sheet"
 const FREE_TURN_PER_PX := 0.25
 const FREE_TILT_PER_PX := 0.2
 const FREE_TURN_PER_S := 90.0
-const FREE_EDGE_PX := 6.0
 ## DRONE (Wrysk 2026-12-09, card 20261209-66wk9 A): this key flies the free camera like a
 ## first-person drone and back. Flying, a right or middle drag turns the view in place about
 ## the eye (the pointer hidden and held while it drags), Q/E turn in place, WASD fly along the
@@ -225,6 +226,7 @@ var input_enabled := true:
 		input_enabled = v
 		if not v:
 			_dragging = false
+			_world_clicks.drop()
 			_set_hovered(-1)
 
 ## A presentation config to use instead of the desktop terrarium's (an absolute path, or
@@ -233,6 +235,9 @@ var config_path := ""
 
 var session = null
 var renderer = null
+## CAM-POSE: a loaded save's camera pose asked (`open_at`) before the renderer started, for it
+## to take when it does; null none.
+var _opening = null
 ## The colony HUD while colony mode is on (see the header), else null.
 var tool = null
 ## PLAN-VIEW: the plan view mode as asked for (`set_plan_mode`), its treatment ("" the
@@ -252,7 +257,11 @@ var frame_free := false
 ## it from the Settings page's Fixed Camera.
 var camera_locked := false
 ## DRONE: whether the free camera is flown like a drone ([constant DRONE_KEY]).
-var drone := false
+var drone := false:
+	set(on):
+		if drone != on:
+			drone = on
+			drone_changed.emit(on)
 ## DRONE-THIRD: whether the drone is seen from behind ([constant THIRD_KEY]), and its face.
 var drone_third := false
 var drone_face = null
@@ -273,6 +282,7 @@ var _wheel_at := Vector2(-1, -1)
 var _wheel_quiet_s := 0.0
 ## PLAN-VIEW: the picture pixel the pick is held at while a click waits for it ((−1, −1): none).
 var _pick_hold := Vector2(-1, -1)
+var _world_clicks := preload("res://ui/colony/pick_clicks.gd").new(_on_world_pick)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -429,6 +439,7 @@ var _map_applied_frame := -1
 
 
 func _ready() -> void:
+	_world_clicks.view = self
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_material = ShaderMaterial.new()
@@ -777,12 +788,14 @@ func frame_image() -> Image:
 # --- the contract --------------------------------------------------------------------------
 
 func attach(p_session) -> void:
+	_world_clicks.drop()
 	session = p_session
 	_static = false
 	_pending = ["live", p_session]
 
 
 func detach() -> void:
+	_world_clicks.drop()
 	_close_frame_log()
 	if renderer != null:
 		renderer.detach()
@@ -801,12 +814,15 @@ func show_view(view: Dictionary) -> void:
 		push_warning("WorldView: a view that names no candidate (source, candidate) cannot be rendered")
 
 
-func reset_framing() -> void:
+## `keep_pose`: a loaded world opening at its saved camera pose (`open_at`): the free camera is
+## left as the renderer frames the new world, which is at that pose (or framed as ever, when the
+## pose does not fit), not framed again here.
+func reset_framing(keep_pose := false) -> void:
 	_map_pending = not _map_info.is_empty()
 	drone = false
 	drone_third = false
 	drone_velocity = Vector3.ZERO
-	if free_camera and renderer != null:
+	if free_camera and renderer != null and not keep_pose:
 		renderer.free_reset()
 	stop_follow()
 	_zoom_anchor_active = false
@@ -815,6 +831,28 @@ func reset_framing() -> void:
 	_center = Vector2(baseline_size) * 0.5
 	_center_to = _center
 	_apply_pan()
+
+
+## CAM-POSE: the regular (orbit) camera's pose to keep with a save (`WorldRenderer.
+## free_orbit_pose`: focus, yaw, pitch, zoom, slice; the drone view's as it would be on leaving
+## it); {} without the free camera's frames, or in the locked or orthographic view.
+func orbit_pose() -> Dictionary:
+	if renderer == null or not free_camera or not renderer.has_method("free_orbit_pose"):
+		return {}
+	return renderer.free_orbit_pose()
+
+
+## CAM-POSE: the next world installed opens at `pose` (a loaded save's, ui/save_camera.gd), its
+## first frame already there; {} drops one not yet taken. Asked before the load is sent. Whether
+## the renderer took it (kept for a renderer not started yet).
+func open_at(pose: Dictionary) -> bool:
+	if renderer == null:
+		_opening = null if pose.is_empty() else pose
+		return _opening != null
+	_opening = null
+	if not renderer.has_method("free_open_at"):
+		return false
+	return renderer.free_open_at(pose)
 
 
 ## Installation can finish before the new renderer and its free rig exist. Keep the
@@ -1186,6 +1224,8 @@ func stop_follow() -> void:
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
+	if not on:
+		_world_clicks.drop()
 	_end_orbit()
 	free_camera = on
 	if renderer != null:
@@ -1509,6 +1549,14 @@ func _process(delta: float) -> void:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
 		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
 		var at := _orbit_at if _orbiting else (_screen_to_picture(_mouse) if inside else Vector2(-1, -1))
+		# Keep probing a left press until it actually becomes a pan.
+		if _dragging and not _drag_moved and not _orbiting:
+			at = _screen_to_picture(_press_at)
+		if _world_clicks.waiting():
+			if _input_allowed():
+				_world_clicks.tick(delta)
+			else:
+				_world_clicks.drop()
 		# PLAN-VIEW: a click waiting for its own pixel's pick keeps the pick there.
 		if _pick_hold.x >= 0.0:
 			at = _pick_hold
@@ -1584,6 +1632,10 @@ func _begin() -> void:
 			if renderer.has_method("set_core_only"):
 				renderer.set_core_only(true)
 				set_free_camera(true)
+			# CAM-POSE: a pose asked before the renderer started, for the world it attaches to.
+			if _opening != null and renderer.has_method("free_open_at"):
+				renderer.free_open_at(_opening)
+			_opening = null
 			renderer.attach(what[1])
 			_open_frame_log()
 		"candidate":
@@ -1992,7 +2044,8 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseMotion:
 		_mouse = event.position
-	if tool != null and tool.tool_input(event):
+	if not drone and tool != null and tool.tool_input(event):
+		_world_clicks.drop()
 		accept_event()
 		return
 	if free_camera and renderer != null:
@@ -2077,10 +2130,7 @@ func _free_gui_input(event: InputEvent) -> void:
 				renderer.free_pan_begin(_picture_delta(event.position))
 		else:
 			if _dragging and not _drag_moved:
-				_hover(event.position)
-				animal_clicked.emit(hovered)
-				var d: Dictionary = renderer.free_pick()
-				cell_clicked.emit(d.get("cell", Vector3i(-1, -1, -1)))
+				_world_clicks.add(false, event.position)
 			if _dragging and _drag_pans and renderer.has_method("free_pan_end"):
 				renderer.free_pan_end()
 			_dragging = false
@@ -2232,16 +2282,8 @@ func _free_input_pan(delta: float) -> void:
 	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X), Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	if stick.length() > STICK_DEADZONE:
 		dir += stick
-	# The screen's edge, while the pointer is in the view and the window has the focus.
-	if _mouse.x >= 0.0 and not _dragging and not _orbiting and get_window().has_focus():
-		if _mouse.x < FREE_EDGE_PX:
-			dir.x -= 1.0
-		elif _mouse.x >= size.x - FREE_EDGE_PX:
-			dir.x += 1.0
-		if _mouse.y < FREE_EDGE_PX:
-			dir.y -= 1.0
-		elif _mouse.y >= size.y - FREE_EDGE_PX:
-			dir.y += 1.0
+	# CAM-TRIAGE (Wrysk 2026-12-10, card 20261210-whw8d): the pointer resting at the screen's edge
+	# pans nothing. The camera moves only when the player moves it.
 	if dir != Vector2.ZERO:
 		stop_follow()
 		# Today's pan speed: PAN_SPEED view widths a second, here in picture heights.
@@ -2290,7 +2332,12 @@ func _drone_fly(delta: float) -> void:
 		drone_velocity = Vector3.ZERO
 	if drone_velocity != Vector3.ZERO:
 		var d := drone_velocity * delta
-		renderer.free_fly(d.x, d.y, d.z)
+		# The renderer says how far the eye went. Stopped by the ground or the clouds, the drone
+		# is no faster than that: its speed reads true, and it does not have to fly a stored
+		# speed off before it can leave.
+		var flown = renderer.free_fly(d.x, d.y, d.z)
+		if flown is float and delta > 0.0 and flown < d.length() * 0.999:
+			drone_velocity = drone_velocity.limit_length(flown / delta)
 	var turn := 0.0
 	if Input.is_key_pressed(KEY_Q):
 		turn -= 1.0
@@ -2344,7 +2391,7 @@ func _input_allowed() -> bool:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (_input_allowed() and event is InputEventKey and event.pressed and not event.echo):
 		return
-	if tool != null and tool.tool_key(event):
+	if not drone and tool != null and tool.tool_key(event):
 		get_viewport().set_input_as_handled()
 		return
 	if event.physical_keycode == KEY_HOME:
@@ -2396,6 +2443,11 @@ func zoom_at(value: float, p: Vector2) -> void:
 
 
 # --- picking -------------------------------------------------------------------------------
+
+## Both receivers act on the same GPU reply at the release pixel.
+func _on_world_pick(_pressed: bool, result: Dictionary, _data) -> void:
+	animal_clicked.emit(int(result.get("animal", -1)))
+	cell_clicked.emit(result.get("cell", Vector3i(-1, -1, -1)))
 
 ## The animal under screen point `p`: the renderer's projection inverted, or the nearest
 ## drawn body within half the smallest pick box.

@@ -140,3 +140,23 @@ fn no_plant_knob_with_retired_defaults_is_rescaled() {
         assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
     }
 }
+
+/// TESTS-DRYSOIL (ECO-REBALANCE DRY-SOIL, 2026-12-11): springturf cures after half a world day,
+/// and a save from before, holding the old default of 1800 s, follows the new default under the
+/// registry's retired-default rule; a value that was never a default is kept, and no other
+/// setting moves.
+#[test]
+fn springturf_cures_after_half_a_world_day_and_an_old_save_at_1800_s_takes_it() {
+    let now = FloraConfig::default().springturf.cure_after_s;
+    let day_s = cubarium_voxel::weather::DayClock::default().day_s();
+    assert_eq!(now, day_s / 2.0, "springturf cures after half a {day_s} s world day");
+    for (saved, want) in [(1800.0, now), (900.0, 900.0)] {
+        let mut config = FloraConfig::default();
+        config.springturf.cure_after_s = saved;
+        let bytes = crate::snapshot::encode_before_explicit_settings(&Flora::new(config.clone()));
+        let back = decode_over(&bytes, None, &FloraConfig::default(), crate::registry::registry()).expect("the layer loads");
+        let mut expected = config;
+        expected.springturf.cure_after_s = want;
+        assert_eq!(back.config(), &expected, "saved at {saved} s");
+    }
+}

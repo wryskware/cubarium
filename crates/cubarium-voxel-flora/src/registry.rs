@@ -235,6 +235,10 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
             .search(0.0, 7200.0).prov("decision"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of edible fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
+        r("fruit_dry_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a crop sets nothing when the root box's mean available water is at or below this (a ramp to fruit_wet_water); too dry to set, the stand rests; both 0: water never limits the set")
+            .search(0.0, 0.4).prov("ECO-REBALANCE working default"),
+        r("fruit_wet_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a crop sets in full when the root box's mean available water is at or above this")
+            .search(0.3, 0.8).prov("ECO-REBALANCE working default"),
         r("pollination_floor", "fraction of a full crop", fraction, "FLOWER-FRUIT: the share of a full crop a flowering no pollinator visited sets")
             .search(0.0, 0.5).prov("decision"),
         r("pollination_visits", "visits", nonneg, "FLOWER-FRUIT: pollinator visits to a flowering that set a full crop (the floor rising linearly to it); 0 any visit")
@@ -397,6 +401,10 @@ fn vine_rows() -> Vec<Row> {
             .scale(area).evolve().log().grade("C"),
         r("fruit_cost", "reserve per unit of fruit", Range::at_least(1.0), "FLOWER-FRUIT: reserve a unit of bead fruit costs; the overhead beyond the fruit is respired")
             .search(1.0, 4.0).prov("decision"),
+        r("fruit_dry_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a vine sets none of its part of a bunch when its water (mean over its faces of root box or wall, the wetter) is at or below this (a ramp to fruit_wet_water); both 0: water never limits the set")
+            .search(0.0, 0.4).prov("ECO-REBALANCE working default"),
+        r("fruit_wet_water", "available water (0 wp, 1 fc)", Range::fraction(), "FRUIT-RAIN: a vine sets its full part of a bunch when its water is at or above this")
+            .search(0.3, 0.8).prov("ECO-REBALANCE working default"),
         r("pollination_floor", "fraction of a full bunch", Range::fraction(), "FLOWER-FRUIT: the share of a full bunch a flower no pollinator visited sets")
             .search(0.0, 0.5).prov("decision"),
         r("pollination_visits", "visits", nonneg, "FLOWER-FRUIT: pollinator visits to a flower that set a full bunch; 0 any visit")
@@ -427,6 +435,8 @@ fn vine_rows() -> Vec<Row> {
 /// - Stonecushion, ROCK-FOUNDERS (2026-12-05) and STONECUSHION-2 (2026-12-08): its clonal
 ///   share.
 /// - Siphonreed, REED-ROOTSTOCK (2026-12-08): its die-back and dormant upkeep.
+/// - Springturf, ECO-REBALANCE DRY-SOIL (2026-12-11): its curing delay.
+/// - Bloomcrown, FRUIT-DROP (2026-12-11): its fruit hang time and the defaults derived from the crop cycle.
 fn retire_species_defaults(species: Species, row: Row) -> Row {
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
@@ -449,6 +459,17 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         // them takes the default by serde), so neither is retired.
         (Species::Siphonreed, "cure_shed") => &[0.0],
         (Species::Siphonreed, "cure_upkeep") => &[1.0],
+        // ECO-REBALANCE DRY-SOIL (2026-12-11): turf cures after half a world day, not 1800 s.
+        (Species::Springturf, "cure_after_s") => &[1800.0],
+        (Species::Bloomcrown, "fruit_drop_s") => {
+            return row.prov("Wrysk 2026-12-11, card 20261211-awd8e").retired(&[27_000.0]);
+        }
+        // The saved config carries these derived defaults too. Retire their old values
+        // together with the hang time so the fruit and nectar budgets follow the new cycle.
+        (Species::Bloomcrown, "fruit_cap") => &[0.20248546400090464],
+        (Species::Bloomcrown, "fruit_per_s") => &[0.00006715935787758031],
+        (Species::Bloomcrown, "nectar_cap") => &[0.0031480949005115774],
+        (Species::Bloomcrown, "nectar_per_s") => &[0.00006296189801023155],
         _ => return row,
     };
     row.retired(old)

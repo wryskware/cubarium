@@ -21,6 +21,9 @@ fn fruit_eaten_beneath_a_sward_comes_off_and_is_booked_to_the_plant_beneath() {
     let mut fc = FloraConfig::default();
     fc.groundcover_field = false;
     fc.bloomcrown.fruit_per_s = 1e-3;
+    // FRUIT-RAIN off: this fixture's root water is not its question.
+    fc.bloomcrown.fruit_dry_water = 0.0;
+    fc.bloomcrown.fruit_wet_water = 0.0;
     fc.bloomcrown.fruit_cap = 2e-3;
     fc.bloomcrown.fruit_drop_s = 1e9;
     fc.bloomcrown.fruit_mineral_fraction = 0.01;

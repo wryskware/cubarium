@@ -97,6 +97,12 @@ Related documents: the ecology model, `design/ecology.md`; the earlier time-scal
   animals barely affecting the plants instead of being a real interconnected system. The route: a per-lineage
   `mass_scale` and a real gut at 3 to 7 times upkeep; leaf eaters take 10 to 30 % of leaf growth; every lineage
   persists. Leaf life is the next lever, and it is Wrysk's call.
+- **Colonists living wild** (Wrysk 2026-12-10, card 20261210-w8bbb): hunting and gathering with no farming feeds
+  the three landing colonists in the wet season but not through the dry one, so the first dry season needs a store
+  or a farm, or someone goes hungry, as in Timberborn's drought. Wild fruit falls sharply, most of all in the dry
+  season. Wrysk's caution: colonists are animal-sized, so the world cannot be tuned to feed only three without
+  starving everything else. The working approach (the rebalance's, not decided): fill each lineage to its band,
+  then measure what is left for three colonists in each season.
 
 ## Meals, reserves, growth and healing
 

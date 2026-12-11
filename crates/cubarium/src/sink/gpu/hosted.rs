@@ -93,7 +93,7 @@ use plan_view::PlanView;
 /// RC-GODOT: the free camera, drawn through the render core.
 #[path = "free_cam.rs"]
 pub mod free_cam;
-use free_cam::{Collide, FreeFlight, FreeRig, SurfaceHit};
+use free_cam::{Collide, FreeFlight, FreeRig, OrbitPose, SurfaceHit};
 
 /// PRESENT-PACE: when the presenter begins a picture, and what it waits for.
 #[path = "pace.rs"]
@@ -1274,6 +1274,16 @@ struct Controls {
     cover_far_px: Option<f32>,
     /// FAR-LOOKS: how fine models and animals query direct sun under traced shadows.
     fine_sun: cubarium_voxel::registry::FineSun,
+    /// CAM-POSE: the pose the next world installed opens at ([`Hosted::free_open_at`]).
+    opening: Option<Opening>,
+}
+
+/// CAM-POSE: a loaded world's saved orbit pose, for the first world installed after it was
+/// asked (`after`: the renderer's generation then): that world's free camera is framed at it.
+#[derive(Clone, Copy, Debug)]
+struct Opening {
+    after: u64,
+    pose: OrbitPose,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2825,11 +2835,27 @@ impl Shared {
         let ground = self.pick.lock().ok().and_then(|p| p.clone());
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
+        let generation = st.generation;
         let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
-            let Controls { free, plan, vine_fine, .. } = &mut *c;
+            let Controls { free, plan, vine_fine, opening, .. } = &mut *c;
             let Some(fs) = free.as_mut() else { return Ok(pace::Try::Idle) };
             fs.elevation_deg = elevation;
+            // CAM-POSE: a world installed after a loaded save's pose was asked is framed at that
+            // pose, on its first frame (no ease from the framed view); a pose that does not fit
+            // the world, or a locked or orthographic view, frames it as ever. Taken either way.
+            let open = if fs.rig.is_none() && opening.is_some_and(|o| generation > o.after) {
+                opening.take().and_then(|o| o.pose.camera_in(&params)).filter(|_| !fs.locked && fs.perspective)
+            } else {
+                None
+            };
+            if fs.rig.is_none()
+                && let Some(cam) = open
+            {
+                let mut rig = FreeRig::new(cam);
+                rig.set_two_sided(!params.wrap_z);
+                fs.rig = Some(rig);
+            }
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
                     CoreCamera::framing([0.0; 3], 0.0, elevation, free_cam::FOV_Y_DEG, 100.0, fs.size)
@@ -3557,7 +3583,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun, opening: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3855,8 +3881,12 @@ impl Hosted {
         });
     }
 
-    /// Frame the free camera from today's view again, on the next frame.
+    /// Frame the free camera from today's view again, on the next frame. A loaded world's
+    /// pose not yet taken ([`Self::free_open_at`]) is dropped.
     pub fn free_reset(&self) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.opening = None;
+        }
         self.with_free(|fs| {
             if fs.look.temporal.is_some() { fs.look.camera_epoch = fs.look.camera_epoch.wrapping_add(1); }
             fs.rig = None;
@@ -3980,10 +4010,11 @@ impl Hosted {
 
     /// DRONE: fly the eye `right`, `up` and `forward` voxels (right level as the camera faces,
     /// up straight up, forward along the look), kept out of the terrain by the eye's clearance
-    /// (CAM-COLLIDE). Off drone mode it does nothing.
-    pub fn free_fly(&self, right: f32, up: f32, forward: f32) {
+    /// (CAM-COLLIDE). Off drone mode it does nothing. Returns how far the eye went, voxels.
+    pub fn free_fly(&self, right: f32, up: f32, forward: f32) -> f32 {
         use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
         let map = self.pick_map();
+        let mut flown = 0.0;
         self.with_free(|fs| {
             let Some(r) = fs.rig.as_mut().filter(|r| r.drone) else { return };
             let rule = match (fs.collide, map.as_deref()) {
@@ -3991,8 +4022,9 @@ impl Hosted {
                     Some(m as &dyn free_cam::clear::EyeTerrain), clearance, visible_top(r.target.slice, m.height))),
                 _ => None,
             };
-            r.drone_fly(right, up, forward, rule.as_ref());
+            flown = r.drone_fly(right, up, forward, rule.as_ref());
         });
+        flown
     }
 
     /// DRONE-FEEL (Wrysk 2026-12-09): the eye's height above the first solid cell under it in
@@ -4506,6 +4538,24 @@ impl Hosted {
         *self.shared.free_pick.lock().ok()?
     }
 
+    /// CAM-POSE: open the next world installed at `pose` (a loaded save's orbit pose): its free
+    /// camera is framed there on its first frame, unless the pose does not fit that world or the
+    /// view is locked or orthographic ([`OrbitPose::camera_in`]); then it is framed as ever.
+    /// Asked before the load is sent, so the world drawn now never takes it. `None` drops a
+    /// pose not yet taken (a load that failed).
+    pub fn free_open_at(&self, pose: Option<OrbitPose>) {
+        let after = self.shared.generation.load(Ordering::SeqCst);
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.opening = pose.map(|pose| Opening { after, pose });
+        }
+    }
+
+    /// CAM-POSE: the orbit camera's pose to keep with a save ([`FreeRig::orbit_pose`]): `None`
+    /// while off, not framed yet, locked or orthographic.
+    pub fn free_orbit_pose(&self) -> Option<OrbitPose> {
+        self.shared.controls.lock().ok()?.free?.rig?.orbit_pose()
+    }
+
     /// The camera asked for (`None` while off or not framed yet).
     pub fn free_camera(&self) -> Option<CoreCamera> {
         self.shared.controls.lock().ok()?.free?.rig.map(|r| r.target)
@@ -4540,6 +4590,42 @@ impl Hosted {
         let p = [p[0], p[1] + 0.5, p[2]];
         let s = cam.view(size).with_bend(self.shared.bend_for(&cam)).project_drawn(p, size)?;
         Some((s[0], s[1]))
+    }
+
+    /// Picture-space bounds of the picked body's cells on the nearest world lap. Only
+    /// the selected body is visited. Use the same posed axes as the pick pass.
+    pub fn free_animal_bounds(&self, id: u64) -> Option<[f32; 4]> {
+        let (cam, size) = (*self.shared.free_shown.lock().ok()?)?;
+        let view = cam.view(size).with_bend(self.shared.bend_for(&cam));
+        let map = self.pick_map()?;
+        let wraps = map.wraps();
+        let mut bounds = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut include = |p| {
+            if let Some([x, y, _]) = view.project_drawn(p, size) {
+                bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+            }
+        };
+        let corners = (0..8).map(|n| [(n & 1) as f32, ((n >> 1) & 1) as f32, ((n >> 2) & 1) as f32]);
+        if let Some(figures) = self.figure_pick()
+            && let Some(f) = figures.figures.iter().find(|f| f.id == id)
+        {
+            let pos = wraps.nearest(cam.focus, f.pos);
+            for voxel in figures.voxels.get(f.first as usize..(f.first + f.count) as usize)? {
+                let [x, y, z] = voxel.offset().map(f32::from);
+                for [dx, dy, dz] in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + f.axes[0][i] * (x + dx - 0.5)
+                        + f.axes[1][i] * (y + dy) + f.axes[2][i] * (z + dz - 0.5)));
+                }
+            }
+        } else {
+            for &(x, y, z) in map.cells_of(id) {
+                let pos = wraps.nearest(cam.focus, [x as f32, y as f32, z as f32]);
+                for offset in corners.clone() {
+                    include([0, 1, 2].map(|i| pos[i] + offset[i]));
+                }
+            }
+        }
+        bounds[0].is_finite().then_some(bounds)
     }
 
     /// Where point `p` (voxels) lands in the newest free frame, picture pixels. The point

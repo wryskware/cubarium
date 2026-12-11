@@ -2,7 +2,7 @@
 //! app's free camera, headless (never a window). Built with `--features rtx`.
 //!
 //! ```text
-//! rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R]
+//! rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R] [--dot-shape disc|square|cube]
 //! ```
 //!
 //! The fixture: the config's world founded small (128 x 128, seed 61, 10:00), then rimling pods
@@ -223,7 +223,7 @@ fn stills(cfg: &VoxelConfig, run: &mut Run, smoke: bool) -> Result<()> {
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R]";
+    let usage = "rimling_draw_capture stills|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--dot-vox R] [--dot-shape disc|square|cube]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -261,9 +261,12 @@ fn main() -> Result<()> {
         }
     }
     cfg.render.fine.rigs = rigs;
-    // A dot size other than the shipped one (`[particles.rimling] dot_vox`), for comparisons.
+    // A dot size or shape other than the shipped one (`[particles.rimling]`), for comparisons.
     if let Some(d) = flag("--dot-vox") {
         cfg.particles.rimling.dot_vox = d.parse()?;
+    }
+    if let Some(s) = flag("--dot-shape") {
+        cfg.particles.rimling.shape = s.parse()?;
     }
     cfg.render.fine.rig_dir = None;
     cfg.render.fine.rig_per_world = None;

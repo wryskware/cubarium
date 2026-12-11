@@ -16,6 +16,7 @@ class RendererStub:
 	var pan_px := Vector2.ZERO
 	var pan_views := Vector2.ZERO
 	var pointer := Vector2(-1, -1)
+	var reply := {"at": Vector2i(400, 300), "animal": 7, "cell": Vector3i(1, 2, 3)}
 	var following := -1
 	var resets := 0
 	func set_camera(_zoom: float, _center: Vector2, _screen: Vector2i) -> void:
@@ -44,7 +45,7 @@ class RendererStub:
 	func free_set_pointer(at: Vector2, _radius: float) -> void:
 		pointer = at
 	func free_pick() -> Dictionary:
-		return {"animal": 7, "cell": Vector3i(1, 2, 3)}
+		return reply
 	func free_follow(id: int) -> void:
 		following = id
 	func free_reset() -> void:
@@ -134,6 +135,22 @@ func run() -> void:
 	view._gui_input(button(MOUSE_BUTTON_LEFT, true))
 	view._gui_input(button(MOUSE_BUTTON_LEFT, false))
 	check(clicked[0] == 7 and clicked[1] == Vector3i(1, 2, 3), "a click picks the animal and the cell under the cursor (%s)" % [clicked])
+
+	var release_at := Vector2(480, 320)
+	var events := []
+	view.animal_clicked.connect(func(id): events.append(id))
+	view.cell_clicked.connect(func(cell): events.append(cell))
+	view._gui_input(button(MOUSE_BUTTON_LEFT, true, release_at))
+	view._process(0.016)
+	check(r.pointer == release_at, "holding a click keeps the pressed pixel under the probe")
+	view._gui_input(button(MOUSE_BUTTON_LEFT, false, release_at))
+	view._gui_input(motion(Vector2(15, 0), release_at + Vector2(15, 0)))
+	view._process(0.016)
+	check(events.is_empty() and r.pointer == release_at, "the old hover cannot select and moving away preserves the click")
+	r.reply = {"at": Vector2i(release_at), "animal": -1, "cell": Vector3i(4, 5, 6)}
+	view._process(0.016)
+	view._process(0.016)
+	check(events == [-1, Vector3i(4, 5, 6)], "one empty-ground reply sends animal then cell once")
 
 	view._mouse = Vector2(400, 300)
 	view._process(0.016)

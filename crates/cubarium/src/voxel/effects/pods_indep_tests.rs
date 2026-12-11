@@ -169,7 +169,7 @@ fn a_settled_pod_is_drawn_on_its_host_plants_leaves() {
     assert!(s.crown.is_some() && !s.flying, "the settled pod knows its crown: {s:?}");
     assert!(fl.crown.is_none() && fl.flying, "a flying pod is never on a crown: {fl:?}");
     // Its dots, every one drawn (a camera on the crown, the cap over its heads).
-    let look = PodLook { on: true, dots_max: 64, budget: 10_000, full_vox: 1.0e6, dot_vox: 0.05, flying_spread_vox: 1.0, settled_spread_vox: 2.0, rgb: [0.5; 3] };
+    let look = PodLook { on: true, dots_max: 64, budget: 10_000, full_vox: 1.0e6, dot_vox: 0.05, flying_spread_vox: 1.0, settled_spread_vox: 2.0, rgb: [0.5; 3], ..PodLook::default() };
     let mut book = PodBook::default();
     book.set_look(look);
     book.take(&[s]);
