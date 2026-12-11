@@ -64,7 +64,21 @@ fn the_chase_camera_sits_behind_and_over_the_drone() {
     assert!((yaw - 90.0).abs() < 1e-3);
     let cam = r.camera();
     assert_at(cam.eye(), [100.0 - CHASE_BACK, 60.0 + CHASE_UP, 100.0], 1e-3, "the chase eye");
-    assert_eq!((cam.yaw_deg, cam.pitch_deg), (r.current.yaw_deg, r.current.pitch_deg), "looking along the drone's look");
+    assert_eq!(cam.yaw_deg, r.current.yaw_deg, "facing the drone's way");
+    // The whole drone (0.46 m tall: 1.84 voxels each side of its centre) is in the picture,
+    // 2° clear of its edges, and its centre is under the picture's middle (angles below the
+    // view's centre; the picture spans FOV_Y_DEG / 2 each way).
+    let (f, _, u) = cam.basis();
+    let ce = cam.eye();
+    let below = |dy: f32| {
+        let d: [f32; 3] = std::array::from_fn(|i| eye[i] - ce[i] + if i == 1 { dy } else { 0.0 });
+        let along: f32 = (0..3).map(|i| d[i] * f[i]).sum();
+        let up: f32 = (0..3).map(|i| d[i] * u[i]).sum();
+        -(up / along).atan().to_degrees()
+    };
+    let (top, mid, bottom) = (below(1.84), below(0.0), below(-1.84));
+    let edge = FOV_Y_DEG / 2.0 - 2.0;
+    assert!(top > -edge && bottom < edge && mid > 0.0, "the drone in frame, centred under the middle: top {top}°, centre {mid}°, bottom {bottom}° below the view's centre");
     assert!(r.set_third(false));
     assert_eq!(r.camera(), r.current, "first person: the eye itself");
 }

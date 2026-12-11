@@ -338,11 +338,14 @@ pub struct FreeRig {
 }
 
 /// DRONE-THIRD: **the chase camera's place**: [`CHASE_BACK`] voxels behind the drone along its
-/// look (1.5 m) and [`CHASE_UP`] voxels straight up from there (0.4 m), looking along the
-/// drone's look. Terrain between the drone and that place pulls the camera in along the line
-/// toward the drone (the eye's clearance, [`clear::Clearance::reach`]); it never goes through.
-pub const CHASE_BACK: f32 = 12.0;
-pub const CHASE_UP: f32 = 3.2;
+/// look (2 m) and [`CHASE_UP`] voxels straight up from there (0.5 m), looking along the
+/// drone's look tilted [`CHASE_TILT_DEG`] further down, so the whole drone sits a little under
+/// the middle of the picture (level, it sat on the bottom edge of the 35° view). Terrain
+/// between the drone and that place pulls the camera in along the line toward the drone (the
+/// eye's clearance, [`clear::Clearance::reach`]); it never goes through.
+pub const CHASE_BACK: f32 = 16.0;
+pub const CHASE_UP: f32 = 4.0;
+pub const CHASE_TILT_DEG: f32 = 8.0;
 
 /// DRONE: how far ahead of the eye the focus is held while flying, voxels. Short, so the
 /// focus (which the bend, the haze and the torus's zoom limit are measured from) stays with
@@ -475,6 +478,11 @@ impl FreeRig {
         for i in 0..3 {
             cam.focus[i] += dir[i] * at;
         }
+        // Tilted down about its own eye.
+        let eye = cam.eye();
+        cam.pitch_deg = (cam.pitch_deg + CHASE_TILT_DEG).min(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MAX);
+        let (f, _, _) = cam.basis();
+        cam.focus = std::array::from_fn(|i| eye[i] + f[i] * cam.zoom);
         (cam, at)
     }
 
