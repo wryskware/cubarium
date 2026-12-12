@@ -15,7 +15,7 @@
 use cubarium_gpu::{
     fine::LodLook,
     wgpu_backend::{
-        mesh_core::{haze_reach, in_view},
+        mesh_core::{haze_reach, in_view, in_view_of},
         render_core::{CoreView, horizon::Bend, sky::ground_haze_distance},
     },
 };
@@ -64,6 +64,12 @@ pub(super) struct Pose {
     bend: Bend,
     frame: [D3; 3],
     planes: [[f64; 4]; 6],
+    /// Upper bound on the sum of absolute terms of any clip coordinate at
+    /// distance r: clip_base + clip_scale * r. The errors convert that bound
+    /// to voxels for the first five planes and the far plane respectively.
+    clip_base: f64,
+    clip_scale: f64,
+    clip_error: [f64; 2],
     w_row: [f64; 4],
     w_len: f64,
     /// The planes and the w row in the camera's frame (`n . axes`, the eye's signed distance),
@@ -91,12 +97,12 @@ impl Pose {
             comb(rows[3], rows[2], -1.0),
         ];
         let mut planes = [[0.0; 4]; 6];
-        for (p, r) in planes.iter_mut().zip(raw) {
-            let l = len(xyz(r));
+        let lengths = raw.map(|r| len(xyz(r)));
+        for (i, l) in lengths.into_iter().enumerate() {
             if !(l > 1e-12) || !l.is_finite() {
                 return None;
             }
-            *p = r.map(|v| v / l);
+            planes[i] = raw[i].map(|v| v / l);
         }
         let w_row = rows[3];
         let w_len = len(xyz(w_row));
@@ -120,6 +126,16 @@ impl Pose {
             forward[0] * right[1] - forward[1] * right[0],
         ];
         let eye = d3(view.eye);
+        // |row.xyz| (|eye| + reach) + |row.w| bounds even the absolute
+        // products before cancellation. Each term passes through at most
+        // one f32 multiply and three adds in camera::transform. Allow eight
+        // epsilons for the two rows together and f64 plane arithmetic.
+        // Keep the tiny w-z normal separate or it dominates every test.
+        let clip_scale = rows.iter().map(|r| len(xyz(*r))).fold(0.0, f64::max);
+        let offset = rows.iter().map(|r| r[3].abs()).fold(0.0, f64::max);
+        let clip_base = (clip_scale * len(eye) + offset).max(1.0);
+        let shortest = lengths[..FAR].iter().copied().fold(f64::INFINITY, f64::min);
+        let clip_error = [shortest, lengths[FAR]].map(|l| 8.0 * f64::from(f32::EPSILON) / l);
         let frame = [right, up, forward];
         let mut local = [[0.0; 4]; 7];
         for (l, p) in local.iter_mut().zip(planes.iter().chain(std::iter::once(&w_row))) {
@@ -143,7 +159,7 @@ impl Pose {
         } else {
             f64::NAN
         };
-        Some(Pose { eye, bend: view.bend, frame, planes, w_row, w_len, local, px_scale })
+        Some(Pose { eye, bend: view.bend, frame, planes, clip_base, clip_scale, clip_error, w_row, w_len, local, px_scale })
     }
 
     /// Whether `self` has the projection of `of` (the same planes and pixel scale seen from
@@ -186,11 +202,10 @@ impl Pose {
         (far(0).powi(2) + far(1).powi(2) + far(2).powi(2)).sqrt()
     }
 
-    /// The frustum test's margin for `lo .. hi`: in view, how far the nearest plane would have
+    /// The frustum test and its margin for `lo .. hi`: in view, how far the nearest plane would have
     /// to come before every corner is outside it; out of view, how far the planes that leave
-    /// every corner outside must move before each has a corner inside. Zero where this and
-    /// `in_view`'s answer (`seen`) disagree at a boundary.
-    fn view_margin(&self, lo: [f32; 3], hi: [f32; 3], seen: bool, reach: f64) -> f64 {
+    /// every corner outside must move before each has a corner inside.
+    fn view_margin(&self, lo: [f32; 3], hi: [f32; 3], reach: f64, corners: impl FnOnce() -> bool) -> (bool, f64) {
         // A plane's maximum over the box is at its support corner. Keep the
         // same dot product there, including the order of the additions.
         let (lo, hi) = (d3(lo), d3(hi));
@@ -198,14 +213,22 @@ impl Pose {
             let c = |i: usize| if p[i] < 0.0 { lo[i] } else { hi[i] };
             p[0] * c(0) + p[1] * c(1) + p[2] * c(2) + p[3]
         });
+        let nearest = most[..FAR].iter().copied().fold(f64::INFINITY, f64::min);
+        let far = most[FAR];
+        // A positive maximum proves at least one corner inside that plane,
+        // a negative one excludes all eight. Defer to in_view wherever f32
+        // rounding could reverse either sign, including possible overflow.
+        let bound = self.clip_base + self.clip_scale * reach;
+        let [error, far_error] = self.clip_error.map(|e| e * bound);
+        let seen = if bound < 0.5 * f64::from(f32::MAX) && nearest.abs() > error && far.abs() > far_error {
+            nearest > 0.0 && far > 0.0
+        } else {
+            corners()
+        };
         let (far_normals, far_offsets, far_per) = SAME_FAR;
         let far_slop = 2.0 * (far_normals * reach + far_offsets + far_per * self.local[FAR][3].abs());
-        let slop = |i: usize| if i == FAR { far_slop } else { 0.0 };
-        if seen {
-            most.iter().enumerate().map(|(i, m)| m - slop(i)).fold(f64::INFINITY, f64::min).max(0.0)
-        } else {
-            most.iter().enumerate().filter(|(_, m)| **m < 0.0).map(|(i, m)| -m - slop(i)).fold(0.0, f64::max)
-        }
+        let margin = if seen { nearest.min(far - far_slop) } else { (-nearest).max(-far - far_slop) };
+        (seen, margin.max(0.0))
     }
 
     /// The level test's margin, voxels, for a brick centred at `centre` whose ideal level is
@@ -255,49 +278,52 @@ pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32
     if top.is_some_and(|t| lo[1] >= t as f32) {
         return Judged { visible: false, margin: f64::INFINITY, reach: 0.0 };
     }
-    let (blo, bhi) = view.bent_box(lo, hi);
-    let framed = in_view(&view.view_proj, blo, bhi);
-    let hazed = haze_reach(view, lo, hi);
-    let visible = framed && hazed;
-    let Some(pose) = pose else { return Judged { visible, margin: 0.0, reach: 0.0 } };
-    // The widened box contains the original too, including the centre used for LOD.
-    let reach = pose.reach(blo, bhi);
-    let frustum = || {
-        let margin = pose.view_margin(blo, bhi, framed, reach);
-        if view.bend.is_flat() {
-            return margin;
-        }
-        // A focus shift of d moves the bottom of the box by at most
-        // k d (2 e + d), e its initial excess beyond the flat area. Since
-        // d <= the motion bound <= margin, price even the quadratic term.
+    let Some(pose) = pose else {
+        let visible = in_view_of(view, lo, hi) && haze_reach(view, lo, hi);
+        return Judged { visible, margin: 0.0, reach: 0.0 };
+    };
+    // CoreView::bent_box, keeping the ground distance for the margin too.
+    let mut blo = lo;
+    let flat = view.bend.is_flat();
+    let distance = if flat {
+        0.0
+    } else {
         let [ax, az] = view.bend.at;
         let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
         let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
-        let e = f64::from((dx.hypot(dz) - view.bend.flat).max(0.0));
-        margin / (1.0 + f64::from(view.bend.k) * (2.0 * e + margin))
+        let d = dx.hypot(dz);
+        blo[1] -= view.bend.drop(d);
+        d
     };
-    let haze = || {
-        if view.haze_full <= 0.0 {
-            return f64::INFINITY;
-        }
-        let nearest = [view.eye[0].clamp(lo[0], hi[0]), view.eye[1], view.eye[2].clamp(lo[2], hi[2])];
-        let d = f64::from(ground_haze_distance(nearest, view.eye));
-        if d.is_finite() { (f64::from(view.haze_full) - d).abs() } else { f64::INFINITY }
-    };
-    let margin = if visible {
-        frustum().min(haze())
+    let reach = pose.reach(blo, hi);
+    let (framed, mut frustum) = pose.view_margin(blo, hi, reach, || in_view(&view.view_proj, blo, hi));
+    if !flat {
+        // A focus shift of d moves the bottom of the box by at most
+        // k d (2 e + d), e its initial excess beyond the flat area. Since
+        // d <= the motion bound <= margin, price even the quadratic term.
+        let e = f64::from((distance - view.bend.flat).max(0.0));
+        frustum /= 1.0 + f64::from(view.bend.k) * (2.0 * e + frustum);
+    }
+    // haze_reach and its margin share the same f32 distance. Tangency is out.
+    let (clear, haze) = if view.haze_full <= 0.0 {
+        (true, f64::INFINITY)
     } else {
-        // Every failing test must turn before the box can show: the latest of them.
-        let mut m: f64 = 0.0;
-        if !framed {
-            m = m.max(frustum());
+        let nearest = [view.eye[0].clamp(lo[0], hi[0]), view.eye[1], view.eye[2].clamp(lo[2], hi[2])];
+        let d = ground_haze_distance(nearest, view.eye);
+        if d.is_finite() {
+            (d < view.haze_full, (f64::from(view.haze_full) - f64::from(d)).abs())
+        } else {
+            (true, f64::INFINITY)
         }
-        if !hazed {
-            m = m.max(haze());
-        }
-        m
     };
-    Judged { visible, margin, reach }
+    // Every failing test must turn before the box can show.
+    let margin = match (framed, clear) {
+        (true, true) => frustum.min(haze),
+        (false, true) => frustum,
+        (true, false) => haze,
+        (false, false) => frustum.max(haze),
+    };
+    Judged { visible: framed && clear, margin, reach }
 }
 
 /// What a margin keeps once rounding is allowed for, voxels.
@@ -401,6 +427,54 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, Projection};
+
+    #[test]
+    fn clear_plane_decisions_skip_corners_and_match_the_renderers_box_tests() {
+        let size = (2560, 1440);
+        for projection in [Projection::Perspective { fov_y_deg: 60. }, Projection::Orthographic] {
+            for yaw_deg in [0., 0.63] {
+                let mut view = CoreCamera {
+                    focus: [256., 128., 256.], yaw_deg, pitch_deg: 0., zoom: 256., projection, slice: None,
+                }.view(size);
+                view.bend.k = 1. / 4096.;
+                view.haze_full = 96.;
+                let pose = Pose::of(&view, size).unwrap();
+                // Inside, in the haze (including tangency), or well outside
+                // the picture, including copies either side of the map.
+                for x in [-256., 0., 256., 512., 768.] {
+                    for z in (64..192).step_by(8) {
+                        let lo = [x, 124., z as f32];
+                        let hi = lo.map(|v| v + 8.);
+                        let (a, b) = view.bent_box(lo, hi);
+                        let judged = judge(&view, Some(&pose), lo, hi, None);
+                        assert_eq!(judged.reach, pose.reach(a, b));
+                        let (framed, _) = pose.view_margin(a, b, judged.reach, || panic!("unnecessary corner tests at {lo:?}"));
+                        assert_eq!(framed, in_view_of(&view, lo, hi));
+                        assert_eq!(judged.visible, framed && haze_reach(&view, lo, hi));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contact_at_clip_precision_uses_the_renderers_corner_result() {
+        let size = (64, 64);
+        let mut view = CoreCamera::perspective([0., 0., 8.], 0., 0., 60., 8.).view(size);
+        // Each low corner lies just outside x <= w, y <= w or z <= w
+        // in f64. In f32, 1 + a quarter ulp rounds to 1, still in view.
+        for axis in 0..3 {
+            view.view_proj = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. }));
+            view.view_proj[3][axis] = f32::EPSILON * 0.25;
+            let pose = Pose::of(&view, size).unwrap();
+            let mut lo = [0.; 3];
+            lo[axis] = 1.;
+            let judged = judge(&view, Some(&pose), lo, lo.map(|v| v + 8.), None);
+            assert!(judged.visible);
+            assert_eq!(judged.margin, 0.);
+        }
+    }
 
     #[test]
     fn vine_checks_wait_for_motion_past_each_margin_even_when_a_batch_is_split() {
