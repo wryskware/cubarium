@@ -3855,11 +3855,12 @@ impl FinePass {
         // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
         // without the plants drawn fine on every copy, and leaves out of each lap's draws the
         // cells of the plants drawn fine on that lap's copy (`plant_cuts`).
-        let everywhere: FxHashSet<u32> = hidden_plants.iter().filter(|h| h.at.is_none()).map(|h| h.slot).collect();
-        let per_copy: FxHashMap<u32, HiddenPlant> = hidden_plants.iter().filter(|h| h.at.is_some()).map(|h| (h.slot, *h)).collect();
         let mut plant_cuts: Vec<((i32, i32), Vec<std::ops::Range<u32>>)> = Vec::new();
         let plant_cells = match renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()) {
             Some((list, _)) => {
+                // The GPU feed takes the ordered list directly. Only the CPU cell path needs lookups.
+                let everywhere: FxHashSet<u32> = hidden_plants.iter().filter(|h| h.at.is_none()).map(|h| h.slot).collect();
+                let per_copy: FxHashMap<u32, HiddenPlant> = hidden_plants.iter().filter(|h| h.at.is_some()).map(|h| (h.slot, *h)).collect();
                 let filtered: Option<Vec<[u32; 4]>> = (!everywhere.is_empty()).then(|| list.cells.iter().copied()
                     // Keep the same cell budget as the normal plant draw. This path has
                     // its own buffer; it must also respect the visibility key's bound.
