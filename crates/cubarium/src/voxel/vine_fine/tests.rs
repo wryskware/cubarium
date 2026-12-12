@@ -725,6 +725,38 @@ fn a_lone_face_does_not_bevel_toward_a_stair_step() {
     assert_eq!(deepest(lone.iter().chain(&steps).copied().collect()), 2, "toward a step: full height");
 }
 
+#[test]
+fn a_stepped_side_leaves_the_other_corner_bevel_intact() {
+    let w = config();
+    let look = Look {
+        full_at: 0.5,
+        drift: Drift { density: 0.0, ..Drift::default() },
+        ..Look::default()
+    };
+    // Only grow the centre face. Its upper-right quarter touches both steps,
+    // so exposing either edge must still shave off the third layer there.
+    let mut full_corners = 0;
+    for x in 0..w.width {
+        let a = face(x, 5, FaceDir::PosZ);
+        let right = face((x + 1) % w.width, 4, FaceDir::PosZ);
+        let mut above = face(x, 4, FaceDir::PosZ);
+        above.draw.face.y += 1;
+        let corner = cell(a.draw.face, 4, [3, 3], 2);
+        let reaches = |sides: &[Input]| {
+            let wall = Wall::new(&w, std::iter::once(a).chain(sides.iter().copied()));
+            let mut leaves = Layer::default();
+            wall.grow(a, &look, &|_| false, &mut Layer::default(), &mut leaves);
+            leaves.contains_key(&corner)
+        };
+        if reaches(&[right, above]) {
+            full_corners += 1;
+            assert!(!reaches(&[right]), "bare top at {corner:?}");
+            assert!(!reaches(&[above]), "bare right at {corner:?}");
+        }
+    }
+    assert!(full_corners > 0, "two steps allow full height at the corner");
+}
+
 /// One vine faces the air cell at (4, 8, 4), in the second page of a
 /// 64 × 64 plane stack. Filling that cell with rock must hide its fine voxels.
 #[test]
