@@ -9,10 +9,10 @@
 //! moved ([`super::watch`]: a copy waits until the camera has moved far enough that its place
 //! in view or its level could differ; laps and clusters of bricks wait the same way, so whole
 //! groups enter and leave view together), and those still in progress (fading, waiting for a
-//! bake or an upload, set back, or cut by a cap). Those alone are admitted again, against the
-//! table's totals, and only their changes go to the core ([`CopyChange`]). A new projection,
-//! picture size, level aim, cutaway, haze, cap or world tests and admits everything, in
-//! priority order, as every frame did before; so does a frame on which a cap cuts a copy.
+//! bake or an upload, or set back). When a cap binds, the copies asking for detail compete
+//! in current camera order. Stable choices still fitting their turn keep their admission.
+//! Only changes go to the core ([`CopyChange`]). A new projection, picture size, level aim,
+//! cutaway, haze, cap or world tests everything and admits all detail copies afresh.
 use super::{
     Cell,
     live::{CLUSTER_BRICKS, OwnerRun, SIDE, Source, StampCache},
@@ -74,10 +74,15 @@ pub struct Counts {
     pub set_ms: f32,
     /// PIC-VINES: of the choice, the scan (bricks tested, levels moved, sorted), ms.
     pub scan_ms: f32,
+    /// All visible copies, and the subset asking for detail (including cut copies).
+    pub active: u32,
+    pub detail: u32,
+    /// Detail candidates checked against the caps in priority order, including reused picks.
+    pub budgeted: u32,
     /// VINE-PICK: copies admitted this frame, and why the frame tested and admitted
-    /// everything (0: it did not, only what changed; 1: a first frame, a forgotten device or
+    /// everything (0: incremental, including a binding budget; 1: first frame, a forgotten device or
     /// no usable camera frame; 2: another size, level aim, cutaway, haze or caps; 3: another
-    /// projection; 4: the world version's changes unknown; 5: a cap cut a copy).
+    /// projection; 4: the world version's changes unknown).
     pub admitted: u32,
     pub full: u32,
     /// VINE-PREP: bakes that arrived this frame, and of them those whose quads are the same
@@ -280,6 +285,14 @@ struct Pass {
     sides: Sides,
 }
 
+impl Pass {
+    fn fits(&self, quads: u64, bytes: u64) -> bool {
+        self.qcap != 0 && self.bcap != 0
+            && self.quads + quads + self.reserve <= self.qcap
+            && self.bytes + bytes <= self.bcap
+    }
+}
+
 /// VINE-PICK: what the watch's margins hold for; any change tests everything again.
 #[derive(Clone, Copy, PartialEq)]
 struct Aim {
@@ -359,14 +372,12 @@ pub struct Presenter {
     /// The pose and aim of the last frame that tested everything.
     reference: Option<(Pose, Aim)>,
     /// Copies fading (tested every frame until the fade ends), and copies owed another
-    /// admission (waiting, set back, or cut by a cap).
+    /// admission (waiting or set back).
     fading: FxHashSet<CopyId>,
     owed: FxHashSet<CopyId>,
-    /// VINE-PREP: copies a binding cap cut and nothing else holds back: admitted again only
-    /// with everything ([`Self::admit_all`], which a move or any change under a binding cap
-    /// runs, as before), so a still picture under a binding cap with nothing changed admits
-    /// nothing (it re-admitted every copy in view every picture, its cut copies owed).
-    cut: FxHashSet<CopyId>,
+    /// Visible brick nodes asking for at least one fine layer, including copies a cap cut.
+    /// Plain marks stay in the level book and watch, but never need a mesh or a budget.
+    detail: FxHashSet<u32>,
     /// VINE-PREP: the sides the last frame's eye could see ([`Sides`]); another eye tests
     /// the drawn copies' sides again.
     sides_seen: Option<Sides>,
@@ -423,6 +434,7 @@ struct Visible {
     distance2: f32,
     a: u8,
     b: Option<(u8, f32)>,
+    dirty: bool,
 }
 
 /// VINE-PREP: `CUBARIUM_VINE_ALL_SIDES=1` draws and counts every side of every copy, as before
@@ -464,6 +476,7 @@ impl Presenter {
             c.scanned = 0;
             (c.baked, c.same_bakes) = (0, 0);
             c.admitted = 0;
+            c.budgeted = 0;
             c.full = 0;
             c.upload_writes = 0;
             c.upload_bytes = 0;
@@ -650,39 +663,24 @@ impl Presenter {
         }
         self.sides_seen = Some(pass.sides);
         let scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
-        if full {
-            let visible = self.all_visible(source);
-            self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
-        } else {
-            let mut visible = Vec::with_capacity(self.dirty.len());
-            for &id in &self.dirty {
+        // A move can swap priorities even when no level changed. A still picture with
+        // nothing in progress can keep its picks even under a binding cap.
+        let binding = self.totals.demoted > 0 && (step.is_some_and(|s| s != (0., 0.))
+            || !self.dirty.is_empty() || !self.gone.is_empty());
+        if !full && !binding {
+            let mut visible: Vec<_> = self.dirty.iter().filter_map(|&id| {
                 let n = &self.nodes[id as usize];
-                if n.queued == self.stamp && n.visible {
-                    let Unit::Brick(brick, lap) = n.unit else { continue };
-                    if let Some(v) = self.visible_of(source, brick, lap, n) {
-                        visible.push(v);
-                    }
-                }
-            }
+                if n.queued != self.stamp || !n.visible { return None; }
+                self.visible_of(&ctx, n)
+            }).collect();
             by_priority(&mut visible);
-            // A cap that cut a copy at the last admission still decides who keeps the room:
-            // once the camera moved the priorities moved with it, and once a copy changed or
-            // left the room it held or wanted changed hands, so everything is admitted again.
-            // VINE-PREP: a copy the cap cut is not itself such a change ([`Self::cut`]): a
-            // still picture with nothing changed admits nothing.
-            let (travel, turn) = step.unwrap();
-            let binding = self.totals.demoted > 0 && (travel != 0.0 || turn != 0.0 || !visible.is_empty() || !self.gone.is_empty());
-            if !binding {
-                self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
-            }
-            if binding || pass.demoted {
-                // A cap cuts a copy: the copies' priority, as this picture's camera sees them,
-                // decides who keeps the room.
-                self.counts.full = 5;
-                self.refresh_priorities(&ctx);
-                let visible = self.all_visible(source);
-                self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
-            }
+            self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
+        }
+        if full || binding || pass.demoted {
+            let mut visible: Vec<_> = self.detail.iter()
+                .filter_map(|&id| self.visible_of(&ctx, &self.nodes[id as usize])).collect();
+            by_priority(&mut visible);
+            self.admit_all(source, visible, !full, &mut pass, &mut upload, &mut out);
         }
         if self.worker.is_none() && !pass.requests.is_empty() {
             self.worker = Worker::new(self.threads.max(1)).ok();
@@ -695,6 +693,9 @@ impl Presenter {
         let nodes = &self.nodes;
         self.schedule.tidy(live, |id, ticket| nodes.get(id as usize).is_some_and(|n| n.ticket == ticket));
         self.count_totals();
+        self.counts.active = self.book.len() as u32;
+        self.counts.detail = self.detail.len() as u32;
+        self.counts.copies_by_level[WORLD as usize] += self.counts.active - self.counts.detail;
         self.counts.scan_ms = scan_ms;
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
@@ -777,11 +778,11 @@ impl Presenter {
         n.queued = 0;
         let (unit, parent) = (n.unit, n.parent);
         if let Unit::Brick(brick, lap) = unit {
+            self.detail.remove(&id);
             let id = (brick, lap);
             self.book.remove(&id);
             self.fading.remove(&id);
             self.owed.remove(&id);
-            self.cut.remove(&id);
             if self.outcomes.contains_key(&id) {
                 self.gone.push(id);
             }
@@ -828,7 +829,7 @@ impl Presenter {
         if self.nodes[id as usize].tested != self.stamp {
             self.test(id, x, false);
         }
-        if admit && self.nodes[id as usize].visible {
+        if admit && self.detail.contains(&id) {
             self.queue(id);
         }
     }
@@ -910,13 +911,20 @@ impl Presenter {
                     n.distance2 = (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum();
                     (n.a, n.b) = (a, b);
                     if moved {
-                        self.queue(id);
+                        if a < WORLD || b.is_some() {
+                            self.detail.insert(id);
+                            self.queue(id);
+                        } else if self.detail.remove(&id) {
+                            // Finished fading to the plain mark while still in view.
+                            self.owed.remove(&cid);
+                            self.gone.push(cid);
+                        }
                     }
                 } else {
                     self.book.remove(&cid);
                     self.fading.remove(&cid);
                     self.owed.remove(&cid);
-                    self.cut.remove(&cid);
+                    self.detail.remove(&id);
                     if was && self.outcomes.contains_key(&cid) {
                         self.gone.push(cid);
                     }
@@ -1004,43 +1012,20 @@ impl Presenter {
         }
     }
 
-    fn visible_of(&self, source: &Source, brick: Cell, lap: Lap, n: &Node) -> Option<Visible> {
-        let rev = *source.bricks.get(&brick)?;
-        let c = &source.config;
-        let origin = [brick[0] * SIDE + lap.0 * c.width as i32, brick[1] * SIDE, brick[2] * SIDE + lap.1 * c.depth as i32];
-        Some(Visible { brick, rev, lap, origin, pixels: n.pixels, distance2: n.distance2, a: n.a, b: n.b })
-    }
-
-    /// VINE-PICK-FIX: every brick copy in view not tested this picture given its priority
-    /// (pixels a voxel, distance from the eye) as this picture's camera sees it: a copy is
-    /// tested again only when its answers may change, but its priority moves with any move.
-    /// Only a whole admission under a binding cap reads them all.
-    fn refresh_priorities(&mut self, x: &Ctx) {
-        for (unit, &id) in &self.units {
-            let Unit::Brick(g, l) = *unit else { continue };
-            let n = &mut self.nodes[id as usize];
-            if !n.visible || n.tested == self.stamp {
-                continue;
-            }
-            let o = x.lap_offset(l);
-            let centre = [g[0] * SIDE + o[0], g[1] * SIDE, g[2] * SIDE + o[2]].map(|v| v as f32 + SIDE as f32 * 0.5);
-            n.pixels = px_per_voxel(x.view, x.size, centre);
-            n.distance2 = (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum();
-        }
-    }
-
-    /// Every brick copy in view, in priority order.
-    fn all_visible(&self, source: &Source) -> Vec<Visible> {
-        let mut visible: Vec<Visible> = self
-            .units
-            .iter()
-            .filter_map(|(unit, &id)| match *unit {
-                Unit::Brick(brick, lap) if self.nodes[id as usize].visible => self.visible_of(source, brick, lap, &self.nodes[id as usize]),
-                _ => None,
-            })
-            .collect();
-        by_priority(&mut visible);
-        visible
+    /// A watched level can stand through a camera move, but priority always follows
+    /// this picture's eye. Compute it here for detail copies whose tests weren't due.
+    fn visible_of(&self, x: &Ctx, n: &Node) -> Option<Visible> {
+        let Unit::Brick(brick, lap) = n.unit else { return None };
+        let rev = *x.source.bricks.get(&brick)?;
+        let o = x.lap_offset(lap);
+        let origin = [brick[0] * SIDE + o[0], brick[1] * SIDE, brick[2] * SIDE + o[2]];
+        let (pixels, distance2) = if n.tested == self.stamp {
+            (n.pixels, n.distance2)
+        } else {
+            let centre = origin.map(|v| v as f32 + SIDE as f32 * 0.5);
+            (px_per_voxel(x.view, x.size, centre), (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum())
+        };
+        Some(Visible { brick, rev, lap, origin, pixels, distance2, a: n.a, b: n.b, dirty: n.queued == self.stamp })
     }
 
     // --- admission --------------------------------------------------------------------------
@@ -1060,6 +1045,10 @@ impl Presenter {
             return;
         }
         o.charged.push(k);
+        self.charge_key(pass, k, amount);
+    }
+
+    fn charge_key(&mut self, pass: &mut Pass, k: Key, amount: u64) {
         let e = self.charged.entry(k).or_insert((0, amount));
         if e.0 == 0 {
             e.1 = amount;
@@ -1085,7 +1074,6 @@ impl Presenter {
     /// Copy `o`'s hold on the totals and keys given back.
     fn unaccount(&mut self, o: &Outcome, pass: &mut Pass) {
         pass.quads -= o.quads;
-        self.totals.add(o, -1);
         for k in &o.charged {
             let e = self.charged.get_mut(k).expect("a charged key");
             e.0 -= 1;
@@ -1094,6 +1082,13 @@ impl Presenter {
                 self.charged.remove(k);
             }
         }
+        self.release_holders(o);
+    }
+
+    /// Release only the persistent references. An ordered budget pass recounts the
+    /// quads and byte charges from zero, leaving all other totals and holders intact.
+    fn release_holders(&mut self, o: &Outcome) {
+        self.totals.add(o, -1);
         let drop_ref = |map: &mut FxHashMap<Key, u32>, k: &Key, loose: &mut Vec<Key>| {
             let n = map.get_mut(k).expect("a held key");
             *n -= 1;
@@ -1120,18 +1115,25 @@ impl Presenter {
             (Some(a), None) => out.changes.push(CopyChange::Gone(a.origin)),
             (None, None) => {}
         }
-        // VINE-PREP: a copy only cut by a binding cap waits for the next whole admission.
+        // A copy only cut by a cap waits for the next ordered budget pass.
         if o.waiting || o.reset {
             self.owed.insert(id);
-            self.cut.remove(&id);
-        } else if o.demoted > 0 {
-            self.owed.remove(&id);
-            self.cut.insert(id);
         } else {
             self.owed.remove(&id);
-            self.cut.remove(&id);
         }
         self.outcomes.insert(id, o);
+    }
+
+    fn retire(&mut self, pass: &mut Pass, out: &mut Picked) {
+        pass.quads = self.totals.quads;
+        pass.bytes = self.totals.bytes;
+        for id in std::mem::take(&mut self.gone) {
+            if let Some(o) = self.outcomes.remove(&id) {
+                self.unaccount(&o, pass);
+                self.owed.remove(&id);
+                self.record_gone(o, out);
+            }
+        }
     }
 
     /// VINE-PICK: **only the copies given admitted again** (in the order given), against the
@@ -1144,16 +1146,8 @@ impl Presenter {
         upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
         out: &mut Picked,
     ) {
-        pass.quads = self.totals.quads;
-        pass.bytes = self.totals.bytes;
-        for id in std::mem::take(&mut self.gone) {
-            if let Some(o) = self.outcomes.remove(&id) {
-                self.unaccount(&o, pass);
-                self.owed.remove(&id);
-                self.cut.remove(&id);
-                self.record_gone(o, out);
-            }
-        }
+        self.retire(pass, out);
+        self.counts.budgeted += visible.len() as u32;
         for v in visible {
             let id = (v.brick, v.lap);
             let old = self.outcomes.remove(&id);
@@ -1176,8 +1170,36 @@ impl Presenter {
         }
     }
 
-    /// **Every visible copy admitted afresh**, in priority order, the totals counted from
-    /// nothing (as every frame did before VINE-PICK); copies no longer visible taken away.
+    /// Replay just the cap comparisons of an unchanged, settled single-layer choice.
+    /// Its seen keys run from the desired level through the first one that fit, or
+    /// through the coarsest if all were cut. A different first fit needs real admission
+    /// (including the held-mesh fallback). If the old winner still wins, it is already
+    /// resident, and we need only charge it in this frame's order. A formerly cut copy
+    /// has no drawn sides to watch, so price its rejected levels against today's eye.
+    fn reuse_pick(&mut self, v: &Visible, pass: &mut Pass) -> bool {
+        if v.dirty || v.b.is_some() {
+            return false;
+        }
+        let Some(o) = self.outcomes.get(&(v.brick, v.lap)) else { return false };
+        debug_assert!(!o.waiting && !o.reset && !o.fading);
+        let sides = pass.sides.of_brick(v.origin);
+        for &k in &o.seen {
+            let winner = Some(k) == o.last;
+            let quads = if winner { o.quads } else { self.quads(&k, None, sides) };
+            let amount = self.cost(&k) * 8;
+            let bytes = if self.charged.contains_key(&k) { 0 } else { amount };
+            if pass.fits(quads, bytes) {
+                if !winner { return false; }
+                pass.quads += quads;
+                self.charge_key(pass, k, amount);
+                return true;
+            }
+        }
+        o.last.is_none()
+    }
+
+    /// **Every detail copy budgeted in priority order**. On a move under a binding
+    /// cap keep stable outcomes and their mesh references. A full test starts afresh.
     ///
     /// VINE-GRID: the quad cap goes to the nearest copies first, but never at the price of a
     /// copy further down the order drawn as its plain mark (a whole-voxel cube) while its
@@ -1191,18 +1213,24 @@ impl Presenter {
         &mut self,
         source: &Arc<Source>,
         visible: Vec<Visible>,
+        reuse: bool,
         pass: &mut Pass,
         upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
         out: &mut Picked,
     ) {
-        let mut old = std::mem::take(&mut self.outcomes);
-        self.seen_by.clear();
-        self.kept_by.clear();
+        let mut old = if reuse {
+            self.retire(pass, out);
+            None
+        } else {
+            self.seen_by.clear();
+            self.kept_by.clear();
+            self.owed.clear();
+            self.gone.clear();
+            self.totals = Totals::default();
+            Some(std::mem::take(&mut self.outcomes))
+        };
+        self.counts.budgeted += visible.len() as u32;
         self.charged.clear();
-        self.owed.clear();
-        self.cut.clear();
-        self.gone.clear();
-        self.totals = Totals::default();
         pass.quads = 0;
         pass.bytes = 0;
         let coarse = WORLD - 1;
@@ -1219,19 +1247,30 @@ impl Presenter {
                 pass.reserve = after;
             }
             let id = (v.brick, v.lap);
-            let before = old.remove(&id);
+            let before = if let Some(old) = &mut old {
+                old.remove(&id)
+            } else {
+                if self.reuse_pick(&v, pass) { continue; }
+                let before = self.outcomes.remove(&id);
+                if let Some(o) = &before {
+                    self.release_holders(o);
+                }
+                before
+            };
             let o = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
             pass.reset |= o.reset;
             self.counts.admitted += 1;
             self.record(id, before, o, out);
         }
         pass.reserve = 0;
-        for (_, o) in old {
-            self.record_gone(o, out);
+        if let Some(old) = old {
+            for (_, o) in old {
+                self.record_gone(o, out);
+            }
+            self.loose.extend(self.ready.keys().chain(self.costs.keys()).chain(self.allocated.iter()).copied());
         }
         self.totals.quads = pass.quads;
         self.totals.bytes = pass.bytes;
-        self.loose.extend(self.ready.keys().chain(self.costs.keys()).chain(self.allocated.iter()).copied());
     }
 
     /// Keys no copy holds let go: a mesh no copy keeps leaves the CPU and the device, a cost
@@ -1306,8 +1345,7 @@ impl Presenter {
             // An incomplete replacement and the held mesh may both need space.
             let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
                 if keys().any(|next| next == *k) { 0 } else { *extra });
-            if pass.qcap == 0 || pass.bcap == 0 || pass.quads + q + pass.reserve > pass.qcap
-                || pass.bytes + mem + reserve > pass.bcap {
+            if !pass.fits(q, mem + reserve) {
                 if a == v.a && b == v.b { o.demoted += 1; }
                 a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                 b = None;
@@ -1401,7 +1439,7 @@ mod tests {
             let mut pass = Pass { quads: 0, bytes: 0, qcap, bcap, window, requests: Vec::new(),
                 requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0, sides: Sides::every() };
             let mut out = Picked::default();
-            self.admit_all(source, visible, &mut pass, &mut upload, &mut out);
+            self.admit_all(source, visible, false, &mut pass, &mut upload, &mut out);
             self.let_go(&mut out);
             self.count_totals();
             ids.iter().filter_map(|id| self.outcomes.get(id)?.drawn.as_ref().map(Drawn::copy)).collect()
@@ -1423,6 +1461,7 @@ mod tests {
             distance2: 1.,
             a: 0,
             b: fade,
+            dirty: true,
         }
     }
 
