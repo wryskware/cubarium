@@ -11,7 +11,7 @@
 //! ```text
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
-//!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--vine-fine on|off] \
+//!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--fine on|off|config] [--vine-fine on|off] \
 //!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
 //!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
 //! ```
@@ -68,7 +68,10 @@ struct Args {
     /// POSE-FAR: then zoom by this factor toward the focus (under 1 moves in), as the wheel.
     #[arg(long, default_value_t = 1.0)]
     zoom: f32,
-    #[arg(long)]
+    /// Match game/main.gd's FINE_DEFAULT. Use "config" to keep the raw renderer setting.
+    #[arg(long, default_value = "on", value_parser = ["on", "off", "config"])]
+    fine: String,
+    #[arg(long, value_parser = ["on", "off"])]
     vine_fine: Option<String>,
     #[arg(long)]
     shadows: Option<String>,
@@ -324,6 +327,10 @@ fn main() -> Result<()> {
     host.warm_pipelines();
     host.set_core_only(true);
     host.free_set_size(size);
+    if args.fine != "config" {
+        host.set_fine_enabled(args.fine == "on");
+    }
+    eprintln!("hosted_pace: fine models {}", args.fine);
     if let Some(v) = &args.vine_fine {
         host.set_vine_fine(v == "on");
     }
@@ -518,7 +525,7 @@ fn main() -> Result<()> {
         std::fs::write(p, &mem_rows)?;
     }
     if let Some(p) = &args.json {
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"whole": whole, "seconds": lines, "load": load_avg()}))?)?;
+        std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"fine": args.fine, "whole": whole, "seconds": lines, "load": load_avg()}))?)?;
     }
     session.set_hook(None);
     session.close();

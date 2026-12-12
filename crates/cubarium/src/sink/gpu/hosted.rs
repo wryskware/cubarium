@@ -3134,6 +3134,10 @@ impl Shared {
                 let l = st.sink.fine_laps;
                 let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,
                     "puts_ms":l.puts_ms,"puts":l.puts,"put_bytes":l.put_bytes,"live":l.live_ms,"animals":l.animals_ms,
+                    "plants":l.plants_ms,"plant_filter":l.plant_filter_ms,"plant_slots":l.plant_slots,
+                    "plant_budget":l.plant_budget_ms,"plant_admitted":l.plant_admitted,"plant_step":l.plant_step_ms,
+                    "plant_puts_ms":l.plant_puts_ms,"plant_puts":l.plant_puts,"plant_put_bytes":l.plant_put_bytes,
+                    "plant_instances_ms":l.plant_instances_ms,"plant_instances":l.plant_instances,
                     "instances":l.instances_ms,"cover_instances":l.cover_instances_ms,"set":l.set_ms}});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), laps) {
                     m.extend(v);
