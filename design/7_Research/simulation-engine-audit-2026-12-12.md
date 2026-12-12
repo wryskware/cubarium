@@ -1,0 +1,191 @@
+---
+design_status: exploration
+last_reviewed: 2026-12-12
+decision_refs: []
+---
+
+# Cubarium simulation engine audit, 12 December 2026
+
+**Keep the tick architecture. Change how local edits travel through the engine.** Plants grow and die in one place. A new plant can move a long stretch of the world's plant array, make consumers repair positions, and cause the renderer to copy unchanged plants. Separately, animal sight sometimes compares the entire plant population. Those are the two clearest signs of avoidable work.
+
+On a grown 512 × 256 × 512 jungle, the simulation alone sustained **25–26 ticks/s** in the main release runs. The [20 Hz world](../sim-speed.md) fits on average with limited headroom. A same-save Godot capture on the same revision recorded **12.0–12.3 ticks/s**. That capture has a reporting caveat below. The integrated game deserves first priority. For the simulation itself, I'd start with plant establishment and the sight fallback, then the two sides of the parallel read.
+
+**3× needs a substantial reduction in work.** Even the best longer diagnostic averaged 29.52 ms per step against 16.67 ms, before the app. The main fast-clock run averaged 38.02 ms. Those leave gaps of 12.85 and 21.35 ms respectively, or 44% and 56% of their step times. A faster water kernel, more workers or a different ECS alone is a poor bet for closing that gap.
+
+## What fits
+
+One tick advances 0.05 simulated seconds. Sustained 1×, 2× and 3× allow 50, 25 and 16.67 ms per tick respectively, including host costs that delay the next tick. The mean determines sustained pace. Slow individual ticks matter for responsiveness even when the game catches up.
+
+### Release probe, simulation alone
+
+Each row starts from the same save with 120 warm-up ticks and 600 measured ticks. Times in ms. The mean includes the probe's outer loop. Percentiles and maxima refer to individual steps. The rows below omit the fine diagnostic pass between the shower and the repeat.
+
+| Plant period / slices | Weather | Mean | Median | p95 | p99 | Max | Ticks/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 40 / 40 | Dry, first | 39.53 | 38.56 | 51.92 | 58.49 | 66.08 | 25.30 |
+| 120 / 120 | Dry | 38.02 | 35.42 | 64.22 | 74.29 | 92.45 | 26.31 |
+| 40 / 40 | Shower | 38.44 | 37.05 | 51.15 | 61.91 | 75.79 | 26.01 |
+| 40 / 40 | Dry, repeat | 38.35 | 37.91 | 49.55 | 57.50 | 65.62 | 26.08 |
+
+- **1× has about 11 ms left on average** for integration on the dry runs. The p95 straddles 50 ms. Both dry runs got faster over their three 200-tick windows, from 42.28 to 36.19 and from 40.58 to 35.49 ms. A short sample from a different part of the same world could change the conclusion about a small optimisation.
+- **2× uses the same plant clock as 1×.** Reaching 25 ms needs about 36% less time on the average of the two dry controls, before rendering.
+- **120 / 120 approximates the steady plant schedule at 3×.** It wins 0.92 ms over the mean of the dry controls, within their 1.18 ms spread, and its p95 is worse. The probe runs unpaced with two plant settings changed. Live speed switches and 3× gameplay need separate measurement. See [plant schedule](../../crates/cubarium-voxel-flora/src/spread.rs#L45) and [speed handling](../../crates/cubarium-session/src/console.rs#L515).
+- **Water does get more expensive in rain.** The water leg goes from 1.58–1.61 to 2.71 ms, GPU time from 2.49–2.60 to 3.47 ms. Seed bank work drops from 5.29–5.59 to 2.72 ms, enough to mask the difference. All three wet windows reported a shower. The [probe](../../crates/cubarium/examples/gpu_water_probe.rs#L61) retains existing precipitation. A shower ending, a flood and a sustained downpour remain different cases.
+
+### Longer check, fine timers enabled
+
+A second lab job ran the two dry settings in reverse order, 1,200 measured ticks each. Both ran on the 96 MiB L3 group of the same Ryzen 9 9950X3D. The first job ran on its 32 MiB group. Compare settings **within each job**. Cache capacity, placement, load, run order, detailed instrumentation and sample length prevent attributing the cross-job difference to any one cause.
+
+| Period | Mean step | First 600 | Last 600 | p95 | p99 | Over 50 ms | Over 25 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 40 | 32.55 | 33.94 | 31.16 | 41.85 | 49.01 | 10 | 1,154 |
+| 120 | 29.52 | 29.88 | 29.15 | 43.28 | 49.42 | 12 | 841 |
+
+Here the longer plant clock saves 3.03 ms (9.3%). The gain narrows from 4.06 to 2.00 ms between halves. **1,186 of 1,200** fast-clock steps still exceed the 3× budget. Timings exclude printing each tick's record. Fine timers remain inside the step.
+
+| What the clock changes | 40 | 120 |
+|---|---:|---:|
+| Plant light receivers per tick | 6,516 | 2,202 |
+| Site/species results computed ahead per tick | 326 | 323 |
+| Of which rejected as stale | 18 (5.5%) | 73 (22.5%) |
+| Plant read, ms | 9.44 | 4.69 |
+| Animal read, ms | 10.49 | 9.79 |
+| Elapsed time for both reads together, ms | 11.49 | 9.88 |
+| Seed bank, ms | 2.59 | 5.22 |
+| Of which establishment and index repair, ms | 1.50 | 3.52 |
+| Whole plant finish, ms | 10.26 | 10.59 |
+
+The clock works for growth and light. The [seed bank](../../crates/cubarium-voxel-flora/src/seeds.rs#L423) still visits the intervening ticks' due slots. A smaller slice with a longer elapsed interval carries almost the same number of speculative checks. More [results are invalidated](../../crates/cubarium-voxel-flora/src/seeds.rs#L480) before use. Count local plant changes, ground changes and whole-pass invalidations separately before narrowing any guard. Meanwhile the animal read sets much of the duration of the parallel phase. This explains why tripling the number of slices buys so little. In the first job the 120-period seed bank alone averaged 10.75 ms.
+
+### What happens in the app
+
+I checked two existing renderer captures against the same save. They address different parts of the gap.
+
+| Godot, main at 2560 × 1440 | Tick increase | Seconds | Ticks/s | Mean timed step |
+|---|---:|---:|---:|---:|
+| Dry, still camera | 126 | 10.255 | 12.29 | 53.86 ms |
+| Dry, orbit | 126 | 10.257 | 12.28 | 69.33 ms |
+| Downpour, orbit | 123 | 10.254 | 12.00 | 70.73 ms |
+
+The Godot job `1212-100841-rp-appbase-a377` failed during the summary script's lookup of a missing `flood_m3` field. All three capture windows exist. I recomputed tick rates from the frame counters and step times from differences of cumulative step time and count. The [session timer](../../crates/cubarium-session/src/session.rs#L2158) surrounds the step, before observer, hook and publication. Treat this as strong diagnostic evidence from one instrumented run. Camera movement, world age and weather changed in sequence. A controlled repeat is needed to separate their effects.
+
+At 12.28 ticks/s the dry orbit spent about **81 ms of wall time per tick**, including about **69 ms inside the step itself**. Even eliminating every cost outside that timer would leave that trace over 50 ms. Measure competition during the step for CPU time, memory bandwidth and the graphics queue alongside publication. The simulation-only probe has no drawing load.
+
+A separate successful hosted renderer trace (`1212-095935-rp-firstwave-1595`, revision `92d2475af`, 7 s warm, 9 s measured) recorded 15.0 ticks/s, 7.82 ms per snapshot and about **99,858 stand copies per snapshot** against 257,684 stands, versus 8,804 of 269,751 ground records. At 256 bytes a stand that is 24.38 MiB of logical stand copies per snapshot. Repeats count. Measuring DRAM traffic and isolating copy time would require separate counters. The trace used the same simulation and stand-copy routine with other renderer changes. Its timings cannot be subtracted from the Godot run.
+
+[Snapshot construction](../../crates/cubarium/src/sink/gpu/snapshot.rs#L916) already reuses buffers and splits work. [Stand copying](../../crates/cubarium/src/sink/gpu/snapshot.rs#L1166) also copies retained stretches whose indices shifted. A renderer that consumes changed plant IDs or immutable local blocks could keep a local change local. Count copies due to shifted runs, actual stock changes, full refreshes and repeats separately. The [session hook](../../crates/cubarium-session/src/session.rs#L2211) runs once per period, which can include multiple ticks. Compare bytes per published update as well as per simulated second.
+
+**A concurrent renderer experiment supports this diagnosis.** The later hosted trace at `51a994362` (job `1212-102559-rp-full-16e2`, fine-traced arm) moves the buffer's starting offset to keep more unchanged runs in place. Its own counter recorded 38,540 avoided stand copies per snapshot against a fixed offset on those same edits, with 59,834 still copied. This demonstrates real waste from changes of position. Other code changed too, so the 17.22 ticks/s in that trace cannot be credited to that technique alone. Use the improved copy path as the starting point for further renderer work.
+
+## Where the time goes
+
+The [simulation schedule](../../crates/cubarium-voxel-sim/src/lib.rs#L605) separates a stable view for decisions from changes to the world. Water can proceed while biology reads the starting state. [Plant and animal reads](../../crates/cubarium-voxel-sim/src/lib.rs#L1755) run together. Ordered work then applies plans, resolves conflicting claims and bounds withdrawals by the water actually available. Plant finish precedes animal finish, which can take plant stock. This is a good fit for a world where two creatures can want the last bite.
+
+In the first job's separate 40-period fine profile, 62 of 600 ticks exceeded 50 ms. All exceeded 25 ms. These are means over all ticks and over the slowest 30, in ms. Indented work is included in the parent.
+
+| Elapsed scope | All 600 | Slowest 30 |
+|---|---:|---:|
+| Whole timed step | 40.45 | 59.44 |
+| Parallel plant and animal reads | 12.79 | 17.91 |
+| Plant finish | 15.61 | 27.29 |
+| ↳ Propagation | 5.15 | 7.31 |
+| ↳ ↳ Spore site suitability | 2.76 | 4.34 |
+| ↳ Seed bank | 5.80 | 14.56 |
+| ↳ ↳ Establishment, edits, settling and index repair | 4.12 | 11.70 |
+
+Plant begin added 3.03 ms, animal begin 1.22 and animal finish 2.66 on average. The two largest elapsed stages above account for about 70% of the step. The plant finish is on the critical path even though some of its internal work runs in parallel.
+
+The inclusive `FloraStep` and `FaunaStep` averages were 29.62 and 15.62 ms. Adding them overstates wall time. The 26.51 ms reported across spore workers corresponds to 2.76 ms elapsed. A useful check on a proposed optimisation is how often its branch actually finishes last. In this sample the positive animal-minus-plant read difference averaged 2.02 ms across all ticks, and the reverse averaged 1.03 ms. Those are the idealised savings from shortening just one branch down to its peer, holding scheduling and contention fixed.
+
+### 1. Plant births have world-sized consequences
+
+**Highest leverage structural change.** A stand is a rooted plant. The 257,575 initial stands occupy 62.9 MiB inline. Their global order makes sequential reads pleasant and births expensive.
+
+- [Each due slot](../../crates/cubarium-voxel-flora/src/seeds.rs#L704) can lead to [establishment](../../crates/cubarium-voxel-flora/src/seeds.rs#L1072). A single birth uses a sorted vector insertion. A group uses an efficient [backward merge](../../crates/cubarium-voxel-flora/src/step.rs#L1515) within that call. A later slot can move the same suffix again. Removals also compact the list.
+- [Spread edits](../../crates/cubarium-voxel-flora/src/spread.rs#L408), [column repair](../../crates/cubarium-voxel-flora/src/columns.rs#L227), [journal remapping](../../crates/cubarium-voxel-flora/src/touched.rs#L199) and render copies all deal with changing positions. The measured establishment scope includes several of these operations. It peaked at 21.11 ms. How much is movement alone remains unknown.
+- **First experiment** — count nonempty merges, rows shifted per slot, compactions, remapped references and repaired columns. Split the establishment timer. If movement dominates, prototype locally ordered blocks within the existing x slabs. Keep [stable stand IDs](../../crates/cubarium-voxel-flora/src/lib.rs#L398), local positions and an ordered iterator. Give readers stable block versions and a compact change list. Check the price on scans, lookup, drawing and saving before changing the primary store.
+- Preserve the order of competing recruits, cover displacement, visibility to subsequent slots, the rain-end lottery, draw order and stock accounting. Combining every birth at the end of a tick without accounting for intervening changes could change which plants survive.
+
+**Ground cover matters to the layout.** Springturf and velvetpad account for 167,017 stands (64.8%). The [simulated carpet direction](../sim-speed.md#plant-and-water-stepping) and the [default on this revision](../../crates/cubarium-voxel-flora/src/lib.rs#L4282) differ. The field defaults off. An [earlier optimised comparison](sim-3x-speed-second-opinion-2026-12-03.md) measured 27.06 ms for stands and 26.94 for carpet. Also, the current [nonempty-field snapshot path](../../crates/cubarium/src/sink/gpu/snapshot.rs#L919) merges tufts into a full output list. Evaluate the approved carpet on a freshly founded world and include snapshot time. Assign it no assumed speed dividend.
+
+### 2. Sight has a repeatable hitch
+
+**Best first fix for slow ticks.** The [animal sight grid](../../crates/cubarium-voxel-fauna/src/live_grid.rs#L713) normally patches from plant edits. Its fallback compares every stand. That can stop at a comparison or require more rebuilding.
+
+| Fine run | Whole comparisons | Mean when invoked | Among slowest 5% | Among ticks over 50 ms |
+|---|---:|---:|---:|---:|
+| 40, first job | 29 / 600 | 15.46 ms | 10 / 30 | 19 / 62 |
+| 40, longer job | 53 / 1,200 | 13.94 ms | 36 / 60 | 9 / 10 |
+| 120, longer job | 56 / 1,200 | 12.07 ms | 30 / 60 | 9 / 12 |
+
+The two 40-period samples hit **the same 29 tick offsets** in their common first 600 ticks. The first is tick 146541, 20 steps into the measured window. This gives a small reproduction. In the longer 40-period run the scope itself averaged only 0.62 ms across all ticks. Its value is mainly in the tail.
+
+Record the first rejected condition, the cursor ages and affected slab. Distinguish [expired or reset journals](../../crates/cubarium-voxel-flora/src/touched.rs#L199), unavailable ground history, [splice length or index mismatches](../../crates/cubarium-voxel-fauna/src/live_grid.rs#L1066) and [changed site, place or species](../../crates/cubarium-voxel-fauna/src/live_grid.rs#L385). Fix the producer or repair the affected slab when the bounds are known. Keep the safe whole comparison for missing history. Compare patched sight with a full rebuild around growth, replacement, harvest, terrain edits and world seams. The counters show when the fallback runs, without identifying the trigger yet.
+
+### 3. Fungi repeatedly ask which ground is nearby
+
+**Best bounded data-structure experiment.** [Spore suitability](../../crates/cubarium-voxel-flora/src/seeds.rs#L1573) averaged 234 candidate faces per tick in the first detailed run. [Substrate lookup](../../crates/cubarium-voxel-flora/src/step.rs#L3609) gathers and orders ground within a mycelium box. Its [sorted path](../../crates/cubarium-voxel-flora/src/step.rs#L3508) can scan an x range far wider than the relevant columns. Meanwhile the [feed plan](../../crates/cubarium-voxel-flora/src/step.rs#L3710) constructs an index of requested columns for the current slice. Its setup, including allocation and collection, averaged 3.41 ms within the parallel plant read.
+
+Try the existing indexed lookup for both, backed by a persistent (x,z) to ordered heights index repaired where ground changes. Cache membership and geometry. Read live litter, wood, light, water and availability at decision time. Count examined records per accepted site, repairs and temporary allocations. Check small wrapping maps where a box repeats sites, newly deposited ground, and a site changed earlier in the step. The 2.76 ms spore scope and 3.41 ms feed setup sit in different stages and each contains work that must remain.
+
+### 4. Work arrays still scale with the whole world
+
+- The sliced path has [near flags](../../crates/cubarium-voxel-flora/src/step.rs#L1709), [light values](../../crates/cubarium-voxel-flora/src/step.rs#L1948) and a [substrate output](../../crates/cubarium-voxel-flora/src/step.rs#L3710) dimensioned by the full stand count. [Five doubles per substrate entry](../../crates/cubarium-voxel-flora/src/step.rs#L4132) give 9.83 MiB of logical output for a tick with roughly 6,500 light receivers at 40 or 2,200 at 120. Allocation length alone does not establish how many pages the processor touches. Measure stores and reuse buffers with a touched list, or keep compact slice outputs through application.
+- [Root water requests](../../crates/cubarium-voxel-flora/src/step.rs#L2803) retain per-slice worker scratch for locality. At this size there are 4,096 bands of 16,384 cells. Each band examines chunk lists and prepares a 2 KiB key bitmap, 8 MiB of logical bitmap initialisation across the world. Count nonempty bands and retained capacities. Try a sorted active-band list and clear previously used bands, accounting for vine and field requests too. Keep the existing summation order and verify receipts.
+- The important question for both is whether work scales with the active slice or total world size. Reuse is valuable only if it saves enough writes to offset more bookkeeping and retained memory.
+
+## Animals, water and scale
+
+**Animals.** Keep the [frozen roster and ordered claims](../../crates/cubarium-voxel-fauna/src/ecs.rs#L1). The unusual part is combining a whole 3,224-byte animal component with a second, ID-ordered representation for readers. A full roster at this population has about 3.13 MiB of inline body data. A gather is conditional on writes. The 8,027 lane rows visited per tick measure visits. The copy count is unknown. In the first detailed run `FaunaSync` was 0.71 ms versus 11.18 ms for sensing. Count actual gathers and changed rows before splitting frequently read pose, ID and sense data from the rest of the body. A wholesale ECS migration has little evidence behind it.
+
+- [Drinking map source checks](../../crates/cubarium-voxel-fauna/src/maps/drinking.rs#L286) averaged 2.44 ms and 19,585 face rechecks per tick. Distance repairs occurred on 184 of 600 ticks. Inspect which water changes could cross an actual source eligibility threshold. Filter only where the answer is provably unchanged, including reach, protected cisterns and terrain. Preserve the live check before drinking.
+- [Light and nectar cues](../../crates/cubarium-voxel-fauna/src/light.rs#L748) averaged 2.16 ms after warm-up, almost all in the listed/spliced update. Count affected columns and entries rewritten per actual cue change. Sharing plant edit information with sight is preferable to another broad poll.
+- [Parent decisions](../../crates/cubarium-voxel-fauna/src/step/births.rs#L957) run eligibility clocks and locate a roster entry before the laying query can reject most animals. Try moving cheap, unconditional exclusions ahead of the lookup while preserving clocks, nesting and claim order. Small potential on this world.
+- [Hunter routing](../../crates/cubarium-voxel-fauna/src/lib.rs#L7694) already checks goal, distance limit and graph versions. A moving goal can defeat the cache. Measure visited nodes per decision and reuse by goal before designing another cache. Investigate stopping a bounded search once all candidate distances and tie breaks are known. The [colony dispatcher](../../crates/cubarium-voxel-colony/src/assign.rs#L567) can scan loose items and open orders for each idle worker. If that dominates an active settlement, index unclaimed work by region and kind and keep final reachability and priority checks. Both are scaling risks outside this save's coverage.
+
+**Bellwings.** All three detailed runs had 11 flying bellwings. In the first, observe, decide, motion and serial-body timers averaged 0.101, 0.263, 0.131 and 0.009 worker-ms/tick, or 0.503 together using unrounded values. This is 4.15% of those four scopes across species and numerically 3.22% of the 15.62 ms FaunaStep. Corresponding longer-run ratios to FaunaStep were 2.99% at 40 and 3.16% at 120. [Species clocks](../../crates/cubarium-voxel-fauna/src/act_profile.rs#L1) sum across workers and omit shared maps, so these ratios cannot assign a wall-time share. Ripple-snails, lanternjaws and littershredders led the same four scopes at 5.26, 2.95 and 2.00 worker-ms/tick. The [older boom](../handoffs/bellwing-boom-profile-2026-12-07.md) involved 8,121 bellwings and predates the [current nesting rules](../../crates/cubarium-voxel-fauna/src/body.rs#L3170). This sample says little about another swarm. Keep reaction timing intact.
+
+**Water and scheduling.** Keep GPU water and the [CPU fallback](../../crates/cubarium-voxel/src/lend.rs#L1). The normal overlap avoids cloning the whole world per tick. On the dry 120-period release run all 600 steps had overlapped reads. The [GPU leg](../../crates/cubarium-water-gpu/src/leg.rs#L228) averaged 2.60 ms of device time, 1.92 MB of readback and only 0.050 ms of readback wait. CPU preparation, submission and scatter still cost time. This is good overlap under the probe's conditions. Profile the same waits with Godot drawing before changing kernels or reducing fidelity.
+
+Three implementation choices deserve scrutiny.
+
+1. [Overlap](../../crates/cubarium-voxel/src/water/gpu.rs#L532) starts a scoped OS thread for water submission on each overlapped step. A permanent worker could avoid thread startup but complicates borrowing and handoff. Measure launch and wake latency first.
+2. [Simulation pools](../../crates/cubarium-voxel-sim/src/lib.rs#L474) combine a process-wide Bevy compute pool, whose first creator matters, with a separate water pool. Log effective worker counts, CPU group, runnable time and GPU queue waits in the app and probe. Avoid a blind thread-count increase.
+3. [Session settings](../../crates/cubarium-session/src/params.rs#L56) expose `fast_forward_water_every` with a default of 20. I found no active speed-switch reader in this revision. The [load path](../../crates/cubarium-session/src/session.rs#L2571) sets `water_every`, and speed changes adjust the plant schedule. Clarify or retire the misleading setting. The slower soil work every 20 ticks is a different mechanism.
+
+**Memory and saves.** [World storage](../../crates/cubarium-voxel/src/world.rs#L1240) has 67,108,864 cells. A dense f64 free-water array represents 512 MiB even with only about 430,000 wet cells (0.64%). One byte of material per cell adds 64 MiB. These figures describe logical sizes. Sparse physical pages, shared terrain and other allocations make resident memory different. Doubling both horizontal dimensions quadruples those arrays. Dense direct access is defensible while local access remains cheap. Before switching representations, measure peak resident memory and page faults through loading, terrain edits, floods and saving. The [asynchronous save path](../../crates/cubarium-session/src/session.rs#L2676) still takes the layer copies on the simulation thread. [Water cloning](../../crates/cubarium-voxel/src/water_journal.rs#L595) scans the source and avoids writing zero blocks. A terrain edit while materials are shared can also trigger a copy. Neither pause was measured by this probe.
+
+**Startup.** The first step after loading took 2.58–3.97 s in the first job and 2.00–2.07 s in the second, separately from save preparation. The first detailed run spent 1.87 s in the [initial cue build](../../crates/cubarium-voxel-fauna/src/step/controllers.rs#L333). Split cold time into enumeration, light queries, indexing and GPU setup. Check for redundant preparation and build independent columns in parallel if possible. Moving this work behind a loading screen alone would leave the same wait.
+
+## How this compares with other engines
+
+These are comparisons of engineering choices. No common map, rule set or hardware benchmark establishes a cross-game speed ranking.
+
+| Reference | Evidence and implication for Cubarium |
+|---|---|
+| [Factorio, Friday Facts 421](https://www.factorio.com/blog/post/fff-421) | Parallel electric network updates used much more CPU without speeding up the overall save because memory throughput limited the pass. Cubarium already sleeps quiet water. Count bytes moved by plant changes and avoid unnecessary passes before adding workers. Cache sensitivity here is a hypothesis pending hardware counters. |
+| [Eco, update 9.7](https://store.steampowered.com/news/posts/?appids=382310&enddate=1671791806&feed=steam_community_announcements) | The developers cut repeated animal path calculations and cached plants by cell. This is the closest ecological comparison. Shared routes and maps are sound. Apply the same locality to ground lookups and plant storage. |
+| [Box2D, multithreaded determinism](https://box2d.org/posts/2024/08/determinism/) and [body events](https://box2d.org/documentation/md_simulation.html) | Worker-local bit sets can merge changed membership in stable order. Compact movement events let clients consume changes directly. Use such sets for dirty columns or blocks. Keep ordered claims for two creatures competing for the same stock. |
+| [LAMMPS, neighbour lists](https://docs.lammps.org/stable/Developer_par_neigh.html) | Spatial bins and explicit rebuild criteria amortise repeated neighbour searches. Rooted plants are especially favourable for reusing spatial membership. Light, nutrients, mortality and terrain still need their own validity checks. |
+
+The strongest shared practice is to make the unit of storage, invalidation and work agree. Cubarium already does much of this for water. Its plant clock operates on tiles, its primary list moves by global rank, and some downstream readers still pay at world scale. That mismatch is the architectural weakness I'd address first.
+
+## Recommended order
+
+| Priority | Next experiment | How to judge it |
+|---|---|---|
+| 1. Restore 1× in play | Same revision, save, warm-up, L3 group, thread budget and water backend. Compare session alone, snapshot consumer only, then Godot still and orbit. Record step, hook, snapshot, CPU scheduling and queue waits together. | Actual ticks/s at 1×, p95 and longest pause. Separate extra time inside the step from extra time between steps. |
+| 2. Remove avoidable sight comparisons | Trace the first rejection around tick 146541, then measure the common cause across the save. | Fewer whole comparisons and fewer 50 ms misses with equivalent occlusion. |
+| 3. Contain plant edits | Measure bytes moved and stale checks per establishment. Try one local block implementation only if movement accounts for the cost. | Fewer shifted and copied rows in both simulation and host, better plant finish and whole-step time at both clocks. |
+| 4. Reduce repeated work | Trial the ground index, slice-local buffers and water-source filtering separately. | Fewer candidates, cleared bytes and rechecks. Re-time both parallel branches together after each change. |
+| 5. Reassess 2× and 3× | Repeat on a live settlement with hauling, a moving hunt, a rain-end flush, a dig and a save. Include a fresh ground-cover world and a slower target machine. | Achieved world ticks/s, p95 and p99, peak memory and ecosystem statistics. Keep the 20 Hz world, sight and reaction rules unless a separate design choice changes them. |
+
+For each experiment, alternate control and change on the same CPU group. Check a small case against a full reference, then check stock transfers, mass and energy ledgers, and comparable population and flow statistics over equal game time. Preserve ecology regardless of camera position. This review provides no basis for reducing reaction frequency or for promising 3× after any single change.
+
+## Scope and reproduction
+
+- Audited main `3551fb5daa9b9cb8d801cf8c5c78133cf5de6ea2`. Release [gpu_water_probe](../../crates/cubarium/examples/gpu_water_probe.rs#L262) in an isolated worktree through labd. Ryzen 9 9950X3D, 12 threads reserved on one L3 group, 10 simulation threads, RTX 5090, overlap enabled, four water substeps, water every tick, slow water every 20. The desktop is shared. No hardware performance counters were collected.
+- Copied fixture `/build/scratch/GROWN-104/day12-midday`, seed `4009029148522639350`, tick 146401, noon, 0.125 m voxels, planned tropical jungle. World, flora and fauna schemas 30, 49 and 104. The SHA-256 of the checksum manifest was `de292831ca308b54a08cfb518a2307b9c45161c90df897e70e4bee9b0dc71f33`. Both jobs verified the copied files before and after. Loading applies current replacements for retired defaults. The probe opens the closed outlet and enables water sleep if necessary.
+- Initial population from save metadata was 257,575 plants including 57,795 glowcaps, and 1,019 animal entries including 56 anchored insect colonies, 11 bellwings, zero player colonists and zero Veilhounds. These observations do not price an active colony, a large pack, a swarm, CPU-only water or a full seasonal cycle.
+- Lab job `1212-100720-sim-audit-3551-24dd` ran dry 40, dry 120, steady rain 40, detailed dry 40, dry 40. Per fresh process, use a copy of the save with probe arguments `backend=gpu threads=10 warm_ticks=120 ticks=600 window=200 rain=dry set=flora.step_every=N set=flora.plant_slices=N`. Set N to the period. Use `rain=steady` for the shower and `fine=1 per_tick=1` for detailed records. Job `1212-101514-sim-audit-clocks-5cfc` ran dry 120 then dry 40, both detailed with `ticks=1200`. Caps were four and three minutes of GPU time. Actual timing phases took about 3 min and 1 min 38 s. Layout check `1212-101100-sim-audit-row-bytes-2784` measured inline Rust sizes on this build.
+- All 5,400 measured steps used GPU water. Absolute reported water residual stayed below 0.0000001 m³ at the 200-tick boundaries. Detailed percentiles use nearest rank, with mean and median computed from timed step records. These short trials address performance and leave long-term ecological outcomes open.
