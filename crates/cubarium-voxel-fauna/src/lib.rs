@@ -9101,6 +9101,9 @@ impl Fauna {
         let core = self.core_mut();
         core.pack_routes.clear();
         core.maps.water = Default::default();
+        // A new walking clearance can change a route to the bank even
+        // when terrain, water and the animal's drinking reach are unchanged.
+        core.maps.drinking = Default::default();
         core.route_l0 = None;
         core.pack_paths.clear();
         core.den_paths.clear();

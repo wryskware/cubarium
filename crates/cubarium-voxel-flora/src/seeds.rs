@@ -751,6 +751,7 @@ impl PendingBirths {
         #[cfg(feature = "profile")]
         let _insert = cubarium_voxel::profile::spot::start("germ.insert");
         let Flora { config, stands, ledger, spread_edits: edits, .. } = flora;
+        let dirty_before = edits.as_ref().map_or(0, |e| e.dirty.len());
         let born = std::mem::take(&mut self.born);
         let gone = &mut self.gone;
         if !gone.is_empty() {
@@ -795,6 +796,12 @@ impl PendingBirths {
             cubarium_voxel::voxel_spot!("germ.repair", {
                 let mut xs: Vec<u32> = sites.iter().map(|s| s.x).collect();
                 c.repair(stands, &mut xs);
+                // A removed cover and its replacement share a site. These
+                // slabs are current, so the next slice can skip the much
+                // wider ranges between surviving neighbours of each cover.
+                if let Some(e) = edits {
+                    e.dirty.truncate(dirty_before);
+                }
                 #[cfg(feature = "profile")]
                 count("germ.repair.slabs", xs.len() as u64);
             });
@@ -833,16 +840,18 @@ fn seed_bank_at_with(
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
-    for site in due_sites {
+    due_sites.retain(|&site| {
         if let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) {
             if banked(&ground[gi]) {
                 due.push(gi);
-            } else {
-                ground[gi].sprouting = None;
-                ground[gi].sprouting_fungus = None;
+                return true;
             }
+            ground[gi].sprouting = None;
+            ground[gi].sprouting_fungus = None;
         }
-    }
+        false
+    });
+    let ground_len = ground.len();
 
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.germinate");
     if !pending.born.is_empty() && (flush || pending.visible_to(flora, &view, &due, daylight, cols.as_deref())) {
@@ -887,6 +896,14 @@ fn seed_bank_at_with(
     }
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.age");
     let Flora { config, ground, ledger, .. } = flora;
+    // A falling cover can add ground along its log. The sites already drawn
+    // still own the ageing, vine checks and next turn, even if their rows moved.
+    if ground.len() != ground_len {
+        for (gi, site) in due.iter_mut().zip(due_sites) {
+            *gi = ground.binary_search_by_key(&site, |g| g.site)
+                .expect("germination adds ground without removing a due site");
+        }
+    }
     for &gi in &due {
         let was = ground_read(&ground[gi]);
         age_bank(
