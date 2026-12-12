@@ -3182,6 +3182,8 @@ impl Shared {
                 let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),
                     "fine_plant_rows_made":c.fine.map(|f| f.plant_rows_made),"fine_plant_rows_sent":c.fine.map(|f| f.plant_rows_sent),
                     "fine_plant_writes":c.fine.map(|f| f.plant_writes),
+                    "fine_plant_growth":c.fine.map(|f| f.plant_growth),"fine_plant_glow":c.fine.map(|f| f.plant_glow),
+                    "fine_plant_handover":c.fine.map(|f| f.plant_handover),
                     "fine_upload_bytes":fine.map(|f| f.upload_bytes),
                     // FINE-DIRS: every face of the drawn entries' levels (before the cull by direction), the
                     // multi-draws' indirect records, and the sun map's faces (submitted, and whole).

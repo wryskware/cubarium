@@ -6,7 +6,7 @@
 //! the entry cap), then the levels. Addresses are in 16-byte words, as read by
 //! `fineCameraEntry`. Changing the camera never moves or rewrites a level.
 
-use super::{Cands, CoverLook, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FxHashMap, FxHashSet,
+use super::{Cands, CoverLook, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FxHashMap,
     Gpu, GridDirty, MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
     max_entries, storage};
 
@@ -130,6 +130,9 @@ pub(super) struct EntryRows {
     // in the camera's lap list can move), unchanged model and shared settings.
     slots: FxHashMap<(u64, u8), usize>,
     owners: Vec<(FineInstance, (i32, i32))>,
+    // Cover models change on most frames. Check only a reused plant's own
+    // model instead of searching all the owners on each of those updates.
+    changed_models: Vec<bool>,
     settings: Option<((f32, f32), bool, bool, PlantTiming)>,
     taken: Vec<bool>,
     dirty: Vec<usize>,
@@ -142,15 +145,18 @@ impl EntryRows {
         self.rows.clear();
         self.slots.clear();
         self.owners.clear();
+        self.changed_models.clear();
         self.len = 0;
     }
 
     pub(super) fn invalidate_models(&mut self, dirty: &GridDirty) {
         if dirty.all {
             self.slots.clear();
-        } else if !dirty.models.is_empty() && !self.slots.is_empty() {
-            let changed: FxHashSet<_> = dirty.models.iter().copied().collect();
-            self.slots.retain(|_, at| !changed.contains(&self.owners[*at].0.model));
+        } else if !self.slots.is_empty() {
+            for &model in &dirty.models {
+                if model >= self.changed_models.len() { self.changed_models.resize(model + 1, false); }
+                self.changed_models[model] = true;
+            }
         }
     }
 
@@ -172,6 +178,9 @@ impl EntryRows {
                 settled += 1;
                 self.slots.get(&(i.key, level)).map_or(NEW, |&s| s as u32)
             } else {
+                if morph.count != 1 { cpu.plant_growth += 1; }
+                else if morph.glow != 1.0 { cpu.plant_glow += 1; }
+                else { cpu.plant_handover += 1; }
                 CHANGING
             };
             list.push(CopyRef { at, local: PLANT | local as u32, shift: span });
@@ -213,7 +222,9 @@ impl EntryRows {
                 copy.at as usize
             };
             self.slots.insert((i.key, level), at);
-            if copy.at != NEW && self.owners[at].1 == lap && self.owners[at].0 == *i {
+            if copy.at != NEW && !self.changed_models.get(i.model).copied().unwrap_or(false)
+                && self.owners[at].1 == lap && self.owners[at].0 == *i
+            {
                 continue;
             }
             copy.at = at as u32;
@@ -225,6 +236,7 @@ impl EntryRows {
             self.rows[at] = keyed.entry_at(c, look);
             self.dirty.push(at);
         }
+        self.changed_models.clear();
         cpu.plant_rows_made = (self.dirty.len() + self.plants - settled) as u32;
     }
 
