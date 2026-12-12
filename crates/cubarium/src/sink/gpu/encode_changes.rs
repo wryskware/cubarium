@@ -113,11 +113,58 @@ pub(super) struct Track {
     fine: Vec<u32>,
     pub(super) fine_ids: Vec<u64>,
     /// Last published draw rows, evicted on upsert or slot release.
-    pub(super) fine_rows: FxHashMap<u64, super::super::PlantSlot>,
+    pub(super) fine_rows: FineRows,
     /// Fades due, soonest first (entries a later record replaced are skipped when popped).
     due: BinaryHeap<Reverse<Due>>,
     /// Stands with no model that draw nothing ([`Encoded::unmodelled`]).
     pub(super) unmodelled: FxHashSet<u64>,
+}
+
+/// Store the large draw records together. Only their positions need random
+/// lookups by stand identity. Swapping a row on eviction is safe because
+/// publication follows `fine_ids`, independent of cache order.
+#[derive(Default)]
+pub(super) struct FineRows {
+    positions: FxHashMap<u64, usize>,
+    rows: Vec<super::super::PlantSlot>,
+}
+
+impl FineRows {
+    pub(super) fn clear(&mut self) {
+        self.positions.clear();
+        self.rows.clear();
+    }
+
+    pub(super) fn reserve(&mut self, n: usize) {
+        let extra = n.saturating_sub(self.rows.len());
+        self.positions.reserve(extra);
+        self.rows.reserve(extra);
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(super) fn remove(&mut self, id: &u64) {
+        let Some(i) = self.positions.remove(id) else { return };
+        self.rows.swap_remove(i);
+        if let Some(row) = self.rows.get(i) {
+            self.positions.insert(row.stand, i);
+        }
+    }
+
+    pub(super) fn get(&self, id: &u64) -> Option<&super::super::PlantSlot> {
+        self.positions.get(id).map(|&i| &self.rows[i])
+    }
+
+    pub(super) fn insert(&mut self, row: super::super::PlantSlot) {
+        self.positions.insert(row.stand, self.rows.len());
+        self.rows.push(row);
+    }
 }
 
 /// The four sites beside `site` at its height (`x` round the ring, `z` within the world).

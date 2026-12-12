@@ -1301,15 +1301,19 @@ impl Encoder {
     /// between packets, even when a splice moves it to a different list position.
     pub(super) fn published_plants(&mut self) -> Vec<super::PlantSlot> {
         let mut rows = std::mem::take(&mut self.track.fine_rows);
+        let cached = rows.len();
+        rows.reserve(self.track.fine_ids.len());
         let mut out = Vec::with_capacity(self.track.fine_ids.len());
         for &id in &self.track.fine_ids {
             if let Some(row) = rows.get(&id) {
                 out.push(*row);
             } else if let Some(row) = self.fine_plant(id) {
-                rows.insert(id, row);
+                rows.insert(row);
                 out.push(row);
             }
         }
+        crate::sink::gpu::pack_timer::count!("#fine rows made", rows.len() - cached);
+        crate::sink::gpu::pack_timer::count!("#fine rows sent", out.len());
         self.track.fine_rows = rows;
         out
     }
