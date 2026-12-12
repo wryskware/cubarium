@@ -811,6 +811,8 @@ fn germinate(
     mut ahead: Option<&mut Ahead>,
 ) {
     use crate::columns::find as find_in;
+    #[cfg(feature = "profile")]
+    use cubarium_voxel::profile::spot::count;
     cubarium_voxel::voxel_seq!(gmsp, "germ.draw");
     let traced = trace.as_ref().map(|t| t.species);
     // (site, winner, the ground cover it comes up through, whether that cover is the
@@ -1027,8 +1029,15 @@ fn germinate(
         if let Ok(si) = held
             && !recruit
         {
-            let cover = stands.remove(si);
-            crate::spread::removed(edits, stands, &[si]);
+            let cover = cubarium_voxel::voxel_spot!("germ.compact", { stands.remove(si) });
+            #[cfg(feature = "profile")]
+            {
+                count("germ.compact.rows", (stands.len() - si) as u64);
+                if let Some(e) = edits.as_ref() {
+                    count("germ.remap.refs", e.mine.len() as u64);
+                }
+            }
+            cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::removed(edits, stands, &[si]) });
             touched.push(cover.site);
             if let Some(a) = ahead.as_deref_mut() {
                 a.stands_moved(cover.site);
@@ -1070,14 +1079,35 @@ fn germinate(
         ledger.seeds_germinated[species.index()] += 1;
     }
     cubarium_voxel::voxel_seq_next!(gmsp, "germ.insert");
+    if born.is_empty() {
+        return;
+    }
     let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
-    let at = crate::step::insert_sorted_at(config, stands, born);
-    crate::spread::inserted(edits, stands, &at);
+    let at = cubarium_voxel::voxel_spot!(if born.len() == 1 { "germ.single" } else { "germ.merge" }, {
+        crate::step::insert_sorted_at(config, stands, born)
+    });
+    #[cfg(feature = "profile")]
+    {
+        // The backward merge moves each old row from the first insertion to the end once.
+        let rows = stands.len() - at.len() - at[0];
+        count(if at.len() == 1 { "germ.single.rows" } else { "germ.merge.rows" }, rows as u64);
+        count("germ.newborns", at.len() as u64);
+        if let Some(e) = edits.as_ref() {
+            count("germ.remap.refs", e.mine.len() as u64);
+        }
+    }
+    cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::inserted(edits, stands, &at) });
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    crate::step::settle_places_at(config, stands, ledger, &sites, edits);
+    cubarium_voxel::voxel_spot!("germ.settle", {
+        crate::step::settle_places_at(config, stands, ledger, &sites, edits)
+    });
     if let Some(c) = cols {
-        let mut xs: Vec<u32> = touched.iter().map(|s| s.x).collect();
-        c.repair(stands, &mut xs);
+        cubarium_voxel::voxel_spot!("germ.repair", {
+            let mut xs: Vec<u32> = touched.iter().map(|s| s.x).collect();
+            c.repair(stands, &mut xs);
+            #[cfg(feature = "profile")]
+            count("germ.repair.slabs", xs.len() as u64);
+        });
     }
 }
 
