@@ -376,6 +376,27 @@ fn layer(mut v: Vec<Ground>) -> Vec<Ground> {
     v
 }
 
+/// The spare saw both sites. The previous post lost the first, then the first
+/// returned and the second left. The two runs must insert and remove at the
+/// same index in the shared keys, but only remove from the spare.
+#[test]
+fn a_returning_site_and_a_departure_share_a_key_slot_across_ground_runs() {
+    let flora = Flora::new(FloraConfig::default());
+    let split = super::super::super::GROUND_RUN as u32;
+    let mut spare: Vec<_> = (0..=split).map(|i| ground(i, 1.0)).collect();
+    let mut keys: Vec<_> = (0..=split).filter(|&i| i != split - 1).map(site).collect();
+    let live: Vec<_> = (0..split).map(|i| ground(i, 2.0)).collect();
+    let listed: Vec<_> = (0..=split).map(site).collect();
+    let touched = cubarium_voxel_flora::TouchedSince {
+        stands: std::borrow::Cow::Borrowed(&[]), ground: &listed, faces: &[], splices: None,
+        ground_all: false, sight_stands: std::borrow::Cow::Borrowed(&[]), sight_ground: &[], sight_splices: None,
+    };
+    let view = FloraView { ground: &live, ..flora.view() };
+    copy_ground_sites(&mut spare, view, Some(&touched), Some(&mut keys));
+    assert_eq!(spare, live);
+    assert!(keys.iter().copied().eq((0..split).map(site)));
+}
+
 /// One case: the copy before (`was`), the live layer, the list; `promise`: the copy differs
 /// from the live layer only on listed sites, so the result must also be the live layer.
 struct Case {
