@@ -3885,13 +3885,13 @@ impl RenderCore {
             .then(|| layer_b::FigureTiles::new(size));
         let mut window = raster.as_ref().and_then(|r| r.window);
         if look.life && let Some(f) = &mut self.fine {
-            let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
+            let life_draw = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life());
             // RESOLVE-LEVELS: levels are picked for the output picture (`levels_by_render_px`
             // keeps the old pick on the render target, for the bench alone).
             let lod_size = if self.levels_by_render_px { size } else { output_size };
             let centred = temporal.as_ref().map_or(*view, |t| *t.1);
             f.cover_far_px = look.meadow.cover_far_px;
-            let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_tips, raster.as_ref(),
+            let frame = f.prepare(gpu, renderer, view, &centred, size, lod_size, life_draw, raster.as_ref(),
                 tiles.as_mut().filter(|_| super::mesh_core::geometry_vine_bounds()))?;
             window = frame.sun_window().or(window);
             self.life.fine = Some(frame);

@@ -275,8 +275,7 @@ impl Audit {
         gpu.queue
             .write_buffer(&draw.out.cells, 0, bytemuck::cast_slice(&bytes));
         let tips: Vec<_> = plants.iter().map(|p| p.tip).collect();
-        gpu.queue
-            .write_buffer(&draw.slots, 0, bytemuck::cast_slice(&tips));
+        draw.write_tips(gpu, &tips);
         self.core.set_life_draw(Some(draw.clone()));
         draw
     }
@@ -1183,7 +1182,7 @@ fn a_swaying_crown_reveals_clean_sky_between_its_extrema_on_a_stopped_camera() {
         audit.rig.shot(&mut audit.core, &view, look);
     }
     let old = audit.rig.shot(&mut audit.core, &view, look);
-    audit.rig.gpu.queue.write_buffer(&draw.slots, 0, bytemuck::bytes_of(&1.5f32));
+    draw.write_tips(&audit.rig.gpu, &[1.5]);
     audit.rig.run_clock(17);
     let got = audit.rig.shot(&mut audit.core, &view, look);
     let sample = super::super::temporal::shift(view, PIC, audit.core.temporal.as_ref().unwrap().jitter);
