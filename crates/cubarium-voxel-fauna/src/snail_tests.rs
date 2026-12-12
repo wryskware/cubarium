@@ -150,6 +150,28 @@ fn nearby_water_on_support_faces_matches_the_voxel_sphere() {
     }
 }
 
+#[test]
+fn shoreline_reach_counts_water_above_the_support_across_word_and_world_edges() {
+    use crate::body::water_within;
+    // Search across both word boundaries, within a word and at the ceiling.
+    // Use just one wet face so a lower ledge cannot satisfy the high probe.
+    for y in [126, 127, 128, 132, 253, 258] {
+        let mut world = World::empty(VoxelConfig {
+            width: 8, height: 260, depth: 8, voxel_m: V,
+            topology: cubarium_voxel::Topology::Torus, ..VoxelConfig::default()
+        });
+        let volume_m3 = 0.75 * world.config().voxel_volume();
+        world.apply(WorldCommand::SetMaterial { x: 7, y, z: 7, material: Material::Rock });
+        world.apply(WorldCommand::AddWater { x: 7, y: y + 1, z: 7, volume_m3 });
+        let view = world.view();
+        assert!(view.wet_solid_masks().is_some());
+        assert!(water_within(&view, 0, y, 0, 2.0 * V), "wet diagonal at {y}");
+        assert!(!water_within(&view, 0, y, 0, V), "too far at {y}");
+        assert!(water_within(&view, 7, y - 2, 7, 2.0 * V), "upper edge at {y}");
+        assert!(!water_within(&view, 3, y, 3, 2.0 * V), "dry patch at {y}");
+    }
+}
+
 fn site(x: u32, z: u32) -> Site {
     Site { x, y: 2, z }
 }
