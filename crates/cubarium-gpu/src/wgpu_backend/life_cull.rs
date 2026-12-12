@@ -122,7 +122,8 @@ impl HiddenPlant {
 /// NEAREST-COPY: **the words the cull and the plant pass read `hidden` (ascending by slot) as**:
 /// the slots, then each one's x, then each one's z (f32 bits; an x of all ones: every lap).
 pub fn hidden_words(hidden: &[HiddenPlant]) -> Vec<u32> {
-    let mut words: Vec<u32> = hidden.iter().map(|h| h.slot).collect();
+    let mut words = Vec::with_capacity(hidden.len() * 3);
+    words.extend(hidden.iter().map(|h| h.slot));
     words.extend(hidden.iter().map(|h| h.at.map_or(u32::MAX, |a| a[0].to_bits())));
     words.extend(hidden.iter().map(|h| h.at.map_or(0, |a| a[1].to_bits())));
     words
