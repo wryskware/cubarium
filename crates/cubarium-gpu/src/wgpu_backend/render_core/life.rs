@@ -2095,8 +2095,6 @@ impl Life {
             mark(encoder, 5);
         } else {
             mark(encoder, 4);
-            // FINE-PLANTS-6: no jobs listed, so the shade reads every pixel's first job as none.
-            gpu.queue.write_buffer(&jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
             mark(encoder, 5);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2120,7 +2118,11 @@ impl Life {
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, &self.cam_group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(push));
+        // The composite has no draw or lap of its own. Pass whether this picture
+        // has a plan here so every pixel needn't read the same atomic counter.
+        let mut shade = *push;
+        shade.k[0] = i32::from(compute_data.is_some());
+        pass.set_immediates(0, bytemuck::bytes_of(&shade));
         pass.draw(0..3, 0..1);
     }
 

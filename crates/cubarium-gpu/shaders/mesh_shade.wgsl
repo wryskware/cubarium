@@ -172,6 +172,8 @@ const MS_SKIP_FOOTPRINT = false;
 // find no room (`msJobBase` 0) shades them itself, as before.
 // The head is the job pass's indirect arguments and the count; a job is first its listed
 // pixel's index << 3 | its texel's first sample (`x`), then its colour's bits and class.
+// A listed pixel index fits in 28 bits (see msListedPixel), leaving the high bit free.
+const MS_JOB_HOLE = 0xFFFFFFFFu;
 struct MsJobHead {
     groups: atomic<u32>,
     y: atomic<u32>,
@@ -1339,14 +1341,18 @@ fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     var base = 0u;
     if (k > 0u) {
         let b = atomicAdd(&msJobs.head.count, k);
-        let grow = msDispatchGrow((b + 63u) / 64u, (b + k + 63u) / 64u);
+        let room = arrayLength(&msJobs.job);
+        let grow = msDispatchGrow((min(b, room) + 63u) / 64u, (min(b + k, room) + 63u) / 64u);
         if (grow.x > 0u) { atomicAdd(&msJobs.head.groups, grow.x); }
         if (grow.y > 0u) { atomicAdd(&msJobs.head.y, grow.y); }
-        if (b + k <= arrayLength(&msJobs.job)) {
+        if (b + k <= room) {
             for (var q = 0u; q < k; q++) {
                 msJobs.job[b + q].x = (li << 3u) | firsts[q];
             }
             base = b + 1u;
+        } else {
+            // Leave no stale jobs for the last, partially reserved pixel.
+            for (var i = b; i < room; i++) { msJobs.job[i].x = MS_JOB_HOLE; }
         }
     }
     msJobBase[li] = base;
@@ -1359,6 +1365,7 @@ fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
     let li = msListIndex(gid);
     if (li >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
     let job = msJobs.job[li].x;
+    if (job == MS_JOB_HOLE) { return; }
     let packed = refineList.px[job >> 3u];
     let p = msListedPixel(packed, rcSize().x);
     let d = msPixelRay(p);

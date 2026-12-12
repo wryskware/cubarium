@@ -572,9 +572,8 @@ struct PlantJobs {
 }
 @group(3) @binding(19) var<storage, read_write> plantJobs: PlantJobs;
 // Per pixel: its first job + 1, or 0 (no plant texel, or no room). FINE-PLANTS-6: an image,
-// so the plant shade's and jobs' storage buffers stay within the shared device's 13; a frame
-// whose shade lights every texel itself (no plan) leaves the jobs' count 0 and the shade reads
-// every pixel's as 0 (`rcPlantShade`).
+// so the plant shade's and jobs' storage buffers stay within the shared device's 13.
+// The composite reads this only when this frame had a plan (pc.k.x).
 @group(3) @binding(20) var plantJobBase: texture_storage_2d<r32uint, read_write>;
 
 @compute @workgroup_size(8, 8)
@@ -593,6 +592,12 @@ fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
                 plantJobs.job[b + u32(e)] = PlantJob(vec4(g.keys[e].x, g.texel[e], bitcast<u32>(g.depths[e]), 0u));
             }
             base = b + 1u;
+        } else {
+            // The first pixel that doesn't fit lights itself. Its partial reservation
+            // is inside the dispatch, but contains colours from a previous frame.
+            for (var i = b; i < arrayLength(&plantJobs.job); i++) {
+                plantJobs.job[i].a.x = PLANT_JOB_HOLE;
+            }
         }
     }
     textureStore(plantJobBase, vec2<i32>(gid.xy), vec4(base, 0u, 0u, 0u));
@@ -623,6 +628,7 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     let index = plantJobIndex(gid, groups);
     if (index >= min(atomicLoad(&plantJobs.head.count), arrayLength(&plantJobs.job))) { return; }
     let a = plantJobs.job[index].a;
+    if (a.x == PLANT_JOB_HOLE) { return; }
     var rgb = vec3(0.0);
     let drawn = plantTexelShade(a.x, a.y, bitcast<f32>(a.z), &rgb);
     var out = vec4(bitcast<vec3<u32>>(rgb), plantPackLight(RC_EMIT));
@@ -653,8 +659,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         plantTally(PL_N_TEXELS, u32(m));
     }
     if (m == 0) { return out; }
-    var jobs = textureLoad(plantJobBase, px).r;
-    if (jobs > atomicLoad(&plantJobs.head.count)) { jobs = 0u; }
+    var jobs = 0u;
+    if (pc.k.x != 0) { jobs = textureLoad(plantJobBase, px).r; }
     var col = vec3(0.0);
     var em = vec3(0.0);
     // GLOW-HAZE: the same light, each fine sample's times its plant's glow strength.
