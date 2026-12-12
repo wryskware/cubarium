@@ -1821,7 +1821,7 @@ fn copy_shifts(pos: [f32; 3], period: (f32, f32), wrap_z: bool, laps: &[(i32, i3
 /// as [`copy_shifts`] has it) and its place: its copy nearest `eye`, first, then any other
 /// whose distance from `eye` is within `hold` times the nearest's (`hold` 1: the nearest alone,
 /// but for a tie).
-pub fn plant_copy_band(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z: bool, hold: f32) -> Vec<((i32, i32), [f32; 3])> {
+pub fn plant_copy_band(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z: bool, hold: f32) -> impl Iterator<Item = ((i32, i32), [f32; 3])> {
     let [x0, z0] = base_shift(pos, period, wrap_z);
     let base = [pos[0] + x0, pos[2] + z0];
     let kx = ((eye[0] - base[0]) / period.0).round() as i32;
@@ -1833,13 +1833,32 @@ pub fn plant_copy_band(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z:
         dx * dx + dy * dy + dz * dz
     };
     let zs: &[i32] = if wrap_z { &[-1, 0, 1] } else { &[0] };
-    let mut near: Vec<((i32, i32), f32)> = [-1, 0, 1].iter().flat_map(|&a| zs.iter().map(move |&b| (kx + a, kz + b))).map(|l| (l, dist2(l))).collect();
-    near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-    let limit = near[0].1 * hold * hold;
-    near.into_iter()
-        .take_while(|&(_, d2)| d2 <= limit)
-        .map(|((x, z), _)| ((x, z), [base[0] + x as f32 * period.0, pos[1], base[1] + z as f32 * period.1]))
-        .collect()
+    // The full neighbourhood is three copies on a ring, nine on a torus. Keep it on
+    // the stack and sort just the copies in the band (usually one). Check the actual
+    // distances even at the seam, where rounding the lap and breaking a tie can differ.
+    let mut near = [((0, 0), 0.0); 9];
+    let mut n = 0;
+    let mut nearest = f32::INFINITY;
+    for a in [-1, 0, 1] {
+        for &b in zs {
+            let lap = (kx + a, kz + b);
+            let d2 = dist2(lap);
+            nearest = nearest.min(d2);
+            near[n] = (lap, d2);
+            n += 1;
+        }
+    }
+    let limit = nearest * hold * hold;
+    let mut kept = 0;
+    for i in 0..n {
+        if near[i].1 <= limit {
+            near[kept] = near[i];
+            kept += 1;
+        }
+    }
+    near[..kept].sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    near.into_iter().take(kept)
+        .map(move |((x, z), _)| ((x, z), [base[0] + x as f32 * period.0, pos[1], base[1] + z as f32 * period.1]))
 }
 
 /// NEAREST-COPY: **a grown plant's fine copy** (the one lap it is drawn fine on): the copy it
@@ -1847,11 +1866,9 @@ pub fn plant_copy_band(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z:
 /// copy nearest `eye` ([`plant_copy_band`]), so a plant drawn fine past half a map does not
 /// switch copies back and forth as the eye crosses the point halfway between them.
 pub fn plant_copy(pos: [f32; 3], eye: [f32; 3], period: (f32, f32), wrap_z: bool, held: Option<(i32, i32)>, hold: f32) -> (i32, i32) {
-    let band = plant_copy_band(pos, eye, period, wrap_z, hold);
-    match held {
-        Some(h) if band.iter().any(|b| b.0 == h) => h,
-        _ => band[0].0,
-    }
+    let mut band = plant_copy_band(pos, eye, period, wrap_z, hold);
+    let nearest = band.next().expect("the nearest copy is in the band").0;
+    held.filter(|&h| h == nearest || band.any(|b| b.0 == h)).unwrap_or(nearest)
 }
 
 /// FINE-MOVE: the shift of the copy of `pos` on lap `(x, z)` (one of [`copy_shifts`]'s).
@@ -3935,9 +3952,14 @@ mod tests {
         assert_eq!(plant_copy(pos, [10.5, 0.0, 60.0], period, true, None, hold), (0, 1), "a torus: z picks the copy too");
         assert_eq!(plant_copy(pos, [10.5, 0.0, 60.0], period, false, None, hold), (0, 0), "a ring: z does not");
         assert_eq!(copy(-120.0, None), (-2, 0), "two laps back round the ring");
-        let band = plant_copy_band(pos, eye(44.0), period, false, hold);
+        let band: Vec<_> = plant_copy_band(pos, eye(44.0), period, false, hold).collect();
         assert_eq!(band.iter().map(|b| b.0).collect::<Vec<_>>(), [(1, 0), (0, 0)], "the nearest first, then the one within the hold");
         assert_eq!(band[0].1, [74.5, 0.0, 10.5]);
+        // At two simultaneous seams, all four corners are exactly equidistant.
+        let corner = [42.5, 0.0, 42.5];
+        let ties: Vec<_> = plant_copy_band(pos, corner, period, true, 1.0).map(|b| b.0).collect();
+        assert_eq!(ties, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+        assert_eq!(plant_copy(pos, corner, period, true, Some((1, 0)), 1.0), (1, 0));
     }
 
     /// FINE-PREP: a view made again with its numbers moved in their last bits is the same view;

@@ -147,8 +147,6 @@ pub(super) struct FeedWorld {
     /// Slots holding a record (a whole instance list clears them), and each one's stand: the
     /// slot table picks name stands by (RF-SWITCH 3), as of the versions applied.
     live: FxHashMap<u32, u64>,
-    /// Its reverse: each live stand's slot (the fine pass names a plant's tips by it).
-    by_stand: FxHashMap<u64, u32>,
     /// RF-SWITCH 3: the mark emitters and vine fades of the versions applied, evaluated on
     /// the frame clock each frame into the glow's sources and the emitter table.
     mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
@@ -316,7 +314,6 @@ impl FeedWorld {
             pending: VecDeque::new(),
             load: None,
             live: FxHashMap::default(),
-            by_stand: FxHashMap::default(),
             mark_glow: None,
             glow_from: None,
             animal_emitters: Default::default(),
@@ -405,10 +402,10 @@ impl FeedWorld {
         self.live.get(&slot).copied()
     }
 
-    /// **A stand's slot** in the versions applied: what the plant pass's per-slot planes (the
-    /// tips the fine pass reads) index it by.
+    /// Reverse lookup for slot checks. The fine pass gets the slot on the fed record.
+    #[cfg(test)]
     pub(super) fn slot_of_stand(&self, stand: u64) -> Option<u32> {
-        self.by_stand.get(&stand).copied()
+        self.live.iter().find_map(|(&slot, &id)| (id == stand).then_some(slot))
     }
 
     /// The row a colour key draws (tests).
@@ -647,27 +644,15 @@ impl FeedWorld {
                 let mut all: Vec<u32> = self.live.drain().map(|(slot, _)| slot).collect();
                 all.sort_unstable();
                 self.life.remove(&all);
-                self.by_stand.clear();
             }
             self.life.colour_rows(&v.rows);
             self.life.upsert(&v.upserts);
             for r in &v.upserts {
-                let stand = r.stand_id();
-                if let Some(old) = self.live.insert(r.slot, stand)
-                    && old != stand
-                    && self.by_stand.get(&old) == Some(&r.slot)
-                {
-                    self.by_stand.remove(&old);
-                }
-                self.by_stand.insert(stand, r.slot);
+                self.live.insert(r.slot, r.stand_id());
             }
             self.life.remove(&v.removes);
             for s in &v.removes {
-                if let Some(stand) = self.live.remove(s)
-                    && self.by_stand.get(&stand) == Some(s)
-                {
-                    self.by_stand.remove(&stand);
-                }
+                self.live.remove(s);
             }
             self.terrain.merge(v.boxes);
             if v.glow.is_some() {
