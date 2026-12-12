@@ -3059,7 +3059,6 @@ impl FinePass {
         // laps in view, levels and candidates, into its run's lists; the walk below takes them
         // in the draw order, and every other instance as before.
         let (focal, depth_scale) = meadow_projection_of(view, lod_size);
-        let mut meadow_projection = Some((focal, depth_scale));
         let mut chunks = std::mem::take(&mut self.cover_chunks);
         // Skip the no-op cover records for every instance before the meadow.
         let start = cover_start(&order, grid.first, room);
@@ -3077,9 +3076,7 @@ impl FinePass {
                 view,
                 size,
                 lod_size,
-                laps: &laps,
-                period: (wf, d as f32),
-                wrap_z: p.wrap_z,
+                shifts: &lap_shifts,
                 target_px: look.target_px,
                 eye,
                 focal,
@@ -3115,11 +3112,11 @@ impl FinePass {
                 crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
             })
         };
-        let mut cursor = (0usize, 0usize, 0usize);
+        let mut cursor = (0usize, 0usize);
         for (at, &index) in order.iter().enumerate() {
             let out = if let Some(offset) = at.checked_sub(start) {
                 let j = offset % cover::CHUNK;
-                if j == 0 { cursor = (0, 0, 0); }
+                if j == 0 { cursor = (0, 0); }
                 let out = chunks[offset / cover::CHUNK].out[j];
                 cpu.cover_walked += u32::from(!matches!(out, cover::CoverOut::General));
                 out
@@ -3141,10 +3138,10 @@ impl FinePass {
                     }
                     continue;
                 }
-                cover::CoverOut::Drawn { cands, spheres, needs: needs_end, bands, pick } => {
+                cover::CoverOut::Drawn { cands, spheres, bands, pick } => {
                     let chunk = &chunks[(at - start) / cover::CHUNK];
-                    let (c0, s0, n0) = cursor;
-                    cursor = (cands as usize, spheres as usize, needs_end as usize);
+                    let (c0, s0) = cursor;
+                    cursor = (cands as usize, spheres as usize);
                     if figs.len() >= room {
                         stats.dropped += 1;
                         continue;
@@ -3158,7 +3155,7 @@ impl FinePass {
                         if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                     }
                     if let Some(mask) = tiles.as_deref_mut() {
-                        for &n in &chunk.needs[n0..needs_end as usize] {
+                        for &n in &chunk.needs[s0..spheres as usize] {
                             mask.add(n);
                             needs.push(n);
                         }
@@ -3621,7 +3618,6 @@ impl FinePass {
                     let p = [centre[0]+dx, centre[1], centre[2]+dz];
                     let depth = transform(&view.view_proj, p, 1.0)[3];
                     // For either an orthographic or perspective view px * clip.w is constant.
-                    let (focal, depth_scale) = *meadow_projection.get_or_insert_with(|| meadow_projection_of(view, lod_size));
                     let span = r * depth_scale;
                     let min_px = focal / (depth + span).max(1e-5);
                     let max_px = focal / (depth - span).max(1e-5);
@@ -3705,7 +3701,7 @@ impl FinePass {
                 laps: &laps,
                 period: (wf, d as f32),
                 wrap_z: p.wrap_z,
-                focal: meadow_projection.map_or(0.0, |m| m.0),
+                focal,
                 debug: self.debug_levels,
                 cover_far_px: self.cover_far_px,
                 timing,
@@ -4473,6 +4469,43 @@ mod tests {
     }
 
     #[test]
+    fn cover_walk_keeps_lap_order_and_picks_the_nearer_copy() {
+        let pos = [8., 3., 2.];
+        let size = (640, 360);
+        let view = CoreCamera::perspective(pos, 0., 0., 60., 40.).view(size);
+        let (focal, depth_scale) = meadow_projection_of(&view, size);
+        let models = [brick_model(6, 0.25)];
+        let m = &models[0];
+        let gpu_models = [ModelGpu {
+            levels: level_table(m, 0), bounds: Some(m.levels.iter().map(super::super::vine_bounds::ModelBounds::fine).collect()),
+            palette: 0, face_at: 0, face_room: 0, palette_room: 0,
+        }];
+        let instances = [FineInstance { key: 7, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false } }];
+        let history = [(7, InstanceHistory { swap: Some(ModelSwap::new(0)), ..Default::default() })].into_iter().collect();
+        let mut grid = MeadowGrid::default();
+        grid.refresh(&instances, &models, (16., 16.), 8., &mut GridDirty::default());
+        // Visit the farther copy first. The middle copy would also be
+        // visible, but its tile was omitted from this test's mask.
+        let walk = cover::CoverWalk {
+            instances: &instances, models: &models, gpu_models: &gpu_models, grid: &grid, history: &history,
+            tile_seen: &[0b101], tiles: true, view: &view, size, lod_size: size,
+            shifts: &[(0., 32.), (0., 16.), (0., 0.)], target_px: 2., eye: view.eye,
+            focal, depth_scale, side: view_side(&view), needs: true, on: true, cover_far_px: 0.,
+        };
+        let mut chunk = cover::CoverChunk::default();
+        walk.run(&[0], &mut chunk);
+        let cover::CoverOut::Drawn { spheres: 2, pick, .. } = chunk.out[0] else { panic!("two copies in view") };
+        assert_eq!(pick.px, px_per_voxel(&view, size, pos));
+        assert_eq!(chunk.cands.first().unwrap().lap, 0);
+        assert_eq!(chunk.cands.last().unwrap().lap, 2);
+        assert_eq!(chunk.needs.len(), 2);
+        for (i, z) in [34., 2.].into_iter().enumerate() {
+            assert_eq!(chunk.spheres[i].0[2], z + m.centre[2]);
+            assert_eq!(chunk.spheres[i].1, m.radius + 1.5 * m.levels[0].size);
+        }
+    }
+
+    #[test]
     fn only_remade_base_lap_patches_reach_the_resident_table() {
         let models = [brick_model(4, 0.25), brick_model(6, 0.5)];
         let brick = |key, model, x| FineInstance {
@@ -4812,9 +4845,7 @@ mod tests {
                 view: &view,
                 size,
                 lod_size: size,
-                laps: &[(0, 0)],
-                period: (4096.0, 4096.0),
-                wrap_z: false,
+                shifts: &[(0.0, 0.0)],
                 target_px: 2.0,
                 eye: view.eye,
                 focal,
