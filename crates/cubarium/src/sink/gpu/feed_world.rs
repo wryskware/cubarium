@@ -33,6 +33,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
@@ -125,6 +126,32 @@ pub(super) struct FeedFrame {
     pub skipped: bool,
 }
 
+/// Holding the immutable inputs keeps their addresses unique. With the same frame
+/// clock, the mark ramps, vine fades and animal emitters give the same source lists.
+struct GlowFrom {
+    marks: Arc<super::encode::MarkGlow>,
+    animals: Arc<[([u32; 3], [f32; 3])]>,
+    clock: u64,
+    /// The published plant revision and candle gains in the renderer's glow texture.
+    /// An unlit frame may have updated the lists without writing that texture.
+    volume: Option<(u64, Vec<f32>)>,
+}
+
+impl GlowFrom {
+    fn same_sources(&self, marks: &Arc<super::encode::MarkGlow>, animals: &Arc<[([u32; 3], [f32; 3])]>, now: f64) -> bool {
+        self.clock == now.to_bits() && Arc::ptr_eq(&self.marks, marks) && Arc::ptr_eq(&self.animals, animals)
+    }
+
+    /// Once the sources match, a new world version can still change terrain or
+    /// the clock epoch. A delayed plant publication or changed claim can arrive
+    /// without a new version, even when the clock stands still.
+    fn same_volume(&self, applied: usize, pages: usize, revision: u64, gains: &[f32]) -> bool {
+        applied == 0 && pages == 0 && self.volume.as_ref().is_some_and(|(plants, old)| {
+            *plants == revision && old == gains
+        })
+    }
+}
+
 /// **The presenter's GPU world.** See the module header.
 pub(super) struct FeedWorld {
     world: WorldFeed,
@@ -151,12 +178,7 @@ pub(super) struct FeedWorld {
     /// the frame clock each frame into the glow's sources and the emitter table.
     mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
     pub(super) animal_emitters: std::sync::Arc<[([u32; 3], [f32; 3])]>,
-    /// PIC-SHAPES: what the life feed's mark emitters and vine fades were last made from: the
-    /// version's glow, the animals' emitters (both held, so neither address is reused while
-    /// compared) and the frame clock's bits. The same three make the same lists
-    /// ([`super::encode::MarkGlow::at`] is a function of its glow and the clock), so they are
-    /// kept rather than made again (a paused world's frames: the clock stands still).
-    glow_from: Option<(std::sync::Arc<super::encode::MarkGlow>, std::sync::Arc<[([u32; 3], [f32; 3])]>, u64)>,
+    glow_from: Option<GlowFrom>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -342,6 +364,7 @@ impl FeedWorld {
     /// the feed's planes, and the volume, roof and sky are made again from the lanes as a load
     /// makes them (no lanes to send). Versions not applied stay staged.
     pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer) -> Result<()> {
+        self.glow_from = None;
         renderer.take_feed_planes(gpu, roof_storage_ok(gpu), self.sky.is_some())?;
         renderer.take_feed_life(gpu)?;
         renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
@@ -749,6 +772,9 @@ impl FeedWorld {
         };
         let mut expand_ms = 0.0;
         let mut glow_at_ms = 0.0;
+        let mut glow_reused = false;
+        // A partial load or failed recording must leave no reusable texture.
+        let mut glow_from = self.glow_from.take();
         self.shapes_ms = 0.0;
         let recorded = (|| -> Result<()> {
             mark(&mut encoder);
@@ -787,6 +813,7 @@ impl FeedWorld {
             // Publish the front revision’s canopy and cell bytes before its light pages.
             if planes.life && lit {
                 if std::mem::take(&mut self.terrain_moved) {
+                    glow_from = None;
                     self.life.record_glow_terrain(gpu, &mut encoder, self.world.terrain(), self.solid)?;
                 }
                 let canopy = self.life.record_canopy(gpu, &mut encoder, clock, None)?;
@@ -797,7 +824,7 @@ impl FeedWorld {
             }
             mark(&mut encoder);
             self.life.record_plant_bytes(gpu, &mut encoder)?;
-            self.occupancy.record(gpu, &mut encoder, &self.life, self.world.marks())?;
+            let pages = self.occupancy.record(gpu, &mut encoder, &self.life, self.world.marks())?;
             self.life.set_glow_occupancy(self.occupancy.view());
             renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
             let volume = renderer.volume_texture();
@@ -863,21 +890,24 @@ impl FeedWorld {
             // The glow, the emitter table and what the plant pass draws, on the frame clock.
             if planes.life {
                 let gains = renderer.emit_gains();
+                let revision = self.life.published_revision();
                 if let Some(g) = &self.mark_glow {
-                    let same = self.glow_from.as_ref().is_some_and(|(glow, animals, clock)| {
-                        std::sync::Arc::ptr_eq(glow, g) && std::sync::Arc::ptr_eq(animals, &self.animal_emitters) && *clock == now.to_bits()
-                    });
-                    if !same {
+                    if let Some(last) = &glow_from && last.same_sources(g, &self.animal_emitters, now) {
+                        glow_reused = lit && last.same_volume(out.applied, pages, revision, &gains);
+                    } else {
                         let at = std::time::Instant::now();
                         let (mut sources, cells) = g.at(now);
                         sources.extend_from_slice(&self.animal_emitters);
                         self.life.mark_emitters(&sources);
                         self.life.vine_fades(&cells);
-                        self.glow_from = Some((g.clone(), self.animal_emitters.clone(), now.to_bits()));
+                        glow_from = Some(GlowFrom {
+                            marks: g.clone(), animals: self.animal_emitters.clone(),
+                            clock: now.to_bits(), volume: None,
+                        });
                         glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
                     }
                 }
-                if lit {
+                if lit && !glow_reused {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
                     copy_plane(&mut encoder, &glow, renderer.glow_texture(), renderer.params().glow_extent(), 4);
                 }
@@ -892,6 +922,10 @@ impl FeedWorld {
                     }
                     self.draw = Some(draw);
                 }
+                if let Some(last) = &mut glow_from {
+                    last.volume = lit.then_some((revision, gains));
+                }
+                self.glow_from = glow_from;
             }
             Ok(())
         })();
@@ -920,7 +954,7 @@ impl FeedWorld {
             eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_cpu","wall_s":wall_s,"wait_ms":waited_ms,"laps":laps,
                 "recorded_ms":recorded_ms,"ms":began.elapsed().as_secs_f64() * 1e3,"parts":parts,
                 "finish_ms":finish_ms,"shapes_ms":self.shapes_ms,"shapes":self.shapes.len(),"shape_words":self.shapes.words_len(),
-                "glow_at_ms":glow_at_ms,"applied":out.applied,"tick":self.shown_tick,
+                "glow_at_ms":glow_at_ms,"glow_reused":glow_reused,"applied":out.applied,"tick":self.shown_tick,
                 "changing":self.life.changing(),"staging":self.life.staging_revision()}));
         }
         self.ring = Some(ring);
@@ -1115,6 +1149,29 @@ fn revision_main(inner: &WorkerInner, gpu: &Gpu, budget_ms: f64) {
 fn cpu_meter_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
+}
+
+#[test]
+fn paused_glow_reuse_requires_the_same_sources_and_published_light() {
+    let marks = Arc::new(super::encode::MarkGlow::default());
+    let animals: Arc<[_]> = Arc::from([([3, 2, 1], [0.5, 0.5, 0.0])]);
+    let now = 10.0_f64;
+    let gains = [1.0, 0.75_f32];
+    let mut last = GlowFrom {
+        marks: marks.clone(), animals: animals.clone(), clock: now.to_bits(),
+        volume: Some((7, gains.to_vec())),
+    };
+    assert!(last.same_sources(&marks, &animals, now));
+    assert!(last.same_volume(0, 0, 7, &gains));
+    assert!(!last.same_sources(&marks, &animals, now.next_up()), "ramps use the full clock");
+    assert!(!last.same_sources(&marks, &Arc::default(), now), "an animal disappeared");
+    assert!(!last.same_sources(&Arc::default(), &animals, now), "replacement mark list");
+    assert!(!last.same_volume(1, 0, 7, &gains), "version with terrain edits");
+    assert!(!last.same_volume(0, 1, 7, &gains), "a claim page changed");
+    assert!(!last.same_volume(0, 0, 8, &gains), "a staged revision arrived");
+    assert!(!last.same_volume(0, 0, 7, &[1.0, gains[1].next_up()]), "candle gain changed");
+    last.volume = None;
+    assert!(!last.same_volume(0, 0, 7, &gains), "the previous frame was unlit");
 }
 
 #[cfg(test)]

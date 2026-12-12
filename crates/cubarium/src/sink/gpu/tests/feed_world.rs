@@ -249,6 +249,50 @@ fn a_withheld_frame_rebuilds_nothing_whole() {
     assert_lanes(&sink, &want, "flipped");
 }
 
+/// The presenter can move a luminous animal and zoom without a new world packet or
+/// a clock step. Read the actual renderer texture, since the feed's own buffer survives a zoom.
+#[test]
+fn paused_glow_follows_animal_edits_and_a_new_renderer() {
+    use cubarium_gpu::voxel::GLOW_CELL;
+    use cubarium_gpu::wgpu_backend::headless::read_texture;
+
+    let mut r = Rig::new(&config(Topology::Ring));
+    let Some(mut sink) = loaded(&mut r) else { return };
+    sink.feed_world.as_mut().unwrap().life.set_glow(super::GlowParams { gain: 1.0, reach: 0 });
+
+    // Only the source cell gets light. Both sites are in the first z slice.
+    let sites = [[8_u32, 4, 1], [24, 4, 1]];
+    let reds = |sink: &VoxelGpuSink<Offscreen>| {
+        let texture = sink.renderer.glow_texture();
+        let slice = read_texture(&sink.gpu, texture).unwrap();
+        sites.map(|[x, y, _]| slice[(4 * (y / GLOW_CELL * texture.width() + x / GLOW_CELL)) as usize])
+    };
+    for (site, expected) in sites.into_iter().zip([[255_u8, 0], [0, 255]]) {
+        sink.feed_world.as_mut().unwrap().animal_emitters = std::sync::Arc::from([(site, [1.0, 0.0, 0.0])]);
+        sink.feed_frame(false).unwrap();
+        assert_eq!(reds(&sink), expected, "paused animal at {site:?}");
+    }
+
+    let mut cfg = r.cfg().clone();
+    cfg.px_per_voxel = 8;
+    cfg.textures = false;
+    cfg.vine_tiles = false;
+    cfg.light.volumetric = false;
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world).unwrap();
+    let next = sink.projected_renderer(&cfg, proj).unwrap();
+    sink.replace_renderer(next);
+    for _ in 0..64 {
+        if !sink.feed_withholds() { break; }
+        sink.feed_frame(false).unwrap();
+    }
+    assert!(!sink.feed_withholds(), "the zoom never finished");
+    assert_eq!(reds(&sink), [0, 255], "the first picture after zoom lost the animal's glow");
+
+    sink.feed_world.as_mut().unwrap().animal_emitters = Default::default();
+    sink.feed_frame(false).unwrap();
+    assert_eq!(reds(&sink), [0, 0], "the removed animal still lights the garden");
+}
+
 #[test]
 fn a_plant_only_edit_lights_receivers_without_terrain_writes_or_mesh_work() {
     use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
