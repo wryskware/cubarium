@@ -138,3 +138,47 @@ fn a_shifted_row_stays_put_while_its_missing_neighbour_shrinks() {
     p.step_observed(3., &[true; 2]);
     assert_eq!(since(&p, 3.), [(5, 1.0e6), (8, 1.0e6)]);
 }
+
+#[test]
+fn reordered_stands_keep_their_tips_and_share_the_right_model_after_growth() {
+    let mut p = presenter();
+    p.cache_bytes = 0; // Evict a model as soon as it loses its slot.
+    let row = |id, step, plant| PlantSlot { plant, ..slot(id, draw(step)) };
+    let shown = |p: &FinePlants, now| {
+        p.instances(0, 2., false, now, &|_, _| 1.).into_iter().map(|i| match i.place {
+            FinePlace::Grown { plant: Some(tip), morph, .. } => (morph.id, tip, morph.count, i.model),
+            _ => panic!("expected a grown plant with a tip"),
+        }).collect::<Vec<_>>()
+    };
+
+    // 20 starts with 10's model and grows into 30's. Both neighbours stay settled.
+    let tall = row(30, 1, 2);
+    p.step_selected(&[row(10, 0, 0), row(20, 0, 1), tall], 0., &[true; 3]);
+    let initial = p.instances(0, 2., false, 0., &|_, _| 1.);
+    let (small, large) = (initial[0].model, initial[2].model);
+    assert_ne!(small, large);
+    assert_eq!(initial[1].model, small);
+    assert_eq!(p.puts(false).len(), 2);
+
+    // The tips swap before the rows do. Only 10's tip changes in its row.
+    let short = row(10, 0, 1);
+    let growing = row(20, 1, 0);
+    p.step_selected(&[short, growing, tall], 1., &[true; 3]);
+    let puts = p.puts(false);
+    assert_eq!(puts.len(), 1);
+    let change = puts[0].0;
+    assert!(change != small && change != large);
+    let during = [(10, 1, 1, small), (20, 0, 2, change), (30, 2, 1, large)];
+    assert_eq!(shown(&p, 1.), during);
+    p.step_selected(&[growing, short, tall], 2., &[true; 3]);
+    assert_eq!(shown(&p, 2.), during);
+    assert_eq!(morphs(&p, 2.)[1].newest().weight, 0.5);
+
+    p.step_observed(3., &[true; 3]);
+    p.step_observed(4., &[true; 3]);
+    let released = p.puts(false);
+    assert_eq!(released.len(), 1);
+    assert!(released[0].0 == change && released[0].1.levels.is_empty());
+    assert_eq!(p.stats.built, 2);
+    assert_eq!(shown(&p, 4.), [(10, 1, 1, small), (20, 0, 1, large), (30, 2, 1, large)]);
+}
