@@ -215,13 +215,21 @@ pub(super) struct SkyTargets {
     pub(super) bloom_src: Image,
     pub(super) shown: Image,
     _levels: Vec<(Image, Image)>,
-    atmos_group: [wgpu::BindGroup; 2],
+    atmos: Option<AtmosGroups>,
     down: Vec<wgpu::BindGroup>,
     blur_h: Vec<wgpu::BindGroup>,
     blur_v: Vec<wgpu::BindGroup>,
     up: Vec<wgpu::BindGroup>,
     add: wgpu::BindGroup,
     pub(super) resolve_group: wgpu::BindGroup,
+}
+
+/// The surface and cloud resources are shared by both temporal colours. Replace
+/// the pair together so switching to painted clouds releases all the cloud images.
+struct AtmosGroups {
+    surface: wgpu::TextureView,
+    clouds: Option<(wgpu::Buffer, wgpu::TextureView, wgpu::TextureView)>,
+    colours: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 2],
 }
 
 pub(super) struct CoreSky {
@@ -352,15 +360,6 @@ impl CoreSky {
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
         }
-        let atmos_group = [false, true].map(|water| {
-            group(gpu, "core sky", &self.atmos_layout, &[
-                (9, tv(core.final_colour(water))),
-                (11, tv(core.final_surface(water))),
-                (13, tv(&lit)),
-                (14, tv(&bloom_src)),
-                (15, self.sky_buffer.as_entire_binding()),
-            ])
-        });
         let pass = |src: &Image, dst: &Image| {
             group(gpu, "core bloom pass", &self.bloom_layout, &[
                 (0, tv(src)),
@@ -389,7 +388,7 @@ impl CoreSky {
             bloom_src,
             shown,
             _levels: levels,
-            atmos_group,
+            atmos: None,
             down,
             blur_h,
             blur_v,
@@ -399,11 +398,18 @@ impl CoreSky {
         });
     }
 
+    /// A history reset can retire its colours without replacing the sky targets.
+    pub(super) fn clear_atmos(&mut self) {
+        if let Some(t) = &mut self.targets {
+            t.atmos = None;
+        }
+    }
+
     /// Record the sky pass after the core's refine (the bloom follows, [`Self::record_bloom`],
     /// with the particle pass between them).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_atmos(
-        &self,
+        &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         world: &wgpu::BindGroup,
@@ -413,13 +419,12 @@ impl CoreSky {
         clouds: &super::clouds::Clouds,
         cloud_reach: f32,
         cloud_inputs: Option<super::cloud_layer::CloudInputs<'_>>,
-        core_views: (&wgpu::TextureView, &wgpu::TextureView),
+        (colour, surface): (&wgpu::TextureView, &wgpu::TextureView),
         params: &VoxelParams,
-        water: bool,
         jitter: [f32; 2],
-        resolved: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        temporal: bool,
     ) {
-        let t = self.targets.as_ref().expect("sky targets");
+        let t = self.targets.as_mut().expect("sky targets");
         let (w, h) = t.size;
         let r = &view.rays;
         let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -449,32 +454,41 @@ impl CoreSky {
         block[24] = f32::from(u8::from(cloud_inputs.as_ref().is_some_and(|c| c.drawn)));
         debug_assert_eq!(block.len() as u64 * 4, SKY_BYTES, "the sky block is SkyCam's size");
         gpu.queue.write_buffer(&self.sky_buffer, 0, bytemuck::cast_slice(&block));
-        // The colour and surface the atmosphere reads.
-        let (colour, surface) = resolved.unwrap_or(core_views);
-        // TAA-2: the temporal resolve's colour (with the frame's surface) in place of the world's.
-        let resolved = resolved.map(|(colour, surface)| group(gpu, "core sky resolved", &self.atmos_layout, &[
-            (9, wgpu::BindingResource::TextureView(colour)),
-            (11, wgpu::BindingResource::TextureView(surface)),
-            (13, wgpu::BindingResource::TextureView(&t.lit.view)),
-            (14, wgpu::BindingResource::TextureView(&t.bloom_src.view)),
-            (15, self.sky_buffer.as_entire_binding()),
-        ]));
-        // CLOUD-VOXELS: with the cells, their inputs beside the atmosphere's own.
-        let with_clouds = match (&self.atmos_clouds, cloud_inputs) {
-            (Some(p), Some(c)) if clouds.volume() => {
-                Some((p, group(gpu, "core sky clouds", &self.atmos_clouds_layout, &[
-                    (9, wgpu::BindingResource::TextureView(colour)),
-                    (11, wgpu::BindingResource::TextureView(surface)),
-                    (13, wgpu::BindingResource::TextureView(&t.lit.view)),
-                    (14, wgpu::BindingResource::TextureView(&t.bloom_src.view)),
-                    (15, self.sky_buffer.as_entire_binding()),
-                    (16, c.columns.as_entire_binding()),
-                    (17, wgpu::BindingResource::TextureView(c.accum)),
-                    (18, wgpu::BindingResource::TextureView(c.reveal)),
-                ])))
-            }
-            _ => None,
+        // Choose the layout first. The cloud pass uses the same resolved colour
+        // as the plain pass, but never needs the plain pass's group.
+        let (pipeline, inputs) = match (&self.atmos_clouds, cloud_inputs) {
+            (Some(p), Some(c)) if clouds.volume() => (p, Some((c.columns, c.accum, c.reveal))),
+            _ => (&self.atmos, None),
         };
+        if t.atmos.as_ref().is_none_or(|a| &a.surface != surface
+            || a.clouds.as_ref().map(|(buf, accum, reveal)| (buf, accum, reveal)) != inputs)
+        {
+            t.atmos = Some(AtmosGroups {
+                surface: surface.clone(),
+                clouds: inputs.map(|(buf, accum, reveal)| (buf.clone(), accum.clone(), reveal.clone())),
+                colours: [None, None],
+            });
+        }
+        let colours = &mut t.atmos.as_mut().unwrap().colours;
+        let slot = usize::from(temporal && colours[0].as_ref().is_some_and(|(v, _)| v != colour));
+        if colours[slot].as_ref().is_none_or(|(v, _)| v != colour) {
+            let tv = wgpu::BindingResource::TextureView;
+            let bind = if let Some((columns, accum, reveal)) = inputs {
+                group(gpu, "core sky clouds", &self.atmos_clouds_layout, &[
+                    (9, tv(colour)), (11, tv(surface)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
+                    (15, self.sky_buffer.as_entire_binding()), (16, columns.as_entire_binding()),
+                    (17, tv(accum)), (18, tv(reveal)),
+                ])
+            } else {
+                let label = if temporal { "core sky resolved" } else { "core sky" };
+                group(gpu, label, &self.atmos_layout, &[
+                    (9, tv(colour)), (11, tv(surface)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
+                    (15, self.sky_buffer.as_entire_binding()),
+                ])
+            };
+            colours[slot] = Some((colour.clone(), bind));
+        }
+        let (_, bind) = colours[slot].as_ref().unwrap();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core sky"),
@@ -482,16 +496,8 @@ impl CoreSky {
             });
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
-            match &with_clouds {
-                Some((p, g)) => {
-                    pass.set_pipeline(p);
-                    pass.set_bind_group(2, g, &[]);
-                }
-                None => {
-                    pass.set_pipeline(&self.atmos);
-                    pass.set_bind_group(2, resolved.as_ref().unwrap_or(&t.atmos_group[usize::from(water)]), &[]);
-                }
-            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(2, bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
     }

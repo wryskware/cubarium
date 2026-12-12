@@ -3398,9 +3398,15 @@ impl RenderCore {
         self.motion
     }
 
+    fn drop_temporal(&mut self) {
+        if self.temporal.take().is_some() {
+            self.sky.clear_atmos();
+        }
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
-        self.temporal = None;
+        self.drop_temporal();
         self.prev_view_proj = None;
         self.prev_bend = None;
     }
@@ -3630,14 +3636,17 @@ impl RenderCore {
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
         let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {
-            self.temporal = None;
+            self.drop_temporal();
             return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
         };
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
         let scene = temporal::scene_size(size, settings.render_ratio);
         let mut taa = self.temporal.take().filter(|t| t.size == size &&
             (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
-            .unwrap_or_else(|| temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes));
+            .unwrap_or_else(|| {
+                self.sky.clear_atmos();
+                temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes)
+            });
         // The life clock: animals, plant sway and water move only when it moves. The fine
         // pass's clock is the presenter's and runs on a paused world too: it counts only while
         // something the pass draws moves with it (a pose changed, a fade running). Counted
@@ -3656,7 +3665,11 @@ impl RenderCore {
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
         let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
-        self.temporal = drawn.is_ok().then_some(taa);
+        if drawn.is_ok() {
+            self.temporal = Some(taa);
+        } else {
+            self.sky.clear_atmos();
+        }
         drawn
     }
 
@@ -4169,18 +4182,17 @@ impl RenderCore {
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
-            let atmos_in = resolved.map(|r| (&r.resolved().view, &t.final_surface(look.water).view));
-            let core_views = (&t.final_colour(look.water).view, &t.final_surface(look.water).view);
             // CLOUD-VOXELS: the cloud cells drawn first, for the sky pass to lay over the picture.
             let weather = renderer.look();
-            let (colour, surface) = atmos_in.unwrap_or(core_views);
+            let colour = &resolved.map_or(t.final_colour(look.water), |r| r.resolved()).view;
+            let surface = &t.final_surface(look.water).view;
             // VIEW-DISTANCE: the clouds end where the land's haze is full, as everything does.
             let cloud_reach = self.cloud_reach(&look);
             let cloud_inputs = self.cloud_layer.record(gpu, encoder, world, view, size, jitter, &look.clouds, cloud_reach,
                 [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
                 self.wrap_z, colour, surface, &self.sky.sky_buffer);
-            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach, cloud_inputs, core_views, &params,
-                look.water, jitter, atmos_in);
+            self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach,
+                cloud_inputs, (colour, surface), &params, jitter, resolved.is_some());
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -4502,7 +4514,7 @@ impl RenderCore {
     /// meshes stale. A tile whose cells changed only in water or appearance never sends the
     /// mesh primary back to its classes, however many tiles there are.
     pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
-        if tiles.is_none() { self.temporal = None; }
+        if tiles.is_none() { self.drop_temporal(); }
         let all = [((0, 0, 0), self.bricks.dims1)];
         let regions = tiles.and_then(|t| self.tile_regions(t));
         match mesh {
@@ -4638,6 +4650,7 @@ impl RenderCore {
         // the next frame.
         self.pick_walks = false;
         self.temporal = None;
+        self.sky.clear_atmos();
         self.shadow_cache = None;
         self.raster_cull = None;
         #[cfg(feature = "rtx")]
