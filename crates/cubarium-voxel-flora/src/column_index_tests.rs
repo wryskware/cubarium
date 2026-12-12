@@ -237,6 +237,38 @@ fn fixture(topology: Topology, mode: ColumnIndex) -> (Flora, World) {
     (flora, w)
 }
 
+/// Two adjacent covers go together, leaving no neighbours to bound their removal.
+/// A third seed on bare soil changes the column offsets even after both replacements.
+#[test]
+fn indexed_seed_births_leave_no_column_repairs_for_the_next_slice() {
+    use crate::columns::{ColumnSync, StandColumns};
+    use crate::spread::{Active, SliceMap, StandEdits};
+
+    let w = world(Topology::Torus);
+    let mut flora = Flora::new(config(ColumnIndex::Settle));
+    let (pad, turf) = (Species::Velvetpad, Species::Springturf);
+    let wood = flora.config.species(pad).wood_max;
+    for x in 1..=3 {
+        let site = Site { x, y: LOW, z: 1 };
+        if x < 3 {
+            plant(&mut flora, &w, site, pad, wood);
+        }
+        bank(&mut flora, site, turf, 1);
+    }
+    let act = Active::slice(SliceMap::new(2, 0, w.config().wrap()), 0);
+    flora.spread_edits = Some(StandEdits::new(&act, &flora.stands));
+    let mut cols = StandColumns::for_step_reusing(flora.config.column_index, &flora.stands, W, D, None).unwrap();
+    cols.sync = ColumnSync::Live;
+    flora.tick = 2; // Arm on tick one, sprout on tick two.
+    crate::seeds::seed_bank(&mut flora, &w, 2, &act, Some(&mut cols), 1);
+
+    assert_eq!(flora.ledger.overtop_pairs[pad.index()][turf.index()], 2);
+    assert_eq!(flora.ledger.seeds_germinated[turf.index()], 3);
+    assert!(cols.is_fresh(&flora.stands));
+    let dirty = &flora.spread_edits.as_ref().unwrap().dirty;
+    assert!(dirty.is_empty(), "already repaired by the seed bank: {dirty:?}");
+}
+
 /// Every mode, in lockstep with `off`, tick by tick over several plant steps: the same
 /// stands (sites, places, order, ids, every stock), the same ground (banks, arms, litter),
 /// the same ledger and the same death log. Seeds are banked again before the fourth step
