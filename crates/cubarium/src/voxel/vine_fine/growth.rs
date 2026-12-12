@@ -180,6 +180,31 @@ fn noise(w: &Wall<'_>, p: Cell, salt: u64, wavelength: f32) -> f32 {
     field.octave_3d(centre(p, 4), wavelength / 4.0, salt)
 }
 
+/// Distance from a quarter cell to each eighth-cell bud or runner. In units
+/// of 1/16 voxel the offsets between their centres are small, exact integers.
+fn leaf_dome(tree: &Tree, [i, j]: UV, l: f64) -> f64 {
+    let distance_sq = |[u, v]: UV| {
+        let dx = 4 * i + 1 - 2 * u;
+        let dy = 4 * j + 1 - 2 * v;
+        dx * dx + dy * dy
+    };
+    let mut dome: f64 = 0.0;
+    let mut grow = |r: f64, d2: i32| {
+        let rem = r - f64::from(d2).sqrt() * 0.25;
+        if rem > 0.0 {
+            dome = dome.max(0.7 + 1.2 * rem);
+        }
+    };
+    for &(p, e) in &tree.buds {
+        grow((0.3 + l + 0.8 * l * l) * (0.4 + 1.1 * e), distance_sq(p));
+    }
+    // All runner points have the same radius. Only the nearest can win.
+    if l > 0.6 && let Some(d2) = tree.runs.iter().copied().map(distance_sq).min() {
+        grow((l - 0.6) * 3.0, d2);
+    }
+    dome
+}
+
 pub(super) fn clumps(
     w: &Wall<'_>,
     input: Input,
@@ -201,15 +226,25 @@ pub(super) fn clumps(
     let edges: [f64; 4] = std::array::from_fn(|s|
         (own + near[s].or(step[s]).map_or(0.0, |g| look.growth(w.faces[&g].draw))) * 0.5);
     let drift = &look.drift;
-    let mut depths = BTreeMap::new();
-    for i in -2i32..6 {
-        for j in -2i32..6 {
+    let bare = [0, 1, 2, 3].map(|s| near[s].is_none() && step[s].is_none());
+    // Four quarters and at most two more over each edge, in [i, j] order.
+    const SPAN: std::ops::Range<i32> = -2..6;
+    let slot = |v: i32| (v - SPAN.start) as usize;
+    let mut depths = [[(0, 0.0); 8]; 8];
+    for i in SPAN {
+        for j in SPAN {
             let margins = [3 - j, 3 - i, j, i];
             let mut outside = margins.iter().enumerate().filter(|(_, d)| **d < 0);
+            let mut limit = 3;
             if let Some((s, d)) = outside.next() {
-                if outside.next().is_some() || (*d < -1 && !near[s].is_some_and(|g| g.dir == f.dir))
-                {
+                if outside.next().is_some() {
                     continue;
+                }
+                if !near[s].is_some_and(|g| g.dir == f.dir) {
+                    if *d < -1 {
+                        continue;
+                    }
+                    limit = 2;
                 }
             }
             let uv = [i, j];
@@ -226,105 +261,88 @@ pub(super) fn clumps(
             if l <= 0.02 {
                 continue;
             }
-            let d = |p: UV| {
-                let delta = [0, 1].map(|k| f64::from(uv[k]) + 0.5 - (f64::from(p[k]) + 0.5) * 0.5);
-                delta[0].hypot(delta[1])
-            };
-            let mut dome: f64 = 0.0;
-            let mut grow = |r: f64, p| {
-                let rem = r - d(p);
-                if rem > 0.0 {
-                    dome = dome.max(0.7 + 1.2 * rem);
-                }
-            };
-            if l >= 0.9 && margins.iter().all(|&v| v >= 0) {
-                dome = 3.0;
+            let dome = if l >= 0.9 && margins.iter().all(|&v| v >= 0) {
+                3.0
             } else {
-                for &(p, e) in &tree.buds {
-                    grow((0.3 + l + 0.8 * l * l) * (0.4 + 1.1 * e), p);
-                }
-                if l > 0.6 {
-                    for &p in &tree.runs {
-                        grow((l - 0.6) * 3.0, p);
-                    }
-                }
-            }
+                leaf_dome(tree, uv, l)
+            };
             if dome == 0.0 {
                 continue;
             }
             let p = canonical(cell(f, 4, uv, 0), 4, w.world);
             let addr = |s| unit(&[p[0], p[1], p[2], s]);
-            let n = 0.62 * f64::from(noise(w, p, 1, 5.3)) + 0.38 * f64::from(noise(w, p, 2, 2.3));
+            // All bare sides use this column's wobble. The closest bare side
+            // always has the tightest bevel. Covered sides never need wobble.
+            let margin = (0..4).filter(|&s| bare[s]).map(|s| margins[s]).min();
+            let wobble = || 0.7 * f64::from(noise(w, p, 31, 2.3)) + 0.3 * addr(32);
+            if let Some(m) = margin && m <= 0 {
+                let t = wobble();
+                limit = if m < 0 {
+                    i32::from(t > 0.55)
+                } else {
+                    i32::from(t >= 0.3) + i32::from(t >= 0.62)
+                };
+                if limit == 0 {
+                    continue;
+                }
+            }
             // VINE-VARY (option 1): the world drift thins the carpet where its field is low.
             let patch = drift.at(w.world, centre(p, 4));
-            let field = (0.5 + 0.7 * l).min(1.0) * (0.45 + 4.0 * n + 0.6 * (addr(7) - 0.5))
-                * f64::from(drift.thickness(patch));
-            let mut height = field.min(dome).round().clamp(0.0, 3.0) as i32;
-            let wobble = 0.7 * f64::from(noise(w, p, 31, 2.3)) + 0.3 * addr(32);
-            for (s, &margin) in margins.iter().enumerate() {
-                let limit = match (near[s], margin) {
-                    (Some(g), m) if m < 0 && g.dir != f.dir => 2,
-                    (Some(_), _) => 3,
-                    (None, m) if step[s].is_some() => if m < 0 { 2 } else { 3 },
-                    (None, m) if m < 0 => i32::from(wobble > 0.55),
-                    (None, 0) => {
-                        if wobble < 0.3 {
-                            0
-                        } else if wobble < 0.62 {
-                            1
-                        } else {
-                            2
-                        }
-                    }
-                    (None, 1) if wobble < 0.45 => 2,
-                    _ => 3,
-                };
-                height = height.min(limit);
+            let field = |n: f64| (0.5 + 0.7 * l).min(1.0)
+                * (0.45 + 4.0 * n + 0.6 * (addr(7) - 0.5)) * f64::from(drift.thickness(patch));
+            // The second octave can only add height. Skip it if the first
+            // already rounds up to the dome or edge limit.
+            let n = 0.62 * f64::from(noise(w, p, 1, 5.3));
+            let mut height = limit.min(dome.round() as i32);
+            if field(n) < f64::from(height) - 0.5 {
+                let full = n + 0.38 * f64::from(noise(w, p, 2, 2.3));
+                height = height.min(field(full).round() as i32);
             }
-            if height > 0 {
-                depths.insert(uv, (height, patch));
+            if height == 3 && margin == Some(1) && wobble() < 0.45 {
+                height = 2;
             }
+            depths[slot(i)][slot(j)] = (height, patch);
         }
     }
     let mut put = |p, tone, priority| {
-        if w.air(p, 4, solid) {
-            ink(
-                q,
-                canonical(p, 4, w.world),
-                Paint {
-                    priority,
-                    face: f,
-                    tone,
-                },
-            );
-        }
+        ink(q, canonical(p, 4, w.world), Paint { priority, face: f, tone });
     };
-    for (&[i, j], &(height, patch)) in &depths {
-        let p = canonical(cell(f, 4, [i, j], 0), 4, w.world);
-        let crest = height == 3
-            || (height == 2
-                && [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]
-                    .iter()
-                    .all(|n| depths.get(n).map_or(0, |d| d.0) < 2));
-        let tip = crest && unit(&[p[0], p[1], p[2], 9]) < 0.16;
-        for k in 0..height {
-            let relief = if k + 1 == height && tip {
-                1.0
-            } else if height >= 2 {
-                0.5
-            } else {
-                0.0
+    let depth = |[i, j]: UV| {
+        depths.get(slot(i)).and_then(|row| row.get(slot(j))).map_or(0, |d| d.0)
+    };
+    let (_, _, n, sign) = axis(f.dir);
+    for i in SPAN {
+        for j in SPAN {
+            let (height, patch) = depths[slot(i)][slot(j)];
+            if height == 0 {
+                continue;
+            }
+            // All three possible quarters are in one world voxel. A blocked
+            // column still counts as a neighbour when finding crests.
+            let mut p = cell(f, 4, [i, j], 0);
+            if !w.air(p, 4, solid) {
+                continue;
+            }
+            let crest = height == 3
+                || (height == 2
+                    && [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]
+                        .into_iter().all(|uv| depth(uv) < 2));
+            let tip = crest && {
+                let [x, y, z] = canonical(p, 4, w.world);
+                unit(&[x, y, z, 9]) < 0.16
             };
-            let tone = drift.tone(relief, patch);
-            put(
-                cell(f, 4, [i, j], k),
-                tone,
-                if (0..4).contains(&i) && (0..4).contains(&j) {
-                    6
+            let priority = if (0..4).contains(&i) && (0..4).contains(&j) { 6 } else { 5 };
+            for k in 0..height {
+                let relief = if k + 1 == height && tip {
+                    1.0
+                } else if height >= 2 {
+                    0.5
                 } else {
-                    5
-                },
-            );
+                    0.0
+                };
+                put(p, drift.tone(relief, patch), priority);
+                p[n] += sign;
+            }
         }
     }
     let h = seed(input);
@@ -348,7 +366,6 @@ pub(super) fn clumps(
                 + (unit(&[h, i, j, 53]).powf(1.5) * 7.0 * (0.3 + 0.7 * own)) as i32;
             for m in 0..len {
                 let mut behind = p;
-                let (_, _, n, sign) = axis(f.dir);
                 behind[n] -= sign * (1 + k);
                 if !w.air(p, 4, solid) || (!under && !w.air(behind, 4, solid)) {
                     break;
