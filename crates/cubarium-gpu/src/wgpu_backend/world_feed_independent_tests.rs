@@ -496,6 +496,51 @@ fn rf_world_scatter_spill_isolated() {
 }
 
 #[test]
+fn rf_world_partial_resync_keeps_neighbour_edits() {
+    let Some(gpu) = gpu() else { return };
+    let d = (3, 2, 1);
+    let marks = [0, 0, 0, 0, 0, PRESENT | 0x0023_4506];
+    let mut f = load(&gpu, d, false, &[terrain_word(1, 11, 12); 6], &marks);
+    let bins = LifeBins::build(&gpu, d, &[]).unwrap();
+    let vol = texture(&gpu, d, wgpu::TextureFormat::Rgba8Uint);
+    let roof = texture(&gpu, d, wgpu::TextureFormat::R8Uint);
+
+    // Edit both neighbours of the upcoming replacement, then draw this version.
+    let edits = LaneLists {
+        material: list([(3, 0)]),
+        water: list([(0, 81), (3, 83)]),
+        pore: list([(5, 95)]),
+    };
+    f.stage(&edits, &MarkList::default()).unwrap();
+    submit(&gpu, |e, up| {
+        f.record_apply(&gpu, e, up).unwrap();
+        f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        f.record_roof(&gpu, e, up, &roof, false).unwrap();
+    });
+
+    // Replace cells 1 and 2, overlap the latter with a pore slice, then open
+    // the roof at the last cell, exposing the mark that was under the solid.
+    let slices = [
+        WholeSlice::Terrain { first: 1, words: &[terrain_word(3, 21, 31), terrain_word(5, 22, 32)] },
+        WholeSlice::Byte { lane: Lane::Pore, first: 2, bytes: &[42, 43, 44] },
+        WholeSlice::Byte { lane: Lane::Material, first: 4, bytes: &[7, 0] },
+    ];
+    submit(&gpu, |e, up| {
+        f.upload_whole(&gpu, e, up, &slices).unwrap();
+        f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        f.record_roof(&gpu, e, up, &roof, false).unwrap();
+    });
+    let want = [
+        terrain_word(1, 81, 12), terrain_word(3, 21, 31), terrain_word(5, 22, 42),
+        terrain_word(0, 83, 43), terrain_word(7, 11, 44), terrain_word(0, 11, 95),
+    ];
+    assert_eq!(f.read_terrain(&gpu).unwrap(), want);
+    assert_eq!(f.read_marks(&gpu).unwrap(), marks);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &want, &marks, &[], false));
+    assert_eq!(f.read_roof(&gpu, &roof).unwrap(), [0, 1, 0, 0, 0, 0]);
+}
+
+#[test]
 fn rf_world_sparse_resync_recomposes_air_and_plant_cells() {
     let Some(gpu) = gpu() else { return };
     let d = (29, 13, 17);
