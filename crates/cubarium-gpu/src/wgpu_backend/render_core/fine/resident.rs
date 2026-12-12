@@ -603,6 +603,7 @@ mod tests {
         });
         let mut entries = EntryRows::default();
         let mut device = [EntryGpu::default(); 6];
+        let mut candles = [0; 6];
         let mut frame = |rows: &mut EntryRows, list: &[FineInstance], draws: &[(u32, u8, u16, [f32; 2])]| {
             let look = CoverLook {
                 instances: list, models: std::slice::from_ref(&model), gpu_models: std::slice::from_ref(&gpu_model),
@@ -621,6 +622,9 @@ mod tests {
             rows.plants(&order, &keyed, &look, &mut refs, &mut cpu);
             let sun = EntryGpu { pos: [99.; 4], ..Default::default() };
             rows.push(sun);
+            if rows.candles_changed {
+                candles[..rows.candles.len()].copy_from_slice(&rows.candles);
+            }
             rows.writes(&mut cpu, |at, data| device[at..at + data.len()].copy_from_slice(data));
             assert_eq!(rows.len(), draws.len() + 1);
             assert_eq!(device[draws.len()].pos, sun.pos);
@@ -628,7 +632,7 @@ mod tests {
                 assert!((copy.at as usize) < draws.len());
                 // The device's physical data plus this frame's draw words must
                 // yield every byte that expanding in camera order would have.
-                assert_eq!(bytemuck::bytes_of(&copy.full(&device, &rows.candles)), bytemuck::bytes_of(&keyed.entry_at(n as u32, &look)));
+                assert_eq!(bytemuck::bytes_of(&copy.full(&device, &candles)), bytemuck::bytes_of(&keyed.entry_at(n as u32, &look)));
             }
             (cpu.plant_rows_made, cpu.plant_rows_sent, refs.iter().map(|r| r.at).collect::<Vec<_>>())
         };
@@ -709,6 +713,21 @@ mod tests {
         assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
         entries.invalidate_models(&GridDirty { all: true, ..Default::default() });
         assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
+
+        // A and C share a key but have distinct roots. Lose one while B
+        // starts growing mid-fade. The surviving level must move into a
+        // shorter prefix while both growth rows and the sun move behind it.
+        let mut settled = instances;
+        if let FinePlace::Grown { ref mut morph, .. } = settled[1].place {
+            *morph = PlantMorph { id: 7, glow: 0.25, ..PlantMorph::standing(0, [0; 4]) };
+        }
+        let b0 = (1, 0, 0, [0.5, 1.]);
+        let b1 = (1, 1, 0, [0., 0.5]);
+        for (left, right) in [(a, c), (c, a)] {
+            frame(&mut entries, &settled, &[left, b0, right, b1]);
+            frame(&mut entries, &instances, &[b0, right, b1]);
+            frame(&mut entries, &settled, &[right, bb]);
+        }
     }
 
     #[test]

@@ -4252,6 +4252,41 @@ mod tests {
     }
 
     #[test]
+    fn a_returning_tree_takes_the_nearest_copy_while_its_neighbour_keeps_fading() {
+        let model = brick_model(6, 0.25);
+        let mut history = Histories::default();
+        let mut frame = |keys: &[u32], x, distance, now| {
+            let size = (800, 600);
+            let view = CoreCamera::perspective([x, 0., 0.5], 0., 15., 60., distance).view(size);
+            // At 32 units a quarter voxel covers about four pixels. At 64 it covers two.
+            let camera = PlantCamera {
+                view: &view, size, side: view_side(&view), eye: view.eye,
+                period: (32., 32.), wrap_z: false, laps: &[(0, 0), (1, 0)], hold: 2f32.powf(0.25),
+                look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now,
+            };
+            let list: Vec<_> = keys.iter().map(|&k| {
+                let mut place = grown(k, 1.);
+                if let FinePlace::Grown { ref mut root, .. } = place { root[0] = k as f32; }
+                FineInstance { key: u64::from(k), model: 0, place }
+            }).collect();
+            history.refresh(&list, |_| {});
+            list.iter().enumerate().map(|(i, inst)| {
+                let pos = [inst.key as f32 + 0.5, 0., 0.5];
+                let tree = camera.project(inst, &model, pos, pos, history.at_mut(i));
+                (tree.pick.key, tree.lap, tree.at[0], tree.first, tree.second, tree.pick.level)
+            }).collect::<Vec<_>>()
+        };
+        frame(&[1, 0, 0], 14., 32., 0.);
+        frame(&[0], 18., 64., 1.);
+        // Both wrapped copies are now closer, but the survivor is within the hold band.
+        // Only it has a previous level to fade from, halfway through the two seconds.
+        assert_eq!(frame(&[1, 0], 18., 64., 2.), [
+            (1, Some(1), 33.5, 1, None, 1),
+            (0, Some(0), 0.5, 0, Some((1, 0.5)), 1),
+        ]);
+    }
+
+    #[test]
     fn a_tree_handing_over_during_a_level_fade_casts_each_layers_share() {
         assert_eq!(shadow_span(false, false, 0., 0.5), [0., 0.5]);
         assert_eq!(shadow_span(false, true, 0.25, 0.5), [0.25, 0.625]);
