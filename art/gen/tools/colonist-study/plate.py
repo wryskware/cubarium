@@ -29,31 +29,32 @@ def view(data, angle):
     return Image.fromarray(rgba).resize((256,512),Image.Resampling.NEAREST)
 
 
-out = Path(sys.argv[1])
-sheet = Image.new('RGB',(1560,1830),'#1a2030')
-draw = ImageDraw.Draw(sheet)
-font = ImageFont.truetype('NotoSans-Bold.ttf',27)
-for row,style in enumerate('ABC'):
-    top = row*610
-    draw.rectangle((0,top,1559,top+609),fill=['#242c3d','#202738','#242c3d'][row])
-    draw.text((36,top+18),['A    /    Longer limbs','B    /    Larger heads','C    /    Smaller heads, longer frame'][row],font=font,fill='#ffc17e')
-    draw.line((24,top+582,1536,top+582),fill='#536176')
-    for j,model in enumerate(['man-crop','woman-bun']):
-        with np.load(out/f'{style}-{model}.npz') as data:
-            for col,angle in enumerate([0,38,90,180]):
-                im = view(data,angle)
-                sheet.paste(im,(j*780+[0,205,355,536][col],top+70),im)
-sheet.save(out/'three-frames.png')
+if __name__ == '__main__':
+    out = Path(sys.argv[1])
+    sheet = Image.new('RGB',(1560,1830),'#1a2030')
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.truetype('NotoSans-Bold.ttf',27)
+    for row,style in enumerate('ABC'):
+        top = row*610
+        draw.rectangle((0,top,1559,top+609),fill=['#242c3d','#202738','#242c3d'][row])
+        draw.text((36,top+18),['A    /    Longer limbs','B    /    Larger heads','C    /    Smaller heads, longer frame'][row],font=font,fill='#ffc17e')
+        draw.line((24,top+582,1536,top+582),fill='#536176')
+        for j,model in enumerate(['man-crop','woman-bun']):
+            with np.load(out/f'{style}-{model}.npz') as data:
+                for col,angle in enumerate([0,38,90,180]):
+                    im = view(data,angle)
+                    sheet.paste(im,(j*780+[0,205,355,536][col],top+70),im)
+    sheet.save(out/'three-frames.png')
 
-# Keep the three alternatives together at the same display height.
-lineup = Image.new('RGB',(1500,610),'#242c3d')
-for row in range(3):
-    for j in range(2):
-        left = j*780
-        crop = sheet.crop((left,row*610,left+250,row*610+610))
-        if j:
-            ImageDraw.Draw(crop).rectangle((0,0,249,65),fill=crop.getpixel((0,0)))
-        lineup.paste(crop,(500*row+j*250,0))
-    ImageDraw.Draw(lineup).rectangle((500*row,0,500*row+499,65),fill='#1a2030')
-    ImageDraw.Draw(lineup).text((500*row+26,12),['A   /   5.6 heads','B   /   4.7 heads','C   /   6.5 heads'][row],font=font,fill='#ffc17e')
-lineup.save(out/'lineup.png')
+    # Keep the three alternatives together at the same display height.
+    lineup = Image.new('RGB',(1500,610),'#242c3d')
+    for row in range(3):
+        for j in range(2):
+            left = j*780
+            crop = sheet.crop((left,row*610,left+250,row*610+610))
+            if j:
+                ImageDraw.Draw(crop).rectangle((0,0,249,65),fill=crop.getpixel((0,0)))
+            lineup.paste(crop,(500*row+j*250,0))
+        ImageDraw.Draw(lineup).rectangle((500*row,0,500*row+499,65),fill='#1a2030')
+        ImageDraw.Draw(lineup).text((500*row+26,12),['A   /   5.6 heads','B   /   4.7 heads','C   /   6.5 heads'][row],font=font,fill='#ffc17e')
+    lineup.save(out/'lineup.png')

@@ -22,3 +22,15 @@ placeholder. The hands have a thumb and grouped fingers.
 The check covers connected volumes, mirror symmetry before hair, hair exchange, shoulder contours,
 and GLB indices, weights and animation values. Visual checks of animated joints, clothing fit and
 in-game appearance are still pending. This study has no installer.
+
+## Cartographer comparison
+
+After generating the grids, compare A and B in the same field kit with this CPU job.
+
+```sh
+lab quick --name field-coat --threads 1 --mem-gb 3 -- env UV_OFFLINE=1 OPENBLAS_NUM_THREADS=1 uv run --no-project --with scipy --with numpy --with pillow python -B art/gen/tools/colonist-study/field.py runs/colonist-form
+```
+
+The round-four cartographer front concept guides the coat, scarf, goggles and travel gear.
+The removable outfit grid is composed in memory for `cartographer.png`. The inset shows the
+same model at 96 pixels tall. This is a static fit study. The GLBs still contain the base bodies.
