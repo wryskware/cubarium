@@ -227,7 +227,7 @@ architecture plan for bodies, clothes, hair and held things (exploration):
 - **The demo needs colonist 3D models**, made from the human variants of the concept art, for now. The reference
   set is round 3 of the colonist looks (`art/gen/runs/colonist-look-2026-10-22/r3`: ten settler looks, each
   drawn as a man and a woman, in `sheet-1-to-5.png` and `sheet-6-to-10.png`, originals under `gpt/`).
-- **Four colonists are modelled**: the cartographer (man), the botanist (woman), the redsun (woman) and the
+- **Four reference looks** are the cartographer (man), the botanist (woman), the redsun (woman) and the
   lichenologist (man). They are picked for their outfits and characters, not their callings: the names label
   the looks, not jobs. The cast should vary in how people look (skin, hair, features). The lichenologist is built
   as round 3 drew him (a leaning); the other three as round 4 drew them
@@ -238,6 +238,9 @@ architecture plan for bodies, clothes, hair and held things (exploration):
 - **Adult proportions.** Wrysk picked B in the dressed walking comparison on 2026-12-12. Both builds use
   the compact frame, about 4.7 heads tall. The larger face fits the feel of the game in the terrarium.
   Build the shoulders without the pack and fit equipment over them.
+- **In the game.** Wrysk chose the compact Cartographer and Botanist in the field kit on 2026-12-12.
+  Both have button noses. Keep the five skin tones with regional colour and fine variation from
+  `art/gen/tools/colonist-body/skin-palette.json` (Wrysk, 2026-12-08).
 - **The base model is a bare body, built from references from several angles; it holds nothing and wears only
   baseline undergarments** that add little or no volume. Held things are separate, and clothes are probably
   separate models attached onto the body. The round 2 models (`art/gen/runs/colonist-model-2026-12-07/round-2/`),
