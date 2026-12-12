@@ -1815,17 +1815,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         {
             // Only the encoder supplies FineDraw (the stamped tracker's slots are all
             // coarse). Borrow its list intact unless some draws or assets are missing.
-            let fed = by_slot.and_then(|f| f.fine_plants.clone()).unwrap_or_default();
-            let mut loaded = [false; cubarium_voxel_flora::Species::COUNT];
-            for sp in &self.fine_plant_species {
-                loaded[sp.index()] = true;
-            }
-            let draws = |s: &PlantSlot| s.fine.is_some_and(|d| loaded[d.shape.species.index()]);
-            let list = if fed.iter().all(draws) {
-                fed
-            } else {
-                Arc::new(fed.iter().copied().filter(draws).collect())
-            };
+            let list = by_slot.and_then(|f| f.fine_plants.as_ref())
+                .map(|fed| fp.filter_feed(fed, &self.fine_plant_species))
+                .unwrap_or_default();
             laps.plant_slots = list.len();
             tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
