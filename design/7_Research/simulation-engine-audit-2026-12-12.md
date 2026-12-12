@@ -6,7 +6,52 @@ decision_refs: []
 
 # Cubarium simulation engine audit, 12 December 2026
 
-## What changed on main
+## Plant storage on main
+
+**Ordered plant blocks saved 3.7–8.1% of tick time** across five matched simulation cases. With two alternating scene buffers, the headless loop rose from 18.08 to 19.20 ticks/s. The change merged in `4796ad7fd`. Plant clocks, GPU water and the size and layout of saved plant records are unchanged.
+
+A plant stays rooted in one place. A birth used to shift much of a single world-sized array, even when the next plant decision only needed the neighbouring columns. The [new store](../../crates/cubarium-voxel-flora/src/stand_store.rs) gives each occupied x coordinate a contiguous block of plants. Batches of births and deaths move records within those blocks. A small index samples one block number per 32 positions so readers can still ask for the nth plant.
+
+**Why strips work here.** The game already finds neighbours by column and crown reach. An [octree](https://pointclouds.org/documentation/tutorials/octree.html) helps with 3D spatial queries. Those queries weren't causing the large copies. Keeping x outermost preserves the exact order of sites and of the plant, fungus and understorey on a shared site. This also preserves the order of growth, resource claims and the saved sequence. The approach is closest to [LAMMPS's use of contiguous pages alongside spatial bins](https://docs.lammps.org/Developer_par_neigh.html). We measured strips against the previous flat array. We did not benchmark an octree.
+
+Each [scene buffer](../../crates/cubarium-voxel-flora/src/stand_store.rs#L662) owns its plant blocks. A change elsewhere can shift every global position while leaving most blocks intact. On reuse, each buffer checks its own update history and copies only the required ranges and listed changes. Expired history forces a full read. The field option that mixes ground tufts into the plant list still uses a dense merge. A very dense single x coordinate would still be expensive to edit.
+
+### Matched results for plant storage
+
+Labd `1212-141957-ss-verify-5f27` ran `717849842`, `4cf262abf`, then the original again in each case. All runs were headless on Eidolon with CPU water, the same day-12 world, eight threads and the same CPU placement. Each binary came from its own checkout. Times are milliseconds per tick. Savings use the mean of the two controls. The period is the number of ticks between updates to an individual plant.
+
+| Case · plant period | Control means | New mean | Time saved | Control p99s | New p99 |
+|---|---:|---:|---:|---:|---:|
+| Dry · 40 | 41.49 / 41.57 | 39.40 | 5.1% | 49.47 / 49.21 | 45.33 |
+| Dry · 120 | 36.35 / 36.54 | 33.48 | 8.1% | 49.08 / 48.78 | 40.46 |
+| Four colonists digging · 40 | 48.42 / 47.90 | 45.63 | 5.3% | 108.10 / 108.68 | 104.84 |
+| Downpour to clear · 40 | 43.38 / 43.53 | 41.85 | 3.7% | 55.17 / 55.39 | 52.32 |
+| Downpour to clear · 120 | 38.64 / 39.49 | 36.34 | 7.0% | 50.43 / 52.98 | 43.71 |
+
+The storm profiles explain the gain. Publishing seedlings and removing displaced plants shifted **51.29 → 0.41 MiB/tick** at period 40 and **80.79 → 0.98** at 120. These counts measure shifted rows times 256 bytes, excluding allocations and metadata. Seed insertion took 2.58 → 0.08 ms and 3.95 → 0.14 ms respectively. The full plant update after the parallel reads took 17.02 → 15.09 and 14.32 → 10.05 ms. The two read phases run concurrently. Their combined wall times changed little, at 13.22 → 13.45 ms at 40 and 10.36 → 10.40 ms at 120. The 11 bellwings accounted for 3.2% and 3.5% of FaunaStep in the two new profiles.
+
+Within each case, all three standalone runs agreed on movement, feeding, plant and animal counts, final resource checks and terrain checks. Water counts and residuals also agreed at the recorded windows. The four settlers dug 8 cells and filled 3 during the colony case. The largest absolute water residual across windows was 6.70 × 10⁻⁸ m³. After the dry run at period 40, both revisions held 260,440 plants.
+
+### Cost to prepare a scene
+
+Each row compares the average of two controls with the new storage. The headless session used the app’s usual four-thread reservation and copied the scene on every tick. The two-buffer case alternated buffers, so each reused an older version. This measures CPU preparation without drawing, Godot or queue pressure.
+
+| Scene buffers | Plant records written per update | Plant copy (ms) | Scene copy (ms) | Whole loop (ms) | Ticks/s |
+|---|---:|---:|---:|---:|---:|
+| One | 195,279 → 8,788 | 5.10 → 1.26 | 5.28 → 3.78 | 54.69 → 51.14 | 18.28 → 19.55 |
+| Two | 227,930 → 17,459 | 5.74 → 1.86 | 5.87 → 4.26 | 55.32 → 52.08 | 18.08 → 19.20 |
+
+**Memory tradeoff.** At the end of the dry simulation, the live plant store retained 125.77 → 70.21 MiB. Its used space was 63.63 MiB including the directory and rank samples. In a separate session, a single scene buffer retained 64.98 → 70.12 MiB for plant records. With two buffers, capacity rose from 64.98 MiB each to 70.12 and 70.13 MiB. These are vector capacities at the end of each run, excluding allocator overhead. A flat vector can double when a single birth exceeds capacity. A scene that already had enough room gained a small amount of overhead from keeping growth space in each block.
+
+**Where to look next.** In the two-buffer case, the plant copy fell below the concurrent ground and water preparation times of 3.21 and 3.10 ms. These overlap, so adding them overstates their cost. The 52.08 ms loop still exceeds the 50 ms budget at 1×. Measure the ground, water and animal preparation workers together in a live session before changing plant storage again. Standalone fast play still needs work on the ordered plant update and animal observation.
+
+### Checks and reproduction
+
+The initial storage revision passed the workspace, RTX and release type checks and 9,466 CPU tests. After bounding spare capacity and tightening the [origin checks](../../crates/cubarium-voxel-flora/src/lib.rs#L5439), the workspace checked again and 41 plant, 60 fauna and 24 CPU scene and 18 ground-cover tests passed. Tests include a flat reference for structural edits, shared sites, rank boundaries, saved bytes, malformed order, clones, stale buffers, mixed views and missed updates. There was no device or visual benchmark.
+
+The diagnostic branch `sim-st-probe` at `1a0071445` holds the three exact example files. Use those sources on both revisions, the [fixture and run settings](#reproducing-these-measurements) below and a private `LAB_FILES/save` copy for the colony fixture. For the scene runs, use `app_tick.rs` with `CUBARIUM_PACK_LAPS=1`, no hook, clear weather, speed 1, eight threads, reserve four and `--hold snapshot` for ticks 146521–146761. Set `SIM_BUFFERS=1` for a single buffer or `SIM_BUFFERS=2` to alternate after each fill. Read `HeapBytes` for the stand vectors after measurement, including directories and rank samples. All six runs advanced 240 ticks. The new single-buffer case reported 241 snapshots across the sampling boundary, the other five 240. Counts and copy times are per snapshot.
+
+## Earlier simulation changes
 
 **Keep the 20 Hz clock, simultaneous reads and ordered decisions. Keep GPU water as it is.** The biggest delays came from doing work for an entire world after a small local change. A colonist digging a few cells could stall the simulation for over a second. A new plant could make the animal sight code check a quarter of a million plant records. Both costs could be reduced without changing how often anything thinks, grows or drinks.
 
@@ -50,7 +95,7 @@ The new snapshot still copied about **195,300 of 259,300 plant records** per tic
 
 **CPU allocation matters.** [The session](../../crates/cubarium-session/src/placement.rs#L12) keeps sibling threads together. Of the six physical cores available here, reserving four logical CPUs leaves four physical cores for simulation. Reserving two left five, giving 16.13 / 16.12 → 17.81 ticks/s with snapshots. Reserving none left six, giving 16.81 / 16.59 → 20.07. The intermediate result cautions against assuming a steady gain per core. The session paces toward 20 ticks/s at 1× and can catch up after a delay. Leave the app's reservation in place until the cost to drawing is measured.
 
-**Next experiment.** Measure stable, locally ordered plant blocks against the sorted global array, including both simulation and snapshot costs. In separate matched dry profiles (`1212-113530-sl-parts-ef31` and `1212-120828-sl-scans-624e`, identical input, 120 warm-up and 240 measured ticks), batching reduced logical row movement from 174 to 63 MiB/tick at period 40 and from 382 to 105 at period 120. These are shifted rows times 256 bytes. They do not measure DRAM traffic. The new storm profiles still average 2.6 and 3.9 ms in seed insertion. Even eliminating that time would leave most of the 3× gap.
+**What prompted the storage work.** In separate matched dry profiles (`1212-113530-sl-parts-ef31` and `1212-120828-sl-scans-624e`, identical input, 120 warm-up and 240 measured ticks), batching reduced logical row movement from 174 to 63 MiB/tick at period 40 and from 382 to 105 at period 120. These are shifted rows times 256 bytes. They do not measure DRAM traffic. These earlier storm profiles still averaged 2.6 and 3.9 ms in seed insertion. Even eliminating that time would leave most of the 3× gap.
 
 ### Reproducing these measurements
 
@@ -230,7 +275,7 @@ These are comparisons of engineering choices. No common map, rule set or hardwar
 | [Box2D, multithreaded determinism](https://box2d.org/posts/2024/08/determinism/) and [body events](https://box2d.org/documentation/md_simulation.html) | Worker-local bit sets can merge changed membership in stable order. Compact movement events let clients consume changes directly. Use such sets for dirty columns or blocks. Keep ordered claims for two creatures competing for the same stock. |
 | [LAMMPS, neighbour lists](https://docs.lammps.org/stable/Developer_par_neigh.html) | Spatial bins and explicit rebuild criteria amortise repeated neighbour searches. Rooted plants are especially favourable for reusing spatial membership. Light, nutrients, mortality and terrain still need their own validity checks. |
 
-The strongest shared practice is to make the unit of storage, invalidation and work agree. Cubarium already does much of this for water. Its plant clock operates on tiles, its primary list moves by global rank, and some downstream readers still pay at world scale. That mismatch is the architectural weakness I'd address first.
+The strongest shared practice is to make the unit of storage, invalidation and work agree. Cubarium already does much of this for water. The original plant list moved by global rank even as the plant clock worked on small tiles. The [storage change](#plant-storage-on-main) localizes those moves and preserves the ranks the readers expect.
 
 ## Original priorities
 
