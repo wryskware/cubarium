@@ -1,4 +1,78 @@
-# Colonist proportion studies
+# Compact colonist models
+
+The adult colonists use the compact B frame. Each body starts with one continuous surface from
+the neck over the shoulder to the arm. Its proportions, fingers and stance are defined before
+the head, hair or clothing is fitted. The height with hair is 256 fine cells, or one metre.
+The reference sheets live under `art/gen/runs/colonist-look-2026-12-07/r4/` and
+`art/gen/runs/colonist-look-2026-10-22/r3/`. Wrysk's picks are in
+`design/art-direction/standing-picks.md` under “Colonists”.
+
+## Make the models
+
+From the checkout root, use a scratch folder of your own. Submit each command through labd and
+let it finish successfully before starting a job that reads its output.
+
+```sh
+tool=art/gen/tools/colonist-study
+out=/build/scratch/colonist-fitting
+colonist_job() {
+    lab quick --name colonist-models --threads 1 --mem-gb 3 -- env UV_OFFLINE=1 OPENBLAS_NUM_THREADS=1 \
+        uv run --no-project --with scipy --with numpy --with pillow python -B "$tool/$1" "${@:2}"
+}
+colonist_job models.py "$out" --field
+colonist_job cast.py "$out"
+colonist_job catalog.py "$out/colonists.html"
+```
+
+* `base/B-{man,woman}.glb` show the Cartographer and Botanist in base layers. Their NPZ files
+  contain the editable assemblies. `kit/` holds their dressed GLBs. `samples/` has further fits.
+  Each exports the same 23 named joints, a rest pose and a walk with planted feet at 1 m/s.
+* Open `colonists.html` locally in a WebGL 2 browser. Rotate, zoom, play or scrub the walk.
+  All choices work on either body. Button is the default nose and Bridge remains selectable.
+  Save choices writes JSON for Load or `--recipe`. Export GLB writes the assembled surface with
+  selectable material slots and the same clips. It uses the viewer's simplified skin palette
+  and 11-bit weights. The Python exporter adds regional skin shading and variation.
+* For body or head changes, use a fresh output folder so the original fitting stays available.
+  A saved selection supplies the build and whether to wear the kit. The CLI uses tones 1 to 5.
+  JSON uses zero-based tone indices. Goggles fit over the selected hairstyle with the field kit.
+  The following are independent examples.
+
+```sh
+colonist_job models.py "$out/from-page" --recipe /path/to/choices.json
+colonist_job models.py "$out/swap" --from-base "$out/base/B-woman.npz" --look Archivist --nose bridge
+colonist_job models.py "$out/custom" --builds man --style forelock --beard trim --tone 4 --freckles --field
+```
+
+In the NPZ, `template` and `template_bones` are the complete headless body. The fitted `base`,
+`face`, `hair`, `beard` and `glasses` share forward, up, left coordinates. Zero is empty. The
+other values are one-based palette indices. Remount a new look from the template to recover
+cells hidden by the previous look. The field kit is generated separately over the untouched
+body. Head parts bind rigidly wherever they touch a surface corner. The rest of the neck and
+garments are weighted from the headless fitting. The pack never carves into a shoulder.
+
+## Check and install
+
+```sh
+colonist_job check_parts.py "$out"
+colonist_job check_walk.py "$out" --page "$out/colonists.html"
+colonist_job install.py "$out"
+```
+
+These check the shoulder contour, all head shapes and attachments, exported joints, foot plant,
+viewer motion and skin weights, hand and hem clearance, and both game rigs and their five-tone
+SKIN1 tables. The last command validates without copying. To install a chosen pair, pass
+`--dest assets/fine-rigs/colonist` to `install.py`. Only the five named files per body are copied
+from `kit/B/`. The app reads the tracked assets directly. There is no runtime dependency on the
+workshop or on the offline viewer.
+
+To see the actual GLBs at rest and in motion, render them with Blender on a labd CPU job.
+
+```sh
+lab quick --name colonist-turns --threads 4 --mem-gb 5 -- sh "$tool/turns.sh" "$out/turns" \
+    front,three,side,back,stride,passing,face,turn,profile "$out"/base/*.glb
+```
+
+## Earlier proportion studies
 
 Workshop candidates for the adult colonists. Each silhouette starts from cross sections in fine cells.
 The torso, arms, hands, legs and feet blend before the head and hair are added. No pack or garment
@@ -19,9 +93,9 @@ and give occupied hair cells bone 4. Hair covers face paint, which covers the ba
 other values are one-based palette indices. Base layers are painted on. The face is a shared
 placeholder. The hands have a thumb and grouped fingers.
 
-The check covers connected volumes, mirror symmetry before hair, hair exchange, shoulder contours,
-and GLB indices, weights and animation values. Visual checks of animated joints, clothing fit and
-in-game appearance are still pending. This study has no installer.
+The earlier check covers connected volumes, mirror symmetry before hair, hair exchange,
+shoulder contours and GLB indices, weights and animation values. Use the compact model
+commands above for the final hands, faces, clothing and animation.
 
 ## Cartographer comparison
 
@@ -61,4 +135,4 @@ The two people and a frondgrazer are staged for comparison, with the person IDs 
 matching tones. For the motion check the pair walk toward a tracking camera. The main images
 use four samples at 100%. Only the short flicker check uses smooth mode at 50%.
 Run `review.py CAPTURE_DIR OUTPUT_DIR` in a CPU job with Pillow and ffmpeg to put A and B
-side by side at native resolution. No command here installs a model into the game.
+side by side at native resolution. The comparison jobs leave the game assets alone.

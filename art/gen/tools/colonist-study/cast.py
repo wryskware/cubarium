@@ -10,7 +10,8 @@ from models import make, save_base, source
 from portraits import EXAMPLES
 
 
-CAST = {'Tinkerer': 'woman', 'Archivist': 'woman', 'Surveyor': 'man', 'Traveller': 'man'}
+CAST = {'Tinkerer': 'woman', 'Archivist': 'woman', 'Surveyor': 'man', 'Traveller': 'man',
+        'Redsun': 'woman', 'Lichenologist': 'man'}
 
 
 def samples(folder):

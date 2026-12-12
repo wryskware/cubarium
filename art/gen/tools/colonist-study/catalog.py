@@ -11,7 +11,7 @@ import field
 import portraits
 import study
 import wear
-from build import faces, vertex_skin
+from build import faces, glb_armature, vertex_skin
 from cast import CAST
 from weights import fitted
 
@@ -32,8 +32,8 @@ def encode(a):
 def attachments(grid, bones, pivots):
     """GLB corner weights for a body in base layers or its fitted coat.
 
-    A newly exposed hair or face corner defaults to the rigid head joint. Only
-    the other corners need an address and four packed 5-bit joint/11-bit weight pairs.
+    The bare neck is included, even where a beard or a different jaw would cover
+    it. The browser overrides corners touching a mounted head with its rigid joint.
     """
     quads, _, _ = faces(grid)
     size = np.array(grid.shape)+1
@@ -41,9 +41,8 @@ def attachments(grid, bones, pivots):
     positions = np.stack(np.unravel_index(ids,size),axis=1)
     joints, values = vertex_skin(bones,positions,np.isin(bones,[4,18]),
                                  refine=fitted(pivots,study.LO))
-    keep = (joints[:,0]!=4) | (values[:,1]>0)
-    packed = joints[keep].astype('<u2') | (np.rint(values[keep]*2047).astype('<u2')<<5)
-    words = np.column_stack((ids[keep],packed.view('<u4'))).astype('<u4')
+    packed = joints.astype('<u2') | (np.rint(values*2047).astype('<u2')<<5)
+    words = np.column_stack((ids,packed.view('<u4'))).astype('<u4')
     return base64.b64encode(words.tobytes()).decode('ascii')
 
 
@@ -62,11 +61,28 @@ def motion(joints, build):
     return base64.b64encode(np.asarray(track,dtype='<f4').tobytes()).decode('ascii')
 
 
+def armature(joints, build):
+    """Pack the native glTF joint nodes and clip data once per body."""
+    study.rig.J[:] = joints
+    study.rig.hang = study.HANG[build]
+    blocks = []
+
+    def store(values, kind, component, bounds=False):
+        assert component == 5126
+        raw = np.asarray(values, '<f4').tobytes()
+        blocks.append(dict(type=kind, count=len(values), data=base64.b64encode(raw).decode('ascii'),
+                           bounds=bounds))
+        return len(blocks)-1
+
+    nodes, skin, clips = glb_armature('B-'+build, store)
+    return dict(nodes=nodes, skins=[skin], animations=clips, blocks=blocks)
+
+
 def catalog():
     ratio = study.HEAD_SCALES['B']
     head = portraits.Head(ratio)
     preset = portraits.EXAMPLES['Botanist']
-    pieces, weights, tracks = {}, {}, {}
+    pieces, weights, tracks, rigs = {}, {}, {}, {}
 
     def add(name, grids):
         full = np.zeros(SIZE,'B')
@@ -77,7 +93,9 @@ def catalog():
         for expression in ('bright','steady','calm','wry'):
             for relief in ('button','bridge'):
                 look = replace(preset, jaw=jaw, expression=expression, nose=relief)
-                add(f'{jaw}/{expression}/{relief}',head.skull(look))
+                skull = head.skull(look)
+                add(f'{jaw}/{expression}/{relief}',skull)
+        add(f'freckles/{jaw}',np.where(head.spots(skull),5,0))
     for cut in {item.style for item in portraits.EXAMPLES.values()}:
         add(cut,head.hair(cut))
     for beard in ('full','trim'):
@@ -89,29 +107,31 @@ def catalog():
         ink, bones, _ = body
         n = len(preset.palette())
         pieces[build] = encode(np.where(ink>1,ink+n-1,ink))
-        person = portraits.assemble(body, head, portraits.EXAMPLES['Botanist' if f else 'Cartographer'])
-        grid = portraits.combined(person)
-        weights[build] = attachments(grid,person['bone'],body[2])
-        kit, mount = field.fit(person,ratio,f,goggles=False,with_bones=True)
+        weights[build] = attachments(ink,bones,body[2])
+        kit, mount = field.fit(dict(base=ink,bone=bones),ratio,f,goggles=False,with_bones=True)
         labels = np.where(kit>0,kit+n+3,0)
         pieces[build+'/kit'] = encode(labels)
-        weights[build+'/kit'] = attachments(np.where(kit>0,labels,grid),np.where(kit>0,mount,person['bone']),body[2])
+        weights[build+'/kit'] = attachments(np.where(kit>0,labels,ink),np.where(kit>0,mount,bones),body[2])
         tracks[build] = motion(body[2],build)
-    for shaved, key in [(False,'goggles'),(True,'goggles/bare')]:
-        band = field.headband(ratio,shaved)
-        pieces[key] = encode(np.where(band>0,band+n+3,0))
+        rigs[build] = armature(body[2],build)
+    for cut in {item.style for item in portraits.EXAMPLES.values()} | {'bare'}:
+        hair = np.zeros(SIZE,'B')
+        hair[head.box] = head.hair(cut)
+        band = field.headband(ratio,hair)
+        pieces[f'goggles/{cut}'] = encode(np.where(band>0,band+n+3,0))
     styles = {name:dict(build=DEFAULTS[name],**asdict(item)) for name,item in portraits.EXAMPLES.items()}
     palette = ['000000']+preset.palette()+study.PALETTE[1:4]+list(field.COLOURS.values())
     return dict(size=SIZE, origin=study.LO.tolist(), pieces=pieces, palette=palette,
                 tones=[portraits.complexion(i) for i in range(len(portraits.TONES))],
                 colours=portraits.HAIR, styles=styles, weights=weights, tracks=tracks,
-                seconds=study.rig.SEC, joints=len(study.rig.NAMES))
+                seconds=study.rig.SEC, joints=len(study.rig.NAMES), rigs=rigs, pitch=study.rig.PITCH)
 
 
 if __name__ == '__main__':
     page = Path(__file__).with_name('viewer.html').read_text()
     packed = json.dumps(catalog(), separators=(',',':'),sort_keys=True)
-    assert page.count('/*PIECES*/') == 1
+    assert page.count('/*PIECES*/') == page.count('/*DOWNLOAD*/') == 1
+    page = page.replace('/*DOWNLOAD*/',Path(__file__).with_name('download.js').read_text())
     out = Path(sys.argv[1])
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(page.replace('/*PIECES*/',packed))

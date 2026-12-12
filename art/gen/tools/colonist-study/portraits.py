@@ -12,6 +12,7 @@ BASE = Path(__file__).resolve().parents[1] / 'colonist-body'
 TONES = json.loads((BASE / 'skin-palette.json').read_text())['tones']
 HAIR = {
     'umber': ('241c29', '3e2931', '604039', '91604a'),
+    'chestnut': ('3b1e29', '653136', '914a36', 'c8784b'),
     'plum': ('1e1931', '302243', '56375a', '815064'),
     'copper': ('642939', 'a64131', 'd86534', 'f5904c'),
     'silver': ('514558', '8b8288', 'c6b9ad', 'f5dfc1'),
@@ -37,6 +38,7 @@ class Look:
     expression: str = 'bright'
     spectacles: bool = False
     nose: str = 'button'
+    freckles: bool = False
 
     def palette(self):
         return complexion(self.tone) + ['251b29', 'fff0c9', '784138',
@@ -115,7 +117,19 @@ class Head:
         face[front & (z>=3.4)&(z<12.1)&(abs(y-brow)<thick)] = 9
         smile = 6.22 + np.maximum(z-1.61, 0)*curl + (self.z*.12 if look.expression=='wry' else 0)
         face[front & (z<4.8)&(abs(y-smile)<.72)] = 5
+        if look.freckles:
+            face[self.spots(face)] = 5
         return face
+
+    def spots(self, face):
+        """One fine cell per cheek mark, even when the head scale changes."""
+        mark = np.zeros(self.shape, bool)
+        for across, high in ((-11.6, 13.25), (-9.6, 10.9), (-7, 12.4), (-4.1, 13.35),
+                             (4.35, 12.35), (7.1, 13), (9.5, 10.6), (11.5, 12.2)):
+            row = np.argmin(abs(self.y.ravel()-high))
+            column = np.argmin(abs(self.z.ravel()-across))
+            mark[:, row, column] = True
+        return mark & (self.x>10) & (face>0)
 
     def strand(self, grid, ink, knots, aspect=(1, 1, 1)):
         """A tapered lock through (forward, up, left, radius) knots, in head space."""
@@ -252,6 +266,68 @@ class Head:
                      (2,35,17*side,3.8), (-1,32,19*side,1.7))
                 lock(10, (-17,29,10*side,3.3), (-19,28,6*side,3.65),
                      (-19,31,1*side,3.5))
+        elif style == 'coils':
+            # Redsun. A split fringe curling away from the eyes, a high gathered
+            # crown, and two longer corkscrews falling behind the ears.
+            lock(10, (-9,33,0,7), (-12,37,3,8.5), (-9,39,8,6))
+            for side in (-1,1):
+                s = side
+                low = 1 if s>0 else -1
+                lock(10, (-15,21,10*s,5.4),(-13,25,15*s,5.8),
+                     (-9,31,17*s,5.5),(-3,36,15*s,5),(3,37,11*s,4.3))
+                lock(11, (-11,37,11*s,5.2),(-4,41,9*s,4.3),
+                     (-2,40,13*s,4.2),(-6,36,18*s,4.2),(-11,33,17*s,2.6))
+                lock(11, (-13,37,9*s,3.5),(-17,35,12*s,4),
+                     (-20,31,10*s,4.3),(-22,30,4*s,3.2))
+                lock(10, (-7,27,17*s,3.5),(-13,23,19*s,3.8),(-14,16,20*s,3.35),
+                     (-10,12+low,21*s,2.6),(-9,9+low,24*s,2.4),
+                     (-13,6+low,25*s,2),(-15,2+low,22*s,.86))
+                lock(11, (-12,21,19*s,3),(-11,19,23*s,2.8),(-6,14,24*s,2.6),
+                     (-7,11,22*s,1.8),(-10,9,22*s,.9))
+                lock(10, (5,34,12*s,5), (10,32,13*s,5.3),
+                     (9,27,17*s,5),(5,23,19*s,4.6), (8,19,19*s,3.2),
+                     (6,15,21*s,2.7),(3,13,20*s,1.4))
+                lock(11, (12,36,8*s,4.5),(15,33,12*s,4.2),
+                     (13,27+low,17*s,3.4), (10,26,19*s,2.8))
+                lock(10, (13,33,2,4.1),(17,30+low,5*s,4.5),
+                     (17,27+low,12*s,4.1),(15,22,16*s,3.35),
+                     (13,16+low,17*s,2.2),(14,13+low,15*s,1.1))
+                lock(11, (17,34,3,2.4),(20,30+low,6*s,3.7),
+                     (19,27+low,11*s,3.15),(15,23,16*s,2.1))
+                lock(11, (1,40,6*s,4.8),(5,41,10*s,4.1),
+                     (11,38,12*s,4.2),(13,34,14*s,2.3))
+                lock(12, (6,43,8*s,1.4),(10,42,11*s,1.5),(12,39,14*s,.97))
+                lock(12, (20,30+low,8*s,1.32),(21,29+low,11*s,1.5),(19,26+low,14*s,.83))
+                lock(11, (-19,27,12*s,3.5),(-17,24,17*s,3.1),
+                     (-19,20,18*s,3.2),(-21,18,15*s,2.4),(-22,13,16*s,1.2))
+            lock(11, (-10,41,-2,4.6),(-5,41,-5,4.75),(-2,42,-2,3.9),(2,42,1,3.3))
+            lock(11, (0,40,-5,4.9),(5,39,-6,5.6),(11,38,-3,5),
+                 (15,35,1,4.2),(17,31,6,3.5))
+            lock(12, (8,42,-5,1.6),(13,41,-2,1.8),(16,38,2,1.1))
+            lock(12, (-10,44,3,1.4),(-8,44,8,1.42),(-6,42,11,.83))
+            lock(12, (-11,38,-17,1.3),(-7,36,-21,1.45),(-8,33,-21,.86))
+        elif style == 'forelock':
+            # Lichenologist. Two low banks of waves and a single turned-down curl.
+            for s in (-1,1):
+                lock(10, (10,26,14*s,4.8),(5,27,17*s,5),(-4,25,19*s,4.2),
+                     (-8,22,17*s,3.6),(-14,21,15*s,2.8))
+                lock(11, (13,32,11*s,5.2),(9,31,17*s,4.85), (3,32,19*s,4.1),
+                     (-3,30,20*s,3.8), (-9,28,17*s,2.5))
+                lock(11, (11,36,9*s,5),(6,37,13*s,5.4), (0,35,17*s,4),
+                     (-5,33,18*s,3.2),(-8,30,20*s,1.4))
+                lock(12, (12,37,12*s,1.4),(8,36,17*s,1.6),(5,34,19*s,.9))
+                lock(10, (13,29,12*s,4), (16,28,14*s,3.5),(11,26,18*s,3.45),
+                     (6,22,17*s,2.1),(7,18,16*s,1.36))
+            lock(11, (3,40,-1,5.5),(9,39,2,5.45),(15,38,-3,5.1),(16,35,-10,4.6),
+                 (12,30,-16,4.6),(8,31,-18,2.3))
+            lock(11, (7,40,4,4.7),(10,39,10,4.75),(13,36,13,4),(13,32,16,3.2))
+            lock(11, (-12,38,-5,4),(-6,41,-7,4.1),(-2,41,-1,4.6),(0,41,5,4.1))
+            lock(10, (9,37,9,5.6),(14,35,10,5.7),(18,33,6,5),
+                 (19,32,0,4.4),(20,29,-2,3.4),(20,26,-2,2.3),(20,24,1,1.12))
+            lock(11, (8,40,4,4.4),(13,39,7,4.7),(17,37,6,4.5),
+                 (20,35,2,4.3),(21,32,-2,3.45),(20,28,-4,1.63))
+            lock(12, (14,41,5,1.8),(18,40,5,2.1),(21,38,1,1.45),(22,35,-2,.8))
+            lock(12, (-5,44,-6,1.3),(0,44,-3,1.48),(3,43,2,1.1))
         elif style == 'kerchief':
             # A turned red linen triangle, tucked around the crown and knotted on one side.
             cloth = section(x, y, z, [(14,-14,0,7,14), (22,-6,0,16,21), (29,-2,0,22,21),
@@ -384,4 +460,6 @@ EXAMPLES = {
     'Archivist': Look('oval', 'plait', 'silver', 1, expression='calm', spectacles=True),
     'Surveyor': Look('broad', 'curls', 'copper', 0),
     'Traveller': Look('square', 'waves', 'silver', 4, 'trim', expression='calm'),
+    'Redsun': Look('oval', 'coils', 'copper', 0, freckles=True),
+    'Lichenologist': Look('square', 'forelock', 'chestnut', 1, 'trim', expression='steady'),
 }

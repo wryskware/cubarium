@@ -104,5 +104,5 @@ if __name__ == '__main__':
         for neck in bodies.values():
             assert (shape & neck).any()
             count += 1
-    assert count == 756
+    assert count == 2*3*3*len(models.CHOICES['style'])*3*2
     print(count, 'head and neck combinations, including no hair, painted, both noses, all jaw, beard and frame fits')

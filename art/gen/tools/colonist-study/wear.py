@@ -59,8 +59,9 @@ def write_fitting(data, out, style, build, goggles=True):
     folder.mkdir(parents=True, exist_ok=True)
     glb = out / f'{style}-{build}.glb'
     # Keep the head and pack rigid. The panels below the belt follow the stride.
-    rigid = np.isin(bones, [4, 18])
-    refine = fitted(rig.J,lo)
+    binding = dict(whole=np.isin(bones, [4, 18]), refine=fitted(rig.J,lo))
+    if 'template_bones' in data:
+        binding['smooth_from'] = np.where(bones==4, data['template_bones'], bones)
     if 'skin' in data:
         rendered, palette, skin = surface.finish(data, grid, bones, palette, keys=True)
     else:
@@ -72,12 +73,12 @@ def write_fitting(data, out, style, build, goggles=True):
     # file in ordinary display colours, so it also matches the wearer's base GLB.
     with TemporaryDirectory(dir=out) as stage:
         keyed = Path(stage)/glb.name if 'skin' in data else glb
-        write_glb(keyed, rendered, bones, lo, palette, whole=rigid, refine=refine)
+        write_glb(keyed, rendered, bones, lo, palette, **binding)
         names, parents, joints, mesh, clips, unit = frig.read_rigged_glb(keyed)
     if 'skin' in data:
         tone = data['skin'][:,0].tolist().index(data['palette'][0])
         labels, colours = surface.display(rendered, palette, skin, tone)
-        write_glb(glb, labels, bones, lo, colours, whole=rigid, refine=refine)
+        write_glb(glb, labels, bones, lo, colours, **binding)
     assert names == rig.NAMES and np.array_equal(parents, rig.PARENTS)
     assert np.allclose(joints, rig.J * rig.PITCH, atol=1e-6)
     assert set(clips) == {'rest', 'walk'} and clips['walk']['speed_mps'] == 1

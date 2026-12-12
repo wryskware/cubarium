@@ -26,17 +26,20 @@ def box_filter(a,r,axis):
     sl=[slice(None)]*3;sr=sl.copy();sl[axis]=slice(2*r+1,None);sr[axis]=slice(None,-2*r-1)
     return (cs[tuple(sl)]-cs[tuple(sr)])/(2*r+1)
 
-def vertex_skin(bones,points,whole=None,*,refine=None):
+def vertex_skin(bones,points,whole=None,*,refine=None,smooth_from=None):
     # Filter per-bone occupancy, then sample it at the shared corners of surface cells.
     # Every face meeting a corner receives exactly the same deformation.
     # `whole`: cells whose every corner is weighted wholly to the cell's own bone (the head and hair).
+    # Removable rigid parts can cover cells in a separately fitted body. Sample the
+    # uncovered body for the smooth weights and the visible parts for the rigid ones.
+    source=bones if smooth_from is None else smooth_from
     weights=np.zeros((len(points),len(J)),'f4')
-    for joint in np.unique(bones[bones!=255]):
-        hits=np.where(bones==joint)
-        lo=np.maximum(0,[d.min()-10 for d in hits]);hi=np.minimum(bones.shape,[d.max()+12 for d in hits])
+    for joint in np.unique(source[source!=255]):
+        hits=np.where(source==joint)
+        lo=np.maximum(0,[d.min()-10 for d in hits]);hi=np.minimum(source.shape,[d.max()+12 for d in hits])
         sel=np.all((points>=lo)&(points<=hi),axis=1)
         q=points[sel]-lo
-        region=bones[tuple(slice(a,b) for a,b in zip(lo,hi))]
+        region=source[tuple(slice(a,b) for a,b in zip(lo,hi))]
         density=(region==joint).astype('f4')
         for r in (3,3,2):
             for axis in range(3):
@@ -48,7 +51,7 @@ def vertex_skin(bones,points,whole=None,*,refine=None):
         weights[sel,joint]=w
     if refine is not None:
         # A fitted garment can constrain the filter to neighbouring parts of the same limb.
-        refine(bones,points,weights)
+        refine(source,points,weights)
     if whole is not None:
         # A corner of any `whole` cell takes that cell's bone alone (the pieces are one bone's).
         bone_of=np.full(np.array(bones.shape)+1,255,'u1')
@@ -83,7 +86,7 @@ def faces(material):
             normal.append(np.full(len(idx),d*2+int(sign>0),dtype='u1'))
     return np.concatenate(corners),np.concatenate(colors),np.concatenate(normal)
 
-def write_glb(path,label,b,lo,colours,whole=None,*,refine=None):
+def write_glb(path,label,b,lo,colours,whole=None,*,refine=None,smooth_from=None):
     """`label`: each voxel's colour, 0 empty, else `colours[label - 1]` (sRGB hex). One primitive a colour, so no
     vertex is shared between colours (the game takes a voxel's colour from its own faces' vertices). `whole`: cells
     whose corners are weighted wholly to their own bone ([`vertex_skin`]). `refine` adjusts the raw corner weights."""
@@ -94,7 +97,7 @@ def write_glb(path,label,b,lo,colours,whole=None,*,refine=None):
     flat,inv=np.unique(qi,return_inverse=True)
     inv=inv.reshape(qi.shape)
     xyz=np.stack(np.unravel_index(flat,shape),axis=1)
-    joint,wt=vertex_skin(b,xyz,whole,refine=refine)
+    joint,wt=vertex_skin(b,xyz,whole,refine=refine,smooth_from=smooth_from)
     refl=np.diag([1,1,-1])
     allpos=((xyz+lo)@refl*PITCH).astype('<f4')
     normals=np.repeat(np.eye(3),2,axis=0)*np.tile([-1,1],3)[:,None]@refl
@@ -125,10 +128,25 @@ def write_glb(path,label,b,lo,colours,whole=None,*,refine=None):
         mats.append({'name':'colour %d'%ii,'pbrMetallicRoughness':{'baseColorFactor':[1,1,1,1],'metallicFactor':0,'roughnessFactor':1},
                      'extras':{'label':int(ii),'srgb':colours[ii-1]}})
         prims.append({'attributes':attr,'indices':acc(tri,'SCALAR',5125,34963),'material':len(mats)-1})
+    nodes,skin,anim=glb_armature(path.stem,acc)
+    while len(binary)%4:binary.append(0)
+    doc={'asset':{'version':'2.0','generator':'Cubarium colonist body tool'},'scene':0,'scenes':[{'nodes':[0,1]}],
+         'meshes':[{'name':path.stem,'primitives':prims}],'nodes':nodes,'skins':[skin],
+         'materials':mats,'buffers':[{'byteLength':len(binary)}],'bufferViews':views,'accessors':access,
+         'extras':{'fineVoxelMetres':PITCH,'colours':len(colours)}}
+    if anim:doc['animations']=anim
+    jb=json.dumps(doc,separators=(',',':')).encode();jb+=b' '*(-len(jb)%4)
+    path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,28+len(jb)+len(binary),len(jb),b'JSON')+jb+
+                     struct.pack('<I4s',len(binary),b'BIN\0')+binary)
+    return len(quads)
+
+def glb_armature(name,acc):
+    """Shared joint hierarchy, inverse binds and clips for native and offline GLBs."""
+    refl=np.diag([1,1,-1])
     jp=J@refl*PITCH
     ibm=np.tile(np.eye(4),(len(J),1,1));ibm[:,:3,3]=-jp
     skin={'joints':list(range(1,len(J)+1)),'skeleton':1,'inverseBindMatrices':acc(ibm.transpose(0,2,1),'MAT4',5126)}
-    nodes=[{'name':path.stem,'mesh':0,'skin':0}]
+    nodes=[{'name':name,'mesh':0,'skin':0}]
     rest,_,_=pose()
     for i,n in enumerate(NAMES):
         p=PARENTS[i]
@@ -154,13 +172,4 @@ def write_glb(path,label,b,lo,colours,whole=None,*,refine=None):
             channel(i,'rotation',values,'VEC4')
         anim.append({'name':nm,'channels':channels,'samplers':samplers,
                      'extras':{'loop':True,'speed_mps':1 if nm=='walk' else 0,'stride_m':SEC if nm=='walk' else 0}})
-    while len(binary)%4:binary.append(0)
-    doc={'asset':{'version':'2.0','generator':'Cubarium colonist body tool'},'scene':0,'scenes':[{'nodes':[0,1]}],
-         'meshes':[{'name':path.stem,'primitives':prims}],'nodes':nodes,'skins':[skin],
-         'materials':mats,'buffers':[{'byteLength':len(binary)}],'bufferViews':views,'accessors':access,
-         'extras':{'fineVoxelMetres':PITCH,'colours':len(colours)}}
-    if anim:doc['animations']=anim
-    jb=json.dumps(doc,separators=(',',':')).encode();jb+=b' '*(-len(jb)%4)
-    path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,28+len(jb)+len(binary),len(jb),b'JSON')+jb+
-                     struct.pack('<I4s',len(binary),b'BIN\0')+binary)
-    return len(quads)
+    return nodes,skin,anim

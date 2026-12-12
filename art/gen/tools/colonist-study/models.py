@@ -18,7 +18,7 @@ BUILDS = ('man', 'woman')
 CHOICES = {
     'jaw': ('square','oval','broad'),
     'nose': ('button','bridge'),
-    'style': ('sweep','gathered','kerchief','plait','waves','curls','bare'),
+    'style': ('sweep','gathered','kerchief','plait','waves','curls','coils','forelock','bare'),
     'colour': tuple(portraits.HAIR),
     'expression': ('bright','steady','calm','wry'),
     'beard': ('none','trim','full'),
@@ -34,9 +34,12 @@ def recipe(path):
             or (obj['goggles'] and not obj['field'])):
         raise ValueError('Expected a Cubarium B workshop selection')
     parts = obj['look']
+    if isinstance(parts,dict):
+        parts.setdefault('freckles',False)
     if (not isinstance(parts, dict) or parts.keys() != portraits.Look.__annotations__.keys()
             or type(parts['tone']) is not int or not 0 <= parts['tone'] < len(portraits.TONES)
-            or type(parts['spectacles']) is not bool or parts['carved'] is not True):
+            or type(parts['spectacles']) is not bool or type(parts['freckles']) is not bool
+            or parts['carved'] is not True):
         raise ValueError('Incomplete or invalid face selection')
     for key, choices in CHOICES.items():
         if parts[key] not in choices:
@@ -78,7 +81,8 @@ def save_base(out, frame, build, look, person, stem=None):
     grid = portraits.combined(person)
     label, palette, _ = surface.finish(person, grid, person['bone'], person['palette'].tolist(), keys=False)
     study.write_glb(name.with_suffix('.glb'), label, person['bone'], person['lo'],
-                    palette, whole=person['bone']==4, refine=fitted(person['joints'],person['lo']))
+                    palette, whole=person['bone']==4, refine=fitted(person['joints'],person['lo']),
+                    smooth_from=person['template_bones'])
     print(name, look, 'occupied cells', np.count_nonzero(grid), flush=True)
 
 
@@ -100,6 +104,7 @@ def main():
     parser.add_argument('--field', action=argparse.BooleanOptionalAction, help='Also make the dressed GLB and game rig')
     parser.add_argument('--goggles', action=argparse.BooleanOptionalAction)
     parser.add_argument('--spectacles', action=argparse.BooleanOptionalAction)
+    parser.add_argument('--freckles', action=argparse.BooleanOptionalAction)
     args = parser.parse_args()
     swaps = {k: v for k,v in vars(args).items() if k in portraits.Look.__annotations__ and v is not None}
     if 'tone' in swaps:

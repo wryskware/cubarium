@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 import wear
 
 
-def compare_player(page, name, vertices, lattice, clips, unit):
+def compare_player(page, name, vertices, lattice, clips, unit, rigid_head):
     """The browser uses 11-bit weights. The installed rig format quantises to bytes."""
     poses = np.frombuffer(base64.b64decode(page['tracks'][name]),'<f4').reshape(-1,page['joints'],4,4)
     poses = poses.transpose(0,1,3,2).copy()
@@ -18,9 +18,10 @@ def compare_player(page, name, vertices, lattice, clips, unit):
     assert np.allclose(poses[0], clips['rest'][0],atol=1e-6)
     assert np.allclose(poses[1:], clips['walk'],atol=1e-6)
     data = np.frombuffer(base64.b64decode(page['weights'][name+'/kit']),'<u4').reshape(-1,3)
-    address = np.searchsorted(lattice,data[:,0])
-    assert np.array_equal(lattice[address],data[:,0])
-    packed = data[:,1:].copy().view('<u2')
+    address = np.flatnonzero(~rigid_head)
+    indices = np.searchsorted(data[:,0],lattice[address])
+    assert np.array_equal(data[indices,0],lattice[address])
+    packed = data[indices,1:].copy().view('<u2')
     weights = (packed>>5).astype('f')
     weights /= weights.sum(1,keepdims=True)
     preview = np.zeros((len(lattice),page['joints']),'f')
@@ -47,8 +48,6 @@ def inspect(folder, build, page):
                                     return_index=True,return_inverse=True)
     v = raw[first]
     assert np.array_equal(v['j'][ids],raw['j']) and np.array_equal(v['w'][ids],raw['w'])
-    if page:
-        compare_player(page,build,v,lattice,clips,unit)
     at = cell[first]
     y = at[:,1]+lo[1]
     a,b,c = ids[triangles].T
@@ -61,8 +60,13 @@ def inspect(folder, build, page):
     kind[[5,11]],kind[[6,7,12,13]],kind[[8,9,10,14,15,16]],kind[17] = 1,2,4,8
     pad = np.pad(bones,1,constant_values=255)
     parts = np.zeros(len(v),'B')
+    head = np.zeros(len(v),bool)
     for offset in np.ndindex(2,2,2):
-        parts |= kind[pad[tuple((at+offset).T)]]
+        joint = pad[tuple((at+offset).T)]
+        parts |= kind[joint]
+        head |= joint==4
+    if page:
+        compare_player(page,build,v,lattice,clips,unit,head)
     assert not np.any((parts==12)&(y<100)), 'Hem welded to legs'
     assert not np.any((parts&2!=0)&(parts&12!=0)), 'Hands welded to clothes'
     arms = (parts&3)!=0

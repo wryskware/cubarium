@@ -17,8 +17,9 @@ COLOURS = dict(teal='187477', sea='2b9993', deep='154455', linen='ffdfae',
 
 
 def fit(person, ratio, woman, *, with_bones=False, goggles=True):
-    base = person['base']
-    bone = person['bone']
+    # Neck and shoulders must fit the same way under every jaw, beard and braid.
+    base = person['template'] if 'template' in person else person['base']
+    bone = person['template_bones'] if 'template_bones' in person else person['bone']
     worn = np.zeros_like(base)
     x, height, side = [a.astype('f')+.5 for a in np.ogrid[-36:40,0:256,-64:64]]
     y = height / ((256-46*ratio)/210)
@@ -176,31 +177,44 @@ def fit(person, ratio, woman, *, with_bones=False, goggles=True):
     if not goggles:
         return (worn, attachment) if with_bones else worn
 
-    # A short strap follows the scalp. The longer one sits on the hair.
     joint = 4
-    glasses = headband(ratio, 'hair' in person and not person['hair'].any())
+    glasses = headband(ratio, person['hair'])
     worn[glasses>0] = glasses[glasses>0]
     if with_bones:
         attachment[glasses>0] = joint
     return (worn, attachment) if with_bones else worn
 
 
-def headband(ratio, shaved):
-    """A separate head mount, independent of the coat or body below it."""
+def headband(ratio, hair):
+    """Wrap the strap over the temples and bring both lenses clear of the fringe."""
     x, height, side = [a.astype('f')+.5 for a in np.ogrid[-36:40,0:256,-64:64]]
     u,v,w = (x+1.5)/ratio, 256+(height-256)/ratio, abs(side)/ratio
     ink = {k:i+1 for i,k in enumerate(COLOURS)}
     grid = np.zeros((76,256,128),'B')
-    if shaved:
+    band = abs(v-242)<2.4
+    lens = np.maximum(np.maximum(abs(w-8),abs(v-242)),(abs(w-8)+abs(v-242))*.71)
+    if not hair.any():
         # Match the temple section of the skull at y=32 in local head coordinates.
         outer = abs(u/18.45)**3.1 + (w/17.35)**3.1
         inner = abs(u/14.9)**3.1 + (w/14.6)**3.1
+        grid[band & (outer<1) & (inner>1)] = ink['umber']
         u = u+3.2
     else:
-        outer = (u/22)**2+(w/20)**2
-        inner = (u/19)**2+(w/17)**2
-    grid[(abs(v-242)<2.4)&(outer<1)&(inner>1)] = ink['umber']
-    lens = np.maximum(np.maximum(abs(w-8),abs(v-242)),(abs(w-8)+abs(v-242))*.71)
+        # A taut band follows the convex outline of this haircut in plan view.
+        # Slip it under a bun or loose ends beyond the main volume of the hair.
+        a, b = np.nonzero((hair[:, band.ravel(), :]>0).any(axis=1))
+        row, col = u.ravel()[a], side.ravel()[b]/ratio
+        radius = np.hypot(row, col)
+        use = radius < (23.5 if radius.max(initial=0)>28 else 28)
+        edge = np.full((76,1,128),-np.inf,'f')
+        for phi in np.arange(64)*np.pi/32:
+            c, s = np.cos(phi), np.sin(phi)
+            limit = (c*row[use]+s*col[use]).max(initial=17)
+            edge = np.maximum(edge, c*u+s*side/ratio-limit)
+        grid[band & (edge<1.48) & (edge>-1.1)] = ink['umber']
+        fringe = np.flatnonzero(((hair>0)&(lens<7)).any(axis=(1,2)))
+        if len(fringe):
+            u = u-max(0, u.ravel()[fringe[-1]]-22.15)
     grid[(u>14)&(u<23)&(lens<7)] = ink['ink']
     grid[(u>20)&(u<24)&(lens<6)] = ink['linen']
     grid[(u>22)&(u<25)&(lens<4.5)] = ink['copper']
