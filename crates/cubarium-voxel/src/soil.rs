@@ -333,8 +333,14 @@ impl Geo {
     /// Unsaturated rows of layer `k` of `slot`, and its lowest and highest such row.
     #[inline]
     pub(crate) fn unsat(&self, m: &Materials, slot: &Slot, k: usize) -> (u32, u32, u32) {
+        self.unsat_above(slot, k, self.floor(m, slot.run))
+    }
+
+    /// Column reads share the same water table boundary across all layers of a run.
+    #[inline]
+    fn unsat_above(&self, slot: &Slot, k: usize, floor: u32) -> (u32, u32, u32) {
         let (low, high) = self.layer_rows(slot.run, k, slot.layers as usize);
-        let low = low.max(self.floor(m, slot.run));
+        let low = low.max(floor);
         if low > high { (0, low, high) } else { (high - low + 1, low, high) }
     }
 
@@ -770,24 +776,28 @@ impl Soil {
         if col >= self.col_len.len() {
             return;
         }
-        for r in self.col_range(col) {
-            let run = self.slots[r].run;
+        let geo = self.geo();
+        for slot in &self.slots[self.col_range(col)] {
+            let run = slot.run;
             let (lo, hi) = (u32::from(run.lo), u32::from(run.hi));
-            let floor = self.floor(m, run);
+            let floor = geo.floor(m, run);
             if floor > lo {
                 f(lo, (floor - 1).min(hi), 1.0);
+                if floor > hi {
+                    continue;
+                }
             }
-            let unit = m.pore_capacity(run.material) * self.voxel;
+            let unit = geo.unit(m, slot);
             // Layer 0 is the top: the last layer is the lowest.
-            for k in self.layer_range(r).rev() {
-                let (n, low, high) = self.unsat(m, r, k);
+            for k in (0..slot.layers as usize).rev() {
+                let (n, low, high) = geo.unsat_above(slot, k, floor);
                 if n == 0 {
                     continue;
                 }
                 let fill = if unit <= 0.0 {
                     0.0
                 } else {
-                    (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
+                    (slot.water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
                 };
                 f(low, high, fill);
             }
@@ -1299,7 +1309,7 @@ mod tests {
         let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
         let rows: Vec<f64> = (0..c.height).map(|y| f64::from(y % 7) / 7.0 * unit).collect();
         s.pour_column(m, 0, &rows);
-        for sat in [0, 14] {
+        for sat in 0..=c.height {
             s.sat_rows = sat;
             let mut got = vec![0.0; c.height as usize];
             let mut last = None;
