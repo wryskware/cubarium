@@ -235,6 +235,65 @@ fn a_later_staged_list_wins() {
     assert_eq!(feed.read_marks(&gpu).unwrap()[5], 10);
 }
 
+#[test]
+fn a_failed_mark_growth_preserves_the_previous_lane_for_retry() {
+    let Some(gpu) = device() else { return };
+    let mut feed = WorldFeed::new(&gpu, (129, 5, 7), false, &[]).unwrap();
+    let lanes = LaneLists::default();
+    feed.stage(&lanes, &MarkList { cells: vec![0], words: vec![17] }).unwrap();
+    apply(&gpu, &mut feed, 1024);
+    let previous = feed.marks().clone();
+    let mut expected = vec![0u32; 129 * 5 * 7];
+    expected[0] = 17;
+    let cells: Vec<u32> = (0..=128).step_by(4).collect();
+    let mut edits = MarkList { words: vec![1; cells.len()], cells };
+    edits.words[0] = 0;
+    feed.stage(&lanes, &edits).unwrap();
+    gpu.set_fail_hook(Some(std::sync::Arc::new(|_, label, _| label == "feed mark lane")));
+    frame(&gpu, 1024, |e, up| assert!(feed.record_apply(&gpu, e, up).is_err()));
+    gpu.set_fail_hook(None);
+    assert_eq!(feed.marks(), &previous);
+    assert_eq!(feed.read_marks(&gpu).unwrap(), expected);
+
+    feed.stage(&lanes, &edits).unwrap();
+    apply(&gpu, &mut feed, 1024);
+    apply_cpu(&mut [], &mut expected, &lanes, &edits);
+    assert_eq!(feed.read_marks(&gpu).unwrap(), expected);
+}
+
+#[test]
+fn sparse_marks_survive_growth_recycling_and_clear_in_submission_order() {
+    let Some(gpu) = device() else { return };
+    let mut feed = WorldFeed::new(&gpu, (129, 5, 7), false, &[]).unwrap();
+    let lanes = LaneLists::default();
+    let mut expected = vec![0u32; 129 * 5 * 7];
+    // Fill one page, then grow past the initial allocation in the *same* encoder.
+    feed.stage(&lanes, &MarkList { cells: vec![0], words: vec![u32::MAX] }).unwrap();
+    expected[0] = u32::MAX;
+    let cells: Vec<u32> = (4..=128).step_by(4).collect();
+    for &cell in &cells { expected[cell as usize] = 9; }
+    feed.stage(&lanes, &MarkList { words: vec![9; cells.len()], cells }).unwrap();
+    apply(&gpu, &mut feed, 256);
+    assert_eq!(feed.read_marks(&gpu).unwrap(), expected);
+
+    let last = expected.len() as u32 - 1;
+    feed.stage(&lanes, &MarkList { cells: vec![0], words: vec![0] }).unwrap();
+    feed.stage(&lanes, &MarkList { cells: vec![last], words: vec![17] }).unwrap();
+    apply(&gpu, &mut feed, 256);
+    expected[0] = 0;
+    expected[last as usize] = 17;
+    assert_eq!(feed.read_marks(&gpu).unwrap(), expected);
+
+    feed.stage(&lanes, &MarkList { cells: vec![5], words: vec![99] }).unwrap();
+    frame(&gpu, 256, |e, up| {
+        feed.clear_marks(e, up).unwrap();
+        feed.record_apply(&gpu, e, up).unwrap();
+    });
+    expected.fill(0);
+    expected[5] = 99;
+    assert_eq!(feed.read_marks(&gpu).unwrap(), expected);
+}
+
 /// A grid two groups wide: the scatter's second dimension covers every record once.
 #[test]
 fn the_second_grid_dimension_covers_every_record() {

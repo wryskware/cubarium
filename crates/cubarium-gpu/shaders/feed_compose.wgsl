@@ -158,7 +158,7 @@ fn cell_of(brick: u32, c: u32) -> Cell {
     if (out.inside) {
         let i = (xyz.z * P.h + xyz.y) * P.w + xyz.x;
         out.terrain = terrain[i];
-        out.mark = marks[i];
+        out.mark = mark_at(xyz, vec2(P.w, P.h));
     }
     return out;
 }
