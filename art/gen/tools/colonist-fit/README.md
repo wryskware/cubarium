@@ -2,8 +2,8 @@
 
 The art-time generator of `design/colonist-pieces-plan-2026-12-07.md`, section 2 (package 3, FIT-LOOK), and the
 cartographer's shirt, trousers, coat and boots (the boots BOOTS, Wrysk 2026-12-09, card 20261209-jzg24 C) (round 4 pictures, `art/gen/runs/colonist-look-2026-12-07/r4/cartographer-m-*`)
-made on the man's base body to test it. It writes piece files. The game's colonists wear what its `game` stage makes
-(the man and the woman alone, bodies to dressed GLBs), which the colonist-body tool installs (its rebuild.sh `dress`).
+made on the man's base body to test it. It writes piece files. Its `game` stage reproduces the round-four fitting.
+For the compact B bodies and field kit now in the game, use [the current rebuild](../colonist-body/README.md).
 
 ```sh
 # from the checkout root, as labd jobs; RUN is a scratch folder (not under art/ or /tmp)

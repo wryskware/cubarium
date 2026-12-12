@@ -7,7 +7,7 @@ import shutil
 import numpy as np
 
 from models import BUILDS
-from wear import frig, rig
+from wear import frig, rig, write_fitting
 
 
 def inspect_pair(run, build):
@@ -42,7 +42,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run',type=Path)
     parser.add_argument('--dest',type=Path,help='Copy to this colonist rig folder after checking both bodies')
+    parser.add_argument('--dress',action='store_true',help='Fit the saved base grids with the standard field kit first')
     args = parser.parse_args()
+    if args.dress:
+        for build in BUILDS:
+            with np.load(args.run/'base'/f'B-{build}.npz',allow_pickle=False) as body:
+                assert body['build'].item()==build and body['frame'].item()=='B'
+                look = json.loads(body['look'].item())
+                write_fitting(body,args.run/'kit','B',build,goggles=look['style']=='sweep')
     pair = {build: inspect_pair(args.run,build) for build in BUILDS}
     if args.dest:
         for build, paths in pair.items():

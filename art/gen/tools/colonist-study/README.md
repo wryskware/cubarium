@@ -52,6 +52,17 @@ garments are weighted from the headless fitting. The pack never carves into a sh
 
 ## Check and install
 
+To reproduce the approved game pair in a fresh folder, run the complete build from the checkout root.
+This example writes the ten files to a scratch copy. Drop the last argument to install in the game.
+
+```sh
+run=/build/scratch/colonist-rebuild
+lab quick --name colonist-body --threads 1 --mem-gb 3 -- \
+  sh art/gen/tools/colonist-body/rebuild.sh "$run" "$run/copy"
+```
+
+For the workshop models made above, check the actual selections.
+
 ```sh
 colonist_job check_parts.py "$out"
 colonist_job check_walk.py "$out" --page "$out/colonists.html"
@@ -60,7 +71,9 @@ colonist_job install.py "$out"
 
 These check the shoulder contour, all head shapes and attachments, exported joints, foot plant,
 viewer motion and skin weights, hand and hem clearance, and both game rigs and their five-tone
-SKIN1 tables. The last command validates without copying. To install a chosen pair, pass
+SKIN1 tables. The last command validates without copying. With `--dress` it also regenerates the
+standard field kit from the two saved base grids, including goggles for the swept hair.
+Leave off `--dress` to preserve a custom fit. To install a chosen pair, pass
 `--dest assets/fine-rigs/colonist` to `install.py`. Only the five named files per body are copied
 from `kit/B/`. The app reads the tracked assets directly. There is no runtime dependency on the
 workshop or on the offline viewer.
