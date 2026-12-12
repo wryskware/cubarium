@@ -730,10 +730,13 @@ impl LiveGrid {
         // on a new face moved the list): the log describes that list.
         let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize) || fv.ground_logged();
         let touched = if plant_clock {
-            self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
+            self.touch.and_then(|t| fv.touched_since(t.0))
         } else {
             None
         };
+        #[cfg(feature = "profile")]
+        let missing = touched.is_none();
+        let touched = touched.filter(|t| same_ground || t.splices.is_some());
         // SIGHT-PUSH: the ground's pushes are the plant layer's piles at the world's own voxel;
         // a layer configured at another (a hand-built fixture) is compared whole.
         let ground_listed = touched.as_ref().is_some_and(|t| !t.ground_all) && fv.config.voxel_m.to_bits() == c.voxel_m.to_bits();
@@ -761,6 +764,19 @@ impl LiveGrid {
             }
             // GRID-BY-LIST: a spot whose calls count the stages that compared every stand.
             None => cubarium_voxel::voxel_spot!("grid.whole_stands", {
+                #[cfg(feature = "profile")]
+                if cubarium_voxel::profile::fine() {
+                    if !plant_clock {
+                        cubarium_voxel::profile::spot::count("grid.reject.clock_off", 1);
+                    } else if let Some((cursor, _)) = self.touch {
+                        fv.profile_sight_cursor(cursor, missing);
+                        if !missing && touched.is_none() {
+                            cubarium_voxel::profile::spot::count("grid.reject.ground_address", 1);
+                        }
+                    } else {
+                        cubarium_voxel::profile::spot::count("grid.reject.no_cursor", 1);
+                    }
+                }
                 match self.diff_in_place(fv, threads) {
                     Some(boxes) => {
                         self.in_place += 1;
@@ -1066,6 +1082,8 @@ impl LiveGrid {
     fn diff_touched(&mut self, fv: &FloraView<'_>, listed: &[u32]) -> Option<Vec<(i64, i64, i64)>> {
         let n = fv.stands.len();
         if n != self.stands.len() {
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count("grid.reject.length", 1);
             return None;
         }
         let mut order: Vec<u32> = listed.to_vec();
@@ -1076,9 +1094,30 @@ impl LiveGrid {
         for si in order {
             let si = si as usize;
             if si >= n {
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("grid.reject.index", 1);
                 return None;
             }
-            if let Some(c) = restand(fv, si, &self.stands[si], &mut buf)? {
+            let was = &self.stands[si];
+            let Some(change) = restand(fv, si, was, &mut buf) else {
+                #[cfg(feature = "profile")]
+                {
+                    use cubarium_voxel::profile::spot::count;
+                    let now = &fv.stands[si];
+                    let reason = if was.key.0 != now.site {
+                        "grid.reject.site"
+                    } else if was.key.1 != now.place {
+                        "grid.reject.place"
+                    } else {
+                        "grid.reject.species"
+                    };
+                    count(reason, 1);
+                    count("grid.reject.old_x_plus_one", u64::from(was.key.0.x) + 1);
+                    count("grid.reject.new_x_plus_one", u64::from(now.site.x) + 1);
+                }
+                return None;
+            };
+            if let Some(c) = change {
                 changed.push(c);
             }
         }
@@ -1089,6 +1128,12 @@ impl LiveGrid {
     /// spans, and new discs reuse vacated spans of the same length.
     fn diff_spliced(&mut self, fv: &FloraView<'_>, splices: &cubarium_voxel_flora::Splices) -> Option<Vec<(i64, i64, i64)>> {
         if self.stands.len() != splices.from_len as usize || fv.stands.len() != splices.to_len as usize {
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count(if self.stands.len() != splices.from_len as usize {
+                "grid.reject.splice_from"
+            } else {
+                "grid.reject.splice_to"
+            }, 1);
             return None;
         }
         let mut boxes = Vec::new();
