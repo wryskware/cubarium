@@ -6,6 +6,68 @@ decision_refs: []
 
 # Cubarium simulation engine audit, 12 December 2026
 
+## What changed on main
+
+**Keep the 20 Hz clock, simultaneous reads and ordered decisions. Keep GPU water as it is.** The biggest delays came from doing work for an entire world after a small local change. A colonist digging a few cells could stall the simulation for over a second. A new plant could make the animal sight code check a quarter of a million plant records. Both costs could be reduced without changing how often anything thinks, grows or drinks.
+
+### Matched headless comparison
+
+The baseline was `7b4a31dba`. The simulation changes were tested at `5859b10ee`, which has the same tree as the merge `ad715ae06`. Both versions had the same renderer code. On Eidolon's Ryzen 9 9900X, we ran each case on the original, then the new build, then the original again. We kept eight workers in the same L3 cache group and used **CPU water throughout**. The two controls show run-to-run variation. Time saved is the reduction in mean step time against their average. Each p99 is the 99th percentile of individual steps, with the two original percentiles shown separately. The table reports milliseconds. The plant period is in simulation ticks. Compare within a row. The earlier RTX 5090 measurements below used a different CPU and water backend.
+
+| Case · plant period | Original means | New mean | Time saved | Original p99s | New p99 |
+|---|---:|---:|---:|---:|---:|
+| Dry · 40 | 52.68 / 52.58 | 41.31 | 21.5% | 71.41 / 70.62 | 49.09 |
+| Dry · 120 | 50.49 / 50.31 | 36.57 | 27.4% | 84.60 / 82.50 | 47.96 |
+| Four colonists digging · 40 | 104.05 / 104.10 | 48.02 | 53.9% | 1605.90 / 1606.90 | 111.10 |
+| Downpour to clear · 40 | 56.48 / 56.80 | 43.70 | 22.9% | 94.13 / 96.42 | 55.29 |
+| Downpour to clear · 120 | 52.99 / 52.87 | 38.41 | 27.4% | 91.90 / 91.70 | 49.60 |
+
+At period 40, the grown dry world now runs at **24.2 ticks/s** in the standalone probe. The first step after load fell from 2.25 s to 0.72 s. The colony averaged **20.8 ticks/s**. Its median improved from 56.2 to 43.9 ms. Most of the larger change in the mean came from cutting the long pauses. Each run dug eight cells and dumped three.
+
+The simulation still exceeds the 25 ms budget for 2× at period 40 and the 16.67 ms budget for 3× at period 120. The 36.57 ms dry result at period 120 would need another 54% reduction to sustain 3× before presentation. An earlier check (`1212-122958-sl-proof-fdd9`, `0ac3be728` to `1ae598b58`) saw essentially no change on a small, newly founded ring at 6.1 ms. None of the animals moved or ate in that window.
+
+### What paid off
+
+- **Local terrain changes.** [The drinking map](../../crates/cubarium-voxel-fauna/src/maps/drinking.rs#L490) can patch a bank from nearby edits and repair connectivity. Several species can share a temporary terrain update without consuming a walker's scheduled turn. The colony still had six ticks with terrain changes. A separate trace (`1212-122730-sl-hitches-291b`) put about 26 ms of each dig into refreshing walking routes. The drinkers' next walking update arrived four ticks later in that test, which limits how much work they could share at once.
+- **Plant changes.** [The seed bank](../../crates/cubarium-voxel-flora/src/seeds.rs#L683) groups births until a later draw could observe the changed shade or occupancy. It reads extra germination conditions after rain in parallel, then applies the draws in order. The [sight grid](../../crates/cubarium-voxel-fauna/src/live_grid.rs#L1150) repairs replacements and promotions locally, including deaths between observations. Across the two 360-step weather cases, full plant comparisons fell from 31 in the first controls and 31 in the repeats to 0 in the new build. The first 40 steps after rain at period 40 averaged 49.0 ms, down from 80.6 ms.
+- **Routine reads.** Light, root and substrate results now follow the active plants. Fungal searches use nearby ground, scent sources combine in stand order, and water checks skip empty bands. With 6,480 of 257,575 plants active, the three temporary arrays changed in `10ebd696f` use 0.62 MB in place of 24.73 MB. The 11 bellwings in the storm profiles used 0.511 and 0.529 worker-ms/tick at periods 40 and 120 respectively. Those sums equal 3.1% and 3.5% of `FaunaStep` wall time. Worker time can overlap.
+
+Fallen logs can add ground rows. Seeds now keep their next scheduled check when that happens. Animals drop cached routes through gaps they can no longer fit through. Germination no longer queues a second repair for a column it just repaired. The save layout and game settings are unchanged. Two failing food-web fixtures also failed on the old code. The tests now allow for the configured drought budget and feeding schedule. No live feeding or drought rule changed.
+
+### Where the time went
+
+In the downpour-to-clear test at period 40, elapsed time for the parallel plant and animal reads fell from 19.68 to 13.28 ms. The later plant update fell from 23.3 to 17.21 ms. At period 120 those stages fell from 18.32 to 10.22 ms and from 21.84 to 14.00 ms. The two reads overlap, so their individual times cannot be added.
+
+At period 120, **animals took longer to read than plants on 336 of 360 ticks**. Shortening just the plant read to the animal time on the other ticks would save only 0.05 ms on average if contention stayed unchanged. For fast play, look at the ordered plant update and animal observation first. [Observation and decisions](../../crates/cubarium-voxel-fauna/src/step/windows.rs#L227) still took 6.95 ms per tick in this case.
+
+A few stages got slower in all five cases. `Crowns` rose by roughly 0.2–0.5 ms and `FaunaSync` by 0.06–0.13 ms per tick. `Propagate` fell by 2.6–3.3 ms. In the dry case at period 40, `WaterLeg` averaged 31.58 ms before and after. That overlaps the biological work. The observed speedup came with the water backend held fixed.
+
+### Session and remaining work
+
+**Preparing a scene still takes the session over 50 ms.** With the app's [usual reserve](../../crates/cubarium/src/sink/gpu/voxel.rs#L197) and one snapshot every tick, the headless session rose from 14.96 / 14.92 to **18.34 ticks/s**. The simulation step fell from 61.0 to 48.6 ms. Preparing the scene stayed near 5.2 ms. The whole loop took 54.5 ms. With scene preparation disabled, throughput rose from 16.01 / 16.00 to 19.84 ticks/s. This measures a single reusable snapshot buffer without Godot, drawing, queue pressure or a GPU. The real renderer can keep several buffers in flight.
+
+The new snapshot still copied about **195,300 of 259,300 plant records** per tick, against 8,800 of 269,760 ground records. A plant can shift position in the sorted list while looking exactly the same. Track both records recopied and records whose visible data actually changed in the next test.
+
+**CPU allocation matters.** [The session](../../crates/cubarium-session/src/placement.rs#L12) keeps sibling threads together. Of the six physical cores available here, reserving four logical CPUs leaves four physical cores for simulation. Reserving two left five, giving 16.13 / 16.12 → 17.81 ticks/s with snapshots. Reserving none left six, giving 16.81 / 16.59 → 20.07. The intermediate result cautions against assuming a steady gain per core. The session paces toward 20 ticks/s at 1× and can catch up after a delay. Leave the app's reservation in place until the cost to drawing is measured.
+
+**Next experiment.** Measure stable, locally ordered plant blocks against the sorted global array, including both simulation and snapshot costs. In separate matched dry profiles (`1212-113530-sl-parts-ef31` and `1212-120828-sl-scans-624e`, identical input, 120 warm-up and 240 measured ticks), batching reduced logical row movement from 174 to 63 MiB/tick at period 40 and from 382 to 105 at period 120. These are shifted rows times 256 bytes. They do not measure DRAM traffic. The new storm profiles still average 2.6 and 3.9 ms in seed insertion. Even eliminating that time would leave most of the 3× gap.
+
+### Reproducing these measurements
+
+- Labd `1212-131237-sl-finish-ad79` used [the grown fixture below](#scope-and-reproduction), checked before and after. Use the same diagnostic version of `crates/cubarium/examples/gpu_water_probe.rs` from `953e541b2` on both commits through labd. Run on slot 0 with `CUBARIUM_WATER_GPU=off`, `backend=cpu threads=8 warm_ticks=120 ticks=360 window=120` and both `flora.step_every` and `flora.plant_slices` set to the row's period. Dry runs use `rain=dry`. For the rain cases use `rain=steady start_weather=downpour dry_after=240 fine=1 per_tick=1`. Clearing follows the first 120 measured ticks. Fine timers add overhead.
+- `crates/cubarium-session/examples/settlement_fixture.rs` from `c91ca29ef` adds four colonists and digging jobs to a private copy at tick 146401. Use `warm_ticks=40 ticks=200 window=100`. Activity and resource comparisons include warm-up. Settings, activity totals, ending resource checks, and water totals and residuals at every window matched within each of the five cases. All 4,920 measured steps used CPU water. Absolute reported water residuals at window boundaries stayed below 10⁻⁷ m³. These short comparisons leave seasonal stability and active Veilhound hunts open.
+- Labd `1212-131446-sl-reserve-2d22` used `app_tick.rs` from `959c385b5` on both versions with the same CPU group and water settings. Use `--no-hook --weather clear --speed 1 --threads 8 --warm 0 --start-tick 146521 --ticks 240`. Add `--hold snapshot` to prepare and consume one reusable scene snapshot per tick. Test `--reserve 4`, `2` and `0` separately with snapshots and `4` and `0` without. Every arm advanced the same 240 ticks. One control at reserve 2 counted 241 snapshots in that interval. All other snapshot runs counted 240.
+
+For routine comparisons [sim-bench](../../scripts/sim-bench/README.md) now defaults to a checked copy of this world in `runs/sim-bench/fixtures/day12-midday-146401` outside Git. Use `--save DIR` for a different compatible input. The runner checks the CPU route and worker count and records binary hashes. Eidolon's RX 5600 XT [passed a 300-tick GPU water test on a small world in November](../handoffs/gpu-water-d-device-2026-11-02.md#the-amd-data-point-eidolon-navi-10-radv). The [current labd lane](../../config/lab/hosts.toml#L133) permits basic rendering only. No GPU timing from that host enters these results.
+
+A short check of the regular command in labd job `1212-132639-sim-bench-7b4a31db-ad715-952b` took 55.35, 41.72 and 54.76 ms per step in run order. Both revisions used their own release probes, with distinct binaries and the same fixture as the longer comparison. For this check, run `python3 scripts/sim-bench/submit.py --base 7b4a31dba --tip ad715ae06 --warm 40 --ticks 80 --window 40 --rain dry` from the checkout. This shorter run covers a different interval.
+
+---
+
+## Original diagnosis on the desktop
+
+The rest of this audit describes revision `3551fb5da` before these changes. Code line numbers in the original investigation refer to that revision. The recommendations record the priorities at that time.
+
 **Keep the tick architecture. Change how local edits travel through the engine.** Plants grow and die in one place. A new plant can move a long stretch of the world's plant array, make consumers repair positions, and cause the renderer to copy unchanged plants. Separately, animal sight sometimes compares the entire plant population. Those are the two clearest signs of avoidable work.
 
 On a grown 512 × 256 × 512 jungle, the simulation alone sustained **25–26 ticks/s** in the main release runs. The [20 Hz world](../sim-speed.md) fits on average with limited headroom. A same-save Godot capture on the same revision recorded **12.0–12.3 ticks/s**. That capture has a reporting caveat below. The integrated game deserves first priority. For the simulation itself, I'd start with plant establishment and the sight fallback, then the two sides of the parallel read.
@@ -170,7 +232,7 @@ These are comparisons of engineering choices. No common map, rule set or hardwar
 
 The strongest shared practice is to make the unit of storage, invalidation and work agree. Cubarium already does much of this for water. Its plant clock operates on tiles, its primary list moves by global rank, and some downstream readers still pay at world scale. That mismatch is the architectural weakness I'd address first.
 
-## Recommended order
+## Original priorities
 
 | Priority | Next experiment | How to judge it |
 |---|---|---|
