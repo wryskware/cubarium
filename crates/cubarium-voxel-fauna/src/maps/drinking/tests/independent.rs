@@ -465,3 +465,91 @@ fn ripple_snail_keeps_mains_wrapped_choice_and_equal_walk_tie_break() {
         assert_eq!(goal.and_then(|(_, key)| key), Some(crate::FaunaCore::walk_key_face(expected)));
     }
 }
+
+#[test]
+fn two_digs_across_the_torus_seam_open_a_bank_before_walkers_catch_up() {
+    // Eight chunks leave room for a local patch on both sides of the z seam.
+    // The raised path is three steps above bedrock, with a two-high lip at each end.
+    let depth = crate::route_l0::CHUNK + 1;
+    let mut w = World::empty(Config {
+        width: 3 * crate::route_l0::CHUNK + 1, depth, height: 20, voxel_m: V,
+        topology: Topology::Torus, ..Config::default()
+    });
+    let x = 12;
+    for z in (depth - 3..depth).chain(0..=4) {
+        let top = if z == depth - 1 || z == 0 { 5 } else { 3 };
+        for y in 1..=top {
+            material(&mut w, [x, y, z], Material::Rock);
+        }
+    }
+    let start = at(x, 3, depth - 3);
+    let pond = [x, 4, 4];
+    water(&mut w, pond, SHALLOW);
+    let walkers = [GRAZER, Founder::Loftstrider];
+    let mut c = config();
+    c.founders[walkers[1].index()] = c.founders[GRAZER.index()];
+    c.teachers.route_water_every_s = 1.0;
+    let period = cubarium_voxel::ticks_at_least_one(c.teachers.route_water_every_s);
+    let budget = 256;
+    c.maps.drink_work_per_tick = budget;
+    let mut f = Fauna::new(c);
+    introduce(&mut f, &w, GRAZER, start);
+    finish_initial_field(&mut f, &w, budget);
+    let mut fresh = f.clone(); // No movement terrain to patch.
+    f.probe_warm_routes(&w.view(), &walkers);
+    let mut control = f.clone(); // Same movement history, no drinking updates.
+    let old = f.drinking_field(GRAZER).unwrap().graph.clone();
+    assert_eq!(f.drinking_field(GRAZER).unwrap().route(start), None);
+
+    // Interrupt the first sliced rebuild with the second dig. Both must be
+    // accounted for from the original movement graph, still two lips behind.
+    for slice in 0..64 {
+        if slice < 2 {
+            w.advance_tick();
+            let z = [depth - 1, 0][slice];
+            for y in 4..=5 {
+                material(&mut w, [x, y, z], Material::Air);
+            }
+        }
+        let work = warm(&mut f, &w, &[GRAZER]);
+        assert_eq!(work, warm(&mut fresh, &w, &[GRAZER]));
+        assert!(work.work_items <= budget);
+        assert_eq!(work.builds, usize::from(slice < 2));
+        let field = f.drinking_field(GRAZER).unwrap();
+        if !f.drinking_field_updating(GRAZER) {
+            assert!(slice > 1);
+            break;
+        }
+        assert!(std::sync::Arc::ptr_eq(&field.graph, &old));
+        assert_eq!(field.route(start), None);
+    }
+    assert!(!f.drinking_field_updating(GRAZER));
+    let field = f.drinking_field(GRAZER).unwrap();
+    let expected = fresh.drinking_field(GRAZER).unwrap();
+    assert_eq!(field.graph().differs_from(expected.graph()), None);
+    assert_eq!(field.distances, expected.distances);
+    assert_eq!(field.sources, expected.sources);
+    assert_eq!(field.route(start), Some(DrinkRoute::Walk { steps: 6, next: at(x, 3, depth - 2) }));
+    assert_eq!(field.route(at(x, 3, 3)), Some(DrinkRoute::Drink { cell: pond }));
+    control.probe_set_tick(f.tick());
+    assert!(f.save() == control.save(), "the digs changed saved movement history early");
+
+    // Let movement see the digs, then flood one new step. On the next water
+    // read only the first walker should notice, the other one tick later.
+    for arm in [&mut f, &mut control] {
+        arm.probe_warm_routes(&w.view(), &walkers);
+        assert_eq!(arm.route_stats().l0_patch_chunks, 2);
+    }
+    water(&mut w, [x, 4, 0], V);
+    let due = f.tick() + period;
+    for tick in [due, due + 1] {
+        f.probe_set_tick(tick);
+        control.probe_set_tick(tick);
+        for who in walkers {
+            let graph = f.probe_routes(&w.view(), who);
+            assert_eq!(graph.differs_from(&control.probe_routes(&w.view(), who)), None);
+            assert_eq!(graph.face(at(x, 3, 0)).is_none(), who == GRAZER || tick > due);
+        }
+        assert!(f.save() == control.save(), "movement diverged on tick {tick}");
+    }
+}
