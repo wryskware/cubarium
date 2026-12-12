@@ -823,6 +823,10 @@ fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>
 /// again only for an instance whose place or model changed ([`MeadowGrid::refresh`]).
 #[derive(Clone, Debug, Default)]
 struct MeadowGrid {
+    /// Rows begin with the first layered patch. The presenter changes the
+    /// number of plants before it nearly every picture. Keep the same row
+    /// numbers (and GPU addresses) across those shifts.
+    first: usize,
     /// Each instance's tile ([`MeadowGrid::NONE`]: not a layered meadow instance in the
     /// ring's first lap, tested on its own).
     of: Vec<u32>,
@@ -852,6 +856,15 @@ struct GridDirty {
 
 impl MeadowGrid {
     const NONE: u32 = u32::MAX;
+
+    fn start(instances: &[FineInstance]) -> usize {
+        instances.iter().position(|i| matches!(i.place, FinePlace::Meadow { layered: true, .. })).unwrap_or(instances.len())
+    }
+
+    fn tile_of(&self, index: usize) -> Option<u32> {
+        self.of.get(index.checked_sub(self.first)?).copied().filter(|&t| t != Self::NONE)
+    }
+
     /// Columns a tile spans each way.
     const TILE: f32 = 64.0;
 
@@ -862,6 +875,7 @@ impl MeadowGrid {
     /// order its rows come in). `dirty` is emptied.
     fn refresh(&mut self, instances: &[FineInstance], models: &[Model], (w, d): (f32, f32), tile: f32, dirty: &mut GridDirty) {
         self.updated.clear();
+        let instances = &instances[self.first..];
         let whole = dirty.all || self.of.len() != instances.len() || self.tile != tile || self.period != (w, d);
         if !whole && dirty.models.is_empty() && dirty.instances.is_empty() {
             return;
@@ -892,6 +906,11 @@ impl MeadowGrid {
             if !dirty.models.is_empty() {
                 dirty.models.sort_unstable();
                 redo.extend(instances.iter().enumerate().filter(|(_, i)| dirty.models.binary_search(&i.model).is_ok()).map(|(n, _)| n));
+            }
+            if redo.is_empty() {
+                dirty.instances = redo;
+                dirty.models.clear();
+                return;
             }
             redo.sort_unstable();
             redo.dedup();
@@ -1365,9 +1384,8 @@ pub(super) struct FinePass {
     last: Option<(PrepKey, FineFrame, Vec<super::layer_b::Need>)>,
     /// FINE-PREP: frames made and frames reused (tests and diagnostics).
     pub(super) frames: [u64; 2],
-    /// PIC-FINE: the cover bricks by tile (`None`: made again on the next frame), and
-    /// whether a frame passes over the tiles out of view (on; off tests each one, a test's A/B).
-    meadow_grid: Option<MeadowGrid>,
+    /// PIC-FINE: the cover bricks by tile.
+    meadow_grid: MeadowGrid,
     /// FINE-MOVE: what changed since the grid was brought up to date.
     grid_dirty: GridDirty,
     /// FINE-MOVE: the cover walk's runs' lists, kept for their room, and the presenter's
@@ -2227,6 +2245,7 @@ impl FinePass {
         let has_figures = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Figure { .. }));
         let has_plants = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
         let has_casters = scene.instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
+        let first = MeadowGrid::start(&scene.instances);
         Ok(FinePass {
             pipeline: pipes.pipeline.clone(),
             plant_pipeline: pipes.plant_pipeline.clone(),
@@ -2282,7 +2301,7 @@ impl FinePass {
             has_casters,
             last: None,
             frames: [0; 2],
-            meadow_grid: None,
+            meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
             grid_dirty: GridDirty { all: true, ..GridDirty::default() },
             cover_chunks: Vec::new(),
             helpers: None,
@@ -2542,11 +2561,16 @@ impl FinePass {
             FinePlace::Meadow { pos, layered: true, still } => Some((i.model, pos, still)),
             _ => None,
         };
-        // FINE-MOVE: by instance: only those whose place or model changed are made again.
-        if instances.len() != self.scene.instances.len() {
+        // Compare in grid order. A changing prefix of figures and grown
+        // plants changes the draw indices, but moves no cover in the world.
+        let first = MeadowGrid::start(&instances);
+        let after = &instances[first..];
+        let before = &self.scene.instances[self.meadow_grid.first..];
+        self.meadow_grid.first = first;
+        if after.len() != before.len() {
             self.grid_dirty.all = true;
         } else if !self.grid_dirty.all {
-            let changed = instances.iter().zip(&self.scene.instances).enumerate().filter(|(_, (a, b))| meadow(a) != meadow(b)).map(|(n, _)| n);
+            let changed = after.iter().zip(before).enumerate().filter(|(_, (a, b))| meadow(a) != meadow(b)).map(|(n, _)| n);
             self.grid_dirty.instances.extend(changed);
         }
         if instances != self.scene.instances || look != self.scene.look || level != self.scene.level {
@@ -2820,7 +2844,7 @@ impl FinePass {
         };
         let period = [Some(wf), p.wrap_z.then_some(d as f32)];
         let order = draw_order(self.scene.instances.len(), &anchors, &plants, eye, period, room);
-        let mut grid = self.meadow_grid.take().unwrap_or_default();
+        let mut grid = std::mem::take(&mut self.meadow_grid);
         let made_before = grid.made;
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
@@ -2926,8 +2950,7 @@ impl FinePass {
             // (its swap already snapped to its model, so nothing of it changes).
             // FINE-PREP: on a tile in view, its model its own, it is tested on the tile's laps.
             let mut tile_laps = u64::MAX;
-            if let Some(&tile) = grid.of.get(index).filter(|_| self.tiles)
-                && tile != MeadowGrid::NONE
+            if self.tiles && let Some(tile) = grid.tile_of(index)
                 && self.swaps.get(&inst.key) == Some(&ModelSwap::new(inst.model))
             {
                 tile_laps = tile_seen[tile as usize];
@@ -3527,11 +3550,11 @@ impl FinePass {
             }
             self.cover_data.begin(&look);
             for &(_, c) in &order {
-                self.cover_data.push(keyed.src[c as usize], &lap_shifts, &mut entries, || keyed.entry_at(c, &look));
+                self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, &mut entries, || keyed.entry_at(c, &look));
             }
         }
         let cover_count = order.len() - entries.len();
-        self.meadow_grid = Some(grid);
+        self.meadow_grid = grid;
         self.order_buf = order;
         self.cands = keyed;
         self.plant_copies = plant_copies;
