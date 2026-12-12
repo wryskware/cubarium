@@ -1673,11 +1673,11 @@ static func print_world_fps_asked() -> bool:
 	return flag in OS.get_cmdline_user_args() or flag in OS.get_cmdline_args()
 
 
-## RF-VRAM: one `--print-world-fps` line from the renderer's stats `s0` and `s1`, `seconds`
-## apart: the world's camera pictures a second (`free_frames`: what the view really shows;
-## Godot's own fps counts its loop, which runs whether a new picture came or not), world
-## versions a second (`adoptions`: world states shown) and the device's VRAM (sampled every
-## few pictures, with its largest sample). Development output only, on stdout. While the
+## RF-VRAM: one `--print-world-fps` line from two samples `seconds` apart. The renderer can
+## finish several camera pictures (`free_frames`) between Godot updates. This view accepts
+## at most one new picture per update (`frames_shown`, all camera modes). Godot's own fps
+## counts every loop. World versions count the renderer's `adoptions`. VRAM samples include
+## the peak. This diagnostic goes to stdout only. While the
 ## card is short (FREE-CAM-OOM) the line also names the fit's step: full settings, halved
 ## plant job room (same picture), plants without supersampling, smaller pictures stretched
 ## over the view, then nothing drawn. COVER-FAULTS: only while it is: a free frame faulted
@@ -1687,8 +1687,9 @@ static func print_world_fps_asked() -> bool:
 static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot_fps: float) -> String:
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var dt := maxf(seconds, 0.001)
-	var line := "world fps: %.1f camera pictures/s, %.2f world versions/s, VRAM %.0f MiB (peak %.0f), Godot loop %.0f fps" % [
-		d.call("free_frames") / dt, d.call("adoptions") / dt,
+	var line := ("world fps: %.1f camera pictures/s rendered, %.1f pictures/s accepted by Godot, "
+		+ "%.2f world versions/s, VRAM %.0f MiB (peak %.0f), Godot loop %.0f fps") % [
+		d.call("free_frames") / dt, d.call("frames_shown") / dt, d.call("adoptions") / dt,
 		float(s1.get("vram_mib", 0.0)), float(s1.get("vram_peak_mib", 0.0)), godot_fps]
 	var step := int(s1.get("free_fit_step", 0))
 	if step > 0 or int(d.call("free_faults")) > 0:
@@ -1698,15 +1699,16 @@ static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot
 
 func _print_world_fps() -> void:
 	var now := Time.get_ticks_msec()
-	if _world_fps_prev.is_empty():
-		_world_fps_prev = renderer.stats()
-		_world_fps_at = now
-		return
-	if now - _world_fps_at < 1000:
+	var first := _world_fps_prev.is_empty()
+	if not first and now - _world_fps_at < 1000:
 		return
 	var s: Dictionary = renderer.stats()
+	if s.is_empty():
+		_world_fps_prev = s
+		return
+	s["frames_shown"] = frames_shown
 	# A new renderer starts its counts again: this second has no line.
-	if float(s.get("free_frames", 0.0)) >= float(_world_fps_prev.get("free_frames", 0.0)):
+	if not first and float(s.get("free_frames", 0.0)) >= float(_world_fps_prev.get("free_frames", 0.0)):
 		print(world_fps_line(_world_fps_prev, s, (now - _world_fps_at) / 1000.0, Engine.get_frames_per_second()))
 	_world_fps_prev = s
 	_world_fps_at = now
