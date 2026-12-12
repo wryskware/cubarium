@@ -47,6 +47,9 @@ struct CullParams {
     bend: vec4<f32>,
     // NEAREST-COPY: the ring's width and depth (0 where z does not wrap), for `hiddenOn`.
     ring: vec4<f32>,
+    // Render size in pixels (zero disables the test), parallel camera reach (zero
+    // for perspective), and the plant shade's view-depth bias in voxels.
+    depth: vec4<f32>,
 }
 
 // HORIZON: the box's floor as low as the bend draws any of it (the drop grows with ground
@@ -111,6 +114,39 @@ fn certifiedOpaque(address: u32, c: vec4<u32>) -> bool {
 // FAR-COVER-2: this frame's far switch, the brick grid's width and height, a spare word, then
 // per brick its far page plus one where the far level stands for its cells (`plant_far.wgsl`).
 @group(0) @binding(14) var<storage, read> farBricks: array<u32>;
+
+// plantGroups compares *every* plant supersample to coreDepth.r at the parent
+// pixel. This is the resolved plant limit on both mesh and ray paths. The
+// separate depth through vines in .g belongs to figures. Never use a closest
+// hardware sample or a previous frame here.
+@group(0) @binding(15) var<storage, read> tileDepth: array<f32>;
+@group(0) @binding(16) var<storage, read_write> tileOut: array<f32>;
+@group(0) @binding(17) var coreDepth: texture_2d<f32>;
+const TILE = 8u;
+var<workgroup> tileRows: array<f32, 64>;
+
+// Eight lanes reduce each 8x8 tile, one column per lane. Read a strip of
+// eight tiles per group and repeat edge pixels to complete partial tiles.
+@compute @workgroup_size(64)
+fn depth_tiles(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let size = textureDimensions(coreDepth);
+    let width = (size.x + TILE - 1u) / TILE;
+    let x = min(wg.x * 64u + li, size.x - 1u);
+    var far = 0.0;
+    for (var i = 0u; i < TILE; i++) {
+        let y = min(wg.y * TILE + i, size.y - 1u);
+        let z = textureLoad(coreDepth, vec2(x, y), 0).r;
+        far = max(far, select(1e30, z, z > 0.0));
+    }
+    tileRows[li] = far;
+    workgroupBarrier();
+    let tile = wg.x * 8u + li;
+    if (li < 8u && tile < width) {
+        var limit = 0.0;
+        for (var i = 0u; i < TILE; i++) { limit = max(limit, tileRows[li * TILE + i]); }
+        tileOut[wg.y * width + tile] = limit;
+    }
+}
 
 // FAR-COVER-2: whether lap `j` draws cell `c` as part of its far block instead
 // (`plant_far_rule.wgsl`, asked with `FAR_KEEP`). A drape cord never is.
@@ -207,6 +243,7 @@ struct Bounds {
     lo: vec3<f32>,
     hi: vec3<f32>,
     bounded: bool,
+    centre: vec3<f32>,
 }
 
 // The original per-cell bound with this frame's live sway and cord reach. Unbounded
@@ -224,9 +261,55 @@ fn cellBounds(c: vec4<u32>) -> Bounds {
             bounds.lo = vec3(cx - ex, p.y - cp.margin, p.z - cp.margin);
             bounds.hi = vec3(cx + ex, p.y + 1.0 + cp.margin, p.z + 1.0 + cp.margin);
             bounds.bounded = true;
+            bounds.centre = vec3(cx, p.y + 0.5, p.z + 0.5);
         }
     }
     return bounds;
+}
+
+// A swayed, full-size cell encloses every growth phase. Keep the wider drape
+// cards and large projections on the ordinary raster path. A gap in any tile
+// touched by this box keeps the cell, even on an edge between tiles.
+fn behindTerrain(centre: vec3<f32>) -> bool {
+    // Widen for rounding of the sway and lap sums. Bound the bend's drop over
+    // this copy, before projecting the box, just as lifeCamClip lowers vertices.
+    var radius = vec3(0.53125);
+    var p = centre;
+    if (cp.bend.z != 0.0) {
+        let d = abs(centre.xz - cp.bend.xy);
+        let near = max(length(max(d - radius.xz, vec2(0.0))) - cp.bend.w, 0.0);
+        let far = max(length(d + radius.xz) - cp.bend.w, 0.0);
+        let drop = cp.bend.z * vec2(near, far) * vec2(near, far);
+        p.y -= (drop.x + drop.y) * 0.5;
+        radius.y += abs(drop.y - drop.x) * 0.5;
+    }
+    // Independent extrema of the four homogeneous coordinates. Only divide
+    // when the entire box is in front of the near plane.
+    let mid = cp.viewProj * vec4(p, 1.0);
+    let r = abs(cp.viewProj[0]) * radius.x + abs(cp.viewProj[1]) * radius.y + abs(cp.viewProj[2]) * radius.z;
+    let lo = mid - r;
+    let hi = mid + r;
+    if (!(lo.w > 0.0 && lo.z > 0.0)) { return false; }
+    let inv = 1.0 / vec2(lo.w, hi.w);
+    let a = min(lo.xy * inv.x, lo.xy * inv.y);
+    let b = max(hi.xy * inv.x, hi.xy * inv.y);
+    // NDC y points up. Include a whole pixel of guard for raster snapping.
+    let size = cp.depth.xy;
+    let first = (vec2(a.x, -b.y) + 1.0) * (0.5 * size) - 1.0;
+    let last = (vec2(b.x, -a.y) + 1.0) * (0.5 * size) + 1.0;
+    let lowTile = vec2<u32>(clamp(first, vec2(0.0), size - 1.0)) / TILE;
+    let highTile = vec2<u32>(clamp(last, vec2(0.0), size - 1.0)) / TILE;
+    if (any(highTile > lowTile + 1u)) { return false; }
+    let width = (u32(size.x) + TILE - 1u) / TILE;
+    let rows = vec2(lowTile.y, highTile.y) * width;
+    let top = max(tileDepth[rows.x + lowTile.x], tileDepth[rows.x + highTile.x]);
+    let bottom = max(tileDepth[rows.y + lowTile.x], tileDepth[rows.y + highTile.x]);
+    // lifeDepth measures w for perspective and z * reach for parallel.
+    // Keep a guard for packed sample depth and depth-buffer ties (perspective
+    // depth precision falls as z² for a fixed near plane).
+    let z = select(lo.w, lo.z * cp.depth.z, cp.depth.z > 0.0);
+    let guard = 0.125 + 0.000004 * z * z;
+    return z > max(top, bottom) + cp.depth.w + guard;
 }
 
 fn seen(c: vec4<u32>, j: u32) -> bool {
@@ -392,6 +475,7 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         for (var j = 0u; j < cp.nLaps; j++) {
             let off = cp.laps[j].xyz;
             if (eligible && !covered && chunkSeen[j] != 0u && (!bounds.bounded || inView(bounds.lo + off, bounds.hi + off)) && !farCovered(c, j) && !hiddenOnAt(hiddenIndex, c, j)) {
+                if (cp.depth.x > 0.0 && bounds.bounded && (c.w & 0x40000000u) == 0u && behindTerrain(bounds.centre + off)) { continue; }
                 mask |= 1u << j;
                 atomicAdd(&sums[j], 1u);
             }
