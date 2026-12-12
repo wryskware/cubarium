@@ -393,3 +393,67 @@ fn nearest_copy_indep_the_fine_copy_is_held_inside_the_band_and_switches_past_it
     }
     audit.finish();
 }
+
+/// At x 23 the two plants' nearest roots are on lap 1 (40.5 and 41.5).
+/// From 25 voxels back the first root on lap 0 is only 1.10 times as far
+/// as its nearest copy, inside the explicit 2^0.25 hold. A new key takes
+/// lap 1 immediately, even if it occupies the first plant's old list index.
+#[test]
+fn nearest_copy_indep_a_grown_plants_fade_follows_its_key_until_it_leaves() {
+    use crate::wgpu_backend::render_core::fine::ENTRY_BYTES;
+
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood(BODY[0]), 0.0), stand(wood(BODY[1]), 0.0)]);
+    let model = Model::build(
+        &ModelSpec { name: "two levels".into(), finest: 0.25, anchor: [0.0; 3], levels: 2, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..8).map(|i| ([i & 1, i >> 1 & 1, i >> 2], 0, 0))),
+        vec![Colour { base: [0.1, 0.3, 0.9], emit: None }],
+    ).unwrap();
+    let a = grown(8, 0.5);
+    let b = FineInstance { key: 9, model: 0, place: FinePlace::Grown {
+        root: [1.0, ROOT[1], ROOT[2]], quarter: 0, plant: Some(1), exponent: 1.0, top: 1.0,
+        morph: PlantMorph { handover: 1.0, ..PlantMorph::standing(0, [0; 4]) },
+    } };
+    let fine = LodLook { target_px: 0.01, hysteresis: 0.25, fade_s: 2.0 };
+    let coarse = LodLook { target_px: 100.0, ..fine };
+    let core = &mut audit.core;
+    core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(FineScene { models: vec![model], ..Default::default() })).unwrap();
+    core.set_fine_shadows(true);
+    let frame = |core: &mut RenderCore, t, x, list, look, shadows| {
+        core.set_fine_clock(t);
+        core.set_fine_instances(list, look, None);
+        core.set_fine_shadow_plants(shadows);
+        core.render(&audit.rig.gpu, &audit.rig.r, &across(x), CoreLook { life: true, ..plain() }, PIC).unwrap();
+        let pass = core.fine.as_ref().unwrap();
+        // The plant entries precede the sun's. Read pos.x, pos.w (voxel
+        // size) and cast.zw (the interval of dither samples this level owns).
+        let mut spans: Vec<_> = pass.entry_bytes().chunks_exact(ENTRY_BYTES as usize)
+            .take(pass.stats.plant_entries as usize).map(|bytes| {
+                let f = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+                [f(0), f(3), f(30), f(31)]
+            }).collect();
+        spans.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        spans
+    };
+    let start = [0.5, 0.25, 0.0, 0.5];
+    let new = [41.5, 0.5, 0.0, 1.0];
+    assert_eq!(frame(core, 0.0, 12.0, vec![a], fine, false), [start]);
+    assert_eq!(frame(core, 1.0, 23.0, vec![a, b], coarse, false), [start, new]);
+
+    // At the midpoint A's two levels split its half of the pixel equally.
+    // Switching on fine shadows adds casters without a second camera copy.
+    for shadows in [false, true] {
+        let spans = frame(core, 2.0, 23.0, vec![b, a], coarse, shadows);
+        assert_eq!(spans, [[0.5, 0.25, 0.25, 0.5], [0.5, 0.5, 0.0, 0.25], new]);
+        assert_eq!(core.fine_plant_copies(0), Some(1));
+        let stats = core.fine_stats().unwrap();
+        assert_eq!(stats.casters, if shadows { 2 } else { 0 });
+        assert_eq!(stats.cast_faces > 0, shadows);
+    }
+
+    // A leaves and returns before its old fade would end. It must start
+    // coarse on lap 1, with neither the old level nor the old lap held.
+    assert_eq!(frame(core, 2.25, 23.0, vec![b], coarse, false), [new]);
+    assert_eq!(frame(core, 2.5, 23.0, vec![a, b], coarse, false), [[40.5, 0.5, 0.0, 0.5], new]);
+    audit.finish();
+}
