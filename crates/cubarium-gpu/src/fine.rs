@@ -293,6 +293,12 @@ impl Grid {
         if drawn.len() != self.cover.len() {
             return Err(format!("{} drawn flags for {} voxels", drawn.len(), self.cover.len()));
         }
+        // The scan uses the box as its limit. All three channels must span it,
+        // including cells that were not selected for drawing.
+        let slots = self.dims.iter().product::<u32>() as usize;
+        if [self.cover.len(), self.colour.len(), self.bone.len()] != [slots; 3] {
+            return Err(format!("incomplete voxel channels for a level box of {:?}", self.dims));
+        }
         // One bit per box wall in N order. A step is in bounds if none of
         // the walls it crosses touch this voxel (both walls on a thin axis).
         fn sides(p: i32, lo: i32, hi: i32) -> u8 {
@@ -1150,6 +1156,19 @@ mod tests {
         g.bone = (0..8).collect();
         let c = g.downsample();
         assert_eq!((c.colour[0], c.bone[0]), (0, 0));
+    }
+
+    #[test]
+    fn face_scan_rejects_a_box_larger_than_its_channels() {
+        let mut grid = Grid::from_cells([([0; 3], 1, 0)]);
+        grid.dims[0] = 2;
+        assert!(grid.faces_with_slots(&[true], false).is_err());
+        grid.cover.push(1.);
+        assert!(grid.faces_with_slots(&[true; 2], false).is_err());
+        grid.colour.push(2);
+        assert!(grid.faces_with_slots(&[true; 2], true).is_err());
+        grid.bone.push(0);
+        assert_eq!(grid.faces_with_slots(&[true; 2], true).unwrap().0.len(), 10);
     }
 
     #[test]
