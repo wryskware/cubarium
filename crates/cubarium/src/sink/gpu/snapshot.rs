@@ -177,6 +177,9 @@ struct WorldPart {
 struct FloraPart {
     config: FloraConfig,
     tick: u64,
+    /// The scene's stand list is stands[stand_head..]. A short unused prefix lets a
+    /// birth or death early in the list leave the long suffix in its original slots.
+    stand_head: usize,
     stands: Vec<Stand>,
     ground: Vec<Ground>,
     ledger: FloraLedger,
@@ -234,6 +237,7 @@ impl Default for PackSnapshot {
             flora: FloraPart {
                 config: FloraConfig::default(),
                 tick: 0,
+                stand_head: 0,
                 stands: Vec::new(),
                 ground: Vec::new(),
                 ledger: FloraLedger::default(),
@@ -410,7 +414,7 @@ impl PackSnapshot {
         FloraView {
             config: &f.config,
             tick: f.tick,
-            stands: &f.stands,
+            stands: &f.stands[f.stand_head..],
             ground: &f.ground,
             ledger: &f.ledger,
             cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
@@ -756,6 +760,7 @@ impl SnapshotCopier {
         let f = &mut snap.flora;
         f.config.clone_from(flora.config);
         f.tick = flora.tick;
+        f.stand_head = 0;
         if flora.field.is_empty() {
             f.stands.clear();
             f.stands.extend_from_slice(flora.stands);
@@ -900,8 +905,8 @@ impl SnapshotCopier {
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        let FloraPart { config, tick, stands, ground, ledger, cover, burrs } = f;
-        let (mut stands_copied, mut ground_copied) = (0, GroundCopied::default());
+        let FloraPart { config, tick, stand_head, stands, ground, ledger, cover, burrs } = f;
+        let (mut stands_copied, mut ground_copied) = (StandCopied::default(), GroundCopied::default());
         let pool_at = std::time::Instant::now();
         pool.install(|| {
             rayon::scope(|s| {
@@ -924,12 +929,13 @@ impl SnapshotCopier {
                     if config != flora.config { config.clone_from(flora.config); }
                     *tick = flora.tick;
                     if flora.field.is_empty() {
-                        stands_copied = copy_stands(stands, flora.stands, touched.as_ref());
+                        stands_copied = copy_stands(stands, stand_head, flora.stands, touched.as_ref());
                     } else {
                         tufts.update(flora, view.config.width, view.config.depth);
                         let drawn = kept_tufts(tufts.drawn(), cover_reader.is_some(), cover_tufts);
+                        *stand_head = 0;
                         crate::voxel::tufts::merge_into(flora.stands, drawn, stands);
-                        stands_copied = stands.len();
+                        stands_copied.copied = stands.len();
                     }
                     *cover_faces = cover_reader.as_mut().map(|c| c.read(view, flora, world_id));
                     stands_ms = ms(t);
@@ -981,7 +987,8 @@ impl SnapshotCopier {
                 ("copy terrain", terrain_ms),
                 ("feed fields", fields_ms),
                 ("copy stands", stands_ms),
-                ("#copied stand records", stands_copied as f64),
+                ("#copied stand records", stands_copied.copied as f64),
+                ("#stand copies avoided by offset", stands_copied.avoided as f64),
                 ("#copied ground records", ground_copied.copied as f64),
                 ("#listed ground sites", ground_copied.listed as f64),
                 ("#ground entries", flora.ground.len() as f64),
@@ -1161,40 +1168,97 @@ struct SceneShares {
     fauna: cubarium_voxel_fauna::RenderInputs,
 }
 
-// The render snapshot follows the stock journal. The drink receipt and fragmentation
-// clock it excludes are simulation observations, never inputs to a drawn frame.
-fn copy_stands(out: &mut Vec<Stand>, live: &[Stand], touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> usize {
-    let Some(t) = touched.filter(|t| t.splices.as_ref().map_or(out.len() == live.len(), |s| {
-        s.from_len as usize == out.len() && s.to_len as usize == live.len()
-    })) else {
-        out.clear();
-        out.extend_from_slice(live);
-        return live.len();
-    };
+#[derive(Default)]
+struct StandCopied {
+    /// All row writes, including prefix initialization and repeated journal hits.
+    copied: usize,
+    /// Extra rows kept in place compared with a fixed start for these splices.
+    avoided: usize,
+}
+
+// Enough room for small changes in either direction, bounded per packet.
+const STAND_MARGIN: usize = 256;
+
+// The unchanged rows between consecutive edits, as an old start and a new range.
+fn stand_gaps(edits: &cubarium_voxel_flora::Splices) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> {
+    let starts = std::iter::once((0, 0)).chain(edits.list().iter().map(|e| (e.old_range().end, e.new_range().end)));
+    let ends = edits.list().iter().map(|e| e.new as usize).chain(std::iter::once(edits.to_len as usize));
+    starts.zip(ends).map(|((old, new), end)| (old, new..end))
+}
+
+// Count gaps by the start that preserves their physical slots, preferring the
+// current start on a tie.
+fn stand_offset(edits: &cubarium_voxel_flora::Splices, head: usize) -> (usize, usize) {
+    let mut kept = [0usize; 2 * STAND_MARGIN + 1];
+    let mut best = head;
+    for (old, gap) in stand_gaps(edits) {
+        if let Some(start) = (head + old).checked_sub(gap.start).filter(|&s| s < kept.len()) {
+            kept[start] += gap.len();
+            if kept[start] > kept[best] {
+                best = start;
+            }
+        }
+    }
+    if kept[best] == kept[head] { best = head; }
+    (best, kept[best] - kept[head])
+}
+
+fn whole_stands(out: &mut Vec<Stand>, head: &mut usize, live: &[Stand]) -> StandCopied {
+    *head = (live.len() / 64).min(STAND_MARGIN);
+    out.clear();
+    if out.capacity() < live.len() + *head {
+        *out = Vec::with_capacity(live.len() + 2 * *head + (live.len() / 32).max(8));
+    }
+    out.resize(*head, live[0]);
+    out.extend_from_slice(live);
+    StandCopied { copied: out.len(), avoided: 0 }
+}
+
+// The stock journal excludes the drink receipt, which no drawing reads.
+fn copy_stands(out: &mut Vec<Stand>, head: &mut usize, live: &[Stand], touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> StandCopied {
     if live.is_empty() {
         out.clear();
-        return 0;
+        *head = 0;
+        return StandCopied::default();
     }
-    let mut copied = 0;
-    if let Some(splices) = &t.splices {
-        out.resize(live.len(), live[0]);
-        // Read each new run and any kept stretch whose index shifted straight from
-        // the live array. A kept stretch at its old index already has the right rows.
-        for (i, edit) in splices.list().iter().enumerate() {
-            let mut range = edit.new_range();
-            if edit.old_range().end != range.end {
-                range.end = splices.list().get(i + 1).map_or(live.len(), |next| next.new as usize);
-            }
-            copied += range.len();
-            out[range.clone()].copy_from_slice(&live[range]);
+    let old_len = out.len() - *head;
+    let Some(t) = touched.filter(|t| t.splices.as_ref().map_or(old_len == live.len(), |s| {
+        s.from_len as usize == old_len && s.to_len as usize == live.len()
+    })) else {
+        return whole_stands(out, head, live);
+    };
+    let mut count = StandCopied::default();
+    if let Some(edits) = &t.splices {
+        let old_head = *head;
+        (*head, count.avoided) = stand_offset(edits, old_head);
+        let end = *head + live.len();
+        if end > out.capacity() {
+            // A new allocation needs every row anyway. Refill and recenter it.
+            return whole_stands(out, head, live);
         }
+        out.truncate(end);
+        // Append directly from live, then fill only the gaps between retained runs.
+        let existing = out.len() - *head;
+        out.extend_from_slice(&live[existing..]);
+        count.copied += live.len() - existing;
+        let rows = &mut out[*head..];
+        let mut from = 0;
+        for (old, gap) in stand_gaps(edits) {
+            if old_head + old == *head + gap.start {
+                rows[from..gap.start].copy_from_slice(&live[from..gap.start]);
+                count.copied += gap.start - from;
+                from = gap.end;
+            }
+        }
+        rows[from..existing].copy_from_slice(&live[from..existing]);
+        count.copied += existing - from;
     }
     for &index in t.stands.iter() {
         let i = index as usize;
-        out[i] = live[i];
-        copied += 1;
+        out[*head + i] = live[i];
+        count.copied += 1;
     }
-    copied
+    count
 }
 
 /// What a scene fill's ground copy did ([`copy_ground_sites`]): entries copied (listed sites
