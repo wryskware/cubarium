@@ -1024,6 +1024,66 @@ fn the_sparse_encoder_holds_the_full_walk_and_keeps_its_promises_over_random_his
 #[path = "encode_vanish_independent.rs"]
 mod vanish_independent;
 
+/// The old and new plants have different neighbours. Neither fungus is in
+/// the edit, and the first now reads a log across the seam. Blocking and
+/// opening that face while its log also changes must move the cap only once.
+#[test]
+fn sparse_perches_follow_both_ends_of_a_splice_then_the_log_across_the_seam() {
+    use cubarium_voxel_flora::Ground;
+
+    let mut world = level(24, 8);
+    // At the front edge leave just one neighbour for each fungus, x=23 and x=9.
+    for (x, z) in [(1, 0), (0, 1), (7, 0), (8, 1)] {
+        world.apply(WorldCommand::SetMaterial { x, y: 3, z, material: Material::Rock });
+    }
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut flora = Flora::new(FloraConfig { voxel_m: 0.25, ..Default::default() });
+    for x in [0, 8] {
+        for species in [Species::Umbrellafrond, Species::Glowcap] {
+            let wood = flora.config().species(species).wood_max * 0.6;
+            assert!(flora.apply(&world, Command::Seed { x, z: 0, species, wood }));
+        }
+    }
+    let all = flora.view();
+    let &[plant0, cap0, plant8, cap8] = all.stands else { panic!("two shared faces") };
+    let old = [cap0, plant8, cap8];
+    let new = [plant0, cap0, cap8];
+    let swap = StandChanges {
+        splices: Some(Splices::removing(3, &[1]).then(&Splices::inserting(3, &[0]))),
+        removed: vec![plant8.id], inserted: vec![plant0.id], stands: vec![0], ..quiet(3)
+    };
+    let seam = Site { x: 23, y: 2, z: 0 };
+    let mut log = [Ground::new(seam, 0.)];
+    log[0].dead_wood = 1.;
+    let ground = StandChanges { ground: vec![seam], ..quiet(3) };
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![Species::Glowcap.name().into()];
+    let mut enc = Encoder::new(&cfg, models(&world)).unwrap();
+    let mut image = FeedImage::default();
+    let mut check = |world: &World, stands: &[Stand], logs: &[Ground], edit: Option<&StandChanges>, roots: [[u32; 3]; 2]| {
+        let view = FloraView { stands, ground: logs, ..all };
+        let packet = enc.encode_since(&world.view(), view, fauna.view(), 0., edit);
+        assert_eq!(packet.sparse, edit.is_some());
+        let bad = broken_promises(&packet, &image, "perch");
+        assert!(bad.is_empty(), "{bad:?}");
+        image.apply(&packet);
+        let rows = enc.published_plants();
+        assert_eq!(rows.len(), 2);
+        for ((id, [x, y, z]), row) in [cap0.id, cap8.id].into_iter().zip(roots).zip(rows.iter()) {
+            assert_eq!((row.stand, row.root), (id, [x, y, z].map(i64::from)));
+            let anchors: Vec<_> = image.instances.values().filter(|r| r.stand_id() == id && !r.leaving()).map(|r| r.anchor).collect();
+            assert_eq!(anchors, [pack_anchor(x, y, z)], "glowcap {id}");
+        }
+    };
+    check(&world, &old, &[], None, [[0, 3, 0], [9, 3, 0]]);
+    check(&world, &new, &[], Some(&swap), [[23, 3, 0], [8, 3, 0]]);
+    check(&world, &new, &log, Some(&ground), [[23, 4, 0], [8, 3, 0]]);
+    world.apply(WorldCommand::SetMaterial { x: 23, y: 3, z: 0, material: Material::Rock });
+    check(&world, &new, &[], Some(&ground), [[0, 3, 0], [8, 3, 0]]);
+    world.apply(WorldCommand::SetMaterial { x: 23, y: 3, z: 0, material: Material::Air });
+    check(&world, &new, &log, Some(&ground), [[23, 4, 0], [8, 3, 0]]);
+}
+
 /// A clearing shifts the last stand, then a log lifts it before the next
 /// picture. The ground edit alone must find the shifted glowcap and refresh
 /// the row that changed position on the earlier, unpublished edit.
