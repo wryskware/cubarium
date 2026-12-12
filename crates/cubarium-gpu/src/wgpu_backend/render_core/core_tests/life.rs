@@ -804,6 +804,38 @@ fn a_cross_fade_covers_fully_and_mixes_tile_b_by_its_weight() {
     rig.no_errors();
 }
 
+/// Slot 128 in B and slot 0 in A have the same low bits. They must depth-test as
+/// different figures. Also check the last slot before the split and the first after it in A.
+#[test]
+fn figure_slots_across_the_low_bit_boundary_stay_distinct_in_both_layers() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    // Fill unused slots off camera.
+    let mut figures: Vec<_> = (0..129).map(|i| figure(i, tile([6.5, 2.0, 12.5], 0), None, 0.0)).collect();
+    figures[0].a = tile([20.5, 2.0, 12.5], 0);
+    figures[127].a = tile([18.5, 2.0, 12.5], 0);
+    figures[128] = figure(128, tile([22.5, 2.0, 12.5], 0), Some(tile([20.5, 4.0, 12.5], 0)), 0.5);
+    rig.r.set_figures(FigureFrame { figures, palette: palette(&[[0.7, 0.1, 0.03]]), ..Default::default() });
+    rig.load(&Scene::empty());
+    let mut core = rig.core();
+    let view = b_view();
+    let shot = rig.shot(&mut core, &view, life());
+    let colour = final_colour(&rig.gpu, &core);
+    for (x0, slot, alpha) in [(18.0, 127, 1.0), (20.0, 128, 0.5), (22.0, 128, 0.5)] {
+        let mut checked = 0;
+        for (p, &s) in shot.surface.iter().enumerate() {
+            let (_, x, z) = ground(&view, p);
+            if inside(x, z, x0, 12.0, 8.0 / PIC.1 as f32) >= 1.0 {
+                assert_eq!((kind(s), s[0]), (3, slot), "pixel {p}");
+                assert!((colour[p][3] - alpha).abs() < 1e-3, "pixel {p}: {:?}", colour[p]);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no interior pixels at x {x0}");
+    }
+    rig.no_errors();
+}
+
 /// More figures than the buffers hold: those past the figure limit are left out, nothing
 /// else is drawn in their place, and the frame draws without a validation error. 2048 figures
 /// at one place (drawn), the 2049th alone at another (left out).
@@ -864,9 +896,9 @@ fn fine_instances_draw_beside_a_frame_full_of_animal_figures() {
 
 // --- LAYER-B-RECT: layer B over the cross-fading figures' rect only -------------------------------
 
-/// Layer B's bytes a pixel, from its formats: 4 samples of rgba16f colour, r32 figure, rgba16f
+/// Layer B's bytes a pixel, from its formats: 4 samples of rgba16f colour and slot high bits, r8 slot, rgba16f
 /// emission and depth32.
-const B_BYTES_PER_PX: u64 = crate::wgpu_backend::render_core::life::FIG_SAMPLES as u64 * (8 + 4 + 8 + 4);
+const B_BYTES_PER_PX: u64 = crate::wgpu_backend::render_core::life::FIG_SAMPLES as u64 * (8 + 1 + 8 + 4);
 
 /// The straight-down view the cross-fade tests share (12 x 8 voxels over the picture).
 fn b_view() -> CoreView {

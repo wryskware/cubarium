@@ -735,53 +735,48 @@ fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
 }
 
-struct FineOut {
-    @location(0) colour: vec4<f32>,
-    @location(1) fig: u32,
-    @location(2) emit: vec4<f32>,
+@fragment
+fn rcFineFrag(f: FineV) -> FigOut {
+    return rcFineShade(f);
 }
 
-@fragment
-fn rcFineFrag(f: FineV) -> FineOut {
+fn rcFineShade(f: FineV) -> FigOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     var occluder = textureLoad(fineOccluder, px, 0).rg;
     if (f.vHand == 1u) { occluder = textureLoad(fineCoreDepth, px, 0).rg; }
     if (lifeFigureHidden(occluder, px, lifeDepth(f.vWorld))) { discard; }
     let pe = finePal[f.vInfo.x];
+    var out: FineShaded;
     if (f.vLevel > 0) {
         let colours = array(vec3(0.95, 0.12, 0.15), vec3(0.1, 0.8, 0.2), vec3(0.12, 0.35, 1.0),
             vec3(1.0, 0.75, 0.05), vec3(0.85, 0.1, 0.9), vec3(0.1, 0.9, 0.9), vec3(1.0, 0.4, 0.1), vec3(0.8));
-        var debug: FineOut;
-        debug.fig = u32(f.vInfo.w);
-        debug.colour = vec4(colours[min(f.vLevel - 1, 7)], 1.0);
-        debug.emit = vec4(0.0);
-        return debug;
+        out.colour = vec4(colours[min(f.vLevel - 1, 7)], 1.0);
+        out.emit = vec4(0.0);
+    } else {
+        let n = select(normalize(f.vN), vec3(0.0, 1.0, 0.0), f.vInfo.y < 0);
+        let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
+        let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
+        var ao = 1.0;
+        var base = pe.base.rgb;
+        if (f.vInfo.y < 0) { base = rcMeadowSheenColour(base * f.vN.y, f.vN.x); }
+        else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
+        RC_DEPTH = lifeDepth(f.vWorld);
+        let hz = rcHaze(f.vWorld.z);
+        // Moving tips keep the light of their support instead of crossing a discrete
+        // sky, canopy or shadow lookup boundary on the way through a wind crest.
+        let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
+        let shown = fineShade(pe, base, lightingPoint, n, ao, hz, f.vGlow);
+        out.colour = shown.colour;
+        out.emit = shown.emit;
+        if (f.vShare < 1.0 && f.vFrom != f.vInfo.x && f.vInfo.y >= 0) {
+            // FINE-PLANTS: a grown plant's look changing: the colour it leaves mixed in.
+            let left = fineShade(finePal[f.vFrom], finePal[f.vFrom].base.rgb, lightingPoint, n, ao, hz, f.vGlow);
+            out.colour = mix(left.colour, shown.colour, f.vShare);
+            out.emit = mix(left.emit, shown.emit, f.vShare);
+        }
     }
-    let n = select(normalize(f.vN), vec3(0.0, 1.0, 0.0), f.vInfo.y < 0);
-    let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
-    let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
-    var ao = 1.0;
-    var base = pe.base.rgb;
-    if (f.vInfo.y < 0) { base = rcMeadowSheenColour(base * f.vN.y, f.vN.x); }
-    else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
-    RC_DEPTH = lifeDepth(f.vWorld);
-    let hz = rcHaze(f.vWorld.z);
-    var out: FineOut;
-    out.fig = u32(f.vInfo.w);
-    // Moving tips keep the light of their support instead of crossing a discrete
-    // sky, canopy or shadow lookup boundary on the way through a wind crest.
-    let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
-    let shown = fineShade(pe, base, lightingPoint, n, ao, hz, f.vGlow);
-    out.colour = shown.colour;
-    out.emit = shown.emit;
-    if (f.vShare < 1.0 && f.vFrom != f.vInfo.x && f.vInfo.y >= 0) {
-        // FINE-PLANTS: a grown plant's look changing: the colour it leaves mixed in.
-        let left = fineShade(finePal[f.vFrom], finePal[f.vFrom].base.rgb, lightingPoint, n, ao, hz, f.vGlow);
-        out.colour = mix(left.colour, shown.colour, f.vShare);
-        out.emit = mix(left.emit, shown.emit, f.vShare);
-    }
-    return out;
+    return lifeFigSample(u32(f.vInfo.w), out.colour.rgb, out.emit);
 }
 
 struct FineShaded {

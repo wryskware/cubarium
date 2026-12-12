@@ -204,13 +204,6 @@ fn rcFigLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, cubeSun: f32) 
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
 }
 
-struct FigOut {
-    @location(0) colour: vec4<f32>,
-    @location(1) fig: u32,
-    // The light an emitter texel sends the bloom (`rcEmitted`), else 0.
-    @location(2) emit: vec4<f32>,
-}
-
 @fragment
 fn rcFigFrag(f: FigV) -> FigOut {
     return rcFigShade(f, -1.0);
@@ -266,17 +259,16 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     let base = pe.base.rgb;
     RC_DEPTH = lifeDepth(p);
     let hz = rcHaze(p.z);
-    var out: FigOut;
-    out.fig = f.vFig + 1u;
-    out.emit = vec4(0.0);
+    var colour: vec3f;
+    var emit = vec4(0.0);
     if ((pe.base.w > 0.5 || tone == TONE_EMIT) && any(pe.emit.rgb > vec3(0.0))) {
         let drawn = hazed(pe.emit.rgb, hz);
-        out.colour = vec4(drawn, 1.0);
-        out.emit = vec4(rcEmitted(drawn, hz), 1.0);
+        colour = drawn;
+        emit = vec4(rcEmitted(drawn, hz), 1.0);
     } else {
-        out.colour = vec4(hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top, cubeSun), hz), 1.0);
+        colour = hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top, cubeSun), hz);
     }
-    return out;
+    return lifeFigSample(f.vFig + 1u, colour, emit);
 }
 
 fn rcFigBody(f: FigV, pigment: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, rimWorld: vec3<f32>, capAo: f32, tone: i32, top: bool, cubeSun: f32) -> vec3<f32> {
@@ -349,8 +341,18 @@ fn figComposite(fragCoord: vec4f) -> FigCoverage {
         if (ia == 0u && ib == 0u) { continue; }
         var za = 2.0;
         var zb = 2.0;
-        if (ia != 0u) { za = textureLoad(layerADepth, pa, s); }
-        if (ib != 0u) { zb = textureLoad(layerBDepth, pb, s); }
+        var ca: vec4f;
+        var cb: vec4f;
+        if (ia != 0u) {
+            za = textureLoad(layerADepth, pa, s);
+            ca = textureLoad(layerAColour, pa, s);
+            ia = lifeFigId(ia, ca.a);
+        }
+        if (ib != 0u) {
+            zb = textureLoad(layerBDepth, pb, s);
+            cb = textureLoad(layerBColour, pb, s);
+            ib = lifeFigId(ib, cb.a);
+        }
         var col: vec3<f32>;
         var em: vec3<f32>;
         var a: f32;
@@ -358,21 +360,21 @@ fn figComposite(fragCoord: vec4f) -> FigCoverage {
         var z: f32;
         if (ia != 0u && ia == ib) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
-            col = mix(textureLoad(layerAColour, pa, s).rgb, textureLoad(layerBColour, pb, s).rgb, wb);
+            col = mix(ca.rgb, cb.rgb, wb);
             em = mix(textureLoad(layerAEmit, pa, s).rgb, textureLoad(layerBEmit, pb, s).rgb, wb);
             a = 1.0;
             id = ia;
             z = min(za, zb);
         } else if (ia != 0u && za <= zb) {
             let wb = clamp(figs[ia - 1u].anchor.z, 0.0, 1.0);
-            col = textureLoad(layerAColour, pa, s).rgb * (1.0 - wb);
+            col = ca.rgb * (1.0 - wb);
             em = textureLoad(layerAEmit, pa, s).rgb * (1.0 - wb);
             a = 1.0 - wb;
             id = ia;
             z = za;
         } else {
             let wb = clamp(figs[ib - 1u].anchor.z, 0.0, 1.0);
-            col = textureLoad(layerBColour, pb, s).rgb * wb;
+            col = cb.rgb * wb;
             em = textureLoad(layerBEmit, pb, s).rgb * wb;
             a = wb;
             id = ib;

@@ -628,12 +628,20 @@ impl Layer {
     }
 }
 
+// Every figure pipeline shares the sample format of lifeFigSample in rcore_life.wgsl.
+const FIG_LOW: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+
+pub(super) fn figure_targets() -> [Option<wgpu::ColorTargetState>; 3] {
+    use wgpu::TextureFormat as F;
+    [F::Rgba16Float, FIG_LOW, F::Rgba16Float].map(plain)
+}
+
 /// An animal layer (`name` A or B) of `size` pixels.
 fn layer(gpu: &Gpu, name: &str, size: (u32, u32)) -> Layer {
     use wgpu::TextureFormat as F;
     Layer {
         colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
-        fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
+        fig: image(gpu, &format!("core animals {name} figure"), size, FIG_LOW, FIG_SAMPLES),
         emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
         depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
     }
@@ -1308,7 +1316,7 @@ impl LifePipelines {
                     32,
                     (&module, "rcFigVert", &constants),
                     (&module, fragment, fs_constants),
-                    &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                    &figure_targets(),
                     true,
                     FIG_SAMPLES,
                 );
