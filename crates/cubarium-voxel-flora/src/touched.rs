@@ -68,6 +68,43 @@ pub struct TouchCursor {
     sight_ground: u32,
 }
 
+#[cfg(feature = "profile")]
+impl crate::FloraView<'_> {
+    /// On a whole sight comparison, record how far the reader fell behind and
+    /// distinguish a missing journal from a view the journal does not describe.
+    pub fn profile_sight_cursor(&self, cursor: TouchCursor, missing: bool) {
+        use cubarium_voxel::profile::spot::count;
+        let c = self.crowns;
+        let now = self.touch_cursor();
+        if now.id == cursor.id {
+            for (key, end, start) in [
+                ("grid.age.epochs", now.epochs, cursor.epochs),
+                ("grid.age.stands", now.stands, cursor.stands),
+                ("grid.age.ground", now.ground, cursor.ground),
+                ("grid.age.faces", now.faces, cursor.faces),
+                ("grid.age.sight_stands", now.sight_stands, cursor.sight_stands),
+                ("grid.age.sight_ground", now.sight_ground, cursor.sight_ground),
+            ] {
+                count(key, u64::from(end.saturating_sub(start)));
+            }
+        }
+        if missing {
+            let reason = if c.generation == 0 || now.id == 0 {
+                "grid.reject.no_log"
+            } else if c.stands_at != self.stands.as_ptr() as usize {
+                "grid.reject.stands_address"
+            } else if c.reach.len() != self.stands.len() {
+                "grid.reject.reach_length"
+            } else if now.id != cursor.id {
+                "grid.reject.reset"
+            } else {
+                "grid.reject.expired"
+            };
+            count(reason, 1);
+        }
+    }
+}
+
 /// What moved since a cursor ([`Touched::since`]): stand indices (in the list as it is now),
 /// ground sites and vine face slots, possibly repeated, and the stand list's edits.
 #[derive(Clone, Debug)]
