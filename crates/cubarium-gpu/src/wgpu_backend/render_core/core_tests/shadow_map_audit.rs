@@ -95,6 +95,70 @@ impl Depths {
     }
 }
 
+/// A tree on the far side of the seam shades the floor in view even after
+/// its camera copy leaves the picture. The fine model owns its handover
+/// fraction of the sun rays whether the camera can pick it or not.
+#[test]
+fn an_offscreen_grown_tree_keeps_its_shadow_share_across_the_seam() {
+    use crate::wgpu_backend::render_core::fine::PlantMorph;
+
+    let Some(mut rig) = rig() else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    set_sun(&mut rig, [3., 1., 0.]);
+    let mut core = rig.core();
+    let mut tree = block("tree", 2, 4, 1, GREY);
+    for face in &mut tree.levels[0].faces {
+        face[1] |= 1 << 28; // every voxel belongs to growth state zero
+    }
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![tree], ..Default::default() })).unwrap();
+    core.set_fine_shadow_plants(true);
+    let look = CoreLook {
+        sun: SunPath::Raster { terrain_ray: false, coarse: false, small: true, draw_only: false },
+        ..CoreLook::four_samples()
+    };
+    // The quarter turn puts the top centre one voxel east and one back
+    // from the anchor. Its ray moves three voxels west per voxel down.
+    let x = W as f32 + 0.5;
+    let top = G + 4.;
+    let root = [x, G, 12.5];
+    let floor = [x + 1. - 3. * (top - G), G, 11.5];
+    let ground_x = x + 1. - 3. * top;
+    for (focus, handover, expected) in [(root, 0.5, 8), (floor, 0.5, 8), (floor, 1., 16), (floor, 0., 0)] {
+        let view = CoreCamera::orthographic(focus, 0., PITCH_MAX, 4.).view(PIC);
+        let tree = FineInstance { key: 17, model: 0, place: FinePlace::Grown {
+            root: [0., G, 12.], quarter: 1, plant: Some(0), exponent: 1., top: 4.,
+            morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) },
+        } };
+        core.set_fine_instances(vec![tree], look_now(), Some(0));
+        shoot(&rig, &mut core, &scene, &view, look);
+        if focus == root {
+            let [pick] = core.fine_picks() else { panic!("expected one tree pick") };
+            assert_eq!(pick.key, 17);
+            // The wrapped anchor is at the centre, within half a pixel.
+            assert!(pick.ndc[0].abs() < 1. / PIC.0 as f32 && pick.ndc[1].abs() < 1. / PIC.1 as f32);
+        } else {
+            assert!(core.fine_picks().is_empty(), "offscreen tree still picked");
+        }
+        // One complete 4x4 dither period well inside the projected top.
+        // Count rays that hit the top, allowing one depth quantisation step.
+        let map = &core.fine_sun.map;
+        let depths = Depths { side: map.width() as usize, bytes: read_raw(&rig.gpu, map, 2) };
+        let mut hits = 0;
+        for i in 0..4 {
+            for j in 0..4 {
+                let dx = i as f32 * W as f32 / depths.side as f32;
+                let dz = j as f32 * D as f32 / depths.side as f32;
+                if (depths.at(ground_x + dx, floor[2] + dz) - top).abs() <= H as f32 / 65535. {
+                    hits += 1;
+                }
+            }
+        }
+        assert_eq!(hits, expected, "focus {focus:?}, handover {handover}");
+    }
+    rig.no_errors();
+}
+
 // A pair of top faces at heights 10 and 6 projects onto the same unit square
 // for slope +1/2. One lies in the next vertical source page. The lower face
 // must emerge after deletion, even if already indexed into the back map.
