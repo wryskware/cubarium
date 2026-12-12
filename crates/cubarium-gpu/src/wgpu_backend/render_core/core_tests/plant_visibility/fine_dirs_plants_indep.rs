@@ -112,6 +112,71 @@ fn dirs_indep_a_swaying_grown_plant_in_the_plant_layer_draws_the_same_with_the_c
     audit.finish();
 }
 
+/// Look straight along +z at one row above the coarse root. A leaf in layer 4
+/// sits behind the third cell, so its inner face must show through the gap.
+#[test]
+fn settled_plant_thinning_keeps_the_same_leaves_after_growth() {
+    use crate::fine::{pack_voxel, word_voxel};
+
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 4, 10]), 0.0)]);
+    let view = parallel([20.0, 6.5, 10.5], false, 0.25);
+    let row = (0..20).map(|x| ([x, 0, 0], 0, 0));
+    let mut model = Model::build(
+        &ModelSpec { name: "thin crown".into(), finest: 1.0, anchor: [-10.5, 2.0, -0.5], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells(row.chain([([2, 0, 1], 0, 0)])),
+        vec![Colour { base: [0.2, 0.7, 0.3], emit: None }; 2],
+    )
+    .unwrap();
+    let level = &mut model.levels[0];
+    for f in &mut level.faces {
+        let [x, _, z] = word_voxel(f[0]);
+        let (mask, layer): (u32, u32) = match (x, z) {
+            (0, _) => (3, 0), // wood
+            (1, _) => (1, 4), // old state only
+            (2, 1) | (3, _) => (3, 4),
+            (2, 0) => (3, 1),
+            _ => (2, 1), // new state only
+        };
+        f[1] |= (mask << 28) | (layer << 12);
+    }
+    // Restore the rear leaf's -z face, naming its neighbour in layer 1.
+    level.faces.push([pack_voxel([2, 0, 1], 4), (3 << 28) | (1 << 26) | (1 << 15) | (4 << 12)]);
+    level.sort_by_direction();
+    let scene = FineScene { models: vec![model], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    let mut picks = |first, fourth, chain| -> [bool; 20] {
+        let mut plant = grown(0, [20.0, 4.0, 10.0], 0);
+        let FinePlace::Grown { morph, .. } = &mut plant.place else { unreachable!() };
+        *morph = PlantMorph { stride: 2, thins: true, id: 0xCAFE_0000_0001, ..PlantMorph::standing(0, [first, 0, 0, fourth]) };
+        morph.states[0].model_state = 1;
+        if chain {
+            // A completed change to the very same state, still carrying its history.
+            morph.count = 2;
+            morph.states[1] = morph.states[0];
+            morph.states[0] = Default::default();
+        }
+        audit.core.set_fine_instances(vec![plant], Default::default(), Some(0));
+        let frame = audit.frame(&view);
+        std::array::from_fn(|x| {
+            let [u, v, _] = view.project([10.5 + x as f32, 6.5, 10.5], PIC).unwrap();
+            frame.pick_at(u as u32, v as u32) == Some(0)
+        })
+    };
+    const FULL: u32 = 1 << 24;
+    let rear = picks(0, FULL, false);
+    assert_eq!(&rear[..4], &[true, false, true, true]);
+    assert!(rear[4..].iter().all(|&p| !p));
+    let completed = picks(FULL / 2, 0, true);
+    let front = picks(FULL, 0, false);
+    assert_eq!(&front[..4], &[true, false, true, false]);
+    assert!(front[4..].iter().all(|&p| p));
+    let half = picks(FULL / 2, 0, false);
+    assert!(half[4..].contains(&true) && half[4..].contains(&false));
+    assert_eq!(half, completed, "settling moved the gaps");
+    audit.finish();
+}
+
 /// Draw order, plant-feed slots and fine instance keys can all change independently.
 /// Only the fine trees reach crown height. Check the picks there directly, then compare
 /// the whole handover with a new pass, which has never seen the old owners or palette.
