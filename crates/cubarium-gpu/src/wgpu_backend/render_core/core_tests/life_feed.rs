@@ -1368,7 +1368,7 @@ fn life_timestamps_stamped() {
 
 // Independent plant-pass checks use geometric ownership and paired frames, without a
 // golden screenshot or an expectation copied from the current renderer's colours.
-fn rf_life_test_draw(
+pub(super) fn rf_life_test_draw(
     rig: &Rig,
     at: (u32, u32, u32),
     slot: u32,
