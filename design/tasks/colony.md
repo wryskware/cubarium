@@ -16,18 +16,9 @@ The colony, its colonists, buildings and the demo scenario. Format and rules: de
   Not in the demo, where lake water stays ordinary; decided when sickness is designed (Wrysk 2026-12-08).
 - The workbench's water carrier (maybe a yoke for two jugs). Wrysk 2026-12-07. Status: waits.
   Detail: design/demo-loop-checklist-2026-12-07.md row 15.
-- Colonist models at x32: base body with thin undergarments, clothes as generated layers, one man's and one
-  woman's body (Wrysk 2026-12-08: "we only really need one male model"), anatomy first rather than the round-2
-  outfits' shapes; hair and beards own pieces, held items separate. Wrysk 2026-12-07/08. Status: round 4's two
-  bodies are the base (Wrysk 2026-12-08: "still terrible but lets move on"; /build/scratch/BODY-ART/round-4/);
-  skin: option C, five tones c8a797 b28f7b 9b7760 7d5942 5b3e30 with regional colour and per-voxel variation
-  (Wrysk 2026-12-08; /build/scratch/SKIN-TONE/). Drawn in the game since ef97ac96b (plan step 2, BODY-DRAW):
-  the two bodies with stand-in heads, 1.00 m, rest and walk; on by default since 02cbdaca6 (Wrysk 2026-12-08;
-  render.fine.colonist_bodies false keeps the old figure). Dressed since 82dfc9065 (Wrysk 2026-12-09): the
-  cartographer's shirt, trousers and coat made once on the man and fitted to each build at art time
-  (art/gen/tools/colonist-fit, then colonist-body's install). Next in the plan: LOOK-BUILD, fitting in the engine,
-  when heights or outfits vary by person. Faces drawn on (A) for now: both methods look poor (Wrysk 2026-12-08); a
-  better face is still open. Detail: design/colonist-pieces-plan-2026-12-07.md (all eight choices answered); row 31.
+- Fit clothes in the engine when height or outfit varies by colonist (LOOK-BUILD). The compact pair already
+  wears the field kit fitted at art time. See design/colonist-pieces-plan-2026-12-07.md, step 4, and
+  design/art-direction/standing-picks.md, “Colonists”.
 
 ## Planned
 - Demo build order: 1 weather (merged 0ac1bdd3c), 2 cistern, 3 grill + cooking + spear + weak bare hands, 4 goal
