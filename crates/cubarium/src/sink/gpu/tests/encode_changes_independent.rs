@@ -1024,6 +1024,39 @@ fn the_sparse_encoder_holds_the_full_walk_and_keeps_its_promises_over_random_his
 #[path = "encode_vanish_independent.rs"]
 mod vanish_independent;
 
+/// A clearing shifts the last stand, then a log lifts it before the next
+/// picture. The ground edit alone must find the shifted glowcap and refresh
+/// the row that changed position on the earlier, unpublished edit.
+#[test]
+fn fine_growth_indep_a_shifted_glowcap_takes_its_log_after_a_skipped_picture() {
+    let world = level(24, 8);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut flora = three(&world);
+    let species = Species::Glowcap;
+    let wood = flora.config().species(species).wood_max * 0.6;
+    assert!(flora.apply(&world, Command::Seed { x: 18, z: 3, species, wood }));
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![Species::Umbrellafrond.name().into(), species.name().into()];
+    let mut enc = Encoder::new(&cfg, models(&world)).unwrap();
+    enc.encode_since(&world.view(), flora.view(), fauna.view(), 0., None);
+    let old = enc.published_plants();
+    assert_eq!(old.len(), 4);
+    assert_eq!(old[3].root, [18, 3, 3]);
+
+    assert!(flora.apply(&world, Command::Clear { x: 3, z: 3 }));
+    let cut = removing(4, 0, old[0].stand);
+    assert!(enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.01, Some(&cut)).sparse);
+    let site = Site { x: 18, y: 2, z: 3 };
+    assert!(flora.deposit(site, Deposit { kind: DepositKind::DeadWood, organic: 5., mineral: 0., energy: 0. }));
+    let log = StandChanges { ground: vec![site], ..quiet(3) };
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.02, Some(&log));
+    assert!(packet.sparse);
+    let rows = enc.published_plants();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[..2], old[1..3]);
+    assert_eq!((rows[2].stand, rows[2].plant, rows[2].root), (old[3].stand, old[3].plant, [18, 4, 3]));
+}
+
 /// A wilted stand is encoded but that packet never gets published. Its next
 /// quiet packet must show the wilt, and a palette edit needs no stand change.
 #[test]
