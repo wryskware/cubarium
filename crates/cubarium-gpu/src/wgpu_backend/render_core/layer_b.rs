@@ -13,8 +13,8 @@
 //!   B there (as a cleared layer reads). It is kept and reused while the rect fits; a larger
 //!   rect grows it by [`GROW`] (rounded to [`ALIGN`], each axis only up), after
 //!   [`QUIET_FRAMES`] frames it shrinks to fit the largest need since (a 1 x 1 placeholder
-//!   with none). A rect over [`CAP`] of the screen takes the full-screen layer at origin 0:
-//!   today's B, so the worst case is today's.
+//!   with none). A wide herd can fill the width and still need only a strip of rows.
+//!   Once both axes need the whole screen, the remaining projections can be skipped.
 #![forbid(unsafe_code)]
 
 use super::CoreView;
@@ -27,8 +27,6 @@ pub(super) const PAD_PX: f32 = 2.0;
 pub(super) const ALIGN: u32 = 32;
 /// A rect the layer cannot hold grows it to this much more each way (hysteresis).
 pub(super) const GROW: f32 = 1.25;
-/// A rect over this share of the screen takes the full-screen layer.
-pub(super) const CAP: f32 = 0.25;
 /// Frames after which the layer shrinks to fit the largest need since (none: 1 x 1).
 pub(super) const QUIET_FRAMES: u32 = 240;
 
@@ -41,6 +39,16 @@ pub(super) enum Need {
     Rect([u32; 4]),
     /// The whole screen.
     Full,
+}
+
+impl Need {
+    pub(super) fn extent(self, screen: (u32, u32)) -> Option<(u32, u32)> {
+        match self {
+            Self::None => None,
+            Self::Full => Some(screen),
+            Self::Rect([x0, y0, x1, y1]) => Some((x1 - x0, y1 - y0)),
+        }
+    }
 }
 
 /// A bit per screen tile. The mesh shader reads one word only at a visible vine.
@@ -80,22 +88,28 @@ pub(super) struct Cover {
     lo: [f32; 2],
     hi: [f32; 2],
     full: bool,
-    /// PRES-PROF: a layer's cover ([`Cover::layer`]) turns full once its rect passes [`CAP`].
-    layer: bool,
+    /// Only layer allocations may stop early. Tile masks need the exact projected bounds.
+    layer: Option<Plan>,
 }
 
 impl Cover {
     pub(super) fn new(size: (u32, u32)) -> Self {
-        Self { size, lo: [f32::INFINITY; 2], hi: [f32::NEG_INFINITY; 2], full: false, layer: false }
+        Self { size, lo: [f32::INFINITY; 2], hi: [f32::NEG_INFINITY; 2], full: false, layer: None }
     }
 
-    /// PRES-PROF: **an animal layer's cover**, read only by [`Plan::step`]: a rect over [`CAP`]
-    /// of the screen takes the full-screen layer at origin 0 there, exactly as the whole
-    /// screen does, and the union only grows; so once it passes the cap it is the whole
-    /// screen, and the boxes after it (thousands of fine models' spheres a frame, each eight
-    /// corners projected) are not projected.
-    pub(super) fn layer(size: (u32, u32)) -> Self {
-        Self { layer: true, ..Self::new(size) }
+    /// PRES-PROF: stop projecting fine models as soon as more boxes cannot affect the plan.
+    pub(super) fn layer(size: (u32, u32), plan: Plan) -> Self {
+        Self { layer: Some(plan), ..Self::new(size) }
+    }
+
+    fn check_full(&mut self) {
+        if let Some(plan) = self.layer && let Some(wh) = self.need().extent(self.size) {
+            // A full peak keeps this window at the screen size even on its last frame.
+            // We still need one visible box: an empty layer must not draw or composite.
+            // Otherwise slack only matters on growth or when considering a shrink.
+            self.full = plan.peak == Some(self.size)
+                || ((plan.alloc == self.size || !plan.fits(wh)) && grown(wh, self.size) == self.size);
+        }
     }
 
     /// Whether more boxes can change [`Cover::need`] no more.
@@ -167,10 +181,7 @@ impl Cover {
             self.lo = [self.lo[0].min(x), self.lo[1].min(y)];
             self.hi = [self.hi[0].max(x), self.hi[1].max(y)];
         }
-        if self.layer && let Need::Rect([x0, y0, x1, y1]) = self.need() {
-            let area = f64::from(x1 - x0) * f64::from(y1 - y0);
-            self.full = area > f64::from(CAP) * f64::from(self.size.0) * f64::from(self.size.1);
-        }
+        self.check_full();
     }
 
     /// Project once for both the layer rectangle and the union of occupied tiles.
@@ -179,9 +190,11 @@ impl Cover {
             let mut one = Self::new(self.size);
             one.sphere(view, c, r);
             tiles.add(one.need());
+            if self.full { return; }
             self.full |= one.full;
             self.lo = [self.lo[0].min(one.lo[0]), self.lo[1].min(one.lo[1])];
             self.hi = [self.hi[0].max(one.hi[0]), self.hi[1].max(one.hi[1])];
+            self.check_full();
         } else {
             self.sphere(view, c, r);
         }
@@ -241,10 +254,20 @@ pub(super) struct Plan {
     peak: Option<(u32, u32)>,
 }
 
+/// Apply the motion allowance and allocation alignment independently on each axis.
+fn grown(wh: (u32, u32), screen: (u32, u32)) -> (u32, u32) {
+    let up = |v: u32, max: u32| ((v as f32 * GROW).ceil() as u32).next_multiple_of(ALIGN).clamp(1, max);
+    (up(wh.0, screen.0), up(wh.1, screen.1))
+}
+
 impl Plan {
     /// A 1 x 1 placeholder.
     pub(super) fn new() -> Self {
         Self { alloc: (1, 1), quiet: 0, peak: None }
+    }
+
+    fn fits(&self, wh: (u32, u32)) -> bool {
+        wh.0 <= self.alloc.0 && wh.1 <= self.alloc.1
     }
 
     /// This frame's `need` on a `screen`: the size to allocate the layer at, when it changes,
@@ -252,27 +275,13 @@ impl Plan {
     /// whole is drawn at offset 0, as the full-screen layer is.
     pub(super) fn step(&mut self, screen: (u32, u32), need: Need) -> (Option<(u32, u32)>, (u32, u32)) {
         let area = |(w, h): (u32, u32)| f64::from(w) * f64::from(h);
-        let want = match need {
-            Need::None => None,
-            Need::Full => Some(screen),
-            Need::Rect([x0, y0, x1, y1]) => {
-                let wh = (x1 - x0, y1 - y0);
-                Some(if area(wh) > f64::from(CAP) * area(screen) { screen } else { wh })
-            }
-        };
-        let grown = |wh: (u32, u32)| -> (u32, u32) {
-            if wh == screen {
-                return screen;
-            }
-            let up = |v: u32, max: u32| ((v as f32 * GROW).ceil() as u32).next_multiple_of(ALIGN).clamp(1, max);
-            (up(wh.0, screen.0), up(wh.1, screen.1))
-        };
+        let want = need.extent(screen);
         if let Some(wh) = want {
             self.peak = Some(self.peak.map_or(wh, |p| (p.0.max(wh.0), p.1.max(wh.1))));
         }
         let mut made = None;
-        if want.is_some_and(|wh| wh.0 > self.alloc.0 || wh.1 > self.alloc.1) {
-            let g = grown(want.unwrap());
+        if let Some(wh) = want && !self.fits(wh) {
+            let g = grown(wh, screen);
             self.alloc = (self.alloc.0.max(g.0).min(screen.0), self.alloc.1.max(g.1).min(screen.1));
             self.quiet = 0;
             self.peak = want;
@@ -280,7 +289,7 @@ impl Plan {
         } else {
             self.quiet += 1;
             if self.quiet >= QUIET_FRAMES {
-                let fit = self.peak.map_or((1, 1), grown);
+                let fit = self.peak.map_or((1, 1), |wh| grown(wh, screen));
                 if area(fit) < area(self.alloc) {
                     self.alloc = fit;
                     made = Some(fit);
@@ -362,16 +371,22 @@ mod tests {
         assert!(covers(&plan, origin, r));
     }
 
-    /// A rect over the cap takes the full-screen layer at origin 0, and so does a full need.
+    /// A band a third of the screen high (or wide) keeps its short axis and moves freely.
     #[test]
-    fn a_rect_over_the_cap_takes_the_full_screen_layer() {
-        let side = |share: f32| ((share * (SCREEN.0 * SCREEN.1) as f32).sqrt()) as u32;
-        let s = side(CAP) + 8;
-        let mut plan = Plan::new();
-        let (_, origin) = plan.step(SCREEN, Need::Rect([20, 10, 20 + s, 10 + s]));
-        assert_eq!((plan.alloc, origin), (SCREEN, (0, 0)));
-        let mut plan = Plan::new();
-        assert_eq!(plan.step(SCREEN, Need::Full), (Some(SCREEN), (0, 0)));
+    fn a_broad_strip_only_fills_one_axis() {
+        for (screen, rect, moved) in [
+            ((2560, 1440), [0, 400, 2560, 880], [0, 960, 2560, 1440]),
+            ((1440, 2560), [400, 0, 880, 2560], [960, 0, 1440, 2560]),
+        ] {
+            let mut plan = Plan::new();
+            let (_, origin) = plan.step(screen, Need::Rect(rect));
+            assert!(covers(&plan, origin, rect));
+            assert_ne!(plan.alloc, screen);
+            let (made, origin) = plan.step(screen, Need::Rect(moved));
+            assert_eq!(made, None);
+            assert!(covers(&plan, origin, moved));
+            assert_eq!(plan.step(screen, Need::Full), (Some(screen), (0, 0)));
+        }
     }
 
     /// After a quiet period without the large need (the window it fell in, then one more) the
@@ -455,15 +470,14 @@ mod tests {
         assert_eq!(cover.need(), Need::Full, "on the eye");
     }
 
-    /// PRES-PROF: a layer's cover gives the plan what the plain cover gives it, a small union
-    /// and one past the cap alike; past the cap it reads full and takes no more boxes.
+    /// PRES-PROF: early termination leaves the allocation and the origin unchanged.
     #[test]
-    fn a_layer_cover_plans_as_the_plain_cover_and_stops_past_the_cap() {
+    fn a_layer_cover_stops_only_when_both_axes_fill() {
         // Straight down, 18 px a voxel: a sphere of radius r covers about 36 r px a side.
         let focus = [50.0, 0.0, 50.0];
         let view = CoreCamera::orthographic(focus, 0.0, 90.0, 20.0).view(SCREEN);
         let plan_of = |spheres: &[([f32; 3], f32)], layer: bool| {
-            let mut cover = if layer { Cover::layer(SCREEN) } else { Cover::new(SCREEN) };
+            let mut cover = if layer { Cover::layer(SCREEN, Plan::new()) } else { Cover::new(SCREEN) };
             for &(c, r) in spheres {
                 cover.sphere(&view, c, r);
             }
@@ -472,16 +486,78 @@ mod tests {
         };
         let small = [(focus, 1.0), ([focus[0] + 2.0, 0.0, focus[2]], 1.0)];
         let (full, ..) = plan_of(&small, true);
-        assert!(!full, "a union under the cap stays a rect");
+        assert!(!full);
         assert_eq!(plan_of(&small, true), plan_of(&small, false));
-        // Two spheres spanning most of the screen's width, then one past its edge.
+        // Two spheres span most of the width. A later sphere can still add rows.
         let wide = [([focus[0] - 12.0, 0.0, focus[2]], 4.0), ([focus[0] + 12.0, 0.0, focus[2]], 4.0)];
         let (full, made, alloc) = plan_of(&wide, true);
-        assert!(full, "past the cap the layer's cover is the whole screen");
-        let (plain_full, plain_made, plain_alloc) = plan_of(&wide, false);
+        assert!(!full && alloc.0 == SCREEN.0 && alloc.1 < SCREEN.1);
+        assert_eq!((full, made, alloc), plan_of(&wide, false));
+        let spread = [wide[0], wide[1], ([50.0, 0.0, 43.0], 1.5), ([50.0, 0.0, 57.0], 1.5)];
+        let (full, made, alloc) = plan_of(&spread, true);
+        assert!(full, "both axes fill after growth and alignment");
+        let (plain_full, plain_made, plain_alloc) = plan_of(&spread, false);
         assert!(!plain_full);
         assert_eq!((made, alloc), (plain_made, plain_alloc), "the plan is the same");
         assert_eq!(alloc, SCREEN);
+    }
+
+    #[test]
+    fn growth_slack_does_not_evict_an_allocation_that_still_fits() {
+        let mut plan = Plan::new();
+        plan.step(SCREEN, Need::Rect([0, 0, 430, 250]));
+        let mut cover = Cover::layer(SCREEN, plan);
+        // The middle 80% on both axes fits now, but growing it would take the screen.
+        cover.clip_box(std::array::from_fn(|i| [
+            if i & 1 == 0 { -0.8 } else { 0.8 },
+            if i & 2 == 0 { -0.8 } else { 0.8 },
+            0.0, 1.0,
+        ]));
+        let Need::Rect(rect) = cover.need() else { panic!("expected a reusable rectangle") };
+        let (made, origin) = plan.step(SCREEN, cover.need());
+        assert_eq!(made, None);
+        assert!(covers(&plan, origin, rect));
+    }
+
+    #[test]
+    fn a_full_peak_still_checks_visibility_and_expires_before_the_next_window() {
+        let focus = [50.0, 0.0, 50.0];
+        let view = CoreCamera::orthographic(focus, 0.0, 90.0, 20.0).view(SCREEN);
+        let mut plan = Plan::new();
+        plan.step(SCREEN, Need::Full);
+        let mut empty = Cover::layer(SCREEN, plan);
+        empty.sphere(&view, [100.0, 0.0, 50.0], 1.0);
+        assert_eq!(empty.need(), Need::None);
+        plan.step(SCREEN, empty.need());
+        for i in 1..2 * QUIET_FRAMES {
+            let mut cover = Cover::layer(SCREEN, plan);
+            cover.sphere(&view, focus, 1.0);
+            assert_eq!(cover.is_full(), i < QUIET_FRAMES, "frame {i}");
+            let (_, origin) = plan.step(SCREEN, cover.need());
+            if let Need::Rect(rect) = cover.need() {
+                assert!(covers(&plan, origin, rect));
+            }
+        }
+        assert_ne!(plan.alloc, SCREEN, "the last window only needed the small sphere");
+    }
+
+    #[test]
+    fn a_full_layer_still_records_each_projected_tile() {
+        let focus = [50.0, 0.0, 50.0];
+        let view = CoreCamera::orthographic(focus, 0.0, 90.0, 20.0).view(SCREEN);
+        let mut plan = Plan::new();
+        plan.step(SCREEN, Need::Full);
+        let mut cover = Cover::layer(SCREEN, plan);
+        let mut tiles = FigureTiles::new(SCREEN);
+        let mut expected = FigureTiles::new(SCREEN);
+        for c in [focus, [60.0, 0.0, 50.0]] {
+            cover.figure_sphere(&view, c, 1.0, Some(&mut tiles));
+            assert!(cover.is_full());
+            let mut one = Cover::new(SCREEN);
+            one.sphere(&view, c, 1.0);
+            expected.add(one.need());
+        }
+        assert_eq!(tiles.words, expected.words);
     }
 
     /// A rotation does not stretch; a scale by 2 stretches by at most 2 (and at least).
