@@ -44,6 +44,7 @@ use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Stand, VineId};
 
 use super::super::feed::Lane;
+use super::super::pack_timer;
 use super::super::snapshot::flora_changes::StandChanges;
 use super::{Encoded, Encoder, Instance, Pre, SlotChange, BIT_LEAVING, NO_SHAPE, PAR_STANDS, change, lib_has, settle_record};
 use crate::voxel::vine;
@@ -261,6 +262,8 @@ impl Encoder {
                 }
             }
         }
+        pack_timer::lap!("instances: fades");
+        pack_timer::count!("#due slots", due_at.len() + due_leaving.len());
         // The list's edit: the replaced runs' entries out of the lookups, the new ones in.
         let mut visit: Vec<u32> = Vec::with_capacity(c.stands.len() + due_at.len());
         visit.extend_from_slice(&c.stands);
@@ -286,6 +289,10 @@ impl Encoder {
                 });
             }
         }
+        pack_timer::lap!("instances: splice");
+        pack_timer::count!("#listed stands", listed);
+        pack_timer::count!("#splice stands", visit.len() - listed);
+        pack_timer::count!("#removed stands", c.removed.len());
         // Plants that moved, the ground listed, the terrain under fungi: their dependants.
         let mut sites: Vec<Site> = Vec::new();
         for &i in &c.stands {
@@ -306,12 +313,15 @@ impl Encoder {
         }
         sites.sort_unstable();
         sites.dedup();
+        pack_timer::lap!("instances: find sites");
+        pack_timer::count!("#watched sites", sites.len());
         let before = visit.len();
         for &s in &sites {
             for q in std::iter::once(s).chain(beside(s, w, d)) {
                 visit.extend(on_site(stands, q).filter(|&i| stands[i].place != FaceLayer::Plant).map(|i| i as u32));
             }
         }
+        pack_timer::lap!("instances: neighbours");
         let mut glow: Vec<Site> = if c.ground_all {
             self.track.glow.keys().copied().collect()
         } else {
@@ -323,12 +333,17 @@ impl Encoder {
                 visit.extend(on_site(stands, q).filter(|&i| stands[i].species == Species::Glowcap).map(|i| i as u32));
             }
         }
+        pack_timer::lap!("instances: glowcaps");
+        pack_timer::count!("#glow sites", glow.len());
+        pack_timer::count!("#ground all", u8::from(c.ground_all));
         let dependants = visit.len() - before;
         visit.extend_from_slice(&due_at);
         visit.sort_unstable();
         visit.dedup();
         self.visits = Visits { listed, dependants, due: due_at.len() + due_leaving.len() };
-        crate::sink::gpu::pack_timer::count!("#visited stands", visit.len());
+        pack_timer::lap!("instances: sort");
+        pack_timer::count!("#dependant visits", dependants);
+        pack_timer::count!("#visited stands", visit.len());
 
         // The compare, as the full walk makes it, on the visited stands alone.
         let settle = false;
@@ -344,6 +359,7 @@ impl Encoder {
                 }
             }
         }
+        pack_timer::lap!("instances: compare");
         self.seen.clear();
         for (&i, p) in visit.iter().zip(pre.drain(..)) {
             let stand = &stands[i as usize];
@@ -351,6 +367,8 @@ impl Encoder {
             self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
+        pack_timer::lap!("instances: apply");
+        pack_timer::count!("#draw upserts", out.upserts.len());
         // The fine list: the visited stands' eligibility read again (no other stand moved).
         {
             let Track { fine, fine_ids, .. } = &mut self.track;
@@ -379,6 +397,8 @@ impl Encoder {
                 fine_ids.extend(fine.iter().map(|&i| stands[i as usize].id));
             }
         }
+        pack_timer::lap!("instances: fine list");
+        pack_timer::count!("#fine ids rebuilt", if rebuild_ids { self.track.fine.len() } else { 0 });
         // The slots no stand claimed: the stands gone, those drawn as nothing now, the fades
         // that ended leaving.
         let mut unseen: Vec<u32> = Vec::new();
@@ -394,6 +414,8 @@ impl Encoder {
         unseen.dedup();
         unseen.retain(|s| !self.seen.contains(s));
         self.leave_unseen(&unseen, now, t0, settle, still, out);
+        pack_timer::lap!("instances: unseen");
+        pack_timer::count!("#unseen slots", unseen.len());
         true
     }
 
