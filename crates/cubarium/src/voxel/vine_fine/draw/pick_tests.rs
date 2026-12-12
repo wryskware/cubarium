@@ -879,3 +879,70 @@ fn fine_picture_promotes_the_edited_brick_after_its_neighbour_leaves() {
         }
     }
 }
+
+#[test]
+fn bent_orbit_reveals_an_edited_patch_across_the_seam() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(512, 256, 512, Topology::Torus);
+    let high = [0, 15, 20];
+    let mut source = Arc::new(source_of(&c, [high, [2, 0, 20]], 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1; 3]);
+    // Looking across x=512, the top at z=168 rises from y=73.6 to 76.1.
+    // The curved horizon lowers the high box's bottom from y=83.6 to 74.
+    // At four steps back it is still above the picture. At six it must show.
+    for d in [0., 1., 2., 3., 4., 6., 4., 2., 0.] {
+        let focus = [512., 4., 40. - d];
+        let mut cam = CoreCamera::perspective(focus, 0.04 * d, 0., 45., 40.);
+        cam.pitch_deg = 0.;
+        let mut view = with_haze(cam.view(size), 240.);
+        view.bend = Bend { at: [focus[0], focus[2]], flat: 80., k: 1. / 64. };
+        if run.frames == 2 {
+            source = Arc::new(publish(&source, &[(high, true)], 4));
+        }
+        run.frame(&source, &view, &format!("bent orbit at step {d}"));
+        if run.frames > 1 {
+            assert_eq!(run.a.counts.full, 0, "exercise the retained watch");
+        }
+        assert_eq!(run.core.copies.len(), if d == 6. { 2 } else { 1 });
+        if d == 6. {
+            let copy = &run.core.copies[&[512, 120, 160]];
+            assert_eq!(copy.2[0], Arc::as_ptr(&run.meshes[&(high, 2, 0)]) as usize);
+        }
+    }
+}
+
+#[test]
+fn bent_orbit_replaces_both_fade_layers_before_returning_budget_to_a_neighbour() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(512, 64, 512, Topology::Torus);
+    let (near, next) = ([32, 0, 3], [32, 0, 6]);
+    let source = Arc::new(source_of(&c, [near, next, [32, 0, 7]], 1));
+    let size = (320, 320);
+    let view = |yaw, z| {
+        let mut v = from_eye([256., 4., z], yaw, 0., 90., size, 120.);
+        v.bend = Bend { at: [256., z + 40.], flat: 8., k: 1. / 128. };
+        v
+    };
+    let look = LodLook { fade_s: 0.06, ..aim_at(&view(0., 0.), size, [260., 4., 28.]) };
+    // Three patches compete for two quads. Backing away takes the nearest
+    // from level 1 to 2, so its two layers fill the budget until the fade ends.
+    let mut run = Run::new(size, look, (2, BIG.1), [1; 3]);
+    run.frame(&source, &view(0., 0.), "two patches fit");
+    run.frame(&source, &view(1., -24.), "start the fade");
+    let edited = Arc::new(publish(&source, &[(near, true), (next, true)], 4));
+    for i in 1..=4 {
+        run.frame(&edited, &view(1. + 0.1 * i as f32, -24.), &format!("after edit {i}"));
+        assert_eq!(run.a.counts.submitted_quads, 2);
+        assert!(run.a.counts.demoted > 0);
+        let mesh = |b, level| Arc::as_ptr(&run.meshes[&(b, 2, level)]) as usize;
+        let layers = run.core.copies[&near.map(|x| x * SIDE)].2;
+        if i < 4 {
+            assert_eq!(layers, [mesh(near, 1), mesh(near, 2)]);
+            assert_eq!(run.core.copies.len(), 1);
+        } else {
+            assert_eq!(layers, [mesh(near, 2), 0]);
+            assert_eq!(run.core.copies[&next.map(|x| x * SIDE)].2, [mesh(next, 2), 0]);
+        }
+    }
+}
