@@ -1425,7 +1425,7 @@ pub(super) struct FinePass {
     cands: Cands,
     near_buf: Vec<(f32, u32)>,
     /// Candidate copies and the result of admission, indexed once by plant slot.
-    plant_copies: FxHashMap<u32, PlantCopy>,
+    plant_copies: PlantCopies,
     /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws as (model, level, faces
     /// an entry, entries).
     plant_draws: Vec<(usize, u8, u32, u32)>,
@@ -1638,39 +1638,104 @@ fn ring_dist2(eye: [f32; 3], p: [f32; 3], period: [Option<f32>; 2]) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// One record per visible grown plant. Two fading levels share the same
-/// anchor and count once, even when only layer B has a nonempty span.
+/// One record per plant slot. Two fading levels share an anchor and count
+/// once, even when only layer B has a nonempty span.
 #[derive(Default)]
 struct PlantCopy {
+    slot: u32,
     at: [f32; 2],
     /// Layer A candidates before either admission limit.
     copies: u32,
+    seen: bool,
     drawn: bool,
+    whole: bool,
+    trial: bool,
 }
 
-/// **The plants whose coarse cells the plant pass leaves out this frame**, of `instances`,
-/// ascending by slot: FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it.
-/// A grown plant hidden by the cap or out of view keeps its coarse copy too.
-/// NEAREST-COPY: hide only the fine copy of a grown plant. A trial plant
-/// hides every lap and takes precedence if both refer to the same slot.
-fn coarse_hidden(instances: &[FineInstance], plants: &FxHashMap<u32, PlantCopy>) -> Vec<HiddenPlant> {
-    let mut hidden = Vec::with_capacity(plants.len());
-    for i in instances {
-        match i.place {
-            FinePlace::Plant { plant: Some(slot), .. } => {
-                hidden.push(HiddenPlant { slot, at: None });
-            }
-            FinePlace::Grown { plant: Some(slot), morph, .. } if morph.handover >= 1.0 => {
-                if let Some(p) = plants.get(&slot).filter(|p| p.drawn) {
-                    hidden.push(HiddenPlant { slot, at: Some(p.at) });
-                }
-            }
-            _ => {}
-        }
+impl PlantCopy {
+    fn record(&mut self, at: [f32; 2], layer_a: bool, stats: &mut FineStats) {
+        stats.plants_seen += u32::from(!self.seen);
+        self.seen = true;
+        self.at = at;
+        self.copies += u32::from(layer_a);
     }
-    hidden.sort_unstable_by_key(|h| (h.slot, h.at.is_some()));
-    hidden.dedup_by_key(|h| h.slot);
-    hidden
+}
+
+#[derive(Default)]
+struct PlantCopies {
+    rows: Vec<PlantCopy>,
+    /// Sparse set. An index is current only if its row names the same slot,
+    /// so a new frame never has to clear the slot table.
+    by_slot: Vec<u32>,
+    /// A caller can supply a slot wider than the 19 bits in `plants::pack_cell`.
+    wide: FxHashMap<u32, u32>,
+}
+
+impl PlantCopies {
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.wide.clear();
+    }
+
+    fn index(&self, slot: u32) -> Option<usize> {
+        let i = *self.by_slot.get(slot as usize).or_else(|| self.wide.get(&slot))? as usize;
+        self.rows.get(i).filter(|p| p.slot == slot).map(|_| i)
+    }
+
+    /// Record even a trial or a duplicate beyond the instance cap or without
+    /// a model. Any whole instance lets a drawn copy hide that slot's cells.
+    fn visit(&mut self, place: &FinePlace) -> Option<&mut PlantCopy> {
+        let (slot, trial, whole) = match *place {
+            FinePlace::Plant { plant: Some(slot), .. } => (slot, true, false),
+            FinePlace::Grown { plant: Some(slot), ref morph, .. } if morph.handover > 0.0 =>
+                (slot, false, morph.handover >= 1.0),
+            _ => return None,
+        };
+        let i = self.index(slot).unwrap_or_else(|| {
+            let i = self.rows.len();
+            if slot < 1 << 19 {
+                let k = slot as usize;
+                if k >= self.by_slot.len() {
+                    self.by_slot.resize((k + 1).next_power_of_two(), u32::MAX);
+                }
+                self.by_slot[k] = i as u32;
+            } else {
+                self.wide.insert(slot, i as u32);
+            }
+            self.rows.push(PlantCopy { slot, ..PlantCopy::default() });
+            i
+        });
+        let p = &mut self.rows[i];
+        p.trial |= trial;
+        p.whole |= whole;
+        Some(p)
+    }
+
+    fn drawn(&self, slot: u32) -> bool {
+        self.index(slot).is_some_and(|i| self.rows[i].drawn)
+    }
+
+    fn copies(&self, slot: u32) -> Option<u32> {
+        self.index(slot).map(|i| self.rows[i].copies).filter(|&n| n != 0)
+    }
+
+    fn mark_drawn(&mut self, slot: u32) -> bool {
+        let i = self.index(slot).expect("plant entry has an anchor");
+        !std::mem::replace(&mut self.rows[i].drawn, true)
+    }
+
+    /// A trial hides every lap. Otherwise only a whole, drawn plant hides
+    /// its coarse cells, and only at its chosen copy's anchor.
+    fn coarse_hidden(&self, drawn: u32) -> Vec<HiddenPlant> {
+        let mut hidden = Vec::with_capacity(drawn as usize);
+        for p in &self.rows {
+            if p.trial || (p.whole && p.drawn) {
+                hidden.push(HiddenPlant { slot: p.slot, at: (!p.trial).then_some(p.at) });
+            }
+        }
+        hidden.sort_unstable_by_key(|h| h.slot);
+        hidden
+    }
 }
 
 /// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
@@ -2456,7 +2521,7 @@ impl FinePass {
     /// PLANT-CAP: the last prepared frame's copies in view of grown plant `slot` (its layer A
     /// candidate entries, before any cap); `None` where it had none.
     pub(super) fn plant_copies(&self, slot: u32) -> Option<u32> {
-        self.plant_copies.get(&slot).map(|p| p.copies).filter(|&n| n != 0)
+        self.plant_copies.copies(slot)
     }
 
     /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws, (model, level, faces an
@@ -2534,7 +2599,7 @@ impl FinePass {
             lap_buf: Vec::new(),
             cands: Cands::default(),
             near_buf: Vec::new(),
-            plant_copies: FxHashMap::default(),
+            plant_copies: PlantCopies::default(),
             plant_draws: Vec::new(),
             order_buf: Vec::new(),
             entry_buf: resident::EntryRows::default(),
@@ -3194,6 +3259,7 @@ impl FinePass {
                 }
             }
             let inst = &self.scene.instances[index];
+            let candidate = plant_copies.visit(&inst.place);
             let Some(current) = self.scene.models.get(inst.model) else { continue };
             // Past the cap a plant has no appearance or pose clock to advance.
             if full && matches!(inst.place, FinePlace::Grown { .. } | FinePlace::Plant { .. }) {
@@ -3225,11 +3291,9 @@ impl FinePass {
                         let src = Src::Grown { inst: index as u32, local, lap, level, span };
                         keyed.push_plant(Cands::pack_plant(inst.model, level), src, dist, plant);
                     };
-                    if alpha > 0.0 && let Some(slot) = plant {
-                        let candidate = plant_copies.entry(slot).or_default();
-                        candidate.at = [at[0], at[2]];
+                    if let Some(candidate) = candidate {
+                        candidate.record([at[0], at[2]], alpha > split, &mut stats);
                         if alpha > split {
-                            candidate.copies += 1;
                             stats.plant_nearest_copy_faces += u64::from(self.models[inst.model].levels[first as usize].faces);
                         }
                     }
@@ -3705,22 +3769,17 @@ impl FinePass {
         // PLANT-CAP: the plants this frame draws fine (an entry of theirs in a plant draw), and
         // those it saw: only a plant drawn fine hides its coarse cells, so one left out by a cap
         // is drawn by them instead, never by nothing.
-        stats.plants_seen = plant_copies.len() as u32;
         for d in draws.iter().filter(|d| d.plant) {
             for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
                 if let Some(p) = keyed.plant_of(c) {
-                    let candidate = plant_copies.get_mut(&p).expect("plant entry has an anchor");
-                    if !candidate.drawn {
-                        candidate.drawn = true;
-                        stats.plants_drawn += 1;
-                    }
+                    stats.plants_drawn += u32::from(plant_copies.mark_drawn(p));
                 }
             }
         }
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plant_entries = draws.iter().filter(|d| d.plant).map(|d| d.count).sum();
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
-        handing.retain(|w| plant_copies.get(&(w.0 >> 8)).is_some_and(|p| p.drawn));
+        handing.retain(|w| plant_copies.drawn(w.0 >> 8));
         let entries = &mut self.entry_buf;
         {
             // Admission and draw order stay logical. A plant sample names the
@@ -3859,7 +3918,7 @@ impl FinePass {
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
-        let hidden_plants = coarse_hidden(&self.scene.instances, &self.plant_copies);
+        let hidden_plants = self.plant_copies.coarse_hidden(stats.plants_drawn);
         let mut plant_cell_bytes = 0;
         // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
         // without the plants drawn fine on every copy, and leaves out of each lap's draws the
@@ -4206,6 +4265,53 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    fn grown(slot: u32, handover: f32) -> FinePlace {
+        FinePlace::Grown {
+            root: [0.0; 3], quarter: 0, plant: Some(slot), exponent: 1.0, top: 1.0,
+            morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) },
+        }
+    }
+
+    #[test]
+    fn duplicate_slots_share_the_last_visible_anchor_even_when_only_b_draws() {
+        let mut plants = PlantCopies::default();
+        let mut stats = FineStats::default();
+        assert!(plants.visit(&grown(4, 0.0)).is_none());
+        // A whole instance without a model, then two partial copies across a seam.
+        plants.visit(&grown(4, 1.0));
+        plants.visit(&grown(4, 0.5)).unwrap().record([1.0, 2.0], true, &mut stats);
+        plants.visit(&grown(4, 0.5)).unwrap().record([-99.0, 2.0], false, &mut stats);
+        plants.visit(&grown(2, 1.0)).unwrap().record([3.0, 4.0], false, &mut stats);
+        assert_eq!(stats.plants_seen, 2);
+        assert_eq!(plants.copies(4), Some(1));
+        assert_eq!(plants.copies(2), None);
+        assert!(plants.mark_drawn(4));
+        assert!(!plants.mark_drawn(4));
+        assert!(plants.mark_drawn(2));
+        let hidden = plants.coarse_hidden(2);
+        assert_eq!(hidden.iter().map(|h| (h.slot, h.at)).collect::<Vec<_>>(),
+            [(2, Some([3.0, 4.0])), (4, Some([-99.0, 2.0]))]);
+    }
+
+    #[test]
+    fn a_reused_row_forgets_the_previous_slots_and_their_draws() {
+        let mut plants = PlantCopies::default();
+        for slot in [5, u32::MAX] {
+            plants.visit(&grown(slot, 1.0)).unwrap().record([0.0; 2], true, &mut FineStats::default());
+            assert_eq!(plants.copies(slot), Some(1));
+        }
+        assert!(plants.mark_drawn(5));
+        plants.clear();
+        for slot in [3, 1] {
+            plants.visit(&grown(slot, 1.0)).unwrap().record([1.0; 2], true, &mut FineStats::default());
+        }
+        assert!(plants.coarse_hidden(0).is_empty());
+        for slot in [5, u32::MAX] {
+            assert_eq!(plants.copies(slot), None);
+            assert!(!plants.drawn(slot));
+        }
+    }
+
     /// PLANT-CAP: past the plants' room a plant is kept or left out whole (every copy), the
     /// nearest first by its nearest copy; the rest of the room goes to the other candidates,
     /// nearest first. A plant left out keeps its coarse cells (it is drawn by them, never by
@@ -4235,26 +4341,28 @@ mod tests {
         assert_eq!(came, [0, 2, 3, 5, 6], "plants first (their keys sort first), then the two nearest bricks");
         let drawn: FxHashSet<u32> = out.iter().filter_map(|&(_, i)| c.plant_of(i)).collect();
         assert_eq!(drawn, [7, 3].into_iter().collect(), "plant 9 is left out whole, its near copy too");
-        let grown = |slot: u32, handover: f32| FineInstance {
-            key: u64::from(slot),
-            model: 1,
-            place: FinePlace::Grown { root: [0.0; 3], quarter: 0, plant: Some(slot), exponent: 1.0, top: 1.0, morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) } },
+        let hidden = |instances: &[FinePlace]| {
+            let mut candidates = PlantCopies::default();
+            for place in instances {
+                if let Some(p) = candidates.visit(place) && matches!(place, FinePlace::Grown { .. }) {
+                    p.record([0.5, 0.5], true, &mut FineStats::default());
+                    p.drawn = drawn.contains(&p.slot);
+                }
+            }
+            candidates.coarse_hidden(drawn.len() as u32)
         };
-        let drawn: FxHashMap<_, _> = drawn.iter().map(|&p| (p, PlantCopy { at: [0.5, 0.5], copies: 1, drawn: true })).collect();
-        let hidden = coarse_hidden(&[grown(7, 1.0), grown(3, 1.0), grown(9, 1.0)], &drawn);
+        let whole = hidden(&[grown(7, 1.0), grown(3, 1.0), grown(9, 1.0)]);
         for slot in [7, 3, 9] {
-            assert_eq!(hidden.iter().any(|h| h.slot == slot), drawn.contains_key(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
+            assert_eq!(whole.iter().any(|h| h.slot == slot), drawn.contains(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
         }
         // A plant handing over keeps its coarse cells under it, drawn fine or not.
-        assert!(coarse_hidden(&[grown(7, 0.5)], &drawn).is_empty());
+        assert!(hidden(&[grown(7, 0.5)]).is_empty());
         // The trial plant hides all copies, even if another model for the
         // same slot has one visible copy. A rejected entry hides nothing.
-        let mut candidates = drawn;
-        candidates.insert(9, PlantCopy { at: [1.5, 2.5], copies: 1, drawn: false });
-        let trial = FineInstance { key: 42, model: 1, place: FinePlace::Plant {
+        let trial = FinePlace::Plant {
             root: [0.0; 3], quarter: 0, plant: Some(7), exponent: 1.0, top: 1.0,
-        }};
-        let hidden = coarse_hidden(&[grown(7, 1.0), grown(9, 1.0), grown(3, 1.0), trial], &candidates);
+        };
+        let hidden = hidden(&[grown(7, 1.0), grown(9, 1.0), grown(3, 1.0), trial]);
         assert_eq!(hidden.iter().map(|h| (h.slot, h.at)).collect::<Vec<_>>(),
             [(3, Some([0.5, 0.5])), (7, None)]);
         // Plants that fit their room are kept before any nearer brick when the whole room is

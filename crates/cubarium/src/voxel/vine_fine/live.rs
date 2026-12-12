@@ -554,23 +554,23 @@ impl Default for StampCache {
     }
 }
 impl StampCache {
-    fn apply(&self, world: &Arc<()>, revision: u64, face: Face, stems: &mut super::Layer,
-             quarters: &mut super::Layer, make: impl FnOnce(&mut super::Layer, &mut super::Layer) -> super::UV) -> super::UV {
+    fn apply(&self, world: &Arc<()>, revision: u64, face: Face, layers: [&mut super::Layer; 2],
+             scratch: &mut [super::Layer; 2], make: impl FnOnce(&mut super::Layer, &mut super::Layer) -> super::UV) -> super::UV {
         use std::hash::BuildHasher;
         let hash = rustc_hash::FxBuildHasher.hash_one(face);
         let slot = &self.0[hash as usize % self.0.len()];
         let hit = slot.lock().unwrap().as_ref().filter(|s|
             s.revision == revision && s.face == face && Arc::ptr_eq(&s.world, world)).cloned();
         let stamp = hit.unwrap_or_else(|| {
-            let mut a = super::Layer::default();
-            let mut b = super::Layer::default();
-            let spot = make(&mut a, &mut b);
+            let [a, b] = scratch;
+            let spot = make(a, b);
             let stamp = Arc::new(Stamp { world: world.clone(), revision, face, spot,
-                layers: [a,b].map(|layer| layer.into_iter().map(|(p,c)| (p,c.tone,c.priority)).collect()) });
+                layers: [a,b].map(|layer| layer.drain().map(|(p,c)| (p,c.tone,c.priority)).collect()) });
             *slot.lock().unwrap() = Some(stamp.clone());
             stamp
         });
-        for (dst, src) in [stems, quarters].into_iter().zip(&stamp.layers) {
+        for (dst, src) in layers.into_iter().zip(&stamp.layers) {
+            dst.reserve(src.len());
             for &(p, tone, priority) in src {
                 super::ink(dst, p, super::Paint { face, tone, priority });
             }
@@ -647,6 +647,7 @@ impl Source {
             return (Vec::new(), Vec::new());
         }
         let mut winners = FxHashMap::default();
+        winners.reserve(rows.len());
         let front = |f| {
             crate::voxel::vine::front_cell(f, cfg).map(|(x, y, z)| [x as i32, y as i32, z as i32])
         };
@@ -672,6 +673,9 @@ impl Source {
             self.solid[i / 64] & (1 << (i % 64)) != 0
         };
         let look = &self.look;
+        // Reuse the two face maps across misses in this brick. Draining them
+        // into each stamp keeps only their storage, never another face's paint.
+        let mut scratch = Default::default();
         let cubes = wall.paint(&solid, |f| might_paint(cfg, b, f, 2),
             |q| reach(cfg, b, q.map(|v| v.div_euclid(4))) <= 2,
             |input, stems, quarters| {
@@ -682,7 +686,7 @@ impl Source {
                 // arbitration, and stair links. Never share a truncated halo seed.
                 if let Some(cache) = cache && reach(cfg, b, p) <= HALO - 3
                     && let Some(&revision) = self.bricks.get(&brick(p)) {
-                    cache.apply(&self.world_id, revision, f, stems, quarters, grow)
+                    cache.apply(&self.world_id, revision, f, [stems, quarters], &mut scratch, grow)
                 } else {
                     grow(stems, quarters)
                 }
@@ -758,7 +762,7 @@ impl Source {
             }
         }
         let mut faces = Vec::with_capacity(sides.iter().map(|s| s.0.len()).sum());
-        let mut runs: Vec<OwnerRun> = Vec::new();
+        let mut runs: Vec<OwnerRun> = Vec::with_capacity(sides.iter().map(|s| s.1.len()).sum());
         for (side, side_runs) in sides {
             let base = faces.len() as u32;
             faces.extend(side);
@@ -899,6 +903,32 @@ mod tests {
                 assert_eq!(actual, expected, "brick {b:?}, level {level}");
                 let (cached, _) = s.bake_with_owners(b, level, Some(&cache));
                 assert_eq!(cached, s.bake(b, level), "shared seeds changed geometry or picks");
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_stamp_keeps_only_the_new_faces_paint() {
+        use super::super::{Layer, Paint, Tone};
+        let cache = StampCache(vec![Default::default()]); // Force every key into the same slot.
+        let mut scratch = Default::default();
+        let (old, new) = (Arc::new(()), Arc::new(()));
+        let a = Face::new(1, 3, 2, FaceDir::PosZ);
+        let b = Face::new(2, 3, 2, FaceDir::PosZ);
+        for (world, revision, face, x) in [(&old, 1, a, 1), (&old, 1, b, 2),
+                                           (&old, 2, b, 3), (&new, 2, b, 4)] {
+            for hit in [false, true] {
+                let mut layers: [Layer; 2] = Default::default();
+                cache.apply(world, revision, face, layers.each_mut(), &mut scratch, |stems, quarters| {
+                    assert!(!hit, "same stamp should be a cache hit");
+                    stems.insert([x, 0, 0], Paint { priority: 1, face, tone: Tone::Runner });
+                    quarters.insert([x, 1, 0], Paint { priority: 2, face, tone: Tone::Leaf });
+                    [0, 0]
+                });
+                for (layer, y) in layers.iter().zip(0..) {
+                    assert_eq!(layer.len(), 1);
+                    assert_eq!(layer[&[x, y, 0]].face, face);
+                }
             }
         }
     }
