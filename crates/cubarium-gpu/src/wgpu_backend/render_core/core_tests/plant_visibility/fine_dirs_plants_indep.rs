@@ -112,6 +112,64 @@ fn dirs_indep_a_swaying_grown_plant_in_the_plant_layer_draws_the_same_with_the_c
     audit.finish();
 }
 
+/// The eye is 1.875 voxels left of the trunk. Even a full dry gust cannot
+/// bring the crown's left edge to it (0.75 + 0.5). In a downpour the tip
+/// moves three voxels left, taking even the right edge past the eye.
+#[test]
+fn sway_bound_a_downpour_restores_the_hidden_side_on_a_still_camera() {
+    let Some(mut audit) = Audit::new() else { return };
+    let (mut feed, initial) = super::super::life_feed::rf_life_test_draw(&audit.rig, (22, 4, 10), 0);
+    let mut stand = feed.record(0);
+    stand.wind = [22.5, -0.5, 0.0];
+    feed.upsert(&[stand]);
+    let mut publish = |audit: &mut Audit, rain, tip| {
+        let gpu = &audit.rig.gpu;
+        let wind = LifeWind {
+            breeze: Breeze {
+                period_s: 8., rise_s: 1., hold_s: 4., sweeps: 0, flutter_s: 0., peak_s: 0.,
+                storm_gain: 5., ..Default::default()
+            },
+            seconds: 2., rain: [0., 0., rain],
+        };
+        let mut enc = gpu.encoder("wind on a standing tree");
+        feed.record_expand(gpu, &mut enc, None).unwrap();
+        let draw = feed.record_draw(gpu, &mut enc, CLOCK, &wind, &[1.; 20]).unwrap();
+        gpu.queue.submit([enc.finish()]);
+        assert_eq!(draw.slots, initial.slots, "the same tip plane must be in use");
+        assert_eq!(f32::from_bits(read_words(gpu, &draw.slots, 4).unwrap()[0]), tip);
+        audit.core.set_life_draw(Some(draw));
+    };
+    let view = perspective([20.625, 6.5, 10.5], 0., 0., 4.5);
+    let scene = FineScene {
+        models: vec![tree()], instances: vec![grown(0, [22., 4., 10.], 1)],
+        level: Some(0), ..Default::default()
+    };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    let shot = |audit: &mut Audit, cull| {
+        audit.core.fine.as_mut().unwrap().dirs_cull = cull;
+        let f = audit.frame(&view);
+        let stats = audit.core.fine_stats().unwrap();
+        assert_eq!(stats.plants_drawn, 1);
+        assert!(f.picked(0));
+        let picks: Vec<_> = f.image.surface.into_iter().map(plant_pick_slot).collect();
+        (stats.plant_faces, picks)
+    };
+    publish(&mut audit, 0., -0.5);
+    let (whole, reference) = shot(&mut audit, false);
+    let (dry, picks) = shot(&mut audit, true);
+    assert!(picks == reference, "dry picks differ from the full draw");
+    shot(&mut audit, true);
+    assert!(audit.core.fine_cpu().unwrap().reused, "fixture must reach the cached draw");
+
+    publish(&mut audit, 1., -3.);
+    let (wet, storm) = shot(&mut audit, true);
+    let (_, reference) = shot(&mut audit, false);
+    assert!(storm == reference, "storm picks differ from the full draw");
+    assert!(storm != picks, "the crown must move");
+    assert!(0 < dry && dry < wet && wet < whole, "dry {dry}, storm {wet}, full {whole}");
+    audit.finish();
+}
+
 /// Look straight along +z at one row above the coarse root. A leaf in layer 4
 /// sits behind the third cell, so its inner face must show through the gap.
 #[test]
