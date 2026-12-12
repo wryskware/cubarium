@@ -1,4 +1,5 @@
-//! VRAM: **the extra pass's job room, sized from the jobs a frame asked for.** FAR-512 gave
+//! Size the terrain and plant lighting queues from the jobs a picture asked for.
+//! Each pass has its own limit, demand history and asynchronous read-back. FAR-512 gave
 //! the split extra pass room for 1.5 jobs a pixel of the picture (190 MiB at 3840x2160 on
 //! 16 bytes a job), though only the listed pixels' other texels make jobs. The plan counts
 //! every job it asks for, room or not (`msJobs.head.count`); that count is read back as a
@@ -14,7 +15,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::super::Gpu;
+use super::Gpu;
 
 /// The least room, in jobs (1 MiB), unless today's room is less.
 pub(crate) const FLOOR_JOBS: u64 = 1 << 16;
@@ -59,9 +60,13 @@ impl Room {
 
     /// A frame of `px` pixels asked for `want` jobs: whether the room for it changes.
     pub(crate) fn asked(&mut self, want: u64, px: u64, floor: u64) -> bool {
-        let cap = cap(px);
+        self.fit(want, cap(px), floor)
+    }
+
+    /// Fit a queue whose maximum is supplied by the pass. Both limits count jobs.
+    pub(crate) fn fit(&mut self, want: u64, cap: u64, floor: u64) -> bool {
         let lo = floor.min(cap);
-        let now = self.for_picture(px, floor);
+        let now = self.jobs.clamp(lo, cap);
         let fit = |n: u64| (n + n / 2).next_multiple_of(GRAIN).clamp(lo, cap);
         if want * 8 > now * 7 {
             self.peak = 0;
@@ -93,7 +98,7 @@ impl Room {
     }
 }
 
-/// The read-back of the jobs' head (`MsJobHead`: groups, y, z, count), one at a time.
+/// Both job heads contain groups, y, z, count. Keep only one read outstanding per pass.
 pub(crate) struct Counts {
     read: wgpu::Buffer,
     ready: Arc<AtomicBool>,
@@ -107,7 +112,7 @@ impl Counts {
     pub(crate) fn new(gpu: &Gpu) -> Self {
         Self {
             read: gpu.buffer(&wgpu::BufferDescriptor {
-                label: Some("mesh extra job count"),
+                label: Some("lighting job count"),
                 size: 16,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,

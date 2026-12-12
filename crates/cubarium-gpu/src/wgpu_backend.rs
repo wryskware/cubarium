@@ -6,6 +6,7 @@ pub mod bloom;
 pub mod flat;
 pub mod geometry;
 pub mod headless;
+mod job_room;
 pub mod life_feed;
 #[cfg(test)]
 mod perf_tests;
