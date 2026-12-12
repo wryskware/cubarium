@@ -991,11 +991,10 @@ pub(super) struct FineFrame {
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
     /// MODELS-SHADOW: the sun map's window and draws this frame (`None`: nothing casts).
-    sun: Option<SunFrame>,
+    sun: Option<Arc<SunFrame>>,
 }
 
 /// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
-#[derive(Clone)]
 struct SunFrame {
     pipeline: wgpu::RenderPipeline,
     window: super::fine_sun::SunWindow,
@@ -1022,8 +1021,10 @@ struct PrepKey {
     inputs: u64,
     /// The renderer's figures and the animals it left out, when an instance follows a figure.
     figures: Option<(u64, u64)>,
-    /// The sun, when a model can cast.
+    /// The traced sun, when a model can cast.
     sun: Option<[f32; 3]>,
+    /// The cached map's active projection and receiver axes determine which copies cast.
+    map: Option<life::raster_sun::Frame>,
     /// The plant tips the frame binds.
     tips: wgpu::Buffer,
     /// Whether the frame marks screen tiles; the pass's switches (shadows, shadow plants,
@@ -1037,7 +1038,7 @@ impl PartialEq for PrepKey {
         same_view(&self.view, &o.view)
             && (self.size, self.lod_size, self.world, self.inputs, self.figures, self.sun, self.marks, self.switches)
                 == (o.size, o.lod_size, o.world, o.inputs, o.figures, o.sun, o.marks, o.switches)
-            && self.tips == o.tips
+            && self.tips == o.tips && self.map == o.map
     }
 }
 
@@ -2626,13 +2627,14 @@ impl FinePass {
         // FINE-PREP: a frame made from what the last one was made from is that frame again,
         // while nothing fades (the clock moves nothing else), its entries, bones and draw
         // records still on the device: a still camera draws its cover at no cost, paused or
-        // running. Never kept: a frame with a raster sun map (made afresh each frame), with
-        // LIVE (its jobs go up each frame), or with plant cells of its own (read from the plant
-        // pass's list).
+        // running. The cached map redraws the same casters until its projection or receiver
+        // axes change. The uncached raster, LIVE jobs and a private plant list stay per-frame.
         let p = renderer.params();
         let tips = life_tips
             .or_else(|| renderer.life_inputs().2.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
             .unwrap_or(&self.still_tips);
+        let own_plant_cells = self.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
+        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells;
         let key = PrepKey {
             view: *centred,
             size,
@@ -2640,7 +2642,8 @@ impl FinePass {
             world: (p.width, p.height, p.depth, p.wrap_z),
             inputs: self.inputs,
             figures: self.has_figures.then(|| (renderer.figures_version(), renderer.unposed_version())),
-            sun: (self.shadows && self.has_casters).then(|| renderer.look().sun),
+            sun: (raster.is_none() && self.shadows && self.has_casters).then(|| renderer.look().sun),
+            map: raster.filter(|_| keeps).cloned(),
             tips: tips.clone(),
             marks: tiles.is_some(),
             switches: (
@@ -2650,11 +2653,7 @@ impl FinePass {
                 self.live_handed,
             ),
         };
-        let own_plant_cells = self.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
-        let keeps = raster.is_none() && self.live.is_none() && !own_plant_cells;
         if keeps
-            && self.stats.fading == 0
-            && self.stats.style_fading == 0
             && let Some((last, frame, needs)) = &self.last
             && *last == key
         {
@@ -3729,10 +3728,11 @@ impl FinePass {
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: draws.into(), quads, indirect, figs: figs.into(),
             hidden: hidden.into(), has_b, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
-            a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
+            a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun: sun.map(Arc::new),
         };
         self.frames[0] += 1;
-        self.last = (keeps && self.swaps.len() == swaps_known).then(|| (key, frame.again(), needs));
+        let settled = self.stats.fading == 0 && self.stats.style_fading == 0 && self.swaps.len() == swaps_known;
+        self.last = (keeps && settled).then(|| (key, frame.again(), needs));
         Ok(frame)
     }
 }

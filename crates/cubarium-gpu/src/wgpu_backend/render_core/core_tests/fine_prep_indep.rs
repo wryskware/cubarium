@@ -217,7 +217,36 @@ fn the_sun_turning_and_the_passs_switches_make_a_fresh_passs_frame() {
     rig.no_errors();
 }
 
-/// **A map sun never keeps a frame, and the traced frame after it is made afresh.** Under the
+/// A retained map may reuse draw records while it still projects the same casters.
+#[test]
+fn cached_map_reuses_only_matching_fine_casters() {
+    let Some(mut rig) = rig() else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    set_sun(&mut rig, [0.6, 0.8, 0.0]);
+    let mut s = Setup::new(vec![tall(2, 8, [0.85; 3])], vec![free(1, 0, [12.0, G, 12.0])]);
+    s.level = Some(0);
+    let view = CoreCamera::framing([13.0, G, 12.0], 210.0, 60.0, 35.0, 30.0, PIC).view(PIC);
+    let map = CoreLook { sun: SunPath::FILTERED_MAP, shadow_tile_texels: 128, ..CoreLook::four_samples() };
+    let mut core = rig.core();
+    s.install(&rig, &mut core);
+    let kept = settle(&rig, &mut core, &s, &scene, &view, map, PIC, "cached map");
+    assert!(kept.stats.cast_faces > 0);
+    assert_eq!(kept.stats.upload_bytes, 0);
+    same(&kept, &fresh(&rig, &s, &scene, &view, map, PIC), "same projection");
+
+    let finer = CoreLook { shadow_tile_texels: 64, ..map };
+    let resized = picture(&rig, &mut core, &s, &scene, &view, finer, PIC);
+    assert!(!resized.reused, "the visible receiver tile axes changed");
+    set_sun(&mut rig, [-0.6, 0.8, 0.0]);
+    let turned = picture(&rig, &mut core, &s, &scene, &view, finer, PIC);
+    assert!(!turned.reused, "the projection changed");
+    assert!(differing(&turned.rgba, &resized.rgba) > 0);
+    same(&turned, &fresh(&rig, &s, &scene, &view, finer, PIC), "turned projection");
+    rig.no_errors();
+}
+
+/// **An uncached map never keeps a frame, and the traced frame after it is made afresh.** Under the
 /// raster sun map every frame is made; back on the traced sun the first frame is made (not the
 /// traced frame from before the map, whose entries the map's frames wrote over) and draws the
 /// picture from before the map and a fresh pass's; the next is kept.

@@ -3886,13 +3886,15 @@ impl RenderCore {
         self.fine_sun.write(gpu, window, casting, raster.as_ref().map_or(0, |r| r.mode), side,
             raster.as_ref().is_some_and(|r| r.still_plants));
         self.fine_sun.resize_map(gpu, side);
+        let mut sun_pose = None;
         if let Some(r) = &raster && r.window.is_some() {
             let pipes = self.map_pipelines.get().unwrap().as_ref().unwrap();
             if let Some(map) = &cached {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
-            let quads = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
+            let (quads, pose) = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
                 self.mesh.as_ref(), renderer, world, top, &stamp)?;
+            sun_pose = Some(pose);
             self.sun_counts = (r.laps.len() as u32, quads);
         } else {
             self.sun_counts = (0, 0);
@@ -3908,7 +3910,7 @@ impl RenderCore {
         stamp(encoder, 26);
         let t = self.targets.as_ref().unwrap();
         let plan_at = std::time::Instant::now();
-        let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut()));
+        let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut(), sun_pose));
         self.figure_plan_us = plan_at.elapsed().as_micros() as u32;
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {

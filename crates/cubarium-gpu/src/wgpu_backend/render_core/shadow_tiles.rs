@@ -245,7 +245,8 @@ pub(crate) struct Cache {
     pub(crate) pending: bool,
     feed: Option<crate::wgpu_backend::life_feed::ShadowJournal>,
     filtered: bool,
-    fades: BTreeMap<u32, f32>,
+    /// All fades queue at the same stamp. Only the epoch's edit queue needs page order.
+    fades: rustc_hash::FxHashMap<u32, f32>,
     fade_step: Option<i64>,
     records: Option<wgpu::Buffer>,
     revision: Option<u64>,
@@ -294,11 +295,10 @@ impl Cache {
         }
         let claims = feed.shadow_changes(self.revision.filter(|_| !reset));
         let full = claims.is_none();
-        self.fades = if filtered {
-            feed.shadow_fades(mask)
-        } else {
-            BTreeMap::new()
-        };
+        self.fades.clear();
+        if filtered {
+            feed.shadow_fades(mask, &mut self.fades);
+        }
         if full {
             self.front = None;
             self.back = None;
@@ -307,14 +307,13 @@ impl Cache {
         let stamp = self.stamp;
         let mut change = |brick| {
             let n = feed.shadow_page_capacity(brick, mask);
-            let old = self.pages.remove(&brick);
             if n != 0 {
                 self.pages.insert(brick, n);
+            } else if self.pages.remove(&brick).is_none() {
+                return;
             }
-            if old.is_some() || n != 0 {
-                for e in self.front.iter_mut().chain(&mut self.back) {
-                    e.queue(brick, stamp);
-                }
+            for e in self.front.iter_mut().chain(&mut self.back) {
+                e.queue(brick, stamp);
             }
         };
         if full {

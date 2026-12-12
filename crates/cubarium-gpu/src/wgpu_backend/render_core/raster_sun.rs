@@ -11,7 +11,7 @@ use crate::wgpu_backend::{
 
 pub(crate) const TERRAIN: &str = include_str!("raster_terrain.wgsl");
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Frame {
     pub(crate) window: Option<SunWindow>,
     pub(crate) side: u32,
@@ -310,7 +310,7 @@ impl Pipelines {
         world: &wgpu::BindGroup,
         _top: i32,
         mark: &impl Fn(&mut wgpu::CommandEncoder, u32),
-    ) -> Result<u64> {
+    ) -> Result<(u64, figures::Packed)> {
         let win = r.window.unwrap();
         let mut terrain_quads = 0u64;
         let mut figure_cubes = 0u64;
@@ -410,11 +410,8 @@ impl Pipelines {
         mark(enc, 24);
         let (frame, _, _) = renderer.life_inputs();
         let packed = figures::pack_core(frame, life.s);
-        for (buffer, bytes) in life.fig_buffers.iter().zip(packed.core_bytes()) {
-            if !bytes.is_empty() {
-                gpu.queue.write_buffer(buffer, 0, bytes);
-            }
-        }
+        // The camera draws from these same buffers later in the submission.
+        life.upload_figures(gpu, &packed);
         let mut pass = depth_pass(enc, target, "sun figures and fine models", false);
         pass.set_pipeline(&self.figures);
         pass.set_bind_group(0, world, &[0]);
@@ -447,7 +444,7 @@ impl Pipelines {
         if cached && std::env::var_os("CUBARIUM_SHADOW_COUNTS").is_some() {
             eprintln!("shadow_dynamic terrain_quads={terrain_quads} figure_cubes={figure_cubes} fine_faces={}", life.fine.as_ref().map_or(0, |f| f.sun_faces()));
         }
-        Ok(terrain_quads)
+        Ok((terrain_quads, packed))
     }
 }
 
@@ -549,6 +546,20 @@ impl Receivers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_receivers_can_disqualify_a_cached_caster_under_the_same_sun() {
+        let mut frame = Frame::new(SunPath::FILTERED_MAP, (64, 32, 48), true, [0., 1., 0.]).unwrap();
+        frame.still_plants = true;
+        frame.receiver_axes = Some((vec![true, false], vec![true, true]));
+        let old = frame.clone();
+        let casts = |f: &Frame| f.sphere_reaches([12., 3., 8.], 1., 0., 0.);
+        assert!(old == frame && casts(&old));
+        frame.receiver_axes = Some((vec![false, true], vec![true, true]));
+        assert!(!casts(&frame));
+        assert!(old != frame, "a different set of casts needs fresh draw records");
+    }
+
     #[test]
     fn ring_window_covers_rays_leaving_both_ends_of_the_strip() {
         let f = Frame::new(
