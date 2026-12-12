@@ -412,3 +412,45 @@ fn a_cover_tree_fall_discards_verdicts_beyond_the_root_column() {
     assert!(plain.view().ground_at(target).unwrap().dead_wood > 0.0);
     assert!(stand(&plain, target, FUNGUS), "fixture: {:?}", verdict(&plain, &w, target, FUNGUS));
 }
+
+fn bank_after_cover_fall(max_age_s: f64) -> (World, Flora, Site) {
+    let w = floor(12, 8);
+    let source = face(w.config().width - 1, w.config().depth - 1);
+    let mut c = knobs(&w);
+    let tree = c.species_mut(TREE);
+    tree.ground_cover = true;
+    tree.falls = true;
+    tree.crown_radius_m = [0.625; 2];
+    let turf = c.species_mut(TURF);
+    turf.ground_cover = true;
+    turf.overtop_per_check = 1.0;
+    turf.overtop_covers = vec![TREE]; // The second seed cannot replace the first.
+    turf.seed_max_age_s = max_age_s;
+    let mut f = Flora::new(c);
+    plant(&mut f, &w, source, TREE);
+    land(&mut f, source, TURF, 2.0);
+    assert_eq!(f.ground.len(), 1);
+    f.tick = 2;
+    seed_bank(&mut f, &w, 2, &Active::all(), None, 1);
+    assert_eq!(f.ledger.overtopped[TREE.index()], 1);
+    assert!(stand(&f, source, TURF));
+    assert!(f.ground.iter().any(|g| g.site < source && g.dead_wood > 0.0));
+    (w, f, source)
+}
+
+#[test]
+fn cover_fall_ages_the_unspent_seed_at_the_original_site() {
+    let (_, f, source) = bank_after_cover_fall(0.0);
+    assert_eq!(f.ledger.seeds_died[TURF.index()], 1);
+    assert!(f.view().ground_at(source).unwrap().seeds.is_empty());
+}
+
+#[test]
+fn cover_fall_keeps_the_unspent_seed_due_next_period() {
+    let (w, mut f, source) = bank_after_cover_fall(2.0 * DT);
+    assert_eq!(f.view().ground_at(source).unwrap().seed_organic(TURF), package_of(f.config.species(TURF)));
+    f.tick = 4;
+    seed_bank(&mut f, &w, 2, &Active::all(), None, 1);
+    assert_eq!(f.ledger.seeds_died[TURF.index()], 1);
+    assert!(f.view().ground_at(source).unwrap().seeds.is_empty());
+}
