@@ -247,6 +247,11 @@ pub struct FineCpu {
     /// and the bricks the cover walk took (the rest walked one by one, as before).
     pub rows_made: u32,
     pub cover_walked: u32,
+    /// Full camera plant entries expanded, entries uploaded (including gaps
+    /// between nearby edits), and queue writes touching those entries.
+    pub plant_rows_made: u32,
+    pub plant_rows_sent: u32,
+    pub plant_writes: u32,
 }
 
 /// What the last frame drew.
@@ -1402,11 +1407,8 @@ pub(super) struct FinePass {
     /// an entry, entries).
     plant_draws: Vec<(usize, u8, u32, u32)>,
     order_buf: Vec<(u64, u32)>,
-    entry_buf: Vec<EntryGpu>,
-    /// FINE-MOVE: the list the next frame's entries are made into, and whether `entry_buf` is
-    /// what the device's entries hold (a frame uploads only the span that differs).
-    entry_spare: Vec<EntryGpu>,
-    entries_held: bool,
+    /// The arena's physical rows, with a dense prefix of resident plants.
+    entry_buf: resident::EntryRows,
     /// FINE-PREP: counts every change the setters make to the models, instances, poses and
     /// books a frame is made from ([`PrepKey`]); whether the instances hold figures or plants
     /// (whose frames read the renderer's figures and plant cells).
@@ -2401,9 +2403,7 @@ impl FinePass {
             plant_copies: FxHashMap::default(),
             plant_draws: Vec::new(),
             order_buf: Vec::new(),
-            entry_buf: Vec::new(),
-            entry_spare: Vec::new(),
-            entries_held: false,
+            entry_buf: resident::EntryRows::default(),
             inputs: 0,
             has_figures,
             has_plants,
@@ -2443,7 +2443,7 @@ impl FinePass {
         self.stats.model_bytes = up.bytes;
         self.stats.arena_bytes = self.arena.size() - u64::from(entry_slots()) * 8;
         // FINE-PLANTS-6: a fresh arena holds no entries yet (FINE-MOVE: the next frame writes all).
-        self.entries_held = false;
+        self.entry_buf.clear();
         self.scene.models = models;
         self.grid_dirty.all = true;
         self.inputs += 1;
@@ -2453,7 +2453,7 @@ impl FinePass {
     /// The entries in draw order, expanded for comparisons with the general walk.
     #[cfg(test)]
     pub(super) fn entry_bytes(&self) -> Vec<u8> {
-        if self.stats.entries == 0 { Vec::new() } else { self.cover_data.logical(&self.entry_buf) }
+        if self.stats.entries == 0 { Vec::new() } else { self.cover_data.logical(&self.entry_buf.rows) }
     }
 
     /// FINE-PLANTS-6 (tests): `bytes` (whole entries) with the words that name arena slots
@@ -2475,7 +2475,7 @@ impl FinePass {
     #[cfg(test)]
     pub(super) fn entries_on_device(&self) -> [(&wgpu::Buffer, u64, &[u8]); 3] {
         let [(a, copies), (b, patches)] = self.cover_data.uploads();
-        [(&self.arena, 0, bytemuck::cast_slice(&self.entry_buf)),
+        [(&self.arena, 0, bytemuck::cast_slice(&self.entry_buf.rows)),
             (&self.cover_data.buffer, a, copies), (&self.cover_data.buffer, b, patches)]
     }
 
@@ -2624,7 +2624,10 @@ impl FinePass {
 
     /// FINE-PLANTS: how a grown plant's voxels change ([`FinePlace::Grown`]).
     pub(super) fn set_plant_timing(&mut self, timing: PlantTiming) {
-        self.plant_timing = timing;
+        if self.plant_timing != timing {
+            self.plant_timing = timing;
+            self.inputs += 1;
+        }
     }
 
     /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
@@ -2934,6 +2937,9 @@ impl FinePass {
         let order = draw_order(self.scene.instances.len(), &anchors, &plants, eye, period, room);
         let mut grid = std::mem::take(&mut self.meadow_grid);
         let made_before = grid.made;
+        // A put can change a level in place. A repack moves palette and face
+        // addresses. Read those invalidations before the grid consumes them.
+        self.entry_buf.invalidate_models(&self.grid_dirty);
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
         let tile_seen = grid.seen(view, &lap_shifts);
@@ -3588,12 +3594,10 @@ impl FinePass {
         stats.plant_entries = draws.iter().filter(|d| d.plant).map(|d| d.count).sum();
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
         handing.retain(|w| plant_copies.get(&(w.0 >> 8)).is_some_and(|p| p.drawn));
-        // FINE-MOVE: made into the spare list; `entry_buf` keeps what the device holds.
-        let mut entries = std::mem::take(&mut self.entry_spare);
-        entries.clear();
+        let entries = &mut self.entry_buf;
         {
-            // Keep the exact instance indices of the sorted camera draws. The grown
-            // plants sort first, so their samples still index the arena directly.
+            // Admission and draw order stay logical. A plant sample names the
+            // physical row, always inside the same 14-bit prefix.
             let look = CoverLook {
                 instances: &self.scene.instances,
                 models: &self.scene.models,
@@ -3610,8 +3614,10 @@ impl FinePass {
                 stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
             }
             self.cover_data.begin(&look);
-            for &(_, c) in &order {
-                self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, &mut entries, || keyed.entry_at(c, &look));
+            let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+            self.cover_data.plants(&order[..plants], &keyed, &look, entries, &mut cpu);
+            for &(_, c) in &order[plants..] {
+                self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
             }
         }
         let cover_count = order.len() - entries.len();
@@ -3623,7 +3629,7 @@ impl FinePass {
         let faces_whole: u64 = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
         let draws = if self.dirs_cull {
             let toward = Toward::camera(view);
-            split_with(draws, |i, dims| self.cover_data.dirs(i, dims, toward, &entries))
+            split_with(draws, |i, dims| self.cover_data.dirs(i, dims, toward, &entries.rows))
         } else { draws };
         stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
@@ -3664,7 +3670,7 @@ impl FinePass {
             // FINE-DIRS: each cast names only the directions that face the sun
             // (`rcFineSunVert`'s test: the sun's x and z over its y).
             let sun_whole: u64 = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            let sun_draws = if self.dirs_cull { split_by_dirs(sun_draws, &entries, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
+            let sun_draws = if self.dirs_cull { split_by_dirs(sun_draws, &entries.rows, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
             let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
@@ -3674,23 +3680,16 @@ impl FinePass {
         });
         stage(&mut cpu, 4);
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
-        if (cover_count > 0 || !entries.is_empty() || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
+        stats.entries = (entries.len() + cover_count) as u32;
+        if (stats.entries > 0 || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
             stats.upload_bytes += self.cover_data.upload(gpu);
-            // FINE-MOVE: only the span that differs from what the device holds goes up
-            // (FINE-PLANTS-6: the entries are the arena's first slots).
-            let held: &[EntryGpu] = if self.entries_held { &self.entry_buf } else { &[] };
-            let (from, to) = changed_span(&entries, held);
-            if from < to {
-                gpu.queue.write_buffer(&self.arena, from as u64 * ENTRY_BYTES, bytemuck::cast_slice(&entries[from..to]));
-                stats.upload_bytes += ((to - from) as u64) * ENTRY_BYTES;
-            }
-            self.entries_held = true;
+            stats.upload_bytes += entries.upload(gpu, &self.arena, &mut cpu);
             if !bones.is_empty() {
                 gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
                 stats.upload_bytes += std::mem::size_of_val(bones.as_slice()) as u64;
             }
         } else {
-            self.entries_held = false;
+            entries.clear();
         }
         // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
         let bound = [&self.arena, &self.arena, &self.arena, &self.bones, tips, &self.skin, &self.sun_uniform, &self.cover_data.buffer];
@@ -3708,8 +3707,6 @@ impl FinePass {
                 group
             }
         };
-        stats.entries = (entries.len() + cover_count) as u32;
-        self.entry_spare = std::mem::replace(&mut self.entry_buf, entries);
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
         stats.faces = draws.iter().map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
