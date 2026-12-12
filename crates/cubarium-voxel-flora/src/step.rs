@@ -2833,6 +2833,11 @@ fn drink_reads(
     }
     let chunks = &chunks[..*used];
     for_bands(cell, threads, |b, band| {
+        // The vines and field seeded the band above. Only stands can add
+        // more keys, so skip both the bitmap and the sums if nobody asked.
+        if band.is_empty() && chunks.iter().all(|c| c.bands[b].is_empty()) {
+            return;
+        }
         let base = b * DRINK_BAND;
         let mut keys = [0u64; DRINK_BAND / 64];
         for v in band.iter().map(|p| p.0).chain(
@@ -2857,6 +2862,12 @@ fn drink_reads(
             }
         }
     });
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::fine() {
+        let active = cell.0.iter().filter(|band| !band.is_empty()).count();
+        cubarium_voxel::profile::spot::count("n.drink.active_bands", active as u64);
+        cubarium_voxel::profile::spot::count("n.drink.bands", cell.0.len() as u64);
+    }
     for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
         cell[v as usize][0] += share;
     }
@@ -7549,6 +7560,24 @@ mod tests {
         }
         flora.ledger.transpired_m3 += booked;
         out
+    }
+
+    #[test]
+    fn sparse_drink_keeps_vine_and_field_bands_without_stands() {
+        let world = World::empty(cubarium_voxel::Config {
+            width: 32, depth: 32, height: 40, ..Default::default()
+        });
+        let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+        let mut scratch = DrinkScratch::default();
+        // Two requests in dry cells on either side of an untouched band.
+        let vine = world.config().index(0, 1, 0);
+        let field = world.config().index(0, 32, 0);
+        scratch.vine_wants.push((vine as u32, 0, 0.25));
+        scratch.field_wants.push((field as u32, 0, 0.5));
+        drink_reads(&flora, &[], &[], &world, 2, &mut scratch, BodyTime::Fixed(DT), &Active::all());
+        assert_eq!(scratch.cell[vine], [0.25, 0.0]);
+        assert_eq!(scratch.cell[field], [0.5, 0.0]);
+        assert!(scratch.cell.0[1].is_empty());
     }
 
     #[test]
