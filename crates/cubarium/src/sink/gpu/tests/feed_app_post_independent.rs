@@ -7,6 +7,35 @@
 
 use super::*;
 
+/// The last bit in both mask words of the last column is wet. Only the
+/// upper cell crosses the display threshold, then the lower one dries.
+#[test]
+fn a_trace_of_water_stops_counting_as_displayed_before_it_drains() {
+    let c = Config { width: 9, height: 256, depth: 9, ..config(Topology::Torus, 0.0) };
+    let mut w = bed(&c);
+    let mut tap = Tap::new();
+    pour(&mut w, 8, 127, 8, 0.5);
+    pour(&mut w, 8, 255, 8, 0.5);
+    tap.post(&w, "both cells visible");
+    assert_eq!(tap.feed.water.held_count, 2);
+
+    let trace = f64::from(crate::voxel::present::WATER_EPSILON) / 2.0;
+    w.apply(Command::RemoveWater { x: 8, y: 255, z: 8, volume_m3: (0.5 - trace) * c.voxel_volume() });
+    assert!(w.view().free[c.index(8, 255, 8)] > 0.0, "fixture: the upper cell is still wet");
+    tap.post(&w, "only the lower cell visible");
+    assert_eq!(tap.delta.water.cells, [c.cells() as u32 - 1]);
+    assert_eq!(tap.delta.water.vals, [0]);
+    assert_eq!(tap.feed.water.held_count, 1);
+
+    for y in [127, 255] {
+        w.apply(Command::RemoveWater { x: 8, y, z: 8, volume_m3: c.voxel_volume() });
+    }
+    tap.post(&w, "both dry");
+    assert_eq!(tap.delta.water.cells, [c.cells() as u32 - 1 - 128 * c.width]);
+    assert_eq!(tap.delta.water.vals, [0]);
+    assert_eq!(tap.feed.water.held_count, 0);
+}
+
 /// **The column compare over two mask words sends every flood and every drying**: a 16 × 8
 /// world (128 columns: two runs of 64) 140 rows tall; a film poured over every column of the
 /// second run stands at row 128 (the first row of the second mask word, so those columns are
