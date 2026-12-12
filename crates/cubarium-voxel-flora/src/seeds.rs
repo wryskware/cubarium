@@ -751,6 +751,7 @@ impl PendingBirths {
         #[cfg(feature = "profile")]
         let _insert = cubarium_voxel::profile::spot::start("germ.insert");
         let Flora { config, stands, ledger, spread_edits: edits, .. } = flora;
+        let dirty_before = edits.as_ref().map_or(0, |e| e.dirty.len());
         let born = std::mem::take(&mut self.born);
         let gone = &mut self.gone;
         if !gone.is_empty() {
@@ -795,6 +796,12 @@ impl PendingBirths {
             cubarium_voxel::voxel_spot!("germ.repair", {
                 let mut xs: Vec<u32> = sites.iter().map(|s| s.x).collect();
                 c.repair(stands, &mut xs);
+                // A removed cover and its replacement share a site. These
+                // slabs are current, so the next slice can skip the much
+                // wider ranges between surviving neighbours of each cover.
+                if let Some(e) = edits {
+                    e.dirty.truncate(dirty_before);
+                }
                 #[cfg(feature = "profile")]
                 count("germ.repair.slabs", xs.len() as u64);
             });
