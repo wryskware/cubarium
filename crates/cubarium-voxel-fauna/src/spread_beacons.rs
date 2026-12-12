@@ -320,30 +320,34 @@ impl SpreadBeacons {
         self.packed.take();
         let mut dirty = Vec::new();
         if let Some(splices) = &listed.splices {
+            let mut gone = Vec::new();
+            let mut eligible = Vec::new();
             for sp in splices.list() {
                 let r = sp.new_range();
                 let lo = r.start.checked_sub(1).map_or(Unbounded, |i| Excluded(BeaconOrder::stand(&fv.stands[i])));
                 let hi = Excluded(fv.stands.get(r.end).map_or(BeaconOrder::Bloom(0), BeaconOrder::stand));
-                let gone: Vec<_> = self
-                    .stands
-                    .range((lo, hi))
-                    .copied()
-                    .filter(|key| fv.stands[r.clone()].binary_search_by_key(key, BeaconOrder::stand).is_err())
-                    .collect();
-                for key in gone {
-                    self.remove(b, key, &mut dirty);
-                }
+                // Both lists ascend by (site, place). Only a stand still emitting light
+                // or scent keeps its old key. Finish the walk before mutating the set.
+                let mut old = self.stands.range((lo, hi)).copied().peekable();
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::add(cubarium_voxel::profile::Count::BeaconStandReads, r.len() as u64);
                 for i in r {
                     let st = &fv.stands[i];
                     if st.nectar <= 0.0 && !(st.species == cubarium_voxel_flora::Species::Glowcap && st.foliage > 0.0) {
-                        let key = BeaconOrder::stand(st);
-                        if self.slots.contains_key(&key) {
-                            self.remove(b, key, &mut dirty);
-                        }
                         continue;
                     }
+                    let key = BeaconOrder::stand(st);
+                    while let Some(k) = old.next_if(|&k| k < key) {
+                        gone.push(k);
+                    }
+                    old.next_if_eq(&key);
+                    eligible.push(i);
+                }
+                gone.extend(old);
+                for key in gone.drain(..) {
+                    self.remove(b, key, &mut dirty);
+                }
+                for i in eligible.drain(..) {
                     if !self.stand(b, view, fv, full, i, &mut dirty) {
                         return false;
                     }
