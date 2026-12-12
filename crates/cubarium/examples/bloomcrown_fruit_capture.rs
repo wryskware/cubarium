@@ -184,7 +184,7 @@ impl Gpu {
         if !restage {
             return self.sink.render();
         }
-        let view = FloraView { stands, crowns: CrownCache::none(), ..flora.view() };
+        let view = FloraView { stands: stands.into(), crowns: CrownCache::none(), ..flora.view() };
         let mut wv = w.view();
         wv.tick = tick;
         let started = Instant::now();
@@ -304,7 +304,7 @@ fn cpu(out: &Path, fc: &FloraConfig, models: Arc<ModelLibrary>) -> Result<()> {
     let proj = Projection::new(cfg.tilt_degrees, 6, 0, w.config())?;
     let mut canvas = Canvas::new(Topology::Ring { w: proj.raster_w, h: proj.raster_h }, Scale::ONE);
     let mut raster = cube_proto::Raster::black(proj.raster_w, proj.raster_h);
-    let view = FloraView { stands: &stands, crowns: CrownCache::none(), ..flora.view() };
+    let view = FloraView { stands: (&stands).into(), crowns: CrownCache::none(), ..flora.view() };
     VoxelPresenter::new(cfg, proj).with_models(Some(models)).draw_with_fauna(&w.view(), view, None, &mut canvas);
     canvas.encode_raster(&mut raster);
     write_png(out, u32::from(proj.raster_w), u32::from(proj.raster_h), raster.as_bytes(), 3)?;

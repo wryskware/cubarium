@@ -41,7 +41,7 @@
 
 use cubarium_voxel_flora::groundcover::drawn_stand;
 use cubarium_voxel_flora::{
-    FaceLayer, FieldCell, FieldCursor, FloraConfig, FloraView, GroundCover, Site, Species, Stand,
+    FaceLayer, FieldCell, FieldCursor, FloraConfig, FloraView, GroundCover, Site, Species, Stand, StandView,
 };
 
 /// The top bit of a tuft's id: flora stand ids count up from 0 and never reach it.
@@ -237,7 +237,7 @@ impl Tufts {
         }
         self.update(flora, width, depth);
         merge_into(flora.stands, &self.drawn, &mut self.merged);
-        FloraView { stands: &self.merged, field: GroundCover::none(), ..flora }
+        FloraView { stands: (&self.merged).into(), field: GroundCover::none(), ..flora }
     }
 }
 
@@ -270,40 +270,31 @@ fn apply(drawn: &mut Vec<Stand>, updates: &[(Site, Option<Stand>)]) {
 /// recruit in the field) it is the plant beneath ([`FaceLayer::Under`], drawn in front of
 /// the trunk as a cover under a crown is), unless that place is taken too, when it is not
 /// drawn.
-pub fn merge_into(stands: &[Stand], tufts: &[Stand], out: &mut Vec<Stand>) {
+pub fn merge_into(stands: StandView<'_>, tufts: &[Stand], out: &mut Vec<Stand>) {
     out.clear();
     out.reserve(stands.len() + tufts.len());
-    let (mut i, mut j) = (0, 0);
-    while i < stands.len() || j < tufts.len() {
-        let take_stand = match (stands.get(i), tufts.get(j)) {
-            (Some(s), Some(t)) => s.site < t.site,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if take_stand {
-            out.push(stands[i]);
-            i += 1;
-            continue;
+    let mut stands = stands.iter().peekable();
+    for mut t in tufts.iter().copied() {
+        while let Some(s) = stands.next_if(|s| s.site < t.site) {
+            out.push(*s);
         }
-        let mut t = tufts[j];
-        j += 1;
-        let start = i;
-        while i < stands.len() && stands[i].site == t.site {
-            i += 1;
-        }
-        let group = &stands[start..i];
-        if !group.iter().any(|s| s.place == FaceLayer::Plant) {
-            t.place = FaceLayer::Plant;
-            out.push(t);
-            out.extend_from_slice(group);
-        } else if !group.iter().any(|s| s.place == FaceLayer::Under) {
-            out.extend_from_slice(group);
+        // At a shared site the plant sorts first and the understorey last.
+        if stands.peek().is_some_and(|s| s.site == t.site && s.place == FaceLayer::Plant) {
+            let mut under = false;
+            while let Some(s) = stands.next_if(|s| s.site == t.site) {
+                under |= s.place == FaceLayer::Under;
+                out.push(*s);
+            }
+            if under {
+                continue;
+            }
             t.place = FaceLayer::Under;
-            out.push(t);
         } else {
-            out.extend_from_slice(group);
+            t.place = FaceLayer::Plant;
         }
+        out.push(t);
     }
+    out.extend(stands.copied());
 }
 
 #[cfg(test)]

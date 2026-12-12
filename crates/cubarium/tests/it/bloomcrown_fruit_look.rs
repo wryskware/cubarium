@@ -166,7 +166,7 @@ impl Scene {
         out.rebuild_with(
             &self.world.view(),
             FloraView {
-                stands: &stands,
+                stands: (&stands).into(),
                 ..self.flora.view()
             },
             &self.lib,

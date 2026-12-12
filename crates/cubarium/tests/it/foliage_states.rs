@@ -168,7 +168,7 @@ impl Rig {
     fn draw_stand(&self, stands: &mut Stands, stand: Stand, now: Instant) {
         let list = [stand];
         let view = FloraView {
-            stands: &list,
+            stands: (&list).into(),
             crowns: cubarium_voxel_flora::CrownCache::none(),
             ..self.flora.view()
         };

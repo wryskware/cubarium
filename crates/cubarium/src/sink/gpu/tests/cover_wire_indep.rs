@@ -93,7 +93,7 @@ impl Fed {
     }
 
     fn fill(&mut self, f: &GroundCover, stands: &[Stand], tick: u64) -> (Vec<Stand>, Option<Arc<CoverFaces>>) {
-        let view = FloraView { field: f, stands, tick, ..self.flora.view() };
+        let view = FloraView { field: f, stands: stands.into(), tick, ..self.flora.view() };
         self.copier.fill_scene(&self.world.view(), view, self.fauna.view(), &mut self.feed, &mut self.snap);
         let mut mirror = Mirror::default();
         mirror.apply(&mut self.snap);

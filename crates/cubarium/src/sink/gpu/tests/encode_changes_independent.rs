@@ -1045,7 +1045,8 @@ fn sparse_perches_follow_both_ends_of_a_splice_then_the_log_across_the_seam() {
         }
     }
     let all = flora.view();
-    let &[plant0, cap0, plant8, cap8] = all.stands else { panic!("two shared faces") };
+    assert_eq!(all.stands.len(), 4, "two shared faces");
+    let [plant0, cap0, plant8, cap8] = [0, 1, 2, 3].map(|i| all.stands[i]);
     let old = [cap0, plant8, cap8];
     let new = [plant0, cap0, cap8];
     let swap = StandChanges {
@@ -1061,7 +1062,7 @@ fn sparse_perches_follow_both_ends_of_a_splice_then_the_log_across_the_seam() {
     let mut enc = Encoder::new(&cfg, models(&world)).unwrap();
     let mut image = FeedImage::default();
     let mut check = |world: &World, stands: &[Stand], logs: &[Ground], edit: Option<&StandChanges>, roots: [[u32; 3]; 2]| {
-        let view = FloraView { stands, ground: logs, ..all };
+        let view = FloraView { stands: stands.into(), ground: logs, ..all };
         let packet = enc.encode_since(&world.view(), view, fauna.view(), 0., edit);
         assert_eq!(packet.sparse, edit.is_some());
         let bad = broken_promises(&packet, &image, "perch");
@@ -1133,13 +1134,13 @@ fn fine_picture_keeps_an_unpublished_wilt_and_reads_a_new_cured_colour() {
     stands[1].moisture = 1.;
     let mut colours = flora.config().clone();
     colours.species_mut(species).cured_srgb = 0x112233;
-    let initial = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    let initial = FloraView { stands: (&stands).into(), config: &colours, ..flora.view() };
     encoder.encode_since(&world.view(), initial, fauna.view(), 0., None);
     let first = encoder.published_plants();
     assert_eq!(first.len(), 3);
 
     stands[1].moisture = 0.;
-    let wilted = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    let wilted = FloraView { stands: (&stands).into(), config: &colours, ..flora.view() };
     let changed = StandChanges { stands: vec![1], ..quiet(3) };
     let edit = encoder.encode_since(&world.view(), wilted, fauna.view(), 0.01, Some(&changed));
     assert!(edit.sparse && edit.upserts.iter().any(|r| r.stand_id() == first[1].stand));
@@ -1151,7 +1152,7 @@ fn fine_picture_keeps_an_unpublished_wilt_and_reads_a_new_cured_colour() {
     assert_eq!(rows[1].plant, first[1].plant);
 
     colours.species_mut(species).cured_srgb = 0x445566;
-    let recoloured = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    let recoloured = FloraView { stands: (&stands).into(), config: &colours, ..flora.view() };
     let palette = encoder.encode_since(&world.view(), recoloured, fauna.view(), 0.03, Some(&quiet(3)));
     assert!(palette.sparse && palette.upserts.is_empty());
     let current = encoder.published_plants();
@@ -1179,7 +1180,7 @@ fn fine_publication_inserts_new_caps_in_place_after_skipping_their_first_picture
     let id = bare[1].id;
     assert_eq!(bare[1].species, species);
     bare[1].foliage = 0.;
-    let hidden = FloraView { stands: &bare, ..flora.view() };
+    let hidden = FloraView { stands: (&bare).into(), ..flora.view() };
     enc.encode_since(&world.view(), hidden, fauna.view(), 0., None);
     let held = enc.published_plants();
     assert_eq!(held.iter().map(|r| r.root[0]).collect::<Vec<_>>(), [3, 8, 13]);

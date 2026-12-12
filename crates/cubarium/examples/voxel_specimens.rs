@@ -762,7 +762,7 @@ fn main() -> Result<()> {
         models = Some(lib);
     }
     let view = FloraView {
-        stands: &stands,
+        stands: (&stands).into(),
         crowns: cubarium_voxel_flora::CrownCache::none(),
         ..view
     };

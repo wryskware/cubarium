@@ -51,7 +51,7 @@ fn flora(w: &World, at: &[(i64, u32, Species)]) -> Flora {
 }
 
 fn view<'a>(f: &'a Flora, stands: &'a [Stand]) -> FloraView<'a> {
-    FloraView { stands, crowns: CrownCache::none(), ..f.view() }
+    FloraView { stands: stands.into(), crowns: CrownCache::none(), ..f.view() }
 }
 
 fn packer(c: &Config, whole: bool, room: Option<usize>) -> Side {

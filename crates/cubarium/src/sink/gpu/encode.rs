@@ -1957,7 +1957,10 @@ impl Encoder {
             let judge = self.judge(now, settle);
             let one = |s: &Stand| judge.pre(view, flora, s);
             match &self.pool {
-                Some(pool) => pool.install(|| flora.stands.par_iter().with_min_len(PAR_STANDS).map(one).collect_into_vec(&mut pre)),
+                Some(pool) => pool.install(|| {
+                    (0..flora.stands.len()).into_par_iter().with_min_len(PAR_STANDS)
+                        .map(|i| one(&flora.stands[i])).collect_into_vec(&mut pre)
+                }),
                 None => {
                     pre.clear();
                     pre.extend(flora.stands.iter().map(one));
