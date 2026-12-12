@@ -3101,6 +3101,8 @@ impl Shared {
                 // (a second object: one `json!` this long passes the macro's recursion limit).
                 let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_active":st.sink.vine_presenter.counts.active,"vine_detail":st.sink.vine_presenter.counts.detail,
+                    "vine_budgeted":st.sink.vine_presenter.counts.budgeted,
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
                     "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
