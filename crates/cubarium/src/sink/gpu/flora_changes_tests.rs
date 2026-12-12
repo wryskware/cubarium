@@ -488,6 +488,57 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_and_vine_e
 }
 
 #[test]
+fn scene_stands_keep_shifted_runs_and_follow_composed_edits() {
+    use super::super::copy_stands;
+    use cubarium_voxel_flora::TouchedSince;
+    use std::borrow::Cow;
+
+    let (_, flora) = busy(20);
+    let plant = |id| Stand { id, ..flora.view().stands[0] };
+    let mut live: Vec<_> = (0..1024).map(plant).collect();
+    let mut snap = PackSnapshot::default();
+    let patch = |snap: &mut PackSnapshot, live: &[Stand], edits: Splices, hits: &[u32]| {
+        let t = TouchedSince {
+            stands: Cow::Borrowed(hits), ground: &[], faces: &[], splices: Some(Cow::Owned(edits)),
+            ground_all: false, sight_stands: Cow::Borrowed(&[]), sight_ground: &[], sight_splices: None,
+        };
+        let f = &mut snap.flora;
+        let count = copy_stands(&mut f.stands, &mut f.stand_head, live, Some(&t));
+        assert_eq!(snap.scene_views().1.stands, live);
+        count
+    };
+    let f = &mut snap.flora;
+    let initial = copy_stands(&mut f.stands, &mut f.stand_head, &live, None);
+    assert_eq!(initial.copied, f.stands.len(), "include prefix initialization");
+    let old = f.stands.as_ptr();
+    live.insert(3, plant(1024));
+    let insert = patch(&mut snap, &live, Splices::inserting(live.len(), &[3]), &[]);
+    assert_eq!((insert.copied, insert.avoided), (4, 1018));
+    assert_eq!(snap.flora.stands.as_ptr(), old, "no reallocation");
+    live.remove(3);
+    let remove = patch(&mut snap, &live, Splices::removing(1025, &[3]), &[]);
+    assert_eq!((remove.copied, remove.avoided), (3, 1018));
+
+    // A reused packet missed a death, growth, two births and a repeated bite.
+    live.remove(10);
+    live[20].wood += 1.0;
+    live.insert(800, plant(1025));
+    live.insert(801, plant(1026));
+    live[300].foliage += 1.0;
+    let edits = Splices::removing(1024, &[10])
+        .then(&Splices::rereading(1023, [20..21]))
+        .then(&Splices::inserting(1025, &[800, 801]));
+    let count = patch(&mut snap, &live, edits, &[300, 300]);
+    assert_eq!(count.copied, 10 + 1 + 225 + 2);
+    live[0].wood += 1.0;
+    let mismatch = patch(&mut snap, &live, Splices::identity(1), &[]);
+    assert_eq!(mismatch.copied, snap.flora.stands.len(), "broken chain copies whole");
+    let gone: Vec<_> = (0..live.len()).collect();
+    patch(&mut snap, &[], Splices::removing(live.len(), &gone), &[]);
+    patch(&mut snap, &live, Splices::inserting(live.len(), &gone), &[]);
+}
+
+#[test]
 fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
     let (world, mut flora) = busy_at(20, 0.25);
     use cubarium_voxel_fauna::{Command as AnimalCommand, Founder, StartingStores};

@@ -579,7 +579,8 @@ pub struct Encoded {
     /// Milliseconds of this version's encode: marks, instances, then shapes and glow.
     pub laps: [f64; 3],
     /// RF-SWITCH 4b: the mark walk's own laps, milliseconds: the stand and carcass rebuild,
-    /// gathering the candidate cells, judging them (on the pool), applying the moved ones.
+    /// gathering the candidate cells, judging them (on the pool), applying the moved ones,
+    /// and updating the fine vine source.
     pub mark_laps: [f64; MARK_LAPS],
     /// STEP3-ENCODE: **what moved in each upserted slot** (one entry a slot, by slot
     /// ascending; [`change`]'s bits and the record's boxes before and after), for a receiver
@@ -1276,25 +1277,31 @@ impl Encoder {
     /// one's slot as its plant index, its root (the anchor) and its shape's top over it. A
     /// stand with no live instance is left out.
     pub fn fine_plants(&self, stands: &[u64]) -> Vec<super::PlantSlot> {
-        stands
-            .iter()
-            .filter_map(|&id| {
-                let slot = self.slots.get(id)?;
-                let live = self.live.get(&slot)?;
-                let r = &live.rec;
-                let a = r.anchor;
-                let (x, y, z) = (a & 4095, (a >> 12) & 1023, (a >> 22) & 1023);
-                let top = self.shapes.shapes.get(r.shape as usize).map_or(0, |s| s.top);
-                Some(super::PlantSlot {
-                    stand: id,
-                    species: live.stand.species,
-                    plant: slot,
-                    root: [i64::from(x), i64::from(y), i64::from(z)],
-                    top: i64::from(top),
-                    fine: self.fine_draw(r, live.stand.species),
-                })
-            })
-            .collect()
+        stands.iter().filter_map(|&id| self.fine_plant(id, self.slots.get(id)?)).collect()
+    }
+
+    fn fine_plant(&self, id: u64, slot: u32) -> Option<super::PlantSlot> {
+        let live = self.live.get(&slot)?;
+        let r = &live.rec;
+        let a = r.anchor;
+        let (x, y, z) = (a & 4095, (a >> 12) & 1023, (a >> 22) & 1023);
+        let top = self.shapes.shapes.get(r.shape as usize).map_or(0, |s| s.top);
+        Some(super::PlantSlot {
+            stand: id,
+            species: live.stand.species,
+            plant: slot,
+            root: [i64::from(x), i64::from(y), i64::from(z)],
+            top: i64::from(top),
+            fine: self.fine_draw(r, live.stand.species),
+        })
+    }
+
+    /// One immutable picture, shared by the encoder, packet and presenter.
+    pub(super) fn published_plants(&mut self) -> Arc<Vec<super::PlantSlot>> {
+        let mut rows = std::mem::take(&mut self.track.fine_rows);
+        let out = rows.publish(self);
+        self.track.fine_rows = rows;
+        out
     }
 
     /// FINE-PLANTS: what a stand's fine model draws, read off its record `r` (the shape's
@@ -1487,6 +1494,7 @@ impl Encoder {
         cover: Option<&Arc<cubarium_voxel_flora::Cover>>,
     ) -> Encoded {
         self.version += 1;
+        let old_straws = self.straws;
         for (k, sp) in Species::ALL.iter().enumerate() {
             self.straws[k] = flora.config.species(*sp).cured_srgb;
         }
@@ -1510,25 +1518,43 @@ impl Encoder {
             lap = t;
         };
         out.flora = tag;
+        let mut vine_ms = 0.0;
+        let mut vine_slots = None;
         if !self.tiles {
             let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
             // PACK-MARKS: only the slots the picture lists as moved since the one read last
             // (a few hundred of World 5's 224,000); else the cover's records compared on the
             // feed pool (the walk was 40 ms of a 65 ms version). The same source either way.
-            let drawn = if same { None } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            // The plain vine marks and fine vines read the same cover on every version.
+            vine_slots = if same { Some(Vec::new()) } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            crate::sink::gpu::pack_timer::count!("#vine slots checked", vine_slots.as_ref().map_or(flora.cover.face_count(), Vec::len));
+            crate::sink::gpu::pack_timer::count!("#vine full scans", usize::from(vine_slots.is_none()));
             let pool = if cubarium_voxel_flora::cover_whole_switch() { None } else { self.pool.as_deref() };
-            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, drawn.as_deref());
+            let start = Instant::now();
+            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, vine_slots.as_deref());
+            vine_ms = start.elapsed().as_secs_f64() * 1e3;
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
-        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
+        let sites = since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice());
+        self.encode_marks(view, flora, fauna, &out.material, now, sites, vine_slots.as_deref(), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
+        out.mark_laps[4] = vine_ms;
         if self.palette_sent != Some(self.palette.version()) {
             self.palette_sent = Some(self.palette.version());
             out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
         }
         out.style_overflow = self.style_overflow;
         self.encode_instances(view, flora, now, settle, still, since, &mut out);
+        // A fine row reads the live record, its species and the cured colour.
+        // Invalidate on the encode, even if this version never gets published.
+        if self.straws != old_straws || !out.sparse {
+            self.track.fine_rows.clear();
+        } else {
+            for r in &out.upserts {
+                self.track.fine_rows.invalidate(r.slot);
+            }
+        }
         out.epoch = self.epoch_s;
         next(1);
         out.shapes_from = self.sent_shapes as u32;
@@ -1567,7 +1593,7 @@ impl Encoder {
 
     // --- marks ---------------------------------------------------------------------------
 
-    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, sites: Option<&[Site]>, out: &mut MarkList) {
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, sites: Option<&[Site]>, vine_slots: Option<&[u32]>, out: &mut MarkList) {
         let c = view.config;
         let (w, h, d) = (c.width, c.height, c.depth);
         // The terrain the mark pass stamps against moved where the material records say.
@@ -1594,7 +1620,7 @@ impl Encoder {
         // The vine swaps on the frame clock: a jump clears them, ended ramps go.
         self.vine_fades.begin(now);
         self.vine_fades.retire(now, |_| {});
-        self.stands.rebuild_marks(view, flora, sites);
+        self.stands.rebuild_marks(view, flora, sites, vine_slots);
         self.animals.rebuild(view, None);
         // REMAINS: the dead bodies, off the animal layer's list (in site order where two
         // overlap), where animals are stamped (REMAINS-MODEL: else they are figures).
@@ -2389,7 +2415,7 @@ const PAR_STANDS: usize = if cfg!(test) { 2 } else { 2048 };
 const PAR_MARKS: usize = if cfg!(test) { 8 } else { 16_384 };
 
 /// The mark walk's laps ([`Encoded::mark_laps`]).
-pub const MARK_LAPS: usize = 4;
+pub const MARK_LAPS: usize = 5;
 
 /// Seconds from the epoch past which it moves ([`Encoder::rebase`]): an f32 there resolves
 /// 2^14 · 2^-23 s ≈ 2 ms, an eighth of a 60 fps frame, where ten days (the uptime the f32
@@ -2902,3 +2928,74 @@ mod changes_tests;
 #[path = "tests/cover_wire_stands.rs"]
 mod cover_wire_stands;
 
+
+#[test]
+fn sparse_publication_reuses_fine_rows_between_splices_and_slot_reuse() {
+    use cubarium_voxel::{Command as Edit, Config, Material, World};
+    use cubarium_voxel_fauna::{Fauna, FaunaConfig};
+    use cubarium_voxel_flora::{Command, Flora, FloraConfig, Splices};
+    let c = Config { width: 24, height: 10, depth: 8, voxel_m: 0.25, ..Default::default() };
+    let mut world = World::empty(c.clone());
+    let mut flora = Flora::new(FloraConfig { voxel_m: c.voxel_m, ..Default::default() });
+    let fauna = Fauna::new(FaunaConfig::default());
+    let species = Species::Umbrellafrond;
+    let wood = flora.config().species(species).wood_max * 0.8;
+    let seed = |x| Command::Seed { x, z: 3, species, wood };
+    for x in [3, 8, 13, 18] {
+        world.apply(Edit::SetMaterial { x, y: 2, z: 3, material: Material::Soil });
+        assert!(flora.apply(&world, seed(x)));
+    }
+    let mut cfg = VoxelConfig::default();
+    cfg.sim.world = c.clone();
+    cfg.render.fine.plants = vec![species.name().into()];
+    let lib = ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), c.voxel_m).unwrap();
+    let mut enc = Encoder::new(&cfg, Arc::new(lib)).unwrap();
+    enc.encode_since(&world.view(), flora.view(), fauna.view(), 0., None);
+    let old = enc.published_plants();
+    assert_eq!(old.len(), 4);
+    let quiet = StandChanges { old_len: 4, new_len: 4, ..Default::default() };
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.01, Some(&quiet));
+    assert!(packet.sparse && packet.upserts.is_empty());
+    assert!(Arc::ptr_eq(&old, &enc.published_plants()), "a quiet packet carries the same picture");
+    assert!(flora.apply(&world, Command::Clear { x: 8, z: 3 }));
+    let removed = StandChanges {
+        old_len: 4, new_len: 3, removed: vec![old[1].stand],
+        splices: Some(Splices::removing(4, &[1])), ..Default::default()
+    };
+    let start = Instant::now();
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.05, Some(&removed));
+    let rows = enc.published_plants();
+    eprintln!("one of four removed, encode and publish {:?}", start.elapsed());
+    assert!(packet.sparse);
+    assert_eq!(rows.as_slice(), [old[0], old[2], old[3]]);
+    assert_eq!(enc.track.fine_rows.len(), 3);
+    // Skip publishing the fade's end and let the new plant reuse that slot.
+    let quiet = StandChanges { old_len: 3, new_len: 3, ..Default::default() };
+    let end = f64::from(life_timing(&cfg).window()) + 1.;
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), end, Some(&quiet));
+    assert_eq!(packet.removes, [old[1].plant]);
+    assert!(flora.apply(&world, seed(8)));
+    let id = flora.view().stands[1].id;
+    let birth = StandChanges {
+        old_len: 3, new_len: 4, stands: vec![1], inserted: vec![id],
+        splices: Some(Splices::inserting(4, &[1])), ..Default::default()
+    };
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), end + 0.05, Some(&birth));
+    assert!(packet.sparse);
+    assert_eq!(enc.track.fine_rows.len(), 3, "only the new row remains to be built");
+    let rows = enc.published_plants();
+    assert_eq!((rows[1].stand, rows[1].plant), (id, old[1].plant));
+    let ids: Vec<_> = flora.view().stands.iter().map(|s| s.id).collect();
+    assert_eq!(*rows, enc.fine_plants(&ids));
+
+    // The presenter can still be drawing either packet when a new world
+    // installs. Reset slots start at zero again, with different owners.
+    let before_reset = rows.as_ref().clone();
+    assert!(flora.apply(&world, Command::Clear { x: 3, z: 3 }));
+    enc.whole(&world.view(), flora.view(), fauna.view(), FieldDelta::default(), 0.);
+    let reset = enc.published_plants();
+    assert_eq!(reset.iter().map(|p| p.stand).collect::<Vec<_>>(), &ids[1..]);
+    assert_eq!(reset[0].plant, old[0].plant);
+    assert_eq!(*rows, before_reset);
+    assert_ne!(old[1].stand, rows[1].stand);
+}

@@ -1017,6 +1017,78 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     audit.finish();
 }
 
+/// Four cells on one sight line, centred across four depth tiles. A single
+/// uncovered pixel in any tile must keep them, including in a partial tile.
+#[test]
+fn a_plant_box_needs_an_occluder_in_every_touched_depth_tile() {
+    let Some(mut audit) = Audit::new() else { return };
+    let plants: Vec<_> = (10..14).map(|z| stand(wood([20, 8, z]), 0.0)).collect();
+    let draw = audit.publish(&plants);
+    let gpu = &audit.rig.gpu;
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(gpu);
+    let mut cull = LifeCull::for_visibility(gpu, &pipes);
+    let size = (15, 15);
+    let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+    let depth = gpu.texture("plant occlusion test", extent, wgpu::TextureDimension::D2,
+        wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+    let source = depth.create_view(&Default::default());
+    for (view, reach) in [(parallel(FOCUS, false, 0.125), 80.0), (perspective(FOCUS, 0.0, 0.0, 20.0), 0.0)] {
+        let mut listed = |gap: Option<usize>, bias: f32| {
+            // The first cell's front is at 19.5 voxels. Figures see past this
+            // surface through the other depth channel.
+            let mut pixels = [[18.0f32, 1e30]; 15 * 15];
+            if let Some(i) = gap { pixels[i][0] = 1e30; }
+            gpu.queue.write_texture(depth.as_image_copy(), bytemuck::cast_slice(&pixels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * size.0), rows_per_image: None }, extent);
+            cull.set_depth(gpu, &source, size, &draw, reach, bias);
+            let mut enc = gpu.encoder("plant occlusion test");
+            cull.record(gpu, &mut enc, &draw, view.view_proj, &[[0.0; 3]], 0.0, &[]).unwrap().unwrap();
+            gpu.queue.submit([enc.finish()]);
+            cull.listed(gpu, 1).unwrap()
+        };
+        assert_eq!(listed(None, 0.0), 0, "all behind terrain");
+        for i in [0, 14, 14 * 15, 15 * 15 - 1] {
+            assert_eq!(listed(Some(i), 0.0), 4, "gap at {i}");
+        }
+        assert_eq!(listed(None, 2.0), 1, "the plant bias keeps only the first cell");
+        assert_eq!(listed(None, 0.0), 0, "no stale depth or bias");
+    }
+    audit.finish();
+}
+
+#[test]
+fn overflow_preserves_visible_copies_on_both_sides_of_the_packed_address_limit() {
+    let Some(mut audit) = Audit::new() else { return };
+    let cells: Vec<_> = (4..6).flat_map(|y| (2..22).flat_map(move |z| (4..36).map(move |x| wood([x, y, z])))).collect();
+    let count = cells.len();
+    let draw = audit.publish(&[Plant { cells, tip: 0.0 }]);
+    assert!(6 * count as u64 > list_room((draw.out.cells.size() / 16) as u32), "six copies overflow");
+    let gpu = &audit.rig.gpu;
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(gpu);
+    let mut cull = LifeCull::for_visibility(gpu, &pipes);
+    let view = CoreCamera::orthographic([20.0, 4.5, 12.0], 0.0, 90.0, 320.0).view(PIC);
+    // A zero depth cannot prove occlusion. Only the last copy is off screen.
+    let depth = gpu.texture("empty plant occluder", wgpu::Extent3d { width: PIC.0, height: PIC.1, depth_or_array_layers: 1 },
+        wgpu::TextureDimension::D2, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::TEXTURE_BINDING);
+    cull.set_depth(gpu, &depth.create_view(&Default::default()), PIC, &draw, view.rays.reach, 0.0);
+    let base = read_words(gpu, &draw.out.offsets, 4).unwrap()[0];
+    for n in [7u32, 8] {
+        let mut laps: Vec<_> = (0..n - 1).map(|i| [(i as f32 - 3.0) * W as f32, 0.0, 0.0]).collect();
+        laps.push([10000.0, 0.0, 0.0]);
+        let mut enc = gpu.encoder("plant visibility overflow");
+        let listed = cull.record(gpu, &mut enc, &draw, view.view_proj, &laps, 0.0, &[]).unwrap().unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let list = read_words(gpu, &listed.list, listed.list.size()).unwrap();
+        assert!(list[..n as usize].iter().all(|&h| h == u32::MAX));
+        assert_eq!(list.last(), Some(&(0x80000000 | n)));
+        for (i, &word) in list[CULL_LAPS..CULL_LAPS + count].iter().enumerate() {
+            assert_eq!(word & ((1 << n) - 1), (1 << (n - 1)) - 1);
+            if n == 7 { assert_eq!((word & 0x7fffffff) >> 7, base + i as u32); }
+        }
+    }
+    audit.finish();
+}
+
 #[test]
 fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
     let Some(mut audit) = Audit::new() else { return };

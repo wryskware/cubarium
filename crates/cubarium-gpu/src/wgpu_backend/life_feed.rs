@@ -2006,6 +2006,11 @@ impl LifeFeed {
         list.len() as u32
     }
 
+    /// The last published expansion's revision, without cloning its draw handles.
+    pub fn published_revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The buffers of the last expansion.
     pub fn out(&self) -> LifeOut {
         LifeOut {
@@ -2262,8 +2267,7 @@ impl LifeFeed {
     }
 
     /// Only active transition footprints can change cached coverage between publications.
-    pub(crate) fn shadow_fades(&self, excluded: u32) -> BTreeMap<u32, f32> {
-        let mut out = BTreeMap::new();
+    pub(crate) fn shadow_fades(&self, excluded: u32, out: &mut rustc_hash::FxHashMap<u32, f32>) {
         for (&slot, &t0) in &self.changing {
             let rec = self.record(slot);
             let species = (rec.bits >> SPECIES_SHIFT) & 255;
@@ -2273,7 +2277,6 @@ impl LifeFeed {
                 out.entry(id).and_modify(|t: &mut f32| *t=t.max(end)).or_insert(end);
             });
         }
-        out
     }
 
     /// Count expanded cells and winning cell claims per species in the published feed.

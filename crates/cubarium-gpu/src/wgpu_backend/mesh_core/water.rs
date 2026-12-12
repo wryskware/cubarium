@@ -484,7 +484,9 @@ pub(crate) struct WaterIo<'a> {
     /// What the shade writes: the final colour, the centre colour with its water, the water's
     /// view depth and the surface.
     pub out_final: &'a wgpu::TextureView,
+    /// A one-texel binding when the diagnostic centre sample is off.
     pub out_centre: &'a wgpu::TextureView,
+    pub write_centre: bool,
     pub out_water: &'a wgpu::TextureView,
     pub out_surface: &'a wgpu::TextureView,
     /// The sky passes' camera block (their sky in the mirror).
@@ -1375,7 +1377,7 @@ impl WaterLayer {
             .chain([if ray { 0.0 } else { 1.0 }, if f.sky_on { 1.0 } else { 0.0 }, if io.life_drawn { 1.0 } else { 0.0 }, 0.0])
             .flat_map(|x| x.to_le_bytes())
             .collect();
-        for x in [t.rows.0, t.rows.1, u32::from(!self.tiles), 0] {
+        for x in [t.rows.0, t.rows.1, u32::from(!self.tiles), u32::from(io.write_centre)] {
             block.extend_from_slice(&x.to_le_bytes());
         }
         // WATER-V2: the screen water's rows (zero, unread, for today's).

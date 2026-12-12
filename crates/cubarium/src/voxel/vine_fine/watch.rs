@@ -1,28 +1,26 @@
 //! VINE-PICK: **how far the camera may move before a box's place in the picture can change**,
 //! so the vine pick tests again only the boxes whose turn has come.
 //!
-//! While the projection stays the same the camera moves rigidly, and every point's place in
-//! the camera's own frame moves by at most the eye's travel plus the turn (radians) times the
-//! point's distance from the eye. The frustum's planes are fixed in that frame, so a corner's
-//! distance to one moves no more; the view depth (clip w) moves no more times the w row's
-//! length; the ground haze distance moves no more than the eye travels. A test whose margin is
+//! Between two poses a fixed point's displacement in the camera's frame is bounded by
+//! rotating about the original eye, then translating to the new eye. Thus total travel
+//! plus total turn (radians) times the initial reach bounds every move since a test,
+//! even when the camera moves further away. The frustum planes are fixed in this frame.
+//! The same bound holds for a corner's distance from a plane and, scaled by the w row's
+//! length, for its view depth. Ground haze follows the eye alone. A test whose margin is
 //! `m` voxels therefore holds until that bound has added up to `m`. Boxes wait in buckets by
 //! their distance from the eye (a power of two), each bucket with its own odometer of the bound
 //! for that distance, in a heap by the reading at which their turn comes ([`Schedule`]). A
-//! changed projection, picture size, level aim, cutaway or haze is no rigid move: the caller
-//! tests everything again ([`Pose::same_projection`]).
+//! changed projection, picture size, level aim, cutaway, bend law or haze makes the caller
+//! test everything again ([`Pose::same_projection`]).
 use cubarium_gpu::{
     fine::LodLook,
     wgpu_backend::{
         mesh_core::{haze_reach, in_view},
-        render_core::{CoreView, sky::ground_haze_distance},
+        render_core::{CoreView, horizon::Bend, sky::ground_haze_distance},
     },
 };
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-/// The most a scheduled margin may be, voxels: the eye travels no further than this before a
-/// box is tested again, so its distance from the eye has grown by no more ([`Schedule::advance`]).
-const MOST: f64 = 32.0;
 /// What every margin gives up for rounding (voxels, and per voxel of distance from the eye):
 /// the tests themselves run in `f32`, and the projection may wobble within [`SAME`].
 const SAFE: f64 = 0.05;
@@ -64,6 +62,7 @@ fn d3(a: [f32; 3]) -> D3 {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Pose {
     eye: D3,
+    bend: Bend,
     frame: [D3; 3],
     planes: [[f64; 4]; 6],
     w_row: [f64; 4],
@@ -145,12 +144,15 @@ impl Pose {
         } else {
             f64::NAN
         };
-        Some(Pose { eye, frame, planes, w_row, w_len, local, px_scale })
+        Some(Pose { eye, bend: view.bend, frame, planes, w_row, w_len, local, px_scale })
     }
 
     /// Whether `self` has the projection of `of` (the same planes and pixel scale seen from
     /// the camera, within [`SAME`]): then the move between them is rigid.
     pub(super) fn same_projection(&self, of: &Pose) -> bool {
+        if self.bend.k != of.bend.k || self.bend.flat != of.bend.flat {
+            return false;
+        }
         let (normals, offsets, scale) = SAME;
         let (far_normals, far_offsets, far_per) = SAME_FAR;
         self.local.iter().zip(&of.local).enumerate().all(|(j, (a, b))| {
@@ -159,7 +161,7 @@ impl Pose {
         }) && (self.px_scale - of.px_scale).abs() <= scale * of.px_scale.abs().max(1e-12)
     }
 
-    /// The eye's travel and the frame's turn (radians) from `from` to `self`.
+    /// Travel bounds both the eye and the focus the curved horizon follows.
     pub(super) fn step(&self, from: &Pose) -> (f64, f64) {
         let e = [self.eye[0] - from.eye[0], self.eye[1] - from.eye[1], self.eye[2] - from.eye[2]];
         // |R - I| (Frobenius) = 2 sqrt 2 sin(turn / 2), and R - I = (B' - B) B^T.
@@ -170,7 +172,13 @@ impl Pose {
             }
         }
         let s = (f2.sqrt() / (2.0 * std::f64::consts::SQRT_2)).min(1.0);
-        (len(e), 2.0 * s.asin())
+        let mut travel = len(e);
+        if !self.bend.is_flat() {
+            let [x, z] = self.bend.at.map(f64::from);
+            let [u, v] = from.bend.at.map(f64::from);
+            travel = travel.max((x - u).hypot(z - v));
+        }
+        (travel, 2.0 * s.asin())
     }
 
     /// The farthest corner of `lo .. hi` from the eye.
@@ -184,17 +192,13 @@ impl Pose {
     /// every corner outside must move before each has a corner inside. Zero where this and
     /// `in_view`'s answer (`seen`) disagree at a boundary.
     fn view_margin(&self, lo: [f32; 3], hi: [f32; 3], seen: bool, reach: f64) -> f64 {
-        let mut most = [f64::NEG_INFINITY; 6];
-        for i in 0..8 {
-            let c = [
-                f64::from(if i & 1 == 0 { lo[0] } else { hi[0] }),
-                f64::from(if i & 2 == 0 { lo[1] } else { hi[1] }),
-                f64::from(if i & 4 == 0 { lo[2] } else { hi[2] }),
-            ];
-            for (m, p) in most.iter_mut().zip(&self.planes) {
-                *m = m.max(p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]);
-            }
-        }
+        // A plane's maximum over the box is at its support corner. Keep the
+        // same dot product there, including the order of the additions.
+        let (lo, hi) = (d3(lo), d3(hi));
+        let most = self.planes.map(|p| {
+            let c = |i: usize| if p[i] < 0.0 { lo[i] } else { hi[i] };
+            p[0] * c(0) + p[1] * c(1) + p[2] * c(2) + p[3]
+        });
         let (far_normals, far_offsets, far_per) = SAME_FAR;
         let far_slop = 2.0 * (far_normals * reach + far_offsets + far_per * self.local[FAR][3].abs());
         let slop = |i: usize| if i == FAR { far_slop } else { 0.0 };
@@ -249,25 +253,30 @@ pub(super) struct Judged {
 
 /// Without a pose (no usable camera frame) the margin is zero: tested again every frame.
 pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32; 3], top: Option<i32>) -> Judged {
-    let below = top.is_none_or(|t| lo[1] < t as f32);
-    // HORIZON: vines are drawn under the view's bend, so the frustum judges the box widened
-    // down by its drop (`mesh_core::in_view_of`); the drop moves with the focus at most
-    // `2 k e` voxels a voxel (`e` the box's farthest reach past the flat play area), so
-    // the frustum's margins shrink by that.
+    if top.is_some_and(|t| lo[1] >= t as f32) {
+        return Judged { visible: false, margin: f64::INFINITY, reach: 0.0 };
+    }
     let (blo, bhi) = view.bent_box(lo, hi);
-    let sink = if view.bend.is_flat() {
-        1.0
-    } else {
+    let framed = in_view(&view.view_proj, blo, bhi);
+    let hazed = haze_reach(view, lo, hi);
+    let visible = framed && hazed;
+    let Some(pose) = pose else { return Judged { visible, margin: 0.0, reach: 0.0 } };
+    // The widened box contains the original too, including the centre used for LOD.
+    let reach = pose.reach(blo, bhi);
+    let frustum = || {
+        let margin = pose.view_margin(blo, bhi, framed, reach);
+        if view.bend.is_flat() {
+            return margin;
+        }
+        // A focus shift of d moves the bottom of the box by at most
+        // k d (2 e + d), e its initial excess beyond the flat area. Since
+        // d <= the motion bound <= margin, price even the quadratic term.
         let [ax, az] = view.bend.at;
         let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
         let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
-        1.0 + 2.0 * f64::from(view.bend.k) * f64::from((dx.hypot(dz) - view.bend.flat).max(0.0))
+        let e = f64::from((dx.hypot(dz) - view.bend.flat).max(0.0));
+        margin / (1.0 + f64::from(view.bend.k) * (2.0 * e + margin))
     };
-    let framed = in_view(&view.view_proj, blo, bhi);
-    let hazed = haze_reach(view, lo, hi);
-    let visible = below && framed && hazed;
-    let Some(pose) = pose else { return Judged { visible, margin: 0.0, reach: 0.0 } };
-    let reach = pose.reach(lo, hi);
     let haze = || {
         if view.haze_full <= 0.0 {
             return f64::INFINITY;
@@ -277,14 +286,12 @@ pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32
         if d.is_finite() { (f64::from(view.haze_full) - d).abs() } else { f64::INFINITY }
     };
     let margin = if visible {
-        (pose.view_margin(blo, bhi, true, reach) / sink).min(haze())
-    } else if !below {
-        f64::INFINITY
+        frustum().min(haze())
     } else {
         // Every failing test must turn before the box can show: the latest of them.
         let mut m: f64 = 0.0;
         if !framed {
-            m = m.max(pose.view_margin(blo, bhi, false, reach) / sink);
+            m = m.max(frustum());
         }
         if !hazed {
             m = m.max(haze());
@@ -328,19 +335,18 @@ impl Schedule {
             self.buckets.resize_with(BUCKETS, Default::default);
         }
         let b = &mut self.buckets[Self::bucket(reach)];
-        let at = b.odometer + margin.clamp(0.0, MOST);
+        let at = b.odometer + margin;
         b.heap.push(Reverse((at.to_bits(), id, ticket)));
         self.held += 1;
     }
 
-    /// The camera moved `travel` voxels and turned `turn` radians: each bucket's bound grows
-    /// by the travel plus the turn times its farthest distance (its bound plus [`MOST`]).
+    /// The turn acts on each box's reach when it was tested, bounded by its bucket.
     pub(super) fn advance(&mut self, travel: f64, turn: f64) {
         if travel == 0.0 && turn == 0.0 {
             return;
         }
         for (i, b) in self.buckets.iter_mut().enumerate() {
-            b.odometer += travel + ((i as f64 * 0.5).exp2() + MOST) * turn;
+            b.odometer += travel + (i as f64 * 0.5).exp2() * turn;
         }
     }
 

@@ -27,7 +27,11 @@ use super::super::upload::Upload;
 use super::{FeedMaterial, GROUP, LifeBins, READ_TIMEOUT, WorldFeed};
 use crate::voxel::VoxelTexel;
 
-pub(crate) const SOURCE: &str = include_str!("../../../shaders/feed_compose.wgsl");
+pub(crate) const SOURCE: &str = concat!(
+    include_str!("../../../shaders/feed_compose.wgsl"),
+    "\n",
+    include_str!("../../../shaders/feed_marks.wgsl"),
+);
 
 /// Bricks the rolling scrub takes a frame by default (§4.3): World 5's 131,072 bricks in 32
 /// frames.

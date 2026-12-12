@@ -269,7 +269,7 @@ fn draw_proof(gpu: &cubarium_gpu::Gpu, renderer: &cubarium_gpu::VoxelRenderer, c
                     if step == 0 { continue; }
                     let t = t.context("GPU timestamps unavailable")?;
                     times.push(json!({"arm": ARMS[arm].0, "step": step, "free_extra": t.extra,
-                        "free_shade": t.shade, "free_primary": t.primary, "frame": t.frame() + t.resolve}));
+                        "free_shade": t.shade, "free_primary": t.primary, "frame": t.frame()}));
                 }
             }
             std::fs::write(dir.join("times.json"), serde_json::to_vec_pretty(&times)?)?;

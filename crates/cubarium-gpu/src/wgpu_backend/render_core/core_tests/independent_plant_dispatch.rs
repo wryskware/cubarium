@@ -38,6 +38,18 @@ fn replace_body(source: &mut String, name: &str, body: &str) {
 fn instrumented_source() -> String {
     let mut source = super::super::life::plant_source().expect("plant shader");
     replace_body(&mut source, "rcSetup", "");
+    // Give the real planner one pixel with two distinct texels. Observe its fallback
+    // signal in place of the base texture, leaving reservation and job writes intact.
+    source = source
+        .replace("vec2<u32>(pc.layer.zw)", "vec2(1u)")
+        .replace(
+            "let g = plantGroups(px, textureLoad(plantCoreDepth, px, 0).r);",
+            "var g: PlantGroups; g.m = 2; g.keys[0].x = 1u; g.keys[1].x = 2u;",
+        )
+        .replace(
+            "textureStore(plantJobBase, vec2<i32>(gid.xy), vec4(base, 0u, 0u, 0u));",
+            "atomicStore(&testVisits.base, base);",
+        );
     replace_body(
         &mut source,
         "plantTexelShade",
@@ -55,7 +67,7 @@ fn instrumented_source() -> String {
     );
     source.push_str(
         r#"
-        struct TestVisits { bad: atomic<u32>, n: array<atomic<u32>> }
+        struct TestVisits { bad: atomic<u32>, base: atomic<u32>, n: array<atomic<u32>> }
         @group(3) @binding(21) var<storage, read_write> testVisits: TestVisits;
     "#,
     );
@@ -108,6 +120,10 @@ fn input_job(index: u32) -> [u32; JOB_WORDS] {
 const LIGHT_WORD: u32 = 64 | (128 << 9) | (256 << 18) | (15 << 27);
 
 fn dispatch_case(count: u32, capacity: u32) {
+    run_dispatch(count, capacity, false);
+}
+
+fn run_dispatch(count: u32, capacity: u32, plan_rejected_pair: bool) {
     // These are explicitly requested GPU studies: absence of the adapter must fail, not
     // turn a required boundary into a passing skip.
     let gpu = Gpu::open().expect("GPU required for independent plant dispatch study");
@@ -154,6 +170,7 @@ fn dispatch_case(count: u32, capacity: u32) {
                 cache: None,
             })
     };
+    let plan = plan_rejected_pair.then(|| pipeline("rcPlantPlan"));
     let args_pipeline = pipeline("rcPlantArgs");
     let jobs_pipeline = pipeline("rcPlantJob");
     use wgpu::BufferUsages as U;
@@ -166,13 +183,17 @@ fn dispatch_case(count: u32, capacity: u32) {
     );
     let visits = buffer(
         &gpu,
-        4 + u64::from(capacity) * 4,
+        8 + u64::from(capacity) * 4,
         U::STORAGE | U::COPY_DST | U::COPY_SRC,
     );
-    let counts = buffer(&gpu, 128, U::STORAGE | U::COPY_DST);
+    let counts = crate::wgpu_backend::work_count::WorkCounter::new(&gpu, "plant dispatch counts");
     let args = buffer(&gpu, 16, U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+    let initial = if plan_rejected_pair { count - 2 } else { count };
     gpu.queue
-        .write_buffer(&jobs, 0, bytemuck::cast_slice(&[0u32, 0, 0, count]));
+        .write_buffer(&jobs, 0, bytemuck::cast_slice(&[0u32, 0, 0, initial]));
+    if plan_rejected_pair {
+        gpu.queue.write_buffer(&visits, 4, &u32::MAX.to_le_bytes());
+    }
     let inputs: Vec<_> = (0..capacity + GUARD_JOBS).map(input_job).collect();
     gpu.queue
         .write_buffer(&jobs, 16, bytemuck::cast_slice(&inputs));
@@ -189,7 +210,7 @@ fn dispatch_case(count: u32, capacity: u32) {
         &counts_layout,
         &[wgpu::BindGroupEntry {
             binding: 5,
-            resource: counts.as_entire_binding(),
+            resource: counts.binding(),
         }],
     );
     let jobs_group = group(
@@ -212,13 +233,17 @@ fn dispatch_case(count: u32, capacity: u32) {
     let mut encoder = gpu.encoder("independent plant dispatch args");
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&args_pipeline);
         for (i, group) in [&empty_group, &empty_group, &counts_group, &jobs_group]
             .into_iter()
             .enumerate()
         {
             pass.set_bind_group(i as u32, group, &[]);
         }
+        if let Some(plan) = &plan {
+            pass.set_pipeline(plan);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        pass.set_pipeline(&args_pipeline);
         pass.dispatch_workgroups(1, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&jobs, 0, &args, 0, 16);
@@ -229,7 +254,7 @@ fn dispatch_case(count: u32, capacity: u32) {
         dims.iter().all(|&dim| dim <= limit),
         "count={count}, capacity={capacity}: {dims:?} exceeds {limit}"
     );
-    let expected = count.min(capacity);
+    let expected = initial.min(capacity);
     assert!(
         u64::from(dims[0]) * u64::from(dims[1]) * u64::from(dims[2]) * 64 >= u64::from(expected),
         "not enough invocations: {dims:?}"
@@ -249,7 +274,8 @@ fn dispatch_case(count: u32, capacity: u32) {
     gpu.queue.submit([encoder.finish()]);
     read_buffer(&gpu, &visits, |words| {
         assert_eq!(words[0], 0, "out-of-range input reached lighting");
-        for (index, &visits) in words[1..].iter().enumerate() {
+        assert_eq!(words[1], 0, "a rejected pixel needs the local shading path");
+        for (index, &visits) in words[2..].iter().enumerate() {
             assert_eq!(
                 visits,
                 u32::from(index < expected as usize),
@@ -264,6 +290,9 @@ fn dispatch_case(count: u32, capacity: u32) {
             if index < expected as usize {
                 // The instrumented light keeps the key's bits in rgb: only the light word moves.
                 wanted[3] = LIGHT_WORD;
+            } else if plan_rejected_pair && index < capacity as usize {
+                // The planner may invalidate the spare slot. Its lighting visits must be zero.
+                continue;
             }
             assert_eq!(
                 actual, wanted,
@@ -273,8 +302,15 @@ fn dispatch_case(count: u32, capacity: u32) {
     });
     assert!(gpu.take_errors().is_empty(), "GPU validation errors");
     eprintln!(
-        "PASS independent plant dispatch count={count} capacity={capacity}: every stored job once; tail/guards unchanged; dimensions={dims:?} <= {limit}"
+        "PASS independent plant dispatch count={count} capacity={capacity}: {expected} jobs lit once, guards unchanged, dimensions={dims:?} <= {limit}"
     );
+}
+
+#[test]
+fn a_partial_plant_pixel_never_sends_the_stale_tail_to_lighting() {
+    // Slot zero holds a valid job. Slot one holds a recognizable old job. A pixel
+    // asking for two slots must shade both locally, leaving only job zero to run.
+    run_dispatch(3, 2, true);
 }
 
 #[test]
@@ -391,19 +427,27 @@ fn independent_plant_dispatch_picture_and_overflow_match_single_pass() {
         water: false,
         ..plain()
     };
-    for (samples, zoom, overflow) in [(1, 8.0, false), (4, 24.0, true)] {
+    // One sample, 2 x 2 with both shared and distinct texels, then 4 x 4 past the cap.
+    for (samples, zoom, overflow) in [(1, 8.0, false), (2, 8.0, false), (2, 24.0, false), (4, 24.0, true)] {
         // RF-PLANT-COST: room for one job a sample, up to the cap.
         let capacity = PIC.0 * PIC.1 * super::super::life::plant_job_room(samples) as u32;
         core.cap_plant_supersample(Some(samples));
         let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, zoom).view(PIC);
         core.set_split_plants(false);
         let single = rig.shot(&mut core, &view, look);
+        let unsplit = core.work_counts(&rig.gpu).expect("single-pass plant counts");
         core.set_split_plants(true);
         let split = rig.shot(&mut core, &view, look);
-        let jobs = core
-            .work_counts(&rig.gpu)
-            .expect("plant counts")
-            .plant_texels;
+        let counted = core.work_counts(&rig.gpu).expect("split plant counts");
+        let jobs = counted.plant_texels;
+        assert_eq!(
+            (counted.plant_pixels, counted.plant_samples, counted.plant_hidden, jobs, counted.plant_shown),
+            (unsplit.plant_pixels, unsplit.plant_samples, unsplit.plant_hidden, unsplit.plant_texels, unsplit.plant_shown),
+            "samples={samples}, zoom={zoom}: planning must count every pixel exactly once"
+        );
+        assert_eq!(counted.plant_jobs_listed, jobs);
+        assert_eq!(unsplit.plant_self_lit, jobs);
+        assert_eq!(counted.plant_self_lit > 0, overflow);
         assert!(jobs > 0, "fixture must show plant texels");
         assert_eq!(
             jobs > capacity,

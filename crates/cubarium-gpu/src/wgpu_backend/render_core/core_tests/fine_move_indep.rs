@@ -24,7 +24,7 @@ use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene, Prima
 
 /// The floor's top (`Scene::floor`).
 const G: f32 = 2.0;
-/// Bytes of one entry on the device (FINE-PLANTS: the entry carries a grown plant's words).
+/// Bytes of one logical entry after expanding compact cover references.
 const ENTRY: usize = crate::wgpu_backend::render_core::fine::ENTRY_BYTES as usize;
 
 /// A model of `cells` cells (three to a row along x, rows along z), `levels` levels from
@@ -70,7 +70,7 @@ fn draw(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: 
     let f = core.fine.as_ref().unwrap();
     // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
     let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
-    Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }
+    Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes(), pic }
 }
 
 /// `a` and `b` draw the same, with a message that says where they part.
@@ -425,26 +425,28 @@ fn the_frame_is_the_same_on_any_helpers_at_any_run_boundary() {
 fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
     let Some(mut rig) = rig() else { return };
     let cap = max_entries();
-    if cap > 40_000 {
-        eprintln!("skipped: the entries cap ({cap}) is raised past what this fixture is sized for");
-        return;
-    }
     assert!(!rig.r.params().wrap_z, "the fixture's copies assume a world that wraps along x alone");
     let scene = Scene::empty().floor();
     rig.load(&scene);
-    let one = model(1, 1.0, 1, [0.4, 0.9, 0.4]);
+    // Half a voxel is the coarse band. A one-voxel model would require
+    // the opt-in far band and never submit a candidate in this scene.
+    let one = model(1, 0.5, 1, [0.4, 0.9, 0.4]);
     let centre = one.centre;
     // About twice the cap in copies (three a brick).
     let n = (2 * cap).div_ceil(3);
+    // Keep the same footprint as the cap grows. Power-of-two spacing makes
+    // the coordinates exact even after the lap translation.
+    let side = (n.div_ceil(3) - 1).isqrt() + 1;
+    let step = 16.0 / side.next_power_of_two() as f32;
     let mut list = Vec::with_capacity(n);
     'fill: for y in 0..3 {
-        for zi in 0..64 {
-            for xi in 0..64 {
+        for zi in 0..side {
+            for xi in 0..side {
                 if list.len() == n {
                     break 'fill;
                 }
                 let k = list.len() as u64;
-                let pos = [12.0 + 0.25 * xi as f32, G + y as f32, 4.0 + 0.25 * zi as f32];
+                let pos = [12.0 + step * xi as f32, G + y as f32, 4.0 + step * zi as f32];
                 list.push(FineInstance { key: 10_000 + k, model: 0, place: FinePlace::Meadow { pos, layered: true, still: k % 3 == 0 } });
             }
         }
@@ -480,7 +482,7 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
         core.set_fine_instances(list.clone(), look(), None);
         draw(&rig, &mut core, &scene, &view, CoreLook::default());
         let d = draw(&rig, &mut core, &scene, &view, CoreLook::default());
-        if walk {
+        if walk && n >= 128 {
             assert!(cpu(&core).cover_walked as usize > n / 2, "{name}: the bricks take the cover walk");
         }
         assert_eq!(d.stats.candidates as usize, copies.len(), "{name}: the candidates are the bricks' three copies (the fixture's premise)");
@@ -494,7 +496,7 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
                 panic!("{name}: entry {e} stands at {:?}, no brick copy's place", at.map(f32::from_bits))
             };
             assert!(seen.insert(at), "{name}: entry {e} repeats a copy");
-            assert_eq!(f32::from_bits(word(3)), 1.0, "{name}: entry {e}'s level is the model's one level");
+            assert_eq!(f32::from_bits(word(3)), 0.5, "{name}: entry {e}'s level is the model's one level");
             assert_eq!(f32::from_bits(word(21)), f32::from(u8::from(still)), "{name}: entry {e} carries its own brick's still");
             assert_eq!(word(24) as i32, -1, "{name}: entry {e} follows no bones");
             farthest = farthest.max(dist);
@@ -510,9 +512,11 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
     rig.no_errors();
 }
 
-/// The entries the device's buffer holds, `count` of them.
-fn device_entries(rig: &Rig, core: &RenderCore, count: usize) -> Vec<u8> {
-    let bytes = (count.max(1) * ENTRY) as u64;
+/// Check every byte of the device ranges behind the frame's logical entries:
+/// the ordinary entries, the camera's references and the resident patches.
+fn check_device_entries(rig: &Rig, core: &RenderCore, what: &str) {
+    let ranges = core.fine.as_ref().unwrap().entries_on_device();
+    let bytes = ranges.iter().map(|r| r.2.len() as u64).sum::<u64>();
     let staging = rig.gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("move-indep entries readback"),
         size: bytes,
@@ -520,8 +524,21 @@ fn device_entries(rig: &Rig, core: &RenderCore, count: usize) -> Vec<u8> {
         mapped_at_creation: false,
     });
     let mut encoder = rig.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    encoder.copy_buffer_to_buffer(core.fine.as_ref().unwrap().entries_on_device(), 0, &staging, 0, bytes);
-    map_read(&rig.gpu, encoder, &staging, |b| b[..count * ENTRY].to_vec())
+    let mut at = 0;
+    for (buf, offset, expected) in ranges {
+        if !expected.is_empty() {
+            encoder.copy_buffer_to_buffer(buf, offset, &staging, at, expected.len() as u64);
+            at += expected.len() as u64;
+        }
+    }
+    map_read(&rig.gpu, encoder, &staging, |b| {
+        let mut from = 0;
+        for (i, (_, _, expected)) in ranges.iter().enumerate() {
+            let to = from + expected.len();
+            assert!(&b[from..to] == *expected, "{what}: range {i} on the device differs from the frame");
+            from = to;
+        }
+    });
 }
 
 /// **After each frame the device's entries are the frame's whole list, and that list is a
@@ -554,12 +571,17 @@ fn the_device_holds_a_whole_uploads_entries_after_every_partial_upload() {
         let d = draw(&rig, core, &scene, view, plain);
         let count = d.entries.len() / ENTRY;
         assert!(count > 0, "{what}: the fixture draws entries");
-        assert!(device_entries(&rig, core, count) == d.entries, "{what}: the device's entries are not the frame's");
+        assert_eq!(count, d.stats.entries as usize, "{what}: the logical list has every entry");
+        check_device_entries(&rig, core, what);
         same_as_fresh(&d, &fresh(&rig, &scene, &models, list, tile, view, plain), &format!("{what} against a fresh pass"));
         d
     };
     let first = check(&mut core, &list, &view, "the first frame");
-    check(&mut core, &list, &view, "the bricks settled");
+    let settled = check(&mut core, &list, &view, "the bricks settled");
+    let [(_, _, full), (_, _, refs), (_, _, levels)] = core.fine.as_ref().unwrap().entries_on_device();
+    assert!(full.is_empty(), "settled cover alone needs no full entry");
+    assert!(!levels.is_empty(), "the patches are resident");
+    assert_eq!(refs.len(), 32 + 16 * settled.stats.entries as usize, "frame header and one compact reference per copy");
     let mut last = first.entries.clone();
     let mut longest = last.len();
     let move_brick = |list: &mut Vec<FineInstance>, n: usize, dx: f32| {

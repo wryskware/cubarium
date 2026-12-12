@@ -141,7 +141,7 @@ pub(super) struct Feed {
     vine_source: Option<Arc<crate::voxel::vine_fine::live::Source>>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
-    fed_plants: Option<Vec<plants::PlantSlot>>,
+    fed_plants: Option<Arc<Vec<plants::PlantSlot>>>,
     /// COVER-WIRE: the cover looks' faces ([`super::Packer`]'s).
     cover_faces: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,
     style_overflow: u64,
@@ -1054,6 +1054,13 @@ fn chunk_bricks(meshes: &[([u32; 3], ChunkMesh)], (w, h, d): (u32, u32, u32)) ->
     out
 }
 
+/// Non-overlapping times within a packet's feed preparation.
+#[derive(Default)]
+pub(super) struct FeedTimes {
+    pub(super) fine_plants_ms: f64,
+    pub(super) meshes_ms: f64,
+}
+
 impl PackSide {
     pub(super) fn params(&self) -> VoxelParams {
         self.params
@@ -1122,22 +1129,26 @@ impl PackSide {
     /// RF-SWITCH 4b: on a fed side, also what reads this version's slots and grids: the
     /// fine bloomcrowns as instances, and the light shafts' snapshot when they want one
     /// (terrain, marks and carcasses: the plants are instances on the GPU).
-    pub(super) fn feed_meshes(&mut self, snap: &mut PackSnapshot, p: &mut Prepared, ctx: &PrepCtx) {
-        let (Some(enc), Some(lists)) = (self.encoder.as_deref(), p.lists.as_deref()) else { return };
+    pub(super) fn feed_meshes(&mut self, snap: &mut PackSnapshot, p: &mut Prepared, ctx: &PrepCtx) -> FeedTimes {
+        let mut times = FeedTimes::default();
+        let (Some(enc), Some(lists)) = (self.encoder.as_deref_mut(), p.lists.as_deref()) else { return times };
         let (view, _, _) = snap.scene_views();
         p.feed.vine_source = enc.vine_detail.source.clone();
-        if self.fed() {
-            // STEP3-ENCODE: the fine bloomcrowns as the encoder keeps them (by the stands each
-            // version moved), not a scan of every stand.
-            self.packer.fine_bloomcrowns.clear();
-            self.packer.fine_bloomcrowns.extend_from_slice(enc.fine_bloomcrowns());
-            p.feed.fine_bloomcrowns.clone_from(&self.packer.fine_bloomcrowns);
-            p.feed.fed_plants = Some(enc.fine_plants(&self.packer.fine_bloomcrowns));
+        if self.fed {
+            lap!("feed: before fine plants");
+            // The fed presenter reads only the ordered draws. The separate
+            // stand IDs belong to the encoder and the stamped fallback.
+            let started = Instant::now();
+            p.feed.fed_plants = Some(enc.published_plants());
+            times.fine_plants_ms = started.elapsed().as_secs_f64() * 1e3;
+            lap!("feed: fine plants");
             if ctx.sunvis_wants_world {
                 let (stands, animals) = enc.grids();
                 p.sunvis = Some(Snapshot::of(&view, stands, animals, None, self.params.drape_cords.on()));
             }
         }
+        lap!("feed: before meshes");
+        let started = Instant::now();
         match self.mesh.as_mut() {
             None => self.mesh = Some(enc.mesh_prep(&view, self.params.wrap_z)),
             Some(m) => p.meshes = enc.update_mesh(m, &view, lists),
@@ -1150,6 +1161,9 @@ impl PackSide {
             p.whole = Some(Box::new(m.whole()));
             p.meshes.clear();
         }
+        times.meshes_ms = started.elapsed().as_secs_f64() * 1e3;
+        lap!("feed: meshes");
+        times
     }
 
     /// RENDER-FEED: the frame clock the encoder last encoded at.
@@ -1603,6 +1617,11 @@ impl Packer {
     /// (moved), candle, figure and fine settings and models. No texels, grids, planes or plant
     /// tracker; this packer is dropped after.
     fn fed_holder(&mut self, p: &VoxelParams) -> Packer {
+        // The presenter already has the install's plants. The encoder supplies
+        // every subsequent list, so take_feed needn't clone and discard that one.
+        self.fed_plants = None;
+        self.fine_bloomcrowns.clear();
+        self.vine_source = None;
         let mut t = self.twin(p, true);
         t.effects = std::mem::take(&mut self.effects);
         t.figure_cells = std::mem::take(&mut self.figure_cells);
@@ -1698,11 +1717,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// ([`PackSide::feed_meshes`]). EDITOR-VANISH-FIX2: without them a fresh install drew a
     /// ripe bloomcrown as its far model until a version was packed, and a paused world never
     /// packs one.
-    pub(super) fn split_fed(&mut self, generation: u64, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) -> PackSide {
+    pub(super) fn split_fed(&mut self, generation: u64, mut encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) -> PackSide {
         self.packer.fine_bloomcrowns.clear();
         self.packer.vine_source = encoder.vine_detail.source.clone();
-        self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
-        self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
+        self.packer.fed_plants = Some(encoder.published_plants());
         let mut side = self.split_with(generation, true);
         side.set_encoder(encoder, now, mesh);
         side

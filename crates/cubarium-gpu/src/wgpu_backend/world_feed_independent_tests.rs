@@ -496,6 +496,108 @@ fn rf_world_scatter_spill_isolated() {
 }
 
 #[test]
+fn rf_world_partial_resync_keeps_neighbour_edits() {
+    let Some(gpu) = gpu() else { return };
+    let d = (3, 2, 1);
+    let marks = [0, 0, 0, 0, 0, PRESENT | 0x0023_4506];
+    let mut f = load(&gpu, d, false, &[terrain_word(1, 11, 12); 6], &marks);
+    let bins = LifeBins::build(&gpu, d, &[]).unwrap();
+    let vol = texture(&gpu, d, wgpu::TextureFormat::Rgba8Uint);
+    let roof = texture(&gpu, d, wgpu::TextureFormat::R8Uint);
+
+    // Edit both neighbours of the upcoming replacement, then draw this version.
+    let edits = LaneLists {
+        material: list([(3, 0)]),
+        water: list([(0, 81), (3, 83)]),
+        pore: list([(5, 95)]),
+    };
+    f.stage(&edits, &MarkList::default()).unwrap();
+    submit(&gpu, |e, up| {
+        f.record_apply(&gpu, e, up).unwrap();
+        f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        f.record_roof(&gpu, e, up, &roof, false).unwrap();
+    });
+
+    // Replace cells 1 and 2, overlap the latter with a pore slice, then open
+    // the roof at the last cell, exposing the mark that was under the solid.
+    let slices = [
+        WholeSlice::Terrain { first: 1, words: &[terrain_word(3, 21, 31), terrain_word(5, 22, 32)] },
+        WholeSlice::Byte { lane: Lane::Pore, first: 2, bytes: &[42, 43, 44] },
+        WholeSlice::Byte { lane: Lane::Material, first: 4, bytes: &[7, 0] },
+    ];
+    submit(&gpu, |e, up| {
+        f.upload_whole(&gpu, e, up, &slices).unwrap();
+        f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        f.record_roof(&gpu, e, up, &roof, false).unwrap();
+    });
+    let want = [
+        terrain_word(1, 81, 12), terrain_word(3, 21, 31), terrain_word(5, 22, 42),
+        terrain_word(0, 83, 43), terrain_word(7, 11, 44), terrain_word(0, 11, 95),
+    ];
+    assert_eq!(f.read_terrain(&gpu).unwrap(), want);
+    assert_eq!(f.read_marks(&gpu).unwrap(), marks);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &want, &marks, &[], false));
+    assert_eq!(f.read_roof(&gpu, &roof).unwrap(), [0, 1, 0, 0, 0, 0]);
+}
+
+#[test]
+fn rf_world_sparse_resync_recomposes_air_and_plant_cells() {
+    let Some(gpu) = gpu() else { return };
+    let d = (29, 13, 17);
+    let mut terrain = vec![0; n(d)];
+    let mut marks = vec![0; n(d)];
+    let old = at(d, 3, 3, 3) as u32;
+    let corner = at(d, 28, 12, 16) as u32;
+    let over = PRESENT | OVER | 0x0023_4506;
+    marks[old as usize] = over;
+    let life = [old, corner - 4, corner].map(|cell| LifeCell {
+        cell, priority: 1, slot: 1, life: 1, b: 93, leaving: false, order: 0,
+    });
+    let bins = LifeBins::build(&gpu, d, &life).unwrap();
+    let mut f = load(&gpu, d, false, &terrain, &marks);
+    let vol = texture(&gpu, d, wgpu::TextureFormat::Rgba8Uint);
+    let compose = |f: &mut WorldFeed, clear: bool| {
+        submit(&gpu, |e, up| {
+            if clear {
+                f.clear_marks(e, up).unwrap();
+            }
+            f.record_apply(&gpu, e, up).unwrap();
+            f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        });
+    };
+    compose(&mut f, false);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &terrain, &marks, &life, false));
+
+    // Grow past the buffer already bound by compose. Leave the first brick to
+    // the clear alone. The 152 new marks fit in one group, their writes need two.
+    let cells: Vec<_> = (0..n(d))
+        .filter(|&i| {
+            let (x, y, z) = xyz(d, i);
+            x % 4 == 0 && y % 4 == 0 && z % 4 == 0 && brick(d, i) != 0
+        })
+        .map(|i| i as u32)
+        .collect();
+    let install = MarkList {
+        words: cells.iter().map(|&i| PRESENT | (i << 8) | 5).collect(),
+        cells,
+    };
+    // Free a page, then reuse it at another local offset. The ordinary mark
+    // stays under one stem while the later mark covers the corner stem.
+    let remove = MarkList { cells: vec![8], words: vec![0] };
+    let replace = MarkList { cells: vec![9, corner], words: vec![PRESENT | 0x0007_8902, over] };
+    let wet = LaneLists { water: list([(9, 73)]), ..Default::default() };
+    let empty = LaneLists::default();
+    marks.fill(0);
+    for (lanes, edits) in [(&empty, &install), (&empty, &remove), (&wet, &replace)] {
+        f.stage(lanes, edits).unwrap();
+        apply_cpu(&mut terrain, &mut marks, lanes, edits);
+    }
+    compose(&mut f, true);
+    assert_eq!(f.read_marks(&gpu).unwrap(), marks);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &terrain, &marks, &life, false));
+}
+
+#[test]
 fn rf_world_compose_budget_retains_and_prioritizes() {
     let Some(gpu) = gpu() else { return };
     let d = (25, 9, 9);

@@ -162,7 +162,7 @@ fn timing(t: CoreTimes) -> [f64; COLUMNS.len()] {
     [t.primary, t.raster, t.shade, t.extra, t.extra_plan, t.extra_jobs,
      t.primary - t.raster - t.shade - t.extra, t.water, t.water_raster, t.water_build, t.water_extra,
      t.flag, t.refine, t.plants, t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade,
-     t.figures, t.particles, t.atmos, t.bloom, t.resolve, t.frame() + t.resolve]
+     t.figures, t.particles, t.atmos, t.bloom, t.resolve, t.frame()]
 }
 
 fn main() -> Result<()> {

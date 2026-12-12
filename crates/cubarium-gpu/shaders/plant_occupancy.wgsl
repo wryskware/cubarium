@@ -13,10 +13,8 @@ fn storeWord(i: u32, v: u32, handle: u32) {
     textureStore(atlas, vec2(i % w, i / w), vec4(v, handle, 0u, 0u));
 }
 
-// Whether a winner (its priority) keeps cell `xyz` against the mark lane there.
-fn kept(xyz: vec3<u32>, priority: u32) -> bool {
-    if (any(xyz >= dims.xyz)) { return true; }
-    let mark = marks[xyz.x + dims.x * (xyz.y + dims.y * xyz.z)];
+// Whether a winner (its priority) keeps its cell against this mark.
+fn kept(mark: u32, priority: u32) -> bool {
     let present = (mark & (1u << 24u)) != 0u;
     return !(present && ((mark & (1u << 25u)) != 0u || priority >= 3u || (priority == 2u && (mark & 7u) == 0u)));
 }
@@ -46,8 +44,8 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         let xyz = origin + local;
         var word = cells[c];
         if (all(xyz < dims.xyz)) {
-            if (!kept(xyz, (word >> 24u) & 7u)) { word = 0u; }
-            let mark = marks[xyz.x + dims.x * (xyz.y + dims.y * xyz.z)];
+            let mark = mark_at(xyz, dims.xy);
+            if (!kept(mark, (word >> 24u) & 7u)) { word = 0u; }
             if ((mark & (1u << 24u)) != 0u && (mark & (1u << 26u)) != 0u) { word |= 1u << 31u; }
         }
         // Two words: life(6), shade(8), role(3), leaving, slot low(12),

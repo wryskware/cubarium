@@ -983,11 +983,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.core_vines
     }
 
-    /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),
-    /// once.
-    pub(super) fn feed_times(&mut self) -> Option<feed_world::FeedTimes> {
-        let period = self.gpu.queue.get_timestamp_period();
-        self.feed_world.as_mut()?.take_times(period)
+    /// Completed GPU world submissions, each reported once.
+    pub(super) fn feed_times(&mut self) -> impl Iterator<Item = feed_world::FeedTimes> + '_ {
+        self.feed_world.iter_mut().flat_map(feed_world::FeedWorld::take_times)
     }
 
     /// RF-SWITCH 4b: whether the GPU world makes every plane the pack made (the volume, the
@@ -1332,8 +1330,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     fn feed_plants_of(&mut self, encoder: &encode::Encoder) {
         self.packer.fine_bloomcrowns.clear();
-        self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
-        self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
+        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(encoder.fine_bloomcrowns())));
     }
 
     fn feed_settle(&mut self) -> Result<()> {
@@ -1770,20 +1767,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // view (the cull off, or more laps than it lists) it draws every cell, the fine
         // plants' too: the fine pass then draws none.
         let culls = self.core.as_ref().is_some_and(|(c, _)| c.culls_life(view));
-        let plants: Vec<_> = match by_slot.and_then(|f| f.fine_plants.as_ref()) {
-            _ if by_slot.is_some() && !culls => Vec::new(),
-            Some(fed) => fed.iter().map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
-            None => self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default()
-                .into_iter()
-                .filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))
-                .filter_map(|mut s| {
-                    if let Some(f) = by_slot {
-                        s.plant = f.slot_of_stand(s.stand)?;
-                    }
-                    Some((s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 }))
-                })
-                .collect(),
-        };
         // FINE-PLANTS: the plants step and their models go up before their instances. Where
         // the fine pass draws no plants this view (the plant pass draws every cell), the
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
@@ -1796,9 +1779,24 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
         {
-            let species = &self.fine_plant_species;
-            let list: Vec<PlantSlot> = plants.iter().map(|(s, _)| *s).filter(|s| s.fine.is_some_and(|d| species.contains(&d.shape.species))).collect();
+            // Only the encoder supplies FineDraw (the stamped tracker's slots are all
+            // coarse). Borrow its list intact unless some draws or assets are missing.
+            let fed = by_slot.and_then(|f| f.fine_plants.clone()).unwrap_or_default();
+            let mut loaded = [false; cubarium_voxel_flora::Species::COUNT];
+            for sp in &self.fine_plant_species {
+                loaded[sp.index()] = true;
+            }
+            let draws = |s: &PlantSlot| s.fine.is_some_and(|d| loaded[d.shape.species.index()]);
+            let list = if fed.iter().all(draws) {
+                fed
+            } else {
+                Arc::new(fed.iter().copied().filter(draws).collect())
+            };
+            laps.plant_slots = list.len();
+            tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
+            fp.observe(&list, now);
+            tick(&mut laps.plant_step_ms);
             // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
             let p = self.renderer.params();
@@ -1807,16 +1805,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // coarse (one drawn fine hands back, eased). NEAREST-COPY: a stand drawn fine takes
             // one entry, its nearest copy's (its other copies are drawn by their coarse cells).
             let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
-            let fine = plant_fine_budget(&list, &near, &|id| fp.fine_now(id), &dist2, &|_| 1, PLANT_FINE_ENTRIES);
-            fp.step(&list, now, &|s, _| fine.contains(&s.stand));
+            let (selected, count) = plant_selection(&list, &near, &fp.fine_lookup(), &dist2, PLANT_FINE_ENTRIES, self.pose_pool.as_deref());
+            laps.plant_admitted = count;
+            tick(&mut laps.plant_budget_ms);
+            fp.step_observed(now, &selected);
+            tick(&mut laps.plant_step_ms);
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
                 for (slot, model) in fp.puts(whole_set) {
+                    laps.plant_puts += 1;
+                    laps.plant_put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
                     if !core.put_fine_model(&self.gpu, first + slot, model)? {
                         eprintln!("cubarium: a fine plant model found no room on the device");
                     }
                 }
             }
+            tick(&mut laps.plant_puts_ms);
             // FINE-PLANTS-2: a glowcap's candle, on the clock the coarse caps' emit gains take.
             let (candle, clock) = (self.packer.candle, self.clock_s);
             let glow = move |stand: u64, species: cubarium_voxel_flora::Species| match candle {
@@ -1824,8 +1828,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 _ => 1.0,
             };
             grown = fp.instances(first, self.fine_exponent, self.fine_turn, now, &glow);
+            laps.plant_instances = grown.len();
+            tick(&mut laps.plant_instances_ms);
+        } else {
+            tick(&mut laps.plant_filter_ms);
         }
-        tick(&mut laps.plants_ms);
+        laps.plants_ms = laps.plant_filter_ms + laps.plant_budget_ms + laps.plant_step_ms
+            + laps.plant_puts_ms + laps.plant_instances_ms;
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
@@ -2960,6 +2969,16 @@ pub struct FineLaps {
     pub instances_ms: f64,
     /// FINE-PLANTS: the plants' step, their models' puts and their instances.
     pub plants_ms: f64,
+    pub plant_filter_ms: f64,
+    pub plant_slots: usize,
+    pub plant_budget_ms: f64,
+    pub plant_admitted: usize,
+    pub plant_step_ms: f64,
+    pub plant_puts_ms: f64,
+    pub plant_puts: usize,
+    pub plant_put_bytes: usize,
+    pub plant_instances_ms: f64,
+    pub plant_instances: usize,
     pub cover_instances_ms: f64,
     pub set_ms: f64,
 }
@@ -3020,7 +3039,6 @@ fn stand_copies_in_view<'a>(
     let eye = [view.eye[0], view.eye[1], view.eye[2]];
     let r = s.top.max(1) as f32 + 4.0;
     cubarium_gpu::wgpu_backend::render_core::fine::plant_copy_band(anchor, eye, (w, d), wrap_z, hold)
-        .into_iter()
         .map(|(_, p)| p)
         .filter(move |p| cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]))
 }
@@ -3033,7 +3051,7 @@ fn stand_copies_in_view<'a>(
 pub(crate) const PLANT_FINE_ENTRIES: u32 = cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES / 4 * 3;
 
 /// PLANT-CAP: a stand drawn fine now ranks at this share of its distance for
-/// [`plant_fine_budget`], so a stand at the budget's edge does not go back and forth.
+/// [`keep_nearest`], so a stand at the budget's edge does not go back and forth.
 const PLANT_BUDGET_HOLD: f32 = 0.9;
 
 /// PLANT-CAP: each stand's squared distance from the eye of `view` to its nearest copy round
@@ -3050,13 +3068,30 @@ pub(crate) fn plant_distance(view: &cubarium_gpu::wgpu_backend::render_core::Cor
     }
 }
 
-/// PLANT-CAP: **the stands drawn fine this frame, nearest first, within `budget` entries.** Of
-/// the stands in `list` with a fine draw that `near` says are near (its second argument: drawn
-/// fine now, `fine_now`), each takes its copies in view (`copies`, at least one, each an entry
-/// of the fine pass); nearest first (`dist2`: its squared distance from the eye) they are kept
-/// while their copies fit `budget`, and from the first that does not fit on the rest stay
-/// coarse (one drawn fine hands back, eased, as one gone far does). A stand drawn fine now
-/// ranks at [`PLANT_BUDGET_HOLD`] of its distance, so one at the edge does not go back and forth.
+struct PlantRank {
+    distance: f32,
+    stand: u64,
+    copies: u32,
+    row: usize,
+}
+
+fn rank_plant(
+    (row, s): (usize, &PlantSlot),
+    near: &dyn Fn(&PlantSlot, bool) -> bool,
+    now: bool,
+    dist2: &dyn Fn(&PlantSlot) -> f32,
+    copies: &dyn Fn(&PlantSlot) -> u32,
+) -> Option<PlantRank> {
+    s.fine?;
+    near(s, now).then(|| {
+        let d2 = dist2(s);
+        let distance = if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 };
+        PlantRank { distance, stand: s.stand, copies: copies(s).max(1), row }
+    })
+}
+
+/// Test the same selection with arbitrary copy counts and stand IDs.
+#[cfg(test)]
 pub(crate) fn plant_fine_budget(
     list: &[PlantSlot],
     near: &dyn Fn(&PlantSlot, bool) -> bool,
@@ -3065,28 +3100,58 @@ pub(crate) fn plant_fine_budget(
     copies: &dyn Fn(&PlantSlot) -> u32,
     budget: u32,
 ) -> rustc_hash::FxHashSet<u64> {
-    let mut ranked: Vec<(f32, u64, u32)> = list
-        .iter()
-        .filter(|s| s.fine.is_some())
-        .filter_map(|s| {
-            let now = fine_now(s.stand);
-            near(s, now).then(|| {
-                let d2 = dist2(s);
-                (if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 }, s.stand, copies(s).max(1))
-            })
-        })
-        .collect();
-    ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut out = rustc_hash::FxHashSet::default();
-    let mut used = 0u32;
-    for (_, stand, n) in ranked {
-        if used + n > budget {
-            break;
-        }
-        used += n;
-        out.insert(stand);
+    let mut ranked: Vec<_> = list.iter().enumerate().filter_map(|row| rank_plant(row, near, fine_now(row.1.stand), dist2, copies)).collect();
+    keep_nearest(&mut ranked, budget);
+    ranked.into_iter().map(|r| r.stand).collect()
+}
+
+/// Only distance and visibility are parallel. Return one flag per input row so
+/// uploads, changes, offscreen births and handovers run in their usual order.
+pub(crate) fn plant_selection(
+    list: &[PlantSlot],
+    near: &(dyn Fn(&PlantSlot, bool) -> bool + Sync),
+    fine_now: &(dyn Fn(usize) -> bool + Sync),
+    dist2: &(dyn Fn(&PlantSlot) -> f32 + Sync),
+    budget: u32,
+    pool: Option<&rayon::ThreadPool>,
+) -> (Vec<bool>, usize) {
+    let rank = |(row, s)| rank_plant((row, s), near, fine_now(row), dist2, &|_| 1);
+    let mut ranked = if let Some(pool) = pool.filter(|_| list.len() >= 4096) {
+        use rayon::prelude::*;
+        pool.install(|| list.par_iter().enumerate().with_min_len(1024).filter_map(rank).collect())
+    } else {
+        list.iter().enumerate().filter_map(rank).collect()
+    };
+    keep_nearest(&mut ranked, budget);
+    let mut selected = vec![false; list.len()];
+    for r in &ranked {
+        selected[r.row] = true;
     }
-    out
+    (selected, ranked.len())
+}
+
+/// The nearest stands that fit the budget. An existing fine stand ranks at
+/// PLANT_BUDGET_HOLD of its distance to keep the edge stable.
+fn keep_nearest(ranked: &mut Vec<PlantRank>, budget: u32) {
+    let order = |a: &PlantRank, b: &PlantRank| a.distance.total_cmp(&b.distance).then(a.stand.cmp(&b.stand));
+    // One copy per stand in the presenter. Membership alone matters, so partition
+    // at the cutoff only if the near stands overflow. Unequal costs need rank order.
+    if ranked.iter().all(|r| r.copies == 1) {
+        let keep = budget as usize;
+        if ranked.len() > keep {
+            ranked.select_nth_unstable_by(keep, order);
+            ranked.truncate(keep);
+        }
+    } else {
+        ranked.sort_unstable_by(order);
+        let mut left = budget;
+        let n = ranked.iter().take_while(|r| {
+            let Some(rem) = left.checked_sub(r.copies) else { return false };
+            left = rem;
+            true
+        }).count();
+        ranked.truncate(n);
+    }
 }
 
 /// FINE-PLANTS, for captures: a fed world driven on the calling thread
@@ -3326,7 +3391,7 @@ struct Packer {
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
     /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
-    fed_plants: Option<Vec<PlantSlot>>,
+    fed_plants: Option<Arc<Vec<PlantSlot>>>,
     /// COVER-WIRE: the covered faces the cover looks draw, as of the last pack (`None`: the
     /// switch is off), for the presenter's [`crate::voxel::cover_feed::CoverBuilder`].
     cover_faces: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,

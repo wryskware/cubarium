@@ -47,6 +47,7 @@ use super::fruit::{FruitDraw, dress_fine};
 use super::model::{self, ModelCell, Tag};
 use super::stand::{self, ModelKey};
 use crate::present::srgb_linear;
+use crate::sink::gpu::voxel::PlantSlot;
 
 /// The neighbour across each face, in `figure.wgsl`'s face order (`fine::Grid::faces`).
 const FACE_NEIGHBOURS: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
@@ -849,6 +850,8 @@ struct Track {
     /// and is let go once the hand-over is done.
     stuck: Option<Option<Drawn>>,
     place: crate::sink::gpu::voxel::PlantSlot,
+    /// The last picture that included this stand, even if handing back.
+    seen: u64,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
 }
@@ -881,7 +884,7 @@ impl Track {
     fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
         let mut all = [NO_LINK; STATES];
         all[..links.len()].copy_from_slice(links);
-        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, hand }
+        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, seen: 0, hand }
     }
 
     fn chain(&self) -> &[Link] {
@@ -895,6 +898,9 @@ impl Track {
 
     /// The model its chain draws, with `extra` joined at its end (`None`: nothing to draw).
     fn key_with(&self, extra: Option<Option<Drawn>>) -> Option<(Key, [u8; STATES])> {
+        if self.n == 1 && extra.is_none() {
+            return self.links[0].drawn.map(|d| (Key::One(d.req), [0; STATES]));
+        }
         let mut reqs: [Option<Req>; STATES] = [None; STATES];
         let mut n = 0;
         for l in self.chain().iter().map(|l| l.drawn).chain(extra) {
@@ -987,6 +993,16 @@ pub struct Stats {
 
 type Builder = Arc<dyn Fn(&Key) -> Result<Built> + Send + Sync>;
 
+/// One small record per published plant, in list order. A model waiting to
+/// build keeps its birth clock even off camera. A plant handing back still
+/// has a track, but no longer gets the near test's hysteresis.
+#[derive(Clone, Copy)]
+enum Sighting {
+    Coarse,
+    Born(f64),
+    Tracked { fine: bool },
+}
+
 /// **The fine plants**: their models (built off the frame, kept by key, each in use in one of
 /// the pass's plant slots) and each stand's change over time.
 pub struct FinePlants {
@@ -1001,7 +1017,13 @@ pub struct FinePlants {
     /// device by putting nothing there).
     emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
-    known: FxHashSet<u64>,
+    list: Arc<Vec<PlantSlot>>,
+    known: Vec<Sighting>,
+    /// How many stands currently draw each chain, including those handing back.
+    users: FxHashMap<Key, usize>,
+    /// The first candidate slot still to try this frame. Slots only fill during a step.
+    next_free: usize,
+    next_idle: usize,
     first: bool,
     frame: u64,
     cache_bytes: usize,
@@ -1016,9 +1038,6 @@ pub struct FinePlants {
     put_any: bool,
     /// FINE-PLANTS-2: seconds the first list may build on every core before it is drawn.
     first_build_s: f64,
-    /// FINE-PLANTS-2: when each stand born after the first list was first seen (its growth
-    /// runs from then, whenever its model lands).
-    born_at: FxHashMap<u64, f64>,
     first_built: usize,
     first_build_ms: f64,
     /// GLOW-HAZE: each species' glow strength in the bloom ([`glow_haze_of`]; 1 unlisted).
@@ -1046,7 +1065,11 @@ impl FinePlants {
             owed: Vec::new(),
             emptied: Vec::new(),
             stands: FxHashMap::default(),
-            known: FxHashSet::default(),
+            list: Arc::default(),
+            known: Vec::new(),
+            users: FxHashMap::default(),
+            next_free: 0,
+            next_idle: 0,
             first: true,
             frame: 0,
             cache_bytes: cache_mb << 20,
@@ -1057,7 +1080,6 @@ impl FinePlants {
             put_count: 0,
             put_any: false,
             first_build_s: 0.0,
-            born_at: FxHashMap::default(),
             first_built: 0,
             first_build_ms: 0.0,
             haze: FxHashMap::default(),
@@ -1104,6 +1126,65 @@ impl FinePlants {
     /// there; not one handing back), as [`Self::step`]'s `near` is told.
     pub fn fine_now(&self, stand: u64) -> bool {
         self.stands.get(&stand).is_some_and(|t| t.hand.to >= 1.0)
+    }
+
+    /// Match a new publication to the last picture actually stepped, even if
+    /// intermediate packets were skipped. The encoder normally lists plants
+    /// in site order. Compare roots only to find matching runs. Stand IDs
+    /// alone carry history across moves, shared roots and recycled slots.
+    pub(crate) fn observe(&mut self, list: &Arc<Vec<PlantSlot>>, now: f64) {
+        if Arc::ptr_eq(list, &self.list) {
+            return;
+        }
+        if self.list.is_empty() || list.is_empty() {
+            self.known = list.iter().map(|s| self.first_sighting(s, now)).collect();
+        } else {
+            let mut next = Vec::with_capacity(list.len());
+            let mut moved = FxHashMap::default();
+            let mut unmatched = Vec::new();
+            let mut old = self.list.iter().zip(&self.known).filter(|(s, _)| s.fine.is_some()).peekable();
+            for (row, s) in list.iter().enumerate() {
+                if s.fine.is_none() {
+                    next.push(Sighting::Coarse);
+                    continue;
+                }
+                while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
+                    moved.insert(prev.stand, *seen);
+                }
+                if let Some((_, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
+                    next.push(*seen);
+                } else {
+                    unmatched.push(row);
+                    next.push(Sighting::Coarse);
+                }
+            }
+            if !unmatched.is_empty() {
+                moved.extend(old.map(|(s, &seen)| (s.stand, seen)));
+                for row in unmatched {
+                    let s = &list[row];
+                    next[row] = moved.get(&s.stand).copied().unwrap_or_else(|| self.first_sighting(s, now));
+                }
+            }
+            self.known = next;
+        }
+        self.list = Arc::clone(list);
+    }
+
+    fn first_sighting(&self, s: &PlantSlot, now: f64) -> Sighting {
+        if self.first || s.fine.is_none() {
+            Sighting::Coarse
+        } else if let Some(t) = self.stands.get(&s.stand) {
+            // Back before its disappearance finished playing.
+            Sighting::Tracked { fine: t.hand.to >= 1.0 }
+        } else {
+            Sighting::Born(now)
+        }
+    }
+
+    /// The presenter's helpers read hysteresis in the same order as the list.
+    pub(crate) fn fine_lookup(&self) -> impl Fn(usize) -> bool + Sync + '_ {
+        let known = &self.known;
+        move |row| matches!(known[row], Sighting::Tracked { fine: true })
     }
 
     pub fn slot_count(&self) -> usize {
@@ -1201,16 +1282,25 @@ impl FinePlants {
                 }
             }
         }
-        let free = self.slots.iter().position(Option::is_none).or_else(|| {
-            let mut best: Option<(u64, usize)> = None;
-            for (i, k) in self.slots.iter().enumerate() {
-                let used = k.and_then(|k| self.models.get(&k)).map_or(0, |e| e.used);
-                if used < frame && best.is_none_or(|b| used < b.0) {
-                    best = Some((used, i));
+        // let_go emptied every unused slot last frame, so the remaining idle
+        // slots have identical age. Keep the same first-empty, then first-idle order.
+        let free = loop {
+            if self.next_free < self.slots.len() {
+                let i = self.next_free;
+                self.next_free += 1;
+                if self.slots[i].is_none() {
+                    break i;
                 }
+            } else if self.next_idle < self.slots.len() {
+                let i = self.next_idle;
+                self.next_idle += 1;
+                if self.slots[i].as_ref().and_then(|k| self.models.get(k)).is_none_or(|e| e.used < frame) {
+                    break i;
+                }
+            } else {
+                return None;
             }
-            best.map(|b| b.1)
-        })?;
+        };
         self.put_in(free, key);
         Some(free)
     }
@@ -1242,17 +1332,35 @@ impl FinePlants {
     /// stand draws that one (within the frame's put budget). So a stand never waits on a full
     /// set of slots for its own next change (a stand gone shrinks out in the slot it held).
     fn own_slot(&mut self, t: &Track, key: Key) -> Option<usize> {
-        let cur = t.key()?;
-        if cur == key || self.stands.iter().any(|(&id, o)| id != t.place.stand && o.key() == Some(cur)) {
-            return None;
-        }
-        let s = self.models.get(&cur)?.slot?;
         let State::Ready(b) = &self.models.get(&key)?.state else { return None };
         if !self.put_any && self.put_count > 0 && b.put_bytes() > self.put_left {
             return None;
         }
+        let cur = t.key()?;
+        if cur == key || self.users.get(&cur) != Some(&1) {
+            return None;
+        }
+        let s = self.models.get(&cur)?.slot?;
         self.put_in(s, key);
         Some(s)
+    }
+
+    /// Transfer a stand's claim when it joins, leaves or changes shape. A change
+    /// of look often keeps exactly the same model.
+    fn transfer(&mut self, before: Option<Key>, after: Option<Key>) {
+        if before == after {
+            return;
+        }
+        if let Some(key) = before {
+            let count = self.users.get_mut(&key).expect("a stand holds this model");
+            *count -= 1;
+            if *count == 0 {
+                self.users.remove(&key);
+            }
+        }
+        if let Some(key) = after {
+            *self.users.entry(key).or_default() += 1;
+        }
     }
 
     /// **One frame's step**: `list` the fine stands this frame (each with what it draws), `now`
@@ -1267,113 +1375,110 @@ impl FinePlants {
     /// on, which is fine at once), one that goes far hands back and is let go; a far stand has
     /// no model, slot or instance.
     pub fn step(&mut self, list: &[crate::sink::gpu::voxel::PlantSlot], now: f64, near: &dyn Fn(&crate::sink::gpu::voxel::PlantSlot, bool) -> bool) {
+        let nears: Vec<_> = list.iter().map(|s| s.fine.is_some() && near(s, self.fine_now(s.stand))).collect();
+        self.step_selected(list, now, &nears);
+    }
+
+    pub(crate) fn step_selected(&mut self, list: &[PlantSlot], now: f64, nears: &[bool]) {
+        self.observe(&Arc::new(list.to_vec()), now);
+        self.step_observed(now, nears);
+    }
+
+    /// Step the observed list in admission order. Only selected plants and
+    /// active tracks need to visit the model table.
+    pub(crate) fn step_observed(&mut self, now: f64, nears: &[bool]) {
+        let list = Arc::clone(&self.list);
+        debug_assert_eq!(list.len(), nears.len());
         self.frame += 1;
         self.poll();
         let hand_s = self.timing.hand_s;
-        let nears: Vec<bool> = list
-            .iter()
-            .map(|s| s.fine.is_some() && near(s, self.stands.get(&s.stand).is_some_and(|t| t.hand.to >= 1.0)))
-            .collect();
-        // The first list's models built before it is drawn, and all of them slotted at once.
         self.put_any = self.first && !list.is_empty();
         if self.put_any {
-            let near_list: Vec<_> = list.iter().zip(&nears).filter(|x| *x.1).map(|x| *x.0).collect();
+            let near_list: Vec<_> = list.iter().zip(nears).filter(|x| *x.1).map(|x| *x.0).collect();
             self.build_first(&near_list);
         }
         let mut waiting = 0;
         let mut arriving = 0;
         self.put_left = self.put_budget;
         self.put_count = 0;
+        self.next_free = 0;
+        self.next_idle = 0;
         self.stats.put_bytes = 0;
         let landed = self.timing.landed();
-        let mut here: FxHashSet<u64> = FxHashSet::default();
-        // The models drawn now first, so no slot a stand still draws is taken below.
-        let keys: Vec<Key> = self.stands.values().filter_map(Track::key).collect();
-        for k in keys {
-            let _ = self.want(k);
+
+        // Every live chain keeps its model until its replacement has a slot.
+        // Protect each shared slot once before admission can reuse an idle one.
+        let mut stands = std::mem::take(&mut self.stands);
+        for key in self.users.keys() {
+            let model = self.models.get_mut(key).expect("live plant model");
+            debug_assert!(model.slot.is_some());
+            model.used = self.frame;
         }
-        for (s, &is_near) in list.iter().zip(&nears) {
-            let Some(d) = s.fine else { continue };
-            here.insert(s.stand);
-            let target = Drawn::of(&d);
-            // FINE-PLANTS-2: a stand born after the first list grows in from when it was first
-            // seen (as its coarse cells do), whenever its model lands; one whose growth is over
-            // by then shows its own model.
-            if !self.first && !self.known.contains(&s.stand) {
-                self.born_at.entry(s.stand).or_insert(now);
-            }
-            if !is_near {
-                // Far: a stand drawn fine hands back to its coarse cells, then is let go.
-                if let Some(mut t) = self.stands.get(&s.stand).copied() {
-                    t.place = *s;
-                    t.hand = t.hand.toward(0.0, now, hand_s);
-                    self.advance(&mut t, Some(target), now);
-                    if t.handed_back(now, hand_s) {
-                        self.stands.remove(&s.stand);
-                    } else {
-                        self.stands.insert(s.stand, t);
-                    }
-                }
+        for (row, &is_near) in nears.iter().enumerate() {
+            let seen = self.known[row];
+            if !is_near && !matches!(seen, Sighting::Tracked { .. }) {
                 continue;
             }
-            match self.stands.get(&s.stand).copied() {
-                None => {
-                    let born = self.born_at.get(&s.stand).copied().filter(|&t0| now - t0 < landed);
-                    // The first list's stands are fine from their first frame; any later one
-                    // hands over from its coarse cells.
-                    let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
-                    let t = match born {
-                        Some(t0) => Track::new(&[NO_LINK, Link { drawn: Some(target), t0 }], *s, hand),
-                        None => Track::new(&[Link { drawn: Some(target), t0: f64::NEG_INFINITY }], *s, hand),
-                    };
-                    if t.key().is_some_and(|k| self.want(k).is_some()) {
-                        self.stands.insert(s.stand, t);
-                        self.born_at.remove(&s.stand);
-                    } else {
-                        waiting += 1;
-                        if t.key().is_some_and(|k| self.on_its_way(&k)) {
-                            arriving += 1;
-                        }
-                    }
+            let s = &list[row];
+            let Some(d) = s.fine else { continue };
+            if let Some(t) = stands.get_mut(&s.stand) {
+                t.seen = self.frame;
+                t.place = *s;
+                if !is_near {
+                    t.hand = t.hand.toward(0.0, now, hand_s);
                 }
-                Some(mut t) => {
-                    t.place = *s;
-                    self.advance(&mut t, Some(target), now);
-                    // FINE-PLANTS-8: a stand whose wanted model cannot be built hands back to
-                    // its coarse cells (which draw its new step) and is let go; it is drawn fine
-                    // again once a model it wants builds.
+                self.advance(t, Some(Drawn::of(&d)), now);
+                if is_near {
+                    // A model that failed to build hands back to the coarse cells.
                     let to = if t.stuck.is_some() { 0.0 } else { 1.0 };
                     t.hand = t.hand.toward(to, now, hand_s);
-                    if t.handed_back(now, hand_s) {
-                        self.stands.remove(&s.stand);
-                    } else {
-                        self.stands.insert(s.stand, t);
+                }
+                if t.handed_back(now, hand_s) {
+                    self.transfer(t.key(), None);
+                    stands.remove(&s.stand);
+                    self.known[row] = Sighting::Coarse;
+                } else {
+                    self.known[row] = Sighting::Tracked { fine: t.hand.to >= 1.0 };
+                }
+            } else if is_near {
+                let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
+                let target = Some(Drawn::of(&d));
+                let mut t = match seen {
+                    Sighting::Born(t0) if now - t0 < landed => Track::new(&[NO_LINK, Link { drawn: target, t0 }], *s, hand),
+                    _ => Track::new(&[Link { drawn: target, t0: f64::NEG_INFINITY }], *s, hand),
+                };
+                let key = t.key().expect("a new stand has its target");
+                if self.want(key).is_some() {
+                    self.transfer(None, Some(key));
+                    t.seen = self.frame;
+                    stands.insert(s.stand, t);
+                    self.known[row] = Sighting::Tracked { fine: true };
+                } else {
+                    waiting += 1;
+                    if self.on_its_way(&key) {
+                        arriving += 1;
                     }
                 }
             }
         }
-        self.known.extend(here.iter().copied());
-        if self.first {
-            self.first = list.is_empty();
-        }
-        self.born_at.retain(|id, _| here.contains(id));
-        // The stands gone: each shrinks out, then is dropped. FINE-PLANTS-8: one whose leaving
-        // model cannot be built or slotted fades out (hands back to its coarse cells, which are
-        // gone) and is dropped, so a gone stand always leaves within a hand-over or a change.
-        let gone: Vec<u64> = self.stands.keys().copied().filter(|id| !here.contains(id)).collect();
-        for id in gone {
-            let mut t = self.stands[&id];
-            self.advance(&mut t, None, now);
+        self.first &= list.is_empty();
+        // A stand gone shrinks out. If that model failed or lacked a slot it
+        // hands back instead, so it still leaves within the fade.
+        stands.retain(|_, t| {
+            if t.seen == self.frame {
+                return true;
+            }
+            self.advance(t, None, now);
             if t.stuck.is_some() {
                 t.hand = t.hand.toward(0.0, now, hand_s);
             }
-            if !t.spent(now, landed) && !t.handed_back(now, hand_s) {
-                self.stands.insert(id, t);
-            } else {
-                self.stands.remove(&id);
-                self.known.remove(&id);
+            if t.spent(now, landed) || t.handed_back(now, hand_s) {
+                self.transfer(t.key(), None);
+                return false;
             }
-        }
+            true
+        });
+        self.stands = stands;
         self.let_go();
         self.trim();
         let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
@@ -1435,23 +1540,39 @@ impl FinePlants {
     /// [`Track::stuck`]: the stand hands back to its coarse cells rather than show a stale step.
     fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) {
         let landed = self.timing.landed();
-        t.expire(now, landed);
-        if t.stuck != Some(want) {
-            t.stuck = None;
-        }
-        if t.last() == want {
+        let unchanged = t.last() == want;
+        if unchanged {
             t.pending = None;
             t.asked = None;
             t.stuck = None;
+            if t.n == 1 || now - t.links[1].t0 < landed {
+                return;
+            }
+        }
+        // Expiring a link can change the model as surely as joining one.
+        // Until the shorter model is ready, the old chain still draws the
+        // right picture: the finished state's contribution has reached zero.
+        // If another change is due, request the combined result directly.
+        let mut next = *t;
+        next.expire(now, landed);
+        if unchanged {
+            let key = next.key();
+            if key.is_none_or(|k| self.want(k).or_else(|| self.own_slot(t, k)).is_some()) {
+                self.transfer(t.key(), key);
+                *t = next;
+            }
             return;
+        }
+        if t.stuck != Some(want) {
+            t.stuck = None;
         }
         t.pending = Some(want);
-        let room = STATES - t.n;
+        let room = STATES - next.n;
         let gap = landed / (STATES - 1) as f64;
-        if room == 0 || (room == 1 && now - t.links[t.n - 1].t0 < gap) {
+        if room == 0 || (room == 1 && now - next.links[next.n - 1].t0 < gap) {
             return;
         }
-        let Some((newest, _)) = t.key_with(Some(want)) else { return };
+        let Some((newest, _)) = next.key_with(Some(want)) else { return };
         if self.built(&newest).is_none()
             && let Some((k, _)) = t.asked
         {
@@ -1464,7 +1585,10 @@ impl FinePlants {
             t.asked = None;
         }
         if self.want(newest).or_else(|| self.own_slot(t, newest)).is_some() {
-            t.join(want, now);
+            self.transfer(t.key(), Some(newest));
+            next.pending = None;
+            next.join(want, now);
+            *t = next;
             return;
         }
         match self.built(&newest) {
@@ -1557,7 +1681,10 @@ impl FinePlants {
     /// fades in over `[light] colour_fade_s` from its start over the mix of the ones before it.
     pub fn instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: &dyn Fn(u64, Species) -> f32) -> Vec<FineInstance> {
         let mut out: Vec<FineInstance> = Vec::with_capacity(self.stands.len());
-        for (&id, t) in &self.stands {
+        // Sort references, not whole instances with their four morph states.
+        let mut order: Vec<_> = self.stands.iter().collect();
+        order.sort_by_key(|(id, _)| (1 << 63) | **id);
+        for (&id, t) in order {
             let Some((key, ms)) = t.key_with(None) else { continue };
             let Some(e) = self.models.get(&key) else { continue };
             let (State::Ready(b), Some(slot)) = (&e.state, e.slot) else { continue };
@@ -1608,7 +1735,6 @@ impl FinePlants {
                 },
             });
         }
-        out.sort_by_key(|i| i.key);
         out
     }
 }
@@ -1625,6 +1751,8 @@ mod indep_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod track_publications;
 
     fn cells(list: &[([i32; 3], Tag)]) -> Cells {
         let cells: Vec<ModelCell> = list.iter().map(|&(offset, tag)| ModelCell { offset, material: model::named_index("p2"), tag }).collect();
@@ -1868,6 +1996,106 @@ mod tests {
         assert_eq!(changing, 2, "stand 2 still growing in, stand 1 changing");
         p.step(&[slot(1, draw(1)), slot(2, draw(0))], 4.5, &|_, _| true);
         assert_eq!(p.stats.changing, 0, "both landed");
+        assert_eq!(since(&p, 4.5), [(1, 1.0e6), (2, 1.0e6)]);
+    }
+
+    #[test]
+    fn a_settled_plant_keeps_drawing_while_its_smaller_model_is_still_building() {
+        let mut p = plants(1);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        let plant = [slot(1, draw(1))];
+        p.step(&plant, 1.0, &|_, _| true);
+        let _ = p.puts(false);
+        let settled = Key::One(Req::of(&draw(1)));
+        p.models.insert(settled, Entry { state: State::Pending, slot: None, used: 0 });
+        p.step(&plant, 3.0, &|_, _| true);
+        assert_eq!(since(&p, 3.0), [(1, 2.0)], "the last state is at full weight");
+        assert!(p.puts(false).is_empty(), "the live slot stays intact");
+
+        let built = (p.builder)(&settled);
+        p.landed(settled, built);
+        p.step(&plant, 3.1, &|_, _| true);
+        assert_eq!(since(&p, 3.1), [(1, 1.0e6)]);
+        assert_eq!(p.puts(false).len(), 1, "the replacement takes the same slot");
+    }
+
+    #[test]
+    fn a_shared_slot_is_not_replaced_until_its_other_stand_has_handed_back() {
+        let mut p = plants(1);
+        p.step_selected(&[slot(1, draw(0)), slot(2, draw(0))], 0.0, &[true, true]);
+        assert_eq!(p.puts(false).len(), 1);
+        // The first stand starts handing back before the second asks to grow.
+        let list = [slot(1, draw(0)), slot(2, draw(1))];
+        p.step_selected(&list, 1.0, &[false, true]);
+        assert!(p.puts(false).is_empty());
+        assert_eq!(since(&p, 1.2), [(1, 1.0e6), (2, 1.0e6)]);
+        // The hand-back has finished. Stand 2 alone now owns the only slot.
+        p.step_selected(&list, 1.5, &[false, true]);
+        assert_eq!(p.puts(false).len(), 1);
+        assert_eq!(since(&p, 1.75), [(2, 0.25)]);
+    }
+
+    #[test]
+    fn offscreen_churn_keeps_only_the_living_plants() {
+        let mut p = plants(1);
+        for i in 1..=64 {
+            let rows = [slot(i * 2, draw(0)), slot(1, draw(0)), slot(i * 2 + 1, draw(0))];
+            p.step_selected(&rows, i as f64, &[false; 3]);
+        }
+        assert_eq!(p.known.len(), 3);
+        assert_eq!(p.stats.drawn, 0);
+        p.step_selected(&[], 65.0, &[]);
+        assert_eq!(p.known.len(), 0);
+    }
+
+    #[test]
+    fn moved_plants_keep_their_clocks_and_hysteresis_across_skipped_publications() {
+        let mut p = plants(8);
+        let at = |stand, x| PlantSlot { root: [x, 1, 0], ..slot(stand, draw(0)) };
+        p.step_selected(&[at(10, 0), at(20, 1)], 0.0, &[true, false]);
+        p.step_selected(&[at(10, 0), at(20, 1), at(30, 2)], 1.0, &[true, false, false]);
+
+        // One packet later a transplant crosses the others, one stand is
+        // gone and a new one has taken its place. All share a fixture slot.
+        let rows = Arc::new(vec![at(30, 0), at(40, 1), at(10, 2)]);
+        p.observe(&rows, 1.5);
+        assert_eq!([0, 1, 2].map(p.fine_lookup()), [false, false, true]);
+        p.step_observed(1.5, &[true, true, false]);
+        assert_eq!(since(&p, 1.75), [(10, 1.0e6), (30, 0.75), (40, 0.25)]);
+
+        // The camera turns back while the very same packet is still current.
+        p.observe(&rows, 1.75);
+        assert_eq!([0, 1, 2].map(p.fine_lookup()), [true, true, false]);
+        p.step_observed(1.75, &[true; 3]);
+        assert!(p.fine_now(10));
+        assert_eq!(since(&p, 2.0), [(10, 1.0e6), (30, 1.0), (40, 0.5)]);
+    }
+
+    #[test]
+    fn an_offscreen_birth_keeps_its_clock_and_an_unchanged_stand_takes_its_new_slot() {
+        let mut p = plants(8);
+        p.step_selected(&[slot(1, draw(0))], 0.0, &[true]);
+        let mut list = [slot(1, draw(0)), slot(2, draw(0))];
+        p.step_selected(&list, 1.0, &[true, false]);
+        list[0].plant = 19;
+        p.step_selected(&list, 1.5, &[true, true]);
+        assert_eq!(since(&p, 1.75), [(1, 1.0e6), (2, 0.75)]);
+        let instances = p.instances(0, 2.0, false, 1.75, &|_, _| 1.0);
+        assert!(matches!(instances[0].place, FinePlace::Grown { plant: Some(19), .. }));
+    }
+
+    #[test]
+    fn parallel_plant_selection_keeps_the_held_stand_then_breaks_distance_ties_by_id() {
+        use crate::sink::gpu::voxel::plant_selection;
+        let list: Vec<_> = (1..=4096).rev().map(|id| slot(id, draw(1))).collect();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        for helpers in [None, Some(&pool)] {
+            let (flags, count) = plant_selection(&list, &|s, _| s.stand != 1, &|row| list[row].stand == 4096,
+                &|s| if s.stand == 4096 { 110.0 } else { 100.0 }, 3, helpers);
+            assert_eq!(count, 3);
+            let kept: Vec<_> = list.iter().zip(flags).filter_map(|(s, yes)| yes.then_some(s.stand)).collect();
+            assert_eq!(kept, [4096, 3, 2]);
+        }
     }
 
     /// FINE-PLANTS-3: a slot no stand draws gives its room back (an empty model is put there).

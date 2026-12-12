@@ -669,6 +669,59 @@ fn fine_plants_indep_a_stand_gone_while_every_slot_is_taken_still_shrinks_out() 
     assert!(handover(&p, 3, end + 0.2).is_some(), "a later stand is drawn fine in the slot the gone one left");
 }
 
+/// Three stands share the only model. One dies while a second goes out of
+/// view, then turns back partway. Both still need the old model as they fade.
+#[test]
+fn fine_growth_indep_a_returning_stand_keeps_its_share_until_the_last_owner_can_grow() {
+    let mut p = FinePlants::with_builder(column_builder(), 1, 0, 1, Timing { hand_s: 0.5, ..timing() });
+    let rows = [slot(1, draw(0)), slot(2, draw(0)), slot(3, draw(0))];
+    p.step_selected(&rows, 0., &[true; 3]);
+    assert_eq!(p.puts(false)[0].1.name, "0");
+    let living = [rows[1], slot(3, draw(1))];
+    for (now, near, shares) in [
+        (1., false, vec![(1, 1.), (2, 1.), (3, 1.)]),
+        (1.25, true, vec![(1, 0.5), (2, 0.5), (3, 1.)]),
+        (1.5, true, vec![(2, 0.75), (3, 1.)]),
+        (1.75, false, vec![(2, 1.), (3, 1.)]),
+    ] {
+        p.step_selected(&living, now, &[near, true]);
+        assert!(p.puts(false).is_empty(), "a shared model was replaced at {now}");
+        let drawn = p.instances(0, 2., false, now, &|_, _| 1.);
+        let got: Vec<_> = drawn.iter().map(|i| (stand_of(i), morph_of(i).handover)).collect();
+        assert_eq!(got, shares, "at {now}");
+    }
+
+    p.step_selected(&living, 2.25, &[false, true]);
+    let puts = p.puts(false);
+    assert_eq!(puts.len(), 1);
+    assert_eq!(puts[0].1.name, "0,1");
+    let drawn = p.instances(0, 2., false, 2.5, &|_, _| 1.);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!((stand_of(&drawn[0]), morph_of(&drawn[0]).newest().since), (3, 0.25));
+}
+
+/// Two changes a second apart with two-second fades. At t=3 the second
+/// change is halfway through, even though the first has just finished.
+#[test]
+fn fine_growth_indep_finishing_one_change_keeps_the_next_visible_and_on_time() {
+    let mut p = FinePlants::with_builder(column_builder(), 4, 0, 1, timing());
+    for (now, step) in [(0., 0), (1., 1), (2., 2), (3., 2), (4., 2)] {
+        p.step_selected(&[slot(7, draw(step))], now, &[true]);
+        let models = p.puts(true);
+        let drawn = p.instances(0, 2., false, now, &|_, _| 1.);
+        assert_eq!(drawn.len(), 1, "stand vanished at {now}");
+        let m = morph_of(&drawn[0]);
+        let (_, model) = models.iter().find(|(s, _)| *s == drawn[0].model).unwrap();
+        let newest = m.newest();
+        assert_eq!(model.name.split(',').nth(newest.model_state as usize).unwrap(), step.to_string());
+        if now == 3. {
+            assert_eq!((newest.since, newest.weight), (1., 0.5));
+        } else if now == 4. {
+            assert_eq!(newest.weight, 1.);
+        }
+    }
+}
+
 // --- requirement 1: near stands only ----------------------------------------------------------
 
 /// **Only a stand whose fine level would show is near.** A stand under a 45-degree camera

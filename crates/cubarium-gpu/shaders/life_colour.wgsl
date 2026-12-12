@@ -220,7 +220,7 @@ fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     }
     if (glowMask.on != 0u) {
         let at = ((c.x >> 22u) * glowMask.h + ((c.x >> 12u) & 1023u)) * glowMask.w + (c.x & 4095u);
-        let code = glowLane[at] & 0xFFu;
+        let code = (glowLane[at >> 2u] >> ((at & 3u) * 8u)) & 0xFFu;
         if (((glowMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) != 0u) {
             return;
         }

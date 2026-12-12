@@ -100,14 +100,12 @@ fn liveLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
 }
 
-struct LiveOut {
-    @location(0) colour: vec4<f32>,
-    @location(1) fig: u32,
-    @location(2) emit: vec4<f32>,
+@fragment
+fn rcLiveFrag(f: LiveV) -> FigOut {
+    return rcLiveShade(f);
 }
 
-@fragment
-fn rcLiveFrag(f: LiveV) -> LiveOut {
+fn rcLiveShade(f: LiveV) -> FigOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + vec2<i32>(lv.lap.yw);
     if (lifeFigureHidden(textureLoad(liveOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
@@ -118,9 +116,6 @@ fn rcLiveFrag(f: LiveV) -> LiveOut {
     let ao = modelCrease(f.vInfo.y, du, dv, vec2(LV_CREASE, LV_CREASE));
     RC_DEPTH = lifeDepth(f.vWorld);
     let hz = rcHaze(f.vWorld.z);
-    var out: LiveOut;
-    out.fig = f.vInfo.w;
-    out.emit = vec4(0.0);
-    out.colour = vec4(hazed(liveLit(base, f.vWorld, normalize(f.vN), ao), hz), 1.0);
-    return out;
+    let colour = hazed(liveLit(base, f.vWorld, normalize(f.vN), ao), hz);
+    return lifeFigSample(f.vInfo.w, colour, vec4(0.0));
 }

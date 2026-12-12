@@ -11,10 +11,9 @@
 //!   a fungus drawn beside the plant on its face, or beside a neighbour's (it reads the plant
 //!   and the support on its own and the four faces round it, `stand::drawn_site`), a plant
 //!   beneath read through the top plant's shape (RENDER-UNDER), a glowcap through the dead wood
-//!   of the face it is drawn on (`stand::model_inputs_of`); found by **reverse site lookup** ([`Track`]'s
-//!   `watch` and `glow`) from the changed plants, the listed ground sites (all of them after
-//!   a spread step, `ground_all`) and the material records (terrain under a fungus's
-//!   neighbours);
+//!   of the face it is drawn on (`stand::model_inputs_of`). Visit the plant beneath a listed
+//!   plant directly in the stand list. Use [`Track`]'s `roots` to find dependants of changes
+//!   to plant occupancy, log visibility and terrain. With `ground_all` revisit every glowcap;
 //! - **the slots whose fade is due** ([`Track`]'s queue): a fade's end settles its record, a
 //!   leaving one's removes it.
 //!
@@ -36,14 +35,16 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Stand, VineId};
+use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Splices, Stand, VineId};
 
 use super::super::feed::Lane;
+use crate::sink::gpu::pack_timer;
 use super::super::snapshot::flora_changes::StandChanges;
 use super::{Encoded, Encoder, Instance, Pre, SlotChange, BIT_LEAVING, NO_SHAPE, PAR_STANDS, change, lib_has, settle_record};
 use crate::voxel::vine;
@@ -65,6 +66,10 @@ pub(super) struct Placed {
 
 impl Placed {
     const NONE: Placed = Placed { site: Site { x: 0, y: 0, z: 0 }, place: FaceLayer::Plant, glowcap: false };
+
+    fn reads_others(&self) -> bool {
+        self.place != FaceLayer::Plant || self.glowcap
+    }
 
     fn of(s: &Stand) -> Placed {
         Placed { site: s.site, place: s.place, glowcap: s.species == Species::Glowcap }
@@ -100,19 +105,92 @@ pub(super) struct Track {
     valid: bool,
     /// One entry per stand of that list, by index.
     placed: Vec<Placed>,
-    /// Site → how many fungi and plants beneath read the plant (a fungus: and the support)
-    /// on it.
-    watch: FxHashMap<Site, u32>,
-    /// Site → how many glowcaps stand on it (they read its dead wood).
-    glow: FxHashMap<Site, u32>,
+    /// Sites with dependants. Each value hints at the first stand there.
+    /// A splice can shift the index without changing this site's occupants.
+    roots: FxHashMap<Site, usize>,
     /// The ripe bloomcrowns the fine pass draws: indices in the stand list, ascending, and
     /// their ids in the same order.
     fine: Vec<u32>,
     pub(super) fine_ids: Vec<u64>,
+    /// Last published draw rows, evicted on upsert or slot release.
+    pub(super) fine_rows: FineRows,
     /// Fades due, soonest first (entries a later record replaced are skipped when popped).
     due: BinaryHeap<Reverse<Due>>,
     /// Stands with no model that draw nothing ([`Encoded::unmodelled`]).
     pub(super) unmodelled: FxHashSet<u64>,
+}
+
+/// Keep the last packet in draw order. The current list usually agrees with it
+/// for long runs. At a splice the live slot tells us where to resume. A slot
+/// that changed or went away has no reusable row, even across skipped packets.
+#[derive(Default)]
+pub(super) struct FineRows {
+    rows: Arc<Vec<super::super::PlantSlot>>,
+    by_slot: Vec<u32>,
+    dirty: bool,
+}
+
+impl FineRows {
+    const ABSENT: u32 = u32::MAX;
+
+    pub(super) fn clear(&mut self) {
+        self.rows = Arc::default();
+        self.by_slot.clear();
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.by_slot.iter().filter(|&&i| i != Self::ABSENT).count()
+    }
+
+    pub(super) fn invalidate(&mut self, slot: u32) {
+        if let Some(i) = self.by_slot.get_mut(slot as usize) {
+            *i = Self::ABSENT;
+        }
+        // A previously hidden stand may have gained its first slot.
+        self.dirty = true;
+    }
+
+    pub(super) fn publish(&mut self, enc: &Encoder) -> Arc<Vec<super::super::PlantSlot>> {
+        let mut made = 0;
+        let mut lookups = 0;
+        if self.dirty {
+            let mut out = Vec::with_capacity(enc.track.fine_ids.len());
+            let mut next = if enc.track.fine_ids.is_empty() { Vec::new() } else { vec![Self::ABSENT; enc.slots.stand.len()] };
+            let mut cursor = 0;
+            for &id in &enc.track.fine_ids {
+                // Only splices, hidden plants and changed slots need the ID map.
+                // Advance even past an invalidated match to keep the next run aligned.
+                let aligned = self.rows.get(cursor).filter(|r| r.stand == id);
+                cursor += usize::from(aligned.is_some());
+                let row = if let Some(row) = aligned.filter(|r| self.by_slot[r.plant as usize] != Self::ABSENT) {
+                    *row
+                } else {
+                    lookups += 1;
+                    let Some(slot) = enc.slots.get(id) else { continue };
+                    let at = self.by_slot.get(slot as usize).copied().unwrap_or(Self::ABSENT);
+                    if let Some(row) = self.rows.get(at as usize).filter(|r| r.stand == id) {
+                        cursor = at as usize + 1;
+                        *row
+                    } else {
+                        let Some(row) = enc.fine_plant(id, slot) else { continue };
+                        made += 1;
+                        row
+                    }
+                };
+                next[row.plant as usize] = out.len() as u32;
+                out.push(row);
+            }
+            self.by_slot = next;
+            self.rows = Arc::new(out);
+            self.dirty = false;
+        }
+        pack_timer::count!("#fine id lookups", lookups);
+        pack_timer::count!("#fine rows made", made);
+        pack_timer::count!("#fine rows sent", self.rows.len());
+        self.rows.clone()
+    }
 }
 
 /// The four sites beside `site` at its height (`x` round the ring, `z` within the world).
@@ -137,57 +215,89 @@ pub(super) fn fine_bloomcrown(s: &Stand, species: &[Species]) -> bool {
     species.contains(&s.species)
 }
 
-fn bump(map: &mut FxHashMap<Site, u32>, site: Site, up: bool) {
-    if up {
-        *map.entry(site).or_insert(0) += 1;
-    } else if let Some(n) = map.get_mut(&site) {
-        *n -= 1;
-        if *n == 0 {
-            map.remove(&site);
-        }
+/// Up to three entries at a root. Validate a remembered index after a
+/// splice, repairing only shifted sites that are actually requested.
+fn at_root(placed: &[Placed], site: Site, hint: &mut usize) -> Range<usize> {
+    if placed.get(*hint).is_none_or(|p| p.site != site) {
+        *hint = placed.partition_point(|p| p.site < site);
     }
-}
-
-/// `p` counted into (`up`) or out of the reverse lookups.
-fn count(watch: &mut FxHashMap<Site, u32>, glow: &mut FxHashMap<Site, u32>, p: &Placed, w: u32, d: u32, up: bool) {
-    match p.place {
-        FaceLayer::Fungus => {
-            bump(watch, p.site, up);
-            for n in beside(p.site, w, d) {
-                bump(watch, n, up);
-            }
-        }
-        FaceLayer::Under => bump(watch, p.site, up),
-        FaceLayer::Plant => {}
+    while *hint > 0 && placed[*hint - 1].site == site {
+        *hint -= 1;
     }
-    // A glowcap reads the dead wood of the face it is drawn on: its own or, beside a plant,
-    // a neighbour's (`stand::model_inputs_of` of the stand as drawn).
-    if p.glowcap {
-        bump(glow, p.site, up);
-        if p.place == FaceLayer::Fungus {
-            for n in beside(p.site, w, d) {
-                bump(glow, n, up);
-            }
-        }
-    }
+    let n = placed[*hint..].iter().take_while(|p| p.site == site).count();
+    *hint..*hint + n
 }
 
 impl Track {
     /// Afresh from `flora`'s stand list (after a full walk).
-    fn rebuild(&mut self, flora: FloraView<'_>, w: u32, d: u32, species: &[Species]) {
+    fn rebuild(&mut self, flora: FloraView<'_>, species: &[Species]) {
         self.placed.clear();
         self.placed.extend(flora.stands.iter().map(Placed::of));
-        self.watch.clear();
-        self.glow.clear();
-        let (watch, glow) = (&mut self.watch, &mut self.glow);
-        for p in &self.placed {
-            count(watch, glow, p, w, d, true);
+        self.roots.clear();
+        for (i, p) in self.placed.iter().enumerate() {
+            if p.reads_others() {
+                self.roots.insert(p.site, i);
+            }
         }
         self.fine.clear();
         self.fine.extend(flora.stands.iter().enumerate().filter(|(_, s)| fine_bloomcrown(s, species)).map(|(i, _)| i as u32));
         self.fine_ids.clear();
         self.fine_ids.extend(self.fine.iter().map(|&i| flora.stands[i as usize].id));
         self.valid = true;
+    }
+
+    /// A consumer can change a stand's stocks, but its identity and species
+    /// change only in a replaced run. Carry the retained fine rows together,
+    /// moving each index at most once and reading only the new runs of stands.
+    fn splice_fine(&mut self, edit: &Splices, stands: &[Stand], species: &[Species], births: usize) -> usize {
+        if edit.is_identity() || species.is_empty() {
+            return 0;
+        }
+        let mut rebuilt = 0;
+        let mut fine = Vec::with_capacity(self.fine.len() + births);
+        let mut ids = Vec::with_capacity(self.fine_ids.len() + births);
+        let mut at = 0;
+        for r in edit.list() {
+            let end = at + self.fine[at..].partition_point(|&i| i < r.old);
+            fine.extend(self.fine[at..end].iter().map(|&i| r.new - (r.old - i)));
+            ids.extend_from_slice(&self.fine_ids[at..end]);
+            at = end + self.fine[end..].partition_point(|&i| i < r.old + r.old_len);
+            for i in r.new_range() {
+                if fine_bloomcrown(&stands[i], species) {
+                    rebuilt += 1;
+                    fine.push(i as u32);
+                    ids.push(stands[i].id);
+                }
+            }
+        }
+        fine.extend(self.fine[at..].iter().map(|&i| edit.to_len - (edit.from_len - i)));
+        ids.extend_from_slice(&self.fine_ids[at..]);
+        self.fine = fine;
+        if self.fine_ids != ids {
+            self.fine_rows.dirty = true;
+            self.fine_ids = ids;
+        }
+        rebuilt
+    }
+
+    /// Only fungi can read a neighbouring face. A plant beneath reads
+    /// just its own face. Dead wood matters to glowcaps alone.
+    fn affected(&mut self, site: Site, w: u32, d: u32, ground: bool, visit: &mut Vec<u32>) -> bool {
+        let n = visit.len();
+        for q in std::iter::once(site).chain(beside(site, w, d)) {
+            let Some(hint) = self.roots.get_mut(&q) else { continue };
+            for i in at_root(&self.placed, q, hint) {
+                let p = self.placed[i];
+                if q != site && p.place != FaceLayer::Fungus {
+                    continue;
+                }
+                let reads = if ground { p.glowcap } else { p.place != FaceLayer::Plant };
+                if reads {
+                    visit.push(i as u32);
+                }
+            }
+        }
+        visit.len() > n
     }
 
     /// Forget everything (an install, a whole): the next version takes the full walk.
@@ -259,73 +369,126 @@ impl Encoder {
                 }
             }
         }
+        pack_timer::lap!("instances: fades");
+        pack_timer::count!("#due slots", due_at.len() + due_leaving.len());
         // The list's edit: the replaced runs' entries out of the lookups, the new ones in.
         let mut visit: Vec<u32> = Vec::with_capacity(c.stands.len() + due_at.len());
+        // StandChanges includes every new splice position, even across refills.
+        // No second copy of those indices to sort and deduplicate.
         visit.extend_from_slice(&c.stands);
         let listed = visit.len();
         let mut plants: Vec<Site> = Vec::new();
-        {
-            let Track { placed, watch, glow, fine, .. } = &mut self.track;
-            if let Some(s) = &c.splices {
-                s.remap_sorted(fine);
-                s.apply_in_place(placed, Placed::NONE, |old, new, slots| {
-                    for p in old {
-                        if p.place == FaceLayer::Plant {
-                            plants.push(p.site);
-                        }
-                        count(watch, glow, p, w, d, false);
+        let mut splice_stands = 0;
+        if let Some(s) = &c.splices {
+            let Track { placed, roots, .. } = &mut self.track;
+            let mut changed = Vec::new();
+            s.apply_in_place(placed, Placed::NONE, |old, new, slots| {
+                splice_stands += new.len();
+                debug_assert!(new.clone().all(|i| c.stands.binary_search(&(i as u32)).is_ok()));
+                for (slot, st) in slots.iter_mut().zip(&stands[new]) {
+                    *slot = Placed::of(st);
+                }
+                // Most replacements are growth in place. A site enters or
+                // leaves the root index only when a layer actually moves.
+                for (k, p) in old.iter().enumerate() {
+                    if slots.get(k) == Some(p) {
+                        continue;
                     }
-                    for (slot, st) in slots.iter_mut().zip(&stands[new.clone()]) {
-                        *slot = Placed::of(st);
-                        count(watch, glow, slot, w, d, true);
+                    if p.place == FaceLayer::Plant {
+                        plants.push(p.site);
                     }
-                    visit.extend(new.map(|i| i as u32));
-                });
-            }
-        }
-        // Plants that moved, the ground listed, the terrain under fungi: their dependants.
-        let mut sites: Vec<Site> = Vec::new();
-        for &i in &c.stands {
-            let s = &stands[i as usize];
-            if s.place == FaceLayer::Plant {
-                plants.push(s.site);
-            }
-        }
-        sites.extend(plants.iter().copied().filter(|p| self.track.watch.contains_key(p)));
-        for &t in &material.cells {
-            let (x, y, z) = (t % w, (t / w) % cw.height, t / (w * cw.height));
-            for y in [Some(y), y.checked_sub(1)].into_iter().flatten() {
-                let s = Site { x, y, z };
-                if self.track.watch.contains_key(&s) {
-                    sites.push(s);
+                    if p.reads_others() {
+                        changed.push(p.site);
+                    }
+                }
+                for (k, p) in slots.iter().enumerate() {
+                    if old.get(k) == Some(p) {
+                        continue;
+                    }
+                    if p.place == FaceLayer::Plant {
+                        plants.push(p.site);
+                    }
+                    if p.reads_others() {
+                        changed.push(p.site);
+                    }
+                }
+            });
+            for site in changed {
+                let i = placed.partition_point(|p| p.site < site);
+                if placed[i..].iter().take_while(|p| p.site == site).any(Placed::reads_others) {
+                    roots.insert(site, i);
+                } else {
+                    roots.remove(&site);
                 }
             }
         }
-        sites.sort_unstable();
-        sites.dedup();
+        pack_timer::lap!("instances: splice");
+        pack_timer::count!("#listed stands", listed);
+        pack_timer::count!("#splice stands", splice_stands);
+        pack_timer::count!("#removed stands", c.removed.len());
+        // A fungus reads only presence (stand::drawn_site). The splice above
+        // covers both ends of every change of occupancy. A take outside a
+        // splice only changes stocks. The plant beneath also reads the top
+        // plant's shape, so visit it even for growth in place. In (site, place)
+        // order it follows the plant, possibly with a fungus between them.
         let before = visit.len();
-        for &s in &sites {
-            for q in std::iter::once(s).chain(beside(s, w, d)) {
-                visit.extend(on_site(stands, q).filter(|&i| stands[i].place != FaceLayer::Plant).map(|i| i as u32));
+        let placed = &self.track.placed;
+        for &i in &c.stands {
+            let p = placed[i as usize];
+            if p.place != FaceLayer::Plant {
+                continue;
+            }
+            let mut j = i as usize + 1;
+            while j < placed.len() && placed[j].site == p.site {
+                if placed[j].place == FaceLayer::Under {
+                    visit.push(j as u32);
+                }
+                j += 1;
             }
         }
-        let mut glow: Vec<Site> = if c.ground_all {
-            self.track.glow.keys().copied().collect()
+        for &t in &material.cells {
+            let (x, y, z) = (t % w, (t / w) % cw.height, t / (w * cw.height));
+            for y in [Some(y), y.checked_sub(1)].into_iter().flatten() {
+                plants.push(Site { x, y, z });
+            }
+        }
+        plants.sort_unstable();
+        plants.dedup();
+        pack_timer::lap!("instances: find sites");
+        pack_timer::count!("#neighbour searches", plants.len());
+        let watched = plants.iter().filter(|&&site| self.track.affected(site, w, d, false, &mut visit)).count();
+        pack_timer::lap!("instances: neighbours");
+        pack_timer::count!("#watched sites", watched);
+        let glow = if c.ground_all {
+            let mut n = 0;
+            for (&site, hint) in &mut self.track.roots {
+                for i in at_root(&self.track.placed, site, hint) {
+                    if self.track.placed[i].glowcap {
+                        visit.push(i as u32);
+                        n += 1;
+                    }
+                }
+            }
+            n
         } else {
-            c.ground.iter().copied().filter(|g| self.track.glow.contains_key(g)).collect()
+            // The mark walk compares the same detritus_visible(dead_wood)
+            // as models and glyphs, including hidden logs. After a reset
+            // there's no comparison to reuse, so check every listed site.
+            let sites = self.stands.log_changes().unwrap_or(&c.ground);
+            pack_timer::count!("#log searches", sites.len());
+            sites.iter().filter(|&&site| self.track.affected(site, w, d, true, &mut visit)).count()
         };
-        glow.sort_unstable();
-        for &g in &glow {
-            for q in std::iter::once(g).chain(beside(g, w, d)) {
-                visit.extend(on_site(stands, q).filter(|&i| stands[i].species == Species::Glowcap).map(|i| i as u32));
-            }
-        }
+        pack_timer::lap!("instances: glowcaps");
+        pack_timer::count!("#glow sites", glow);
+        pack_timer::count!("#ground all", u8::from(c.ground_all));
         let dependants = visit.len() - before;
         visit.extend_from_slice(&due_at);
         visit.sort_unstable();
         visit.dedup();
         self.visits = Visits { listed, dependants, due: due_at.len() + due_leaving.len() };
-        crate::sink::gpu::pack_timer::count!("#visited stands", visit.len());
+        pack_timer::lap!("instances: sort");
+        pack_timer::count!("#dependant visits", dependants);
+        pack_timer::count!("#visited stands", visit.len());
 
         // The compare, as the full walk makes it, on the visited stands alone.
         let settle = false;
@@ -341,6 +504,7 @@ impl Encoder {
                 }
             }
         }
+        pack_timer::lap!("instances: compare");
         self.seen.clear();
         for (&i, p) in visit.iter().zip(pre.drain(..)) {
             let stand = &stands[i as usize];
@@ -348,22 +512,11 @@ impl Encoder {
             self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
-        // The fine list: the visited stands' eligibility read again (no other stand moved).
-        {
-            let fine = &mut self.track.fine;
-            for &i in &visit {
-                let at = fine.binary_search(&i);
-                match (fine_bloomcrown(&stands[i as usize], &self.fine_species), at) {
-                    (true, Err(k)) => fine.insert(k, i),
-                    (false, Ok(k)) => {
-                        fine.remove(k);
-                    }
-                    _ => {}
-                }
-            }
-            self.track.fine_ids.clear();
-            self.track.fine_ids.extend(self.track.fine.iter().map(|&i| stands[i as usize].id));
-        }
+        pack_timer::lap!("instances: apply");
+        pack_timer::count!("#draw upserts", out.upserts.len());
+        let rebuilt = c.splices.as_ref().map_or(0, |s| self.track.splice_fine(s, stands, &self.fine_species, c.inserted.len()));
+        pack_timer::lap!("instances: fine list");
+        pack_timer::count!("#fine ids rebuilt", rebuilt);
         // The slots no stand claimed: the stands gone, those drawn as nothing now, the fades
         // that ended leaving.
         let mut unseen: Vec<u32> = Vec::new();
@@ -379,15 +532,16 @@ impl Encoder {
         unseen.dedup();
         unseen.retain(|s| !self.seen.contains(s));
         self.leave_unseen(&unseen, now, t0, settle, still, out);
+        pack_timer::lap!("instances: unseen");
+        pack_timer::count!("#unseen slots", unseen.len());
         true
     }
 
     /// The full walk's bookkeeping for the sparse one: the lookups and the fine list from
     /// `flora`. The fade queue holds every fade the walk began (each is queued where it
     /// begins); the ones the walk saw end leave it here.
-    pub(super) fn track_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) {
-        let c = view.config;
-        self.track.rebuild(flora, c.width, c.depth, &self.fine_species);
+    pub(super) fn track_full(&mut self, _view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) {
+        self.track.rebuild(flora, &self.fine_species);
         while self.track.due.peek().is_some_and(|d| now >= d.0.end) {
             self.track.due.pop();
         }
@@ -462,6 +616,7 @@ impl Encoder {
         for slot in gone {
             let l = self.live.remove(&slot).expect("listed");
             self.states.remove(&l.rec.stand_id());
+            self.track.fine_rows.invalidate(slot);
             self.slots.free(slot);
             out.removes.push(slot);
             // What the receiver holds there (`Encoded::freed`), for a merge that sees the slot

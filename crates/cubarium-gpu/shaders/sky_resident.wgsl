@@ -69,7 +69,8 @@ struct Row {
 fn isSolid(x: i32, y: u32, z: u32) -> bool {
     let w = i32(p.w);
     let xi = u32(((x % w) + w) % w);
-    return (terrain[(z * p.h + y) * p.w + xi] & 255u) != 0u;
+    let at = (z * p.h + y) * p.w + xi;
+    return ((terrain[at >> 2u] >> ((at & 3u) * 8u)) & 255u) != 0u;
 }
 
 // Whether cell (x, y, z) casts its fan: air under the open-sky row.

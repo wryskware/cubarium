@@ -14,7 +14,7 @@ use super::super::super::{Gpu, shader::{self, Specialization}, voxel::VoxelRende
 #[cfg(feature = "rtx")]
 use super::{
     FIG_SAMPLES, Life, PLANT_TLAS, compute_pipeline, figure_source, layout, module_constants,
-    plain, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
+    figure_targets, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
 };
 #[cfg(feature = "rtx")]
 use crate::wgpu_backend::render_core::{CorePipelines, SunPath};
@@ -97,7 +97,6 @@ impl FineHwSun {
     }
 
     fn build_now(gpu: &Gpu, r: &VoxelRenderer, life: &Life, mr_sun: u32) -> Result<Self> {
-        use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
         gpu.validated("core fine hardware sun", || {
             let p = r.params();
@@ -164,7 +163,7 @@ impl FineHwSun {
                     32,
                     (&fig_mod, "rcFigVert", &fig_cs_ref),
                     (&fig_mod, fs, &fig_cs_ref),
-                    &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                    &figure_targets(),
                     true,
                     FIG_SAMPLES,
                 )
@@ -180,18 +179,7 @@ impl FineHwSun {
                 &fig_cs_ref,
             );
 
-            let mut fine_entries: Vec<_> = (0..6).map(storage_entry).collect();
-            fine_entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            });
-            let fine_data = layout(gpu, "core fine data", &fine_entries);
+            let fine_data = super::super::fine::fine_data_layout(gpu);
             let fine_src = fine_hw_source()?;
             let fine_cs = constants_for(&fine_src)?;
             let fine_cs_ref: Vec<_> = fine_cs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -206,7 +194,7 @@ impl FineHwSun {
                 32,
                 (&fine_mod, "rcFineVert", &fine_cs_ref),
                 (&fine_mod, "rcFineFrag", &fine_cs_ref),
-                &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                &figure_targets(),
                 true,
                 FIG_SAMPLES,
             );
@@ -226,7 +214,7 @@ impl FineHwSun {
                 32,
                 (&live_mod, "rcLiveVert", &live_cs_ref),
                 (&live_mod, "rcLiveFrag", &live_cs_ref),
-                &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                &figure_targets(),
                 true,
                 FIG_SAMPLES,
             );

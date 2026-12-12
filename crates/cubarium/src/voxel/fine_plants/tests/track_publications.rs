@@ -1,0 +1,100 @@
+//! Exercise the publication and selection path with the synchronous column models.
+use super::*;
+use crate::sink::gpu::voxel::plant_selection;
+
+fn presenter() -> FinePlants {
+    let mut p = plants(4);
+    p.set_timing(Timing {
+        fade_s: 2., grow_s: 0.25, jitter: 0., colour_fade_s: 2., centre_out: false, hand_s: 0.5,
+    });
+    p
+}
+
+fn morphs(p: &FinePlants, now: f64) -> Vec<PlantMorph> {
+    p.instances(0, 2., false, now, &|_, _| 1.).into_iter().map(|i| match i.place {
+        FinePlace::Grown { morph, .. } => morph,
+        _ => panic!("expected a grown plant"),
+    }).collect()
+}
+
+#[test]
+fn shared_roots_keep_distinct_birth_times_and_a_missing_offscreen_stand_starts_over() {
+    let mut p = presenter();
+    // All share a root and a reusable plant slot. Only 30 is present throughout.
+    let row = |id| slot(id, draw(0));
+    let coarse = PlantSlot { fine: None, ..row(99) };
+    p.step(&[row(10)], 0., &|_, _| false);
+    p.step(&[row(40), coarse, row(30)], 1., &|_, _| false);
+    p.step(&[row(30), row(50), coarse], 1.25, &|_, _| false);
+    let rows = Arc::new(vec![coarse, row(50), row(40), row(30)]);
+    p.observe(&rows, 1.5);
+    p.step_observed(1.5, &[false; 4]);
+    assert!(morphs(&p, 1.5).is_empty());
+
+    // The camera moves without a new publication. Stand 40 missed a picture
+    // before returning at 1.5, so its earlier appearance at 1.0 no longer counts.
+    p.observe(&rows, 1.75);
+    let (selected, _) = plant_selection(&rows, &|_, _| true, &p.fine_lookup(), &|_| 1., 4, None);
+    p.step_observed(1.75, &selected);
+    assert_eq!(since(&p, 1.75), [(30, 0.75), (40, 0.25), (50, 0.5)]);
+}
+
+#[test]
+fn returning_during_disappearance_keeps_the_fade_while_a_replacement_grows_from_scratch() {
+    let mut p = presenter();
+    let row = |id| slot(id, draw(0));
+    p.step(&[row(10), row(20)], 0., &|_, _| true);
+    p.step(&[], 1., &|_, _| true);
+    let fading = p.instances(0, 2., false, 1.25, &|_, _| 1.);
+    assert_eq!(fading.len(), 2);
+    assert_eq!(fading[0].model, fading[1].model);
+
+    // Both vanished. Only 10 returns. The camera would keep an existing
+    // fine stand at this distance, but admit a newcomer only at 20's site.
+    let moved = PlantSlot { root: [9, 1, 0], plant: 7, ..row(10) };
+    let rows = Arc::new(vec![row(30), moved]);
+    p.observe(&rows, 1.5);
+    let (selected, _) = plant_selection(&rows, &|s, held| held || s.stand == 30, &p.fine_lookup(), &|_| 1., 2, None);
+    p.step_observed(1.5, &selected);
+    let shown = morphs(&p, 2.);
+    let [back, gone, new] = shown.as_slice() else { panic!("expected all three fades") };
+    assert_eq!([back.id, gone.id, new.id], [10, 20, 30]);
+    assert_eq!((back.handover, back.count), (1., 3));
+    assert_eq!((back.states[1].since, back.newest().since), (1., 0.5));
+    assert_eq!(back.states[0].model_state, back.newest().model_state);
+    assert_ne!(back.states[1].model_state, back.newest().model_state);
+    assert_eq!((gone.count, gone.newest().since), (2, 1.));
+    assert_eq!((new.count, new.newest().since), (2, 0.5));
+
+    // No more publications. Only 20 has finished fading at t=3.
+    p.observe(&rows, 3.);
+    p.step_observed(3., &[true; 2]);
+    assert_eq!(since(&p, 3.), [(10, 1.5), (30, 1.5)]);
+    p.observe(&rows, 3.5);
+    p.step_observed(3.5, &[true; 2]);
+    let settled: Vec<_> = morphs(&p, 3.5).iter().map(|m| (m.id, m.count)).collect();
+    assert_eq!(settled, [(10, 1), (30, 1)]);
+}
+
+#[test]
+fn an_offscreen_return_hands_back_to_coarse_even_if_the_packet_stays_current() {
+    let mut p = presenter();
+    let rows = Arc::new(vec![slot(10, draw(0))]);
+    p.step(&rows, 0., &|_, _| true);
+    p.step(&[], 1., &|_, _| true);
+    // 10 is back in the world, outside the camera. The half-second handover
+    // should finish well before the original two-second disappearance would.
+    p.observe(&rows, 1.25);
+    p.step_observed(1.25, &[false]);
+    assert_eq!(morphs(&p, 1.5)[0].handover, 0.5);
+    p.observe(&rows, 1.75);
+    assert!(!p.fine_lookup()(0));
+    p.step_observed(1.75, &[false]);
+    assert!(morphs(&p, 1.75).is_empty());
+
+    // The same living stand comes near again. No second birth.
+    p.observe(&rows, 2.);
+    p.step_observed(2., &[true]);
+    let m = morphs(&p, 2.25)[0];
+    assert_eq!((m.id, m.count, m.handover), (10, 1, 0.5));
+}

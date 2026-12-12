@@ -126,7 +126,7 @@ impl Tiny {
         feed.colour_rows(&rows.into_iter().collect::<Vec<_>>());
         let lane = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rf_og terrain lane"),
-            size: u64::from(w * h * d) * 4,
+            size: u64::from(w * h * d).next_multiple_of(4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -162,15 +162,15 @@ impl Tiny {
 
     fn upload_terrain(&self, gpu: &Gpu) {
         let (w, h, d) = self.dims;
-        let words: Vec<u32> = (0..w * h * d)
+        let mut codes: Vec<u8> = (0..w * h * d)
             .map(|i| {
                 self.world
                     .view()
-                    .material_at((i % w).into(), (i / w) % h, i / (w * h)) as u32
+                    .material_at((i % w).into(), (i / w) % h, i / (w * h)) as u8
             })
             .collect();
-        gpu.queue
-            .write_buffer(&self.lane, 0, bytemuck::cast_slice(&words));
+        codes.resize(codes.len().next_multiple_of(4), 0);
+        gpu.queue.write_buffer(&self.lane, 0, &codes);
     }
 
     fn stamp(&self) -> Stands {

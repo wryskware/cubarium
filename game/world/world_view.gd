@@ -1580,7 +1580,10 @@ func _begin() -> void:
 		var cfg := config_path if config_path != "" else DEFAULT_CONFIG
 		if cfg.is_relative_path():
 			cfg = root.path_join(cfg)
-		var refused: String = renderer.start(cfg, root, Vector2i(size), FPS)
+		# A load queued before this first frame will give the renderer its world through
+		# the session hook. At the menu and for previews, warm the config immediately.
+		var loading: bool = what[0] == "live" and what[1].status().get("loading", false)
+		var refused: String = renderer.start(cfg, root, Vector2i(size), FPS, loading)
 		if refused != "":
 			push_error("WorldView: no renderer (%s)" % refused)
 			_refused = refused
@@ -1799,6 +1802,8 @@ func _write_frame_log(delta: float) -> void:
 	line["step_ms"] = status.get("step_ms", 0.0)
 	line["feed_ms"] = status.get("feed_ms", 0.0)
 	line["pass_free_n"] = nfree
+	line["feed_pass_n"] = nfeed
+	line["pass_fixed_n"] = nf
 	# RF-SWITCH 4b (the render feed's bench keys): interval deltas of the list and scrub
 	# counters; the post and producer as cumulative means with counts; the latest plant cell
 	# count, RSS and VRAM. Absent from a renderer that has none.

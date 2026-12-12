@@ -68,6 +68,20 @@ struct FrameBridge<B = PackedByteArray> {
 }
 
 impl<B: ByteSlot + Clone> FrameBridge<B> {
+    /// Only a frame accepted for display reaches here. An empty payload means the shared
+    /// GPU image took over. Let go of both self-check buffers once. An image, capture or
+    /// pending check still using either keeps its own copy-on-write reference.
+    fn frame_bytes(&mut self, src: &[u8]) -> Option<B> {
+        if src.is_empty() {
+            if self.next != 0 {
+                self.slots = Default::default();
+                self.next = 0;
+            }
+            return None;
+        }
+        Some(self.write(src))
+    }
+
     fn write(&mut self, src: &[u8]) -> B {
         let i = self.next & 1;
         self.next = self.next.wrapping_add(1);
@@ -111,9 +125,9 @@ impl WorldRenderer {
     /// Start the renderer: `config` is the presentation config (a `cubarium voxel` config
     /// file), `root` what its relative asset paths are relative to (the repository), `screen`
     /// the size it draws for (`px_per_voxel = "auto"` covers it), `fps` the most frames a
-    /// second. Returns "" or why not.
+    /// second. Pass `loading` only if a live save is already opening. Returns "" or why not.
     #[func]
-    fn start(&mut self, config: GString, root: GString, screen: Vector2i, fps: f64) -> GString {
+    fn start(&mut self, config: GString, root: GString, screen: Vector2i, fps: f64, #[opt(default = false)] loading: bool) -> GString {
         // Draw on the GPU Godot draws on, so a frame never crosses between GPUs on its way
         // to the screen (`CUBARIUM_GPU` still overrides).
         let adapter = RenderingServer::singleton().get_video_adapter_name().to_string();
@@ -134,8 +148,7 @@ impl WorldRenderer {
         // Hosted renderers share the warm-up's device and resident pipelines.
         match Hosted::new(options) {
             Ok(h) => {
-                // The first renderer the app starts compiles every pipeline in the background.
-                h.warm_pipelines();
+                h.warm_for_view(loading);
                 crate::teardown::renderer(h.stopper());
                 self.hosted = Some(h);
                 GString::new()
@@ -277,9 +290,7 @@ impl WorldRenderer {
             }
             return Variant::nil();
         }
-        if !frame.rgba.is_empty() {
-            // The CPU way's bytes go through the bridge's two reused Godot byte slots.
-            let bytes = self.bridge.write(frame.rgba.as_slice());
+        if let Some(bytes) = self.bridge.frame_bytes(&frame.rgba) {
             d.set("rgba", &bytes.to_variant());
         }
         d.set("width", &(frame.width as i64).to_variant());
@@ -1605,6 +1616,7 @@ fn variant_of(v: &toml::Value) -> Variant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
 
     impl ByteSlot for Vec<u8> {
         fn len(&self) -> usize {
@@ -1623,6 +1635,35 @@ mod tests {
 
     fn pattern(w: usize, h: usize, seed: u8) -> Vec<u8> {
         (0..w * h * 4).map(|i| seed.wrapping_add((i * 37 + 13) as u8)).collect()
+    }
+
+    // Model Godot byte arrays held by the view and by an outstanding self-check.
+    impl ByteSlot for Rc<Vec<u8>> {
+        fn len(&self) -> usize { self.as_ref().len() }
+        fn resize(&mut self, len: usize) { Rc::make_mut(self).resize(len, 0); }
+        fn as_slice(&self) -> &[u8] { self.as_ref().as_slice() }
+        fn as_mut_slice(&mut self) -> &mut [u8] { Rc::make_mut(self).as_mut_slice() }
+    }
+
+    #[test]
+    fn bridge_gpu_only_releases_check_buffers_and_can_resume_cpu_frames() {
+        let mut bridge = FrameBridge::<Rc<Vec<u8>>>::default();
+        let pending = bridge.frame_bytes(&[1, 2, 3, 4]).unwrap();
+        let shown = bridge.frame_bytes(&[5, 6, 7, 8]).unwrap();
+        assert_eq!((Rc::strong_count(&pending), Rc::strong_count(&shown)), (2, 2));
+        for _ in 0..3 {
+            assert!(bridge.frame_bytes(&[]).is_none());
+            assert_eq!((Rc::strong_count(&pending), Rc::strong_count(&shown)), (1, 1));
+            assert!(bridge.slots.iter().all(|slot| slot.capacity() == 0));
+        }
+        // A later CPU fallback can have a different format or size. Its slots warm once.
+        for n in 9..13 {
+            let bytes = [n; 8];
+            assert_eq!(bridge.frame_bytes(&bytes).unwrap().as_slice(), &bytes);
+        }
+        assert_eq!((bridge.resizes, bridge.in_place), (4, 2));
+        assert_eq!(pending.as_slice(), &[1, 2, 3, 4]);
+        assert_eq!(shown.as_slice(), &[5, 6, 7, 8]);
     }
 
     #[test]

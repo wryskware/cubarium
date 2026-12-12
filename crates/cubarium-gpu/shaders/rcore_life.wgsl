@@ -17,6 +17,24 @@ struct LifeCam {
 }
 @group(2) @binding(3) var<uniform> life: LifeCam;
 
+// The figure layers have no blending. Coverage comes from the composite, leaving
+// colour alpha free for the high 11 bits of the slot (exact in binary16). Keep
+// the low 7 bits plus one in R8Uint so zero alone means empty, even at slot 128.
+struct FigOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) fig: u32,
+    @location(2) emit: vec4<f32>,
+}
+
+fn lifeFigSample(id: u32, colour: vec3f, emit: vec4f) -> FigOut {
+    let slot = id - 1u;
+    return FigOut(vec4(colour, f32(slot >> 7u)), (slot & 127u) + 1u, emit);
+}
+
+fn lifeFigId(low: u32, alpha: f32) -> u32 {
+    return low + (u32(alpha) << 7u);
+}
+
 // The view depth (voxels) a clip depth stands for.
 fn lifeLinear(z: f32) -> f32 {
     if (life.ndc.x > 0.5) { return life.ndc.z / (z - life.ndc.y); }

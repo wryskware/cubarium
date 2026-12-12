@@ -28,6 +28,13 @@ individual pack p50/max, presenter wait mean/max, fallback/full-upload/remesh co
 window step/feed means, per-pass GPU means, and the longest upload-submit gap,
 including the gaps at each window's edges. frames.jsonl and game.log are the inputs;
 windows.json carries exact phase boundaries. DONE means success; FAILED describes a blocker.
+The renderer finishes `camera_pictures_s` pictures per second. Godot runs
+`display_frames_s` display frames and accepts `fresh_pictures_s` new pictures.
+`camera_frame_gpu_ms_p50` measures the camera alone. `gpu_work_ms_per_picture`
+divides all measured GPU work for the camera and world by the number of timed
+camera pictures, including world updates between pictures. Each pass mean uses
+its own submission count. A missing counter leaves the corresponding result blank.
+
 Maxima exposed in frame logs are lifetime maxima. Per-window maxima use individual
 RENDER_METER events. whole_paths counts FreeSubmit.tiles == None; mesh_all_reclasses
 also catches the region-cap fallback when it consumes MeshStale::All.

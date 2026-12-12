@@ -628,12 +628,20 @@ impl Layer {
     }
 }
 
+// Every figure pipeline shares the sample format of lifeFigSample in rcore_life.wgsl.
+const FIG_LOW: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+
+pub(super) fn figure_targets() -> [Option<wgpu::ColorTargetState>; 3] {
+    use wgpu::TextureFormat as F;
+    [F::Rgba16Float, FIG_LOW, F::Rgba16Float].map(plain)
+}
+
 /// An animal layer (`name` A or B) of `size` pixels.
 fn layer(gpu: &Gpu, name: &str, size: (u32, u32)) -> Layer {
     use wgpu::TextureFormat as F;
     Layer {
         colour: image(gpu, &format!("core animals {name} colour"), size, F::Rgba16Float, FIG_SAMPLES),
-        fig: image(gpu, &format!("core animals {name} figure"), size, F::R32Uint, FIG_SAMPLES),
+        fig: image(gpu, &format!("core animals {name} figure"), size, FIG_LOW, FIG_SAMPLES),
         emit: image(gpu, &format!("core animals {name} emission"), size, F::Rgba16Float, FIG_SAMPLES),
         depth: image(gpu, &format!("core animals {name} depth"), size, F::Depth32Float, FIG_SAMPLES),
     }
@@ -855,6 +863,7 @@ fn record_cube_sun(
 
 pub(super) struct FigureLayers {
     packed: figures::Packed,
+    sun_uploaded: bool,
     laps: Vec<(i32, i32)>,
     needs: [super::layer_b::Need; 2],
 }
@@ -1307,7 +1316,7 @@ impl LifePipelines {
                     32,
                     (&module, "rcFigVert", &constants),
                     (&module, fragment, fs_constants),
-                    &[plain(F::Rgba16Float), plain(F::R32Uint), plain(F::Rgba16Float)],
+                    &figure_targets(),
                     true,
                     FIG_SAMPLES,
                 );
@@ -1664,6 +1673,7 @@ impl Life {
     /// FREE-CAM-OOM: drop the images, buffers and groups sized by the picture (made again on
     /// the next frame).
     pub(super) fn release_targets(&mut self) {
+        if let Some(cull) = &mut self.life_cull { cull.release_depth(); }
         self.targets = None;
         self.hw_images = None;
         self.fig_cube_answers = None;
@@ -1765,8 +1775,11 @@ impl Life {
         t.a_origin = origin;
         let (b, origin) = t.b_plan.step(t.size, needs[1]);
         t.b_origin = origin;
-        if std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() && (a.is_some() || b.is_some()) {
-            eprintln!("layer A: screen={:?} need={:?} allocation={:?} origin={:?}", t.size, needs[0], t.a_plan.alloc, t.a_origin);
+        if (a.is_some() || b.is_some()) && std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() {
+            for (name, need, plan, origin) in [("A", needs[0], t.a_plan, t.a_origin), ("B", needs[1], t.b_plan, t.b_origin)] {
+                eprintln!("layer {name}: screen={:?} need={need:?} allocation={:?} origin={origin:?} extent={:?}",
+                    t.size, plan.alloc, need.extent(t.size));
+            }
         }
         if let Some(size) = a {
             t.a = layer(gpu, "A", size);
@@ -1785,14 +1798,23 @@ impl Life {
         self.counts.copy_and_clear_tail(encoder, mask);
     }
 
+    fn upload_figures(&self, gpu: &Gpu, packed: &figures::Packed) {
+        for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
+            if !bytes.is_empty() {
+                gpu.queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+    }
+
     pub(super) fn plan_figures(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32),
-        tiles: Option<&mut super::layer_b::FigureTiles>) -> FigureLayers {
+        tiles: Option<&mut super::layer_b::FigureTiles>, sun_pose: Option<figures::Packed>) -> FigureLayers {
         let (frame, models, _) = renderer.life_inputs();
-        let packed = figures::pack_core(frame, self.s);
+        let sun_uploaded = sun_pose.is_some();
+        let packed = sun_pose.unwrap_or_else(|| figures::pack_core(frame, self.s));
         let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
         let fine = self.fine.as_ref().filter(|f| f.draws_any());
         let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles, models.model_cells());
-        FigureLayers { packed, laps, needs }
+        FigureLayers { packed, sun_uploaded, laps, needs }
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
@@ -1808,7 +1830,9 @@ impl Life {
         mut tiles: Option<&mut super::layer_b::FigureTiles>,
         models: &[figures::FigureVoxel],
     ) -> [super::layer_b::Need; 2] {
-        let mut covers = [super::layer_b::Cover::layer(size), super::layer_b::Cover::layer(size)];
+        let plans = self.targets.as_ref().filter(|t| t.size == size)
+            .map_or([super::layer_b::Plan::new(); 2], |t| [t.a_plan, t.b_plan]);
+        let mut covers = plans.map(|plan| super::layer_b::Cover::layer(size, plan));
         for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
             if full {
                 cover.full();
@@ -1822,6 +1846,9 @@ impl Life {
                 continue;
             }
             let cover = &mut covers[usize::from(is_b)];
+            if cover.is_full() && tiles.is_none() {
+                continue;
+            }
             let Some(t) = frame.figures.get(index).and_then(|f| if is_b { f.b } else { Some(f.a) }) else {
                 cover.full();
                 if let Some(t) = tiles.as_deref_mut() { t.add(super::layer_b::Need::Full); }
@@ -1840,7 +1867,9 @@ impl Life {
                 if let (Some(shape), Some(mask)) = (&projected, tiles.as_deref_mut()) {
                     mask.add(shape.screen(view, size, base));
                 }
-                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
+                if !cover.is_full() || (tiles.is_some() && !tight) {
+                    super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
+                }
             }
         }
         if let Some(f) = fine {
@@ -2084,8 +2113,6 @@ impl Life {
             mark(encoder, 5);
         } else {
             mark(encoder, 4);
-            // FINE-PLANTS-6: no jobs listed, so the shade reads every pixel's first job as none.
-            gpu.queue.write_buffer(&jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
             mark(encoder, 5);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2109,7 +2136,11 @@ impl Life {
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, &self.cam_group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(push));
+        // The composite has no draw or lap of its own. Pass whether this picture
+        // has a plan here so every pixel needn't read the same atomic counter.
+        let mut shade = *push;
+        shade.k[0] = i32::from(compute_data.is_some());
+        pass.set_immediates(0, bytemuck::bytes_of(&shade));
         pass.draw(0..3, 0..1);
     }
 
@@ -2228,6 +2259,8 @@ impl Life {
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
                     cull.set_bend(view.bend.row());
                     cull.set_ring(wf, if wrap_z { df } else { 0.0 });
+                    let parallel = view.view_proj[..3].iter().all(|col| col[3] == 0.0);
+                    cull.set_depth(gpu, core.depth, size, &ld, if parallel { view.rays.reach } else { 0.0 }, BIAS);
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                     far_frame = far.filter(|_| culled.is_some()).map(|(frame, _)| (frame, far_cover.is_some_and(|s| s.fill)));
                 }
@@ -2253,7 +2286,7 @@ impl Life {
                 fine.use_receiver_pipelines(&fh.pipes.fine, &fh.pipes.live);
             }
         }
-        let FigureLayers { packed, laps: fig_laps, needs } = layers;
+        let FigureLayers { packed, sun_uploaded, laps: fig_laps, needs } = layers;
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
         self.fit_layers(gpu, needs, core.surface);
@@ -2551,12 +2584,10 @@ impl Life {
             // FIGURE-WHY: the probe (none unless `CUBARIUM_FIGURE_WHY` names one).
             let why = super::figure_why::FigureWhy::get();
             if why.uploads_coarse() {
-                for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
-                    if !bytes.is_empty() {
-                        gpu.queue.write_buffer(buffer, 0, bytes);
-                        drew.figure_upload_bytes += bytes.len() as u64;
-                    }
+                if !sun_uploaded {
+                    self.upload_figures(gpu, &packed);
                 }
+                drew.figure_upload_bytes = packed.core_bytes().iter().map(|b| b.len() as u64).sum();
                 if let Some(f) = &fine {
                     gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
                     drew.figure_upload_bytes += f.fig_bytes().len() as u64;

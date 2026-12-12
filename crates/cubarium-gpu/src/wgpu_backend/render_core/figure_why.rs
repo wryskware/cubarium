@@ -159,7 +159,7 @@ impl FigureWhy {
             )],
             Self::FlatFrag => &[(
                 "fn rcFigFrag(f: FigV) -> FigOut {\n    return rcFigShade(f, -1.0);\n}\n",
-                "fn rcFigFrag(f: FigV) -> FigOut {\n    return FigOut(vec4(0.5, 0.5, 0.5, 1.0), f.vFig + 1u, vec4(0.0));\n}\n",
+                "fn rcFigFrag(f: FigV) -> FigOut {\n    return lifeFigSample(f.vFig + 1u, vec3(0.5), vec4(0.0));\n}\n",
             )],
             Self::VertexTwice => &[(
                 "    let q = figPoint(t, row, base, c, y0, y1, face, ab);\n",
@@ -180,12 +180,12 @@ impl FigureWhy {
                 "        sun = rcSun(p + n * FINE_LIFT, c);\n        let fwZero = u32(pc.k.y) >> 16u;\n        let fwTwice = rcSun(p + n * (FINE_LIFT + f32(fwZero)), c);\n        sun = bitcast<f32>(bitcast<u32>(sun) | (bitcast<u32>(fwTwice) & fwZero));\n",
             )],
             Self::FlatFrag => &[(
-                "fn rcFineFrag(f: FineV) -> FineOut {\n    rcSetup();\n",
-                "fn rcFineFrag(f: FineV) -> FineOut {\n    if (true) { return FineOut(vec4(0.5, 0.5, 0.5, 1.0), u32(f.vInfo.w), vec4(0.0)); }\n    rcSetup();\n",
+                "fn rcFineFrag(f: FineV) -> FigOut {\n    return rcFineShade(f);\n}\n",
+                "fn rcFineFrag(f: FineV) -> FigOut {\n    return lifeFigSample(u32(f.vInfo.w), vec3(0.5), vec4(0.0));\n}\n",
             )],
             Self::VertexTwice => &[(
-                "    let e = fineEntries[instanceIndex];\n    let fc = fineCorner(instanceIndex, vertexIndex);\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
-                "    let e = fineEntries[instanceIndex];\n    var fc = fineCorner(instanceIndex, vertexIndex);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(instanceIndex ^ fwZero, vertexIndex ^ fwZero);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
+                "    let e = fineCameraEntry(instanceIndex);\n    let fc = fineCorner(e, vertexIndex);\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
+                "    let e = fineCameraEntry(instanceIndex);\n    var fc = fineCorner(e, vertexIndex);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(fineCameraEntry(instanceIndex ^ fwZero), vertexIndex ^ fwZero);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
             )],
             _ => &[],
         }
@@ -202,8 +202,8 @@ impl FigureWhy {
                 "        sun = rcSun(p + n * LIVE_LIFT, c);\n        let fwZero = u32(lv.k.x) >> 16u;\n        let fwTwice = rcSun(p + n * (LIVE_LIFT + f32(fwZero)), c);\n        sun = bitcast<f32>(bitcast<u32>(sun) | (bitcast<u32>(fwTwice) & fwZero));\n",
             )],
             Self::FlatFrag => &[(
-                "fn rcLiveFrag(f: LiveV) -> LiveOut {\n    rcSetup();\n",
-                "fn rcLiveFrag(f: LiveV) -> LiveOut {\n    if (true) { return LiveOut(vec4(0.5, 0.5, 0.5, 1.0), f.vInfo.w, vec4(0.0)); }\n    rcSetup();\n",
+                "fn rcLiveFrag(f: LiveV) -> FigOut {\n    return rcLiveShade(f);\n}\n",
+                "fn rcLiveFrag(f: LiveV) -> FigOut {\n    return lifeFigSample(f.vInfo.w, vec3(0.5), vec4(0.0));\n}\n",
             )],
             _ => &[],
         }

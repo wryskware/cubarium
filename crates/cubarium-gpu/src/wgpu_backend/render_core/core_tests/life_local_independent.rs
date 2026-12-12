@@ -244,21 +244,21 @@ impl Lanes {
     fn new(gpu: &Gpu) -> Lanes {
         let (w, h, d) = DIMS;
         let make = |label, solid: bool| {
-            let mut words = vec![0u32; (w * h * d) as usize];
+            let mut codes = vec![0u8; (w * h * d).next_multiple_of(4) as usize];
             if solid {
                 for z in 0..d {
                     for x in (5..=9).chain(56..=59) {
-                        words[((z * h + 4) * w + x) as usize] = 1;
+                        codes[((z * h + 4) * w + x) as usize] = 1;
                     }
                 }
             }
             let b = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: (words.len() * 4) as u64,
+                size: codes.len() as u64,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            gpu.queue.write_buffer(&b, 0, bytemuck::cast_slice(&words));
+            gpu.queue.write_buffer(&b, 0, &codes);
             b
         };
         Lanes { air: make("air lane", false), slab: make("slab lane", true) }

@@ -77,11 +77,21 @@ fn lifeCellOf(i: u32) -> u32 {
     if (pc.k.x < 0) { return liveCell(i, lifeDraw.slot_cap); }
     let head = lifeCull[u32(pc.k.x)];
     if (head == 0xFFFFFFFFu) {
+        let end = arrayLength(&lifeCull) - 1u;
+        let n = lifeCull[end];
+        // Overflow with this camera's per-cell masks (cull_write): a missing
+        // lap bit includes any fine replacement on that specific copy. For up
+        // to seven laps the same word holds the physical address as well.
+        if ((n & 0x80000000u) != 0u) {
+            let bits = lifeCull[16u + i];
+            if ((bits & (1u << u32(pc.k.x))) == 0u) { return arrayLength(&cells); }
+            let opaque = bits & 0x80000000u;
+            if ((n & 0x7fffffffu) <= 7u) { return opaque | ((bits & 0x7fffffffu) >> 7u); }
+            return opaque | liveCell(i, lifeDraw.slot_cap);
+        }
         let cell = liveCell(i, lifeDraw.slot_cap);
         let c = cells[cell];
         let slot = c.y & 0x7FFFFu;
-        let end = arrayLength(&lifeCull) - 1u;
-        let n = lifeCull[end];
         let first = end - 3u * n;
         var lo = first;
         var hi = first + n;

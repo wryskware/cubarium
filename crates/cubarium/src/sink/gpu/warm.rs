@@ -1,5 +1,6 @@
 //! **Shader pipelines compiled ahead of need**, on a thread of their own, from when the app asks
-//! ([`super::hosted::Hosted::warm_pipelines`]; the Godot app does as its first renderer starts).
+//! ([`super::hosted::Hosted::warm_pipelines`] at renderer startup, or on the first install
+//! if the app was already loading a save).
 //!
 //! Hosted renderers and this warm-up share one GPU in the app process. Compiled
 //! pipelines stay resident on that device, so previews and live worlds reuse
@@ -32,7 +33,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -70,12 +71,22 @@ struct State {
 struct Warm {
     state: Mutex<State>,
     moved: Condvar,
+    /// The first live world known before the worker chooses core order. It can be
+    /// the world that starts the compile or a matching waiter on an earlier one.
+    first_live_wrap_z: OnceLock<bool>,
 }
 
-static WARM: Warm = Warm {
-    state: Mutex::new(State { key: None, still: Phase::Done, all: Phase::Done, started: None }),
-    moved: Condvar::new(),
-};
+impl Warm {
+    const fn empty() -> Self {
+        Self {
+            state: Mutex::new(State { key: None, still: Phase::Done, all: Phase::Done, started: None }),
+            moved: Condvar::new(),
+            first_live_wrap_z: OnceLock::new(),
+        }
+    }
+}
+
+static WARM: Warm = Warm::empty();
 
 /// The app's headless/hosted device. Window surfaces select their own device.
 static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
@@ -281,16 +292,32 @@ fn report_save(saved: Result<cubarium_gpu::pipeline_cache::Saved>, took: Duratio
 /// already started in this process (a second config's renderers compile for themselves).
 /// `screen` sizes the projection as a hosted renderer's would be. Returns at once.
 pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
+    start_with_hint(key, cfg, screen, None)
+}
+
+/// Reserve the one compile and publish a known live topology before the worker starts.
+/// A matching compile already running can take the hint until it chooses its core order.
+fn reserve(warm: &Warm, key: String, first: Option<bool>) -> bool {
+    let mut s = warm.state.lock().unwrap_or_else(|e| e.into_inner());
+    let start = s.key.is_none();
+    if start {
+        *s = State { key: Some(key), still: Phase::Running, all: Phase::Running, started: Some(Instant::now()) };
+    } else if s.key.as_ref() != Some(&key) {
+        return false;
+    }
+    if let Some(wrap_z) = first {
+        let _ = warm.first_live_wrap_z.set(wrap_z);
+    }
+    start
+}
+
+pub(super) fn start_with_hint(key: String, cfg: &VoxelConfig, screen: (u32, u32), first: Option<bool>) -> bool {
     // WARM-KEY: whether live worlds open the GPU world, asked on the thread that opens them.
     let fed = super::hosted::live_worlds_fed();
     // Serialize publication with stop, which must join even a just-started compile.
     let mut thread = THREAD.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut s = WARM.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.key.is_some() || STOPPING.load(Ordering::SeqCst) {
-            return false;
-        }
-        *s = State { key: Some(key.clone()), still: Phase::Running, all: Phase::Running, started: Some(Instant::now()) };
+    if STOPPING.load(Ordering::SeqCst) || !reserve(&WARM, key, first) {
+        return false;
     }
     let cfg = cfg.clone();
     #[cfg(test)]
@@ -312,7 +339,7 @@ pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
             }
             WARM.moved.notify_all();
         };
-        let run = compile(&cfg, screen, fed, &[Pipelines::Still, Pipelines::All], |kind, made| {
+        let run = compile(&cfg, screen, fed, Some(&WARM), &[Pipelines::Still, Pipelines::All], |kind, made| {
             match made {
                 Ok(()) => timing(format_args!(
                     "warm-up {kind:?} compiled in {:.0} ms ({:.0} ms since start)",
@@ -461,16 +488,16 @@ pub fn wait(key: &str, want: Pipelines, give_up: impl Fn() -> bool) -> Duration 
     wait_in(&WARM, key, want, give_up)
 }
 fn wait_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool) -> Duration {
-    wait_observed_in(warm, key, want, give_up, |_, _| {})
+    wait_observed_in(warm, key, want, None, give_up, |_, _| {})
 }
 
 /// Report completed warm-up tiers to a worker waiting for its renderer.
 /// The observer must not block or take renderer locks.
-pub(crate) fn wait_observed(key: &str, want: Pipelines, give_up: impl Fn() -> bool, observed: impl FnMut(bool, bool)) -> Duration {
-    wait_observed_in(&WARM, key, want, give_up, observed)
+pub(crate) fn wait_observed(key: &str, want: Pipelines, wrap_z: bool, give_up: impl Fn() -> bool, observed: impl FnMut(bool, bool)) -> Duration {
+    wait_observed_in(&WARM, key, want, Some(wrap_z), give_up, observed)
 }
 
-fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() -> bool, mut observed: impl FnMut(bool, bool)) -> Duration {
+fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, wrap_z: Option<bool>, give_up: impl Fn() -> bool, mut observed: impl FnMut(bool, bool)) -> Duration {
     let started = Instant::now();
     let mut s = warm.state.lock().unwrap_or_else(|e| e.into_inner());
     if s.key.as_deref() != Some(key) {
@@ -483,6 +510,9 @@ fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() 
     observed(s.still == Phase::Done, s.all == Phase::Done);
     if !pending(&s) {
         return Duration::ZERO;
+    }
+    if want == Pipelines::All && let Some(wrap_z) = wrap_z {
+        let _ = warm.first_live_wrap_z.set(wrap_z);
     }
     let since = s.started.map_or(Duration::ZERO, |t| t.elapsed());
     timing(format_args!("waiting for the warm-up's {want:?} pipelines ({:.0} ms into it)", since.as_secs_f64() * 1e3));
@@ -506,7 +536,7 @@ fn wait_observed_in(warm: &Warm, key: &str, want: Pipelines, give_up: impl Fn() 
 /// all of them: opening a device stalls the app's own frame for about as long as it takes
 /// (~60 ms on the desktop's NVIDIA driver, 2026-10-11), so the warm-up opens one. Each
 /// renderer leaves its compiled pipelines resident on the shared device.
-fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, kinds: &[Pipelines], mut done: impl FnMut(Pipelines, Result<()>)) -> Result<()> {
+fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, warm: Option<&Warm>, kinds: &[Pipelines], mut done: impl FnMut(Pipelines, Result<()>)) -> Result<()> {
     let mut cfg = cfg.clone();
     // The real world's pixels per voxel, so the small world's raster is small too.
     if cfg.px_per_voxel == PX_AUTO {
@@ -542,7 +572,8 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, kinds: &[Pipelines]
                 core_started = true;
                 // WARM-KEY: the keys live worlds open with, each claimed now (a world opening
                 // meanwhile waits on the warm-up's build rather than starting its own).
-                let cores: Vec<VoxelParams> = live_core_params(&params, fed).into_iter().filter(|p| claim_core(&layout, p)).collect();
+                let first = warm.and_then(|w| w.first_live_wrap_z.get().copied());
+                let cores: Vec<VoxelParams> = live_core_params(&params, fed, first).into_iter().filter(|p| claim_core(&layout, p)).collect();
                 if !cores.is_empty() {
                     let (gpu, theirs) = (&gpu, layout.clone());
                     // Inherits the warm-up's lowered priority (`done` lowered it).
@@ -570,7 +601,7 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, kinds: &[Pipelines]
 /// renderer apart from its compile (`examples/mem_audit.rs`); the app warms with [`start`].
 pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
     let mut failed = None;
-    compile(cfg, screen, super::hosted::live_worlds_fed(), &[Pipelines::All], |kind, made| {
+    compile(cfg, screen, super::hosted::live_worlds_fed(), None, &[Pipelines::All], |kind, made| {
         if let Err(e) = made {
             failed = Some(e.context(format!("warm {kind:?} pipelines")));
         }
@@ -583,13 +614,14 @@ pub fn compile_now(cfg: &VoxelConfig, screen: (u32, u32)) -> Result<()> {
 /// **The render core keys a live world of the app opens with** (WARM-KEY), from the warm-up
 /// renderer's `params` (the app's config on a small world): fed where live worlds are (`fed`,
 /// [`super::hosted::live_worlds_fed`]: the GPU world owns life, the same
-/// [`VoxelParams::with_feed_life`] its `take_feed_life` applies), on the config's own
-/// topology and then the other (`wrap_z`: the app founds rings and tori alike, and a save
-/// brings its own). The effect switches and plant drawing are the config's, as a world's
+/// [`VoxelParams::with_feed_life`] its `take_feed_life` applies), on both topologies.
+/// Build a waiting live world's topology first, otherwise the config's. A later arrival
+/// never interrupts a build. The effect switches and plant drawing are the config's, as a world's
 /// are. Not warmed: a still preview's core (a torus candidate's, unfed), which compiles when
 /// first drawn, as before.
-pub(crate) fn live_core_params(params: &VoxelParams, fed: bool) -> [VoxelParams; 2] {
-    let live = if fed { params.with_feed_life() } else { *params };
+pub(crate) fn live_core_params(params: &VoxelParams, fed: bool, first_wrap_z: Option<bool>) -> [VoxelParams; 2] {
+    let mut live = if fed { params.with_feed_life() } else { *params };
+    live.wrap_z = first_wrap_z.unwrap_or(params.wrap_z);
     [live, VoxelParams { wrap_z: !live.wrap_z, ..live }]
 }
 
@@ -1305,7 +1337,37 @@ mod observed_tests {
     use super::*;
 
     fn store(key: &str, still: Phase, all: Phase) -> Warm {
-        Warm { state: Mutex::new(State { key: Some(key.into()), still, all, started: None }), moved: Condvar::new() }
+        Warm { state: Mutex::new(State { key: Some(key.into()), still, all, started: None }), moved: Condvar::new(), first_live_wrap_z: OnceLock::new() }
+    }
+
+    #[test]
+    fn a_load_at_startup_sets_core_order_before_a_waiter_can_arrive() {
+        for hint in [None, Some(false), Some(true)] {
+            let w = Warm::empty();
+            assert!(reserve(&w, "k".into(), hint));
+            assert_eq!(w.first_live_wrap_z.get().copied(), hint);
+            assert!(!reserve(&w, "other".into(), Some(true)));
+            assert_eq!(w.first_live_wrap_z.get().copied(), hint);
+            assert!(!reserve(&w, "k".into(), Some(false)));
+            assert_eq!(w.first_live_wrap_z.get().copied(), Some(hint.unwrap_or(false)));
+        }
+    }
+
+    #[test]
+    fn only_the_first_live_waiter_for_this_config_picks_core_order() {
+        for wrap_z in [false, true] {
+            let w = store("k", Phase::Running, Phase::Running);
+            let request = |key, want, hint| {
+                wait_observed_in(&w, key, want, hint, || true, |_, _| {});
+            };
+            request("other", Pipelines::All, Some(!wrap_z));
+            request("k", Pipelines::Still, Some(!wrap_z));
+            request("k", Pipelines::All, None);
+            assert_eq!(w.first_live_wrap_z.get(), None);
+            request("k", Pipelines::All, Some(wrap_z));
+            request("k", Pipelines::All, Some(!wrap_z));
+            assert_eq!(w.first_live_wrap_z.get(), Some(&wrap_z));
+        }
     }
 
     #[test]
@@ -1316,14 +1378,14 @@ mod observed_tests {
         // Still compiled, All running: a still-wanting renderer hears exactly that, at once.
         let w = store("k", Phase::Done, Phase::Running);
         let mut heard = Vec::new();
-        wait_observed_in(&w, "k", Pipelines::Still, give_up, |t, a| heard.push((t, a)));
+        wait_observed_in(&w, "k", Pipelines::Still, None, give_up, |t, a| heard.push((t, a)));
         assert!(!heard.is_empty(), "a finished tier went unreported");
         assert!(heard.iter().all(|&h| h == (true, false)), "reported {heard:?} for still done, all running");
 
         // Another config's warm-up compiled nothing this renderer can use.
         let w = store("other", Phase::Done, Phase::Done);
         let mut heard = Vec::new();
-        wait_observed_in(&w, "k", Pipelines::All, give_up, |t, a| heard.push((t, a)));
+        wait_observed_in(&w, "k", Pipelines::All, None, give_up, |t, a| heard.push((t, a)));
         assert!(heard.iter().all(|&h| h == (false, false)), "another key's tiers reported {heard:?}");
 
         // All finishes while the renderer waits for it: heard before the wait returns.
@@ -1334,7 +1396,7 @@ mod observed_tests {
                 w.state.lock().unwrap().all = Phase::Done;
                 w.moved.notify_all();
             });
-            wait_observed_in(&w, "k", Pipelines::All, give_up, |t, a| heard.push((t, a)));
+            wait_observed_in(&w, "k", Pipelines::All, None, give_up, |t, a| heard.push((t, a)));
         });
         assert!(Instant::now() <= deadline, "the waiter only returned at its give-up deadline");
         assert_eq!(heard.last(), Some(&(true, true)), "the finished All tier went unreported: {heard:?}");

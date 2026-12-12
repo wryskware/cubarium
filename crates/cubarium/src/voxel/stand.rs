@@ -849,6 +849,12 @@ impl Stands {
         self.inc.as_ref().map_or(&[][..], |inc| &inc.dirty[..])
     }
 
+    /// Sites whose dead wood crossed the glowcap perch threshold on the last sparse
+    /// ground walk. A reset or a whole walk has no such list.
+    pub(crate) fn log_changes(&self) -> Option<&[Site]> {
+        self.inc.as_ref()?.log_changes.as_deref()
+    }
+
     /// Ease the film marks on this clock instead of the wall clock; `None` goes back to it.
     pub fn set_film_now(&mut self, now: Option<std::time::Instant>) {
         self.film_now = now;
@@ -990,7 +996,7 @@ impl Stands {
     /// Rebuild from a flora view with the **dev-mode glyphs**: every stand drawn by
     /// [`parts_of`]. Reuses the allocation: the presenter calls this every frame.
     pub fn rebuild(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) {
-        self.rebuild_inner(view, flora, None, None);
+        self.rebuild_inner(view, flora, None, None, None);
     }
 
     /// Rebuild from a flora view with the **baked models**
@@ -1000,13 +1006,20 @@ impl Stands {
     /// voxel size, draws [`parts_of`] exactly as [`Stands::rebuild`] does.
     pub fn rebuild_with(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, lib: &ModelLibrary) {
         let lib = lib.serves(view.config.voxel_m).then_some(lib);
-        self.rebuild_inner(view, flora, lib, None);
+        self.rebuild_inner(view, flora, lib, None, None);
     }
 
-    /// Rebuild the encoder's ground marks from the sites changed since its last snapshot.
-    pub(crate) fn rebuild_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, sites: Option<&[cubarium_voxel_flora::Site]>) {
+    /// Rebuild the encoder's ground marks and plain vines. Each list covers all changes
+    /// since its last snapshot, or is absent when that layer needs a full comparison.
+    pub(crate) fn rebuild_marks(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        sites: Option<&[cubarium_voxel_flora::Site]>,
+        vine_slots: Option<&[u32]>,
+    ) {
         debug_assert!(self.marks_only && self.inc.is_some());
-        self.rebuild_inner(view, flora, None, sites);
+        self.rebuild_inner(view, flora, None, sites, vine_slots);
     }
 
     /// The film's clock this rebuild.
@@ -1020,6 +1033,7 @@ impl Stands {
         flora: FloraView<'_>,
         lib: Option<&ModelLibrary>,
         ground_sites: Option<&[cubarium_voxel_flora::Site]>,
+        vine_slots: Option<&[u32]>,
     ) {
         let c = view.config;
         self.advance_fade_clock();
@@ -1053,7 +1067,7 @@ impl Stands {
             }
             self.stand_ids = stand_ids;
         } else if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib, ground_sites);
+            return delta::rebuild(self, view, flora, lib, ground_sites, vine_slots);
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
@@ -1064,7 +1078,7 @@ impl Stands {
             self.emits.clear();
         }
         if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib, ground_sites);
+            return delta::rebuild(self, view, flora, lib, ground_sites, vine_slots);
         }
         self.model_styles.fill(NO_STYLE);
         // Stands arrive in site order, which is the order the styles are pushed in, so

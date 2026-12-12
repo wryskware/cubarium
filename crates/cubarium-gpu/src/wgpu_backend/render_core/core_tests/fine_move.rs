@@ -66,7 +66,7 @@ fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView) -> (Drawn, u32) {
     // And the bytes uploaded follow what the device held before (a pass uploads what differs).
     // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
     let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
-    (Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }, f.cpu.cover_walked)
+    (Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes(), pic }, f.cpu.cover_walked)
 }
 
 /// FINE-PLANTS-6: `d` with its entries' arena slots zeroed (a put model lands wherever there is
@@ -135,6 +135,17 @@ fn a_bricks_kept_row_is_made_again_only_when_it_or_its_model_changes() {
     assert_eq!(made(&core) as usize, list.len(), "the first frame makes every row");
     frame(&rig, &mut core, &views[1]);
     assert_eq!(made(&core), 0, "a camera move makes none");
+    // Growing plants and other figures precede the cover in a live list.
+    // Changing only that prefix must shift the figure indices, not the patches.
+    list.insert(0, FineInstance { key: 10, model: 2, place: FinePlace::Free { pos: [9.0, 5.0, 7.0], heading: 0.3 } });
+    core.set_fine_instances(list.clone(), LodLook::default(), None);
+    let (got, _) = frame(&rig, &mut core, &views[2]);
+    assert_eq!(made(&core), 0, "inserting a figure moves no patch");
+    assert_eq!(addressless(got), addressless(fresh(ms.clone(), list.clone(), &views[2])));
+    list.remove(0);
+    core.set_fine_instances(list.clone(), LodLook::default(), None);
+    frame(&rig, &mut core, &views[1]);
+    assert_eq!(made(&core), 0, "removing the figure moves no patch");
     // One brick moved: its row alone.
     list[30] = brick(list[30].key, list[30].model, 3.0, 21.0, true);
     core.set_fine_instances(list.clone(), LodLook::default(), None);

@@ -327,6 +327,7 @@ struct Wet {
 }
 
 fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView, look: CoreLook, size: (u32, u32)) -> Wet {
+    core.set_water_centre(true);
     let (rgba, _) = core.render(&rig.gpu, &rig.r, view, look, size).expect("core frame");
     let surface = core.read_surface(&rig.gpu).expect("surface");
     let t = core.targets.as_ref().unwrap();
@@ -337,6 +338,34 @@ fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView, look: CoreLook, size
         wet: rgba16(&rig.gpu, &t.wet.texture),
         depth: r32(&rig.gpu, &t.water.texture),
     }
+}
+
+/// A live frame needs no extra wet centre image. Turning the diagnostic on
+/// and off must rebind the right target without changing the displayed water.
+#[test]
+fn wet_centre_is_optional_and_does_not_change_the_picture() {
+    let Some(mut rig) = wrig(wparams(true)) else { return };
+    let scene = pool(DARK);
+    rig.stage_wet(&scene, &[grey()]);
+    let mut core = rig.core();
+    rig.load_wet(&mut core, &scene, &[grey()]);
+    let view = CoreCamera::perspective([14., 4., 10.], 25., 40., 40., 40.).view(PIC);
+    for look in [wlook(true), CoreLook { primary: MESH_4X, ..wlook(true) }] {
+        let draw = |core: &mut RenderCore| core.render(&rig.gpu, &rig.r, &view, look, PIC).unwrap().0;
+        let before = draw(&mut core);
+        assert!(core.outputs().unwrap().centre.is_none());
+        let target = &core.targets.as_ref().unwrap().wet.texture;
+        assert_eq!((target.width(), target.height()), (1, 1));
+        core.set_water_centre(true);
+        assert!(draw(&mut core) == before, "centre output changed the picture");
+        let target = core.outputs().unwrap().centre.unwrap().texture();
+        assert_eq!((target.width(), target.height()), PIC);
+        assert!(r32(&rig.gpu, &core.targets.as_ref().unwrap().water.texture).iter().any(|&z| z < NONE));
+        core.set_water_centre(false);
+        assert!(draw(&mut core) == before, "disabling the centre changed the picture");
+        assert!(core.outputs().unwrap().centre.is_none());
+    }
+    rig.no_errors();
 }
 
 /// Two surface words name the same hit: cell, face, texel, kind, bands and depth, the material

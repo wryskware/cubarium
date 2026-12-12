@@ -60,7 +60,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
-use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
+use super::prepared::{FeedTimes, Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 
 // RF-SWITCH checks: a live world installed on this thread keeps today's CPU texel path (the
 // still beside main's).
@@ -793,7 +793,7 @@ pub struct HostedOptions {
 /// One frame for the app.
 #[derive(Clone, Debug, Default)]
 pub struct HostedFrame {
-    /// `width · height · 4` sRGB RGBA bytes.
+    /// Read-back pixels (see `hdr`). Empty for a shared GPU image without verification.
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -839,6 +839,26 @@ pub struct HostedFrame {
     pub hdr: bool,
 }
 
+/// GPU-only frames have no mapped rows. They use neither a CPU buffer nor its pool lock.
+/// A self-check or verify frame has both a shared slot and rows, so test the rows alone.
+fn copy_frame_rows(spare: &Mutex<Vec<Vec<u8>>>, rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>) -> Vec<u8> {
+    if rows.height == 0 {
+        return Vec::new();
+    }
+    let mut buf = spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
+    rows.copy_into(&mut buf);
+    buf
+}
+
+fn recycle_frame_bytes(spare: &Mutex<Vec<Vec<u8>>>, bytes: Vec<u8>) {
+    if !bytes.is_empty()
+        && let Ok(mut s) = spare.lock()
+        && s.len() < 4
+    {
+        s.push(bytes);
+    }
+}
+
 /// What the presenter has spent, cumulatively.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostedStats {
@@ -867,9 +887,10 @@ pub struct HostedStats {
     pub displaced: u64,
     /// The picture is visible while its sky shading is still being baked or eased in.
     pub unlit: bool,
-    /// Free-camera frames drawn; their GPU ms (the core's passes and resolve), their wall
-    /// ms on the presenter (an upload-only walk frame when the world changed, the core, the
-    /// read-back), and how many carried that upload frame.
+    /// Free-camera pictures delivered, cumulative timed GPU work (core through
+    /// display resolve plus separate world feed submissions), presenter wall ms
+    /// and uploads. GPU work per picture is a window average. Feed submissions
+    /// can retire independently, including when a picture was withheld.
     pub free_frames: u64,
     pub free_gpu_ms: f64,
     pub free_wall_ms: f64,
@@ -1085,13 +1106,13 @@ impl PackLaps {
 /// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
 /// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
 /// its pass over the listed pixels (their sum is `free_water`).
-pub const PASS_NAMES: [&str; 30] = [
+pub const PASS_NAMES: [&str; 31] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
     "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
-    "free_figure_cube_sun",
+    "free_figure_cube_sun", "free_pre",
 ];
 
 /// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
@@ -1415,9 +1436,33 @@ struct SinkState {
     gave_up: bool,
 }
 
+/// What delivery needs from the world while the sink prepares the next picture.
+/// Lookups always use the completed frame's tag, even halfway through a new draw.
+struct FreeHistory<'a> {
+    generation: u64,
+    figures: &'a VecDeque<(u64, Arc<FigurePick>)>,
+    plants: &'a VecDeque<(u64, cubarium_gpu::wgpu_backend::life_feed::PlantPickMap)>,
+    last_look: &'a mut Option<CoreLook>,
+}
+
+fn figures_for_frame(figures: &VecDeque<(u64, Arc<FigurePick>)>, tag: u64) -> Option<Arc<FigurePick>> {
+    figures.iter().rev().find(|(t, _)| *t == tag).map(|(_, f)| f.clone())
+}
+
 impl SinkState {
+    fn free_parts(&mut self) -> (&mut VoxelGpuSink<Offscreen>, &mut FreeFlight<FreeMeta>, FreeHistory<'_>) {
+        let history = FreeHistory {
+            generation: self.generation,
+            figures: &self.free_figures,
+            plants: &self.free_plants,
+            last_look: &mut self.last_free_look,
+        };
+        (&mut self.sink, &mut self.free_flight, history)
+    }
+
+    #[cfg(test)]
     fn figures_at(&self, tag: u64) -> Option<Arc<FigurePick>> {
-        self.free_figures.iter().rev().find(|(t, _)| *t == tag).map(|(_, f)| f.clone())
+        figures_for_frame(&self.free_figures, tag)
     }
 }
 
@@ -1446,6 +1491,7 @@ fn timing(what: std::fmt::Arguments<'_>) {
 
 struct Shared {
     warm_progress: Progress,
+    warm_on_open: AtomicBool,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -1735,6 +1781,13 @@ impl Shared {
     /// lit as `still` says.
     fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
+        let key = warm::key_of(&self.options.config, &self.options.root);
+        // A load already queued at startup installs here before we load models. Give the
+        // worker the topology before it can claim either core. A preview has no preference.
+        if self.warm_on_open.swap(false, Ordering::Relaxed) {
+            let first = still.is_none().then_some(world.wrap().wrap_z);
+            warm::start_with_hint(key.clone(), &self.cfg, self.options.screen, first);
+        }
         // DEV-ROWS: with the dev panel's options of this run.
         let mut cfg = self.live_cfg();
         cfg.sim.world = world.clone();
@@ -1768,8 +1821,7 @@ impl Shared {
         };
         // Opened while the background warm-up compiles: wait for the phase this renderer
         // needs rather than compile a second copy beside it (`super::warm`).
-        let key = super::warm::key_of(&self.options.config, &self.options.root);
-        super::warm::wait_observed(&key, options.pipelines, || self.quit.load(Ordering::SeqCst), |terrain, all| {
+        super::warm::wait_observed(&key, options.pipelines, world.wrap().wrap_z, || self.quit.load(Ordering::SeqCst), |terrain, all| {
             if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
             if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
         });
@@ -1956,7 +2008,7 @@ impl Shared {
         let fed = side.fed();
         let (records, bytes) = lists.as_ref().map_or((0, 0), |l| (l.records(), l.bytes()));
         let enc_laps = lists.as_ref().map(|l| (l.laps, l.mark_laps));
-        let mut mesh_ms = 0.0;
+        let mut feed_times = FeedTimes::default();
         let (mut full, mut published) = (false, false);
         let packed = match prep {
             Prep::AwaitingLight => {
@@ -1967,10 +2019,9 @@ impl Shared {
             }
             Prep::Ready(mut p) => {
                 p.lists = lists.take();
-                let meshes_at = Instant::now();
-                side.feed_meshes(snap, &mut p, &ctx);
-                mesh_ms = meshes_at.elapsed().as_secs_f64() * 1e3;
-                encode_ms += mesh_ms;
+                let feed_at = Instant::now();
+                feed_times = side.feed_meshes(snap, &mut p, &ctx);
+                encode_ms += feed_at.elapsed().as_secs_f64() * 1e3;
                 full = p.carried.full;
                 published = true;
                 // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
@@ -2023,7 +2074,7 @@ impl Shared {
                 s.list_records += records;
                 s.list_bytes += bytes;
             }
-            meter_encoder(ms, pack_ms, mesh_ms, enc_laps, records, bytes);
+            meter_encoder(ms, pack_ms, feed_times, enc_laps, records, bytes);
         }
         meter_pack(pack_ms);
         if let Ok(mut s) = self.stats.lock() {
@@ -2326,9 +2377,7 @@ impl Shared {
             let (trace, traced) = (st.trace, &mut st.traced);
             ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
-                let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
-                buf.clear();
-                bytes.copy_into(&mut buf);
+                let mut buf = copy_frame_rows(&self.spare, bytes);
                 copy_ms += at.elapsed().as_secs_f64() * 1e3;
                 while let Some((t, mut meta)) = flight.pop_front() {
                     if t == tag && t < shown_from {
@@ -2632,11 +2681,8 @@ impl Shared {
             } else {
                 self.warm_progress.finish(ticket);
             }
-            if let Some(old) = old
-                && let Ok(mut s) = self.spare.lock()
-                && s.len() < 4
-            {
-                s.push(old.rgba);
+            if let Some(old) = old {
+                recycle_frame_bytes(&self.spare, old.rgba);
             }
         }
     }
@@ -2646,12 +2692,19 @@ impl Shared {
     /// Hand over the free frames finished on the GPU (all of them, waiting, when `wait`),
     /// oldest first, into `out` (APP-FRAME).
     fn free_deliver(&self, st: &mut SinkState, wait: bool, out: &mut Vec<HostedFrame>) -> Result<()> {
+        let (sink, flight, history) = st.free_parts();
+        self.deliver_ready(sink, flight, history, wait, out)
+    }
+
+    fn deliver_ready(
+        &self, sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<FreeMeta>,
+        history: FreeHistory<'_>, wait: bool, out: &mut Vec<HostedFrame>,
+    ) -> Result<()> {
         let mut copy_ms = 0.0;
         let mut done = Vec::new();
-        st.sink.free_poll(&mut st.free_flight, wait, |meta: FreeMeta, rows, times, latency| {
+        sink.free_poll(flight, wait, |meta: FreeMeta, rows, times, latency| {
             let at = Instant::now();
-            let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
-            rows.copy_into(&mut buf);
+            let buf = copy_frame_rows(&self.spare, rows);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
             done.push((meta, buf, times, latency, rows.handoff.cloned()));
         })?;
@@ -2659,14 +2712,14 @@ impl Shared {
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
         // picks taken before the pointer was cleared or left the picture are forgotten).
         let (width, depth, wrap_z) = {
-            let p = st.sink.renderer.params();
+            let p = sink.renderer.params();
             (p.width, p.depth, p.wrap_z)
         };
         let mut picks = Vec::new();
-        st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
+        sink.free_picks(flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
             // A figure index is meaningful only in the frame that produced the hit.
-            let figures = st.figures_at(tag);
+            let figures = figures_for_frame(history.figures, tag);
             let animal = self.free_animal(hit, figures.as_deref(), &p.cam, p.size, p.at, p.radius);
             let hit = hit.and_then(|h| {
                 let Some(i) = h.figure() else { return Some(h) };
@@ -2683,16 +2736,16 @@ impl Shared {
                 None => None,
                 // RF-SWITCH 3: a plant the GPU instances drew names its slot; the GPU world's
                 // slot table names its stand.
-                Some((_, Some(slot))) if st.sink.feeds() => st.free_plants.iter().rev()
+                Some((_, Some(slot))) if sink.feeds() => history.plants.iter().rev()
                     .find(|(frame, _)| *frame == tag).and_then(|(_, map)| map.stand(slot)),
-                Some((cell, _)) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
+                Some((cell, _)) if sink.split().is_some() => match self.stand_now(history.generation, cell) {
                     Some(stand) => stand,
                     None => {
                         ask = Some(cell);
                         None
                     }
                 },
-                Some((cell, _)) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
+                Some((cell, _)) => sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
             };
             let serial = self.free_pick.lock().ok().map(|mut slot| {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
@@ -2700,7 +2753,7 @@ impl Shared {
             });
             // RB-UNTANGLE-3 (Astra P2.6): asked for this very pick (its serial) of this world.
             if let (Some(cell), Some(serial)) = (ask, serial) {
-                self.stand_ask.ask(serial, st.generation, cell);
+                self.stand_ask.ask(serial, history.generation, cell);
             }
         }
         let n = done.len();
@@ -2711,8 +2764,8 @@ impl Shared {
                 if meter_on() {
                     let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                     eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
-                        "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
-                        "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        "ms":times.as_ref().map_or(-1.0, |t| t.frame()),"hold_ms":latency,
+                        "frame_gpu_ms":times.as_ref().map(|t| t.frame()),
                         // GPU-PROF: every pass in order (`STAMP_LAPS`) and the frame's span on the GPU clock.
                         "laps":times.as_ref().map(|t| t.laps.to_vec()),"span":times.as_ref().map(|t| t.span_ms),
                         "generation":meta.frame.generation,"tag":meta.tag}));
@@ -2720,8 +2773,8 @@ impl Shared {
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
-                    s.free_gpu_ms += t.core() + t.resolve;
-                    s.gpu_ms += t.core() + t.resolve;
+                    s.free_gpu_ms += t.frame();
+                    s.gpu_ms += t.frame();
                     let each = [
                         t.primary, t.raster, t.shade, t.extra, t.water, t.flag, t.refine, t.plants, t.figures,
                         t.atmos, t.particles, t.bloom, t.resolve, t.particle_prep, t.particle_upload,
@@ -2734,6 +2787,7 @@ impl Shared {
                         *acc += ms;
                     }
                     s.passes[29] += t.figure_cube_sun;
+                    s.passes[30] += t.laps[0];
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
                     s.shadow_map_max_ms = s.shadow_map_max_ms.max(t.sun_map_ms.iter().sum());
                     for (acc, ms) in s.plant_passes.iter_mut().zip(plants.into_iter().chain(t.sun_map_ms)) {
@@ -2753,15 +2807,15 @@ impl Shared {
             if let Ok(mut b) = self.free_bend.lock() {
                 *b = side.map_or(Bend::default(), |_| meta.look.horizon.bend([meta.cam.focus[0], meta.cam.focus[2]]));
             }
-            st.last_free_look = Some(meta.look);
+            *history.last_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
             out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
         if let (Ok(shown), Ok(mut wheel), Ok(mut seen)) = (self.free_shown.lock(), self.wheel_shown.lock(), self.wheel_seen.lock()) {
-            *wheel = if st.free_flight.middle_visible() { *shown } else { None };
-            *seen = st.free_flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
+            *wheel = if flight.middle_visible() { *shown } else { None };
+            *seen = flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -3048,7 +3102,20 @@ impl Shared {
             if counting {
                 st.sink.free_set_counting(true);
             }
-            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            let ticket = st.warm_ticket;
+            let (sink, flight, history) = st.free_parts();
+            let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, |sink, flight| {
+                // A prior GPU copy can finish while we build this picture's models.
+                // Publish it now, before recording the new frame. Synchronous callers
+                // collect all their frames together below.
+                if !fs.sync {
+                    let mut ready = Vec::new();
+                    self.deliver_ready(sink, flight, history, false, &mut ready)?;
+                    let warming = sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
+                    self.post_frames(ready, ticket, warming);
+                }
+                Ok(())
+            })?;
             let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
             tried =if !sub.refused {
                 pace::Try::Began
@@ -3099,6 +3166,8 @@ impl Shared {
                 // (a second object: one `json!` this long passes the macro's recursion limit).
                 let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
                     "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_active":st.sink.vine_presenter.counts.active,"vine_detail":st.sink.vine_presenter.counts.detail,
+                    "vine_budgeted":st.sink.vine_presenter.counts.budgeted,
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
                     "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
@@ -3130,6 +3199,10 @@ impl Shared {
                 let l = st.sink.fine_laps;
                 let laps = serde_json::json!({"fine_laps":{"took":l.took,"poll":l.poll_ms,"load":l.load_ms,"ground":l.ground_ms,"lists":l.lists_ms,
                     "puts_ms":l.puts_ms,"puts":l.puts,"put_bytes":l.put_bytes,"live":l.live_ms,"animals":l.animals_ms,
+                    "plants":l.plants_ms,"plant_filter":l.plant_filter_ms,"plant_slots":l.plant_slots,
+                    "plant_budget":l.plant_budget_ms,"plant_admitted":l.plant_admitted,"plant_step":l.plant_step_ms,
+                    "plant_puts_ms":l.plant_puts_ms,"plant_puts":l.plant_puts,"plant_put_bytes":l.plant_put_bytes,
+                    "plant_instances_ms":l.plant_instances_ms,"plant_instances":l.plant_instances,
                     "instances":l.instances_ms,"cover_instances":l.cover_instances_ms,"set":l.set_ms}});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), laps) {
                     m.extend(v);
@@ -3162,14 +3235,18 @@ impl Shared {
                 }
                 eprintln!("RENDER_METER {meter}");
             }
-            // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
-            let feed_times = st.sink.feed_times();
-            if let Some(t) = feed_times.filter(|_| meter_on()) {
-                // GPU-PROF: the GPU world's frame on the GPU clock, beside the core's `free_frame` spans.
-                eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","span":t.span_ms,"ms":t.ms}));
-            }
+            // Feed commands precede the core's first stamp. Their timings can
+            // become readable a different number of frames later.
             if let Ok(mut s) = self.stats.lock() {
-                if let Some(t) = feed_times {
+                for t in st.sink.feed_times() {
+                    if meter_on() {
+                        let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                        eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","wall_s":wall_s,
+                            "span":t.span_ms,"ms":t.ms,"scrub_fixed_texels":t.scrub_fixed_texels}));
+                    }
+                    let total = t.ms.iter().sum::<f64>();
+                    s.free_gpu_ms += total;
+                    s.gpu_ms += total;
                     for (acc, ms) in s.feed_passes.iter_mut().zip(t.ms) {
                         *acc += ms;
                     }
@@ -3574,6 +3651,7 @@ impl Hosted {
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
+            warm_on_open: AtomicBool::new(false),
             options,
             cfg,
             pins,
@@ -3712,6 +3790,15 @@ impl Hosted {
         spawn_on(&self.shared, name, work);
     }
 
+    /// The app warms immediately unless it is already loading a save. On the first
+    /// open, supply the topology to the pending or already running compile.
+    pub fn warm_for_view(&self, loading: bool) {
+        self.shared.warm_on_open.store(true, Ordering::Relaxed);
+        if !loading {
+            self.warm_pipelines();
+        }
+    }
+
     /// Compile this config's shader pipelines in the background now (`super::warm`): the
     /// still terrain's first, then the rest. Once per process; returns at once. A renderer
     /// opened before they are done waits for the ones it needs instead of compiling them too.
@@ -3754,11 +3841,7 @@ impl Hosted {
 
     /// Give a taken frame's buffer back for reuse.
     pub fn recycle(&self, frame: HostedFrame) {
-        if let Ok(mut s) = self.shared.spare.lock()
-            && s.len() < 4
-        {
-            s.push(frame.rgba);
-        }
+        recycle_frame_bytes(&self.shared.spare, frame.rgba);
     }
 
     /// Turn the picture round the ring by `x` raster columns (the camera's pan, whole
@@ -5529,6 +5612,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gpu_only_frames_leave_the_readback_spare_ready_for_fallback() {
+        use cubarium_gpu::wgpu_backend::ReadbackRows;
+        let spare = Mutex::new(Vec::new());
+        let pixels = ReadbackRows {
+            data: &[1, 2, 3, 4, 99, 99, 99, 99, 5, 6, 7, 8, 99, 99, 99, 99],
+            stride: 8, row_bytes: 4, height: 2, handoff: None,
+        };
+        let first = copy_frame_rows(&spare, pixels);
+        assert_eq!(first, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let ptr = first.as_ptr();
+        recycle_frame_bytes(&spare, first);
+        let shared = ReadbackRows { data: &[], stride: 4, height: 0, ..pixels };
+        let empty = copy_frame_rows(&spare, shared);
+        assert_eq!(empty.capacity(), 0);
+        recycle_frame_bytes(&spare, empty);
+        assert_eq!(spare.lock().unwrap().len(), 1);
+        let resumed = copy_frame_rows(&spare, ReadbackRows { data: &[8, 7, 6, 5], height: 1, ..shared });
+        assert_eq!(resumed.as_ptr(), ptr);
+        assert_eq!(resumed, [8, 7, 6, 5]);
+    }
+
+    #[test]
     fn the_newest_frame_wins() {
         let m = Mailbox::default();
         assert_eq!(m.take(), None::<u32>);
@@ -6328,7 +6433,7 @@ fn sched_fields(before: Option<ThreadSched>, after: Option<ThreadSched>) -> serd
 /// RF-SWITCH 4b: one fed version's encoder as a `RENDER_METER` `encoder` event (the bench's
 /// `encoder_ms_*` and `encoder_phases_ms_p50`): its whole ms, the fed preparation's, the
 /// encode's laps and the mark walk's, the meshes', and the list's records and bytes.
-fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3], [f64; super::encode::MARK_LAPS])>, records: u64, bytes: u64) {
+fn meter_encoder(ms: f64, prepare_ms: f64, feed: FeedTimes, laps: Option<([f64; 3], [f64; super::encode::MARK_LAPS])>, records: u64, bytes: u64) {
     if !meter_on() {
         return;
     }
@@ -6339,11 +6444,12 @@ fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3],
         for (k, v) in ["marks", "instances", "shapes_glow"].into_iter().zip(l) {
             phases.insert(k.into(), serde_json::json!(v));
         }
-        for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply"].into_iter().zip(m) {
+        for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply", "marks_vine_detail"].into_iter().zip(m) {
             phases.insert(k.into(), serde_json::json!(v));
         }
     }
-    phases.insert("meshes".into(), serde_json::json!(mesh_ms));
+    phases.insert("fine_plants".into(), serde_json::json!(feed.fine_plants_ms));
+    phases.insert("meshes".into(), serde_json::json!(feed.meshes_ms));
     eprintln!(
         "RENDER_METER {}",
         serde_json::json!({"event":"encoder","wall_s":wall_s,"ms":ms,"phases":phases,"list_records":records,"list_bytes":bytes})

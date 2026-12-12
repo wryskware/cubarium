@@ -219,7 +219,7 @@ struct MwCam {
     k: vec4<f32>,        // x: the terrain's samples are the mesh's (`visTex`, `msKeys`; 0: the
                          // ray primary's picture); y: the sky passes draw (their sky in the
                          // mirror); z: the life layer was drawn
-    rows: vec4<u32>,     // texels a row of the 8-byte copies, and of the surface's
+    rows: vec4<u32>,     // x,y: row strides. z: shade all tiles. w: write the diagnostic centre.
     // WATER-V2: the screen water's numbers (`rcore_water_screen.wgsl`, `render_core/screen_water.rs`'s
     // `ROWS`); unread by today's shade.
     ws: array<vec4<f32>, 23>,
@@ -588,9 +588,9 @@ fn mwWetSurface(surf: vec4<u32>, nearest: f32, trans: vec3<f32>) -> vec4<u32> {
     return ws;
 }
 
-fn mwDry(p: vec2<i32>, dry: vec4<f32>, life: vec4<f32>, centre: vec4<f32>, surf: vec4<u32>) {
+fn mwDry(p: vec2<i32>, dry: vec4<f32>, life: vec4<f32>, surf: vec4<u32>) {
     textureStore(outFinal, p, vec4(life.rgb + (1.0 - life.a) * dry.rgb, life.a + (1.0 - life.a) * dry.a));
-    textureStore(outCentre, p, centre);
+    if (mwc.rows.w != 0u) { textureStore(outCentre, p, mwCentreAt(p)); }
     textureStore(outWater, p, vec4(SKY_DEPTH, 0.0, 0.0, 0.0));
     textureStore(outWetSurface, p, surf);
 }
@@ -933,7 +933,7 @@ fn waterTiles(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
         }
         return;
     }
-    if (inside) { mwDry(p, mwFinalAt(p), mwLifeAt(p), mwCentreAt(p), mwSurfaceAt(p)); }
+    if (inside) { mwDry(p, mwFinalAt(p), mwLifeAt(p), mwSurfaceAt(p)); }
 }
 
 // The shade, a workgroup a listed tile (`waterTiles`).
@@ -1433,7 +1433,7 @@ fn mwShade(gid: vec3<u32>, li: u32) {
     }
     if (state == 0u) { return; }
     if (state == 1u) {
-        mwDry(p, dry, life, centreDry, surf);
+        mwDry(p, dry, life, surf);
         return;
     }
     for (var g = 0u; g < nh; g++) {
@@ -1475,7 +1475,7 @@ fn mwShade(gid: vec3<u32>, li: u32) {
     let nf = f32(n);
     let k = f32(nw);
     textureStore(outFinal, p, vec4(life.rgb + (1.0 - life.a) * (dry.rgb + delta / nf), life.a + (1.0 - life.a) * (dry.a + aDelta / nf)));
-    textureStore(outCentre, p, select(centreDry, vec4(xFirst, 1.0), 2 * nw >= n));
+    if (mwc.rows.w != 0u) { textureStore(outCentre, p, select(centreDry, vec4(xFirst, 1.0), 2 * nw >= n)); }
     let nearest = min(w.t * dot(r.d, cam.fwd.xyz), wgNearest);
     textureStore(outWater, p, vec4(nearest, 0.0, 0.0, 0.0));
     textureStore(outWetSurface, p, mwWetSurface(surf, nearest, (trans + vec3(nf - k)) / nf));
@@ -1753,7 +1753,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = dry.rgb + delta / nf;
     let aT = dry.a + aDelta / nf;
     textureStore(outFinal, p, vec4(lifeSum / nf + (1.0 - life.a) * x, life.a + (1.0 - life.a) * aT));
-    textureStore(outCentre, p, select(centreDry, vec4(bestX, 1.0), 2 * bestCount >= n));
+    if (mwc.rows.w != 0u) { textureStore(outCentre, p, select(centreDry, vec4(bestX, 1.0), 2 * bestCount >= n)); }
     textureStore(outWater, p, vec4(nearest, 0.0, 0.0, 0.0));
     if (nWet > 0) {
         textureStore(outWetSurface, p, mwWetSurface(surf, nearest, transSum / nf));

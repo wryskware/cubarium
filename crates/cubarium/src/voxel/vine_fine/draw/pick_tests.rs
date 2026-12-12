@@ -277,6 +277,72 @@ fn grid(at: [i32; 2], n: i32, step: i32) -> impl Iterator<Item = Cell> {
     (0..n).flat_map(move |i| (0..n).map(move |j| [at[0] + i * step, 0, at[1] + j * step]))
 }
 
+#[test]
+fn distant_bricks_keep_their_watch_through_turns_and_geometry_edits() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(1024, 64, 1024, Topology::Torus);
+    let bricks: Vec<_> = grid([60, 82], 8, 1).collect();
+    let mut source = Arc::new(source_of(&c, bricks.iter().copied(), 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1, 1, 1]);
+    // The whole 64-brick patch is well inside the frustum, about 400 voxels
+    // ahead. Each five-degree turn moves it over 32 voxels in camera space.
+    let mut scanned = 0;
+    for (i, yaw) in [0., 5., 0., -5.].into_iter().enumerate() {
+        let mut v = from_eye([512., 20., 260.], yaw, 0., 70., size, 768.);
+        v.bend = Bend { at: [512., 300.], flat: 128., k: 1. / 2048. };
+        if i == 2 {
+            let edits: Vec<_> = bricks.iter().map(|&b| (b, true)).collect();
+            source = Arc::new(publish(&source, &edits, 4));
+        }
+        run.frame(&source, &v, "turning past a distant patch");
+        assert_eq!(run.last.len(), bricks.len());
+        if i > 0 {
+            scanned += run.a.counts.scanned;
+        }
+    }
+    assert_eq!(scanned, 0, "the patch stayed inside every visibility and level margin");
+}
+
+#[test]
+fn a_geometry_edit_on_the_last_fade_frame_leaves_only_the_plain_mark() {
+    let c = world(1024, 16, 1024, Topology::Torus);
+    let brick = [32, 0, 3];
+    let source = Arc::new(source_of(&c, [brick], 1));
+    let size = (320, 320);
+    let view = |z| from_eye([256., 4., z], 0., 0., 90., size, 320.);
+    let look = LodLook { fade_s: 0.01, ..aim_at(&view(0.), size, [256., 4., 28.]) };
+    let mut run = Run::new(size, look, BIG, [1, 1, 1]);
+    run.frame(&source, &view(0.), "near");
+    run.frame(&source, &view(-96.), "fading to plain");
+    assert_eq!(run.a.counts.fading, 1);
+    let edited = Arc::new(publish(&source, &[(brick, true)], 4));
+    run.frame(&edited, &view(-96.), "the fade ends on an edited frame");
+    assert_eq!(run.a.counts.copies_by_level, [0, 0, 0, 1]);
+    assert!(run.a.outcomes.is_empty() && run.core.meshes.is_empty());
+}
+
+#[test]
+fn moving_the_bend_can_reveal_a_patch_to_a_still_eye() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(1024, 256, 1024, Topology::Torus);
+    let source = Arc::new(source_of(&c, [[63, 22, 82]], 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1, 1, 1]);
+    let mut v = from_eye([512., 4., 260.], 0., 0., 30., size, 768.);
+    // At depth 400 the top of the picture is near y=111. The brick starts
+    // at y=176 and the second focus drops its low corner by over 130.
+    v.bend = Bend { at: [512., 660.], flat: 128., k: 1. / 2048. };
+    run.frame(&source, &v, "above the picture");
+    assert!(run.last.is_empty());
+    v.bend.at[1] = 0.;
+    run.frame(&source, &v, "lowered into view");
+    assert_eq!(run.last.len(), 1);
+    v.bend.k = 0.;
+    run.frame(&source, &v, "flat again");
+    assert!(run.last.is_empty());
+}
+
 /// A camera turning on the spot (the eye still): fast (37 and 173 degrees a picture, the
 /// second nearly a half turn), then slow, with the pitch swinging. Only the turn times the
 /// distance bounds how far a box moves in the camera's frame; a bound that counted only the
@@ -531,6 +597,66 @@ fn a_binding_quad_cap_keeps_the_nearest_copy_as_a_turn_swaps_which_is_nearer() {
     assert!(wrong.is_empty(), "the cap kept the farther copy at {} of 48 pictures:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Two near bricks want detail. The distant wall stays plain throughout a turn.
+/// A tiny move keeps the choices, then crossing the centre trades just two picks.
+#[test]
+fn a_binding_cap_budgets_only_detail_and_reuses_stable_picks() {
+    let c = world(1024, 16, 1024, Topology::Torus);
+    let near = [[31, 0, 3], [32, 0, 3]];
+    let wall = (26..38).flat_map(|x| (15..23).map(move |z| [x, 0, z]));
+    let source = Arc::new(source_of(&c, near.into_iter().chain(wall), 1));
+    let size = (320, 320);
+    let view = |yaw, z| from_eye([256., 4., z], yaw, 0., 90., size, 320.);
+    let look = LodLook { fade_s: 0.05, ..aim_at(&view(0., 0.), size, [256., 4., 28.]) };
+    let mut run = Run::new(size, look, (1, BIG.1), [1, 1, 1]);
+    for (yaw, admitted) in [(1., 2), (0.5, 0), (-0.5, 2), (-1., 0)] {
+        run.frame(&source, &view(yaw, 0.), "turn between the two near bricks");
+        let n = run.a.counts;
+        assert_eq!((n.active, n.detail, n.budgeted, n.admitted), (98, 2, 2, admitted));
+        assert_eq!((n.demoted, n.submitted_quads, n.copies_by_level[3]), (1, 1, 97));
+        assert_eq!(run.a.outcomes.len(), 2);
+    }
+    // Remove the cut copy, then back away without leaving the frustum. The last mesh
+    // must stay for the fade and leave both the presenter and the core at its end.
+    let cut = run.a.outcomes.iter().find(|(_, o)| o.drawn.is_none()).unwrap().0.0;
+    let source = Arc::new(publish(&source, &[(cut, false)], 32));
+    run.frame(&source, &view(-1., 0.), "one near brick remains");
+    run.frame(&source, &view(-1., -96.), "fading to plain");
+    assert_eq!(run.a.counts.fading, 1);
+    assert_eq!(run.core.meshes.len(), 1);
+    for _ in 0..5 {
+        run.frame(&source, &view(-1., -96.), "finish fading to plain");
+    }
+    let n = run.a.counts;
+    assert_eq!((n.active, n.detail, n.budgeted, n.copies_by_level[3]), (97, 0, 0, 97));
+    assert!(run.a.outcomes.is_empty() && run.a.charged.is_empty());
+    assert!(run.core.meshes.is_empty() && run.core.copies.is_empty());
+}
+
+/// The byte cap buys one brick. Every visible lap of that brick shares the same
+/// charge, even when a turn changes which brick wins the first place in the order.
+#[test]
+fn a_moving_byte_cap_charges_reused_meshes_once_across_laps() {
+    let c = world(32, 16, 256, Topology::Torus);
+    let source = Arc::new(source_of(&c, [[1, 0, 8], [2, 0, 8]], 1));
+    let size = (320, 320);
+    let look = LodLook { target_px: 2e-4, ..PINNED };
+    let mut run = Run::new(size, look, (BIG.0, 8), [1, 1, 1]);
+    let mut winners = BTreeSet::new();
+    for yaw in [1., 0.5, -0.5, -1.] {
+        let view = from_eye([16., 4., 0.], yaw, 0., 90., size, 120.);
+        run.frame(&source, &view, "shared mesh with one byte charge");
+        assert_eq!(run.a.counts.resident_bytes, 8);
+        assert_eq!(run.a.charged.len(), 1);
+        let (&(b, _, _), &(holders, _)) = run.a.charged.iter().next().unwrap();
+        assert!(holders > 1);
+        assert_eq!(holders as usize, run.last.len());
+        winners.insert(b);
+    }
+    assert_eq!(winners.len(), 2);
+    assert_eq!(run.a.counts.admitted, 0);
+}
+
 /// The caps bind across a field while the camera orbits slowly and drifts: copies are cut
 /// and set coarser every picture and the order of who keeps the room moves. Admitting only
 /// what changed must leave what admitting everything in priority order leaves.
@@ -722,6 +848,101 @@ fn creating_and_releasing_copies_over_many_cycles_grows_nothing() {
                 assert_eq!(&now[1..], &b[1..], "cycle {cycle}: the table's sizes moved (live nodes, units, copies, levels, allocated, holders, core copies, core meshes)");
                 assert!(now[0] <= nodes, "cycle {cycle}: the node list grew from {nodes} to {}", now[0]);
             }
+        }
+    }
+}
+
+/// With space for just one mesh, an edit to the losing brick must survive a still
+/// frame. Removing the winner makes room for the new mesh at once.
+#[test]
+fn fine_picture_promotes_the_edited_brick_after_its_neighbour_leaves() {
+    let c = world(256, 16, 256, Topology::Torus);
+    let (near, far) = ([12, 0, 3], [12, 0, 5]);
+    let first = Arc::new(source_of(&c, [near, far], 1));
+    let edited = Arc::new(publish(&first, &[(far, true)], 4));
+    let removed = Arc::new(publish(&edited, &[(near, false)], 4));
+    let restored = Arc::new(publish(&removed, &[(near, true)], 4));
+    let size = (320, 320);
+    let view = from_eye([100., 4., 0.], 0., 0., 90., size, 80.);
+    for limits in [(2, BIG.1), (BIG.0, 16)] {
+        let look = LodLook { target_px: 2e-4, ..PINNED };
+        let mut run = Run::new(size, look, limits, [2; 3]);
+        for (source, winner, revision) in [(&first, near, 1), (&edited, near, 1), (&removed, far, 2), (&restored, near, 4)] {
+            run.frame(source, &view, "one brick fits");
+            assert_eq!(run.core.copies.len(), 1);
+            assert_eq!(run.core.meshes.len(), 1);
+            let shown = &run.core.copies[&winner.map(|v| v * SIDE)];
+            assert_eq!(shown.2[0], Arc::as_ptr(&run.meshes[&(winner, revision, 0)]) as usize);
+            assert_eq!((run.a.counts.submitted_quads, run.a.counts.resident_bytes), (2, 16));
+            assert!(run.a.keep(Some(source), &view, size, look, Some(limits)));
+            assert_eq!((run.a.counts.budgeted, run.a.counts.admitted), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn bent_orbit_reveals_an_edited_patch_across_the_seam() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(512, 256, 512, Topology::Torus);
+    let high = [0, 15, 20];
+    let mut source = Arc::new(source_of(&c, [high, [2, 0, 20]], 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1; 3]);
+    // Looking across x=512, the top at z=168 rises from y=73.6 to 76.1.
+    // The curved horizon lowers the high box's bottom from y=83.6 to 74.
+    // At four steps back it is still above the picture. At six it must show.
+    for d in [0., 1., 2., 3., 4., 6., 4., 2., 0.] {
+        let focus = [512., 4., 40. - d];
+        let mut cam = CoreCamera::perspective(focus, 0.04 * d, 0., 45., 40.);
+        cam.pitch_deg = 0.;
+        let mut view = with_haze(cam.view(size), 240.);
+        view.bend = Bend { at: [focus[0], focus[2]], flat: 80., k: 1. / 64. };
+        if run.frames == 2 {
+            source = Arc::new(publish(&source, &[(high, true)], 4));
+        }
+        run.frame(&source, &view, &format!("bent orbit at step {d}"));
+        if run.frames > 1 {
+            assert_eq!(run.a.counts.full, 0, "exercise the retained watch");
+        }
+        assert_eq!(run.core.copies.len(), if d == 6. { 2 } else { 1 });
+        if d == 6. {
+            let copy = &run.core.copies[&[512, 120, 160]];
+            assert_eq!(copy.2[0], Arc::as_ptr(&run.meshes[&(high, 2, 0)]) as usize);
+        }
+    }
+}
+
+#[test]
+fn bent_orbit_replaces_both_fade_layers_before_returning_budget_to_a_neighbour() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(512, 64, 512, Topology::Torus);
+    let (near, next) = ([32, 0, 3], [32, 0, 6]);
+    let source = Arc::new(source_of(&c, [near, next, [32, 0, 7]], 1));
+    let size = (320, 320);
+    let view = |yaw, z| {
+        let mut v = from_eye([256., 4., z], yaw, 0., 90., size, 120.);
+        v.bend = Bend { at: [256., z + 40.], flat: 8., k: 1. / 128. };
+        v
+    };
+    let look = LodLook { fade_s: 0.06, ..aim_at(&view(0., 0.), size, [260., 4., 28.]) };
+    // Three patches compete for two quads. Backing away takes the nearest
+    // from level 1 to 2, so its two layers fill the budget until the fade ends.
+    let mut run = Run::new(size, look, (2, BIG.1), [1; 3]);
+    run.frame(&source, &view(0., 0.), "two patches fit");
+    run.frame(&source, &view(1., -24.), "start the fade");
+    let edited = Arc::new(publish(&source, &[(near, true), (next, true)], 4));
+    for i in 1..=4 {
+        run.frame(&edited, &view(1. + 0.1 * i as f32, -24.), &format!("after edit {i}"));
+        assert_eq!(run.a.counts.submitted_quads, 2);
+        assert!(run.a.counts.demoted > 0);
+        let mesh = |b, level| Arc::as_ptr(&run.meshes[&(b, 2, level)]) as usize;
+        let layers = run.core.copies[&near.map(|x| x * SIDE)].2;
+        if i < 4 {
+            assert_eq!(layers, [mesh(near, 1), mesh(near, 2)]);
+            assert_eq!(run.core.copies.len(), 1);
+        } else {
+            assert_eq!(layers, [mesh(near, 2), 0]);
+            assert_eq!(run.core.copies[&next.map(|x| x * SIDE)].2, [mesh(next, 2), 0]);
         }
     }
 }

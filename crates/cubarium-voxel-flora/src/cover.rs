@@ -644,6 +644,10 @@ const DRAW_STEPS: usize = 8;
 /// Earlier pictures kept to be patched into a later one once no reader holds them.
 const SPARE_PICTURES: usize = 2;
 
+/// Face rows in one parallel run when patching a render picture.
+#[cfg(feature = "parallel")]
+const PICTURE_CHUNK: usize = 8192;
+
 /// PACK-MARKS: measurement only. With `CUBARIUM_COVER_WHOLE=1` every picture is copied whole
 /// and lists no changes, as before PACK-MARKS (the probe's base arm).
 pub fn cover_whole_switch() -> bool {
@@ -723,14 +727,20 @@ impl RenderCover {
             None => (prev_from.clone(), Cover::picture_copy(self.spares.back().expect("the last picture"))),
         };
         let mut slots = pic.patch_picture(live);
-        // The steps from `from` to `prev`: a slot moved between them may differ from `prev`
-        // now even where it equals `from` (chosen above only with its steps kept).
-        if let Some(at) = self.steps.iter().position(|s| s.from.ptr_eq(&from)).filter(|_| !from.ptr_eq(&prev_from)) {
+        // Patching an older spare finds differences from that spare, not
+        // from the last published picture. Earlier changes can also have
+        // been undone. Check the union against the last picture so a large
+        // edit doesn't get carried into every later step as the spares rotate.
+        if !from.ptr_eq(&prev_from) {
+            let prev = self.spares.back().expect("the previous picture was not the spare");
+            let at = self.steps.iter().position(|s| s.from.ptr_eq(&from)).expect("the spare has a step");
             for step in self.steps.range(at..) {
                 slots.extend_from_slice(&step.slots);
             }
+            slots.extend(prev.face_count() as u32..pic.face_count() as u32);
             slots.sort_unstable();
             slots.dedup();
+            slots.retain(|&slot| pic.draw_changed(prev, slot as usize));
         }
         self.steps.push_back(DrawStep { from: prev_from, slots: Arc::new(slots) });
         while self.steps.len() > DRAW_STEPS {
@@ -1129,6 +1139,19 @@ impl Cover {
         Some(out)
     }
 
+    /// The inputs to the vine marks and detailed runners in two published
+    /// pictures. Parent slots can move even when the stored parent face stays put.
+    fn draw_changed(&self, previous: &Self, slot: usize) -> bool {
+        let Some(a) = self.faces.get(slot) else { return false };
+        let Some(b) = previous.faces.get(slot) else { return true };
+        let owner = |c: &Cover| c.vine(a.owner).map(|v| (v.dormant, v.root));
+        a.face != b.face || a.owner != b.owner || a.leafiness.to_bits() != b.leafiness.to_bits()
+            || a.rooted != b.rooted || a.spur != b.spur
+            || self.rt.render_raw[slot] != previous.rt.render_raw[slot]
+            || self.rt.render_paths[slot] != previous.rt.render_paths[slot]
+            || owner(self) != owner(previous)
+    }
+
     /// A render picture of `live`, copied whole.
     fn whole_picture(live: &Cover) -> Cover {
         let lookup = if live.rt.built { live.rt.index.clone().into() } else { live.rt.lookup.clone() };
@@ -1207,46 +1230,71 @@ impl Cover {
         let owner_moved = |id: VineId| !vines_moved.is_empty() && vines_moved.binary_search(&id).is_ok();
         let row = |p: Option<Face>| p.and_then(|f| live.rt.index.get(&f).copied()).unwrap_or(u32::MAX);
         let (old_n, n) = (self.faces.len(), live.faces.len());
-        let mut listed: Vec<u32> = Vec::new();
-        // Faces that left or entered a slot: their index entries, and their children's rows.
-        let mut moved_faces: Vec<Face> = Vec::new();
         let rt = &mut self.rt;
-        for (i, ((have, want), e)) in self.faces.iter_mut().zip(&live.faces).zip(&live.rt.extra).enumerate() {
-            let mut drawn = false;
-            // To the bit (a NaN or a signed zero is a change), as a whole copy would be; every
-            // field named, so a new one cannot be missed.
-            let CoveredFace { face, owner, leafiness, rooted, spur, spur_timer_s, nectar, fruit, visits } = *want;
-            let same = have.face == face
-                && have.owner == owner
-                && have.leafiness.to_bits() == leafiness.to_bits()
-                && have.rooted == rooted
-                && have.spur == spur
-                && have.spur_timer_s.to_bits() == spur_timer_s.to_bits()
-                && have.nectar.to_bits() == nectar.to_bits()
-                && have.fruit.to_bits() == fruit.to_bits()
-                && have.visits == visits;
-            if !same {
-                if have.face != want.face {
-                    moved_faces.push(have.face);
-                    moved_faces.push(want.face);
+        // The published rows are independent until we repair the lookup and the
+        // children of moved faces. Patch disjoint slices in the caller's pool.
+        let patch = |base: usize, faces: &mut [CoveredFace], raw_paths: &mut [(Option<Face>, u32)], paths: &mut [[u32; 2]]| {
+            let (mut listed, mut moved_faces) = (Vec::new(), Vec::new());
+            let rows = faces.iter_mut().zip(&live.faces[base..]).zip(&live.rt.extra[base..]);
+            for (k, ((have, want), e)) in rows.enumerate() {
+                let mut drawn = false;
+                // To the bit (a NaN or a signed zero is a change), as a whole copy would be; every
+                // field named, so a new one cannot be missed.
+                let CoveredFace { face, owner, leafiness, rooted, spur, spur_timer_s, nectar, fruit, visits } = *want;
+                let same = have.face == face
+                    && have.owner == owner
+                    && have.leafiness.to_bits() == leafiness.to_bits()
+                    && have.rooted == rooted
+                    && have.spur == spur
+                    && have.spur_timer_s.to_bits() == spur_timer_s.to_bits()
+                    && have.nectar.to_bits() == nectar.to_bits()
+                    && have.fruit.to_bits() == fruit.to_bits()
+                    && have.visits == visits;
+                if !same {
+                    if have.face != want.face {
+                        moved_faces.push(have.face);
+                        moved_faces.push(want.face);
+                    }
+                    drawn = have.face != want.face
+                        || have.owner != want.owner
+                        || have.leafiness.to_bits() != want.leafiness.to_bits()
+                        || have.rooted != want.rooted
+                        || have.spur != want.spur;
+                    *have = *want;
                 }
-                drawn = have.face != want.face
-                    || have.owner != want.owner
-                    || have.leafiness.to_bits() != want.leafiness.to_bits()
-                    || have.rooted != want.rooted
-                    || have.spur != want.spur;
-                *have = *want;
+                let raw = (e.parent, e.dist);
+                if raw_paths[k] != raw {
+                    raw_paths[k] = raw;
+                    paths[k] = [row(e.parent), e.dist];
+                    drawn = true;
+                }
+                if drawn || owner_moved(want.owner) {
+                    listed.push((base + k) as u32);
+                }
             }
-            let raw = (e.parent, e.dist);
-            if rt.render_raw[i] != raw {
-                rt.render_raw[i] = raw;
-                rt.render_paths[i] = [row(e.parent), e.dist];
-                drawn = true;
+            (listed, moved_faces)
+        };
+        let common = old_n.min(n);
+        let mut patch_all = || {
+            #[cfg(feature = "parallel")]
+            if common >= 2 * PICTURE_CHUNK && rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1 {
+                use rayon::prelude::*;
+                let runs: Vec<_> = self.faces[..common].par_chunks_mut(PICTURE_CHUNK)
+                    .zip(rt.render_raw[..common].par_chunks_mut(PICTURE_CHUNK))
+                    .zip(rt.render_paths[..common].par_chunks_mut(PICTURE_CHUNK))
+                    .enumerate()
+                    .map(|(k, ((faces, raw), paths))| patch(k * PICTURE_CHUNK, faces, raw, paths))
+                    .collect();
+                let (mut listed, mut moved) = (Vec::new(), Vec::new());
+                for (slots, faces) in runs {
+                    listed.extend(slots);
+                    moved.extend(faces);
+                }
+                return (listed, moved);
             }
-            if drawn || owner_moved(want.owner) {
-                listed.push(i as u32);
-            }
-        }
+            patch(0, &mut self.faces[..common], &mut rt.render_raw, &mut rt.render_paths)
+        };
+        let (mut listed, mut moved_faces) = patch_all();
         if n > old_n {
             self.faces.extend_from_slice(&live.faces[old_n..]);
             for (i, e) in live.rt.extra.iter().enumerate().skip(old_n) {
