@@ -300,11 +300,9 @@ impl WaterShadow {
         // brick each tick); with no trusted wet set, every cell.
         let brick_cells = ch.len() * (BRICK as usize).pow(3);
         let sparse = !ch.is_dense() && brick_cells <= self.held_count;
-        // Compare the two sets of vertical masks in parallel on the column path.
-        if !sparse
-            && (w * d) % 64 == 0
-            && let Some((cols, _)) = view.wet_solid_masks()
-        {
+        // Each task owns a whole z plane of bytes and vertical masks. This
+        // also works when a horizontal row crosses a source word.
+        if !sparse && let Some((cols, _)) = view.wet_solid_masks() {
             let visited = self.compare_wet(view, cols, out);
             return (2, visited);
         }

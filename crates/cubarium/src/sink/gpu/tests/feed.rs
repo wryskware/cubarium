@@ -251,14 +251,13 @@ fn sparse_and_dense_journals_both_reach_the_copy() {
 
 /// APP-POST: **the wet-set compare read from the set's column masks sends exactly the changed
 /// cells**: a rainy world (every wet brick rewritten each tick: the journal is past the held
-/// cells, so the wet-set path runs) whose columns run in whole words (24 × 16 = 6 · 64) takes
-/// the column path on most posts, and one whose columns do not (22 × 16) takes the word list;
-/// on both, every post's records are the cells the receiver does not hold, ascending, and the
+/// cells, so the wet-set path runs). Try both aligned and unaligned horizontal planes.
+/// On both, every post's records are the cells the receiver does not hold, ascending, and the
 /// copy is the live world's ([`Tap::post`]). Water drains through a dig as well, so cells the
 /// shadow held go dry.
 #[test]
 fn the_wet_set_compare_from_column_masks_sends_exactly_the_changed_cells() {
-    for (width, columns) in [(24u32, true), (22, false)] {
+    for width in [24u32, 22] {
         let c = Config { width, ..config(Topology::Torus, 0.05) };
         let mut w = bed(&c);
         let mut tap = Tap::new();
@@ -274,11 +273,7 @@ fn the_wet_set_compare_from_column_masks_sends_exactly_the_changed_cells() {
             tap.post(&w, &format!("width {width} post {i}"));
         }
         let fills = tap.feed.water.wet_column_fills;
-        if columns {
-            assert!(fills > 30, "fixture: the column path ran on most posts ({fills})");
-        } else {
-            assert_eq!(fills, 0, "columns not in whole words take the word list");
-        }
+        assert!(fills > 30, "width {width}: the column path ran on most posts ({fills})");
     }
 }
 
