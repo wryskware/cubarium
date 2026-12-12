@@ -252,7 +252,7 @@ pub struct FineCpu {
     pub plant_rows_made: u32,
     pub plant_rows_sent: u32,
     pub plant_writes: u32,
-    /// Growth chains and handovers require full entries. Candle values update independently.
+    /// Growth chains require full entries. Handovers and candle values update separately.
     pub plant_growth: u32,
     pub plant_glow: u32,
     pub plant_handover: u32,
