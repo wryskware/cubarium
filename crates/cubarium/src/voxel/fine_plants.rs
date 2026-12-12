@@ -1752,6 +1752,8 @@ mod indep_tests;
 mod tests {
     use super::*;
 
+    mod track_publications;
+
     fn cells(list: &[([i32; 3], Tag)]) -> Cells {
         let cells: Vec<ModelCell> = list.iter().map(|&(offset, tag)| ModelCell { offset, material: model::named_index("p2"), tag }).collect();
         colour_cells(&cells, None, 32, 16, 0.125 / 16.0, true)
