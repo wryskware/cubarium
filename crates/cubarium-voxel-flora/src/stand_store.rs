@@ -417,11 +417,25 @@ impl<'a> StandView<'a> {
         match self.0 { Source::Slabs(s) => s.len, Source::Flat(s) => s.len() }
     }
 
-    pub fn is_empty(self) -> bool { self.len() == 0 }
+    pub fn is_empty(self) -> bool {
+        match self.0 { Source::Slabs(s) => s.is_empty(), Source::Flat(s) => s.is_empty() }
+    }
 
     #[inline]
     pub fn get(self, rank: usize) -> Option<&'a Stand> {
         match self.0 { Source::Slabs(s) => s.get(rank), Source::Flat(s) => s.get(rank) }
+    }
+
+    /// A flat scene or a single slab needs no page directory in the reader.
+    pub fn as_slice(self) -> Option<&'a [Stand]> {
+        match self.0 {
+            Source::Flat(rows) => Some(rows),
+            Source::Slabs(s) => match &s.slabs[..] {
+                [] => Some(&[]),
+                [one] => Some(&one.rows),
+                _ => None,
+            },
+        }
     }
 
     pub fn first(self) -> Option<&'a Stand> { self.get(0) }
@@ -610,3 +624,85 @@ impl DoubleEndedIterator for StandIter<'_> {
 }
 impl ExactSizeIterator for StandIter<'_> {}
 impl std::iter::FusedIterator for StandIter<'_> {}
+
+/// A scene's own copy. Each spare has a different cursor. Its slabs can
+/// lag the live layer for several ticks and never share writable storage
+/// with it. Hand-built scenes may instead supply an ordinary flat slice.
+#[derive(Default)]
+pub struct StandSnapshot(StandStore);
+
+impl StandSnapshot {
+    pub fn view(&self) -> StandView<'_> { self.0.view() }
+
+    /// Update this spare from its own composed journal. Count row writes,
+    /// including repeated hits, on the same basis as a dense scene copy.
+    pub fn update(&mut self, live: StandView<'_>, touched: Option<&crate::TouchedSince<'_>>) -> usize {
+        let Source::Slabs(src) = live.0 else {
+            self.0 = live.to_vec().into();
+            return live.len();
+        };
+        let dst = &mut self.0;
+        let Some(t) = touched.filter(|t| t.splices.as_ref().map_or(dst.len == src.len, |s| {
+            s.from_len as usize == dst.len && s.to_len as usize == src.len
+        })) else {
+            dst.clone_from(src);
+            return src.len;
+        };
+
+        let mut copied = 0;
+        if let Some(edits) = &t.splices {
+            // A gap between edits is reusable wherever the same rows have
+            // the same *local* offset. A shift of all later global ranks
+            // costs just a directory update, even across an empty slab.
+            let starts = std::iter::once((0, 0)).chain(edits.list().iter()
+                .map(|e| (e.old_range().end, e.new_range().end)));
+            let ends = edits.list().iter().map(|e| e.new as usize).chain(std::iter::once(src.len));
+            let mut gaps = starts.zip(ends).peekable();
+            for (k, page) in src.slabs.iter().enumerate() {
+                let x = page.rows[0].site.x;
+                while dst.slabs.get(k).is_some_and(|old| old.rows[0].site.x < x) {
+                    dst.slabs.remove(k);
+                }
+                if dst.slabs.get(k).is_none_or(|old| old.rows[0].site.x != x) {
+                    dst.slabs.insert(k, page.clone());
+                    copied += page.rows.len();
+                    continue;
+                }
+                let old = &mut dst.slabs[k];
+                let start = page.start;
+                let end = start + page.rows.len();
+                if old.rows.len() != page.rows.len() {
+                    old.rows.clone_from(&page.rows);
+                    copied += page.rows.len();
+                } else {
+                    let mut from = 0;
+                    while let Some(&((was, now), until)) = gaps.peek() {
+                        if now >= end { break; }
+                        if until > start && was + start == now + old.start {
+                            let keep = now.saturating_sub(start);
+                            old.rows[from..keep].copy_from_slice(&page.rows[from..keep]);
+                            copied += keep - from;
+                            from = until.min(end) - start;
+                        }
+                        if until > end { break; }
+                        gaps.next();
+                    }
+                    old.rows[from..].copy_from_slice(&page.rows[from..]);
+                    copied += page.rows.len() - from;
+                }
+                old.start = start;
+            }
+            dst.slabs.truncate(src.slabs.len());
+            dst.hints.clone_from(&src.hints);
+            dst.len = src.len;
+        }
+        for &rank in t.stands.iter() {
+            dst[rank as usize] = src[rank as usize];
+        }
+        copied + t.stands.len()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for StandSnapshot {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) { self.0.heap_bytes(r, p) }
+}

@@ -181,6 +181,9 @@ struct FloraPart {
     /// birth or death early in the list leave the long suffix in its original slots.
     stand_head: usize,
     stands: Vec<Stand>,
+    /// Reused live scene. A flat list remains necessary for the merged
+    /// tuft view and for input containing just one dense run.
+    stand_pages: Option<cubarium_voxel_flora::StandSnapshot>,
     ground: Vec<Ground>,
     ledger: FloraLedger,
     cover: Cover,
@@ -238,6 +241,7 @@ impl Default for PackSnapshot {
                 config: FloraConfig::default(),
                 tick: 0,
                 stand_head: 0,
+                stand_pages: None,
                 stands: Vec::new(),
                 ground: Vec::new(),
                 ledger: FloraLedger::default(),
@@ -414,7 +418,10 @@ impl PackSnapshot {
         FloraView {
             config: &f.config,
             tick: f.tick,
-            stands: &f.stands[f.stand_head..],
+            stands: match &f.stand_pages {
+                Some(pages) => pages.view(),
+                None => (&f.stands[f.stand_head..]).into(),
+            },
             ground: &f.ground,
             ledger: &f.ledger,
             cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
@@ -765,9 +772,10 @@ impl SnapshotCopier {
         f.config.clone_from(flora.config);
         f.tick = flora.tick;
         f.stand_head = 0;
+        f.stand_pages = None;
         if flora.field.is_empty() {
             f.stands.clear();
-            f.stands.extend_from_slice(flora.stands);
+            f.stands.extend(flora.stands.iter().copied());
         } else {
             // The field drawn as tufts among the stands (the view then omits the field).
             self.tufts.update(flora, view.config.width, view.config.depth);
@@ -884,7 +892,7 @@ impl SnapshotCopier {
         };
         let live_records = live.is_some() && flora.field.is_empty();
         let cursor_at = snap.scene_cursor;
-        let fresh = snap.flora.ground.is_empty() && snap.flora.stands.is_empty();
+        let fresh = snap.flora.ground.is_empty() && snap.flora.stands.is_empty() && snap.flora.stand_pages.is_none();
         let touched = snap.scene_cursor
             .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
             .and_then(|cursor| flora.touched_since(cursor));
@@ -909,7 +917,7 @@ impl SnapshotCopier {
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        let FloraPart { config, tick, stand_head, stands, ground, ledger, cover, burrs } = f;
+        let FloraPart { config, tick, stand_head, stands, stand_pages, ground, ledger, cover, burrs } = f;
         let (mut stands_copied, mut ground_copied) = (StandCopied::default(), GroundCopied::default());
         let pool_at = std::time::Instant::now();
         pool.install(|| {
@@ -933,8 +941,20 @@ impl SnapshotCopier {
                     if config != flora.config { config.clone_from(flora.config); }
                     *tick = flora.tick;
                     if flora.field.is_empty() {
-                        stands_copied = copy_stands(stands, stand_head, flora.stands, touched.as_ref());
+                        if let Some(flat) = flora.stands.as_slice() {
+                            let reuse = stand_pages.take().is_none();
+                            stands_copied = copy_stands(stands, stand_head, flat, touched.as_ref().filter(|_| reuse));
+                        } else {
+                            let reuse = stand_pages.is_some();
+                            if !reuse {
+                                *stand_head = 0;
+                                *stands = Vec::new();
+                            }
+                            let pages = stand_pages.get_or_insert_with(Default::default);
+                            stands_copied.copied = pages.update(flora.stands, touched.as_ref().filter(|_| reuse));
+                        }
                     } else {
+                        *stand_pages = None;
                         tufts.update(flora, view.config.width, view.config.depth);
                         let drawn = kept_tufts(tufts.drawn(), cover_reader.is_some(), cover_tufts);
                         *stand_head = 0;
@@ -1718,6 +1738,7 @@ impl cubarium_voxel::memory::HeapBytes for FloraPart {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
         self.stands.heap_bytes(r, &child(path, "stands"));
+        if let Some(pages) = &self.stand_pages { pages.heap_bytes(r, &child(path, "stands")); }
         self.ground.heap_bytes(r, &child(path, "ground"));
         self.cover.heap_bytes(r, &child(path, "cover"));
         self.burrs.heap_bytes(r, &child(path, "burrs"));

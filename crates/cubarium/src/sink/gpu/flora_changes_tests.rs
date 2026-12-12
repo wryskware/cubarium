@@ -590,7 +590,7 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
                 std::mem::size_of_val(fauna.view().animals), live.ground.len());
             eprintln!("scene records before {}/{} after {}/{}; stand bytes {}/{}",
                 live.stands.len(), live.ground.len(), want, want,
-                std::mem::size_of_val(live.stands), want * std::mem::size_of::<Stand>());
+                std::mem::size_of::<Stand>() * live.stands.len(), want * std::mem::size_of::<Stand>());
         }
         last_glow = packet.glow;
     }

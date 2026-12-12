@@ -52,9 +52,11 @@ mod bloom;
 pub use bloom::BloomShape;
 mod stand_store;
 use stand_store::StandStore;
-pub use stand_store::{StandIter, StandView};
+pub use stand_store::{StandIter, StandSnapshot, StandView};
 #[cfg(test)]
 mod stand_store_indep_tests;
+#[cfg(test)]
+mod stand_snapshot_indep_tests;
 mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
