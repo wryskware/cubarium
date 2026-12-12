@@ -2359,19 +2359,20 @@ fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, loc
 /// FINE-SEAM: where the viewer sees an instance at `pos` drawn at `shifts` (x, z): the copy
 /// with the most pixels a voxel, and those pixels; with no copy, `pos` itself.
 fn seen_copy(view: &CoreView, size: (u32, u32), pos: [f32; 3], shifts: impl Iterator<Item = (f32, f32)>) -> ([f32; 3], f32) {
+    let projection = VoxelProjection::new(view, size);
     shifts
         .map(|(dx, dz)| {
             let q = [pos[0] + dx, pos[1], pos[2] + dz];
-            (q, px_per_voxel(view, size, q))
+            (q, projection.at(q))
         })
         .reduce(|best, c| if c.1 > best.1 { c } else { best })
-        .unwrap_or_else(|| (pos, px_per_voxel(view, size, pos)))
+        .unwrap_or_else(|| (pos, projection.at(pos)))
 }
 
 /// Pixels one world voxel spans at world point `p` across the view (perpendicular to its
 /// forward direction): 0 behind the camera.
 pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
-    px_along(view, size, p, view_side(view))
+    VoxelProjection::new(view, size).at(p)
 }
 
 /// The side [`px_per_voxel`] measures a voxel along: the view's right, level.
@@ -2379,9 +2380,22 @@ fn view_side(view: &CoreView) -> [f32; 3] {
     unit(cross(view.forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0])
 }
 
-/// [`px_per_voxel`] along `side` ([`view_side`], made once a frame by a walk).
-fn px_along(view: &CoreView, size: (u32, u32), p: [f32; 3], side: [f32; 3]) -> f32 {
-    px_from_clip(view, size, p, side, transform(&view.view_proj, p, 1.0))
+/// Measure many voxels in the same picture with one horizontal camera axis.
+pub struct VoxelProjection<'a> {
+    view: &'a CoreView,
+    size: (u32, u32),
+    side: [f32; 3],
+}
+
+impl<'a> VoxelProjection<'a> {
+    pub fn new(view: &'a CoreView, size: (u32, u32)) -> Self {
+        Self { view, size, side: view_side(view) }
+    }
+
+    /// Horizontal span in pixels, as in [`px_per_voxel`].
+    pub fn at(&self, p: [f32; 3]) -> f32 {
+        px_from_clip(self.view, self.size, p, self.side, transform(&self.view.view_proj, p, 1.0))
+    }
 }
 
 fn px_from_clip(view: &CoreView, size: (u32, u32), p: [f32; 3], side: [f32; 3], a: [f32; 4]) -> f32 {

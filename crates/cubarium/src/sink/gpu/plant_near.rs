@@ -2,7 +2,7 @@
 
 use super::PlantSlot;
 use cubarium_gpu::fine::{LodLook, ideal_level};
-use cubarium_gpu::wgpu_backend::{mesh_core, render_core::{CoreView, fine::px_per_voxel}};
+use cubarium_gpu::wgpu_backend::{mesh_core, render_core::{CoreView, fine::VoxelProjection}};
 
 /// One clip coordinate. Its largest value on a box is at the high end of
 /// each axis with a positive coefficient and the low end of the others.
@@ -96,6 +96,7 @@ pub(crate) fn plant_near_rule(
     let h = LodLook::default().hysteresis;
     let hold = 2f32.powf(h.max(0.0));
     let visible = stand_in_view(view);
+    let projection = VoxelProjection::new(view, size);
     let (w, d, wrap_z) = world;
     let xs = root_laps(view.eye[0], w);
     let zs = wrap_z.then(|| root_laps(view.eye[2], d));
@@ -111,7 +112,7 @@ pub(crate) fn plant_near_rule(
         let r = s.top.max(1) as f32 + 4.0;
         any_copy(xs(x), &copies[..if wrap_z { 3 } else { 1 }], y as f32, view.eye[1], hold, |p| {
             if !visible(p, r) { return false; }
-            let px = px_per_voxel(view, size, p);
+            let px = projection.at(p);
             px > 0.0 && ideal_level(px, finest, target_px) < edge
         })
     }
@@ -120,7 +121,7 @@ pub(crate) fn plant_near_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, fine::plant_copy_band, horizon::Bend};
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, fine::{plant_copy_band, px_per_voxel}, horizon::Bend};
 
     #[test]
     fn every_eligible_lap_is_tried_even_at_ties_and_the_hold_boundary() {
