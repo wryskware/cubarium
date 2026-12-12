@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from unittest.mock import Mock
 
 import test_gpu_guard as guard
@@ -256,3 +257,45 @@ class SimBenchLaneTests(guard.unittest.TestCase):
                               submit.lane_plan("3080ti")["device"])
         with self.assertRaisesRegex(ValueError, "expected an active"):
             check_gpu_summary("arm", end, 4, "RTX 5090")
+
+    def test_cpu_arms_use_the_requested_workers_and_complete_every_tick_on_cpu(self):
+        from reduce import check_cpu_summary
+        probe = dict(threads=8, ticks=4)
+        start = dict(sim_threads=8)
+        end = dict(threads=8, backend="Cpu", device=None, gpu_off=False, measured_ticks=4,
+                   gpu=dict(cpu_ticks=4, gpu_ticks=0))
+        check_cpu_summary("arm", start, end, probe)
+        for change in (dict(measured_ticks=3), dict(backend="Gpu"), dict(device="some GPU"),
+                       dict(gpu=dict(cpu_ticks=3, gpu_ticks=1)), dict(gpu={}), dict(threads=6)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_cpu_summary("arm", start, dict(end, **change), probe)
+        with self.assertRaisesRegex(ValueError, "workers"):
+            check_cpu_summary("arm", dict(sim_threads=6), end, probe)
+
+    def test_remote_report_identifies_the_measured_device_and_both_saves(self):
+        card = "NVIDIA GeForce RTX 3080 Ti Laptop GPU (Vulkan)"
+        end = dict(kind="summary", device=card, gpu_off=False, measured_ticks=4, ms_per_tick=3.0,
+                   gpu=dict(gpu_ticks=4, cpu_ticks=0, gpu_ms=1.0, readback_wait_ms=0.3,
+                            upload_ms=0.1, scatter_ms=0.1), phases_ms_per_tick={"gpu.follow": 0.3})
+        arms = [dict(name=role, role=role, rain="dry", commit=role, save=save)
+                for role, save in (("base", "save"), ("tip", "save-tip"))]
+        plan = dict(label="pair", arms=arms, water="gpu", remote_gpu=dict(device="3080 Ti"),
+                    probe=dict(threads=8, warm_ticks=1, ticks=4, window=4), overlay={},
+                    save_label="first", tip_save_label="second")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "arms").mkdir()
+            (out / "manifest.json").write_text(json.dumps(plan))
+            (out / "host.json").write_text(json.dumps(dict(host="vesper", cpu="x", nproc=8, groups="0")))
+            for arm, tick in zip(arms, (10, 20)):
+                record = json.dumps(dict(kind="start", tick=tick)) + "\n" + json.dumps(end) + "\n"
+                (out / "arms" / f"{arm['name']}.jsonl").write_text(record)
+            done = subprocess.run([sys.executable, str(SIM_BENCH / "reduce.py"), str(out)],
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            report = (out / "table.txt").read_text()
+            self.assertIn(card, report)
+            self.assertIn("first at tick 10", report)
+            self.assertIn("second at tick 20", report)
+            self.assertNotIn("5090", report)
+            self.assertNotIn("identical bytes", report)

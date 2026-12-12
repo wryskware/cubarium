@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SIM-BENCH: submit one World 5 tick-timing job for a base and one or more tips (README.md here).
+"""SIM-BENCH: submit one saved-world timing job for a base and one or more tips (README.md here).
 
     scripts/sim-bench/submit.py --base REF --tip REF [--tip REF ...] [--no-submit]
         [--base-set KNOB=VALUE ...] [--set KNOB=VALUE ...]
@@ -100,8 +100,8 @@ def main():
                     help="override a loaded-world knob in every tip arm (repeatable)")
     ap.add_argument("--tip-set", action="append", default=[], type=tip_assignment, metavar="N:KNOB=VALUE",
                     help="override a knob in tip N's arms only (after --set; repeatable)")
-    ap.add_argument("--save", default=str(main_tree / "runs/sim-bench/fixtures/world5-162129"),
-                    help="a saved world dir with SHA256SUMS (default: World 5 at tick 162129, schema 29)")
+    ap.add_argument("--save", default=str(main_tree / "runs/sim-bench/fixtures/day12-midday-146401"),
+                    help="a saved world directory with SHA256SUMS (default: %(default)s, tick 146401)")
     ap.add_argument("--tip-save", help="a second saved world dir (SHA256SUMS) the tip arms load instead of --save")
     ap.add_argument("--threads", type=int, help="sim threads (default 8 on eidolon, the host's cpus on a macOS host, 10 on the GPU desktop, where the job asks labd for these + 2)")
     ap.add_argument("--water", choices=("cpu", "gpu"), default="cpu",
@@ -162,7 +162,7 @@ def main():
                     ap.error(f"{role} {sha[:12]}: its probe does not support set= overrides")
     save = Path(a.save).resolve()
     if not (save / "SHA256SUMS").exists() or not (save / "meta.json").exists():
-        sys.exit(f"{save}: needs meta.json and SHA256SUMS")
+        sys.exit(f"{save}: missing fixture. Use --save DIR with meta.json and SHA256SUMS.")
     tip_save = Path(a.tip_save).resolve() if a.tip_save else None
     if tip_save and (not (tip_save / "SHA256SUMS").exists() or not (tip_save / "meta.json").exists()):
         sys.exit(f"{tip_save}: needs meta.json and SHA256SUMS")

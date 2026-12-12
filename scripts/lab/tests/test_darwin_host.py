@@ -322,9 +322,10 @@ class SimBenchTests(unittest.TestCase):
         self.addCleanup(subprocess.run, ["rm", "-rf", str(out)])
         (out / "arms").mkdir()
         end = dict(kind="summary", tick=10, measured_ticks=4, ms_per_tick=1.0, ticks_per_s=1000.0,
+                   backend="Cpu", threads=8, device=None, gpu=dict(cpu_ticks=4, gpu_ticks=0),
                    tick_ms=dict(mean=1, p50=1, p95=1, p99=1, max=1),
                    phase_order=[], phases_ms_per_tick={}, overrides=[])
-        (out / "arms" / "dry_base1.jsonl").write_text(json.dumps(dict(kind="start", tick=10)) + "\n"
+        (out / "arms" / "dry_base1.jsonl").write_text(json.dumps(dict(kind="start", tick=10, sim_threads=8)) + "\n"
                                                     + json.dumps(end) + "\n")
         (out / "manifest.json").write_text(json.dumps(dict(
             label="x", arms=[dict(name="dry_base1", commit="a" * 40, rain="dry", role="base")], water="cpu",

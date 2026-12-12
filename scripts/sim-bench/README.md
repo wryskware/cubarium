@@ -1,16 +1,16 @@
-# sim-bench: a World 5 tick, phase by phase, for a base and its tips
+# Comparing simulation ticks on one saved world
 
-One labd job that builds each commit from `git archive` in release, runs the same saved World 5
-on each, and writes one table: per commit and condition (dry; a downpour), ticks a second, the
-tick's p50 / p95 / p99 / max, the first tick after the load, and the mean time of every phase.
+One labd job builds each commit from `git archive` in release and runs the same grown world on
+each. For each commit and weather condition, it reports ticks per second, the tick's p50, p95,
+p99 and maximum, the first tick after loading, and the mean time of every phase.
 
 ```sh
-scripts/sim-bench/submit.py --base 9af48acad --tip 70c4f9b7d          # prepares and submits
+scripts/sim-bench/submit.py --base 7b4a31dba --tip ad715ae06          # prepares and submits
 scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # prepare without submitting
 ```
 
 The probe can override the config stored in the fixture before its first warm tick.
-Here `BASE_REF` and `TIP_REF` are commit refs, and `TIP_REF` includes knob support:
+The examples use commit refs `BASE_REF` and `TIP_REF`. The latter includes knob support.
 
 ```sh
 python3 scripts/sim-bench/submit.py --base "$BASE_REF" --tip "$TIP_REF" --set world.water_sleep.still_head_cells=4e-4
@@ -20,15 +20,17 @@ python3 scripts/sim-bench/submit.py --base "$TIP_REF" --tip "$TIP_REF" --base-se
 Repeat `--set KNOB=VALUE` for edits shared by all tip arms and `--base-set KNOB=VALUE`
 for edits shared by both base passes per condition. `--tip-set N:KNOB=VALUE` adds an edit to
 tip N's arms only (tips count from 1, after the shared `--set`), so one commit given as two tips
-times two configurations. `--tip-save DIR` makes every tip arm load a second save (with its own
-`SHA256SUMS`, checked like the fixture) while the base arms keep `--save`: two saves timed in one
-job, e.g. a stand world against the same world with its ground cover in the field:
+times two configurations. `--tip-save DIR` makes every tip arm load a second save with its own
+`SHA256SUMS`, checked like the fixture. The base arms keep `--save`. Here both tip configurations
+use a second copy with the ground cover in the field.
 
 ```sh
-python3 scripts/sim-bench/submit.py --water gpu --rain dry --base main --tip main --tip main \
+python3 scripts/sim-bench/submit.py --rain dry --base main --tip main --tip main \
     --tip-save DIR --tip-set 2:flora.step_every=120 --tip-set 2:flora.plant_slices=120
-``` `--no-submit` writes the spec and
-prints the planned probe command for each arm. Each distinct commit builds once.
+```
+
+`--no-submit` writes the spec and prints the planned probe command for each arm. Each distinct
+commit builds once.
 
 Both probes take repeated `set=KNOB=VALUE` arguments in order. Use registry names from
 `design/parameters.md` (`world.` is optional for world knobs). Flora values use the
@@ -57,7 +59,7 @@ beside ordinary desktop load (14 left it waiting for outside load to drop). The 
 is shared. Read the two base timings and the load averages in `arms.json` together.
 
 The GPU route requires GPU-LEG clocks. An incomplete arm, a CPU fallback on any measured
-tick, or a device other than the RTX 5090 fails the run. The table reports the full WaterLeg,
+tick, or a device other than the requested card fails the run. The table reports the full WaterLeg,
 device time, readback wait and each measured water CPU phase. Device time overlaps biology.
 Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
 
@@ -83,25 +85,33 @@ work first.
   per-tick percentiles, the first ticks after the load and the phase order). It loads the save the
   way the app does (`prepare_loaded`, `ready_sim`), and times phases with `cubarium_voxel::profile`
   (always on in the `cubarium` crate). A commit whose own probe lacks `tick_ms` (any commit before
-  SIM-BENCH) builds with this tree's probe file dropped in; the sim is the commit's. `manifest.json`
-  says which.
+  SIM-BENCH) builds with `probe-before-water-cpu.rs` and its own simulation. `manifest.json`
+  records which probe ran.
 - **Arms**, one at a time: per condition base, each tip, base again (the two base runs show the
   noise; `table.txt` sets every tip against their mean with their spread beside it). Each arm runs
   through `scripts/run-study.py --slot 0` (one L3 group), warm 400 ticks, then 1200 measured ticks in
   windows of 200: 30 turns of the 40-tick plant clock and 6 of the 200-tick clocks.
-- **Threads:** 8, the app's on a 12-thread L3 group (`available_parallelism` less
-  `WORKER_RESERVE` = 4, `crates/cubarium/src/sink/gpu/voxel.rs`, `SimParams::sim_config_with_reserve`).
-- **Water on the CPU:** probe `backend=cpu` and `CUBARIUM_WATER_GPU=off`; labd sets it off anyway on
-  every task off a GPU lane (`scripts/lab/labkit/daemon.py`), and eidolon has none. The app on the
-  desktop steps water on the 5090, so this WaterLeg is the CPU route every machine can run.
+- The default CPU run uses eight workers on one 12-thread L3 group. On Linux the app can
+  also reserve physical cores for its presenter. Record that placement when comparing a
+  session with the standalone probe.
+- CPU runs use `backend=cpu` and `CUBARIUM_WATER_GPU=off`. The runner checks the configured
+  worker count, backend and number of measured CPU and GPU steps. Headless runs can use
+  either water backend. Compare timings within the same host, placement and backend.
+  Eidolon's RX 5600 XT [passed a small GPU water check](../../design/handoffs/gpu-water-d-device-2026-11-02.md#the-amd-data-point-eidolon-navi-10-radv).
+  Its [labd lane](../../config/lab/hosts.toml#L133) is for basic renders only.
 - **Conditions:** `dry` holds rain off; `steady` forces a downpour from the first warm tick (keeping
   the atmosphere stocked under a closed water budget). The downpour is a transient: wet cells grow
   through the window; compare windows in the JSONL when it matters.
-- **Fixture:** `runs/sim-bench/fixtures/world5-162129/`, a copy of the app's `World 5 (autosave)`
-  (2026-11-20, tick 162129, schema world 29 / flora 46 / fauna 98) with `SHA256SUMS`; run.py checks
-  it before the builds and after the last arm. Loading takes about 2 s. A later save format still
-  loads schema 29 (converters), so the fixture keeps working across format changes. `--save DIR`
-  takes any other save dir with a `SHA256SUMS`.
+- The default input is `runs/sim-bench/fixtures/day12-midday-146401/` in the main checkout,
+  a copy of `/build/scratch/GROWN-104/day12-midday` (512 × 256 × 512, world 30, flora 49,
+  fauna 104). The SHA-256 of its `SHA256SUMS` is
+  `de292831ca308b54a08cfb518a2307b9c45161c90df897e70e4bee9b0dc71f33`.
+  The fixture lives outside Git. Supply `--save DIR` to use another checked copy containing
+  `meta.json` and `SHA256SUMS`. For older builds that read flora 46 and fauna 98, the old
+  input was `runs/sim-bench/fixtures/world5-162129/`. Check all three layers before choosing
+  a fixture. The runner verifies its checksums before building and after the last arm.
+- The manifest records each release probe's SHA-256. Distinct commits must produce distinct
+  binaries. Comparing settings on the same commit uses one build.
 
 ## Where it runs, and why there
 

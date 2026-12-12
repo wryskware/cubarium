@@ -28,6 +28,23 @@ def summary(path):
     return start, warm, end, windows
 
 
+def check_cpu_summary(path, start, end, probe):
+    if not end:
+        raise ValueError(f"{path}: missing summary")
+    if end.get("backend") != "Cpu" or end.get("device") is not None:
+        raise ValueError(f"{path}: expected CPU water, got {end.get('backend')!r} on {end.get('device')!r}")
+    ticks, threads = probe["ticks"], probe["threads"]
+    if start.get("sim_threads") != threads or end.get("threads") != threads:
+        raise ValueError(f"{path}: expected {threads} workers, got {end.get('threads')} requested "
+                         f"and {start.get('sim_threads')} configured")
+    # gpu_off reports the state of the optional GPU route, not which backend stepped the water.
+    counts = end.get("gpu", {})
+    if (ticks <= 0 or end.get("measured_ticks") != ticks or counts.get("cpu_ticks") != ticks
+            or counts.get("gpu_ticks") != 0):
+        raise ValueError(f"{path}: expected {ticks} measured CPU ticks, got {end.get('measured_ticks')} "
+                         f"measured, {counts.get('cpu_ticks')} CPU, {counts.get('gpu_ticks')} GPU")
+
+
 def check_gpu_summary(path, end, ticks, card="RTX 5090"):
     if not end:
         raise ValueError(f"{path}: missing summary")
@@ -56,8 +73,8 @@ def main():
         if gpu:
             check_gpu_summary(path, end, manifest["probe"]["ticks"],
                               (manifest.get("remote_gpu") or {}).get("device", "RTX 5090"))
-        if end is None:
-            raise SystemExit(f"{arm['name']}: no summary line")
+        else:
+            check_cpu_summary(path, start, end, manifest["probe"])
         order = order or [name for name, _ in end.get("phase_order", [])]
         rows.append(dict(arm=arm, start=start, warm=warm, end=end, windows=windows))
     totals = {name for r in rows for name, total in r["end"].get("phase_order", []) if total}
@@ -72,6 +89,21 @@ def main():
         if applied != expected:
             raise SystemExit(f"{arm['name']}: expected override names {expected!r}, got {applied!r}")
         overrides.append(f"{arm['name']} overrides: " + (shlex.join(sets) if sets else "saved values"))
+    water = "Water ran on the CPU in every arm (backend=cpu, CUBARIUM_WATER_GPU=off)."
+    if gpu:
+        device = rows[0]["end"]["device"]
+        lane = "remote GPU" if manifest.get("remote_gpu") else "exclusive timing phase on the desktop"
+        water = (f"Water ran on {device} ({lane}). WaterLeg includes the readback wait. "
+                 "Device work can overlap biology.")
+    inputs = []
+    for key, label in (("save", manifest["save_label"]), ("save-tip", manifest.get("tip_save_label"))):
+        if not label:
+            continue
+        ticks = {r["start"].get("tick") for r in rows if r["arm"].get("save", "save") == key}
+        if len(ticks) != 1 or None in ticks:
+            raise ValueError(f"{label}: expected one starting tick per fixture, got {ticks}")
+        who = ("base" if key == "save" else "tip") if manifest.get("tip_save_label") else "all"
+        inputs.append(f"{who} arms load {label} at tick {ticks.pop()} (SHA-256 checked before and after)")
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
         f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
@@ -79,14 +111,9 @@ def main():
          f"no CPU pinning (macOS): each arm floats over all {host['nproc']} cores (P and E)")
         + f", sim threads {p['threads']}; load avg start {host.get('loadavg_start')} end "
         f"{host.get('loadavg_end')}",
-        ("RTX 5090 exclusive timing phase, shared desktop CPU. "
-         "WaterLeg includes the readback wait and excludes biology; device work can overlap biology."
-         if gpu else "WATER ON THE CPU in every arm (backend=cpu, CUBARIUM_WATER_GPU=off)."),
-        f"fixture {manifest['save_label']} (tick {rows[0]['start'].get('tick')}, schema 29 save), identical "
-        f"bytes for every arm (sha256 checked before and after); warm {p['warm_ticks']} ticks, then "
-        f"{p['ticks']} measured ticks in windows of {p['window']}",
-        *([f"tip arms load a second save: {manifest['tip_save_label']} (sha256 checked before and after)"]
-          if manifest.get("tip_save_label") else []),
+        water,
+        *inputs,
+        f"warm {p['warm_ticks']} ticks, then {p['ticks']} measured ticks in windows of {p['window']}",
         "dry = rain held off; steady = a downpour forced on from the first warm tick (a transient: the "
         "water keeps rising through the window)",
         "probe overlaid from the bench (the commit's own probe lacked tick_ms; the sim is the commit's): "
