@@ -1436,9 +1436,33 @@ struct SinkState {
     gave_up: bool,
 }
 
+/// What delivery needs from the world while the sink prepares the next picture.
+/// Lookups always use the completed frame's tag, even halfway through a new draw.
+struct FreeHistory<'a> {
+    generation: u64,
+    figures: &'a VecDeque<(u64, Arc<FigurePick>)>,
+    plants: &'a VecDeque<(u64, cubarium_gpu::wgpu_backend::life_feed::PlantPickMap)>,
+    last_look: &'a mut Option<CoreLook>,
+}
+
+fn figures_for_frame(figures: &VecDeque<(u64, Arc<FigurePick>)>, tag: u64) -> Option<Arc<FigurePick>> {
+    figures.iter().rev().find(|(t, _)| *t == tag).map(|(_, f)| f.clone())
+}
+
 impl SinkState {
+    fn free_parts(&mut self) -> (&mut VoxelGpuSink<Offscreen>, &mut FreeFlight<FreeMeta>, FreeHistory<'_>) {
+        let history = FreeHistory {
+            generation: self.generation,
+            figures: &self.free_figures,
+            plants: &self.free_plants,
+            last_look: &mut self.last_free_look,
+        };
+        (&mut self.sink, &mut self.free_flight, history)
+    }
+
+    #[cfg(test)]
     fn figures_at(&self, tag: u64) -> Option<Arc<FigurePick>> {
-        self.free_figures.iter().rev().find(|(t, _)| *t == tag).map(|(_, f)| f.clone())
+        figures_for_frame(&self.free_figures, tag)
     }
 }
 
@@ -2661,9 +2685,17 @@ impl Shared {
     /// Hand over the free frames finished on the GPU (all of them, waiting, when `wait`),
     /// oldest first, into `out` (APP-FRAME).
     fn free_deliver(&self, st: &mut SinkState, wait: bool, out: &mut Vec<HostedFrame>) -> Result<()> {
+        let (sink, flight, history) = st.free_parts();
+        self.deliver_ready(sink, flight, history, wait, out)
+    }
+
+    fn deliver_ready(
+        &self, sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<FreeMeta>,
+        history: FreeHistory<'_>, wait: bool, out: &mut Vec<HostedFrame>,
+    ) -> Result<()> {
         let mut copy_ms = 0.0;
         let mut done = Vec::new();
-        st.sink.free_poll(&mut st.free_flight, wait, |meta: FreeMeta, rows, times, latency| {
+        sink.free_poll(flight, wait, |meta: FreeMeta, rows, times, latency| {
             let at = Instant::now();
             let buf = copy_frame_rows(&self.spare, rows);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
@@ -2673,14 +2705,14 @@ impl Shared {
         // the camera of the frame it read; the newest wins. None while no pointer is set (the
         // picks taken before the pointer was cleared or left the picture are forgotten).
         let (width, depth, wrap_z) = {
-            let p = st.sink.renderer.params();
+            let p = sink.renderer.params();
             (p.width, p.depth, p.wrap_z)
         };
         let mut picks = Vec::new();
-        st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
+        sink.free_picks(flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
             // A figure index is meaningful only in the frame that produced the hit.
-            let figures = st.figures_at(tag);
+            let figures = figures_for_frame(history.figures, tag);
             let animal = self.free_animal(hit, figures.as_deref(), &p.cam, p.size, p.at, p.radius);
             let hit = hit.and_then(|h| {
                 let Some(i) = h.figure() else { return Some(h) };
@@ -2697,16 +2729,16 @@ impl Shared {
                 None => None,
                 // RF-SWITCH 3: a plant the GPU instances drew names its slot; the GPU world's
                 // slot table names its stand.
-                Some((_, Some(slot))) if st.sink.feeds() => st.free_plants.iter().rev()
+                Some((_, Some(slot))) if sink.feeds() => history.plants.iter().rev()
                     .find(|(frame, _)| *frame == tag).and_then(|(_, map)| map.stand(slot)),
-                Some((cell, _)) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
+                Some((cell, _)) if sink.split().is_some() => match self.stand_now(history.generation, cell) {
                     Some(stand) => stand,
                     None => {
                         ask = Some(cell);
                         None
                     }
                 },
-                Some((cell, _)) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
+                Some((cell, _)) => sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
             };
             let serial = self.free_pick.lock().ok().map(|mut slot| {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
@@ -2714,7 +2746,7 @@ impl Shared {
             });
             // RB-UNTANGLE-3 (Astra P2.6): asked for this very pick (its serial) of this world.
             if let (Some(cell), Some(serial)) = (ask, serial) {
-                self.stand_ask.ask(serial, st.generation, cell);
+                self.stand_ask.ask(serial, history.generation, cell);
             }
         }
         let n = done.len();
@@ -2768,15 +2800,15 @@ impl Shared {
             if let Ok(mut b) = self.free_bend.lock() {
                 *b = side.map_or(Bend::default(), |_| meta.look.horizon.bend([meta.cam.focus[0], meta.cam.focus[2]]));
             }
-            st.last_free_look = Some(meta.look);
+            *history.last_look = Some(meta.look);
             if meta.frame.lighting_ready && self.unlit.load(Ordering::Relaxed) {
                 self.unlit.store(false, Ordering::SeqCst);
             }
             out.push(HostedFrame { rgba: buf, handoff, ..meta.frame });
         }
         if let (Ok(shown), Ok(mut wheel), Ok(mut seen)) = (self.free_shown.lock(), self.wheel_shown.lock(), self.wheel_seen.lock()) {
-            *wheel = if st.free_flight.middle_visible() { *shown } else { None };
-            *seen = st.free_flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
+            *wheel = if flight.middle_visible() { *shown } else { None };
+            *seen = flight.middle_hit().filter(|h| h.kind != 1).map(|h| h.depth).filter(|d| d.is_finite() && *d > 0.0);
         }
         if n > 0
             && let Ok(mut s) = self.stats.lock()
@@ -3063,7 +3095,20 @@ impl Shared {
             if counting {
                 st.sink.free_set_counting(true);
             }
-            let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            let ticket = st.warm_ticket;
+            let (sink, flight, history) = st.free_parts();
+            let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, |sink, flight| {
+                // A prior GPU copy can finish while we build this picture's models.
+                // Publish it now, before recording the new frame. Synchronous callers
+                // collect all their frames together below.
+                if !fs.sync {
+                    let mut ready = Vec::new();
+                    self.deliver_ready(sink, flight, history, false, &mut ready)?;
+                    let warming = sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
+                    self.post_frames(ready, ticket, warming);
+                }
+                Ok(())
+            })?;
             let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
             tried =if !sub.refused {
                 pace::Try::Began

@@ -2245,6 +2245,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         upload: bool,
         meta: M,
     ) -> Result<FreeSubmit> {
+        self.free_submit_with_delivery(flight, view, look, size, upload, meta, |_, _| Ok(()))
+    }
+
+    /// Let the hosted presenter retire a previous GPU handoff between model preparation
+    /// and recording. No frame is waited on, and the caller still owns every delivery.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn free_submit_with_delivery<M>(
+        &mut self,
+        flight: &mut FreeFlight<M>,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+        upload: bool,
+        meta: M,
+        deliver: impl FnOnce(&mut Self, &mut FreeFlight<M>) -> Result<()>,
+    ) -> Result<FreeSubmit> {
         let at = Instant::now();
         let mut out = FreeSubmit::default();
         let look = super::super::sun_allowed(look);
@@ -2534,6 +2550,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Ok(self.free_fault(flight, size, fault, at));
         }
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
+        if flight.in_flight() > 0 && flight.handoff.is_some() {
+            deliver(self, flight)?;
+        }
         let record_at = Instant::now();
         let (core, _) = self.core.as_mut().unwrap();
         if let Some(feed) = &self.feed_world { core.sync_shadow_feed(feed.shadow_feed(),look); }
