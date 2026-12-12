@@ -1820,35 +1820,25 @@ impl LifeFeed {
             cells_base: self.lib.heads,
         };
         staging.put(bytemuck::bytes_of(&params), &self.params);
-        let uploaded = staging.bytes.len() + work.upload_bytes()
-            + captures.len() * (16 + std::mem::size_of::<GpuInstance>());
+        // A capture runs before scatter. Both read the same batch in the same
+        // order, including when only some of the writes retarget a fade.
+        let capture_jobs = (!captures.is_empty()).then(|| {
+            self.job_buffers.stage(gpu, &mut staging, "life fade captures", bytemuck::cast_slice(&captures))
+        });
+        let uploaded = staging.bytes.len() + work.upload_bytes();
         plant_meter::storage(uploaded, &[&self.instances, &self.offsets, &self.cells,
             &self.original, &self.cell_keys, &self.prev_keys, &self.cell_edges, &self.bins, &self.bin_cells]);
         staging.record(gpu, encoder)?;
         plant_meter::count("#expand_passes", usize::from(!captures.is_empty()) + usize::from(ups > 0) + usize::from(listed > 0));
-        if !captures.is_empty() {
-            let job_words: Vec<[u32; 4]> = captures.iter().map(|c| c.0).collect();
-            let jobs = filled(
-                gpu,
-                "life fade captures",
-                bytemuck::cast_slice(&job_words),
-                wgpu::BufferUsages::STORAGE,
-            )?;
-            let nexts: Vec<GpuInstance> = captures.iter().map(|c| c.1).collect();
-            let nexts = filled(
-                gpu,
-                "life capture records",
-                bytemuck::cast_slice(&nexts),
-                wgpu::BufferUsages::STORAGE,
-            )?;
-            let group = bind(
+        if let Some(jobs) = capture_jobs {
+            let group = self.pass_groups.bind(
                 gpu,
                 &self.pipelines.capture,
                 "life capture",
                 &[
                     (0, &self.params),
                     (1, &self.instances),
-                    (2, &nexts),
+                    (2, &self.upload),
                     (3, &self.lib.buffer),
                     (14, &jobs),
                     (18, &self.colours.row_of_buf),
@@ -1906,12 +1896,12 @@ impl LifeFeed {
     /// each cell shows at the new `t0`, and the new change runs from there. A record that
     /// settles, goes or starts afresh drops its region; one resent within the same change
     /// keeps it. Returns the capture jobs: (slot, the old region's first row plus one or 0,
-    /// the new region's first row, the new `t0` as bits), each with its new record.
-    fn plan_captures(&mut self, before: &[(u32, GpuInstance)]) -> Vec<([u32; 4], GpuInstance)> {
+    /// the new region's first row, index of the new record in the scatter batch).
+    fn plan_captures(&mut self, before: &[(u32, GpuInstance)]) -> Vec<[u32; 4]> {
         let fade = self.timing.window();
         let mut jobs = Vec::new();
         let mut frees = Vec::new();
-        for &(slot, old) in before {
+        for (index, &(slot, old)) in before.iter().enumerate() {
             let new = self.record(slot);
             let had = self.captures.get(&slot).copied();
             let live = new.alive() && !settled(&new);
@@ -1955,7 +1945,7 @@ impl LifeFeed {
                 self.orphans.insert(slot, orphans);
                 self.bound += u64::from(orphans);
                 self.from_dirty.push((slot, at + 1));
-                jobs.push(([slot, had.map_or(0, |h| h.0 + 1), at, new.t0.to_bits()], new));
+                jobs.push([slot, had.map_or(0, |h| h.0 + 1), at, index as u32]);
             } else if had.is_some() {
                 self.from_dirty.push((slot, 0));
             }

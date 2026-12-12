@@ -94,11 +94,11 @@ impl LifeFeed {
     }
 
     pub(super) fn plan_update(&mut self, before: &[(u32, GpuInstance)],
-        captures: &[([u32;4],GpuInstance)], mark_bricks: bool) -> Work {
+        captures: &[[u32; 4]], mark_bricks: bool) -> Work {
         let mut work = Work::default();
         let mut pages = BTreeSet::new();
         let mut edges = BTreeSet::new();
-        let fresh: BTreeSet<_> = captures.iter().map(|c| c.0[0]).collect();
+        let fresh: BTreeSet<_> = captures.iter().map(|c| c[0]).collect();
         let from_changed: BTreeSet<_> = self.from_dirty.iter().map(|&(s,_)| s).collect();
         // Batches already arrive in slot order. A whole rebuild also visits unchanged
         // live slots, merging them with the explicit writes (including removals).
