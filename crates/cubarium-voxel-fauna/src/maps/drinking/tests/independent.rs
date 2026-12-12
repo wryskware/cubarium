@@ -553,3 +553,62 @@ fn two_digs_across_the_torus_seam_open_a_bank_before_walkers_catch_up() {
         assert!(f.save() == control.save(), "movement diverged on tick {tick}");
     }
 }
+
+#[test]
+fn drinking_after_a_submerged_raise_uses_the_renumbered_graph_for_the_next_dig() {
+    // Four chunks permit a local edit. The raised path has a two-high lip
+    // between the grazer and the only bank. The pond is two cells deep.
+    let side = crate::route_l0::CHUNK + 1;
+    let mut w = World::empty(Config { width: side, depth: side, height: 20, voxel_m: V, ..Config::default() });
+    for x in 9..=20 {
+        let top = match x { 14 => 5, 20 => 2, _ => 3 };
+        for y in 1..=top {
+            material(&mut w, [x, y, 12], Material::Rock);
+        }
+    }
+    let pond = [20, 4, 12];
+    water(&mut w, [20, 3, 12], V);
+    water(&mut w, pond, V);
+    let start = at(9, 3, 12);
+    let bank = at(19, 3, 12);
+    let mut f = Fauna::new(config());
+    introduce(&mut f, &w, GRAZER, start);
+    let mut fresh = f.clone();
+    let old = f.probe_routes(&w.view(), GRAZER);
+
+    // Movement keeps its public graph because the new pond floor is still
+    // submerged. Moving the floor up to path level renumbers the dry path.
+    w.advance_tick();
+    material(&mut w, [20, 3, 12], Material::Rock);
+    f.probe_set_tick(1);
+    assert!(std::sync::Arc::ptr_eq(&old, &f.probe_routes(&w.view(), GRAZER)));
+    let twin = f.pack_routes[&GRAZER.index()].shaped.as_ref().expect("renumbered terrain");
+    assert_ne!(old.face(bank), twin.face(bank));
+    assert_eq!(twin.face(at(20, 3, 12)), None);
+
+    // Only drinking sees the open path. Require a local repair, since a
+    // whole export would also give the right answer with a broken splice.
+    w.advance_tick();
+    for y in 4..=5 {
+        material(&mut w, [14, y, 12], Material::Air);
+    }
+    let view = w.view();
+    let terrain = f.drinking_terrain(GRAZER, &view, &std::cell::OnceCell::new()).unwrap();
+    let (from, _) = terrain.splice.as_ref().expect("local dig");
+    assert!(std::ptr::eq(*from, twin.as_ref()));
+    let mut keep = Vec::new();
+    terrain.shape.wadeable(&view, &mut keep);
+    let repaired = terrain.repair_labels(&keep).expect("local label repair");
+
+    warm(&mut f, &w, &[GRAZER]);
+    warm(&mut fresh, &w, &[GRAZER]);
+    let field = f.drinking_field(GRAZER).unwrap();
+    let expected = fresh.drinking_field(GRAZER).unwrap();
+    assert_eq!(repaired.differs_from(expected.graph()), None);
+    assert_eq!(field.graph().differs_from(expected.graph()), None);
+    assert_eq!(field.sources, expected.sources);
+    assert_eq!(field.distances, expected.distances);
+    assert_eq!(field.route(bank), Some(DrinkRoute::Drink { cell: pond }));
+    assert_eq!(field.distance(start), Some(10));
+    assert_eq!(field.route(at(20, 3, 12)), None);
+}
