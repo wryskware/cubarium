@@ -1,5 +1,5 @@
-//! Offline fittings only. Load all four real rigs once. Change only the display IDs between
-//! shots to pick the other pair, keeping each person's tone, position and heading.
+//! Inspect the installed colonist pair or compare two offline fittings. In a comparison only
+//! the display IDs change between shots, keeping each person's tone, position and heading.
 use super::*;
 use cubarium_voxel::registry::Antialiasing;
 use std::f64::consts::PI;
@@ -16,7 +16,7 @@ pub(super) fn load(cfg: &mut VoxelConfig, kit: &Path) -> Result<()> {
     Ok(())
 }
 
-fn arrange(f: &mut Fixture, pair: u32, moving: bool) -> Result<()> {
+fn arrange(f: &mut Fixture, pair: u32, builds: u32, moving: bool) -> Result<()> {
     let scale = f.sim.world().config().voxel_m;
     let yaw = f64::from(YAW).to_radians();
     let (sin, cos) = yaw.sin_cos();
@@ -27,7 +27,7 @@ fn arrange(f: &mut Fixture, pair: u32, moving: bool) -> Result<()> {
     let mut next = f.base.iter().map(|a| a.id).max().unwrap_or(0) + 1;
     for (i, tone) in [2, 1].into_iter().enumerate() {
         let body = f.base.iter_mut().find(|a| a.id == f.cast[i].id).context("missing cast member")?;
-        while cubarium::voxel::fine::stand_in(next, 4, 5) != (pair * 2 + i as u32, tone) {
+        while cubarium::voxel::fine::stand_in(next, builds, 5) != (pair * 2 + i as u32, tone) {
             next += 1;
         }
         body.id = next;
@@ -54,10 +54,12 @@ struct Shot {
     half: bool,
 }
 
-pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &mut Run, motion: bool) -> Result<()> {
+pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &mut Run, compare: bool, motion: bool) -> Result<()> {
+    let pairs: &[&str] = if compare { &["a", "b"] } else { &["installed"] };
+    let builds = 2 * pairs.len() as u32;
     let other = [f.cast[2].id, f.cast[3].id];
     f.base.retain(|a| !other.contains(&a.id));
-    arrange(&mut f, 0, false)?;
+    arrange(&mut f, 0, builds, false)?;
     warm(sink, &f, 0, run)?;
     let film0 = Instant::now();
     let mut clock = 0.0;
@@ -82,8 +84,8 @@ pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &
         cubarium::voxel::LightConfig::default().apply_antialiasing(&mut look, aa, if shot.half { 0.5 } else { 1.0 });
         run.note(format!("{}: pitch {} degrees, {} voxels across, {:?}, {aa:?}, {}%", shot.name, shot.pitch,
             shot.across, shot.size, if shot.half { 50 } else { 100 }));
-        for (pair, name) in ["a", "b"].into_iter().enumerate() {
-            arrange(&mut f, pair as u32, moving)?;
+        for (pair, &name) in pairs.iter().enumerate() {
+            arrange(&mut f, pair as u32, builds, moving)?;
             let frames = ticks(&f, if moving { 2.5 } else { STILL_S });
             let out = run.out.join(name);
             std::fs::create_dir_all(&out)?;

@@ -4,8 +4,9 @@
 //!
 //! ```text
 //! colonist_body_capture stills|timing|smoke OUT --config TOML [--root DIR] [--size WxHxD]
-//! colonist_body_capture field OUT --config TOML --kit DIR [--root DIR] [--size WxHxD] [--motion]
+//! colonist_body_capture field OUT --config TOML [--kit DIR] [--root DIR] [--size WxHxD] [--motion]
 //! ```
+//! Field uses the installed pair. Supply a kit directory with A and B pairs to compare two fittings.
 //!
 //! The fixture: the config's world founded small (128 x 128 unless `--size`, seed 53, 11:00),
 //! colonists introduced on the flattest dry patch nearest the middle until two of each build
@@ -481,7 +482,8 @@ fn main() -> Result<()> {
     cfg.render.fine.rig_dir = None;
     cfg.render.fine.rig_per_world = None;
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
-    if mode == "field" {
+    let compare = mode == "field" && argv.iter().any(|a| a == "--kit");
+    if compare {
         let kit = PathBuf::from(flag("--kit").context("field needs --kit DIR")?);
         field::load(&mut cfg, &kit)?;
     }
@@ -489,7 +491,7 @@ fn main() -> Result<()> {
     let f = fixture(&cfg, &mut run, mode == "field")?;
     let mut sink = new_sink(&cfg, &f)?;
     match mode.as_str() {
-        "field" => field::capture(&mut sink, f, &mut run, argv.iter().any(|a| a == "--motion"))?,
+        "field" => field::capture(&mut sink, f, &mut run, compare, argv.iter().any(|a| a == "--motion"))?,
         "stills" => stills(&mut sink, &f, &cfg, &["on", "off"], (1280, 720), &mut run)?,
         "timing" => timing(&mut sink, &f, &cfg, &mut run)?,
         "smoke" => stills(&mut sink, &f, &cfg, &["on"], (320, 180), &mut run)?,

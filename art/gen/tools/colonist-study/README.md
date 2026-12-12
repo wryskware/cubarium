@@ -130,7 +130,9 @@ For a portable labd GPU job, stage the capture executable and the exported `kit/
 "$LAB_FILES/colonist_body_capture" field "$LAB_OUT/cap" --root "$PWD" --config config/desktop/terrarium-512.toml --size 512x128x512 --kit "$LAB_FILES" --motion
 ```
 
-Omit `--motion` for stills only. The scene uses the app renderer and a founded seed 53 world.
+Omit `--kit "$LAB_FILES"` to load the installed pair under `assets/` directly. In that mode
+the shots go in `cap/installed/`. Omit `--motion` for stills only. The scene uses the app
+renderer and a founded seed 53 world.
 The two people and a frondgrazer are staged for comparison, with the person IDs chosen for
 matching tones. For the motion check the pair walk toward a tracking camera. The main images
 use four samples at 100%. Only the short flicker check uses smooth mode at 50%.
