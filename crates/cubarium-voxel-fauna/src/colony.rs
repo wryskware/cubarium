@@ -841,8 +841,7 @@ fn stand_reads(fv: &FloraView<'_>, threads: usize) -> Vec<rustc_hash::FxHashMap<
         .map(|run| -> crate::par::Job<'_, Vec<Vec<(u64, usize, bool)>>> {
             Box::new(move || {
                 let mut shares: Vec<Vec<(u64, usize, bool)>> = (0..parts).map(|_| Vec::with_capacity(run.len() / parts + 1)).collect();
-                for k in run {
-                    let s = &stands[k];
+                for (k, s) in run.clone().zip(stands.range(run)) {
                     shares[(s.id % parts as u64) as usize].push((s.id, k, s.reserve > 0.0));
                 }
                 shares

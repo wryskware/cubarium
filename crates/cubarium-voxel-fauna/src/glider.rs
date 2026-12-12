@@ -3258,7 +3258,7 @@ fn stands_in_columns<'a>(
     x_m: f64,
     reach_m: f64,
 ) -> impl Iterator<Item = &'a cubarium_voxel_flora::Stand> + 'a {
-    let stands: &'a [cubarium_voxel_flora::Stand] = fv.stands;
+    let stands = fv.stands;
     let width = i64::from(view.config.width);
     let v = view.config.voxel_m;
     let (lo, hi) = if reach_m.is_finite() && x_m.is_finite() && v > 0.0 && width > 0 {
@@ -3266,15 +3266,12 @@ fn stands_in_columns<'a>(
     } else {
         (0, width - 1)
     };
-    let columns: Vec<u32> = if hi - lo + 1 >= width {
-        (0..width as u32).collect()
-    } else {
-        (lo..=hi).map(|c| c.rem_euclid(width) as u32).collect()
-    };
-    columns.into_iter().flat_map(move |c| {
+    let columns = if hi - lo + 1 >= width { 0..=width - 1 } else { lo..=hi };
+    columns.flat_map(move |column| {
+        let c = column.rem_euclid(width) as u32;
         let start = stands.partition_point(|s| s.site.x < c);
-        let end = start + stands[start..].partition_point(|s| s.site.x <= c);
-        stands[start..end].iter()
+        let end = stands.partition_point(|s| s.site.x <= c);
+        stands.range(start..end)
     })
 }
 

@@ -264,7 +264,7 @@ fn a_hand_built_view_over_another_cover_or_log_is_read_whole() {
         let fv = FloraView {
             tick: r.flora.tick() + r.reads,
             cover,
-            cover_journal: match journal { Some(true) => ov.cover_journal, Some(false) => live.cover_journal, None => None },
+            journal: match journal { Some(true) => ov.journal, Some(false) => live.journal, None => None },
             ..live
         };
         let view = r.world.view();

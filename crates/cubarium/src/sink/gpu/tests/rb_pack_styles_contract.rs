@@ -140,7 +140,7 @@ impl Pair {
         let mut v = w.view();
         v.tick = self.tick;
         let fv = FloraView {
-            stands,
+            stands: stands.into(),
             tick: self.tick,
             crowns: CrownCache::none(),
             ..f.view()
@@ -279,7 +279,7 @@ fn scarce_swaps_ignore_reverse_dirty_marks() {
 #[test]
 fn removed_swap_ends_and_return_draws_target() {
     let (c, w, f, a) = fixture();
-    let mut stands = f.view().stands[..1].to_vec();
+    let mut stands = [f.view().stands[0]];
     wet(&mut stands, 1.0);
     let mut p = Pair::new(&c, 2, false);
     p.pack(&w, &f, &stands, &a, 0.0, false);
@@ -315,7 +315,7 @@ fn removed_swap_ends_and_return_draws_target() {
 #[test]
 fn removed_swap_releases_room_for_another_stand() {
     let (c, w, f, a) = fixture();
-    let mut stands = f.view().stands[..2].to_vec();
+    let mut stands = f.view().stands.range(..2).copied().collect::<Vec<_>>();
     wet(&mut stands, 1.0);
     let mut p = Pair::new(&c, 2, false);
     p.pack(&w, &f, &stands, &a, 0.0, false);
@@ -347,7 +347,7 @@ fn removed_swap_releases_room_for_another_stand() {
 #[test]
 fn ghost_swap_uses_its_last_drawn_colour() {
     let (c, w, f, a) = fixture();
-    let mut stands = f.view().stands[..1].to_vec();
+    let mut stands = [f.view().stands[0]];
     wet(&mut stands, 1.0);
     let mut p = Pair::new(&c, 2, true);
     p.pack(&w, &f, &stands, &a, 0.0, false);

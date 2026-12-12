@@ -507,7 +507,7 @@ fn growth_in_place_revisits_the_understorey_without_displacing_the_fungus() {
     let all = flora.view();
     let s = all.stands;
     assert_eq!((s[0].place, s[1].place, s[2].place), (FaceLayer::Plant, FaceLayer::Fungus, FaceLayer::Under));
-    let first = FloraView { stands: &s[1..2], ..all };
+    let first = FloraView { stands: std::slice::from_ref(&s[1]).into(), ..all };
     let (mut sparse, mut full) = pair(&world, false);
     for enc in [&mut sparse, &mut full] {
         enc.encode_since(&world.view(), first, fauna.view(), 0., None);
@@ -522,7 +522,7 @@ fn growth_in_place_revisits_the_understorey_without_displacing_the_fungus() {
 
     let mut changed = s.to_vec();
     changed[0].wood = flora.config().species(changed[0].species).alive_min * 2.;
-    let next = FloraView { stands: &changed, ..all };
+    let next = FloraView { stands: (&changed).into(), ..all };
     let growth = StandChanges {
         old_len: 3, new_len: 3, stands: vec![0], splices: Some(Splices::rereading(3, [0..1])), ..Default::default()
     };
@@ -595,7 +595,7 @@ fn fine_list_follows_replaced_runs_and_keeps_the_rest_in_stand_order() {
     let s = all.stands;
     let old = [s[0], s[1], s[2], s[3], s[5], s[7], s[8]];
     let new = [s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8]];
-    let first = FloraView { stands: &old, ..all };
+    let first = FloraView { stands: (&old).into(), ..all };
     sparse.encode_since(&world.view(), first, fauna.view(), 0., None);
     full.encode_since(&world.view(), first, fauna.view(), 0., None);
     assert_eq!(sparse.fine_bloomcrowns(), [s[0].id, s[1].id, s[3].id, s[7].id, s[8].id]);
@@ -607,7 +607,7 @@ fn fine_list_follows_replaced_runs_and_keeps_the_rest_in_stand_order() {
         splices: Some(edit), old_len: 7, new_len: 8, stands: vec![1, 2, 3, 5, 7],
         removed: vec![s[0].id], inserted: vec![s[4].id, s[6].id], ..Default::default()
     };
-    let next = FloraView { stands: &new, ..all };
+    let next = FloraView { stands: (&new).into(), ..all };
     let packet = sparse.encode_since(&world.view(), next, fauna.view(), 0.05, Some(&c));
     assert!(packet.sparse);
     same(&packet, &full.encode_since(&world.view(), next, fauna.view(), 0.05, None), "mixed runs");

@@ -366,7 +366,7 @@ impl Flora {
 
     /// The stands on `site`, for a picker.
     pub fn stands_at(&self, site: Site) -> &[Stand] {
-        &self.stands[crate::on_site(&self.stands, site)]
+        self.stands.view().at_site(site).1
     }
 }
 

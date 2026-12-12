@@ -50,6 +50,13 @@
 pub mod cover;
 mod bloom;
 pub use bloom::BloomShape;
+mod stand_store;
+use stand_store::StandStore;
+pub use stand_store::{StandIter, StandSnapshot, StandView};
+#[cfg(test)]
+mod stand_store_indep_tests;
+#[cfg(test)]
+mod stand_snapshot_indep_tests;
 mod edit;
 pub use edit::{LiftedStand, PlantPlaced, PlantStage};
 mod registry;
@@ -5355,46 +5362,43 @@ fn terrain_fingerprint(material: &[Material]) -> u64 {
     h
 }
 
-/// The run of `stands` — sorted by `(site, place)` — on `site`: none, one or two.
-pub(crate) fn on_site(stands: &[Stand], site: Site) -> std::ops::Range<usize> {
-    let a = stands.partition_point(|s| s.site < site);
-    let b = a + stands[a..].iter().take_while(|s| s.site == site).count();
-    a..b
+/// The run of `stands` — sorted by `(site, place)` — on `site`: none to three.
+pub(crate) fn on_site(stands: &StandStore, site: Site) -> std::ops::Range<usize> {
+    let (a, rows) = stands.view().at_site(site);
+    a..a + rows.len()
 }
 
 /// Where the stand holding `layer` on `site` is in `stands`, or where it would go.
 pub(crate) fn find_stand(
     config: &FloraConfig,
-    stands: &[Stand],
+    stands: &StandStore,
     site: Site,
     layer: FaceLayer,
 ) -> Result<usize, usize> {
-    stands.binary_search_by(|s| config.stand_key(s).cmp(&(site, layer)))
+    stands.view().find(config, site, layer)
 }
 
-/// Which cover and change log belong together in a live view. A hand-built
-/// view may replace either reference, in which case the log cannot vouch for it.
+/// The live layer behind a view. Hand-built views can substitute a stand
+/// list, ground, cover or crowns. Each reader checks the sources it uses
+/// before trusting the layer's change log. A clone has its own log.
 #[derive(Clone, Copy, Debug)]
-pub struct CoverJournal<'a> {
-    cover: &'a Cover,
-    touched: &'a Touched,
-}
+pub struct FloraJournal<'a>(&'a Flora);
 
 /// Read-only access for drawing and inspection.
 #[derive(Clone, Copy, Debug)]
 pub struct FloraView<'a> {
     pub config: &'a FloraConfig,
     pub tick: u64,
-    /// Sorted by `(site, place)` ([`FaceLayer`]): at most one plant and one fungus per
-    /// site, the plant first.
-    pub stands: &'a [Stand],
+    /// Sorted by `(site, place)` ([`FaceLayer`]): up to three places per site,
+    /// with the plant first, then a fungus and an understorey.
+    pub stands: StandView<'a>,
     /// Sorted by site. At most one entry per site.
     pub ground: &'a [Ground],
     pub ledger: &'a FloraLedger,
     /// The latticevines and their covered faces: what the tile layer draws from
     /// ([`Cover::draw`]).
     pub cover: &'a Cover,
-    pub cover_journal: Option<CoverJournal<'a>>,
+    pub journal: Option<FloraJournal<'a>>,
     /// The stands' cached crown geometry and the columns each can reach
     /// ([`CrownCache`]). Read through [`FloraView::cached_crown`], which checks each entry
     /// against its stand, and [`FloraView::stands_near`]; a view built by hand passes
@@ -5425,9 +5429,19 @@ impl<'a> FloraView<'a> {
     /// A cursor for both stands and cover. Its log survives moving the live
     /// cover on write. Cloning the plant layer or loading one starts a new log.
     pub fn cover_cursor(&self) -> Option<TouchCursor> {
-        let journal = self.cover_journal?;
-        (std::ptr::eq(self.cover, journal.cover) && std::ptr::eq(&self.crowns.touched, journal.touched))
-            .then(|| self.touch_cursor())
+        let layer = self.journal?.0;
+        (self.stands.belongs_to(&layer.stands) && std::ptr::eq(self.cover, &*layer.cover)
+            && std::ptr::eq(self.crowns, &layer.crowns)).then(|| self.touch_cursor())
+    }
+
+    /// A scene also copies ground and may merge field tufts into the stand
+    /// list. Only retain a cursor if the log describes all three lists.
+    pub fn scene_cursor(&self) -> Option<TouchCursor> {
+        let layer = self.journal?.0;
+        if !self.field.is_empty() || !std::ptr::eq(self.ground, layer.ground.as_slice()) {
+            return None;
+        }
+        self.cover_cursor()
     }
 
     /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
@@ -5437,7 +5451,10 @@ impl<'a> FloraView<'a> {
     /// consumer that also reads the ground or the cover checks those are the ones it last read.
     pub fn touched_since(&self, cursor: TouchCursor) -> Option<TouchedSince<'a>> {
         let c = self.crowns;
-        if c.generation == 0 || c.stands_at != self.stands.as_ptr() as usize || c.reach.len() != self.stands.len() {
+        let layer = self.journal?.0;
+        if c.generation == 0 || !std::ptr::eq(c, &layer.crowns)
+            || !self.stands.belongs_to(&layer.stands) || c.reach.len() != self.stands.len()
+        {
             return None;
         }
         c.touched.since(cursor)
@@ -5744,11 +5761,11 @@ impl CrownCache {
 
     /// Refresh without an edit log. Reuse the last world dimensions when a command
     /// has no world in hand. A worldless decode starts without an index.
-    fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
+    fn refresh(&mut self, config: &FloraConfig, stands: &StandStore, dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         // Whatever moved the stands, the change list cannot say: it begins afresh here.
         self.touched.restart();
-        self.stands_at = stands.as_ptr() as usize;
+        self.stands_at = stands.identity();
         let previous = self.wrap();
         let wrap = dims.or(previous);
         if wrap != previous || self.indexed.is_none() {
@@ -5770,8 +5787,8 @@ impl CrownCache {
     /// SIGHT-PUSH: stand `i` of `stands` (the list this cache describes) moved its stocks
     /// between plant steps: listed on the sight list when its footprint moved
     /// ([`crate::sight`]), or always when the cache holds no record of it.
-    pub(crate) fn sight_stand_moved(&mut self, config: &FloraConfig, stands: &[Stand], i: usize) {
-        let known = self.indexed == Some(stands.len()) && self.stands_at == stands.as_ptr() as usize;
+    pub(crate) fn sight_stand_moved(&mut self, config: &FloraConfig, stands: &StandStore, i: usize) {
+        let known = self.indexed == Some(stands.len()) && self.stands_at == stands.identity();
         if !known || self.reach.sight_moved(config, i, &stands[i], self.touched.id()) {
             self.touched.sight_stand(i);
         }
@@ -5791,18 +5808,18 @@ impl CrownCache {
     /// The dense splice published to the other consumers is the original one.
     /// SIGHT-PUSH: `structural` is the same edit without its re-read runs; the kept stands
     /// whose footprint moved are listed on the sight list after the epoch closes.
-    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, structural: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
+    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &StandStore, splices: &Splices, structural: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
         if self.generation == 0 || self.indexed != Some(splices.from_len as usize)
             || stands.len() != splices.to_len as usize || self.wrap() != Some(wrap)
         {
             self.refresh(config, stands, Some(wrap));
             return false;
         }
-        self.stands_at = stands.as_ptr() as usize;
+        self.stands_at = stands.identity();
         let mut sight = reach::SightOut { log: self.touched.id(), moved: Vec::new() };
         let mut moved: Vec<u32> = Vec::new();
         for s in splices.list().iter().rev() {
-            self.reach.replace(config, s.old, s.old_len, &stands[s.new_range()], Some(wrap), &mut sight);
+            self.reach.replace(config, s.old, s.old_len, stands.range(s.new_range()), Some(wrap), &mut sight);
             moved.extend(sight.moved.drain(..).map(|k| s.new + k));
         }
         self.indexed = Some(stands.len());
@@ -5832,7 +5849,7 @@ impl CrownCache {
     /// stand's place; a crown a reader can get equal to the rebuilt one; each column's stands
     /// ascending, holding every stand the rebuilt column holds, and others only where their
     /// crown is one no reader gets. `None` when so, else the first difference.
-    fn diff(&self, whole: &Self, stands: &[Stand]) -> Option<String> {
+    fn diff(&self, whole: &Self, stands: &StandStore) -> Option<String> {
         if self.wrap() != whole.wrap() || self.indexed != whole.indexed || self.reach.len() != whole.reach.len() {
             return Some("reach index dimensions or stand count differ".into());
         }
@@ -5985,18 +6002,7 @@ impl<'a> FloraView<'a> {
     /// holds none for it (a copy, a hand-built view, an entry the flora has not refreshed).
     #[inline]
     pub fn cached_crown(&self, stand: &Stand) -> Option<&'a Crown> {
-        // Where `stand` sits in `stands`, by address: a reader iterating the view's stands
-        // hands back the view's own references, and anything else is not found.
-        let base = self.stands.as_ptr() as usize;
-        let at = (stand as *const Stand as usize).checked_sub(base)?;
-        let size = std::mem::size_of::<Stand>();
-        if at % size != 0 {
-            return None;
-        }
-        let i = at / size;
-        if i >= self.stands.len() {
-            return None;
-        }
+        let i = self.stands.rank_of(stand)?;
         let crown = self.crowns.reach.crown(i, stand.site.x)?;
         (crown.matches(stand) && crown.voxel_bits == self.config.voxel_m.to_bits())
             .then_some(crown)
@@ -6077,15 +6083,13 @@ impl<'a> FloraView<'a> {
 
     /// The stand holding `layer` on `site`.
     pub fn stand_in(&self, site: Site, layer: FaceLayer) -> Option<&'a Stand> {
-        find_stand(self.config, self.stands, site, layer)
-            .ok()
-            .map(|i| &self.stands[i])
+        self.stands.find(self.config, site, layer).ok().and_then(|i| self.stands.get(i))
     }
 
     /// Every stand on `site` — none to three — in place order: the plant, the fungus, the
     /// plant beneath.
     pub fn stands_on(&self, site: Site) -> &'a [Stand] {
-        &self.stands[on_site(self.stands, site)]
+        self.stands.at_site(site).1
     }
 
     /// Locate a stand by identity, using a caller's last known site when current.
@@ -6639,7 +6643,7 @@ pub struct Flora {
     #[serde(skip)]
     config: FloraConfig,
     tick: u64,
-    stands: Vec<Stand>,
+    stands: StandStore,
     /// A record per support cell: saved **compact** (SAVE-FORMAT: positional bytes inside the
     /// named envelope, [`cubarium_voxel::statecodec::compact`]), since by name it was ~85% of
     /// the plant layer's save, two thirds of that the field names. A change to [`Ground`] (or
@@ -6830,7 +6834,7 @@ impl Flora {
             change_allowed_at: 0,
             config,
             tick: 0,
-            stands: Vec::new(),
+            stands: StandStore::default(),
             ground: Vec::new(),
             ledger: FloraLedger::default(),
             cover: Default::default(),
@@ -7043,11 +7047,11 @@ impl Flora {
         FloraView {
             config: &self.config,
             tick: self.tick,
-            stands: &self.stands,
+            stands: self.stands.view(),
             ground: &self.ground,
             ledger: &self.ledger,
             cover: &self.cover,
-            cover_journal: Some(CoverJournal { cover: &self.cover, touched: &self.crowns.touched }),
+            journal: Some(FloraJournal(self)),
             crowns: &self.crowns,
             burrs: &self.burrs,
             field: &self.field,
@@ -7261,7 +7265,9 @@ impl Flora {
                 if !self.seed_founder_in(site, species, wood, FaceLayer::Under) {
                     return false;
                 }
-                step::settle_places(&self.config, &mut self.stands, &mut self.ledger);
+                for slab in self.stands.pieces_mut(0..self.stands.len()) {
+                    step::settle_places(&self.config, slab, &mut self.ledger);
+                }
                 true
             }
             Command::Clear { x, z } => {
@@ -8456,7 +8462,7 @@ pub fn highest_support(view: &VoxelView<'_>, x: i64, z: u32) -> Option<Site> {
 impl cubarium_voxel::memory::HeapBytes for Flora {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(p, "stands"), &self.stands);
+        self.stands.heap_bytes(r, &child(p, "stands"));
         r.vec(&child(p, "sky"), &self.sky);
         r.vec(&child(p, "deliveries"), &self.deliveries);
         self.burrs.heap_bytes(r, &child(p, "burrs"));
@@ -8526,10 +8532,10 @@ impl Flora {
     /// Drop founding-time slack once, without changing any ecological state.
     pub fn trim_capacity(&mut self) -> usize {
         use cubarium_voxel::memory::trim_vec;
-        let mut saved = trim_vec(&mut self.stands) + trim_vec(&mut self.ground);
+        let mut saved = self.stands.trim_capacity() + trim_vec(&mut self.ground);
         for ground in &mut self.ground { saved += trim_vec(&mut ground.seeds); }
         // The same stands, perhaps moved: the change list still describes them.
-        self.crowns.stands_at = self.stands.as_ptr() as usize;
+        self.crowns.stands_at = self.stands.identity();
         saved + self.field.trim_capacity()
     }
 }

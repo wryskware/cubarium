@@ -1069,7 +1069,7 @@ mod tests {
         fn tick(&mut self, tick: u64, now: f64, present: bool) -> Vec<(u32, f64, bool, f32)> {
             let view = self.world.view();
             let fv = self.flora.view();
-            let none = FloraView { stands: &[], ..fv };
+            let none = FloraView { stands: (&[]).into(), ..fv };
             let fv = if present { fv } else { none };
             self.stands.rebuild(&view, fv);
             self.tracker.detect(&view, fv, &self.stands, &self.master, |_| false, &mut self.palette, tick, now);
@@ -1386,7 +1386,7 @@ mod tests {
         };
         let mut step = |r: &mut Rig, tick: u64, now: f64, stands: &[Stand], what: &str| -> Vec<Row> {
             let view = r.world.view();
-            let fv = FloraView { stands, ..r.flora.view() };
+            let fv = FloraView { stands: stands.into(), ..r.flora.view() };
             r.stands.rebuild(&view, fv);
             r.tracker.detect(&view, fv, &r.stands, &r.master, |_| false, &mut r.palette, tick, now);
             whole.detect(&view, fv, &r.stands, &r.master, |_| false, &mut wpal, tick, now);

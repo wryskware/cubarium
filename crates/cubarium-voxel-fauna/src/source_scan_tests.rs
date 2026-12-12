@@ -40,7 +40,7 @@ fn a_fungal_source_split_between_workers_is_emitted_once_in_stand_order() {
         s.site.z = column % depth;
         s
     }).collect();
-    fv.stands = &stands;
+    fv.stands = (&stands).into();
     let stock = |s| fv.edible_foliage(s) + fv.edible_mycelium(s);
     assert!(stock(&turf) > 0.0 && stock(&cap) > 0.0);
     let mut one = DetritusField { source: CueSource::Fungal, ..DetritusField::default() };

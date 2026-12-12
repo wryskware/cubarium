@@ -505,7 +505,7 @@ const AHEAD_PIECE: usize = 2;
 /// species. A field cell may still be bare on its draw, so only stands exclude seeds.
 fn possible_seedlings<'a>(
     config: &'a FloraConfig,
-    stands: &'a [Stand],
+    stands: &'a crate::StandStore,
     g: &'a Ground,
     daylight: f64,
     cols: Option<&'a crate::columns::StandColumns>,
@@ -691,10 +691,10 @@ struct PendingBirths {
 }
 
 impl PendingBirths {
-    fn push(&mut self, config: &FloraConfig, stands: &[Stand], voxel_m: f64, birth: Stand) {
+    fn push(&mut self, config: &FloraConfig, stands: &crate::StandStore, voxel_m: f64, birth: Stand) {
         // One conservative cylinder per edit, including a cover that may die
         // or swap places. The widest and highest layers need not be the same.
-        let old = &stands[crate::on_site(stands, birth.site)];
+        let old = stands.view().at_site(birth.site).1;
         let (radius, top) = old.iter().chain([&birth])
             .flat_map(|s| crate::layer_iter(config, s, voxel_m))
             .filter(|layer| layer.kind.bears_foliage())
@@ -755,17 +755,13 @@ impl PendingBirths {
         let born = std::mem::take(&mut self.born);
         let gone = &mut self.gone;
         if !gone.is_empty() {
-            cubarium_voxel::voxel_spot!("germ.compact", {
-                if gone.len() == 1 {
-                    stands.remove(gone[0]);
-                } else {
-                    gone.sort_unstable();
-                    crate::step::remove_at(stands, gone);
-                }
+            let _shifted = cubarium_voxel::voxel_spot!("germ.compact", {
+                gone.sort_unstable();
+                stands.remove_at(gone)
             });
             #[cfg(feature = "profile")]
             {
-                count("germ.compact.rows", (stands.len() - gone[0]) as u64);
+                count("germ.compact.rows", _shifted as u64);
                 if let Some(e) = edits.as_ref() {
                     count("germ.remap.refs", e.mine.len() as u64);
                 }
@@ -779,8 +775,7 @@ impl PendingBirths {
         });
         #[cfg(feature = "profile")]
         {
-            // The backward merge moves each old row from the first insertion to the end once.
-            let rows = stands.len() - at.len() - at[0];
+            let rows = stands.shifted_by_births(&at);
             count(if at.len() == 1 { "germ.single.rows" } else { "germ.merge.rows" }, rows as u64);
             count("germ.newborns", at.len() as u64);
             if let Some(e) = edits.as_ref() {
@@ -981,7 +976,7 @@ fn germinate(
     birth_tick: u64,
     world_seed: u64,
     view: &VoxelView<'_>,
-    stands: &[Stand],
+    stands: &crate::StandStore,
     ground: &mut Vec<Ground>,
     ledger: &mut FloraLedger,
     sky: &mut Vec<(Site, f64)>,
@@ -1605,7 +1600,7 @@ fn plan_propagation(
     config: &FloraConfig,
     view: &VoxelView<'_>,
     ground: &[Ground],
-    stands: &[Stand],
+    stands: &crate::StandStore,
     donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
@@ -1622,7 +1617,7 @@ fn plan_propagation_with(
     config: &FloraConfig,
     view: &VoxelView<'_>,
     ground: &[Ground],
-    stands: &[Stand],
+    stands: &crate::StandStore,
     donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
@@ -1899,7 +1894,7 @@ fn plan_runner(
     sky: &[(Site, f64)],
     scratch: &mut Vec<(Site, f64)>,
     ground: &[Ground],
-    stands: &[Stand],
+    stands: &crate::StandStore,
     donor: &Stand,
     daylight: f64,
     cols: Option<&crate::columns::StandColumns>,
@@ -2360,7 +2355,7 @@ fn runner_target_with(
     config: &FloraConfig,
     sky: &mut Vec<(Site, f64)>,
     ground: &[Ground],
-    stands: &[Stand],
+    stands: &crate::StandStore,
     claimed: &[Daughter],
     home: Site,
     species: Species,
@@ -3588,7 +3583,7 @@ mod tests {
             let mut taller = top.clone();
             taller.place = FaceLayer::Under;
             taller.wood = 0.3;
-            flora.stands = vec![dead, under, top, taller];
+            flora.stands = vec![dead, under, top, taller].into();
             for stand in &mut flora.stands {
                 stand.id = flora.ledger.births;
                 flora.ledger.births += 1;

@@ -1,6 +1,6 @@
 //! Independent comparisons with the pre-change code, plus witnesses for each mechanism.
 //! The oracle below was extracted directly from b0372eda:seeds.rs, rather than
-//! from the parallel change's fixtures. Only visibility and formatting differ.
+//! from the parallel change's fixtures. Visibility, formatting and stand storage differ.
 //! Landing, funding and bank helpers were unchanged by that change; the donor
 //! sweep and linear runner-claim scan are frozen here. Do not call planning or
 //! indexed-claim helpers from the oracle.
@@ -248,7 +248,7 @@ mod before_parallel {
             });
         }
         crate::step::insert_sorted(config, stands, born);
-        crate::step::settle_places(config, stands, ledger);
+        crate::step::settle_places_in(config, stands, ledger, &crate::spread::Active::all(), &mut None);
     }
 
     fn runner_target(
@@ -256,7 +256,7 @@ mod before_parallel {
         config: &FloraConfig,
         sky: &mut Vec<(Site, f64)>,
         ground: &[Ground],
-        stands: &[Stand],
+        stands: &crate::StandStore,
         claimed: &[Daughter],
         home: Site,
         species: Species,

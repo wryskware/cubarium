@@ -9,7 +9,7 @@
 //! call runs both and books whether they agreed.
 
 use cubarium_voxel::{Config, VoxelView};
-use cubarium_voxel_flora::{Face, FloraView, Stand, WALL_CELL};
+use cubarium_voxel_flora::{Face, FloraView, StandView, WALL_CELL};
 
 /// A margin under each cell's distance bound, metres, against rounding in the bound's own
 /// arithmetic (a tolerance, not a knob): a cell is skipped only when every face middle in it
@@ -180,7 +180,7 @@ pub(crate) fn nearest_wall_faces_scan(c: &Config, fv: &FloraView<'_>, px: f64, p
 /// off the stands' sort by site (`x` first; the flora view keeps them sorted by
 /// `(site, place)`) by binary search instead of a scan of them all. Every stand when the band
 /// spans the map.
-pub(crate) fn stands_in_x_band(view: &VoxelView<'_>, stands: &[Stand], px: f64, reach: f64) -> [std::ops::Range<usize>; 2] {
+pub(crate) fn stands_in_x_band(view: &VoxelView<'_>, stands: StandView<'_>, px: f64, reach: f64) -> [std::ops::Range<usize>; 2] {
     let all = [0..stands.len(), 0..0];
     let c = view.config;
     let (v, w) = (c.voxel_m, i64::from(c.width));
@@ -206,6 +206,6 @@ pub(crate) fn stands_in_x_band(view: &VoxelView<'_>, stands: &[Stand], px: f64, 
 
 /// Whether `stands` are in site order, `x` first, as [`stands_in_x_band`] needs (the flora
 /// view keeps them sorted by `(site, place)`).
-pub(crate) fn x_sorted(stands: &[Stand]) -> bool {
-    stands.windows(2).all(|p| p[0].site.x <= p[1].site.x)
+pub(crate) fn x_sorted(stands: StandView<'_>) -> bool {
+    stands.iter().is_sorted_by_key(|s| s.site.x)
 }

@@ -161,7 +161,7 @@ fn main() -> Result<()> {
             sink.set_presenter_clock(Some(t0 + Duration::from_secs_f64(t)));
             sink.set_clock(tick, ticks.fract());
             if staged_tick != Some(tick) || frame == 0 {
-                let view = FloraView { stands: &stands, crowns: cubarium_voxel_flora::CrownCache::none(), ..flora.view() };
+                let view = FloraView { stands: (&stands).into(), crowns: cubarium_voxel_flora::CrownCache::none(), ..flora.view() };
                 let mut wv = w.view();
                 wv.tick = tick;
                 let started = Instant::now();

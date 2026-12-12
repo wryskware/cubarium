@@ -99,7 +99,7 @@ impl StandColumns {
 
     /// The step's index when the mode asks for one, reusing `scratch`'s lists when it is an
     /// index of this world (PLANT-SPREAD D).
-    pub(crate) fn for_step_reusing(mode: ColumnIndex, stands: &[Stand], width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
+    pub(crate) fn for_step_reusing(mode: ColumnIndex, stands: &crate::StandStore, width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
         if mode == ColumnIndex::Off {
             return None;
         }
@@ -110,7 +110,7 @@ impl StandColumns {
 
     /// The index of `stands` built whole, into `scratch`'s lists when it is an index of this
     /// world (PLANT-SPREAD D).
-    pub(crate) fn rebuild_from(stands: &[Stand], width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
+    pub(crate) fn rebuild_from(stands: &crate::StandStore, width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
         let Some(mut c) = scratch.filter(|c| (c.width, c.depth) == (width, depth) && c.slabs.len() == width as usize) else {
             return StandColumns::build(stands, width, depth);
         };
@@ -132,8 +132,7 @@ impl StandColumns {
         }
         let mut fill = Vec::new();
         for x in 0..w {
-            let r = c.start[x] as usize..c.start[x + 1] as usize;
-            c.slabs[x].rebuild(&stands[r], depth as usize, &mut fill);
+            c.slabs[x].rebuild(stands.x_rows(x as u32).1, depth as usize, &mut fill);
         }
         c.settled = false;
         c.settle_touched = false;
@@ -143,7 +142,7 @@ impl StandColumns {
 
     /// The index of `stands` (sorted by `(site, place)`), or `None` if a stand lies outside
     /// `width x depth` or the world has no columns.
-    pub(crate) fn build(stands: &[Stand], width: u32, depth: u32) -> Option<StandColumns> {
+    pub(crate) fn build(stands: &crate::StandStore, width: u32, depth: u32) -> Option<StandColumns> {
         if width == 0 || depth == 0 {
             return None;
         }
@@ -163,7 +162,7 @@ impl StandColumns {
             start[x + 1] += start[x];
         }
         let slabs = (0..w)
-            .map(|x| Slab::build(&stands[start[x] as usize..start[x + 1] as usize], d))
+            .map(|x| Slab::build(stands.x_rows(x as u32).1, d))
             .collect();
         Some(StandColumns {
             width,
@@ -199,7 +198,7 @@ impl StandColumns {
 
     /// The stand holding `layer` on `site`: `find_stand(..).ok()`.
     #[inline]
-    pub(crate) fn find(&self, config: &FloraConfig, stands: &[Stand], site: Site, layer: FaceLayer) -> Option<usize> {
+    pub(crate) fn find(&self, config: &FloraConfig, stands: &crate::StandStore, site: Site, layer: FaceLayer) -> Option<usize> {
         if site.x >= self.width || site.z >= self.depth {
             return crate::find_stand(config, stands, site, layer).ok();
         }
@@ -224,7 +223,7 @@ impl StandColumns {
 
     /// After births and deaths in the slabs `xs` (any order, repeats allowed): the starts of
     /// every slab and the files of the slabs in `xs`, from the changed `stands`.
-    pub(crate) fn repair(&mut self, stands: &[Stand], xs: &mut Vec<u32>) {
+    pub(crate) fn repair(&mut self, stands: &crate::StandStore, xs: &mut Vec<u32>) {
         if xs.is_empty() {
             return;
         }
@@ -236,9 +235,7 @@ impl StandColumns {
             if x >= self.width {
                 continue;
             }
-            let a = stands.partition_point(|s| s.site.x < x);
-            let b = a + stands[a..].partition_point(|s| s.site.x <= x);
-            count[x as usize] = (b - a) as u32;
+            count[x as usize] = stands.x_rows(x).1.len() as u32;
         }
         self.start[0] = 0;
         for x in 0..w {
@@ -256,13 +253,13 @@ impl StandColumns {
                 w.column_slabs_rebuilt += 1;
                 w.column_repair_stands += r.len() as u64;
             });
-            self.slabs[x as usize].rebuild(&stands[r], d, &mut fill);
+            self.slabs[x as usize].rebuild(stands.x_rows(x).1, d, &mut fill);
         }
     }
 
     /// [`StandColumns::repair`] for the slabs in `ranges` (inclusive ranges of `x`, clamped to
     /// the world; `spread::StandEdits::dirty`), which it empties.
-    pub(crate) fn repair_ranges(&mut self, stands: &[Stand], ranges: &mut Vec<(u32, u32)>) {
+    pub(crate) fn repair_ranges(&mut self, stands: &crate::StandStore, ranges: &mut Vec<(u32, u32)>) {
         let last = self.width.saturating_sub(1);
         let mut xs: Vec<u32> = Vec::new();
         for (lo, hi) in ranges.drain(..) {
@@ -294,7 +291,7 @@ impl StandColumns {
     /// Whether this index is the one `stands` builds (tests and debug builds' checks; not
     /// counted in [`crate::spread::SpreadWork`]). Compiled in every profile: a release build
     /// still type-checks the `debug_assert!`s in `step.rs` that call it, and does not run them.
-    pub(crate) fn is_fresh(&self, stands: &[Stand]) -> bool {
+    pub(crate) fn is_fresh(&self, stands: &crate::StandStore) -> bool {
         let before = crate::spread::take_spread_work();
         let fresh = StandColumns::build(stands, self.width, self.depth).is_some_and(|f| f.start == self.start && f.slabs == self.slabs);
         crate::spread::work(|w| *w = before);
@@ -307,7 +304,7 @@ impl StandColumns {
 pub(crate) fn find(
     cols: Option<&StandColumns>,
     config: &FloraConfig,
-    stands: &[Stand],
+    stands: &crate::StandStore,
     site: Site,
     layer: FaceLayer,
 ) -> Option<usize> {
@@ -372,7 +369,7 @@ mod tests {
 
     /// Stands on ~60 % of the columns, at random heights, a third of the faces with a plant
     /// beneath and some with a fungus; sorted as the layer keeps them.
-    fn stands(config: &FloraConfig, rng: &mut Lcg) -> Vec<Stand> {
+    fn stands(config: &FloraConfig, rng: &mut Lcg) -> crate::StandStore {
         let plants = photo(config);
         let fungi: Vec<Species> = Species::ALL.iter().copied().filter(|&s| config.species(s).trophic != Trophic::Photo).collect();
         let mut out = Vec::new();
@@ -395,10 +392,10 @@ mod tests {
             }
         }
         out.sort_by_key(|s| config.stand_key(s));
-        out
+        out.into()
     }
 
-    fn random_site(rng: &mut Lcg, stands: &[Stand]) -> Site {
+    fn random_site(rng: &mut Lcg, stands: &crate::StandStore) -> Site {
         // Half on a held face, half anywhere (mostly empty, sometimes another height).
         if rng.below(2) == 0 {
             stands[rng.below(stands.len() as u64) as usize].site
@@ -407,7 +404,7 @@ mod tests {
         }
     }
 
-    fn assert_finds(config: &FloraConfig, cols: &StandColumns, stands: &[Stand], rng: &mut Lcg) {
+    fn assert_finds(config: &FloraConfig, cols: &StandColumns, stands: &crate::StandStore, rng: &mut Lcg) {
         for _ in 0..2000 {
             let site = random_site(rng, stands);
             for layer in [FaceLayer::Plant, FaceLayer::Under, FaceLayer::Fungus] {
@@ -419,7 +416,7 @@ mod tests {
             }
             let x = site.x;
             let a = stands.partition_point(|s| s.site.x < x);
-            let b = a + stands[a..].partition_point(|s| s.site.x <= x);
+            let b = stands.partition_point(|s| s.site.x <= x);
             assert_eq!(cols.slab(x), a..b);
             let col: Vec<usize> = (a..b).filter(|&i| stands[i].site.z == site.z).collect();
             assert_eq!(cols.column(x, site.z).collect::<Vec<_>>(), col);
@@ -509,7 +506,7 @@ mod tests {
                         gone.push(n - 1);
                         gone.dedup();
                     }
-                    crate::step::remove_at(&mut list, &gone);
+                    list.remove_at(&gone);
                     edits.removed(&list, &gone);
                     let mut born = Vec::new();
                     for _ in 0..8 {
@@ -542,7 +539,9 @@ mod tests {
         for _ in 0..20 {
             let mut list = stands(&config, &mut rng);
             let mut ledger = FloraLedger::default();
-            settle_places(&config, &mut list, &mut ledger);
+            for rows in list.pieces_mut(0..list.len()) {
+                settle_places(&config, rows, &mut ledger);
+            }
             // Touch some faces: a plant beneath that may outgrow the top one, a top plant
             // gone with its beneath left, a new top plant.
             let mut touched = Vec::new();
@@ -551,7 +550,7 @@ mod tests {
                 let site = list[i].site;
                 let run = crate::on_site(&list, site);
                 match rng.below(3) {
-                    0 if !list[run.clone()].iter().any(|s| s.place == FaceLayer::Under) => {
+                    0 if !list.range(run.clone()).any(|s| s.place == FaceLayer::Under) => {
                         let sp = plants[rng.below(plants.len() as u64) as usize];
                         let mut s = stand(&config, &mut rng, site, sp, FaceLayer::Under);
                         s.wood = config.species(s.species).wood_max;
@@ -567,11 +566,11 @@ mod tests {
                 touched.push(site);
             }
             assert!(!touched.is_empty());
-            let (mut full, mut at) = (list.clone(), list);
+            let (mut full, mut at) = (list.to_vec(), list);
             let (mut l_full, mut l_at) = (FloraLedger::default(), FloraLedger::default());
             settle_places(&config, &mut full, &mut l_full);
             settle_places_at(&config, &mut at, &mut l_at, &touched, &mut None);
-            assert_eq!(full, at);
+            assert_eq!(full, at.to_vec());
             assert_eq!(l_full.escapes, l_at.escapes);
         }
     }

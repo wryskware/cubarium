@@ -194,7 +194,7 @@ fn a_founder_shares_a_face_across_places_and_not_within_one() {
     assert!(plant(&mut flora, &world, 2, TURF), "a plant over the glowcap");
     let v = flora.view();
     assert_eq!(v.stands.len(), 4);
-    assert!(v.stands.windows(2).all(|w| w[0].site <= w[1].site), "site order");
+    assert!(v.stands.iter().is_sorted_by_key(|s| s.site), "site order");
     assert_conserved(&flora, "founders");
 }
 

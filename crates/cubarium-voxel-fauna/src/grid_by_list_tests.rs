@@ -258,12 +258,12 @@ fn a_listed_replacement_is_atomic_and_refuses_changed_site_bounds() {
     let (a, b) = (stands[0].species, stands.iter().find(|s| s.species != stands[0].species).unwrap().species);
     stands[0].species = b;
     stands[1].site = stands[0].site;
-    let broken = FloraView { stands: &stands, ..fv };
+    let broken = FloraView { stands: (&stands).into(), ..fv };
     assert!(grid.diff_touched(&broken, &[0]).is_none(), "the face bounds changed");
     assert_eq!(super::sight_records(&grid), original);
 
     stands[1].site = fv.stands[1].site;
-    let replacement = FloraView { stands: &stands, ..fv };
+    let replacement = FloraView { stands: (&stands).into(), ..fv };
     assert!(grid.diff_touched(&replacement, &[0, stands.len() as u32]).is_none());
     assert_eq!(super::sight_records(&grid), original, "no partial commit on a later invalid index");
     assert!(grid.diff_touched(&replacement, &[0, 0]).is_some());
