@@ -210,6 +210,39 @@ fn patched_pictures_equal_whole_copies_and_list_every_moved_slot() {
     assert!(listed_steps > 60, "the steps were known for most pictures ({listed_steps})");
 }
 
+/// Rotating spare pictures must not make the last change appear new forever.
+/// A reader that skipped the edit still needs it, even after its picture was reused.
+#[test]
+fn a_recycled_spare_reports_only_the_new_draw_changes() {
+    let (_world, mut flora) = scene();
+    let mut publication = RenderCover::default();
+    let first = publication.read(&flora);
+    let before = Arc::downgrade(&first);
+    let n = first.face_count();
+    assert!(n >= 2);
+    for f in &mut flora.cover.faces {
+        f.leafiness *= 0.5;
+    }
+    let edited = publication.read(&flora);
+    let changed = edited.drawn_since(&before).unwrap();
+    assert!(!changed.is_empty());
+    drop(first);
+
+    // A visit updates the published data but leaves the draw unchanged.
+    flora.cover.faces[0].visits += 1;
+    let quiet = publication.read(&flora);
+    assert_eq!(quiet.faces[0].visits, edited.faces[0].visits + 1);
+    assert_eq!(quiet.drawn_since(&before), Some(changed));
+    assert_eq!(quiet.drawn_since(&Arc::downgrade(&edited)).unwrap().len(), 0);
+
+    // A later update reuses the second picture, while the third is still held.
+    drop(edited);
+    flora.cover.faces[1].rooted = !flora.cover.faces[1].rooted;
+    let last = publication.read(&flora);
+    assert_eq!(last.drawn_since(&Arc::downgrade(&quiet)), Some(vec![1]));
+    same_as_whole(&last, flora.view().cover, "after reuse");
+}
+
 /// **A version costs what moved:** a crop of one face's leaf lists that slot alone.
 #[test]
 fn one_cropped_face_lists_its_slot_alone() {

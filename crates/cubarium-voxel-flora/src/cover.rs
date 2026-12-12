@@ -727,14 +727,20 @@ impl RenderCover {
             None => (prev_from.clone(), Cover::picture_copy(self.spares.back().expect("the last picture"))),
         };
         let mut slots = pic.patch_picture(live);
-        // The steps from `from` to `prev`: a slot moved between them may differ from `prev`
-        // now even where it equals `from` (chosen above only with its steps kept).
-        if let Some(at) = self.steps.iter().position(|s| s.from.ptr_eq(&from)).filter(|_| !from.ptr_eq(&prev_from)) {
+        // Patching an older spare finds differences from that spare, not
+        // from the last published picture. Earlier changes can also have
+        // been undone. Check the union against the last picture so a large
+        // edit doesn't get carried into every later step as the spares rotate.
+        if !from.ptr_eq(&prev_from) {
+            let prev = self.spares.back().expect("the previous picture was not the spare");
+            let at = self.steps.iter().position(|s| s.from.ptr_eq(&from)).expect("the spare has a step");
             for step in self.steps.range(at..) {
                 slots.extend_from_slice(&step.slots);
             }
+            slots.extend(prev.face_count() as u32..pic.face_count() as u32);
             slots.sort_unstable();
             slots.dedup();
+            slots.retain(|&slot| pic.draw_changed(prev, slot as usize));
         }
         self.steps.push_back(DrawStep { from: prev_from, slots: Arc::new(slots) });
         while self.steps.len() > DRAW_STEPS {
@@ -1131,6 +1137,19 @@ impl Cover {
         out.sort_unstable();
         out.dedup();
         Some(out)
+    }
+
+    /// The inputs to the vine marks and detailed runners in two published
+    /// pictures. Parent slots can move even when the stored parent face stays put.
+    fn draw_changed(&self, previous: &Self, slot: usize) -> bool {
+        let Some(a) = self.faces.get(slot) else { return false };
+        let Some(b) = previous.faces.get(slot) else { return true };
+        let owner = |c: &Cover| c.vine(a.owner).map(|v| (v.dormant, v.root));
+        a.face != b.face || a.owner != b.owner || a.leafiness.to_bits() != b.leafiness.to_bits()
+            || a.rooted != b.rooted || a.spur != b.spur
+            || self.rt.render_raw[slot] != previous.rt.render_raw[slot]
+            || self.rt.render_paths[slot] != previous.rt.render_paths[slot]
+            || owner(self) != owner(previous)
     }
 
     /// A render picture of `live`, copied whole.

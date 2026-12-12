@@ -1527,6 +1527,8 @@ impl Encoder {
             // feed pool (the walk was 40 ms of a 65 ms version). The same source either way.
             // The plain vine marks and fine vines read the same cover on every version.
             vine_slots = if same { Some(Vec::new()) } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            crate::sink::gpu::pack_timer::count!("#vine slots checked", vine_slots.as_ref().map_or(flora.cover.face_count(), Vec::len));
+            crate::sink::gpu::pack_timer::count!("#vine full scans", usize::from(vine_slots.is_none()));
             let pool = if cubarium_voxel_flora::cover_whole_switch() { None } else { self.pool.as_deref() };
             let start = Instant::now();
             self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, vine_slots.as_deref());
