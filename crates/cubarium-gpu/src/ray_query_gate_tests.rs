@@ -414,10 +414,12 @@ mod source {
 
 use source::{call_spans, calls, crate_files, fns, inside, line};
 
-/// What makes a module or pipeline a ray-query one: the hardware sun's file, and the calls
-/// that build the water's and the plants' ray-query sources.
+/// The hardware sun's file and the shader builders for water, plants and figure receivers.
 const RAY_QUERY_FILE: &str = "wgpu_backend/mesh_core/rtx.rs";
-const RAY_QUERY_SOURCES: &[&str] = &["rtx_source", "plant_hw_source_for", "plant_hw_source"];
+const RAY_QUERY_SOURCES: &[&str] = &[
+    "rtx_source", "plant_hw_source_for", "plant_hw_source", "terrain_ray_source",
+    "fine_hw_source", "figure_hw_source", "live_hw_source",
+];
 /// The calls that create (compile) a pipeline.
 const PIPELINE_CALLS: &[&str] = &["compute_pipeline", "render_pipeline", "create_compute_pipeline", "create_render_pipeline"];
 
@@ -453,6 +455,8 @@ fn every_ray_query_pipeline_is_created_inside_a_ray_query_turn() {
     };
     let mut bypasses = Vec::new();
     let mut checked = Vec::new();
+    let mut checked_sources = Vec::new();
+    assert!(makes_ray_query_source("terrain_ray_source(&source)?"), "the scan misses direct terrain rays");
     for f in &files {
         let turns = call_spans(&f.code, "ray_query_turn");
         if f.path.ends_with(RAY_QUERY_FILE) {
@@ -465,9 +469,13 @@ fn every_ray_query_pipeline_is_created_inside_a_ray_query_turn() {
         for func in fns(&f.code) {
             let body = &f.code[func.open..=func.close];
             let made = pipeline_calls(body);
+            if made.is_empty() && !calls(body, "terrain_ray_source").is_empty() {
+                assert!(RAY_QUERY_SOURCES.contains(&func.name.as_str()), "unlisted terrain ray source builder: {}", func.name);
+            }
             if made.is_empty() || !makes_ray_query_source(body) {
                 continue;
             }
+            checked_sources.extend(RAY_QUERY_SOURCES.iter().copied().filter(|s| !calls(body, s).is_empty()));
             checked.push(format!("{}::{}", f.path.rsplit('/').next().unwrap(), func.name));
             if only_called_in_turns(&func.name) {
                 continue;
@@ -475,8 +483,11 @@ fn every_ray_query_pipeline_is_created_inside_a_ray_query_turn() {
             bypasses.extend(made.into_iter().map(|k| func.open + k).filter(|&at| !inside(&turns, at)).map(|at| format!("{}:{} (in fn {})", f.path, line(&f.code, at), func.name)));
         }
     }
-    for want in ["water.rs", "life.rs"] {
+    for want in ["water.rs", "life.rs", "fine_hw_sun.rs"] {
         assert!(checked.iter().any(|c| c.starts_with(want)), "no ray-query pipeline builder found in {want} (checked {checked:?}): the scan is blind");
+    }
+    for want in ["fine_hw_source", "figure_hw_source", "live_hw_source"] {
+        assert!(checked_sources.contains(&want), "no receiver pipeline builder checked for {want}");
     }
     assert!(bypasses.is_empty(), "ray-query pipelines created outside ray_query_turn: {bypasses:#?}");
 }

@@ -133,7 +133,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core/plant_far.rs", 1, "plant far"),
     ("wgpu_backend/render_core/temporal.rs", 1, "temporal resolve"),
     ("wgpu_backend/render_core/image_aa.rs", 3, "fullscreen, FXAA, SMAA"),
-    ("wgpu_backend/render_core/raster_sun.rs", 2, "sun terrain, life plant, life figure"),
+    ("wgpu_backend/render_core/raster_sun.rs", 1, "sun terrain, life plant, life figure"),
     ("wgpu_backend/render_core/life.rs", 6, "plant rtx (both), life plant (both), life figure, ALL (fullscreen, twice); capture reference from git"),
     ("wgpu_backend/mesh_core.rs", 3, "mesh terrain raster, core post, ALL (fullscreen)"),
     ("wgpu_backend/mesh_core/water.rs", 2, "water raster, water rtx"),

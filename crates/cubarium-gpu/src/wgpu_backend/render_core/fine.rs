@@ -1251,6 +1251,7 @@ impl FineFrame {
         }
     }
 
+    #[cfg(feature = "rtx")]
     pub(super) fn use_receiver_pipelines(&mut self, fine: &wgpu::RenderPipeline, live: &wgpu::RenderPipeline) {
         self.pipeline = fine.clone();
         if let Some(f) = &mut self.live { f.pipeline = live.clone(); }

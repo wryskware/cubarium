@@ -1060,7 +1060,7 @@ pub struct RenderCore {
     map_failed: bool,
     raster_cull: Option<life::raster_sun::PlantCull>,
     #[cfg(feature = "rtx")]
-    raster_receivers: Option<life::raster_sun::Receivers>,
+    raster_receivers: Option<life::fine_hw_sun::FineHwSun>,
     /// FAR-LOOKS: hardware-ray direct sun for fine models, live rigs and body-cube animals.
     #[cfg(feature = "rtx")]
     fine_hw_sun: Option<life::fine_hw_sun::FineHwSun>,
@@ -1104,7 +1104,7 @@ struct HardwareSun {
     rtx: Option<super::mesh_core::rtx::MeshRtx>,
     last: Option<super::mesh_core::rtx::RtxBuild>,
     drawn: bool,
-    /// FAR-512: structures made so far (the plant shade's group follows them), and whether
+    /// FAR-512: structures made so far (the plant and figure groups follow them), and whether
     /// the plants' sun is traced in hardware too where the terrain's is (default on).
     epoch: u64,
     plants_off: bool,
@@ -2644,7 +2644,7 @@ impl RenderCore {
             return Ok(None);
         };
         let b = rtx.sync(gpu, mesh)?;
-        self.hw.last = Some(b);
+        self.hw.remember_build(b);
         Ok(Some(b))
     }
 
@@ -2652,6 +2652,7 @@ impl RenderCore {
     /// the meshes (a check that a frame's syncs come to a fresh build).
     #[cfg(feature = "rtx")]
     pub fn reset_hardware_sun(&mut self) {
+        self.life.release_hw_images();
         if self.hw.rtx.take().is_some()
             && let Some(mesh) = self.mesh.as_mut()
         {
@@ -2683,6 +2684,7 @@ impl RenderCore {
         let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
+                self.life.release_hw_images();
                 MeshRtx::detach(mesh);
             }
             self.hw.drawn = false;
@@ -4031,27 +4033,20 @@ impl RenderCore {
             #[cfg(not(feature = "rtx"))]
             let hw = None;
             #[cfg(feature = "rtx")]
-            let hybrid = if self.hw.drawn && matches!(look.sun, SunPath::Raster { terrain_ray: true, .. }) {
-                if self.raster_receivers.is_none() {
-                    self.raster_receivers = Some(life::raster_sun::Receivers::new(gpu, renderer, &self.life)?);
+            let fine_hw = if let Some(rtx) = self.hw.rtx.as_ref().filter(|_| self.hw.drawn)
+                && let Some(mode) = life::fine_hw_sun::ReceiverMode::for_traced_frame(
+                    CorePipelines::spec_of(&renderer.params()), look.sun, look.fine_sun,
+                )
+            {
+                let cache = if mode.hybrid { &mut self.raster_receivers } else { &mut self.fine_hw_sun };
+                if cache.as_ref().is_none_or(|p| !p.fits(renderer, mode)) {
+                    *cache = Some(life::fine_hw_sun::FineHwSun::compile_receivers(gpu, renderer, &self.life, mode)?);
                 }
-                self.raster_receivers.as_ref().zip(self.hw.rtx.as_ref().map(|r| r.tlas()))
-            } else { None };
-            #[cfg(not(feature = "rtx"))]
-            let hybrid = None;
-            #[cfg(feature = "rtx")]
-            let fine_hw = if hybrid.is_none() && self.hw.drawn && look.fine_sun == FineSun::Hardware {
-                let mr_sun = life::fine_hw_sun::mr_sun_for(CorePipelines::spec_of(&renderer.params()), look.sun);
-                if self.fine_hw_sun.as_ref().is_none_or(|p| !p.fits(renderer, mr_sun)) {
-                    self.fine_hw_sun = Some(life::fine_hw_sun::FineHwSun::new(gpu, renderer, &self.life, mr_sun)?);
-                }
-                self.fine_hw_sun.as_ref().zip(self.hw.rtx.as_ref()).map(|(pipes, rtx)| {
-                    life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch }
-                })
+                cache.as_ref().map(|pipes| life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch })
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let fine_hw = None;
-            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, hybrid, fine_hw, look.figure_sun, look.indexed_plant_quads, look.far_cover,
+            self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, fine_hw, look.figure_sun, look.indexed_plant_quads, look.far_cover,
                 |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
             if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
                 self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
