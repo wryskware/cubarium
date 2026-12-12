@@ -4159,11 +4159,12 @@ mod third_indep_tests;
 #[path = "free_cam_pose_indep_tests.rs"]
 mod pose_indep_tests;
 
-/// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
+/// DRONE-ZOOM: drone mode draws the world as the orbit camera did and gives its zoom back.
 #[cfg(test)]
 #[path = "free_cam_drone_zoom_tests.rs"]
 mod drone_zoom_tests;
 
+/// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
 #[cfg(test)]
 mod orbit_pose_tests {
     use super::*;
