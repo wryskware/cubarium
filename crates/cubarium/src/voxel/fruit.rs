@@ -197,31 +197,10 @@ impl Shape {
         }
     }
 
-    fn inside(&self, x: f64, y: f64, z: f64) -> bool {
+    fn radius_squared(&self, y: f64) -> f64 {
         let u = (y - self.base_y) / self.h;
         let r = self.r * Shape::profile(u);
-        x * x + z * z <= r * r
-    }
-
-    /// The smallest scale about `(0, anchor_y, 0)` at which the cell centred at `(x, y, z)`
-    /// is inside, or `None` if it is outside even the full fruit. Exact to 2^-20; the shape
-    /// is convex and holds the anchor, so a cell inside at one scale is inside at every
-    /// larger one.
-    fn gauge(&self, anchor_y: f64, x: f64, y: f64, z: f64) -> Option<f64> {
-        let dy = y - anchor_y;
-        if x == 0.0 && z == 0.0 && dy == 0.0 {
-            return Some(0.0);
-        }
-        let at = |s: f64| self.inside(x / s, anchor_y + dy / s, z / s);
-        if !at(1.0) {
-            return None;
-        }
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..20 {
-            let mid = 0.5 * (lo + hi);
-            if mid > 0.0 && at(mid) { hi = mid } else { lo = mid }
-        }
-        Some(hi)
+        r * r
     }
 }
 
@@ -239,10 +218,9 @@ fn pod_y(cells: &[ModelCell], per: i32) -> i32 {
 /// **The model dressed with its fruit**: `cells` (one state of the crown, or a cross-fade
 /// between two) with
 ///
-/// - the fruit's plates: every cell of the full fruit whose gauge (the scale at which the
-///   growing fruit reaches it, growing about the pod) is at most `draw.size()`. The pod
-///   itself is always a plate, so a fruit just set is the heart small. Growing only adds
-///   plates; shrinking (eaten) takes the outermost first;
+/// - the fruit's plates: cells inside the fruit scaled about the pod by `draw.size()`.
+///   A fruit just set draws only the pod. Growing only adds plates; shrinking (eaten)
+///   takes the outermost first;
 /// - the crown giving way by `draw.fold()`: each foliage cell above the pod (a petal)
 ///   shrunk down, its height over the pod times `1 − FOLD · fold`, rounded half up, so the
 ///   petals come down into a small collar under the fruit; and each such petal outside the
@@ -285,24 +263,44 @@ fn dress_at(cells: &[ModelCell], draw: FruitDraw, voxel_m: f64, per: i32) -> Dre
         r: 0.5 * FRUIT_WIDTH_M * k / vm,
         h: FRUIT_HEIGHT_M * k / vm,
     };
-    let size = if draw.fruit { draw.size() } else { -1.0 };
-    let (lo, hi) = ((c - shape.r).floor() as i32, (c + shape.r).ceil() as i32);
     let rows = shape.h.ceil().max(1.0) as i32;
     let mut out: Vec<ModelCell> = Vec::new();
-    for dy in pod..pod + rows {
-        for dz in lo..=hi {
-            for dx in lo..=hi {
-                let shows = shape
-                    .gauge(f64::from(pod), f64::from(dx) - c, f64::from(dy), f64::from(dz) - c)
-                    .is_some_and(|g| g <= size);
-                if shows {
-                    let offset = [dx, dy, dz];
-                    let material = if per == 1 {
-                        ((offset[0] + offset[1] + offset[2]).rem_euclid(2)) as u8
-                    } else {
-                        u8::from(dx.rem_euclid(per) == 0 || dz.rem_euclid(per) == 0 || (dy - pod).rem_euclid(per) == 0)
-                    };
-                    out.push(ModelCell { offset, material, tag: Tag::Fruit });
+    if draw.fruit {
+        let mut plate = |dx: i32, dy: i32, dz: i32| {
+            let material = if per == 1 {
+                (dx + dy + dz).rem_euclid(2) as u8
+            } else {
+                u8::from(dx.rem_euclid(per) == 0 || dz.rem_euclid(per) == 0 || (dy - pod).rem_euclid(per) == 0)
+            };
+            out.push(ModelCell { offset: [dx, dy, dz], material, tag: Tag::Fruit });
+        };
+        // The convex fruit grows about the pod. The old 20 bisections rounded each
+        // cell's first visible size up, so test once at the size rounded down instead.
+        const STEPS: f64 = (1 << 20) as f64;
+        let size = (draw.size() * STEPS).floor() / STEPS;
+        if size == 0.0 {
+            // Only the anchor itself, which lies between cells on an even grid.
+            if per % 2 == 1 {
+                plate(c as i32, pod, c as i32);
+            }
+        } else {
+            let (lo, hi) = ((c - shape.r).floor() as i32, (c + shape.r).ceil() as i32);
+            for dy in pod..pod + rows {
+                // Keep the full height: a zero-radius row still includes the axis.
+                let y = f64::from(pod) + f64::from(dy - pod) / size;
+                let r2 = shape.radius_squared(y);
+                for dz in lo..=hi {
+                    let z = (f64::from(dz) - c) / size;
+                    let z2 = z * z;
+                    if z2 > r2 {
+                        continue;
+                    }
+                    for dx in lo..=hi {
+                        let x = (f64::from(dx) - c) / size;
+                        if x * x + z2 <= r2 {
+                            plate(dx, dy, dz);
+                        }
+                    }
                 }
             }
         }
@@ -379,6 +377,31 @@ mod tests {
     fn a_fruit_just_set_is_the_pod_alone() {
         let d = dress(&crown(), draw(CropStage::Swelling, 0.0), 0.125);
         assert_eq!(plates(&d), vec![[0, 5, 0]]);
+    }
+
+    #[test]
+    fn a_plate_on_the_rim_appears_at_its_first_size_quantum() {
+        // At 50 mm the adult radius is 4 cells, height 10. One row above the pod
+        // at quarter size maps to (4 + 0.5) / 10, exactly the widest row.
+        let at = |size: f64| plates(&dress(&crown(), draw(CropStage::Swelling, size.powi(3)), 0.05));
+        assert!(!at(15.0 / 64.0).contains(&[1, 6, 0]));
+        let quarter = at(0.25);
+        assert!(quarter.contains(&[1, 6, 0]));
+        assert!(!quarter.contains(&[1, 6, 1]));
+        assert!(quarter.contains(&[0, 14, 0]), "the zero-radius rows still include the axis");
+    }
+
+    #[test]
+    fn fine_plates_respect_the_axis_between_cells_and_keep_their_seams() {
+        let set = draw(CropStage::Swelling, 0.0);
+        assert!(plates(&dress_fine(&[], set, 0.125, 2)).is_empty());
+        assert_eq!(plates(&dress_fine(&[], set, 0.125, 3)), vec![[1, 0, 1]]);
+
+        // At half size the fruit reaches the four nearest centres (distance √0.5)
+        // only on row 1. The two low faces are seams and the far corner is body.
+        let d = dress_fine(&[], draw(CropStage::Swelling, 0.125), 0.125, 2);
+        assert_eq!(plates(&d), vec![[0, 1, 0], [1, 1, 0], [0, 1, 1], [1, 1, 1]]);
+        assert_eq!(d.cells.iter().map(|m| m.material).collect::<Vec<_>>(), [1, 1, 1, 0]);
     }
 
     #[test]
