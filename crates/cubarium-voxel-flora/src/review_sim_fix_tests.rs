@@ -87,7 +87,7 @@ fn a_drowning_that_raises_the_plant_beneath_leaves_the_crowns_a_full_refresh() {
     }
     let template = *flora.stands.iter().find(|st| st.species == LOW).expect("a low plant");
     put(&mut flora, template, s, FaceLayer::Under);
-    crate::step::settle_places(&flora.config.clone(), &mut flora.stands, &mut flora.ledger);
+    crate::step::settle_places_in(&flora.config, &mut flora.stands, &mut flora.ledger, &crate::spread::Active::all(), &mut None);
     let on_s: Vec<(Species, FaceLayer)> = flora.stands.iter().filter(|st| st.site == s).map(|st| (st.species, st.place)).collect();
     assert_eq!(on_s, vec![(TALL, FaceLayer::Plant), (LOW, FaceLayer::Under)], "the tall plant holds the face");
     flora.refresh_crowns(Some(&world));

@@ -240,7 +240,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
         });
     }
     crate::step::insert_sorted(config, stands, born);
-    crate::step::settle_places(config, stands, ledger);
+    crate::step::settle_places_in(config, stands, ledger, &crate::spread::Active::all(), &mut None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,7 +249,7 @@ fn runner_target_serial(
     config: &FloraConfig,
     sky: &mut Vec<(Site, f64)>,
     ground: &[Ground],
-    stands: &[Stand],
+    stands: &crate::StandStore,
     claimed: &[Daughter],
     home: Site,
     species: Species,
