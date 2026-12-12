@@ -1059,8 +1059,10 @@ fn a_plant_box_needs_an_occluder_in_every_touched_depth_tile() {
 #[test]
 fn overflow_preserves_visible_copies_on_both_sides_of_the_packed_address_limit() {
     let Some(mut audit) = Audit::new() else { return };
-    let cells = (2..22).flat_map(|z| (4..36).map(move |x| wood([x, 4, z]))).collect();
+    let cells: Vec<_> = (4..6).flat_map(|y| (2..22).flat_map(move |z| (4..36).map(move |x| wood([x, y, z])))).collect();
+    let count = cells.len();
     let draw = audit.publish(&[Plant { cells, tip: 0.0 }]);
+    assert!(6 * count as u64 > list_room((draw.out.cells.size() / 16) as u32), "six copies overflow");
     let gpu = &audit.rig.gpu;
     let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(gpu);
     let mut cull = LifeCull::for_visibility(gpu, &pipes);
@@ -1079,7 +1081,7 @@ fn overflow_preserves_visible_copies_on_both_sides_of_the_packed_address_limit()
         let list = read_words(gpu, &listed.list, listed.list.size()).unwrap();
         assert!(list[..n as usize].iter().all(|&h| h == u32::MAX));
         assert_eq!(list.last(), Some(&(0x80000000 | n)));
-        for (i, &word) in list[CULL_LAPS..CULL_LAPS + 640].iter().enumerate() {
+        for (i, &word) in list[CULL_LAPS..CULL_LAPS + count].iter().enumerate() {
             assert_eq!(word & ((1 << n) - 1), (1 << (n - 1)) - 1);
             if n == 7 { assert_eq!((word & 0x7fffffff) >> 7, base + i as u32); }
         }
