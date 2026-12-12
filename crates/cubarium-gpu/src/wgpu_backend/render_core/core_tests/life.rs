@@ -938,7 +938,7 @@ fn b_cores(rig: &Rig) -> (RenderCore, RenderCore) {
 
 /// The rect core's frame against the full-screen core's: every byte of the picture, the
 /// surface and the final colour alike.
-fn same_as_full(rig: &Rig, rect: &mut RenderCore, full: &mut RenderCore, view: &CoreView, what: &str) {
+fn same_as_full(rig: &Rig, rect: &mut RenderCore, full: &mut RenderCore, view: &CoreView, what: &str) -> Shot {
     let (a, ca) = b_shot(rig, rect, view);
     let (b, cb) = b_shot(rig, full, view);
     let differ = a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).filter(|(p, q)| p != q).count();
@@ -946,6 +946,47 @@ fn same_as_full(rig: &Rig, rect: &mut RenderCore, full: &mut RenderCore, view: &
     assert!(a.surface == b.surface, "{what}: the surface differs from the full-screen layers'");
     assert!(ca == cb, "{what}: the final colour differs from the full-screen layers'");
     assert!(a.surface.iter().any(|s| kind(*s) == 3), "{what}: no animal drawn (an idle check)");
+    a
+}
+
+/// At eight pixels per voxel, the end animals' unit-radius bounds span the screen
+/// by at least 18 rows or 36 columns, over a quarter of this 96 x 64 picture.
+/// Moving the strip must keep both layers smaller than the full-screen reference.
+#[test]
+fn moving_animal_strips_keep_both_layers_small_and_match_full_screen_picks_and_colour() {
+    let Some(mut rig) = life_rig(false) else { return };
+    one_cell_model(&mut rig);
+    rig.load(&Scene::empty());
+    let view = b_view();
+    let (w, h) = PIC;
+    let mut full = rig.core();
+    full.set_full_layer_a(true);
+    full.set_full_layer_b(true);
+    for horizontal in [true, false] {
+        // Start fresh for each orientation since layers retain their previous extent.
+        let mut rect = rig.core();
+        for quarter in [1, 3] {
+            let (x, y) = (quarter * w / 4, quarter * h / 4);
+            let pixels = if horizontal {
+                [[2, y - 1], [w - 2, y + 1], [w / 2, y]]
+            } else {
+                [[x - 10, 2], [x + 10, h - 2], [x, h / 2]]
+            };
+            let [left, right, plain] = pixels.map(|[x, y]| floor_at(&view, [x as f32, y as f32]));
+            rig.r.set_figures(fades(&[left, right], plain, 0.5));
+            let shot = same_as_full(&rig, &mut rect, &mut full, &view, &format!("strip {pixels:?}"));
+            for (i, [x, y]) in pixels.into_iter().enumerate() {
+                let s = shot.surface[(y * w + x) as usize];
+                assert_eq!((kind(s), s[0]), (3, i as u32), "pick at ({x}, {y})");
+            }
+            for (name, layer) in [("A", rect.layer_a()), ("B", rect.layer_b())] {
+                let (_, size, bytes) = layer.unwrap();
+                let screen = B_BYTES_PER_PX * u64::from(w * h);
+                assert!(bytes > screen / 4 && bytes < screen, "strip {pixels:?} layer {name}: {size:?}, {bytes} bytes");
+            }
+        }
+    }
+    rig.no_errors();
 }
 
 /// A cross-fade at each corner and edge of the picture (its rect cut by the screen's edge)
