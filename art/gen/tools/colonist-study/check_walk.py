@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
+import models
 import wear
 
 
@@ -34,12 +35,42 @@ def compare_player(page, name, vertices, lattice, clips, unit, rigid_head):
     assert delta < 2/255
 
 
+def intersects(a, b):
+    """Find contacts between two disjoint pieces of a skinned triangle mesh."""
+    def boxes(t):
+        lo, hi = t.min(1), t.max(1)
+        r = .5 * np.linalg.norm(hi-lo, axis=1).max()
+        return lo, hi, cKDTree((lo+hi)*.5), r
+
+    # Centroids alone miss a moving edge. Use bounding spheres, then boxes,
+    # then the separating axes of each remaining triangle pair.
+    lo, hi, ac, ar = boxes(a)
+    bottom, top, bc, br = boxes(b)
+    pairs = ac.sparse_distance_matrix(bc, ar+br+1e-6, output_type='ndarray')
+    i, j = pairs['i'], pairs['j']
+    near = ((hi[i] >= bottom[j]) & (lo[i] <= top[j])).all(1)
+    if not near.any():
+        return False
+    a, b = a[i[near]].astype(float), b[j[near]].astype(float)
+    e, f = np.roll(a, -1, axis=1)-a, np.roll(b, -1, axis=1)-b
+    n, m = np.cross(e[:,0], e[:,1]), np.cross(f[:,0], f[:,1])
+    # The last two sets of axes also separate coplanar faces.
+    axes = np.concatenate((n[:,None], m[:,None], np.cross(e[:,:,None], f[:,None]).reshape(-1,9,3),
+                           np.cross(n[:,None], e), np.cross(m[:,None], f)), axis=1).transpose(0,2,1)
+    s, t = a @ axes, b @ axes
+    overlap = np.minimum(s.max(1), t.max(1)) - np.maximum(s.min(1), t.min(1))
+    return (overlap >= -1e-8).all(1).any()
+
+
 def inspect(folder, build, page):
     doc, [(raw, triangles)], clips = wear.frig.read_rig(folder/'kit'/'B'/build)
     unit = doc['voxel_m']
     with np.load(folder/'base'/f'B-{build}.npz') as saved:
         choices = json.loads(saved['look'].item())
-        _, bones, _ = wear.dressed(saved,'B',build,choices['style']=='sweep')
+        goggles = choices['style']=='sweep'
+        if choices['carved']:
+            goggles = models.recipe(folder/'kit'/f'B-{build}.glb')[3]
+        _, bones, _ = wear.dressed(saved,'B',build,goggles)
         lo = saved['lo']
     # Merge duplicate corners on different colours/normals, then select the
     # unit edges of the quads and leave the triangulation diagonals out.
@@ -50,7 +81,8 @@ def inspect(folder, build, page):
     assert np.array_equal(v['j'][ids],raw['j']) and np.array_equal(v['w'][ids],raw['w'])
     at = cell[first]
     y = at[:,1]+lo[1]
-    a,b,c = ids[triangles].T
+    faces = ids[triangles]
+    a,b,c = faces.T
     u,t = np.r_[a,b,c], np.r_[b,c,a]
     edges = (u<t)&(np.abs(at[u]-at[t]).sum(1)==1)
     u,t = u[edges], t[edges]
@@ -74,10 +106,26 @@ def inspect(folder, build, page):
     body = (~arms)&(y<157)&(y>30)
     trousers = (parts==4)&(y<106)&(y>=28)
     panels = (parts==8)&(y<106)
+    # Keep the test below the seams where the parts are deliberately joined.
+    # Include every triangle touching a selected corner, even at a cuff.
+    def patch(mask):
+        selected = faces[mask[faces].any(1)]
+        assert len(selected), 'Missing fitted surface'
+        return selected
+
+    z = at[:,2]+lo[2]
+    shin = (parts==4)&(y<80)&(abs(z)<10)
+    pairs = {
+        'hand and outfit': (patch(fingers), patch(body & (abs(z)>13))),
+        'hem and trousers': (patch(panels), patch(trousers)),
+        'lower legs': (patch(shin & (z<0)), patch(shin & (z>0))),
+    }
     op = wear.frig.skin_map(v['p'],v['j'],v['w'],len(doc['bones']))
     finger_gap, leg_gap, peak = np.inf, np.inf, 0.
-    for mat in np.concatenate((clips['rest'][:1],clips['walk'])):
+    for frame, mat in enumerate(np.concatenate((clips['rest'][:1],clips['walk'])), start=-1):
         xyz = (op @ mat[:,:3,:].transpose(0,2,1).reshape(-1,3))/unit
+        for label, (one, other) in pairs.items():
+            assert not intersects(xyz[one], xyz[other]), (build, label, 'rest' if frame<0 else frame)
         length = np.linalg.norm(xyz[u]-xyz[t],axis=1)
         peak = max(peak, length.max())
         finger_gap = min(finger_gap, cKDTree(xyz[body]).query(xyz[fingers])[0].min())

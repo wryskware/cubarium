@@ -29,9 +29,13 @@ colonist_job catalog.py "$out/colonists.html"
   Each exports the same 23 named joints, a rest pose and a walk with planted feet at 1 m/s.
 * Open `colonists.html` locally in a WebGL 2 browser. Rotate, zoom, play or scrub the walk.
   All choices work on either body. Button is the default nose and Bridge remains selectable.
-  Save choices writes JSON for Load or `--recipe`. Export GLB writes the assembled surface with
-  selectable material slots and the same clips. It uses the viewer's simplified skin palette
-  and 11-bit weights. The Python exporter adds regional skin shading and variation.
+  Save choices writes JSON. Export GLB writes the assembled surface with selectable material slots
+  and both clips. The viewer uses a simplified skin palette and 11-bit weights. The Python exporter
+  adds regional skin shading and variation.
+* Load or `--recipe` can reopen a selection from JSON or from a compact sculpted GLB made by these
+  tools. The GLB stores the choices under `extras.selection`. Reopening rebuilds the parts, including
+  any skin hidden by the outfit. External edits to a mesh in Blender stay in that mesh. They are
+  outside the saved choices.
 * For body or head changes, use a fresh output folder so the original fitting stays available.
   A saved selection supplies the build and whether to wear the kit. The CLI uses tones 1 to 5.
   JSON uses zero-based tone indices. Goggles fit over the selected hairstyle with the field kit.
@@ -39,6 +43,7 @@ colonist_job catalog.py "$out/colonists.html"
 
 ```sh
 colonist_job models.py "$out/from-page" --recipe /path/to/choices.json
+colonist_job models.py "$out/change" --recipe "$out/kit/B-man.glb" --style crop --no-goggles
 colonist_job models.py "$out/swap" --from-base "$out/base/B-woman.npz" --look Archivist --nose bridge
 colonist_job models.py "$out/custom" --builds man --style forelock --beard trim --tone 4 --freckles --field
 ```
@@ -69,9 +74,10 @@ colonist_job check_walk.py "$out" --page "$out/colonists.html"
 colonist_job install.py "$out"
 ```
 
-These check the shoulder contour, all head shapes and attachments, exported joints, foot plant,
-viewer motion and skin weights, hand and hem clearance, and both game rigs and their five-tone
-SKIN1 tables. The last command validates without copying. With `--dress` it also regenerates the
+These check the shoulder contour, hairline coverage, goggles, head attachments, saved choices,
+exported joints, foot plant, viewer motion and skin weights. The walk check tests the moving
+triangles for intersections at the hands, coat hem and lower legs. The installer checks both
+game rigs and their five-tone SKIN1 tables. The last command validates without copying. With `--dress` it also regenerates the
 standard field kit from the two saved base grids, including goggles for the swept hair.
 Leave off `--dress` to preserve a custom fit. To install a chosen pair, pass
 `--dest assets/fine-rigs/colonist` to `install.py`. Only the five named files per body are copied

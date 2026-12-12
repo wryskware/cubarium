@@ -86,7 +86,7 @@ def faces(material):
             normal.append(np.full(len(idx),d*2+int(sign>0),dtype='u1'))
     return np.concatenate(corners),np.concatenate(colors),np.concatenate(normal)
 
-def write_glb(path,label,b,lo,colours,whole=None,*,refine=None,smooth_from=None):
+def write_glb(path,label,b,lo,colours,whole=None,*,refine=None,smooth_from=None,selection=None):
     """`label`: each voxel's colour, 0 empty, else `colours[label - 1]` (sRGB hex). One primitive a colour, so no
     vertex is shared between colours (the game takes a voxel's colour from its own faces' vertices). `whole`: cells
     whose corners are weighted wholly to their own bone ([`vertex_skin`]). `refine` adjusts the raw corner weights."""
@@ -134,6 +134,7 @@ def write_glb(path,label,b,lo,colours,whole=None,*,refine=None,smooth_from=None)
          'meshes':[{'name':path.stem,'primitives':prims}],'nodes':nodes,'skins':[skin],
          'materials':mats,'buffers':[{'byteLength':len(binary)}],'bufferViews':views,'accessors':access,
          'extras':{'fineVoxelMetres':PITCH,'colours':len(colours)}}
+    if selection is not None:doc['extras']['selection']=selection
     if anim:doc['animations']=anim
     jb=json.dumps(doc,separators=(',',':')).encode();jb+=b' '*(-len(jb)%4)
     path.write_bytes(struct.pack('<4sIII4s',b'glTF',2,28+len(jb)+len(binary),len(jb),b'JSON')+jb+

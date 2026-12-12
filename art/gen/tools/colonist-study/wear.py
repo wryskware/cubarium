@@ -22,6 +22,16 @@ import clear
 import veilhound_rig as frig
 
 
+def workshop_choices(data, frame, build, *, field=False, goggles=False):
+    """Embed the assembly choices in editable GLBs, excluding earlier proportion studies."""
+    if frame != 'B' or 'look' not in data:
+        return None
+    look = json.loads(data['look'].item())
+    if not look['carved']:
+        return None
+    return dict(format='Cubarium B', build=build, look=look, field=field, goggles=goggles)
+
+
 def dressed(person, style, build, goggles=True):
     ratio = study.HEAD_SCALES[style]
     outfit, mount = field.fit(person, ratio, build == 'woman', with_bones=True, goggles=goggles)
@@ -78,7 +88,8 @@ def write_fitting(data, out, style, build, goggles=True):
     if 'skin' in data:
         tone = data['skin'][:,0].tolist().index(data['palette'][0])
         labels, colours = surface.display(rendered, palette, skin, tone)
-        write_glb(glb, labels, bones, lo, colours, **binding)
+        selection = workshop_choices(data, style, build, field=True, goggles=goggles)
+        write_glb(glb, labels, bones, lo, colours, selection=selection, **binding)
     assert names == rig.NAMES and np.array_equal(parents, rig.PARENTS)
     assert np.allclose(joints, rig.J * rig.PITCH, atol=1e-6)
     assert set(clips) == {'rest', 'walk'} and clips['walk']['speed_mps'] == 1

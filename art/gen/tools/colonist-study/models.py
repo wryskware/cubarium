@@ -3,6 +3,7 @@ import argparse
 from dataclasses import asdict, replace
 import json
 from pathlib import Path
+import struct
 
 import numpy as np
 from scipy import ndimage as ndi
@@ -28,7 +29,21 @@ CHOICES = {
 
 def recipe(path):
     """Validate a saved workshop selection before constructing any path or geometry."""
-    obj = json.loads(path.read_text())
+    if path.suffix.lower() == '.glb':
+        # Only the embedded choices are input. Ignore the buffers, materials and mesh.
+        with path.open('rb') as source:
+            header = source.read(20)
+            if len(header) != 20:
+                raise ValueError('Missing GLB header')
+            magic, version, size, length, chunk = struct.unpack('<4sIII4s', header)
+            if ((magic, version, chunk) != (b'glTF', 2, b'JSON') or size != path.stat().st_size
+                    or length > min(size-20, 4*1024*1024)):
+                raise ValueError('Invalid workshop GLB header')
+            doc = json.loads(source.read(length))
+        extras = doc.get('extras') if isinstance(doc, dict) else None
+        obj = extras.get('selection') if isinstance(extras, dict) else None
+    else:
+        obj = json.loads(path.read_text())
     if (not isinstance(obj, dict) or obj.keys() != {'format','build','field','goggles','look'}
             or obj['format'] != 'Cubarium B' or obj['build'] not in BUILDS
             or type(obj['field']) is not bool or type(obj['goggles']) is not bool
@@ -62,6 +77,7 @@ def make(frame, build, look, body=None):
         body = study.sculpt_body(build == 'woman', frame)
     head = portraits.Head(study.HEAD_SCALES[frame])
     person = portraits.assemble(body, head, look)
+    person['look'] = np.array(json.dumps(asdict(look)))
     grid = portraits.combined(person)
     assert ndi.label(grid>0)[1] == 1, (frame, build, look)
     assert np.array_equal(grid==0, person['bone']==255)
@@ -75,15 +91,15 @@ def make(frame, build, look, body=None):
 def save_base(out, frame, build, look, person, stem=None):
     name = out / (stem or f'{frame}-{build}')
     out.mkdir(exist_ok=True, parents=True)
-    np.savez_compressed(name.with_suffix('.npz'), **person,
-                        look=json.dumps(asdict(look)), frame=frame, build=build)
+    np.savez_compressed(name.with_suffix('.npz'), **person, frame=frame, build=build)
     study.rig.J[:] = person['joints']
     study.rig.hang = study.HANG[build]
     grid = portraits.combined(person)
     label, palette, _ = surface.finish(person, grid, person['bone'], person['palette'].tolist(), keys=False)
     study.write_glb(name.with_suffix('.glb'), label, person['bone'], person['lo'],
                     palette, whole=person['bone']==4, refine=fitted(person['joints'],person['lo']),
-                    smooth_from=person['template_bones'])
+                    smooth_from=person['template_bones'],
+                    selection=wear.workshop_choices(person, frame, build))
     print(name, look, 'occupied cells', np.count_nonzero(grid), flush=True)
 
 
@@ -94,7 +110,7 @@ def main():
     parser.add_argument('--builds', nargs='+', choices=BUILDS)
     origin = parser.add_mutually_exclusive_group()
     origin.add_argument('--from-base', type=Path, help='Keep the body and rig in a saved NPZ')
-    origin.add_argument('--recipe', type=Path, help='Load a saved Cubarium B selection from the viewer')
+    origin.add_argument('--recipe', type=Path, help='Load choices from a workshop JSON or GLB file')
     parser.add_argument('--look', choices=list(portraits.EXAMPLES))
     for key, options in CHOICES.items():
         parser.add_argument('--'+key, choices=options)

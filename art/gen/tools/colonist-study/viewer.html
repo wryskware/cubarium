@@ -129,9 +129,9 @@ header{top:13px;left:14px}h1{display:none}.brand{font-size:10px;letter-spacing:.
     <div class="toggles"><label><input type="checkbox" id="spectacles">Glasses</label><label title="Available with the field kit"><input type="checkbox" id="goggles">Goggles</label></div>
   </section>
   <div id="note">
-    <p>GLB includes the rig and walk with simplified skin shading. Save choices as JSON to edit them here.</p>
+    <p>GLB includes the rig, walk and simplified skin shading. Load a workshop GLB or JSON to edit its choices.</p>
     <div id="files"><button id="load">Load</button><button id="save" disabled>Save choices</button><button id="download" disabled>Export GLB</button></div>
-    <input id="json" type="file" accept="application/json,.json" hidden>
+    <input id="json" type="file" accept="application/json,.json,model/gltf-binary,.glb" hidden>
     <small id="feedback" role="status"></small>
   </div>
 </aside>
@@ -505,17 +505,29 @@ function readChoices(data){
   $('person').value='custom';
   choose();
 }
+async function savedChoices(file){
+  if(!/\.glb$/i.test(file.name)){
+    if(file.size>16384) throw Error('file too large');
+    return JSON.parse(await file.text());
+  }
+  // Read the glTF JSON chunk only. Geometry and external references are ignored.
+  const h=new DataView(await file.slice(0,20).arrayBuffer());
+  const n=h.getUint32(12,true);
+  if(h.getUint32(0,true)!==0x46546c67 || h.getUint32(4,true)!==2 ||
+     h.getUint32(8,true)!==file.size || h.getUint32(16,true)!==0x4e4f534a ||
+     n>4*1024*1024 || 20+n>file.size) throw Error('GLB header');
+  return JSON.parse(await file.slice(20,20+n).text()).extras?.selection;
+}
 $('load').onclick=()=>$('json').click();
 $('json').onchange=async e=>{
   const file=e.target.files[0];
   if(!file) return;
   e.target.value='';
   try{
-    if(file.size>16384) throw Error('file too large');
-    readChoices(JSON.parse(await file.text()));
-    $('feedback').textContent='Loaded '+file.name;
+    readChoices(await savedChoices(file));
+    $('feedback').textContent='Loaded choices from '+file.name;
   }catch{
-    $('feedback').textContent='Choose a JSON file saved by this workshop.';
+    $('feedback').textContent='Choose a GLB or JSON with saved workshop choices.';
   }
 };
 for(const name of ['Botanist','Cartographer','Redsun','Lichenologist','Tinkerer','Archivist',
