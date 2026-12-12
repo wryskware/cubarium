@@ -284,7 +284,7 @@ pub struct FineStats {
     /// FINE-DIRS: the indirect records the frame's multi-draws hold (camera layers, plant layer
     /// and sun map).
     pub records: u32,
-    /// Instances left out: figures not in this frame, or past the figure buffer's room.
+    /// Instances left out because their figure is absent or the instance cap was reached.
     pub dropped: u32,
     /// The device bytes of every model's faces, skin and palette.
     pub model_bytes: u64,
@@ -1029,9 +1029,9 @@ pub(super) struct FineFrame {
     /// grown plants'), when drawn indexed on a device that takes an indirect first instance
     /// (`None`: every draw direct).
     indirect: Option<(wgpu::Buffer, [Vec<Step>; 3])>,
-    /// The composite's figure records for the fine instances (`figures::FigGpu`'s layout:
-    /// anchor (-, -, layer B's weight, fade), tiles (-1, -1, the followed figure's frame index
-    /// or -1, -), k (highlight, -, -, -)), after the frame's own.
+    /// The composite's rows after the frame's own, excluding grown plants.
+    /// Each follows `figures::FigGpu` with anchor (-, -, layer B's weight, fade),
+    /// tiles (-1, -1, the followed figure's frame index or -1, layered) and k (highlight, -, -, -).
     figs: Arc<[[u32; 12]]>,
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Arc<[bool]>,
@@ -2078,7 +2078,21 @@ fn changed_span<T: bytemuck::Pod>(new: &[T], held: &[T]) -> (usize, usize) {
     (from, to)
 }
 
-/// Figure record shared by all the camera layers (see [`FineFrame::figs`]).
+/// Every visible instance takes a pick. Only those drawn in the figure layers take
+/// a row shared by A, B and LIVE. Grown entries keep their pick ordinal for diagnostics.
+fn record_pick(picks: &mut Vec<FinePick>, figs: &mut Vec<[u32; 12]>, pick: FinePick, row: Option<[u32; 12]>) -> u32 {
+    let ordinal = picks.len() as u32;
+    picks.push(pick);
+    if let Some(row) = row {
+        let local = figs.len() as u32;
+        figs.push(row);
+        local
+    } else {
+        ordinal
+    }
+}
+
+/// Figure record shared by the two figure layers (see [`FineFrame::figs`]).
 fn figure_row(weight_b: f32, alpha: f32, frame_index: i32, layered: bool, highlight: f32) -> [u32; 12] {
     [0, 0, weight_b.to_bits(), alpha.clamp(0.0, 1.0).to_bits(), u32::MAX, u32::MAX,
         frame_index as u32, u32::from(layered), highlight.to_bits(), 0, 0, 0]
@@ -3128,6 +3142,8 @@ impl FinePass {
         };
         let mut cursor = (0usize, 0usize);
         for (at, &index) in order.iter().enumerate() {
+            // The instance cap includes grown plants, even though they use no figure row.
+            let full = self.picks.len() >= room;
             let out = if let Some(offset) = at.checked_sub(start) {
                 let j = offset % cover::CHUNK;
                 if j == 0 { cursor = (0, 0); }
@@ -3140,14 +3156,14 @@ impl FinePass {
             match out {
                 cover::CoverOut::General => {}
                 cover::CoverOut::Passed => {
-                    if figs.len() >= room {
+                    if full {
                         stats.dropped += 1;
                     }
                     stats.passed += 1;
                     continue;
                 }
                 cover::CoverOut::Hidden => {
-                    if figs.len() >= room {
+                    if full {
                         stats.dropped += 1;
                     }
                     continue;
@@ -3156,14 +3172,12 @@ impl FinePass {
                     let chunk = &chunks[(at - start) / cover::CHUNK];
                     let (c0, s0) = cursor;
                     cursor = (cands as usize, spheres as usize);
-                    if figs.len() >= room {
+                    if full {
                         stats.dropped += 1;
                         continue;
                     }
-                    stats.instances += 1;
-                    self.picks.push(pick);
-                    let local = figs.len() as u32;
-                    figs.push(figure_row(0.0, 1.0, -1, true, 0.0));
+                    let row = figure_row(0.0, 1.0, -1, true, 0.0);
+                    let local = record_pick(&mut self.picks, &mut figs, pick, Some(row));
                     for &s in &chunk.spheres[s0..spheres as usize] {
                         a_spheres.push(s);
                         if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
@@ -3186,7 +3200,7 @@ impl FinePass {
             let inst = &self.scene.instances[index];
             let Some(current) = self.scene.models.get(inst.model) else { continue };
             // Past the cap a plant has no appearance or pose clock to advance.
-            if figs.len() >= room && matches!(inst.place, FinePlace::Grown { .. } | FinePlace::Plant { .. }) {
+            if full && matches!(inst.place, FinePlace::Grown { .. } | FinePlace::Plant { .. }) {
                 stats.dropped += 1;
                 continue;
             }
@@ -3199,13 +3213,11 @@ impl FinePass {
                 let PlantView { lap, at, pick, first, second } = plant_camera.project(inst, current, pos, centre, history);
                 let alpha = morph.handover.clamp(0.0, 1.0);
                 let weight_b = second.map_or(0.0, |(_, w)| w);
-                let local = figs.len() as i32;
+                let mut local = 0;
                 if let Some(lap) = lap {
-                    stats.instances += 1;
                     stats.per_level[(pick.level as usize).min(7)] += 1;
                     stats.fading += u32::from(second.is_some());
-                    self.picks.push(pick);
-                    figs.push(figure_row(weight_b, alpha, -1, false, 0.0));
+                    local = record_pick(&mut self.picks, &mut figs, pick, None) as i32;
                     if alpha > 0.0 && alpha < 1.0 && let Some(slot) = plant && slot < (1 << 24) {
                         handing.push((slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32, [at[0], at[2]]));
                     }
@@ -3231,7 +3243,7 @@ impl FinePass {
                 if sun_up && self.shadow_plants && alpha > 0.0 {
                     let device = &self.models[inst.model];
                     let radius = current.radius + if plant.is_some() { CULL_MARGIN } else { 1.0 };
-                    let mut cast = |level: u8, local, span: [f32; 2]| {
+                    let mut cast = |level: u8, span: [f32; 2]| {
                         if span[1] <= span[0] || current.levels.get(level as usize).is_none_or(|l| l.faces.is_empty()) {
                             return false;
                         }
@@ -3243,15 +3255,15 @@ impl FinePass {
                         true
                     };
                     if lap.is_some() {
-                        let mut any = cast(first, local, shadow_span(false, second.is_some(), weight_b, alpha));
+                        let mut any = cast(first, shadow_span(false, second.is_some(), weight_b, alpha));
                         if let Some((level, _)) = second {
-                            any |= cast(level, local, shadow_span(true, true, weight_b, alpha));
+                            any |= cast(level, shadow_span(true, true, weight_b, alpha));
                         }
                         casters += u32::from(any);
                     } else if (plant.is_none() || raster.is_some()) && shadow_visible(pos, centre, current.radius + CULL_MARGIN) {
                         // A hidden caster uses its ideal level, with no fade.
                         let level = LodState::new(pick.ideal, current.levels.len().min(255) as u8).level();
-                        casters += u32::from(cast(level, 0, [0.0, alpha]));
+                        casters += u32::from(cast(level, [0.0, alpha]));
                     }
                 }
                 continue;
@@ -3266,7 +3278,7 @@ impl FinePass {
                 tile_laps = tile_seen[tile as usize];
             }
             if tile_laps == 0 {
-                if figs.len() >= room {
+                if full {
                     stats.dropped += 1;
                 }
                 stats.passed += 1;
@@ -3349,7 +3361,7 @@ impl FinePass {
             // An instance still easing in keeps the frame from being kept, in view or not: its
             // shadow can fall in view while it stands outside it, and the ease must reach it.
             stats.fading += u32::from(appear_w < 1.0);
-            if figs.len() >= room {
+            if full {
                 stats.dropped += 1;
                 continue;
             }
@@ -3477,19 +3489,18 @@ impl FinePass {
             };
             let picked_level = second.unwrap_or(first).1;
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
-            stats.instances += 1;
             if !layered {
                 stats.per_level[(picked_level as usize).min(7)] += 1;
             }
             let ndc = transform(&view.view_proj, seen_at, 1.0);
-            self.picks.push(FinePick {
+            let pick = FinePick {
                 key: inst.key, model: model_a, level: picked_level, ideal, px: anchor_px,
                 ndc: if ndc[3] > 1e-6 { [ndc[0] / ndc[3], ndc[1] / ndc[3]] } else { [f32::NAN; 2] },
-            });
+            };
             stats.fading += u32::from(second.is_some() || appear_w < 1.0);
             stats.style_fading += u32::from(style_b.is_some());
-            let local = figs.len() as i32;
-            figs.push(figure_row(weight_b, alpha, frame_index, layered, highlight));
+            let row = figure_row(weight_b, alpha, frame_index, layered, highlight);
+            let local = record_pick(&mut self.picks, &mut figs, pick, Some(row)) as i32;
             let pair = [first, second.unwrap_or(first)];
             let layers = &pair[..1 + usize::from(second.is_some())];
             let drawn_skin = layers.iter().any(|l| l.3 == FineStyle::Skin);
@@ -3658,6 +3669,7 @@ impl FinePass {
                 }
             }
         }
+        stats.instances = self.picks.len() as u32;
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
         stage(&mut cpu, 1);
@@ -3969,6 +3981,23 @@ mod far_indep;
 mod tests {
     use super::super::camera::CoreCamera;
     use super::*;
+
+    #[test]
+    fn trees_use_instance_room_but_only_figure_layers_take_rows() {
+        let mut picks = Vec::new();
+        let mut figs = Vec::new();
+        let pick = |key| FinePick { key, ..FinePick::default() };
+        let cover = figure_row(0., 1., -1, true, 0.);
+        let animal = figure_row(0.25, 0.5, 17, false, 0.75);
+        assert_eq!(record_pick(&mut picks, &mut figs, pick(7), None), 0);
+        assert!(figs.is_empty());
+        assert_eq!(record_pick(&mut picks, &mut figs, pick(2), Some(cover)), 0);
+        assert_eq!(record_pick(&mut picks, &mut figs, pick(9), None), 2);
+        assert_eq!(record_pick(&mut picks, &mut figs, pick(3), Some(animal)), 1);
+        assert_eq!(picks, [pick(7), pick(2), pick(9), pick(3)]);
+        assert_eq!(figs, [cover, animal]);
+        assert_eq!(figs[1][6], 17);
+    }
 
     #[test]
     fn the_cover_walk_starts_after_the_trees_even_when_the_cap_reorders_them() {

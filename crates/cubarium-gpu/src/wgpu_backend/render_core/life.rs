@@ -2627,9 +2627,9 @@ impl Life {
                     self.upload_figures(gpu, &packed);
                 }
                 drew.figure_upload_bytes = packed.core_bytes().iter().map(|b| b.len() as u64).sum();
-                if let Some(f) = &fine {
-                    gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
-                    drew.figure_upload_bytes += f.fig_bytes().len() as u64;
+                if let Some(bytes) = fine.as_ref().map(|f| f.fig_bytes()).filter(|bytes| !bytes.is_empty()) {
+                    gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, bytes);
+                    drew.figure_upload_bytes += bytes.len() as u64;
                 }
             }
             let hardware_images = hybrid.map(|(pipes,tlas)| group(gpu, "animal terrain ray", &pipes.images, &[
