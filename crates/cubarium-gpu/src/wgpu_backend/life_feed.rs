@@ -793,6 +793,9 @@ pub struct LifeFeed {
     changing: HashMap<u32, f32>,
     /// One past the highest slot ever written.
     slots: u32,
+    /// Absolute wind amplitude of any slot ever written, including removals and
+    /// pending edits. Shared across staged revisions.
+    max_wind: draw::MaxWind,
     /// Sum of the live slots' shape cells: no expansion writes more.
     bound: u64,
     dirty_bricks: Vec<u32>,
@@ -1120,6 +1123,7 @@ impl LifeFeed {
             records: Default::default(),
             changing: HashMap::new(),
             slots: 0,
+            max_wind: Default::default(),
             bound: 0,
             dirty_bricks: Vec::new(),
             instances: storage(gpu, "life instances", 128, wgpu::BufferUsages::empty()),
@@ -1560,6 +1564,7 @@ impl LifeFeed {
         } else {
             self.changing.remove(&r.slot);
         }
+        self.max_wind.include(r.wind);
         self.records.set(i, r);
         self.slots = self.slots.max(r.slot + 1);
     }

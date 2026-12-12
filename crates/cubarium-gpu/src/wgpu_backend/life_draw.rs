@@ -7,6 +7,8 @@
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{ColourParams, Gpu, LifeFeed, LifeOut, Staging, WG, bind, grid, storage, uniform};
 use crate::plants::Breeze;
@@ -42,6 +44,32 @@ struct WindUniform {
     on: u32,
 }
 
+// Leave ample exponent range for the shader's phase products and divisions.
+// Outside this range we make no claim about displacement.
+const WIND_LIMIT: f32 = (1 << 24) as f32;
+
+// Cloned feeds can share their instance buffer. Nonnegative f32 values
+// (including infinity for an unknown bound) are ordered by their bits.
+#[derive(Clone, Default)]
+pub(super) struct MaxWind(Arc<AtomicU32>);
+
+impl MaxWind {
+    pub(super) fn include(&self, wind: [f32; 3]) {
+        let amp = if wind.into_iter().all(|v| v.abs() <= WIND_LIMIT) {
+            wind[1].abs()
+        } else {
+            f32::INFINITY
+        };
+        if amp > self.get() {
+            self.0.fetch_max(amp.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 impl WindUniform {
     fn of(w: &LifeWind, width: u32) -> WindUniform {
         let b = &w.breeze;
@@ -65,6 +93,45 @@ impl WindUniform {
             rain: (1.0 + b.shower_gain * f64::from(w.rain[1]) + b.storm_gain * f64::from(w.rain[2])) as f32,
             on: u32::from(on),
         }
+    }
+
+    // life_colour.wgsl: the Hermite envelope and both clamped-depth waves
+    // are in [0, 1]. Use the uploaded rain gain, with room for f32 arithmetic,
+    // sin and the height share's pow. Round outward to whole world voxels so
+    // a changing rain intensity rarely invalidates a stationary camera.
+    fn travel(&self, amplitude: f32) -> f32 {
+        let phases = [self.env_now, self.flutter_now, self.peak_now, self.period, self.rise,
+            self.hold, self.fall, self.flutter, self.flutter_s, self.peak_vary, self.peak_s,
+            self.sweeps, self.waves, self.rain, amplitude];
+        if !phases.into_iter().all(|v| v.abs() <= WIND_LIMIT)
+            || [self.period, self.rise, self.fall, self.flutter_s, self.peak_s]
+                .into_iter().any(|v| v > 0.0 && v < 1.0 / WIND_LIMIT)
+            || (self.on != 0 && self.period <= 0.0)
+        {
+            return f32::INFINITY;
+        }
+        if self.on == 0 { return 0.0; }
+        (amplitude * self.rain.max(0.0) * 1.01).ceil()
+    }
+}
+
+// Draw handles and staged revisions can share the same plane. Never shrink
+// its bound, even if a newer record is dropped before submission. Only the
+// prefix written by the current draw is eligible for directional culling.
+#[derive(Debug, Default)]
+struct TipRange {
+    slots: u32,
+    travel: f32,
+}
+
+impl TipRange {
+    fn include(&mut self, slots: u32, travel: f32) {
+        self.slots = slots;
+        self.travel = self.travel.max(travel);
+    }
+
+    fn bound(&self, slots: u32) -> Option<(u32, f32)> {
+        (self.slots == slots && self.travel <= WIND_LIMIT).then_some((slots, self.travel))
     }
 }
 
@@ -96,17 +163,34 @@ pub(crate) struct DrawParams {
 #[derive(Clone, Debug)]
 pub struct LifeDraw {
     pub out: LifeOut,
-    pub slots: wgpu::Buffer,
+    pub(in crate::wgpu_backend) slots: wgpu::Buffer,
+    tips: Arc<Mutex<TipRange>>,
     pub params: wgpu::Buffer,
     pub args: wgpu::Buffer,
     pub clock: f32,
     pub grow_s: f32,
 }
 
+impl LifeDraw {
+    pub(in crate::wgpu_backend) fn sway_bound(&self) -> Option<(u32, f32)> {
+        self.tips.lock().ok()?.bound(self.out.slots)
+    }
+
+    #[cfg(test)]
+    pub(in crate::wgpu_backend) fn write_tips(&self, gpu: &Gpu, tips: &[f32]) {
+        assert_eq!(tips.len(), self.out.slots as usize);
+        assert!(tips.iter().all(|t| t.is_finite()));
+        let travel = tips.iter().fold(0.0_f32, |m, t| m.max(t.abs()));
+        self.tips.lock().unwrap().include(self.out.slots, travel);
+        gpu.queue.write_buffer(&self.slots, 0, bytemuck::cast_slice(tips));
+    }
+}
+
 /// [`LifeFeed::record_draw`]'s buffers and pipeline, made on first use.
 #[derive(Clone)]
 pub(super) struct DrawState {
     planes: wgpu::Buffer,
+    tips: Arc<Mutex<TipRange>>,
     cap: u32,
     directory_revision: Option<u64>,
     colour: wgpu::Buffer,
@@ -141,6 +225,7 @@ impl DrawState {
         )?;
         Ok(DrawState {
             planes: storage(gpu, "life slot planes", 16, wgpu::BufferUsages::empty()),
+            tips: Default::default(),
             cap: 0,
             directory_revision: None,
             colour: uniform(gpu, "life draw colour params", std::mem::size_of::<ColourParams>() as u64),
@@ -163,10 +248,11 @@ impl LifeFeed {
         }
         let colour = self.colour_params(clock, 0.0, gains);
         let out = self.out();
-        let width = self.dims.0;
+        let wind = WindUniform::of(wind, self.dims.0);
         let d = self.draw.as_mut().expect("made above");
         if d.cap != out.slot_cap {
             d.cap = out.slot_cap;
+            d.tips = Default::default();
             d.planes = storage(gpu, "life slot planes", u64::from(6 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
         }
         let params = DrawParams {
@@ -181,7 +267,7 @@ impl LifeFeed {
         };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&colour), &d.colour);
-        staging.put(bytemuck::bytes_of(&WindUniform::of(wind, width)), &d.wind);
+        staging.put(bytemuck::bytes_of(&wind), &d.wind);
         staging.put(bytemuck::bytes_of(&params), &d.params);
         staging.record(gpu, encoder)?;
         encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
@@ -213,15 +299,51 @@ impl LifeFeed {
             let (x, y) = grid(out.slots, WG);
             pass.dispatch_workgroups(x, y, 1);
         }
+        d.tips.lock().unwrap().include(out.slots.min(out.slot_cap), wind.travel(self.max_wind.get()));
         Ok(LifeDraw {
             out,
             slots: d.planes.clone(),
+            tips: d.tips.clone(),
             params: d.params.clone(),
             args: d.args.clone(),
             clock,
             grow_s: self.timing.grow_s.max(0.0),
         })
     }
+}
+
+#[test]
+fn sway_bound_covers_signed_wind_rain_and_shared_plane_reuse() {
+    let amp = MaxWind::default();
+    let back = amp.clone();
+    amp.include([0., 1., 0.]);
+    back.include([4., -2., 0.25]);
+    back.include([0.; 3]);
+    assert_eq!(amp.get(), 2.);
+
+    let mut wind = LifeWind { breeze: Breeze { period_s: 8., storm_gain: 3., ..Default::default() },
+        seconds: 2., rain: [0.; 3] };
+    let dry = WindUniform::of(&wind, 64).travel(amp.get());
+    wind.rain[2] = 0.5;
+    let wet = WindUniform::of(&wind, 64).travel(amp.get());
+    assert!(dry >= 2. && dry < 5. && wet >= 5.);
+
+    let mut plane = TipRange::default();
+    plane.include(3, dry);
+    let previous = plane.bound(3);
+    plane.include(3, wet);
+    assert_ne!(previous, plane.bound(3));
+    plane.include(4, dry);
+    assert_eq!(plane.bound(3), None, "a retained draw with stale slots");
+    assert_eq!(plane.bound(4), Some((4, wet)), "a dropped dry record cannot narrow the plane");
+
+    wind.breeze.period_s = 0.;
+    assert_eq!(WindUniform::of(&wind, 64).travel(amp.get()), 0.);
+    wind.breeze.period_s = 1e-30;
+    assert!(!WindUniform::of(&wind, 64).travel(amp.get()).is_finite());
+    amp.include([0., f32::NAN, 0.]);
+    plane.include(4, WindUniform::of(&LifeWind { breeze: Breeze::default(), ..wind }, 64).travel(amp.get()));
+    assert_eq!(plane.bound(4), None);
 }
 
 /// What the plant pass shades for one expanded cell ([`probe_shown_cells`]).
