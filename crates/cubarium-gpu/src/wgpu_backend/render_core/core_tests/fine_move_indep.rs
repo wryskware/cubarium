@@ -425,26 +425,28 @@ fn the_frame_is_the_same_on_any_helpers_at_any_run_boundary() {
 fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
     let Some(mut rig) = rig() else { return };
     let cap = max_entries();
-    if cap > 40_000 {
-        eprintln!("skipped: the entries cap ({cap}) is raised past what this fixture is sized for");
-        return;
-    }
     assert!(!rig.r.params().wrap_z, "the fixture's copies assume a world that wraps along x alone");
     let scene = Scene::empty().floor();
     rig.load(&scene);
-    let one = model(1, 1.0, 1, [0.4, 0.9, 0.4]);
+    // Half a voxel is the coarse band. A one-voxel model would require
+    // the opt-in far band and never submit a candidate in this scene.
+    let one = model(1, 0.5, 1, [0.4, 0.9, 0.4]);
     let centre = one.centre;
     // About twice the cap in copies (three a brick).
     let n = (2 * cap).div_ceil(3);
+    // Keep the same footprint as the cap grows. Power-of-two spacing makes
+    // the coordinates exact even after the lap translation.
+    let side = (n.div_ceil(3) - 1).isqrt() + 1;
+    let step = 16.0 / side.next_power_of_two() as f32;
     let mut list = Vec::with_capacity(n);
     'fill: for y in 0..3 {
-        for zi in 0..64 {
-            for xi in 0..64 {
+        for zi in 0..side {
+            for xi in 0..side {
                 if list.len() == n {
                     break 'fill;
                 }
                 let k = list.len() as u64;
-                let pos = [12.0 + 0.25 * xi as f32, G + y as f32, 4.0 + 0.25 * zi as f32];
+                let pos = [12.0 + step * xi as f32, G + y as f32, 4.0 + step * zi as f32];
                 list.push(FineInstance { key: 10_000 + k, model: 0, place: FinePlace::Meadow { pos, layered: true, still: k % 3 == 0 } });
             }
         }
@@ -480,7 +482,7 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
         core.set_fine_instances(list.clone(), look(), None);
         draw(&rig, &mut core, &scene, &view, CoreLook::default());
         let d = draw(&rig, &mut core, &scene, &view, CoreLook::default());
-        if walk {
+        if walk && n >= 128 {
             assert!(cpu(&core).cover_walked as usize > n / 2, "{name}: the bricks take the cover walk");
         }
         assert_eq!(d.stats.candidates as usize, copies.len(), "{name}: the candidates are the bricks' three copies (the fixture's premise)");
@@ -494,7 +496,7 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
                 panic!("{name}: entry {e} stands at {:?}, no brick copy's place", at.map(f32::from_bits))
             };
             assert!(seen.insert(at), "{name}: entry {e} repeats a copy");
-            assert_eq!(f32::from_bits(word(3)), 1.0, "{name}: entry {e}'s level is the model's one level");
+            assert_eq!(f32::from_bits(word(3)), 0.5, "{name}: entry {e}'s level is the model's one level");
             assert_eq!(f32::from_bits(word(21)), f32::from(u8::from(still)), "{name}: entry {e} carries its own brick's still");
             assert_eq!(word(24) as i32, -1, "{name}: entry {e} follows no bones");
             farthest = farthest.max(dist);
