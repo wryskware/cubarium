@@ -1157,6 +1157,9 @@ pub struct VoxelParams {
     /// How far the halo reaches, in voxel cells (smooth: twice the Gaussian's sigma;
     /// blocky: whole cells, rounded).
     pub bloom_radius: f32,
+    /// BLOOM-SCREEN: the render core's halo reach in pixels of a 1080-row picture (twice the
+    /// Gaussian's sigma), the same at any zoom.
+    pub bloom_px: f32,
     /// Smooth (a blurred glow) or blocky (L5's whole-cell halo).
     pub bloom_style: crate::bloom::BloomStyle,
     /// Capture-only: draw the water's derived flow field instead of the water (never
@@ -2819,6 +2822,7 @@ pub(crate) mod tests {
             highlight: 0.0,
             bloom: 0.0,
             bloom_radius: 2.0,
+            bloom_px: 16.0,
             bloom_style: crate::bloom::BloomStyle::Smooth,
             debug_flow: false,
             effects: crate::sunvis::Effects::default(),

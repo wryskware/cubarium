@@ -889,6 +889,7 @@ pub enum CordShapeConfig {
 /// glow_reach = 3      # 4³ cells the light spreads before it is gone
 /// bloom = 0.3         # the halo's strength (smooth: times 20 the blurred emission; blocky: at full step)
 /// bloom_radius = 1.5  # voxel cells the halo reaches (twice the smooth blur's sigma)
+/// bloom_px = 16       # the free camera's halo reach, pixels of a 1080-row picture, at any zoom
 /// bloom_style = "smooth" # or "blocky": L5's halo of whole voxel cells at three strengths
 /// water_absorb = 0.1  # water absorption a voxel of path, in units of the deep water colour
 /// water_reflect = 6.0  # the surface's Fresnel reflectance times this (physical is ~5 %)
@@ -1091,6 +1092,11 @@ pub struct LightConfig {
     /// it has fallen to about an eighth); blocky, whole cells from the emitter's own
     /// (Euclidean, rounded).
     pub bloom_radius: f32,
+    /// BLOOM-SCREEN (Wrysk 12-11, card 20261211-55kvj: "ordinary game bloom"): the free
+    /// camera's halo reach in pixels of a 1080-row picture (twice the blur's sigma; scaled with
+    /// the picture's height), the same at any zoom. `bloom_radius` is the fixed-pixel
+    /// renderer's.
+    pub bloom_px: f32,
     /// `"smooth"`, blurred down a mip chain and added bilinear, or `"blocky"`, L5's
     /// whole-cell halo added nearest.
     pub bloom_style: BloomStyle,
@@ -1516,6 +1522,7 @@ impl Default for LightConfig {
             glow_reach: 3,
             bloom: BLOOM_DEFAULT,
             bloom_radius: BLOOM_RADIUS_DEFAULT,
+            bloom_px: BLOOM_PX_DEFAULT,
             bloom_style: BloomStyle::Smooth,
             water_absorb: 0.1,
             water_reflect: 6.0,
@@ -1606,6 +1613,8 @@ pub enum BloomStyle {
 /// `[light] bloom` and `bloom_radius` by default.
 pub const BLOOM_DEFAULT: f32 = 0.3;
 pub const BLOOM_RADIUS_DEFAULT: f32 = 1.5;
+/// `[light] bloom_px` by default.
+pub const BLOOM_PX_DEFAULT: f32 = 16.0;
 
 /// `px_per_voxel = "auto"`, as the config holds it until start-up resolves it.
 pub const PX_AUTO: u32 = 0;
