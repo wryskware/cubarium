@@ -3219,6 +3219,65 @@ mod tests {
 
     #[cfg(feature = "parallel")]
     #[test]
+    fn the_next_draw_sees_a_changed_crown_at_its_edge_and_batches_just_outside() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, TURF, face, floor, knobs, land, plant, stand};
+        let world = floor(8, 4);
+        let (source, receiver) = (face(0, 1), face(6, 1)); // Two columns across the seam.
+        let tree = Species::Umbrellafrond;
+        for (radius, edge) in [(2.0, true), (1.75, false)] {
+            let mut c = knobs(&world);
+            c.light_extinction_k = 1e6;
+            // A much wider species exists but never grows here.
+            c.species_mut(Species::Vaulttree).crown_radius_m = [2.0; 2];
+            let cover = c.species_mut(tree);
+            cover.ground_cover = true;
+            cover.falls = false;
+            cover.crown_height_m = [1.0; 2];
+            cover.crown_radius_m = [4.0 * world.config().voxel_m; 2];
+            for stage in &mut cover.profile {
+                stage.height_m_max = None;
+                for layer in &mut stage.layers {
+                    layer.radius = radius / 4.0;
+                }
+            }
+            let turf = c.species_mut(TURF);
+            turf.crown_radius_m = [0.0; 2];
+            turf.overtop_per_check = 1.0;
+            turf.overtop_covers = vec![tree];
+            let flower = c.species_mut(FLOWER);
+            flower.establish_light_margin = 1e-12;
+            flower.wilt_water = 0.0;
+            flower.full_water = 0.0;
+            for removing in [false, true] {
+                let mut f = Flora::new(c.clone());
+                if removing {
+                    plant(&mut f, &world, source, tree);
+                }
+                let winner = if removing { TURF } else { tree };
+                land(&mut f, source, winner, 1.0);
+                land(&mut f, receiver, FLOWER, 1.0);
+                // Schedule the two draws explicitly, independent of the site's phase hash.
+                f.bank_wheel = vec![Default::default(), Default::default()];
+                f.bank_wheel[1].push(source);
+                f.bank_wheel[0].push(receiver);
+                f.tick = 2;
+                let mut pending = PendingBirths::default();
+                for tick in 1..=2 {
+                    seed_bank_at_with(&mut f, &world, tick, false, &Active::all(), None, None, &mut pending);
+                }
+                // Only an edge read needs the first birth published before the second draw.
+                assert_eq!(stand(&f, source, winner), edge, "radius {radius}, removing {removing}");
+                pending.publish(&mut f, None);
+                assert!(stand(&f, source, winner));
+                assert_eq!(stand(&f, source, tree), !removing);
+                assert_eq!(stand(&f, receiver, FLOWER), removing || !edge);
+                assert_conserved(&f, "crown edge");
+            }
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
     fn rain_end_revisits_a_shaded_corner_after_its_cover_dies_in_the_same_draw() {
         use crate::par_finish_bank_indep_tests::{FLOWER, FUNGUS, TURF, face, floor, knobs, land, plant, stand};
         let world = floor(4, 5);
