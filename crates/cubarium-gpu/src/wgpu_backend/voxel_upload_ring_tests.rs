@@ -109,6 +109,28 @@ fn assert_volume(gpu: &Gpu, r: &VoxelRenderer, want: &[VoxelTexel], what: &str) 
 }
 
 #[test]
+fn a_gpu_world_keeps_upload_room_only_for_the_remaining_pack() {
+    let Ok(gpu) = Gpu::open() else { return };
+    let p = VoxelParams { lit: true, ..params(96, 48, 80) };
+    let mut r = VoxelRenderer::new(&gpu, p, &VoxelTextures::empty(p.s, p.rise)).unwrap();
+    let packed = r.upload_slot_bytes();
+    let storage = super::super::world_feed::roof_storage_ok(&gpu);
+    r.take_feed_planes(&gpu, storage, storage).unwrap();
+    r.take_feed_life(&gpu).unwrap();
+    let plants = crate::plants::MAX_PLANT_CELLS * 16 + crate::plants::MAX_PLANTS * 4;
+    assert!(r.upload_slot_bytes() + (plants as u64) < packed, "both the plant and volume shares went away");
+    // The store still carries a full pack on load. Its feed-owned planes
+    // stay off the upload path, even on the first frame.
+    r.set_upload_only(true);
+    stage(&mut r, &volume(&p, 1), true, &[]);
+    let mut encoder = gpu.encoder("feed pack after transfer");
+    r.record(&gpu, &mut encoder, None).unwrap();
+    drop(encoder);
+    r.discard_frame();
+    assert_eq!(r.upload_spills().buffers, 0);
+}
+
+#[test]
 fn the_voxel_image_holds_the_newest_pack_through_spills_overwrites_discards_and_a_resize() {
     let gpu = match Gpu::open() {
         Ok(gpu) => gpu,
