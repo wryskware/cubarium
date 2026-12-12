@@ -73,6 +73,9 @@ fn bentLo(lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
 @group(0) @binding(7) var<storage, read> hidden: array<u32>;
 
 @group(0) @binding(8) var<storage, read_write> masks: array<u32>;
+// Seven lap bits, a 24-bit physical address (MAX_DRAWN_CELLS), one opacity
+// bit. Larger views store just their lap mask and opacity in the same word.
+const ADDRESS_LAPS = 7u;
 
 // Integer bounds enclose the actual floating-point cell bounds, before the lap offset.
 var<workgroup> low: array<atomic<i32>, 3>;
@@ -480,7 +483,8 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
                 atomicAdd(&sums[j], 1u);
             }
         }
-        masks[b * 256u + li] = mask | (u32(opaque) << 31u);
+        let packed = select(0u, address << ADDRESS_LAPS, cp.nLaps <= ADDRESS_LAPS);
+        masks[b * 256u + li] = mask | packed | (u32(opaque) << 31u);
     }
     workgroupBarrier();
     if (li < cp.nLaps) { counts[li * cp.blocks + b] = atomicLoad(&sums[li]); }
@@ -540,6 +544,14 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         activeLaps = laps;
     }
     let laps = workgroupUniformLoad(&activeLaps);
+    // Even when copies together overflow, one word per live cell always fits.
+    // Preserve the draw sizes and ALL_CELLS headers. Mark the list suffix so
+    // lifeCellOf can reject unlisted copies before touching their geometry.
+    if (!fits && cp.depth.x > 0.0 && cp.listCap > 0u) {
+        let i = b * 256u + li;
+        if (i < offsets[cp.slots]) { list[CULL_LAPS + i] = masks[i]; }
+        if (i == 0u) { list[arrayLength(&list) - 1u] = 0x80000000u | cp.nLaps; }
+    }
     if (cp.flatCull != 0u) {
         var c: vec4<u32>;
         var address = 0u;
@@ -551,9 +563,10 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
         }
     } else if (laps != 0u) {
         let bits = masks[b * 256u + li];
-        let mask = bits & 65535u;
+        let mask = bits & ((1u << cp.nLaps) - 1u);
         var address = 0u;
-        if (mask != 0u) { address = liveCell(b * 256u + li, cp.slotCap); }
+        if (cp.nLaps <= ADDRESS_LAPS) { address = (bits & 0x7fffffffu) >> ADDRESS_LAPS; }
+        else if (mask != 0u) { address = liveCell(b * 256u + li, cp.slotCap); }
         // Within each pair, promote a solid cell only across a cutout whose
         // entire depth interval is separate. Overlapping boxes keep the pick tie.
         tmp[li] = address;
