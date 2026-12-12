@@ -25,7 +25,7 @@ pub mod plant_far;
 
 use anyhow::{Result, anyhow, ensure};
 
-use super::super::Gpu;
+use super::super::{Gpu, job_room};
 use super::super::shader::{self, Specialization};
 use super::super::voxel::VoxelRenderer;
 use super::CoreView;
@@ -406,8 +406,7 @@ fn compute_pipeline(
 
 /// FAR-512: the split plant shade's buffers (`rcore_plant.wgsl` `plantJobs`): the head and the
 /// jobs, each pixel's first job, and the head copied out as the job pass's indirect arguments.
-/// Room for [`plant_job_room`] jobs a pixel (a pixel whose jobs find none lights them in the
-/// shade, as before).
+/// A pixel whose jobs find no room lights them in the shade.
 struct PlantJobBuffers {
     jobs: wgpu::Buffer,
     /// FINE-PLANTS-6: each pixel's first job + 1 (an image; the view is bound).
@@ -422,9 +421,8 @@ struct PlantJobBuffers {
 /// under a pixel. With room for one, every pixel past it lit its texels in the full-screen
 /// shade itself, its warp waiting on its slowest pixel (11 of the plant pass's 16 ms near).
 ///
-/// RF-ROOM-FIT: keep room for four by default. On allocation failure the free camera can
-/// halve the shared pool, keeping the same picture but shading overflow texels in the
-/// full-screen pass. Four take 506 MiB at 4K; two take 253.
+/// A full queue takes 506 MiB at four samples and 4K. The automatic queue follows
+/// demand up to that bound. The free camera can also pin a smaller queue on a fault.
 pub(super) const PLANT_JOB_ROOM_MAX: u64 = 4;
 /// A job's bytes (`rcore_plant.wgsl`'s `PlantJob`).
 const PLANT_JOB_BYTES: u64 = 16;
@@ -435,9 +433,39 @@ pub(super) fn plant_job_room(aa: u32) -> u64 {
     (u64::from(aa) * u64::from(aa)).clamp(1, PLANT_JOB_ROOM_MAX)
 }
 
-/// The split shade's buffers for a picture of `size` with room for `room` jobs a pixel.
-fn plant_jobs(gpu: &Gpu, size: (u32, u32), room: u64) -> PlantJobBuffers {
-    let px = (u64::from(size.0) * u64::from(size.1)).max(64);
+/// A typical close forest needs about half the worst case. Start there, then
+/// share the terrain pass's rule for growing immediately and shrinking slowly.
+/// Pinned and small queues need neither a counter nor a read-back.
+struct PlantJobPlan {
+    room: job_room::Room,
+    counts: job_room::Counts,
+    cap: u64,
+}
+
+impl PlantJobPlan {
+    fn new(gpu: &Gpu, cap: u64) -> Self {
+        let initial = cap.div_ceil(2).max(job_room::FLOOR_JOBS);
+        Self { room: job_room::Room::starting(initial), counts: job_room::Counts::new(gpu), cap }
+    }
+
+    fn resize(&mut self, gpu: &Gpu) -> Option<wgpu::Buffer> {
+        let want = self.counts.take(gpu)?;
+        self.room.fit(u64::from(want), self.cap, job_room::FLOOR_JOBS)
+            .then(|| job_buffer(gpu, self.room.jobs))
+    }
+}
+
+fn job_buffer(gpu: &Gpu, jobs: u64) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("core plant jobs"),
+        size: 16 + PLANT_JOB_BYTES * jobs,
+        usage: U::STORAGE | U::COPY_SRC | U::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn plant_jobs(gpu: &Gpu, size: (u32, u32), jobs: u64) -> PlantJobBuffers {
     let buffer = |label: &str, bytes: u64, usage: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -458,7 +486,7 @@ fn plant_jobs(gpu: &Gpu, size: (u32, u32), room: u64) -> PlantJobBuffers {
         view_formats: &[],
     });
     PlantJobBuffers {
-        jobs: buffer("core plant jobs", 16 + PLANT_JOB_BYTES * room.max(1) * px, U::STORAGE | U::COPY_SRC | U::COPY_DST),
+        jobs: job_buffer(gpu, jobs),
         base: base.create_view(&wgpu::TextureViewDescriptor::default()),
         _base: base,
         args: buffer("core plant job arguments", 16, U::INDIRECT | U::COPY_DST),
@@ -882,6 +910,7 @@ pub(super) struct Life {
     /// RF-ROOM-FIT: the split shade's room in jobs a pixel, pinned by the free camera's
     /// memory fit, a bench or a test (`None`: [`plant_job_room`]).
     pub(super) job_room: Option<u64>,
+    job_plan: Option<PlantJobPlan>,
     cord_reach: f32,
     life_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
@@ -1497,6 +1526,7 @@ impl Life {
             plant_aa,
             plant_aa_full: plant_aa,
             job_room: None,
+            job_plan: None,
             cord_reach: p.drape_cords.reach(p.s),
             life_buffer,
             cam_group,
@@ -1675,6 +1705,7 @@ impl Life {
     pub(super) fn release_targets(&mut self) {
         if let Some(cull) = &mut self.life_cull { cull.release_depth(); }
         self.targets = None;
+        self.job_plan = None;
         self.hw_images = None;
         self.fig_cube_answers = None;
     }
@@ -1700,7 +1731,14 @@ impl Life {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), core: &CoreTargets<'_>) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.generation == core.generation) {
+        if let Some(t) = self.targets.as_mut().filter(|t| t.size == size && t.generation == core.generation) {
+            if let Some(jobs) = self.job_plan.as_mut().and_then(|plan| plan.resize(gpu)) {
+                // The base image and indirect arguments stay put. Rebind both
+                // shade variants in record, just as for a changed fine arena.
+                t.plant_jobs.jobs = jobs;
+                self.fine_bound = None;
+                self.hw_images = None;
+            }
             return;
         }
         use wgpu::TextureFormat as F;
@@ -1718,18 +1756,13 @@ impl Life {
         let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view)), (29, tv(core.depth))]);
         let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth)), (29, tv(core.depth))]);
         let comp_images = self.comp_group(gpu, &a, &b, core.surface);
-        let room = self.job_room.unwrap_or_else(|| plant_job_room(aa));
-        let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) }, room);
-        let plant_images = self.plant.as_ref().map(|pl| {
-            group(gpu, "core plant images", &pl.images_layout, &[
-                (16, tv(&plant_ids.view)),
-                (17, tv(core.depth)),
-                (18, tv(core.surface)),
-                (19, plant_jobs.jobs.as_entire_binding()),
-                (20, wgpu::BindingResource::TextureView(&plant_jobs.base)),
-                (40, self.fine_none.as_entire_binding()),
-            ])
-        });
+        let dims = if self.plant.is_some() { size } else { (1, 1) };
+        let pixels = (u64::from(dims.0) * u64::from(dims.1)).max(64);
+        let cap = pixels * self.job_room.unwrap_or_else(|| plant_job_room(aa)).max(1);
+        self.job_plan = (self.job_room.is_none() && cap > job_room::FLOOR_JOBS)
+            .then(|| PlantJobPlan::new(gpu, cap));
+        let jobs = self.job_plan.as_ref().map_or(cap, |plan| plan.room.jobs);
+        let plant_jobs = plant_jobs(gpu, dims, jobs);
         self.fine_bound = None;
         self.targets = Some(Targets {
             size,
@@ -1746,7 +1779,7 @@ impl Life {
             fig_images,
             fig_images_core,
             comp_images,
-            plant_images,
+            plant_images: None,
             plant_jobs,
         });
     }
@@ -2277,6 +2310,7 @@ impl Life {
         if let Some(fc) = self.far.as_mut() { fc.drew = far_group.is_some(); }
         mark(encoder, 3);
         let mut shade_marked = false;
+        let mut planned = false;
         let mut fine = self.fine.take().filter(|f| f.draws_any());
         if let (Some(fine), Some((pipes, _))) = (&mut fine, hybrid) {
             fine.use_receiver_pipelines(&pipes.fine, &pipes.live);
@@ -2447,6 +2481,7 @@ impl Life {
             }
             mark(encoder, 2);
             let compute = self.split_shade.then_some(compute);
+            planned = compute.is_some();
             self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute, &push((0, 0)), &mut mark);
             shade_marked = true;
             occluded = true;
@@ -2563,12 +2598,16 @@ impl Life {
                     });
                     slot.map(|i| &self.plant_data_compute_groups[i].1)
                 };
+                planned = compute_data.is_some();
                 self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute_data, &push((0, 0)), &mut mark);
                 shade_marked = true;
                 occluded = true;
             }
         } else {
             mark(encoder, 2);
+        }
+        if planned && let Some(plan) = &mut self.job_plan {
+            plan.counts.read(encoder, &t.plant_jobs.jobs);
         }
         if !shade_marked {
             mark(encoder, 4);

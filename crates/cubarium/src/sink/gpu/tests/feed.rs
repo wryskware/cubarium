@@ -251,14 +251,13 @@ fn sparse_and_dense_journals_both_reach_the_copy() {
 
 /// APP-POST: **the wet-set compare read from the set's column masks sends exactly the changed
 /// cells**: a rainy world (every wet brick rewritten each tick: the journal is past the held
-/// cells, so the wet-set path runs) whose columns run in whole words (24 × 16 = 6 · 64) takes
-/// the column path on most posts, and one whose columns do not (22 × 16) takes the word list;
-/// on both, every post's records are the cells the receiver does not hold, ascending, and the
+/// cells, so the wet-set path runs). Try both aligned and unaligned horizontal planes.
+/// On both, every post's records are the cells the receiver does not hold, ascending, and the
 /// copy is the live world's ([`Tap::post`]). Water drains through a dig as well, so cells the
 /// shadow held go dry.
 #[test]
 fn the_wet_set_compare_from_column_masks_sends_exactly_the_changed_cells() {
-    for (width, columns) in [(24u32, true), (22, false)] {
+    for width in [24u32, 22] {
         let c = Config { width, ..config(Topology::Torus, 0.05) };
         let mut w = bed(&c);
         let mut tap = Tap::new();
@@ -274,11 +273,7 @@ fn the_wet_set_compare_from_column_masks_sends_exactly_the_changed_cells() {
             tap.post(&w, &format!("width {width} post {i}"));
         }
         let fills = tap.feed.water.wet_column_fills;
-        if columns {
-            assert!(fills > 30, "fixture: the column path ran on most posts ({fills})");
-        } else {
-            assert_eq!(fills, 0, "columns not in whole words take the word list");
-        }
+        assert!(fills > 30, "width {width}: the column path ran on most posts ({fills})");
     }
 }
 
@@ -377,3 +372,49 @@ fn flood_packets_are_the_fresh_byte_diff_across_plane_and_word_boundaries() {
 /// FLOOD-TICK-TESTS: the records emitted from ordered planes on every plane grouping.
 #[path = "feed_flood_tick_independent.rs"]
 mod flood_tick_independent;
+
+#[test]
+fn sparse_upper_word_pour_then_drying_reaches_the_wet_compare() {
+    let c = Config { width: 16, height: 256, ..config(Topology::Torus, 0.0) };
+    let mut w = bed(&c);
+    // 768 held cells put one changed brick below the sparse cutoff and two above.
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            for y in 123..126 { pour(&mut w, i64::from(x), y, z, 0.25); }
+        }
+    }
+    let mut tap = Tap::new();
+    tap.post(&w, "whole");
+    pour(&mut w, 3, 131, 3, 0.5);
+    tap.post(&w, "one brick in the upper word");
+    assert_eq!(tap.feed.laps[2], 1.0);
+    w.apply(Command::RemoveWater { x: 3, y: 131, z: 3, volume_m3: c.voxel_volume() });
+    pour(&mut w, 11, 127, 11, 0.5);
+    pour(&mut w, 11, 128, 11, 0.5);
+    tap.post(&w, "dried in the upper word, wet on both sides of the boundary");
+    assert_eq!(tap.feed.laps[2..], [2.0, 771.0]);
+    assert_eq!(tap.delta.water.vals.len(), 3);
+    assert_eq!(tap.feed.water.held_count, 770);
+    tap.feed.reset();
+    tap.post(&w, "whole again");
+    assert!(tap.delta.water.whole);
+    assert_eq!(tap.feed.water.held_count, 770);
+}
+
+#[test]
+fn sparse_pore_columns_cross_the_64th_brick_and_clip_the_last_one() {
+    let c = Config { width: 521, depth: 9, ..config(Topology::Torus, 0.0) };
+    let mut w = bed(&c);
+    let mut tap = Tap::new();
+    tap.post(&w, "dry");
+    let key = w.soil_water_key();
+    for x in [511, 512, 520] { soak(&mut w, x, 8); }
+    let changes = w.soil_water_changes_since(key).unwrap();
+    assert!(!changes.is_dense() && !changes.is_empty());
+    tap.post(&w, "wet on both sides and in the partial corner brick");
+    assert!(!tap.delta.pore.is_empty());
+    put(&mut w, 512, 6, 8, Material::Air);
+    put(&mut w, 520, 9, 8, Material::Air);
+    tap.post(&w, "split a layer and remove a wet top row");
+    assert!(!tap.delta.pore.is_empty());
+}

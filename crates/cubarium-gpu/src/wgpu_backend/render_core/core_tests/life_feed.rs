@@ -280,13 +280,9 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
     rig.no_errors();
 }
 
-/// RF-ROOM-FIT: a smaller job pool keeps the same supersampled plant picture.
-#[test]
-fn halved_plant_job_room_allocates_less_and_draws_the_same_picture() {
-    use std::sync::{Arc, Mutex};
-    let samples = 2;
-    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: samples, feed_life: true, ..PlantMotion::default() }), ..params() };
-    let Some(mut rig) = rig_with_params(p) else { return };
+fn plant_room_grove(s: u32, samples: u32) -> Option<(Rig, RenderCore)> {
+    let p = VoxelParams { s, plants: Some(PlantMotion { supersample: samples, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let mut rig = rig_with_params(p)?;
     rig.load(&Scene::empty().floor());
     let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
     let tree = lib.push(&shape(3), 3, None).unwrap();
@@ -312,14 +308,28 @@ fn halved_plant_job_room_allocates_less_and_draws_the_same_picture() {
     rig.gpu.queue.submit([encoder.finish()]);
     let mut core = rig.core();
     core.set_life_draw(Some(draw));
-    let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
-    let look = CoreLook { life: true, water: false, ..plain() };
+    Some((rig, core))
+}
+
+fn plant_job_allocations(gpu: &Gpu) -> std::sync::Arc<std::sync::Mutex<Vec<u64>>> {
+    use std::sync::{Arc, Mutex};
     let allocations = Arc::new(Mutex::new(Vec::new()));
     let seen = allocations.clone();
-    rig.gpu.set_fail_hook(Some(Arc::new(move |_, label, bytes| {
+    gpu.set_fail_hook(Some(Arc::new(move |_, label, bytes| {
         if label == "core plant jobs" { seen.lock().unwrap().push(bytes); }
         false
     })));
+    allocations
+}
+
+/// RF-ROOM-FIT: a smaller job pool keeps the same supersampled plant picture.
+#[test]
+fn halved_plant_job_room_allocates_less_and_draws_the_same_picture() {
+    let samples = 2;
+    let Some((rig, mut core)) = plant_room_grove(8, samples) else { return };
+    let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
+    let look = CoreLook { life: true, water: false, ..plain() };
+    let allocations = plant_job_allocations(&rig.gpu);
     let full = rig.shot(&mut core, &view, look);
     let room = u64::from(samples * samples);
     core.set_plant_job_room(Some(room / 2));
@@ -336,6 +346,75 @@ fn halved_plant_job_room_allocates_less_and_draws_the_same_picture() {
     assert!(full.rgba.iter().zip(&half.rgba).all(|(a, b)| a.abs_diff(*b) <= 2), "halved room changes colour by more than 2/255");
     assert_eq!(full.rgba, restored.rgba);
     eprintln!("plant room comparison ran on {}", rig.gpu.name);
+    rig.no_errors();
+}
+
+/// Pan from the edge into the canopy. At 16 texels per voxel, 20 voxels span
+/// 320 texels across 256 sample rows, so the four samples can all need jobs.
+#[test]
+fn plant_job_room_grows_without_changing_the_picture() {
+    use crate::wgpu_backend::mesh_core::ShadeCap;
+    const SIZE: (u32, u32) = (192, 128);
+    let Some((rig, mut core)) = plant_room_grove(16, 2) else { return };
+    core.set_shade_cap(ShadeCap::OFF);
+    core.set_counting(&rig.gpu, true);
+    let allocations = plant_job_allocations(&rig.gpu);
+    let bytes = || *allocations.lock().unwrap().last().expect("plant job allocation");
+    let shot = |core: &mut RenderCore, z| {
+        let view = CoreCamera::orthographic([20.0, 3.0, z], 0.0, 90.0, 20.0).view(SIZE);
+        let look = CoreLook { life: true, water: false, ..plain() };
+        let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).unwrap();
+        let surface = core.read_surface(&rig.gpu).unwrap();
+        (Shot { rgba, surface }, core.work_counts(&rig.gpu).unwrap())
+    };
+    let (edge, sparse) = shot(&mut core, 32.0);
+    let initial = bytes();
+    assert!(sparse.plant_jobs_listed > 0 && sparse.plant_self_lit == 0);
+    let (first, demand) = shot(&mut core, 12.0);
+    assert_eq!(bytes(), initial, "the sparse view already grew the pool");
+    assert!(demand.plant_jobs_listed > 65_536, "dense fixture listed only {} jobs", demand.plant_jobs_listed);
+    assert!(demand.plant_self_lit > 0, "first dense picture must light overflow directly");
+
+    // Each render waits for submission. Give the asynchronous count a bounded
+    // number of frames to reach the allocator, checking every picture it drew.
+    let mut canopy = vec![first];
+    let mut overflow = demand.plant_self_lit;
+    for _ in 0..4 {
+        let (picture, work) = shot(&mut core, 12.0);
+        canopy.push(picture);
+        assert_eq!(work.plant_jobs_listed, demand.plant_jobs_listed);
+        assert_eq!(work.plant_suns, demand.plant_suns);
+        overflow = work.plant_self_lit;
+        if overflow == 0 { break; }
+    }
+    assert_eq!(overflow, 0, "the grown pool still left work for the direct shade");
+    let grown = bytes();
+    let (back, back_work) = shot(&mut core, 32.0);
+    core.set_plant_job_room(Some(4));
+    let (full_edge, edge_work) = shot(&mut core, 32.0);
+    let (full_canopy, full) = shot(&mut core, 12.0);
+    rig.gpu.set_fail_hook(None);
+    assert_eq!(bytes(), 16 + 16 * 4 * u64::from(SIZE.0 * SIZE.1), "pinned full room");
+    assert!(initial < grown && grown <= bytes(), "requested bytes: {:?}", allocations.lock().unwrap());
+    assert_eq!(sparse.plant_suns, edge_work.plant_suns);
+    assert_eq!(back_work.plant_suns, edge_work.plant_suns);
+    assert_eq!(full.plant_self_lit, 0);
+    assert_eq!(full.plant_jobs_listed, demand.plant_jobs_listed);
+    assert_eq!(full.plant_suns, demand.plant_suns);
+    let same = |picture: &Shot, reference: &Shot| {
+        assert!(reference.surface.iter().enumerate().any(|(i, &s)| {
+            let rgb = &reference.rgba[4 * i..4 * i + 3];
+            plant_pick_slot(s).is_some() && rgb[1] > rgb[0] && rgb[1] > rgb[2]
+        }), "the grove must show pickable green plants");
+        for (i, (a, b)) in picture.surface.iter().zip(&reference.surface).enumerate() {
+            assert_eq!(a[..2], b[..2], "plant cell or slot changed at pixel {i}");
+        }
+        // Allow two sRGB steps for the split path's packed light.
+        assert!(picture.rgba.iter().zip(&reference.rgba).all(|(a, b)| a.abs_diff(*b) <= 2));
+    };
+    same(&edge, &full_edge);
+    same(&back, &full_edge);
+    for picture in &canopy { same(picture, &full_canopy); }
     rig.no_errors();
 }
 
