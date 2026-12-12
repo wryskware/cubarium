@@ -152,9 +152,8 @@ pub struct PlantMorph {
     /// `render.fine.plant_glow_haze`; 1 for every species not listed): the bloom takes its glow
     /// times this, its faces drawn as before.
     pub haze: f32,
-    /// FINE-PLANTS-2: how far its hand-over from its coarse cells has gone, 0..1 (1: fine
-    /// alone). Below 1 it is drawn at that opacity over its coarse cells, which stay drawn, and
-    /// only the terrain hides it (not its own coarse cells).
+    /// The fine model's share of the plant layer's dither, 0..1. Its coarse cells
+    /// take the remaining samples. This share travels with the draw.
     pub handover: f32,
 }
 
@@ -428,7 +427,7 @@ struct EntryGpu {
 const _: () = assert!(std::mem::size_of::<EntryGpu>() as u64 == ENTRY_BYTES);
 
 /// FINE-PLANTS-4: a grown plant's entry words (`rcore_fine.wgsl`'s `FineEntry.grown`): [0] its
-/// flags (1 grown, 2 thins, 4 handing over; bits 4-7 its states, 8-11 its model's), its id (low,
+/// flags (1 grown, 2 thins, bits 4-7 its states, 8-11 its model's), its id (low,
 /// high), the order's bit with the glow's dimming above bit 16; [1] the pass's window, grow
 /// seconds and jitter, and its top; [2] its reach, the glow's ease (FINE-PLANTS-6) and the glow's
 /// strength in the bloom (GLOW-HAZE, at least 1); [3 + k] state k's seconds since its change
@@ -439,7 +438,7 @@ fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u
     let n = usize::from(m.count.clamp(1, MORPH_STATES as u8));
     let mut out = [[0u32; 4]; GROWN_WORDS];
     out[0] = [
-        1 | u32::from(m.thins) << 1 | u32::from(m.handover < 1.0) << 2 | (n as u32) << 4 | u32::from(m.stride.clamp(1, MORPH_STATES as u8)) << 8,
+        1 | u32::from(m.thins) << 1 | (n as u32) << 4 | u32::from(m.stride.clamp(1, MORPH_STATES as u8)) << 8,
         m.id as u32,
         (m.id >> 32) as u32,
         // The glow's dimming (1 less the glow, 16 bits) above the order's bit: zero, steady.
@@ -2395,8 +2394,7 @@ impl FinePipelines {
         gpu.validated("core fine pipelines", || {
             let data_layout = fine_data_layout(gpu);
             let cam_layout = life::cam_layout(gpu);
-            // FINE-PLANTS-2: 29, the core's own depth (a plant handing over from its coarse cells is
-            // hidden by the terrain alone, not by its own coarse cells drawn under it).
+            // Match the shared animal images layout in life.rs. Fine figures use only 16.
             let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false), life::texture_entry(29, T::Float { filterable: false }, false)]);
             let source = fine_source()?;
             let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;

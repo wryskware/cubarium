@@ -55,7 +55,7 @@ struct FineEntry {
                         // into the map's window (x, z), and the share of the map's dither it
                         // covers (from z to w: a fade's two layers take complementary shares)
     // FINE-PLANTS-4, a grown plant's change chain (`fine.rs`'s `grown_words`; all zero
-    // otherwise): [0] flags (1: a grown plant, 2: it thins by its fills, 4: handing over; bits
+    // otherwise): [0] flags (1: a grown plant, 2: it thins by its fills, bits
     // 4-7 its states, 8-11 its model's), its id (low, high), the order's bit (1: out from the
     // axis) with the glow's dimming above bit 16; [1] the pass's window, grow seconds and
     // jitter, its top; [2].x its reach (f32 bits), .y the glow's ease, .z the glow's strength in the bloom
@@ -121,9 +121,6 @@ fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
 }
 
 @group(3) @binding(16) var fineOccluder: texture_2d<f32>;
-// FINE-PLANTS-2: the core's own depth (the terrain alone): what hides a plant handing over
-// from its coarse cells, which are drawn under it meanwhile and must not hide it.
-@group(3) @binding(29) var fineCoreDepth: texture_2d<f32>;
 
 // `figure.wgsl`'s face tables (the faces' order and their unit-square corners).
 const FV_O = array(vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0));
@@ -151,12 +148,6 @@ struct FineV {
     @location(7) @interpolate(flat) vShare: f32,
     // FINE-PLANTS-2: what the entry's glow is multiplied by (a glowcap's candle; 1 steady).
     @location(8) @interpolate(flat) vGlow: f32,
-    // FINE-PLANTS-2: 1 for a plant handing over from its coarse cells.
-    @location(9) @interpolate(flat) vHand: u32,
-    // FINE-PLANTS-3: the entry and the face of its level (a grown plant's plant-pass sample), and
-    // the share of the 4 x 4 dither the entry covers (`[from, to)`).
-    @location(10) @interpolate(flat) vPick: vec2<u32>,
-    @location(11) @interpolate(flat) vSpan: vec2<f32>,
 }
 
 // FINE-PLANTS-2: entry `e`'s glow this frame (`fine.rs`'s `glow_bits`: its dimming above the
@@ -578,7 +569,6 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     out.vFrom = fc.fromRow;
     out.vShare = fc.share;
     out.vGlow = fineGlow(e);
-    out.vHand = select(0u, 1u, (e.grown[0].x & 5u) == 5u);
     out.vN = fc.n;
     if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
         // A meadow face is lit as the ground it grows from; x carries its sheen.
@@ -587,9 +577,6 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     }
     out.vLevel = e.k.w;
     out.vMeadowRoot = meadowRoot;
-    let per = select(6u, 4u, pc.k.w == 1);
-    out.vPick = vec2(instanceIndex, u32(pc.k.x) + vertexIndex / per - e.face.x);
-    out.vSpan = e.sunCast.zw;
     return out;
 }
 
@@ -620,7 +607,7 @@ struct FinePlantV {
     @location(0) vWorld: vec3<f32>,
     // Across the quad 0..its span, and down it from its top edge (`FineV::vFace` a voxel).
     @location(1) @interpolate(perspective, centroid) vFace: vec2<f32>,
-    // The entry and the quad's first face of its level; the dither share (`FineV`'s).
+    // The entry and the quad's first face of its level, then the draw's dither interval [from, to).
     @location(2) @interpolate(flat) vPick: vec2<u32>,
     @location(3) @interpolate(flat) vSpan: vec2<f32>,
     // QUAD-MERGE: its span, faces along U and V (1, 1: a face alone).
@@ -757,8 +744,7 @@ fn rcFineFrag(f: FineV) -> FigOut {
 fn rcFineShade(f: FineV) -> FigOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
-    var occluder = textureLoad(fineOccluder, px, 0).rg;
-    if (f.vHand == 1u) { occluder = textureLoad(fineCoreDepth, px, 0).rg; }
+    let occluder = textureLoad(fineOccluder, px, 0).rg;
     if (lifeFigureHidden(occluder, px, lifeDepth(f.vWorld))) { discard; }
     let pe = finePal[f.vInfo.x];
     var out: FineShaded;

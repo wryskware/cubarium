@@ -15,7 +15,7 @@ const HEADER: usize = 2;
 const WORD: u64 = 16;
 const DYNAMIC: u32 = u32::MAX;
 // A plant's local figure fits in the low bits. Its draw's share of the
-// dither travels in shift, so an LOD fade needn't touch the level's row.
+// dither travels in shift for both level fades and coarse handovers.
 const PLANT: u32 = 1 << 31;
 
 #[repr(C)]
@@ -153,7 +153,6 @@ struct PlantRowKey {
     id: u64,
     stride: u8,
     thins: bool,
-    handing_over: bool,
     morph_top: u32,
     radius: u32,
     haze: u32,
@@ -273,7 +272,7 @@ impl EntryRows {
             let owner = PlantRowKey {
                 model: i.model, lap: look.laps[lap as usize], root: root.map(f32::to_bits),
                 quarter, plant, exponent: exponent.to_bits(), top: top.to_bits(),
-                id: morph.id, stride: morph.stride, thins: morph.thins, handing_over: morph.handover < 1.0,
+                id: morph.id, stride: morph.stride, thins: morph.thins,
                 morph_top: morph.top.to_bits(), radius: morph.radius.to_bits(), haze: morph.haze.to_bits(),
                 since: state.since.to_bits(), look: state.look, model_state: state.model_state, fill: state.fill,
             };
@@ -592,9 +591,9 @@ mod tests {
         let fade = |x| [c, (0, 0, 0, [x, 1.]), b, (0, 1, 0, [0., x])];
         assert_eq!(frame(&mut entries, &instances, &fade(0.25)).0, 1);
         assert_eq!(frame(&mut entries, &instances, &fade(0.75)), (0, 0, vec![2, 0, 1, 3]));
-        // The handover flag changes on each boundary, on both levels.
-        // Inside the fade only the references and candles change.
-        for (alpha, made) in [(0.75, 2), (0.5, 0), (0.125, 0), (1., 2)] {
+        // Enter and leave a coarse handover during a level fade. Both
+        // levels keep their rows, even when the fine share crosses 1.
+        for alpha in [0.75, 0.5, 0.125, 1.] {
             let FinePlace::Grown { ref mut morph, .. } = instances[0].place else { unreachable!() };
             morph.handover = alpha;
             morph.glow = alpha;
@@ -602,23 +601,24 @@ mod tests {
             morph.states[3].since = alpha;
             let split = 0.25 * alpha;
             let draws = [c, (0, 0, 0, [split, alpha]), b, (0, 1, 0, [0., split])];
-            let (rebuilt, sent, slots) = frame(&mut entries, &instances, &draws);
-            assert_eq!((rebuilt, slots), (made, vec![2, 0, 1, 3]));
-            if made == 0 { assert_eq!(sent, 0); }
+            assert_eq!(frame(&mut entries, &instances, &draws), (0, 0, vec![2, 0, 1, 3]));
         }
         let across = (2, 0, 1, [0., 1.]);
         assert_eq!(frame(&mut entries, &instances, &[across, b]), (1, 1, vec![0, 1]));
         assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 1, "actual lap changed");
         entries.invalidate_models(&GridDirty { models: vec![0], ..Default::default() });
         assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 2);
-        for value in [0.25, 0.5] {
+        // A real growth chain still updates during and across the handover.
+        for (value, alpha) in [(0.25, 0.5), (0.5, 0.5), (0.75, 1.)] {
             if let FinePlace::Grown { ref mut morph, .. } = instances[1].place {
+                morph.handover = alpha;
                 morph.glow = value;
                 morph.count = 2;
+                morph.states[0].weight = 1. - value;
                 morph.states[1].since = value;
                 morph.states[1].weight = value;
             }
-            assert_eq!(frame(&mut entries, &instances, &[b, c]), (1, 1, vec![1, 0]));
+            assert_eq!(frame(&mut entries, &instances, &[(1, 0, 0, [0., alpha]), c]), (1, 1, vec![1, 0]));
         }
         assert_eq!(frame(&mut entries, &instances, &[]), (0, 0, vec![]));
         assert_eq!(frame(&mut entries, &instances, &[a, a]), (2, 2, vec![0, 1]));
