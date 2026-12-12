@@ -504,6 +504,8 @@ struct ModelGpu {
 pub(super) struct Slots {
     /// The slots the buffer holds.
     cap: u32,
+    /// Sum of the free lengths, kept as ranges are taken and given back.
+    free_slots: u32,
     /// Free ranges, start to length, never touching one another.
     free: BTreeMap<u32, u32>,
     /// The same ranges by (length, start): the best fit is the first at least as long.
@@ -524,22 +526,13 @@ impl Slots {
 
     /// Slots free, in all.
     pub(super) fn free(&self) -> u64 {
-        self.free.values().map(|&n| u64::from(n)).sum()
+        u64::from(self.free_slots)
     }
 
     /// `n` slots in a row (the shortest free range that holds them, its start), or `None`.
     /// Nothing is taken for `n` = 0.
     pub(super) fn take(&mut self, n: u32) -> Option<u32> {
-        if n == 0 {
-            return Some(0);
-        }
-        let &(len, at) = self.by_len.range((n, 0)..).next()?;
-        self.by_len.remove(&(len, at));
-        self.free.remove(&at);
-        if len > n {
-            self.insert(at + n, len - n);
-        }
-        Some(at)
+        self.take_aligned(n, 1)
     }
 
     /// FINE-PLANTS-6: `n` slots in a row from a multiple of `align` (its start), or `None`;
@@ -548,11 +541,34 @@ impl Slots {
         if n == 0 {
             return Some(0);
         }
-        let at = self.take(n + align - 1)?;
-        let start = at.next_multiple_of(align);
-        self.give(at, start - at);
-        self.give(start + n, at + align - 1 - start);
-        Some(start)
+        // Select the same best fit with padding, but split the range just once.
+        let &(_, start) = self.by_len.range((n.checked_add(align - 1)?, 0)..).next()?;
+        let at = start.next_multiple_of(align);
+        self.take_from(start, at, n);
+        Some(at)
+    }
+
+    /// Take exactly `at..at + n` inside the free range beginning at `start`.
+    fn take_from(&mut self, start: u32, at: u32, n: u32) {
+        let len = self.free.remove(&start).expect("free range");
+        self.by_len.remove(&(len, start));
+        self.free_slots -= n;
+        let end = start + len;
+        debug_assert!(start <= at && at + n <= end);
+        if start < at {
+            self.insert(start, at - start);
+        }
+        if at + n < end {
+            self.insert(at + n, end - (at + n));
+        }
+    }
+
+    /// Undo a give, even when the released slots joined neighbours on both sides.
+    fn reclaim(&mut self, at: u32, n: u32) {
+        if n > 0 {
+            let (&start, _) = self.free.range(..=at).next_back().expect("released range");
+            self.take_from(start, at, n);
+        }
     }
 
     /// Slots `at..at + n` free again, joined to the free ranges either side.
@@ -560,6 +576,7 @@ impl Slots {
         if n == 0 {
             return;
         }
+        self.free_slots += n;
         let (mut at, mut n) = (at, n);
         if let Some((&before, &len)) = self.free.range(..at).next_back()
             && before + len == at
@@ -2139,34 +2156,37 @@ fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
 
 /// FINE-PLANTS-6: where a model of `faces` faces and `colours` palette rows goes in the arena's
 /// `slots`: its first face slot and their count, its first palette row and their count, or
-/// `None` with no room. `old`, the ranges the model it replaces holds (faces, then rows), are
+/// `None` with no room and the slots unchanged. `old`, the ranges the model it replaces holds, are
 /// kept from their start when the new model fits them (the rest given back: a slot keeps only
 /// what it holds, so one that once held a big change model never keeps its bytes from the next
 /// model that fits in fewer), else given back first.
 fn place(slots: &mut Slots, old: Option<(u32, u32, u32, u32)>, faces: u32, colours: u32) -> Option<(u32, u32, u32, u32)> {
-    let first = match old {
-        Some((at, room, _, _)) if faces <= room => {
-            slots.give(at + faces, room - faces);
-            at
-        }
-        _ => {
-            if let Some((at, room, _, _)) = old {
-                slots.give(at, room);
-            }
-            slots.take(faces)?
-        }
+    let (face_at, face_room, row_at, row_room) = old.unwrap_or_default();
+    let first = if faces <= face_room {
+        slots.give(face_at + faces, face_room - faces);
+        face_at
+    } else {
+        slots.give(face_at, face_room);
+        let Some(first) = slots.take(faces) else {
+            slots.reclaim(face_at, face_room);
+            return None;
+        };
+        first
     };
-    let palette = match old {
-        Some((_, _, at, room)) if colours <= room => {
-            slots.give(PAL_ALIGN * (at + colours), PAL_ALIGN * (room - colours));
-            at
-        }
-        _ => {
-            if let Some((_, _, at, room)) = old {
-                slots.give(PAL_ALIGN * at, PAL_ALIGN * room);
-            }
-            slots.take_aligned(PAL_ALIGN * colours, PAL_ALIGN)? / PAL_ALIGN
-        }
+    let palette = if colours <= row_room {
+        slots.give(PAL_ALIGN * (row_at + colours), PAL_ALIGN * (row_room - colours));
+        row_at
+    } else {
+        slots.give(PAL_ALIGN * row_at, PAL_ALIGN * row_room);
+        let Some(at) = slots.take_aligned(PAL_ALIGN * colours, PAL_ALIGN) else {
+            // The new faces can overlap the old ones. Release them before restoring
+            // both old ranges at the addresses the device still uses.
+            slots.give(first, faces);
+            slots.reclaim(face_at, face_room);
+            slots.reclaim(PAL_ALIGN * row_at, PAL_ALIGN * row_room);
+            return None;
+        };
+        at / PAL_ALIGN
     };
     Some((first, faces, palette, colours))
 }
@@ -2496,23 +2516,19 @@ impl FinePass {
         }
         let faces: u32 = model.levels.iter().map(level_slots).sum();
         let colours = model.palette.len() as u32;
-        // Room first, on a copy of the slots, so a refusal changes nothing (the old model's slots
-        // counted as free when it gives them up); the arena grows when the copy finds none.
+        // A failed placement restores the old ranges before growth or refusal.
         let old = self.models.get(index).map(|o| (o.face_at, o.face_room, o.palette, o.palette_room));
-        let mut slots = self.slots.clone();
-        let placed = match place(&mut slots, old, faces, colours) {
+        let placed = match place(&mut self.slots, old, faces, colours) {
             Some(p) => p,
             None => {
                 if !grow_arena(gpu, &mut self.arena, &mut self.slots, faces + PAL_ALIGN * (colours + 1), 8, "core fine arena") {
                     return Ok(false);
                 }
                 self.arena_grows += 1;
-                slots = self.slots.clone();
-                let Some(p) = place(&mut slots, old, faces, colours) else { return Ok(false) };
+                let Some(p) = place(&mut self.slots, old, faces, colours) else { return Ok(false) };
                 p
             }
         };
-        self.slots = slots;
         let (first, face_room, palette, palette_room) = placed;
         // Each level straight from the model into the queue's staging (no packed copy first).
         let mut at = u64::from(first);
@@ -3880,6 +3896,30 @@ mod tests {
         let again = place(&mut s, Some((f, nf, p, np)), 3, 2).expect("room");
         assert_eq!((again.0, again.2), (f, p));
         assert_eq!(s.free(), u64::from(200 - 3 - 3 - PAL_ALIGN * 2), "only what it holds is taken");
+    }
+
+    #[test]
+    fn a_refused_model_leaves_the_same_slots_for_retry_after_growth() {
+        let mut s = Slots::new(5, 25);
+        let old = place(&mut s, None, 5, 2).unwrap();
+        assert_eq!(old, (5, 5, 3, 2)); // faces 5..10, palette 12..20
+        s.give(3, 2); // both old ranges now have free neighbours on both sides
+        assert_eq!(s.free(), 9);
+        let before = s.clone();
+        // No room for faces, or for rows after moving, shrinking or dropping faces.
+        for (faces, rows) in [(10, 2), (8, 4), (3, 5), (0, 6)] {
+            assert_eq!(place(&mut s, Some(old), faces, rows), None);
+            assert_eq!(s, before, "{faces} faces and {rows} rows");
+        }
+        assert_eq!(place(&mut s, None, 4, 2), None, "a new model also fails after taking faces");
+        assert_eq!(s, before);
+
+        s.grow(45);
+        assert_eq!(place(&mut s, Some(old), 8, 4), Some((3, 8, 3, 4)));
+        assert_eq!(s.free(), 18);
+        assert_eq!(s.take(1), Some(11), "alignment gap");
+        assert_eq!(s.take(17), Some(28), "tail");
+        assert_eq!(s.free(), 0);
     }
 
     /// FINE-CAP: an unset, empty, zero or unreadable override keeps the default; a number is
