@@ -35,7 +35,7 @@ struct CanopyParams {
     // discs shade less and less over its leave (`leaveWeight`).
     clock: f32,
     fade: f32,
-    _pad2: u32,
+    column_jobs: u32,
 }
 
 @group(0) @binding(0) var<uniform> q: CanopyParams;
