@@ -32,6 +32,57 @@ pub const MAX_GLOW_REACH: u32 = 11;
 /// The largest emitter table: its size must stay under `world.wgsl`'s `EMIT_VINES` bit.
 pub const MAX_EMIT_TABLE: u32 = 1 << 19;
 
+/// Offset lists shared by every source and reach. Entry `d` ends the prefix of
+/// cells at most `d` face steps from the source. Keep the inner shells too, since
+/// a wall can force a detour back to a cell closer to the source.
+fn glow_offsets() -> Vec<u32> {
+    let r = MAX_GLOW_REACH as i32;
+    let mut words = vec![0; r as usize + 1];
+    for d in 0..=r {
+        for z in -d..=d {
+            let half = d - z.abs();
+            for y in -half..=half {
+                let x = half - y.abs();
+                for dx in [-x, x] {
+                    words.push(u32::from_le_bytes([(dx + r) as u8, (y + r) as u8, (z + r) as u8, d as u8]));
+                    if x == 0 { break; }
+                }
+            }
+        }
+        words[d as usize] = words.len() as u32;
+    }
+    words
+}
+
+#[test]
+fn glow_offsets_cover_each_face_walk_once_including_detours() {
+    use std::collections::BTreeSet;
+    let words = glow_offsets();
+    let r = MAX_GLOW_REACH as i32;
+    let mut walks = BTreeSet::from([[0i32; 3]]);
+    for step in 0..=r {
+        let mut seen = BTreeSet::new();
+        for &word in &words[r as usize + 1..words[step as usize] as usize] {
+            let [x, y, z, distance] = word.to_le_bytes();
+            if i32::from(distance) % 2 == step % 2 {
+                assert!(seen.insert([x, y, z].map(|a| i32::from(a) - r)));
+            }
+        }
+        assert_eq!(seen, walks, "face steps {step}");
+        let mut next = BTreeSet::new();
+        for p in walks {
+            for axis in 0..3 {
+                for delta in [-1, 1] {
+                    let mut q = p;
+                    q[axis] += delta;
+                    next.insert(q);
+                }
+            }
+        }
+        walks = next;
+    }
+}
+
 /// `canopy_build.wgsl`'s `CanopyParams`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -444,6 +495,7 @@ pub(super) struct Planes {
     glow_uniform: wgpu::Buffer,
     glow_colour: wgpu::Buffer,
     glow_work: wgpu::Buffer,
+    glow_offsets: Option<wgpu::Buffer>,
     glow_terrain: wgpu::Buffer,
     terrain_pending: Option<Vec<u32>>,
     /// RF-SWITCH: the terrain lane and its solid codes, from the last
@@ -529,6 +581,7 @@ impl Planes {
             glow_grid: g,
             glow_uniform: uniform(gpu, "glow params", std::mem::size_of::<GlowUniform>() as u64),
             glow_colour: uniform(gpu, "glow colour params", std::mem::size_of::<ColourParams>() as u64),
+            glow_offsets: None,
             glow_work: storage(gpu, "glow work", u64::from(8 * n + 1) * 4, none),
             glow_terrain: storage(gpu, "glow terrain", u64::from(n.max(1)) * 4, wgpu::BufferUsages::COPY_DST),
             terrain_pending: None,
@@ -1159,6 +1212,10 @@ impl LifeFeed {
         let colour = self.colour_params(clock, self.planes.glow.gain, gains);
         let cells = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
         let pl = &mut self.planes;
+        let offsets = match &pl.glow_offsets {
+            Some(buf) => buf,
+            None => pl.glow_offsets.insert(filled(gpu, "glow offsets", bytemuck::cast_slice(&glow_offsets()), wgpu::BufferUsages::STORAGE)?),
+        };
         let mut reach = pl.glow.reach.min(MAX_GLOW_REACH).min(g.0.saturating_sub(1) / 2);
         if self.wrap_z {
             reach = reach.min(g.2.saturating_sub(1) / 2);
@@ -1225,7 +1282,7 @@ impl LifeFeed {
             gpu,
             &p.glow_spread,
             "glow spread",
-            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (2, &pl.glow_terrain)],
+            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (2, &pl.glow_terrain), (6, offsets)],
         );
         let write = self.pass_groups.bind(
             gpu,

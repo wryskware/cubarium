@@ -122,7 +122,7 @@ impl CoverData {
     }
 
     /// The first four levels of up to the frame cap of patches have resident
-    /// slots. Extra levels or higher instance indices use the full entry path,
+    /// slots. Extra levels or higher grid indices use the full entry path,
     /// so neither the draw cap nor which copies can be kept changes.
     pub(super) fn refresh(&mut self, gpu: &Gpu, grid: &MeadowGrid, look: &CoverLook<'_>) -> u64 {
         let limit = max_entries();
@@ -133,7 +133,7 @@ impl CoverData {
         let last = self.patches.len().max(last_index + 1);
         self.patches.resize(last, Patch::default());
         for &i in changed {
-            let inst = &look.instances[i];
+            let inst = &look.instances[grid.first + i];
             self.patches[i] = patch(inst, &look.models[inst.model], &look.gpu_models[inst.model]);
         }
         let start = u64::from(first_level()) * WORD;
@@ -165,11 +165,12 @@ impl CoverData {
         self.list.push(bytemuck::cast([look.focal.to_bits(), look.cover_far_px.to_bits(), u32::from(look.debug), first_level()]));
     }
 
-    pub(super) fn push(&mut self, src: Src, laps: &[(f32, f32)], entries: &mut Vec<EntryGpu>, full: impl FnOnce() -> EntryGpu) {
+    pub(super) fn push(&mut self, src: Src, first: usize, laps: &[(f32, f32)], entries: &mut Vec<EntryGpu>, full: impl FnOnce() -> EntryGpu) {
         if let Src::Cover { inst, local, lap, level, settled: true } = src
-            && (inst as usize) < self.patches.len() && usize::from(level) < LEVELS
+            && let Some(row) = (inst as usize).checked_sub(first)
+            && row < self.patches.len() && usize::from(level) < LEVELS
         {
-            let at = inst * LEVELS as u32 + u32::from(level);
+            let at = (row * LEVELS + usize::from(level)) as u32;
             let (dx, dz) = laps[lap as usize];
             self.list.push(CopyRef { at, local, shift: [dx, dz] });
         } else {

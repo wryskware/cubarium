@@ -1330,8 +1330,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     fn feed_plants_of(&mut self, encoder: &encode::Encoder) {
         self.packer.fine_bloomcrowns.clear();
-        self.packer.fine_bloomcrowns.extend_from_slice(encoder.fine_bloomcrowns());
-        self.packer.fed_plants = Some(encoder.fine_plants(&self.packer.fine_bloomcrowns));
+        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(encoder.fine_bloomcrowns())));
     }
 
     fn feed_settle(&mut self) -> Result<()> {
@@ -1782,7 +1781,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         {
             // Only the encoder supplies FineDraw (the stamped tracker's slots are all
             // coarse). Borrow its list intact unless some draws or assets are missing.
-            let fed = by_slot.and_then(|f| f.fine_plants.as_deref()).unwrap_or_default();
+            let fed = by_slot.and_then(|f| f.fine_plants.as_deref()).map_or(&[][..], Vec::as_slice);
             let mut loaded = [false; cubarium_voxel_flora::Species::COUNT];
             for sp in &self.fine_plant_species {
                 loaded[sp.index()] = true;
@@ -3393,7 +3392,7 @@ struct Packer {
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
     /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
-    fed_plants: Option<Vec<PlantSlot>>,
+    fed_plants: Option<Arc<Vec<PlantSlot>>>,
     /// COVER-WIRE: the covered faces the cover looks draw, as of the last pack (`None`: the
     /// switch is off), for the presenter's [`crate::voxel::cover_feed::CoverBuilder`].
     cover_faces: Option<Arc<crate::voxel::cover_feed::CoverFaces>>,

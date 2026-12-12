@@ -1339,19 +1339,13 @@ impl FinePlants {
         self.stats.put_bytes = 0;
         let landed = self.timing.landed();
 
-        // Take the table so we can update each chain in place while changing
-        // the model cache. Usually every drawn model already has its slot.
+        // Every live chain keeps its model until its replacement has a slot.
+        // Protect each shared slot once before admission can reuse an idle one.
         let mut stands = std::mem::take(&mut self.stands);
-        if self.users.keys().all(|key| self.models.get(key).is_some_and(|e| e.slot.is_some())) {
-            for key in self.users.keys() {
-                self.models.get_mut(key).expect("slotted").used = self.frame;
-            }
-        } else {
-            // An expired chain can need a different model. Retry in stand order
-            // so slot and upload contention is resolved as on the original walk.
-            for key in stands.values().filter_map(Track::key) {
-                self.want(key);
-            }
+        for key in self.users.keys() {
+            let model = self.models.get_mut(key).expect("live plant model");
+            debug_assert!(model.slot.is_some());
+            model.used = self.frame;
         }
         for (s, &is_near) in list.iter().zip(nears) {
             let Some(d) = s.fine else { continue };
@@ -1479,27 +1473,39 @@ impl FinePlants {
     /// [`Track::stuck`]: the stand hands back to its coarse cells rather than show a stale step.
     fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) {
         let landed = self.timing.landed();
-        if t.n > 1 && now - t.links[1].t0 >= landed {
-            let old = t.key();
-            t.expire(now, landed);
-            self.transfer(old, t.key());
+        let unchanged = t.last() == want;
+        if unchanged {
+            t.pending = None;
+            t.asked = None;
+            t.stuck = None;
+            if t.n == 1 || now - t.links[1].t0 < landed {
+                return;
+            }
+        }
+        // Expiring a link can change the model as surely as joining one.
+        // Until the shorter model is ready, the old chain still draws the
+        // right picture: the finished state's contribution has reached zero.
+        // If another change is due, request the combined result directly.
+        let mut next = *t;
+        next.expire(now, landed);
+        if unchanged {
+            let key = next.key();
+            if key.is_none_or(|k| self.want(k).or_else(|| self.own_slot(t, k)).is_some()) {
+                self.transfer(t.key(), key);
+                *t = next;
+            }
+            return;
         }
         if t.stuck != Some(want) {
             t.stuck = None;
         }
-        if t.last() == want {
-            t.pending = None;
-            t.asked = None;
-            t.stuck = None;
-            return;
-        }
         t.pending = Some(want);
-        let room = STATES - t.n;
+        let room = STATES - next.n;
         let gap = landed / (STATES - 1) as f64;
-        if room == 0 || (room == 1 && now - t.links[t.n - 1].t0 < gap) {
+        if room == 0 || (room == 1 && now - next.links[next.n - 1].t0 < gap) {
             return;
         }
-        let Some((newest, _)) = t.key_with(Some(want)) else { return };
+        let Some((newest, _)) = next.key_with(Some(want)) else { return };
         if self.built(&newest).is_none()
             && let Some((k, _)) = t.asked
         {
@@ -1513,7 +1519,9 @@ impl FinePlants {
         }
         if self.want(newest).or_else(|| self.own_slot(t, newest)).is_some() {
             self.transfer(t.key(), Some(newest));
-            t.join(want, now);
+            next.pending = None;
+            next.join(want, now);
+            *t = next;
             return;
         }
         match self.built(&newest) {
@@ -1919,6 +1927,27 @@ mod tests {
         assert_eq!(changing, 2, "stand 2 still growing in, stand 1 changing");
         p.step(&[slot(1, draw(1)), slot(2, draw(0))], 4.5, &|_, _| true);
         assert_eq!(p.stats.changing, 0, "both landed");
+        assert_eq!(since(&p, 4.5), [(1, 1.0e6), (2, 1.0e6)]);
+    }
+
+    #[test]
+    fn a_settled_plant_keeps_drawing_while_its_smaller_model_is_still_building() {
+        let mut p = plants(1);
+        p.step(&[slot(1, draw(0))], 0.0, &|_, _| true);
+        let plant = [slot(1, draw(1))];
+        p.step(&plant, 1.0, &|_, _| true);
+        let _ = p.puts(false);
+        let settled = Key::One(Req::of(&draw(1)));
+        p.models.insert(settled, Entry { state: State::Pending, slot: None, used: 0 });
+        p.step(&plant, 3.0, &|_, _| true);
+        assert_eq!(since(&p, 3.0), [(1, 2.0)], "the last state is at full weight");
+        assert!(p.puts(false).is_empty(), "the live slot stays intact");
+
+        let built = (p.builder)(&settled);
+        p.landed(settled, built);
+        p.step(&plant, 3.1, &|_, _| true);
+        assert_eq!(since(&p, 3.1), [(1, 1.0e6)]);
+        assert_eq!(p.puts(false).len(), 1, "the replacement takes the same slot");
     }
 
     #[test]
