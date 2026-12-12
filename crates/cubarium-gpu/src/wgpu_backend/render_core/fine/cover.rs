@@ -127,7 +127,7 @@ impl CoverWalk<'_> {
         if !self.on {
             return CoverOut::General;
         }
-        let Some(&tile) = self.grid.of.get(index).filter(|&&t| t != MeadowGrid::NONE) else { return CoverOut::General };
+        let Some(tile) = self.grid.tile_of(index) else { return CoverOut::General };
         let FinePlace::Meadow { pos, layered: true, .. } = inst.place else { return CoverOut::General };
         let Some(model) = self.models.get(inst.model) else { return CoverOut::General };
         // Settled: the model it shows is its own, nothing fades (a switch walks as before).
@@ -141,7 +141,7 @@ impl CoverWalk<'_> {
         if tile_laps == 0 {
             return CoverOut::Passed;
         }
-        let row = &self.grid.rows[index];
+        let row = &self.grid.rows[index - self.grid.first];
         let (centre, r) = (row.centre, row.r);
         in_laps.clear();
         in_laps.extend(copy_shifts(pos, self.period, self.wrap_z, self.laps).filter(|&(i, dx, dz)| {
