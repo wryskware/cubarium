@@ -50,7 +50,7 @@ fn sources() -> Vec<(String, String)> {
         ("plant far".to_owned(), life::plant_far::source()),
         ("temporal resolve".to_owned(), include_str!("render_core/temporal.wgsl").to_owned()),
         ("life scan".to_owned(), include_str!("../../shaders/life_scan.wgsl").to_owned()),
-        ("plant occupancy".to_owned(), include_str!("../../shaders/plant_occupancy.wgsl").to_owned()),
+        ("plant occupancy".to_owned(), super::life_feed::PlantOccupancy::SOURCE.to_owned()),
         ("plant resolve".to_owned(), include_str!("../../shaders/plant_resolve.wgsl").to_owned()),
         ("feed scatter".to_owned(), super::world_feed::SOURCE.to_owned()),
         ("feed sky".to_owned(), super::world_feed::sky::SOURCE.to_owned()),

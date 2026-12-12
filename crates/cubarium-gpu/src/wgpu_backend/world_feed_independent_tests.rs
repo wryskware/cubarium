@@ -496,6 +496,63 @@ fn rf_world_scatter_spill_isolated() {
 }
 
 #[test]
+fn rf_world_sparse_resync_recomposes_air_and_plant_cells() {
+    let Some(gpu) = gpu() else { return };
+    let d = (29, 13, 17);
+    let mut terrain = vec![0; n(d)];
+    let mut marks = vec![0; n(d)];
+    let old = at(d, 3, 3, 3) as u32;
+    let corner = at(d, 28, 12, 16) as u32;
+    let over = PRESENT | OVER | 0x0023_4506;
+    marks[old as usize] = over;
+    let life = [old, corner - 4, corner].map(|cell| LifeCell {
+        cell, priority: 1, slot: 1, life: 1, b: 93, leaving: false, order: 0,
+    });
+    let bins = LifeBins::build(&gpu, d, &life).unwrap();
+    let mut f = load(&gpu, d, false, &terrain, &marks);
+    let vol = texture(&gpu, d, wgpu::TextureFormat::Rgba8Uint);
+    let compose = |f: &mut WorldFeed, clear: bool| {
+        submit(&gpu, |e, up| {
+            if clear {
+                f.clear_marks(e, up).unwrap();
+            }
+            f.record_apply(&gpu, e, up).unwrap();
+            f.record_compose(&gpu, e, up, &vol, &bins, None, f.bricks()).unwrap();
+        });
+    };
+    compose(&mut f, false);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &terrain, &marks, &life, false));
+
+    // Grow past the buffer already bound by compose. Leave the first brick to
+    // the clear alone. The 152 new marks fit in one group, their writes need two.
+    let cells: Vec<_> = (0..n(d))
+        .filter(|&i| {
+            let (x, y, z) = xyz(d, i);
+            x % 4 == 0 && y % 4 == 0 && z % 4 == 0 && brick(d, i) != 0
+        })
+        .map(|i| i as u32)
+        .collect();
+    let install = MarkList {
+        words: cells.iter().map(|&i| PRESENT | (i << 8) | 5).collect(),
+        cells,
+    };
+    // Free a page, then reuse it at another local offset. The ordinary mark
+    // stays under one stem while the later mark covers the corner stem.
+    let remove = MarkList { cells: vec![8], words: vec![0] };
+    let replace = MarkList { cells: vec![9, corner], words: vec![PRESENT | 0x0007_8902, over] };
+    let wet = LaneLists { water: list([(9, 73)]), ..Default::default() };
+    let empty = LaneLists::default();
+    marks.fill(0);
+    for (lanes, edits) in [(&empty, &install), (&empty, &remove), (&wet, &replace)] {
+        f.stage(lanes, edits).unwrap();
+        apply_cpu(&mut terrain, &mut marks, lanes, edits);
+    }
+    compose(&mut f, true);
+    assert_eq!(f.read_marks(&gpu).unwrap(), marks);
+    assert_eq!(f.read_volume(&gpu, &vol).unwrap(), texels(d, &terrain, &marks, &life, false));
+}
+
+#[test]
 fn rf_world_compose_budget_retains_and_prioritizes() {
     let Some(gpu) = gpu() else { return };
     let d = (25, 9, 9);

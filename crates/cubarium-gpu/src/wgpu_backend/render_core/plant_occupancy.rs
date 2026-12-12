@@ -58,9 +58,15 @@ fn texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
 }
 
 impl PlantOccupancy {
+    pub(crate) const SOURCE: &str = concat!(
+        include_str!("../../../shaders/plant_occupancy.wgsl"),
+        "\n",
+        include_str!("../../../shaders/feed_marks.wgsl"),
+    );
+
     pub fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Self {
         let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("plant light occupancy"), source: wgpu::ShaderSource::Wgsl(include_str!("../../../shaders/plant_occupancy.wgsl").into()),
+            label: Some("plant light occupancy"), source: wgpu::ShaderSource::Wgsl(Self::SOURCE.into()),
         });
         let pipe = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
             label: Some("publish plant light pages"), layout: None, module: &module, entry_point: Some("publish"),

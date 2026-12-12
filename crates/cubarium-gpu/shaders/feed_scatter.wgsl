@@ -1,20 +1,20 @@
 // RF-WORLD: the scatter of the change lists into the resident lanes (render-feed plan §4.1,
 // §5.1). `world_feed.rs` is the host.
 //
-// The terrain lane is one u32 a cell: material | water << 8 | pore << 16. The mark lane is
-// one u32 a cell, the mark word (0: no mark). A record writes its byte of the terrain word
-// (atomicAnd, then atomicOr: lanes of one cell share a word, cells share none) or stores the
-// whole mark word, and ORs its brick's dirty bit. A material record (or a whole slice of
+// The terrain lane is one u32 a cell: material | water << 8 | pore << 16. A record writes
+// its byte (atomicAnd, then atomicOr: lanes of one cell share a word, cells share none).
+// The host addresses mark words and their page directory together, every destination
+// unique in the batch. The original cells still set dirty bits. A material record (or a whole slice of
 // material) also ORs its brick into the third set, from word `2·dirty_words`: the bricks whose
 // solidity may have changed, which the roof kernel (`rcore_roof.wgsl`) takes.
 //
 // One batch in `list`, word offsets in `P`:
-//   [0, nm)                      material cells   (then water, pore and mark cells, packed)
+//   [0, nm)                      material cells
 //   [nm, nm + nw)                water cells
 //   [.., + np)                   pore cells
-//   [.., + nk)                   mark cells
-//   [words, words + nk)          mark words
-//   vals[0], vals[1], vals[2]    the material, water and pore bytes, four a word, low first
+//   a0, a1, a2                   the material, water and pore bytes, four a word, low first
+//   [first, first + nk)          mark cells
+//   writes                       (destination, value) pairs for marks and directory entries
 
 struct Params {
     // World dims, and bricks along x and y.
@@ -28,7 +28,7 @@ struct Params {
     n_wat: u32,
     n_por: u32,
     n_mark: u32,
-    // `scatter`: where the mark words start. `whole_byte`: the first cell.
+    // `scatter`: where the mark cells start. `whole_byte`: the first cell.
     // `mark_bricks`: the first brick.
     first: u32,
     // `scatter`: where each lane's bytes start. `whole_byte`: a[0] is the byte lane's shift.
@@ -39,8 +39,8 @@ struct Params {
     // Words of one dirty set. `scatter` also ORs a record's brick into the second set (from
     // this word): the bricks a lane record touched, which the compose takes first.
     dirty_words: u32,
-    _p1: u32,
-    _p2: u32,
+    writes: u32,
+    n_writes: u32,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -87,8 +87,15 @@ fn write_byte(cell: u32, shift: u32, v: u32) {
 @compute @workgroup_size(256)
 fn scatter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = flat(gid, groups);
+    if (i < P.n_writes) {
+        let at = P.writes + i * 2u;
+        marks[list[at]] = list[at + 1u];
+    }
     let lanes = P.n_mat + P.n_wat + P.n_por;
-    if (i >= lanes + P.n_mark) {
+    if (i >= lanes) {
+        if (i - lanes < P.n_mark) {
+            set_dirty(list[P.first + i - lanes]);
+        }
         return;
     }
     let cell = list[i];
@@ -100,10 +107,8 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
         set_material(cell);
     } else if (i < P.n_mat + P.n_wat) {
         write_byte(cell, 8u, byte_at(P.a1, i - P.n_mat));
-    } else if (i < lanes) {
-        write_byte(cell, 16u, byte_at(P.a2, i - P.n_mat - P.n_wat));
     } else {
-        marks[cell] = list[P.first + i - lanes];
+        write_byte(cell, 16u, byte_at(P.a2, i - P.n_mat - P.n_wat));
     }
     set_dirty(cell);
 }

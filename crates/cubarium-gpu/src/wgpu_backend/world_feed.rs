@@ -1,11 +1,11 @@
 //! **RF-WORLD: the GPU-resident world** (render-feed plan, `design/render-feed-plan-2026-11-01.md`
 //! §1.1, §4.1, §4.6, §5.1).
 //!
-//! The presenter's world lives in two storage buffers of one u32 a cell, in texture order
+//! The presenter's world lives in two storage buffers. Cell ids are in texture order
 //! `(z·h + y)·w + x`:
 //! - the **terrain lane**: `material | water << 8 | pore << 16` ([`terrain_word`]), the sim's
 //!   `Material` code and the water and pore bytes;
-//! - the **mark lane**: the mark word (§2.6, §5.1), 0 where the cell has none.
+//! - the **mark lane**: a directory and 4³ pages of mark words (§2.6, §5.1), 0 where absent.
 //!
 //! The encoder's change lists ([`LaneLists`], [`MarkList`]) are [`WorldFeed::stage`]d on the
 //! CPU, then [`WorldFeed::record_apply`] writes them through the frame's [`Upload`] (its ring
@@ -29,13 +29,12 @@
 //! (`world_feed/sky.rs`, `shaders/sky_resident.wgsl`): a whole bake spread over frames into a
 //! back plane, then copied over the live one, and dig cones re-baked from the material
 //! records' [`SkyBoxes`]. Nothing comes back to the CPU.
-//!
-//! Nothing in the app calls this yet: RF-SWITCH wires it.
 #![forbid(unsafe_code)]
 
 pub(crate) mod compose;
 pub(crate) mod derive;
 pub(crate) mod life_bins;
+mod mark_pages;
 pub(crate) mod sky;
 
 pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
@@ -50,6 +49,7 @@ use anyhow::{Context, Result, ensure};
 use super::Gpu;
 use super::upload::Upload;
 use crate::voxel::{BRICK, PART_NONE, VoxelTexel, brick_dims};
+use mark_pages::MarkPages;
 
 pub(crate) const SOURCE: &str = include_str!("../../shaders/feed_scatter.wgsl");
 
@@ -140,7 +140,7 @@ impl FeedMaterial {
     }
 }
 
-/// One staged list set: its bytes as they go into the list buffer, and its scatter params.
+/// One scatter dispatch. Mark addresses are appended at record time, after any preceding clear.
 struct Batch {
     bytes: Vec<u8>,
     params: [u32; 16],
@@ -154,6 +154,7 @@ pub struct WorldFeed {
     materials: Vec<FeedMaterial>,
     terrain: wgpu::Buffer,
     marks: wgpu::Buffer,
+    mark_pages: MarkPages,
     /// Three sets of one bit a brick of [`BRICK`]³, in `brick_of` order, u32 words: every dirty
     /// brick, then (from word [`Self::dirty_words`]) the bricks a lane record touched, which
     /// the compose takes first, then (from word `2·dirty_words`) the bricks a material record
@@ -167,7 +168,7 @@ pub struct WorldFeed {
     scatter: wgpu::ComputePipeline,
     whole_byte: wgpu::ComputePipeline,
     mark_bricks: wgpu::ComputePipeline,
-    staged: Vec<Batch>,
+    staged: Vec<(Batch, MarkList)>,
     max_groups: u32,
     composer: compose::Composer,
     deriver: derive::Deriver,
@@ -207,7 +208,8 @@ impl WorldFeed {
         gpu.validated("the world feed", || {
             let copy_src = wgpu::BufferUsages::COPY_SRC;
             let terrain = storage(gpu, "feed terrain lane", lane, copy_src);
-            let marks = storage(gpu, "feed mark lane", lane, copy_src);
+            let mark_pages = MarkPages::new(dims);
+            let marks = storage(gpu, "feed mark lane", mark_pages.bytes(), copy_src);
             let dirty = storage(gpu, "feed dirty bricks", bricks.div_ceil(32) * 12, copy_src);
             let list = storage(gpu, "feed list", 64 * 1024, wgpu::BufferUsages::empty());
             let params = gpu.buffer(&wgpu::BufferDescriptor {
@@ -265,6 +267,7 @@ impl WorldFeed {
                 mark_bricks: pipeline("mark_bricks"),
                 terrain,
                 marks,
+                mark_pages,
                 dirty,
                 list,
                 params,
@@ -312,7 +315,8 @@ impl WorldFeed {
     pub fn terrain(&self) -> &wgpu::Buffer {
         &self.terrain
     }
-    /// The mark lane (the compose reads it).
+    /// The mark directory and pages (compose, scrub and plant occupancy). Bind the
+    /// current buffer after recording changes, since new pages can grow the lane.
     pub fn marks(&self) -> &wgpu::Buffer {
         &self.marks
     }
@@ -407,26 +411,24 @@ impl WorldFeed {
         if records == 0 {
             return Ok(());
         }
-        // Words: every cell, the mark words, then each lane's bytes from a word boundary.
-        let words = (records + nk) as u32;
-        let v0 = words;
+        // Terrain cells followed by each lane's bytes from a word boundary. The
+        // mark cells and their physical writes follow when the batch is recorded.
+        let v0 = (nm + nw + np) as u32;
         let v1 = v0 + nm.div_ceil(4) as u32;
         let v2 = v1 + nw.div_ceil(4) as u32;
         let end = v2 + np.div_ceil(4) as u32;
-        let mut bytes = Vec::with_capacity(end as usize * 4);
+        let mut bytes = Vec::with_capacity(end as usize * 4 + nk * 12);
         for l in lists {
             bytes.extend_from_slice(bytemuck::cast_slice(&l.cells));
         }
-        bytes.extend_from_slice(bytemuck::cast_slice(&marks.cells));
-        bytes.extend_from_slice(bytemuck::cast_slice(&marks.words));
         for l in lists {
             bytes.extend_from_slice(&l.vals);
             bytes.resize(bytes.len().next_multiple_of(4), 0);
         }
         debug_assert_eq!(bytes.len(), end as usize * 4);
         let mut params = self.base_params();
-        params[5..13].copy_from_slice(&[nm as u32, nw as u32, np as u32, nk as u32, words - nk as u32, v0, v1, v2]);
-        self.staged.push(Batch { bytes, params, records: records as u32 });
+        params[5..13].copy_from_slice(&[nm as u32, nw as u32, np as u32, nk as u32, end, v0, v1, v2]);
+        self.staged.push((Batch { bytes, params, records: records as u32 }, marks.clone()));
         self.columns.note(self.dims, &lanes.material.cells, &lanes.water.cells);
         let (w, h, _) = self.dims;
         let built = lanes.material.cells.iter().zip(&lanes.material.vals).filter(|(_, v)| **v != 0);
@@ -443,16 +445,39 @@ impl WorldFeed {
         (x, groups.div_ceil(x))
     }
 
-    /// The list buffer holds `bytes`, its bind group remade when it grows.
-    fn reserve_list(&mut self, gpu: &Gpu, bytes: u64) -> Result<()> {
-        if bytes <= self.list.size() {
+    /// Grow either scatter target before binding. Copy marks on this same encoder,
+    /// after the preceding batches. Compose and occupancy key their groups by buffer.
+    fn reserve_scatter(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, bytes: u64) -> Result<()> {
+        let mark_bytes = self.mark_pages.bytes();
+        if bytes <= self.list.size() && mark_bytes <= self.marks.size() {
             return Ok(());
         }
         let limits = gpu.device.limits();
-        let size = bytes.next_power_of_two().min(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
-        ensure!(bytes <= size, "a {bytes} B list is over this device's limits");
-        self.list = storage(gpu, "feed list", size, wgpu::BufferUsages::empty());
-        self.group = Self::bind(gpu, &self.layout, &self.params, &self.list, &self.terrain, &self.marks, &self.dirty);
+        let limit = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / 4 * 4;
+        ensure!(bytes <= limit, "a {bytes} B list is over this device's limits");
+        ensure!(mark_bytes <= limit, "a {mark_bytes} B mark lane is over this device's limits");
+        let ((list, marks, group), fault) = gpu.scoped(|| {
+            let list = if bytes > self.list.size() {
+                storage(gpu, "feed list", bytes.next_power_of_two().min(limit), wgpu::BufferUsages::empty())
+            } else {
+                self.list.clone()
+            };
+            let marks = if mark_bytes > self.marks.size() {
+                let size = self.mark_pages.grown_bytes().min(limit);
+                storage(gpu, "feed mark lane", size, wgpu::BufferUsages::COPY_SRC)
+            } else {
+                self.marks.clone()
+            };
+            let group = Self::bind(gpu, &self.layout, &self.params, &list, &self.terrain, &marks, &self.dirty);
+            (list, marks, group)
+        });
+        if let Some(error) = fault { anyhow::bail!("growing the world feed: {error}"); }
+        if marks != self.marks {
+            encoder.copy_buffer_to_buffer(&self.marks, 0, &marks, 0, self.marks.size());
+        }
+        self.list = list;
+        self.marks = marks;
+        self.group = group;
         Ok(())
     }
 
@@ -479,15 +504,39 @@ impl WorldFeed {
         Ok(())
     }
 
-    /// Write every staged batch through `upload` (its ring slot, or one-shot buffers past it)
-    /// and scatter it, in staging order, into `encoder`. The batches are taken: a frame that is
-    /// displaced before it runs loses them, and its caller stages its version again.
-    pub fn record_apply(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>) -> Result<()> {
-        let staged = std::mem::take(&mut self.staged);
-        for batch in &staged {
-            self.reserve_list(gpu, batch.bytes.len() as u64)?;
+    fn record_batch(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        upload: &mut Upload<'_>,
+        mut batch: Batch,
+        marks: impl Iterator<Item = (u32, u32)>,
+    ) -> Result<()> {
+        let start = batch.bytes.len();
+        let undo = self.mark_pages.writes(self.dims, marks, |address, word| {
+            batch.bytes.extend_from_slice(bytemuck::bytes_of(&[address, word]));
+        });
+        let writes = ((batch.bytes.len() - start) / 8) as u32;
+        batch.params[14] = (start / 4) as u32;
+        batch.params[15] = writes;
+        let recorded = (|| {
+            self.reserve_scatter(gpu, encoder, batch.bytes.len() as u64)?;
             upload.bytes(encoder, &self.list, 0, &batch.bytes)?;
-            self.dispatch(encoder, upload, &self.scatter, &batch.params, batch.records)?;
+            self.dispatch(encoder, upload, &self.scatter, &batch.params, batch.records.max(writes))
+        })();
+        if recorded.is_err() { self.mark_pages.rollback(undo); }
+        recorded
+    }
+
+    /// Write every staged batch through `upload` and scatter it in staging order.
+    /// Like the compose cursor, the page allocator advances on recording. Submit
+    /// recorded feed commands in order, including when the picture is withheld.
+    /// On error submit the recorded prefix, then re-stage the lists. A failed
+    /// dispatch rolls its page edits back and earlier writes are idempotent.
+    pub fn record_apply(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>) -> Result<()> {
+        for (mut batch, marks) in std::mem::take(&mut self.staged) {
+            batch.bytes.extend_from_slice(bytemuck::cast_slice(&marks.cells));
+            self.record_batch(gpu, encoder, upload, batch, marks.cells.into_iter().zip(marks.words))?;
         }
         Ok(())
     }
@@ -535,7 +584,14 @@ impl WorldFeed {
                     self.raise_top(first, words.len(), |k| words[k] & 0xff != 0);
                 }
                 WholeSlice::Marks { first, words } => {
-                    upload.bytes(encoder, &self.marks, u64::from(first) * 4, bytemuck::cast_slice(words))?;
+                    // Bound the temporary list even for a dense install. mark_cells
+                    // below handles the dirty bits, as for other whole slices.
+                    let mut cell = first;
+                    for chunk in words.chunks(64 * 1024) {
+                        let batch = Batch { bytes: Vec::new(), params: self.base_params(), records: 0 };
+                        self.record_batch(gpu, encoder, upload, batch, (cell..).zip(chunk.iter().copied()))?;
+                        cell += chunk.len() as u32;
+                    }
                 }
                 WholeSlice::Byte { lane, first, bytes } => {
                     if lane == Lane::Material {
@@ -543,7 +599,7 @@ impl WorldFeed {
                     }
                     let mut packed = bytes.to_vec();
                     packed.resize(bytes.len().next_multiple_of(4), 0);
-                    self.reserve_list(gpu, packed.len() as u64)?;
+                    self.reserve_scatter(gpu, encoder, packed.len() as u64)?;
                     upload.bytes(encoder, &self.list, 0, &packed)?;
                     let mut params = self.base_params();
                     params[5] = bytes.len() as u32;
@@ -574,8 +630,10 @@ impl WorldFeed {
     /// before its records scatter): the mark lane zeroed and every brick marked dirty, recorded
     /// into `encoder` before the staged batches it precedes ([`Self::record_apply`]).
     pub fn clear_marks(&mut self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>) -> Result<()> {
+        self.mark_cells(encoder, upload, 0, self.cells(), false)?;
         encoder.clear_buffer(&self.marks, 0, None);
-        self.mark_cells(encoder, upload, 0, self.cells(), false)
+        self.mark_pages.clear();
+        Ok(())
     }
 
     fn read_u32(&self, gpu: &Gpu, b: &wgpu::Buffer, words: u64) -> Result<Vec<u32>> {
@@ -606,7 +664,8 @@ impl WorldFeed {
     /// The mark lane, read back (tests and tools; it waits on the GPU).
     #[doc(hidden)]
     pub fn read_marks(&self, gpu: &Gpu) -> Result<Vec<u32>> {
-        self.read_u32(gpu, &self.marks, u64::from(self.cells()))
+        let words = self.read_u32(gpu, &self.marks, self.marks.size() / 4)?;
+        Ok(MarkPages::unpack(self.dims, &words))
     }
 
     /// The dirty-brick bits, read back (tests and tools; it waits on the GPU).
