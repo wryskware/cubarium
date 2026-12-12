@@ -263,20 +263,20 @@ impl Rng {
 const SLOTS: u32 = 16;
 
 /// The emitter lists of `f` as the next table reads them: job slots, edge page bricks, cells.
-fn lists(f: &LifeFeed) -> (Vec<u32>, Vec<[u32; 4]>, u64) {
+fn lists(f: &LifeFeed) -> (Vec<u32>, Vec<[u32; 2]>, u64) {
     let (jobs, edges, cells, _) = f.emit_index_lists();
     (jobs, edges, cells)
 }
 
 /// The edge list's bricks, each listed once with every 64-claimant chunk of its page in `f`
 /// (the chunks are `f`'s storage: a page's capacity follows its history).
-fn edge_bricks(f: &LifeFeed, edges: &[[u32; 4]], ctx: &str) -> Vec<u32> {
+fn edge_bricks(f: &LifeFeed, edges: &[[u32; 2]], ctx: &str) -> Vec<u32> {
     let mut bricks: Vec<u32> = edges.iter().map(|e| e[0]).collect();
     bricks.dedup();
     let mut want = Vec::new();
     for &b in &bricks {
         let cap = f.ranges.pages.get(&b).map_or(0, |p| p.range.capacity);
-        want.extend((0..cap).step_by(64).map(|k| [b, k, 0, 0]));
+        want.extend((0..cap).step_by(64).map(|k| [b, k]));
     }
     assert!(edges == want.as_slice(), "{ctx}: the edge list is not each brick once with its page's chunks: {edges:?}");
     bricks
