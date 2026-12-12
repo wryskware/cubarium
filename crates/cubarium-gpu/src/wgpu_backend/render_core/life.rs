@@ -56,12 +56,8 @@ const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
 const PLANT_FAR: &str = include_str!("../../../shaders/rcore_plant_far.wgsl");
 /// FINE-PLANTS-3: a grown plant's samples lit in the plant shade.
 const PLANT_FINE: &str = include_str!("../../../shaders/rcore_plant_fine.wgsl");
-/// FINE-PLANTS-3: the most plants handing over between coarse and fine one frame lists
-/// (`rcore_plant.wgsl`'s `plantHand`); past it the rest show whole (fine or coarse by share).
-/// NEAREST-COPY: three words each (its word, its fine copy's x and z).
-pub(super) const HAND_MAX: usize = (super::fine_sun::HAND_WORDS - 1) / 3;
-// `rcore_plant.wgsl`'s PLANT_HAND_AT and PLANT_HAND_WORDS.
-const _: () = assert!(super::fine_sun::HAND_AT == 16448 && super::fine_sun::HAND_WORDS == 4096);
+// `rcore_plant.wgsl`'s PLANT_HAND_AT and `rcore_plant_fine.wgsl`'s PF_MAX_ENTRIES.
+const _: () = assert!(super::fine_sun::HAND_AT == 16448 && super::fine::PLANT_ENTRIES == 16384);
 
 /// `rcore.wgsl` for a pass beside the core's: its camera in group 2, its outputs in group 3.
 pub(super) fn regrouped(plant_pass: bool) -> String {
@@ -2233,7 +2229,7 @@ impl Life {
             self.hw_images = None;
             self.fine_bound = Some(fine_bufs.clone());
         }
-        let handing: &[(u32, [f32; 2])] = fine_now.map_or(&[], |f| &f.handing[..f.handing.len().min(HAND_MAX)]);
+        let handing: &[(u32, [f32; 2])] = fine_now.map_or(&[], |f| &f.handing);
         let hand_end = ((super::fine_sun::HAND_AT + super::fine_sun::HAND_WORDS) * 4) as u64;
         if (!handing.is_empty() || self.hand_listed != 0) && self.extra.size() >= hand_end {
             // NEAREST-COPY: the count, the words, then each one's fine copy's x, then its z.
@@ -2242,6 +2238,7 @@ impl Life {
             words.extend(handing.iter().map(|h| h.0));
             words.extend(handing.iter().map(|h| h.1[0].to_bits()));
             words.extend(handing.iter().map(|h| h.1[1].to_bits()));
+            debug_assert!(words.len() <= super::fine_sun::HAND_WORDS);
             gpu.queue.write_buffer(&self.extra, (super::fine_sun::HAND_AT * 4) as u64, bytemuck::cast_slice(&words));
             self.hand_listed = handing.len() as u32;
         }

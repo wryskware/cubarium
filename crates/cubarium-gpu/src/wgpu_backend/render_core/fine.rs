@@ -370,6 +370,13 @@ pub(super) const PAL_ALIGN: u32 = 4;
 /// first; one past this many is not drawn into the plant layer.
 pub const PLANT_ENTRIES: u32 = 1 << 14;
 
+/// The coarse pass skips exactly the Bayer ranks whose centres fall in
+/// the fine levels' combined interval [0, alpha). Equality stays coarse.
+fn handover_word(slot: u32, alpha: f32) -> u32 {
+    let samples = (alpha * 16.0 - 0.5).ceil() as u32;
+    slot << 8 | samples
+}
+
 /// FINE-CAP: the entries one frame can draw: [`DEFAULT_MAX_ENTRIES`], or the environment's
 /// `CUBARIUM_FINE_ENTRIES` (read once a process) for comparing caps. The entries buffer, the
 /// fine figure slots and the sun's casting-plant words are all sized from it.
@@ -1015,7 +1022,7 @@ pub(super) struct FineFrame {
     /// plant shade reads their samples from (FINE-PLANTS-6: entries, faces and palette rows,
     /// [`entry_slots`]), and the plants handing
     /// over between coarse and fine this frame (`rcore_plant.wgsl`'s `plantHand`: each plant's
-    /// slot over 8 bits of its fine share, sorted; NEAREST-COPY: with its fine copy's anchor,
+    /// slot over a byte counting its fine Bayer samples, sorted; NEAREST-COPY: with its fine copy's anchor,
     /// x and z, the lap whose coarse cells take the share).
     plant_pipeline: wgpu::RenderPipeline,
     pub(super) arena: wgpu::Buffer,
@@ -3382,7 +3389,7 @@ impl FinePass {
                     stats.fading += u32::from(second.is_some());
                     local = record_pick(&mut self.picks, &mut figs, pick, None) as i32;
                     if alpha > 0.0 && alpha < 1.0 && let Some(slot) = plant && slot < (1 << 24) {
-                        handing.push((slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32, [at[0], at[2]]));
+                        handing.push((handover_word(slot, alpha), [at[0], at[2]]));
                     }
                     // One anchor and distance for both levels. B takes the
                     // first part of the fine share, coarse fills the rest.
@@ -4305,6 +4312,19 @@ mod tests {
             (1, Some(1), 33.5, 1, None, 1),
             (0, Some(0), 0.5, 0, Some((1, 0.5)), 1),
         ]);
+    }
+
+    #[test]
+    fn plant_handover_keeps_every_bayer_boundary_complementary() {
+        let slot = (1 << 19) - 1;
+        for rank in 0..16 {
+            let centre = (rank as f32 + 0.5) / 16.0;
+            for alpha in [centre.next_down(), centre, centre.next_up()] {
+                let word = handover_word(slot, alpha);
+                assert_eq!(word >> 8, slot);
+                assert_eq!(word & 255, rank + u32::from(centre < alpha), "alpha {alpha}");
+            }
+        }
     }
 
     #[test]
