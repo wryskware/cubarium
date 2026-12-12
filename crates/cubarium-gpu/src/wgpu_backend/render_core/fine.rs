@@ -335,6 +335,9 @@ pub(super) const DEFAULT_MAX_ENTRIES: usize = 65536;
 /// FINE-CAP: the most entries the cap may be raised to (64 MiB of entries; FINE-PLANTS' entries
 /// are [`ENTRY_BYTES`] each, so the entries' binding stays under the device's 128 MiB).
 const MAX_ENTRIES_LIMIT: usize = ((64 << 20) / ENTRY_BYTES) as usize;
+// lifeFigSample stores the low 7 bits of the zero-based slot plus one in R8Uint.
+// The upper 11 bits are exact integers in the otherwise unused RGBA16F alpha.
+const _: () = assert!(crate::figures::MAX_FIGS + MAX_ENTRIES_LIMIT <= 1 << 18);
 /// FINE-PLANTS-6: **one arena holds the frame's entries, the models' faces and their palette
 /// rows**, in slots of 8 bytes (a face's): the first [`entry_slots`] the entries
 /// ([`max_entries`] of them, written each frame), then the models' faces and palette rows
@@ -2157,7 +2160,7 @@ impl FinePipelines {
                 32,
                 (&module, "rcFineVert", &constants),
                 (&module, "rcFineFrag", &constants),
-                &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
+                &life::figure_targets(),
                 true,
                 life::FIG_SAMPLES,
             );

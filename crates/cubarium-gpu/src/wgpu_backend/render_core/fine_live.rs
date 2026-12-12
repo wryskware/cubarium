@@ -652,7 +652,6 @@ impl LivePipelines {
     /// Compile the arm for worlds of `world_layout` drawn with `params`' effects. Blocks for as
     /// long as the driver takes: off the frame path.
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Result<LivePipelines> {
-        use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
         let compute = LiveComputePipes::build(gpu)?;
         let spec_bits = super::CorePipelines::spec_of(params);
@@ -675,7 +674,7 @@ impl LivePipelines {
                 32,
                 (&module, "rcLiveVert", &constants),
                 (&module, "rcLiveFrag", &constants),
-                &[life::plain(F::Rgba16Float), life::plain(F::R32Uint), life::plain(F::Rgba16Float)],
+                &life::figure_targets(),
                 true,
                 life::FIG_SAMPLES,
             ))

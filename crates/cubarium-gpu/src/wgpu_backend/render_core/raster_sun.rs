@@ -463,7 +463,6 @@ impl Receivers {
         r: &VoxelRenderer,
         life: &Life,
     ) -> Result<Self> {
-        use wgpu::TextureFormat as F;
         let images = layout(
             gpu,
             "animal terrain ray",
@@ -509,11 +508,7 @@ impl Receivers {
                     32,
                     (&module, vs, &cs),
                     (&module, fs, &cs),
-                    &[
-                        plain(F::Rgba16Float),
-                        plain(F::R32Uint),
-                        plain(F::Rgba16Float),
-                    ],
+                    &figure_targets(),
                     true,
                     FIG_SAMPLES,
                 ))
