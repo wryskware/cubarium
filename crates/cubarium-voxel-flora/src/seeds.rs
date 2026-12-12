@@ -658,22 +658,39 @@ fn ground_read(g: &Ground) -> [u64; 3] {
 struct PendingBirths {
     born: Vec<Stand>,
     gone: Vec<usize>,
-    shade: Option<i64>,
+    footprints: Vec<(Site, i64)>,
 }
 
 impl PendingBirths {
+    fn push(&mut self, config: &FloraConfig, stands: &[Stand], voxel_m: f64, birth: Stand) {
+        // The canopy gate tests the distance between integer column centres
+        // against each foliage disc's radius. The disc's bounding square therefore
+        // reaches floor(radius) columns. Include the old layers at this site too:
+        // a wide cover can die or swap places with a much narrower recruit.
+        let old = &stands[crate::on_site(stands, birth.site)];
+        let reach = old.iter().chain([&birth])
+            .flat_map(|s| crate::layer_iter(config, s, voxel_m))
+            .filter(|layer| layer.kind.bears_foliage())
+            .map(|layer| layer.radius_v.floor() as i64)
+            .max()
+            .unwrap_or(0);
+        self.footprints.push((birth.site, reach));
+        self.born.push(birth);
+    }
+
     /// Publish before a later slot can see any changed face. Occupancy reads only the
     /// face itself. The only other stand read is the canopy gate, through the wrapped
     /// window of `canopy_light_with`. Sky, substrate, ageing and vines read no stands.
-    fn visible_to(&mut self, flora: &Flora, view: &VoxelView<'_>, due: &[usize]) -> bool {
-        let reach = *self.shade.get_or_insert_with(|| crate::step::shade_reach(&flora.config, view.config.voxel_m));
+    fn visible_to(&self, flora: &Flora, view: &VoxelView<'_>, due: &[usize]) -> bool {
         due.iter().any(|&gi| {
             let g = &flora.ground[gi];
             let canopy = g.seeds.iter().any(|seed| {
                 let sc = flora.config.species(seed.species);
                 sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0
             });
-            self.born.iter().any(|b| b.site == g.site || (canopy && columns_within(view.config, b.site, g.site, reach)))
+            self.footprints.iter().any(|&(site, reach)| {
+                site == g.site || (canopy && columns_within(view.config, site, g.site, reach))
+            })
         })
     }
 
@@ -707,7 +724,7 @@ impl PendingBirths {
             cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::removed(edits, stands, gone) });
             gone.clear();
         }
-        let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
+        let sites: Vec<Site> = self.footprints.drain(..).map(|(site, _)| site).collect();
         let at = cubarium_voxel::voxel_spot!(if born.len() == 1 { "germ.single" } else { "germ.merge" }, {
             crate::step::insert_sorted_at(config, stands, born)
         });
@@ -1147,7 +1164,7 @@ fn germinate(
             // The seed spent is the site's bank, which no verdict reads; noted all the same.
             a.ground_moved(b.site);
         }
-        pending.born.push(b);
+        pending.push(config, stands, view.config.voxel_m, b);
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
@@ -3198,6 +3215,65 @@ mod tests {
             .view()
             .ground_at(site)
             .map_or(0.0, |g| g.seed_organic(species) / package)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn the_next_draw_sees_a_changed_crown_at_its_edge_and_batches_just_outside() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, TURF, face, floor, knobs, land, plant, stand};
+        let world = floor(8, 4);
+        let (source, receiver) = (face(0, 1), face(6, 1)); // Two columns across the seam.
+        let tree = Species::Umbrellafrond;
+        for (radius, edge) in [(2.0, true), (1.75, false)] {
+            let mut c = knobs(&world);
+            c.light_extinction_k = 1e6;
+            // A much wider species exists but never grows here.
+            c.species_mut(Species::Vaulttree).crown_radius_m = [2.0; 2];
+            let cover = c.species_mut(tree);
+            cover.ground_cover = true;
+            cover.falls = false;
+            cover.crown_height_m = [1.0; 2];
+            cover.crown_radius_m = [4.0 * world.config().voxel_m; 2];
+            for stage in &mut cover.profile {
+                stage.height_m_max = None;
+                for layer in &mut stage.layers {
+                    layer.radius = radius / 4.0;
+                }
+            }
+            let turf = c.species_mut(TURF);
+            turf.crown_radius_m = [0.0; 2];
+            turf.overtop_per_check = 1.0;
+            turf.overtop_covers = vec![tree];
+            let flower = c.species_mut(FLOWER);
+            flower.establish_light_margin = 1e-12;
+            flower.wilt_water = 0.0;
+            flower.full_water = 0.0;
+            for removing in [false, true] {
+                let mut f = Flora::new(c.clone());
+                if removing {
+                    plant(&mut f, &world, source, tree);
+                }
+                let winner = if removing { TURF } else { tree };
+                land(&mut f, source, winner, 1.0);
+                land(&mut f, receiver, FLOWER, 1.0);
+                // Schedule the two draws explicitly, independent of the site's phase hash.
+                f.bank_wheel = vec![Default::default(), Default::default()];
+                f.bank_wheel[1].push(source);
+                f.bank_wheel[0].push(receiver);
+                f.tick = 2;
+                let mut pending = PendingBirths::default();
+                for tick in 1..=2 {
+                    seed_bank_at_with(&mut f, &world, tick, false, &Active::all(), None, None, &mut pending);
+                }
+                // Only an edge read needs the first birth published before the second draw.
+                assert_eq!(stand(&f, source, winner), edge, "radius {radius}, removing {removing}");
+                pending.publish(&mut f, None);
+                assert!(stand(&f, source, winner));
+                assert_eq!(stand(&f, source, tree), !removing);
+                assert_eq!(stand(&f, receiver, FLOWER), removing || !edge);
+                assert_conserved(&f, "crown edge");
+            }
+        }
     }
 
     #[cfg(feature = "parallel")]
