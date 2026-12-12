@@ -516,6 +516,7 @@ fn fine_list_follows_replaced_runs_and_keeps_the_rest_in_stand_order() {
     sparse.encode_since(&world.view(), first, fauna.view(), 0., None);
     full.encode_since(&world.view(), first, fauna.view(), 0., None);
     assert_eq!(sparse.fine_bloomcrowns(), [s[0].id, s[1].id, s[3].id, s[7].id, s[8].id]);
+    assert_eq!(sparse.published_plants(), full.published_plants());
     let edit = Splices::removing(7, &[0])
         .then(&Splices::inserting(8, &[3, 5]))
         .then(&Splices::rereading(8, [1..3, 7..8]));
