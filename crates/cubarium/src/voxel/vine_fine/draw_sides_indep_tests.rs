@@ -98,6 +98,66 @@ fn picture(p: &Presenter) -> Vec<(CopyId, [i32; 3], u8, [usize; 2], u32)> {
     drawn(p).into_iter().map(|(id, d)| (id, d.origin, d.sides, d.layers.each_ref().map(|l| l.as_ref().map_or(0, |f| Arc::as_ptr(f) as usize)), d.weight_b.to_bits())).collect()
 }
 
+/// A world swap retires a visible mesh and a partly uploaded neighbour. The scan
+/// produces the removals, so they must survive the join even with nothing to admit.
+#[test]
+fn a_joined_world_swap_releases_both_drawn_and_staged_vines() {
+    let config = Config { width: 128, height: 16, depth: 32, topology: Topology::Ring, ..Default::default() };
+    let (left, right) = ([7, 0, 1], [8, 0, 1]);
+    let mut old = empty_source(config.clone());
+    old.set_brick(left, Some(1));
+    old.set_brick(right, Some(1));
+    let mut new = empty_source(config);
+    new.set_brick(left, Some(1)); // Same coordinates and revision, different world.
+    let (old, new) = (Arc::new(old), Arc::new(new));
+    let (drawn, staged, replacement) = (mesh(0), mesh(0), mesh(0));
+    let size = (320, 180);
+    let view = |yaw| eye_view([64., 4., 0.], yaw, 0., 32., size);
+    let look = LodLook { target_px: 1e-3, fade_s: 0., ..Default::default() };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let caller = std::thread::current().id();
+    let frame = |p: &mut Presenter, source: &Arc<Source>, view: CoreView, now| {
+        let mut scan = None;
+        pool.in_place_scope(|scope| {
+            scope.spawn(|_| {
+                scan = Some(p.scan(source, &view, size, look, now, (1000, 10000)));
+            });
+        });
+        let mut uploads = Vec::new();
+        let picked = p.finish(scan.unwrap(), |faces, budget| {
+            assert_eq!(std::thread::current().id(), caller);
+            uploads.push(faces.clone());
+            let done = !Arc::ptr_eq(faces, &staged);
+            let bytes = if done { faces.len() * 8 } else { 8 };
+            assert!(bytes <= budget);
+            (done, bytes)
+        });
+        (picked, uploads)
+    };
+    let mut p = Presenter::default();
+    stock(&mut p, &[((left, 1, 0), drawn.clone()), ((right, 1, 0), staged.clone())]);
+    let (first, uploads) = frame(&mut p, &old, view(0.), 0.);
+    assert_eq!(uploads.len(), 2);
+    assert!(matches!(&first.changes[..], [CopyChange::Set(d)] if d.origin == [56, 0, 8]));
+    assert!(first.released.is_empty());
+
+    // Look out of the ring's front wall during the swap. No new bake is needed.
+    let (swap, uploads) = frame(&mut p, &new, view(180.), 1.);
+    assert!(uploads.is_empty());
+    assert!(matches!(&swap.changes[..], [CopyChange::Gone([56, 0, 8])]));
+    assert_eq!(swap.released.len(), 2);
+    for old_mesh in [&drawn, &staged] {
+        assert!(swap.released.iter().any(|f| Arc::ptr_eq(f, old_mesh)));
+    }
+
+    stock(&mut p, &[((left, 1, 0), replacement.clone())]);
+    let (back, uploads) = frame(&mut p, &new, view(0.), 2.);
+    assert!(matches!(&uploads[..], [f] if Arc::ptr_eq(f, &replacement)));
+    assert!(matches!(&back.changes[..], [CopyChange::Set(d)] if d.origin == [56, 0, 8]
+        && d.layers[0].as_ref().is_some_and(|f| Arc::ptr_eq(f, &replacement))));
+    assert!(back.released.is_empty());
+}
+
 /// A torus 32 round seen over several laps: every copy is drawn at its own lap's place with
 /// every side the eye can see there; copies of one brick on different laps draw different
 /// sides; the count the cap takes is the quads submitted, fewer than the copies' whole meshes;
