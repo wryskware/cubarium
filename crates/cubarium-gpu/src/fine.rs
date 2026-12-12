@@ -57,17 +57,26 @@ pub const VOXEL_MASK: u32 = (1 << FACE_SHIFT) - 1;
 pub const MAX_COLOURS: usize = 4096;
 pub const MAX_BONES: u8 = 64;
 
-/// The largest weight among `(key, weight)` pairs summed by key; the smallest key on a tie.
-fn heaviest<K: Copy + Ord>(pairs: &[(K, f32)]) -> Option<K> {
-    let mut sums: Vec<(K, f32)> = Vec::with_capacity(pairs.len());
-    for &(k, w) in pairs {
-        match sums.iter_mut().find(|(s, _)| *s == k) {
-            Some(e) => e.1 += w,
-            None => sums.push((k, w)),
+/// Sum one to eight positive child weights by key in the front of the same buffer.
+/// The largest total wins, with the smallest key on a tie.
+fn heaviest<K: Copy + Ord>(pairs: &mut [(K, f32)]) -> K {
+    let mut distinct = 1;
+    for i in 1..pairs.len() {
+        let (key, weight) = pairs[i];
+        if let Some(pair) = pairs[..distinct].iter_mut().find(|p| p.0 == key) {
+            pair.1 += weight;
+        } else {
+            pairs[distinct] = (key, weight);
+            distinct += 1;
         }
     }
-    sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    sums.first().map(|e| e.0)
+    let mut best = pairs[0];
+    for &(key, weight) in &pairs[1..distinct] {
+        if weight > best.1 || (weight == best.1 && key < best.0) {
+            best = (key, weight);
+        }
+    }
+    best.0
 }
 
 impl Grid {
@@ -198,31 +207,54 @@ impl Grid {
             return self.clone();
         }
         let lo = self.min.map(|v| v.div_euclid(2));
-        let hi = [0, 1, 2].map(|a| (self.min[a] + self.dims[a] as i32 - 1).div_euclid(2));
-        let dims = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as u32);
+        // An odd minimum cuts the first pair down to one child, even below zero.
+        let skip = self.min.map(|v| v.rem_euclid(2) as usize);
+        let size = self.dims.map(|d| d as usize);
+        let dims = [0, 1, 2].map(|a| (size[a] + skip[a]).div_ceil(2) as u32);
+        let children = |a: usize, parent: usize| {
+            let first = parent * 2;
+            first.saturating_sub(skip[a])..(first + 2 - skip[a]).min(size[a])
+        };
         let n = dims.iter().map(|&d| d as usize).product();
         let mut out = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
-        let mut colours = Vec::with_capacity(8);
-        let mut bones = Vec::with_capacity(8);
-        for j in 0..n {
-            let c = out.at(j);
-            colours.clear();
-            bones.clear();
-            let mut sum = 0.0f32;
-            for k in 0..8 {
-                let p = [2 * c[0] + (k & 1), 2 * c[1] + ((k >> 1) & 1), 2 * c[2] + ((k >> 2) & 1)];
-                if let Some(i) = self.index(p) {
-                    let w = self.cover[i];
-                    if w > 0.0 {
-                        sum += w;
-                        colours.push((self.colour[i], w));
-                        bones.push((self.bone[i], w));
+        let mut colours = [(0, 0.0); 8];
+        let mut bones = [(0, 0.0); 8];
+        let mut j = 0;
+        for z in 0..dims[2] as usize {
+            for y in 0..dims[1] as usize {
+                // A whole output row shares the same four (or fewer) source rows.
+                // Visit children x fastest, then y, then z to keep the sum order.
+                let mut rows = [0; 4];
+                let mut row_count = 0;
+                for cz in children(2, z) {
+                    for cy in children(1, y) {
+                        rows[row_count] = size[0] * (cy + size[1] * cz);
+                        row_count += 1;
                     }
                 }
+                for x in 0..dims[0] as usize {
+                    let xs = children(0, x);
+                    let mut count = 0;
+                    let mut sum = 0.0;
+                    for &row in &rows[..row_count] {
+                        for i in row + xs.start..row + xs.end {
+                            let w = self.cover[i];
+                            if w > 0.0 {
+                                sum += w;
+                                colours[count] = (self.colour[i], w);
+                                bones[count] = (self.bone[i], w);
+                                count += 1;
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        out.cover[j] = sum / 8.0;
+                        out.colour[j] = heaviest(&mut colours[..count]);
+                        out.bone[j] = heaviest(&mut bones[..count]);
+                    }
+                    j += 1;
+                }
             }
-            out.cover[j] = sum / 8.0;
-            out.colour[j] = heaviest(&colours).unwrap_or(0);
-            out.bone[j] = heaviest(&bones).unwrap_or(0);
         }
         out
     }
@@ -272,20 +304,18 @@ impl Grid {
                 return Err(format!("colour {} or bone {} is past a face word", self.colour[i], self.bone[i]));
             }
             let p = self.at(i);
+            let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
             for f in 0..6 {
                 let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
-                let open = match self.index(q) {
-                    Some(j) if drawn[j] => keep(i, j),
-                    _ => true,
+                let crease = match self.index(q) {
+                    Some(j) if drawn[j] && !keep(i, j) => continue,
+                    // Outside the box the whole open plane is empty.
+                    None => 0,
+                    Some(_) => EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
+                        let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
+                        m | (u32::from(set(r)) << bit)
+                    }),
                 };
-                if !open {
-                    continue;
-                }
-                let crease = EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
-                    let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
-                    m | (u32::from(set(r)) << bit)
-                });
-                let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
                 out.push([
                     pack_voxel(local, f as u32),
                     u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
@@ -632,6 +662,12 @@ impl Model {
     /// The chain from the finest level: `spec.levels` levels, each [`Grid::downsample`] of the
     /// last, each drawn by `spec.fill`.
     pub fn build(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<Model, String> {
+        Self::build_with_last_grid(spec, finest, palette).map(|(model, _)| model)
+    }
+
+    /// Build as in [`Self::build`], keeping the last grid's unthresholded coverage so a
+    /// caller can continue the chain with a different fill without widening the bounds.
+    pub fn build_with_last_grid(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<(Model, Grid), String> {
         let fill_ok = match spec.fill {
             Fill::Cover(t) => t > 0.0 && t <= 1.0,
             Fill::Ball => true,
@@ -643,13 +679,11 @@ impl Model {
             return Err(format!("{}: {} colours", spec.name, palette.len()));
         }
         let mut levels = Vec::with_capacity(spec.levels);
-        let mut grid = finest.clone();
+        let mut coarse = None;
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut top = 0.0f32;
         for k in 0..spec.levels {
-            if k > 0 {
-                grid = grid.downsample();
-            }
+            let grid = coarse.as_ref().unwrap_or(&finest);
             let size = spec.finest * (1u32 << k) as f32;
             let origin = [0, 1, 2].map(|a| spec.anchor[a] + grid.min[a] as f32 * size);
             let drawn = match spec.fill {
@@ -667,10 +701,14 @@ impl Model {
             let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
             level.sort_by_direction();
             levels.push(level);
+            if k + 1 < spec.levels {
+                coarse = Some(grid.downsample());
+            }
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-        Ok(Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top })
+        let model = Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top };
+        Ok((model, coarse.unwrap_or(finest)))
     }
 
     /// The device bytes of its faces, every level.
@@ -1050,6 +1088,52 @@ mod tests {
         let c = Grid::from_cells(cells).downsample();
         let i = c.index([0, 0, 0]).unwrap();
         assert_eq!((c.colour[i], c.bone[i]), (7, 3));
+    }
+
+    #[test]
+    fn downsample_clips_each_pair_to_the_box_and_leaves_holes_empty() {
+        let empty = Grid::from_cells([]);
+        assert_eq!(empty.downsample(), empty);
+        // Each axis starts on the second child. The first parent has just
+        // one child, the last has all eight. Leave the fourth parent empty.
+        let mut cells = cube(3, [-1, -3, 1]);
+        cells.retain(|&([x, y, z], _, _)| x < 0 || y < -2 || z > 1);
+        let c = Grid::from_cells(cells.into_iter().map(|(p, _, _)| (p, 7, 3))).downsample();
+        assert_eq!(c.min, [-1, -2, 0]);
+        assert_eq!(c.dims, [2; 3]);
+        assert_eq!(c.cover, [1., 2., 2., 0., 2., 4., 4., 8.].map(|v| v / 8.));
+        assert_eq!(c.colour, [7, 7, 7, 0, 7, 7, 7, 7]);
+        assert_eq!(c.bone, [3, 3, 3, 0, 3, 3, 3, 3]);
+    }
+
+    #[test]
+    fn downsample_breaks_weighted_ties_for_colour_and_bone_independently() {
+        // Colours 7 and 8 tie at 3/4 despite 8 having more children.
+        // Bones 5 and 6 also tie at 3/4. No one child has the winning pair.
+        let mut g = Grid {
+            min: [0; 3], dims: [2; 3],
+            cover: vec![0.5, 0.25, 0.25, 0.5, 0.25, 0.25, 0., 0.],
+            colour: vec![9, 8, 8, 7, 7, 8, 0, 0],
+            bone: vec![5, 5, 6, 6, 3, 3, 0, 0],
+        };
+        let c = g.downsample();
+        assert_eq!(c.cover, [0.25]);
+        assert_eq!((c.colour[0], c.bone[0]), (7, 5));
+
+        // All eight keys fit, including a zero key arriving last.
+        g.cover.fill(1.);
+        g.colour = (0..8).rev().collect();
+        g.bone = (0..8).collect();
+        let c = g.downsample();
+        assert_eq!((c.colour[0], c.bone[0]), (0, 0));
+    }
+
+    #[test]
+    fn boundary_faces_have_no_crease_even_on_a_solid_box() {
+        let g = Grid::from_cells(cube(3, [-1; 3]));
+        let faces = g.faces(0.5, false).unwrap();
+        assert_eq!(faces.len(), 6 * 9);
+        assert!(faces.iter().all(|face| face[1] >> 18 == 0));
     }
 
     #[test]
@@ -1691,5 +1775,60 @@ mod tests {
         let mut m = l.clone();
         m.merge_quads(16, g.min, key);
         println!("merge_cost: {} faces, {} quads; best of 5: map {map:.1} ms, plane {plane:.1} ms", l.faces.len(), m.quads.len());
+    }
+}
+
+#[cfg(test)]
+mod coarse_tests {
+    use super::*;
+
+    #[test]
+    fn cropped_rows_carry_fractional_votes_across_two_levels() {
+        // The six occupied children under (-1, -1, -1) at the second level
+        // hold 1, 2, 1, 4, 2, 1 finest cells. The far corner stands alone.
+        let half = Grid::from_cells([
+            ([-3, -3, -3], 9, 8),
+            ([-2, -3, -3], 9, 7), ([-1, -3, -3], 9, 7),
+            ([-3, -2, -3], 9, 3),
+            ([-2, -2, -3], 8, 8), ([-1, -2, -3], 8, 8),
+            ([-2, -1, -3], 8, 8), ([-1, -1, -3], 8, 8),
+            ([-3, -3, -2], 2, 7), ([-3, -3, -1], 2, 7),
+            ([-2, -3, -2], 2, 7),
+            ([0, 2, 1], 6, 4),
+        ]).downsample();
+        assert_eq!((half.min, half.dims), ([-2; 3], [3, 4, 3]));
+
+        // Colours 8 and 9 each cover four cells, bones 7 and 8 each cover
+        // five. Neither counting children nor copying the largest works.
+        let quarter = half.downsample();
+        assert_eq!((quarter.min, quarter.dims), ([-1; 3], [2; 3]));
+        assert_eq!(quarter.cover, [11., 0., 0., 0., 0., 0., 0., 1.].map(|n| n / 64.));
+        assert_eq!(quarter.colour, [8, 0, 0, 0, 0, 0, 0, 6]);
+        assert_eq!(quarter.bone, [7, 0, 0, 0, 0, 0, 0, 4]);
+    }
+
+    #[test]
+    fn a_kept_joint_at_a_box_corner_still_has_interior_creases() {
+        let grid = Grid::from_cells([
+            ([-1, 0, 0], 1, 0), ([0, 0, 0], 2, 0),
+            ([0, 0, 1], 2, 0), ([0, 1, 1], 2, 0), ([0, 1, 0], 2, 0),
+        ]);
+        let mut drawn = grid.mask(0.5);
+        drawn[grid.index([0, 1, 0]).unwrap()] = false;
+        let (faces, slots) = grid.faces_keeping(&drawn, |i, j| (i, j) == (0, 1)).unwrap();
+        // Four cells, three shared sides, one side of the joint kept.
+        assert_eq!(faces.len(), 4 * 6 - 3 * 2 + 1);
+        assert_eq!(slots.len(), faces.len());
+        let mut corner = Vec::new();
+        for (face, slot) in faces.iter().zip(slots) {
+            if slot == 0 {
+                assert_eq!(word_voxel(face[0]), [0; 3]);
+                corner.push((word_face(face[0]), face[1] >> 18));
+            }
+        }
+        // On +X only +U and +U+V are drawn. The +V cell is masked.
+        // +Y sees one diagonal, +Z sees -U and -U+V. Negative faces look out.
+        corner.sort_unstable();
+        assert_eq!(corner, [(0, 0), (1, 0x82), (2, 0), (3, 0x80), (4, 0), (5, 0x41)]);
     }
 }

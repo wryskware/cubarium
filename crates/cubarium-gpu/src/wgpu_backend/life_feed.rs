@@ -2224,6 +2224,102 @@ pub(crate) struct ShadowChanges {
 
 pub(crate) type ShadowJournal = std::sync::Arc<std::sync::OnceLock<std::sync::Mutex<ShadowChanges>>>;
 
+/// One row per fading brick, held across frames. Only gathering a new publication
+/// uses the index. All these pages queue at the same stamp, in any order.
+#[derive(Default)]
+pub(crate) struct ShadowFades {
+    by_brick: Vec<u32>,
+    pages: Vec<(u32, f32)>,
+}
+
+impl ShadowFades {
+    pub(crate) fn clear(&mut self) {
+        self.pages.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
+    fn begin(&mut self, bricks: u32) {
+        self.clear();
+        if self.by_brick.len() != bricks as usize {
+            self.by_brick = vec![u32::MAX; bricks as usize];
+        }
+    }
+
+    fn add(&mut self, id: u32, end: f32) {
+        // An old index can point into a different publication or a compacted list.
+        // Check the row's ID too, so clearing the list never has to clear the grid.
+        let index = &mut self.by_brick[id as usize];
+        if let Some((brick, until)) = self.pages.get_mut(*index as usize)
+            && *brick == id
+        {
+            *until = until.max(end);
+        } else {
+            *index = self.pages.len() as u32;
+            self.pages.push((id, end));
+        }
+    }
+
+    /// Queue once more on the step that lands the last change in a brick.
+    pub(crate) fn step(&mut self, clock: f32, mut queue: impl FnMut(u32)) {
+        self.pages.retain(|&(id, end)| {
+            queue(id);
+            end > clock
+        });
+    }
+}
+
+#[cfg(test)]
+mod shadow_fades_tests {
+    use super::ShadowFades;
+
+    fn queued(fades: &mut ShadowFades, clock: f32) -> Vec<u32> {
+        let mut pages = Vec::new();
+        fades.step(clock, |id| pages.push(id));
+        pages.sort_unstable();
+        pages
+    }
+
+    #[test]
+    fn overlapping_halos_queue_once_through_the_last_end_including_zero() {
+        let mut fades = ShadowFades::default();
+        fades.begin(8);
+        for (halo, end) in [([0, 3], -1.), ([3, 7], 0.), ([7, 3], -2.)] {
+            for id in halo { fades.add(id, end); }
+        }
+        assert_eq!(queued(&mut fades, -1.), [0, 3, 7]);
+        assert_eq!(queued(&mut fades, -0.5), [3, 7]);
+        assert_eq!(queued(&mut fades, 0.), [3, 7]);
+        assert!(fades.is_empty());
+    }
+
+    #[test]
+    fn new_publications_replace_expired_reordered_and_restarted_fades() {
+        let mut fades = ShadowFades::default();
+        fades.begin(8);
+        fades.add(3, 1.);
+        fades.add(6, 10.);
+        assert_eq!(queued(&mut fades, 2.), [3, 6]);
+
+        // Brick 3's old index now points at 6. Brick 6's new fade ends earlier.
+        fades.begin(8);
+        fades.add(6, 3.);
+        fades.add(3, 4.);
+        assert_eq!(queued(&mut fades, 3.), [3, 6]);
+        assert_eq!(queued(&mut fades, 3.5), [3]);
+        fades.clear();
+        assert!(queued(&mut fades, 3.5).is_empty());
+
+        fades.begin(1);
+        fades.add(0, 1.);
+        fades.begin(23);
+        fades.add(22, 0.);
+        assert_eq!(queued(&mut fades, 0.), [22]);
+    }
+}
+
 impl LifeFeed {
     pub(crate) fn shadow_inputs(&self) -> (&ShadowJournal, u64, &wgpu::Buffer) {
         (&self.shadow_changes, self.revision, &self.instances)
@@ -2267,15 +2363,19 @@ impl LifeFeed {
     }
 
     /// Only active transition footprints can change cached coverage between publications.
-    pub(crate) fn shadow_fades(&self, excluded: u32, out: &mut rustc_hash::FxHashMap<u32, f32>) {
+    pub(crate) fn shadow_fades(&self, excluded: u32, out: &mut ShadowFades) {
+        if self.changing.is_empty() {
+            out.clear();
+            return;
+        }
+        out.begin(self.bricks());
         for (&slot, &t0) in &self.changing {
-            let rec = self.record(slot);
-            let species = (rec.bits >> SPECIES_SHIFT) & 255;
-            if species < 32 && excluded & (1<<species) != 0 { continue; }
-            let end = t0+self.timing.fade_s;
-            self.ranges.each_halo(slot,|id| {
-                out.entry(id).and_modify(|t: &mut f32| *t=t.max(end)).or_insert(end);
-            });
+            if excluded != 0 {
+                let species = (self.record(slot).bits >> SPECIES_SHIFT) & 255;
+                if species < 32 && excluded & (1 << species) != 0 { continue; }
+            }
+            let end = t0 + self.timing.fade_s;
+            self.ranges.each_halo(slot, |id| out.add(id, end));
         }
     }
 

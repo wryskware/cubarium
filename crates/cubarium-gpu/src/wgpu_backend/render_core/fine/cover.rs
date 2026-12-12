@@ -14,9 +14,10 @@ use rustc_hash::FxHashMap;
 use super::super::CoreView;
 use super::super::camera::transform;
 use super::super::layer_b::Need;
+use super::super::vine_bounds::ProjectedBox;
 use super::{
     ideal_level, px_from_clip, skin_spheres, Cands, FineInstance, FinePick, FinePlace, MeadowGrid, Model,
-    InstanceHistory, ModelGpu, ModelSwap, CULL_MARGIN,
+    InstanceHistory, ModelSwap, CULL_MARGIN,
 };
 
 /// Draw-order positions a run of the walk takes (one helper's share at a time).
@@ -59,6 +60,31 @@ impl CoverRow {
     }
 }
 
+/// A layered patch draws several grids together. Its bone bytes encode blade
+/// heights, never joints. Bound the nonempty grids, including the coarse ones
+/// whose caps can extend past the finest grid. Use the lap cull's margin for
+/// wind, cap widening and the retreat of the blades toward their roots.
+pub(super) fn project_patch(view: &CoreView, model: &Model) -> ProjectedBox {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for level in &model.levels {
+        if level.faces.is_empty() { continue; }
+        for k in 0..3 {
+            lo[k] = lo[k].min(level.origin[k]);
+            hi[k] = hi[k].max(level.origin[k] + level.size * level.dims[k] as f32);
+        }
+    }
+    if lo[0] > hi[0] { return ProjectedBox::Empty; }
+    ProjectedBox::Corners(std::array::from_fn(|corner| {
+        let p = [0, 1, 2].map(|i| {
+            if corner & (1 << i) == 0 { lo[i] - CULL_MARGIN }
+            else if i == 1 { hi[i] }
+            else { hi[i] + CULL_MARGIN }
+        });
+        transform(&view.view_proj, p, 0.0)
+    }))
+}
+
 /// One cover candidate of a run: its draw key, squared distance from the eye, lap and level.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CoverCand {
@@ -71,7 +97,7 @@ pub(super) struct CoverCand {
 /// What the walk made of one draw-order position.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CoverOut {
-    /// Not a settled cover brick (or its bounds not made yet): the frame's own walk takes it.
+    /// Not a settled cover brick: the frame's own walk takes it.
     General,
     /// Its tile is out of view on every lap.
     Passed,
@@ -96,7 +122,6 @@ pub(super) struct CoverChunk {
 pub(super) struct CoverWalk<'a> {
     pub(super) instances: &'a [FineInstance],
     pub(super) models: &'a [Model],
-    pub(super) gpu_models: &'a [ModelGpu],
     pub(super) grid: &'a MeadowGrid,
     pub(super) history: &'a FxHashMap<u64, InstanceHistory>,
     pub(super) tile_seen: &'a [u64],
@@ -148,12 +173,6 @@ impl CoverWalk<'_> {
         if self.history.get(&inst.key).and_then(|h| h.swap) != Some(ModelSwap::new(inst.model)) {
             return CoverOut::General;
         }
-        let bounds = if self.needs {
-            let Some(bounds) = self.gpu_models.get(inst.model).and_then(|g| g.bounds.as_ref()) else {
-                return CoverOut::General;
-            };
-            Some(bounds)
-        } else { None };
         let tile_laps = if self.tiles { self.tile_seen[tile as usize] } else { u64::MAX };
         if tile_laps == 0 {
             return CoverOut::Passed;
@@ -182,11 +201,8 @@ impl CoverWalk<'_> {
             // onto this lap. The cull and distance instead shift the centre.
             let screen = [0, 1, 2].map(|k| base[k] + model.centre[k]);
             out.spheres.push((screen, row.screen_r));
-            if let Some(bounds) = bounds {
-                let shape = shape.get_or_insert_with(|| {
-                    let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-                    bounds[0].project(self.view, identity, None, 0.0)
-                });
+            if self.needs {
+                let shape = shape.get_or_insert_with(|| project_patch(self.view, model));
                 out.needs.push(shape.screen(self.view, self.size, base));
             }
             let p = [x, y, z];
