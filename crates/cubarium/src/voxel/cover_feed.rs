@@ -753,8 +753,8 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
 pub struct CoverScene {
     /// The newest build's bricks, in key order.
     latest: Vec<Brick>,
-    /// Each brick drawn: its slot and the model put there.
-    slots: FxHashMap<BrickKey, (usize, Arc<Model>)>,
+    /// Drawn bricks in key order, so each picture can walk the slots without sorting.
+    slots: BTreeMap<BrickKey, (usize, Arc<Model>)>,
     /// Slots of bricks gone, to be used again.
     free: Vec<usize>,
     /// Slots in the pass (its models past the scene's others).
@@ -850,11 +850,14 @@ impl CoverScene {
         self.pending.len()
     }
 
+    /// Stream only resident bricks, even while a new build is still going up.
+    pub(crate) fn iter_instances(&self, base: usize) -> impl ExactSizeIterator<Item = FineInstance> + '_ {
+        self.slots.iter().map(move |(key, (slot, _))| key.instance(base + *slot))
+    }
+
     /// The fine instances of the bricks drawn, their models from `base`, in key order.
     pub fn instances(&self, base: usize) -> Vec<FineInstance> {
-        let mut v: Vec<(&BrickKey, usize)> = self.slots.iter().map(|(k, (slot, _))| (k, *slot)).collect();
-        v.sort_unstable_by_key(|(k, _)| **k);
-        v.into_iter().map(|(key, slot)| key.instance(base + slot)).collect()
+        self.iter_instances(base).collect()
     }
 }
 
@@ -929,6 +932,26 @@ impl CoverBuilder {
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
+}
+
+#[test]
+fn cover_draw_order_follows_keys_when_a_new_brick_takes_an_earlier_slot() {
+    let model = Arc::new(meadow_model("grass", &vec![(8, vec![([0; 3], 0xffffff, 0)])]).unwrap());
+    let key = |x| BrickKey { look: 0, x, z: 0, band: 0 };
+    let build = |xs: [u32; 2]| Built {
+        bricks: xs.into_iter().map(|x| Brick {
+            key: key(x), pos: [x as f32, 0.0, 0.0], model: model.clone(), faces: 1, y: 0.0,
+        }).collect(),
+        ..Built::default()
+    };
+    let mut scene = CoverScene::default();
+    scene.take(build([0, 8]));
+    scene.whole(3);
+    scene.take(build([8, 16]));
+    let drawn = |scene: &CoverScene, base| scene.iter_instances(base).map(|i| (i.key, i.model)).collect::<Vec<_>>();
+    assert_eq!(drawn(&scene, 3), [(key(8).id(), 4)]);
+    scene.puts(1);
+    assert_eq!(drawn(&scene, 7), [(key(8).id(), 8), (key(16).id(), 7)]);
 }
 
 #[cfg(test)]

@@ -1882,7 +1882,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         tick(&mut laps.instances_ms);
         // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
-        instances.extend(self.cover_scene.instances(animal_models + building_models));
+        instances.extend(self.cover_scene.iter_instances(animal_models + building_models));
         tick(&mut laps.cover_instances_ms);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
