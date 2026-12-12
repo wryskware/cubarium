@@ -191,7 +191,7 @@ impl Reach {
         (crown.site, crown.place)
     }
 
-    pub fn build(config: &FloraConfig, stands: &[Stand], wrap: Option<Wrap>) -> Self {
+    pub fn build(config: &FloraConfig, stands: &crate::StandStore, wrap: Option<Wrap>) -> Self {
         let width = wrap.map_or(1, |w| w.width.max(1)) as usize;
         let mut r = Self {
             slabs: vec![Vec::new(); width],
@@ -263,19 +263,19 @@ impl Reach {
     /// layer stocks moved, or another stand holds the slot: [`SightRec::current`]) has its
     /// footprint compared with the one published, and its offset in `new` is listed in
     /// `sight.moved` when it differs; a stand in a new slot is listed whole.
-    pub fn replace(
+    pub fn replace<'a>(
         &mut self,
         config: &FloraConfig,
         at: u32,
         old_len: u32,
-        new: &[Stand],
+        new: impl IntoIterator<Item = &'a Stand>,
         wrap: Option<Wrap>,
         sight: &mut SightOut,
     ) {
         let mut old = old_len;
         let mut rank = at;
         let mut taken = 0u32;
-        let mut new = new.iter().peekable();
+        let mut new = new.into_iter().peekable();
         let (mut writes, mut crowns) = (0, 0);
         while old != 0 || new.peek().is_some() {
             let slot = (old != 0).then(|| self.at(rank));
@@ -349,7 +349,7 @@ impl Reach {
 
     /// Commands and whole-layer steps have no splice log. Skip the matching ends before
     /// merging the middle so even these refreshes leave untouched footprints in place.
-    pub fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], wrap: Option<Wrap>, log: u64) {
+    pub fn refresh(&mut self, config: &FloraConfig, stands: &crate::StandStore, wrap: Option<Wrap>, log: u64) {
         let slots = self.slabs.iter().flatten();
         let same = |(&slot, s): (&u32, &Stand)| {
             let c = &self.crowns[slot];
@@ -367,7 +367,7 @@ impl Reach {
             config,
             prefix as u32,
             (old - prefix - tail) as u32,
-            &stands[prefix..stands.len() - tail],
+            stands.range(prefix..stands.len() - tail),
             wrap,
             &mut SightOut { log, moved: Vec::new() },
         );
@@ -423,6 +423,7 @@ mod tests {
         for x in 1..wrap.width {
             stands.push(stand(Site { x, ..shared }, FaceLayer::Plant));
         }
+        let stands = crate::StandStore::from(stands);
         let mut reach = Reach::build(&flora.config, &stands, Some(wrap));
         let front = stand(shared, FaceLayer::Plant);
         take_spread_work();

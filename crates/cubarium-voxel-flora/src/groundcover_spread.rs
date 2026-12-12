@@ -82,7 +82,7 @@ use crate::step::{
     DOMAIN_FIELD_CLONAL, DOMAIN_FIELD_ESTABLISH, DOMAIN_FIELD_RUNNER, Establish, Rng, add_litter_cap, establishes,
     provisioned_slot,
 };
-use crate::{DeathCause, Flora, FloraConfig, FloraLedger, Ground, Site, Species, Stand};
+use crate::{DeathCause, Flora, FloraConfig, FloraLedger, Ground, Site, Species};
 
 /// The most packages one stock dispatches at one check: a bound on a check's work, not an
 /// ecological number (the rest wait in the parcel for the next check).
@@ -149,7 +149,7 @@ impl Window {
 struct Ctx<'a, 'v> {
     config: &'a FloraConfig,
     view: &'a VoxelView<'v>,
-    stands: &'a [Stand],
+    stands: &'a crate::StandStore,
     sky: &'a mut Vec<(Site, f64)>,
     daylight: f64,
     tick: u64,
