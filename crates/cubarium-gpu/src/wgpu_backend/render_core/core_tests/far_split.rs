@@ -143,6 +143,8 @@ fn the_split_extra_pass_draws_the_single_pass_picture_with_and_past_its_room() {
             assert!(u64::from(n_split.jobs) <= room, "{at}: {} jobs past the room {room}", n_split.jobs);
             if cap == ShadeCap::OFF {
                 let need = u64::from(n_one.shaded);
+                // A stale job can cost a shade even though no pixel uses its colour.
+                assert_eq!(n_split.shaded, n_one.shaded, "{at}: queued and local shades must cover each extra texel once");
                 eprintln!("{at}: {need} texels shaded unsplit, {} jobs split (room {room})", n_split.jobs);
                 if need <= room {
                     assert_eq!(n_split.jobs, n_one.shaded, "{at}: {} texels to shade, all fit the room {room}, but {} jobs", need, n_split.jobs);
