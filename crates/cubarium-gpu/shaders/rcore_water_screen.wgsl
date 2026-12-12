@@ -244,7 +244,7 @@ fn mwsShade(gid: vec2<u32>) {
         }
     }
     if (nw == 0) {
-        mwDry(p, dry, life, centreDry, surf);
+        mwDry(p, dry, life, surf);
         return;
     }
     let d = r.d;
@@ -261,7 +261,7 @@ fn mwsShade(gid: vec2<u32>) {
         let visible = !film || rcThin(h.c).x > 0.0;
         let covered = life + (1.0 - life.a) * dry;
         textureStore(outFinal, p, covered);
-        textureStore(outCentre, p, centreDry);
+        if (mwc.rows.w != 0u) { textureStore(outCentre, p, centreDry); }
         textureStore(outWater, p, vec4(select(SKY_DEPTH, zs, visible), 0.0, 0.0, 0.0));
         textureStore(outWetSurface, p, vec4(surf.xyz, select(surf.w, rcSetWet(surf.w), visible)));
         return;
@@ -296,7 +296,7 @@ fn mwsShade(gid: vec2<u32>) {
         // Below the surface ramp the already shaded floor is damp ground. Keep its dry
         // depth/coverage too; an invisible film must not become a weather/particle surface.
         if (film <= 0.0) {
-            mwDry(p, dry, life, centreDry, surf);
+            mwDry(p, dry, life, surf);
             return;
         }
         let ripple = mwsRipple(pe.xz);
@@ -384,7 +384,7 @@ fn mwsShade(gid: vec2<u32>) {
         RC_SEEN = BIT_WATER;
         let w = rcWaterWalk(r.o, d, max(r.t - 0.02, 0.0), tFloor + 0.05);
         if (w.t < 0.0) {
-            mwDry(p, dry, life, centreDry, surf);
+            mwDry(p, dry, life, surf);
             return;
         }
         var tr = rcWaterTerms(r.o, d, w);
@@ -402,7 +402,7 @@ fn mwsShade(gid: vec2<u32>) {
     if (lifeFront) { shown = life.rgb + (1.0 - life.a) * shown; }
     let alpha = life.a + (1.0 - life.a) * (dry.a + (1.0 - dry.a) * cov);
     textureStore(outFinal, p, vec4(shown, alpha));
-    textureStore(outCentre, p, select(centreDry, vec4(water, 1.0), 2 * nw >= n));
+    if (mwc.rows.w != 0u) { textureStore(outCentre, p, select(centreDry, vec4(water, 1.0), 2 * nw >= n)); }
     textureStore(outWater, p, vec4(zs, 0.0, 0.0, 0.0));
     textureStore(outWetSurface, p, mwWetSurface(surf, zs, mix(vec3(1.0), trans, cov)));
 }
