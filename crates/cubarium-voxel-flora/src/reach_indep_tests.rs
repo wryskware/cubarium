@@ -13,7 +13,7 @@
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, Materials, World, Wrap};
 
 use crate::spread::{Active, SliceMap, StandEdits};
-use crate::step::{insert_sorted_at, remove_at};
+use crate::step::insert_sorted_at;
 use crate::{Command, Crown, Deposit, DepositKind, FaceLayer, Flora, FloraConfig, Ground, Site, Species, Stand};
 
 /// splitmix64: the tests' own keyed randomness.
@@ -74,11 +74,12 @@ fn near(flora: &Flora, wrap: Wrap, x: u32, z: u32, what: &str) -> Vec<u32> {
 /// crown a fresh computation of that stand (a reused slot must not lend its old crown).
 /// Returns the longest column list.
 fn check_all(flora: &Flora, wrap: Wrap, what: &str) -> usize {
+    let stands = flora.stands.to_vec();
     let mut longest = 0;
     for z in 0..wrap.depth {
         for x in 0..wrap.width {
             let got = near(flora, wrap, x, z, what);
-            assert_eq!(got, brute(&flora.config, &flora.stands, wrap, x, z), "{what}: column ({x}, {z})");
+            assert_eq!(got, brute(&flora.config, &stands, wrap, x, z), "{what}: column ({x}, {z})");
             longest = longest.max(got.len());
         }
     }
@@ -127,7 +128,7 @@ impl Bench {
     fn die(&mut self, mut gone: Vec<usize>) {
         gone.sort_unstable();
         gone.dedup();
-        remove_at(&mut self.flora.stands, &gone);
+        self.flora.stands.remove_at(&gone);
         self.edits.removed(&self.flora.stands, &gone);
     }
 
@@ -341,7 +342,7 @@ fn random_edits_keep_every_column_the_brute_force_list_in_dense_order() {
                 .iter()
                 .filter(|s| Crown::of(&b.flora.config, s, b.flora.config.voxel_m).max_disc_span() > 0 && (s.site.x == 0 || s.site.x == width - 1))
                 .count();
-            shared += st.windows(2).filter(|p| p[0].site == p[1].site).count();
+            shared += st.iter().zip(st.iter().skip(1)).filter(|(a, b)| a.site == b.site).count();
         }
     }
     // Not vacuous: overlapping crowns, slots out of dense order at reads, crowns that changed
@@ -497,9 +498,10 @@ fn churn(t: u64, world: &mut World, floras: &mut [&mut Flora], worlds: &mut [&mu
 /// The reach index on every column after a real step, against the brute force.
 fn check_index(flora: &Flora, world: &World, what: &str) {
     let wrap = world.config().wrap();
+    let stands = flora.stands.to_vec();
     for z in 0..wrap.depth {
         for x in 0..wrap.width {
-            assert_eq!(near(flora, wrap, x, z, what), brute(&flora.config, &flora.stands, wrap, x, z), "{what}: column ({x}, {z})");
+            assert_eq!(near(flora, wrap, x, z, what), brute(&flora.config, &stands, wrap, x, z), "{what}: column ({x}, {z})");
         }
     }
 }

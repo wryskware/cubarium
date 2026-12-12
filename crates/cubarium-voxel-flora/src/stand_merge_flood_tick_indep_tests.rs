@@ -1,18 +1,18 @@
 //! FLOOD-TICK-TESTS (independent pass): the stand births merged in place
 //! ([`crate::step::insert_sorted_at`], one shift per occupied run) against main's merge into a
-//! new list, copied below verbatim as the reference (f4795018f, unchanged on main 9733dfabc).
+//! new list, copied below as the reference (f4795018f, unchanged on main 9733dfabc).
 //! The law: the same list, stand for stand (identities included), and the same slots.
 #![forbid(unsafe_code)]
 
 use crate::step::insert_sorted_at;
 use crate::{FaceLayer, FloraConfig, Site, Species, Stand};
 
-/// Main's `insert_sorted_at`, verbatim.
+/// Main's `insert_sorted_at` with its flat stand lookup inlined.
 fn old_insert_sorted_at(config: &FloraConfig, stands: &mut Vec<Stand>, mut born: Vec<Stand>) -> Vec<usize> {
     if born.len() <= 1 {
         let mut at_all = Vec::with_capacity(born.len());
         for s in born {
-            let at = crate::find_stand(config, stands, s.site, s.place)
+            let at = stands.binary_search_by_key(&config.stand_key(&s), |row| config.stand_key(row))
                 .expect_err("a birth in a free place");
             stands.insert(at, s);
             at_all.push(at);
@@ -73,13 +73,14 @@ fn check(what: &str, have: &[(u32, u32, FaceLayer)], born: &[(u32, u32, FaceLaye
     let config = FloraConfig::default();
     let start = list(&config, have);
     let born = births(&config, born);
-    let mut new = start.clone();
+    let mut new = crate::StandStore::from(start.clone());
     let new_at = insert_sorted_at(&config, &mut new, born.clone());
     let mut old = start.clone();
     let old_at = old_insert_sorted_at(&config, &mut old, born.clone());
     assert_eq!(new_at, old_at, "{what}: the slots");
-    assert!(new == old, "{what}: the list\n new {:?}\n old {:?}", ids(&new), ids(&old));
-    assert!(new.windows(2).all(|p| config.stand_key(&p[0]) < config.stand_key(&p[1])), "{what}: sorted, unique keys");
+    let rows = new.to_vec();
+    assert!(rows == old, "{what}: the list\n new {:?}\n old {:?}", ids(&rows), ids(&old));
+    assert!(rows.windows(2).all(|p| config.stand_key(&p[0]) < config.stand_key(&p[1])), "{what}: sorted, unique keys");
     assert_eq!(new.len(), start.len() + born.len(), "{what}: every stand once");
     for (k, &i) in new_at.iter().enumerate() {
         assert!(born.iter().any(|b| b.id == new[i].id), "{what}: slot {k} ({i}) holds a birth");
