@@ -4164,6 +4164,11 @@ mod pose_indep_tests;
 #[path = "free_cam_drone_zoom_tests.rs"]
 mod drone_zoom_tests;
 
+/// DRONE-ZOOM: the independent pass (third person, repeated switches, saves, the torus limit).
+#[cfg(test)]
+#[path = "free_cam_drone_zoom_indep_tests.rs"]
+mod drone_zoom_indep_tests;
+
 /// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
 #[cfg(test)]
 mod orbit_pose_tests {
