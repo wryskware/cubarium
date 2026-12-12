@@ -159,7 +159,7 @@ impl Rig {
         let view = self.world.view();
         for (s, sites) in [(&mut self.new, journal.as_deref()), (&mut self.main, journal.as_deref()), (&mut self.fresh, None)] {
             s.set_film_now(Some(at));
-            s.rebuild_marks(&view, fv, sites);
+            s.rebuild_marks(&view, fv, sites, None);
         }
         self.versions += 1;
         agree(self, &format!("version {} ({what})", self.versions));
@@ -363,7 +363,7 @@ fn the_schedule_is_mains_walk_and_a_fresh_reading_over_a_seeded_run() {
     let view = r.world.view();
     for s in [&mut r.new, &mut late] {
         s.set_film_now(Some(at));
-        s.rebuild_marks(&view, fv, Some(&[]));
+        s.rebuild_marks(&view, fv, Some(&[]), None);
     }
     assert_eq!(bits(&r.new), bits(&late), "a pass attached late: the drawn strengths");
     for i in 0..(w * 8 * d) as usize {
