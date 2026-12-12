@@ -658,22 +658,39 @@ fn ground_read(g: &Ground) -> [u64; 3] {
 struct PendingBirths {
     born: Vec<Stand>,
     gone: Vec<usize>,
-    shade: Option<i64>,
+    footprints: Vec<(Site, i64)>,
 }
 
 impl PendingBirths {
+    fn push(&mut self, config: &FloraConfig, stands: &[Stand], voxel_m: f64, birth: Stand) {
+        // The canopy gate tests the distance between integer column centres
+        // against each foliage disc's radius. The disc's bounding square therefore
+        // reaches floor(radius) columns. Include the old layers at this site too:
+        // a wide cover can die or swap places with a much narrower recruit.
+        let old = &stands[crate::on_site(stands, birth.site)];
+        let reach = old.iter().chain([&birth])
+            .flat_map(|s| crate::layer_iter(config, s, voxel_m))
+            .filter(|layer| layer.kind.bears_foliage())
+            .map(|layer| layer.radius_v.floor() as i64)
+            .max()
+            .unwrap_or(0);
+        self.footprints.push((birth.site, reach));
+        self.born.push(birth);
+    }
+
     /// Publish before a later slot can see any changed face. Occupancy reads only the
     /// face itself. The only other stand read is the canopy gate, through the wrapped
     /// window of `canopy_light_with`. Sky, substrate, ageing and vines read no stands.
-    fn visible_to(&mut self, flora: &Flora, view: &VoxelView<'_>, due: &[usize]) -> bool {
-        let reach = *self.shade.get_or_insert_with(|| crate::step::shade_reach(&flora.config, view.config.voxel_m));
+    fn visible_to(&self, flora: &Flora, view: &VoxelView<'_>, due: &[usize]) -> bool {
         due.iter().any(|&gi| {
             let g = &flora.ground[gi];
             let canopy = g.seeds.iter().any(|seed| {
                 let sc = flora.config.species(seed.species);
                 sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0
             });
-            self.born.iter().any(|b| b.site == g.site || (canopy && columns_within(view.config, b.site, g.site, reach)))
+            self.footprints.iter().any(|&(site, reach)| {
+                site == g.site || (canopy && columns_within(view.config, site, g.site, reach))
+            })
         })
     }
 
@@ -707,7 +724,7 @@ impl PendingBirths {
             cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::removed(edits, stands, gone) });
             gone.clear();
         }
-        let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
+        let sites: Vec<Site> = self.footprints.drain(..).map(|(site, _)| site).collect();
         let at = cubarium_voxel::voxel_spot!(if born.len() == 1 { "germ.single" } else { "germ.merge" }, {
             crate::step::insert_sorted_at(config, stands, born)
         });
@@ -1147,7 +1164,7 @@ fn germinate(
             // The seed spent is the site's bank, which no verdict reads; noted all the same.
             a.ground_moved(b.site);
         }
-        pending.born.push(b);
+        pending.push(config, stands, view.config.voxel_m, b);
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
