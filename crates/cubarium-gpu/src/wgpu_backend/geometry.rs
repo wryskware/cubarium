@@ -34,14 +34,14 @@ impl Plane {
         Self { texture, view }
     }
 }
-pub(crate) fn upload_capacity() -> u64 {
+pub(crate) fn upload_capacity(pack_plants: bool) -> u64 {
+    let plant_bytes = if pack_plants { plants::MAX_PLANT_CELLS * 16 + plants::MAX_PLANTS * 4 } else { 0 };
     (figures::MAX_VOXELS * 16
         + figures::MAX_TILES * 144
         + figures::MAX_FIGS * 48
         + figures::MAX_PALETTE * 32
         + figures::MAX_BONES * 48
-        + plants::MAX_PLANT_CELLS * 16
-        + plants::MAX_PLANTS * 4) as u64
+        + plant_bytes) as u64
 }
 fn buffers<const N: usize>(gpu: &Gpu, sizes: [usize; N]) -> Vec<[wgpu::Buffer; N]> {
     (0..crate::voxel::STAGING_RING)

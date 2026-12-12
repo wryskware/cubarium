@@ -1364,7 +1364,7 @@ impl VoxelRenderer {
                 )
             })
             .collect();
-        let upload_capacity = ring_slot_bytes(&p, &world, uniform_stride);
+        let upload_capacity = ring_slot_bytes(&p, &world, uniform_stride, FeedPlanes::default());
         let uploads = UploadRing::new(gpu, upload_capacity, STAGING_RING);
         let mut renderer = Self {
             device_id: gpu.id(),
@@ -1702,8 +1702,13 @@ impl VoxelRenderer {
     /// no frame uploads them from a pack. After [`Self::take_feed_planes`], before any core.
     pub fn take_feed_life(&mut self, gpu: &Gpu) -> Result<()> {
         ensure!(self.feed.volume, "the volume is the feed's first");
+        ensure!(self.frames_in_flight() == 0, "take the feed before recording frames");
         self.params = self.params.with_feed_life();
         self.feed.life = true;
+        // No frame owns a slot yet. Size the ring for just the data left
+        // in the pack after the world and its plants moved onto the GPU.
+        let capacity = ring_slot_bytes(&self.params, &self.world, self.uniform_stride, self.feed);
+        self.uploads = UploadRing::new(gpu, capacity, STAGING_RING);
         self.feed_emit = Some(upload::buffer(gpu, "feed emitter table", (EMIT_TABLE * 16) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
         self.feed_emit_view = 0;
         self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
@@ -1972,7 +1977,8 @@ const STAGING_KEEP: usize = 1 << 20;
 /// pack carries the whole volume anyway — goes through one-shot buffers.
 const RING_SHARE: u64 = 16;
 
-/// One ring slot's bytes (UPLOAD-RING): what a frame usually uploads.
+/// One ring slot's bytes (UPLOAD-RING): what a frame usually uploads,
+/// excluding the planes and plants the GPU feed owns.
 /// - a sixteenth of the volume's bricks, and of the roof's and the sky's texels;
 /// - the small planes whole: styles, glyphs, canopy and glow;
 /// - the figures' and plants' geometry, the emitter table and the uniform block.
@@ -1980,18 +1986,20 @@ const RING_SHARE: u64 = 16;
 /// Not the whole volume, the whole roof or sky, nor the sun visibility volume: a frame that
 /// carries one of those (the first frame, a load, a resize, a terrain change the notes cannot
 /// box, a sun bake) takes one-shot buffers past its slot ([`super::upload::UploadRing`]).
-fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64) -> u64 {
+fn ring_slot_bytes(p: &VoxelParams, world: &[Plane], uniform_stride: u64, feed: FeedPlanes) -> u64 {
     let (bw, bh, bd) = brick_dims(p.width, p.height, p.depth);
     let bricks = u64::from(bw * bh * bd).div_ceil(RING_SHARE);
     let plane = |i: usize| {
         let t = &world[i].texture;
         upload::texture_bytes(t.size(), t.format().block_copy_size(None).unwrap())
     };
-    upload::bricks_bytes(bricks, BRICK, 4)
-        + (plane(1) + if p.lit { plane(6) } else { 0 }).div_ceil(RING_SHARE)
-        + [2, 3, 7, 8].into_iter().map(plane).sum::<u64>()
-        + super::geometry::upload_capacity()
-        + (EMIT_TABLE * 16) as u64
+    let volume = if feed.volume { 0 } else { upload::bricks_bytes(bricks, BRICK, 4) };
+    let roof = if feed.roof { 0 } else { plane(1) };
+    let sky = if p.lit && !feed.sky { plane(6) } else { 0 };
+    let life = if feed.life { 0 } else { plane(7) + plane(8) + (EMIT_TABLE * 16) as u64 };
+    volume + (roof + sky).div_ceil(RING_SHARE)
+        + plane(2) + plane(3) + life
+        + super::geometry::upload_capacity(!feed.life)
         + uniform_stride
         + super::walk_skip::WalkSkip::list_bytes((p.width, p.height, p.depth))
         + 4096

@@ -111,3 +111,197 @@ fn dirs_indep_a_swaying_grown_plant_in_the_plant_layer_draws_the_same_with_the_c
     assert!(faces.0 < faces.1, "the cull is at work on the plants ({} of {} faces)", faces.0, faces.1);
     audit.finish();
 }
+
+/// Look straight along +z at one row above the coarse root. A leaf in layer 4
+/// sits behind the third cell, so its inner face must show through the gap.
+#[test]
+fn settled_plant_thinning_keeps_the_same_leaves_after_growth() {
+    use crate::fine::{pack_voxel, word_voxel};
+
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 4, 10]), 0.0)]);
+    let view = parallel([20.0, 6.5, 10.5], false, 0.25);
+    let row = (0..20).map(|x| ([x, 0, 0], 0, 0));
+    let mut model = Model::build(
+        &ModelSpec { name: "thin crown".into(), finest: 1.0, anchor: [-10.5, 2.0, -0.5], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells(row.chain([([2, 0, 1], 0, 0)])),
+        vec![Colour { base: [0.2, 0.7, 0.3], emit: None }; 2],
+    )
+    .unwrap();
+    let level = &mut model.levels[0];
+    for f in &mut level.faces {
+        let [x, _, z] = word_voxel(f[0]);
+        let (mask, layer): (u32, u32) = match (x, z) {
+            (0, _) => (3, 0), // wood
+            (1, _) => (1, 4), // old state only
+            (2, 1) | (3, _) => (3, 4),
+            (2, 0) => (3, 1),
+            _ => (2, 1), // new state only
+        };
+        f[1] |= (mask << 28) | (layer << 12);
+    }
+    // Restore the rear leaf's -z face, naming its neighbour in layer 1.
+    level.faces.push([pack_voxel([2, 0, 1], 4), (3 << 28) | (1 << 26) | (1 << 15) | (4 << 12)]);
+    level.sort_by_direction();
+    let scene = FineScene { models: vec![model], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    let mut picks = |first, fourth, chain| -> [bool; 20] {
+        let mut plant = grown(0, [20.0, 4.0, 10.0], 0);
+        let FinePlace::Grown { morph, .. } = &mut plant.place else { unreachable!() };
+        *morph = PlantMorph { stride: 2, thins: true, id: 0xCAFE_0000_0001, ..PlantMorph::standing(0, [first, 0, 0, fourth]) };
+        morph.states[0].model_state = 1;
+        if chain {
+            // A completed change to the very same state, still carrying its history.
+            morph.count = 2;
+            morph.states[1] = morph.states[0];
+            morph.states[0] = Default::default();
+        }
+        audit.core.set_fine_instances(vec![plant], Default::default(), Some(0));
+        let frame = audit.frame(&view);
+        std::array::from_fn(|x| {
+            let [u, v, _] = view.project([10.5 + x as f32, 6.5, 10.5], PIC).unwrap();
+            frame.pick_at(u as u32, v as u32) == Some(0)
+        })
+    };
+    const FULL: u32 = 1 << 24;
+    let rear = picks(0, FULL, false);
+    assert_eq!(&rear[..4], &[true, false, true, true]);
+    assert!(rear[4..].iter().all(|&p| !p));
+    let completed = picks(FULL / 2, 0, true);
+    let front = picks(FULL, 0, false);
+    assert_eq!(&front[..4], &[true, false, true, false]);
+    assert!(front[4..].iter().all(|&p| p));
+    let half = picks(FULL / 2, 0, false);
+    assert!(half[4..].contains(&true) && half[4..].contains(&false));
+    assert_eq!(half, completed, "settling moved the gaps");
+    audit.finish();
+}
+
+/// The frame lists red then blue. The visible fine models list both trees first,
+/// then blue and red. Only the fine trees reach this row, and both coarse animals
+/// are green, so a fallback can't supply the expected picture.
+#[test]
+fn animal_keeps_its_frame_pick_after_grown_trees() {
+    use crate::figures::{CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
+
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([17, 4, 10]), 0.0), stand(wood([23, 4, 10]), 0.0)]);
+    let rig = &mut audit.rig;
+    assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
+    let body = |id, x| FigureInstance {
+        id, b: None, weight_b: 0.0, alpha: 1.0, highlight: 0.0,
+        a: FigureTile {
+            first: 0, count: 1, pos: [x, 6.0, 10.0],
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            centre: [0., 0.5, 0.], radius: 1., pose: [0.; 4], palette: 0, bones: None,
+        },
+    };
+    rig.r.set_figures(FigureFrame {
+        figures: vec![body(37, 19.0), body(91, 21.0)],
+        palette: vec![PaletteEntry { base: [0.0, 1.0, 0.0], emit: None }],
+        ..Default::default()
+    });
+    let cube = super::super::cover_put_indep::block(&[[1., 0., 0.], [0., 0., 1.]], 1);
+    let animal = |id, tint| FineInstance { key: id, model: 1, place: FinePlace::Figure { id, pose: None, tint } };
+    let scene = FineScene {
+        models: vec![tree(), cube],
+        instances: vec![
+            grown(0, [17., 4., 10.], 0), grown(1, [23., 4., 10.], 0),
+            animal(91, 1), animal(37, 0),
+        ],
+        level: Some(0),
+        ..Default::default()
+    };
+    let core = &mut audit.core;
+    core.set_fine(&rig.gpu, &rig.r, Some(scene)).unwrap();
+
+    // Eight pixels per voxel, looking along +z at the crowns and unit cube centres.
+    let view = parallel([20.5, 6.5, 10.5], false, 0.125);
+    let look = CoreLook { life: true, water: false, haze: false, ..plain() };
+    let shot = rig.shot(core, &view, look);
+    let (cx, y) = (PIC.0 / 2, PIC.1 / 2);
+    let pixel = |x| (y * PIC.0 + x) as usize;
+    for (x, slot) in [(cx - 24, 0), (cx + 24, 1)] {
+        assert_eq!(plant_pick_slot(shot.surface[pixel(x)]), Some(slot), "fine crown at {x}");
+    }
+    for (x, index, channel) in [(cx - 8, 0, 0usize), (cx + 8, 1, 2)] {
+        let hit = core.read_pick_at(&rig.gpu, &rig.r, x, y).unwrap().unwrap();
+        assert_eq!((kind(hit), hit[0]), (3, index), "animal at {x}");
+        let p = 4 * pixel(x);
+        let rgb = &shot.rgba[p..p + 3];
+        assert!(rgb[channel] > rgb[1] && rgb[channel] > rgb[2 - channel], "animal {index} at {x}: {rgb:?}");
+    }
+    audit.finish();
+}
+
+/// Draw order, plant-feed slots and fine instance keys can all change independently.
+/// Only the fine trees reach crown height. Check the picks there directly, then compare
+/// the whole handover with a new pass, which has never seen the old owners or palette.
+#[test]
+fn grown_plants_keep_the_right_picks_when_three_draws_change_owners() {
+    let Some(mut audit) = Audit::new() else { return };
+    let publish = |audit: &mut Audit, xs: [u32; 3]| {
+        audit.publish(&xs.map(|x| stand(wood([x, 4, 10]), 0.0)));
+    };
+    let view = |yaw| perspective([20.5, 6.5, 10.5], yaw, 10.0, 9.0);
+    let frame = |audit: &mut Audit, view: &CoreView| {
+        let f = audit.frame(view);
+        let st = audit.core.fine_stats().unwrap();
+        assert_eq!((st.plants_drawn, st.plant_entries), (3, 3));
+        f
+    };
+    let crowns = |f: &Frame, view: &CoreView, xs: [u32; 3]| {
+        for (slot, x) in xs.into_iter().enumerate() {
+            let [u, v, _] = view.project([x as f32 + 0.5, 6.5, 10.5], PIC).unwrap();
+            assert_eq!(f.pick_at(u as u32, v as u32), Some(slot as u32), "crown at x={x}");
+        }
+    };
+    let outer = |key, slot, x| FineInstance { key, model: 1, ..grown(slot, [x, 4.0, 10.0], 0) };
+    let mut scene = FineScene {
+        models: vec![tree(), tree()],
+        instances: vec![outer(101, 0, 17.0), grown(1, [20.0, 4.0, 10.0], 0), outer(102, 2, 23.0)],
+        level: Some(0),
+        ..Default::default()
+    };
+    let before = [17, 20, 23];
+    publish(&mut audit, before);
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene.clone())).unwrap();
+    let first = view(-18.0);
+    crowns(&frame(&mut audit, &first), &first, before);
+
+    // The outside trees trade places in the list while keeping their roots and slots.
+    scene.instances.swap(0, 2);
+    audit.core.set_fine_instances(scene.instances.clone(), scene.look, scene.level);
+    let turned = view(15.0);
+    crowns(&frame(&mut audit, &turned), &turned, before);
+
+    // The right tree takes slot 0. A new left tree takes slot 2 at a different root.
+    // The middle tree keeps its key and slot but its replacement model needs more colours.
+    let after = [23, 20, 16];
+    publish(&mut audit, after);
+    scene.instances[0] = outer(102, 0, 23.0);
+    scene.instances[2] = outer(103, 2, 16.0);
+    let middle = &mut scene.models[0];
+    middle.palette[1].base = [0.9, 0.1, 0.2];
+    middle.palette.push(Colour { base: [0.4; 3], emit: None });
+    assert!(audit.core.put_fine_model(&audit.rig.gpu, 0, middle.clone()).unwrap());
+    audit.core.set_fine_instances(scene.instances.clone(), scene.look, scene.level);
+    let full = frame(&mut audit, &turned);
+    crowns(&full, &turned, after);
+
+    let full_scene = scene.clone();
+    let FinePlace::Grown { morph, .. } = &mut scene.instances[0].place else { unreachable!() };
+    morph.handover = 0.4;
+    audit.core.set_fine_instances(scene.instances.clone(), scene.look, scene.level);
+    let fading = frame(&mut audit, &turned);
+    assert!(fading.image.rgba != full.image.rgba, "the handover shows in the picture");
+
+    for (what, held, input) in [("new owners", full, full_scene), ("handover", fading, scene)] {
+        audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(input)).unwrap();
+        let fresh = frame(&mut audit, &turned);
+        let same_picks = held.image.surface.iter().zip(&fresh.image.surface).all(|(&a, &b)| plant_pick_slot(a) == plant_pick_slot(b));
+        assert!(same_picks, "{what}: the same plants must be picked as in a fresh pass");
+        assert!(held.image.rgba == fresh.image.rgba, "{what}: colours differ from a fresh pass");
+    }
+    audit.finish();
+}

@@ -15,12 +15,24 @@ use super::super::CoreView;
 use super::super::camera::transform;
 use super::super::layer_b::Need;
 use super::{
-    copy_shifts, ideal_level, skin_spheres, Cands, FineInstance, FinePick, FinePlace, MeadowGrid, Model,
+    ideal_level, px_from_clip, skin_spheres, Cands, FineInstance, FinePick, FinePlace, MeadowGrid, Model,
     InstanceHistory, ModelGpu, ModelSwap, CULL_MARGIN,
 };
 
 /// Draw-order positions a run of the walk takes (one helper's share at a time).
 pub(super) const CHUNK: usize = 128;
+
+/// Visit only the laps marked by the tile, in draw order. Bit 63 also stands
+/// for every later lap. With tile culling off the mask has all bits set.
+fn marked_laps(mut mask: u64, count: usize) -> impl Iterator<Item = usize> {
+    let end = if mask >> 63 != 0 { count } else { 64 };
+    std::iter::from_fn(move || {
+        if mask == 0 { return None; }
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        (i < count).then_some(i)
+    }).chain(64..end)
+}
 
 /// **What a cover brick's frames share whatever the camera**: its tile, its model's sphere
 /// in the world and the cull radius round it, and the radius of the sphere that bounds its
@@ -30,18 +42,20 @@ pub(super) struct CoverRow {
     pub(super) centre: [f32; 3],
     /// The lap cull's radius ([`CULL_MARGIN`] past the model's sphere).
     pub(super) r: f32,
-    /// The finest level's edge (its screen sphere's corner pad).
-    pub(super) edge: f32,
+    /// The unposed screen sphere's radius, including its finest level's corner pad.
+    screen_r: f32,
 }
 
 impl CoverRow {
     pub(super) fn new(pos: [f32; 3], m: &Model) -> CoverRow {
         let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-        let centre = [0, 1, 2].map(|k| pos[k] + identity[0][k] * m.centre[0] + identity[1][k] * m.centre[1] + identity[2][k] * m.centre[2]);
-        // The walk's own: the larger of its model's radius and the arriving one's past their
-        // centres' distance (one model, no distance), the margin past it.
-        let apart = 0f32;
-        CoverRow { centre, r: m.radius.max(apart + m.radius) + CULL_MARGIN, edge: m.levels.first().map_or(0.0, |l| l.size) }
+        let edge = m.levels.first().map_or(0.0, |l| l.size);
+        let mut row = CoverRow { r: m.radius + CULL_MARGIN, ..Default::default() };
+        skin_spheres(m.centre, m.radius, identity, pos, &[], edge, |centre, r| {
+            row.centre = centre;
+            row.screen_r = r;
+        });
+        row
     }
 }
 
@@ -65,7 +79,7 @@ pub(super) enum CoverOut {
     Hidden,
     /// In view: the run's lists up to these ends are its own (from the last drawn's ends),
     /// its candidates by level band, and its pick.
-    Drawn { cands: u32, spheres: u32, needs: u32, bands: [u32; 4], pick: FinePick },
+    Drawn { cands: u32, spheres: u32, bands: [u32; 4], pick: FinePick },
 }
 
 /// One run's lists, kept between frames for their room.
@@ -74,6 +88,7 @@ pub(super) struct CoverChunk {
     pub(super) out: Vec<CoverOut>,
     pub(super) cands: Vec<CoverCand>,
     pub(super) spheres: Vec<([f32; 3], f32)>,
+    /// When requested, one rectangle per sphere in the same order.
     pub(super) needs: Vec<Need>,
 }
 
@@ -90,9 +105,9 @@ pub(super) struct CoverWalk<'a> {
     pub(super) view: &'a CoreView,
     pub(super) size: (u32, u32),
     pub(super) lod_size: (u32, u32),
-    pub(super) laps: &'a [(i32, i32)],
-    pub(super) period: (f32, f32),
-    pub(super) wrap_z: bool,
+    /// Every patch admitted by MeadowGrid lies in the base lap. It can
+    /// use the tile test's shifts directly, with no per-patch wrapping.
+    pub(super) shifts: &'a [(f32, f32)],
     pub(super) target_px: f32,
     pub(super) eye: [f32; 3],
     /// The layered levels' projection: px * clip w, and the clip w a voxel of depth spans.
@@ -115,14 +130,13 @@ impl CoverWalk<'_> {
         out.cands.clear();
         out.spheres.clear();
         out.needs.clear();
-        let mut shifts: Vec<(usize, f32, f32)> = Vec::new();
         for &index in order {
-            let o = self.one(index, out, &mut shifts);
+            let o = self.one(index, out);
             out.out.push(o);
         }
     }
 
-    fn one(&self, index: usize, out: &mut CoverChunk, in_laps: &mut Vec<(usize, f32, f32)>) -> CoverOut {
+    fn one(&self, index: usize, out: &mut CoverChunk) -> CoverOut {
         let inst = &self.instances[index];
         if !self.on {
             return CoverOut::General;
@@ -134,63 +148,49 @@ impl CoverWalk<'_> {
         if self.history.get(&inst.key).and_then(|h| h.swap) != Some(ModelSwap::new(inst.model)) {
             return CoverOut::General;
         }
-        if self.needs && self.gpu_models.get(inst.model).is_none_or(|g| g.bounds.is_none()) {
-            return CoverOut::General;
-        }
+        let bounds = if self.needs {
+            let Some(bounds) = self.gpu_models.get(inst.model).and_then(|g| g.bounds.as_ref()) else {
+                return CoverOut::General;
+            };
+            Some(bounds)
+        } else { None };
         let tile_laps = if self.tiles { self.tile_seen[tile as usize] } else { u64::MAX };
         if tile_laps == 0 {
             return CoverOut::Passed;
         }
         let row = &self.grid.rows[index - self.grid.first];
         let (centre, r) = (row.centre, row.r);
-        in_laps.clear();
-        in_laps.extend(copy_shifts(pos, self.period, self.wrap_z, self.laps).filter(|&(i, dx, dz)| {
-            if tile_laps >> i.min(63) & 1 == 0 {
-                return false;
-            }
-            let (x, z) = (centre[0] + dx, centre[2] + dz);
-            crate::wgpu_backend::mesh_core::in_view_of(self.view, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
-        }));
-        if in_laps.is_empty() {
-            return CoverOut::Hidden;
-        }
-        // The pick: the copy the viewer sees nearest (FINE-SEAM) and the level it would ask.
-        let (seen_at, anchor_px) = in_laps
-            .iter()
-            .map(|&(_, dx, dz)| {
-                let q = [pos[0] + dx, pos[1], pos[2] + dz];
-                (q, super::px_along(self.view, self.lod_size, q, self.side))
-            })
-            .reduce(|best, c| if c.1 > best.1 { c } else { best })
-            .expect("a lap in view");
-        let ideal = ideal_level(anchor_px, model.finest, self.target_px);
-        let ndc = transform(&self.view.view_proj, seen_at, 1.0);
-        let pick = FinePick {
-            key: inst.key,
-            model: inst.model,
-            level: 0,
-            ideal,
-            px: anchor_px,
-            ndc: if ndc[3] > 1e-6 { [ndc[0] / ndc[3], ndc[1] / ndc[3]] } else { [f32::NAN; 2] },
-        };
-        // Its screen spheres, one a lap (no bones: the model's sphere and the corner pad).
-        let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-        for &(_, dx, dz) in in_laps.iter() {
-            let base = [pos[0] + dx, pos[1], pos[2] + dz];
-            skin_spheres(model.centre, model.radius, identity, base, &[], row.edge, |c, r| out.spheres.push((c, r)));
-        }
-        if self.needs {
-            let bounds = self.gpu_models[inst.model].bounds.as_ref().expect("bounds checked");
-            let shape = bounds[0].project(self.view, identity, None, 0.0);
-            for &(_, dx, dz) in in_laps.iter() {
-                out.needs.push(shape.screen(self.view, self.size, [pos[0] + dx, pos[1], pos[2] + dz]));
-            }
-        }
+        let span = r * self.depth_scale;
         let mut bands = [0u32; 4];
-        for &(lap, dx, dz) in in_laps.iter() {
-            let p = [centre[0] + dx, centre[1], centre[2] + dz];
+        let mut nearest = None;
+        let mut shape = None;
+        for lap in marked_laps(tile_laps, self.shifts.len()) {
+            let (dx, dz) = self.shifts[lap];
+            let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
+            if !crate::wgpu_backend::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r]) {
+                continue;
+            }
+            // FINE-SEAM: keep the anchor with the most pixels per voxel,
+            // retaining the first lap on ties and its clip position for picking.
+            let base = [pos[0] + dx, pos[1], pos[2] + dz];
+            let clip = transform(&self.view.view_proj, base, 1.0);
+            let px = px_from_clip(self.view, self.lod_size, base, self.side, clip);
+            if nearest.is_none_or(|(_, best)| px > best) {
+                nearest = Some((clip, px));
+            }
+            // As in skin_spheres, add the model offset after moving the base
+            // onto this lap. The cull and distance instead shift the centre.
+            let screen = [0, 1, 2].map(|k| base[k] + model.centre[k]);
+            out.spheres.push((screen, row.screen_r));
+            if let Some(bounds) = bounds {
+                let shape = shape.get_or_insert_with(|| {
+                    let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+                    bounds[0].project(self.view, identity, None, 0.0)
+                });
+                out.needs.push(shape.screen(self.view, self.size, base));
+            }
+            let p = [x, y, z];
             let depth = transform(&self.view.view_proj, p, 1.0)[3];
-            let span = r * self.depth_scale;
             let min_px = self.focal / (depth + span).max(1e-5);
             let max_px = self.focal / (depth - span).max(1e-5);
             let dist = super::eye_dist2(self.eye, p);
@@ -202,6 +202,25 @@ impl CoverWalk<'_> {
                 out.cands.push(CoverCand { key: Cands::pack((inst.model, level as u8, false)), dist, lap: lap as u16, level: level as u8 });
             }
         }
-        CoverOut::Drawn { cands: out.cands.len() as u32, spheres: out.spheres.len() as u32, needs: out.needs.len() as u32, bands, pick }
+        let Some((ndc, anchor_px)) = nearest else { return CoverOut::Hidden };
+        let ideal = ideal_level(anchor_px, model.finest, self.target_px);
+        let pick = FinePick {
+            key: inst.key,
+            model: inst.model,
+            level: 0,
+            ideal,
+            px: anchor_px,
+            ndc: if ndc[3] > 1e-6 { [ndc[0] / ndc[3], ndc[1] / ndc[3]] } else { [f32::NAN; 2] },
+        };
+        CoverOut::Drawn { cands: out.cands.len() as u32, spheres: out.spheres.len() as u32, bands, pick }
     }
+}
+
+#[test]
+fn cover_walk_follows_tile_bits_including_the_shared_last_bit() {
+    let seen = (1 << 3) | (1 << 24) | (1 << 63);
+    assert!(marked_laps(seen, 67).eq([3, 24, 63, 64, 65, 66]));
+    assert!(marked_laps(seen, 63).eq([3, 24]));
+    assert!(marked_laps(u64::MAX, 5).eq(0..5));
+    assert!(marked_laps(u64::MAX, 0).next().is_none());
 }

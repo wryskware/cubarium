@@ -3180,6 +3180,10 @@ impl Shared {
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
                 // and the bytes the fine pass uploaded.
                 let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),
+                    "fine_plant_rows_made":c.fine.map(|f| f.plant_rows_made),"fine_plant_rows_sent":c.fine.map(|f| f.plant_rows_sent),
+                    "fine_plant_writes":c.fine.map(|f| f.plant_writes),
+                    "fine_plant_growth":c.fine.map(|f| f.plant_growth),"fine_plant_glow":c.fine.map(|f| f.plant_glow),
+                    "fine_plant_handover":c.fine.map(|f| f.plant_handover),
                     "fine_upload_bytes":fine.map(|f| f.upload_bytes),
                     // FINE-DIRS: every face of the drawn entries' levels (before the cull by direction), the
                     // multi-draws' indirect records, and the sun map's faces (submitted, and whole).
@@ -3201,6 +3205,7 @@ impl Shared {
                     "puts_ms":l.puts_ms,"puts":l.puts,"put_bytes":l.put_bytes,"live":l.live_ms,"animals":l.animals_ms,
                     "plants":l.plants_ms,"plant_filter":l.plant_filter_ms,"plant_slots":l.plant_slots,
                     "plant_budget":l.plant_budget_ms,"plant_admitted":l.plant_admitted,"plant_step":l.plant_step_ms,
+                    "plant_observe":l.plant_observe_ms,
                     "plant_puts_ms":l.plant_puts_ms,"plant_puts":l.plant_puts,"plant_put_bytes":l.plant_put_bytes,
                     "plant_instances_ms":l.plant_instances_ms,"plant_instances":l.plant_instances,
                     "instances":l.instances_ms,"cover_instances":l.cover_instances_ms,"set":l.set_ms}});

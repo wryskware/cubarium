@@ -172,7 +172,7 @@ impl FigureWhy {
     /// The edits to the fine models' source (`rcore_fine.wgsl` composed).
     fn fine_edits(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Self::Tiny => &[(FINE_POSITION, "    out.position = lifeCamClip(fc.mid + (q - fc.mid) * 0.1);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(fc.toRow")],
+            Self::Tiny => &[(FINE_POSITION, "    out.position = lifeCamClip(fc.mid + (q - fc.mid) * 0.1);\n")],
             Self::NoSun => &[(FINE_SUN, "        sun = 0.0;\n")],
             Self::SunDormant => &[(FINE_SUN, "        if ((u32(pc.k.y) >> 16u) != 0u) { sun = rcSun(p + n * FINE_LIFT, c); }\n")],
             Self::SunTwice => &[(
@@ -184,8 +184,8 @@ impl FigureWhy {
                 "fn rcFineFrag(f: FineV) -> FigOut {\n    return lifeFigSample(u32(f.vInfo.w), vec3(0.5), vec4(0.0));\n}\n",
             )],
             Self::VertexTwice => &[(
-                "    let e = fineCameraEntry(instanceIndex);\n    let fc = fineCorner(e, vertexIndex);\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
-                "    let e = fineCameraEntry(instanceIndex);\n    var fc = fineCorner(e, vertexIndex);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(fineCameraEntry(instanceIndex ^ fwZero), vertexIndex ^ fwZero);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
+                "    let fc = fineCorner(e, vertexIndex, false);\n",
+                "    var fc = fineCorner(e, vertexIndex, false);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(fineCameraEntry(instanceIndex ^ fwZero), vertexIndex ^ fwZero, false);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n",
             )],
             _ => &[],
         }
@@ -278,8 +278,8 @@ impl FigureWhy {
 const FIG_POSITION: &str = "    out.position = lifeProject(q);\n";
 /// `rcFigLit`'s march.
 const FIG_SUN: &str = "            if (SHADOWS) { figSuns += 1u; }\n            sun = rcSun(p + n * 0.01, c);\n";
-/// `rcFineVert`'s clip position (and what follows it, which only the camera's vertex stage has).
-const FINE_POSITION: &str = "    out.position = lifeCamClip(q);\n    out.vWorld = q;\n    out.vFace = vec2(ab.x, 1.0 - ab.y);\n    out.vInfo = vec4(fc.toRow";
+/// `rcFineVert`'s clip position.
+const FINE_POSITION: &str = "    out.position = lifeCamClip(q);\n";
 /// `fineLit`'s march.
 const FINE_SUN: &str = "        sun = rcSun(p + n * FINE_LIFT, c);\n";
 /// `rcLiveVert`'s clip position.

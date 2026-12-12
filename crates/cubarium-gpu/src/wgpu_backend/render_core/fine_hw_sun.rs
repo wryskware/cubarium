@@ -2,7 +2,7 @@
 //!
 //! Composes `rcore_figure.wgsl`, `rcore_fine.wgsl` and `rcore_fine_live.wgsl` with the terrain's
 //! hardware sun (`mesh_rtx.wgsl` via [`super::terrain_ray_source`]), binding the mesh TLAS at
-//! group 3 binding [`super::PLANT_TLAS`] alongside the occluder (16) and core depth (29).
+//! group 3 binding [`super::PLANT_TLAS`] alongside the occluder (16).
 //! Compiled lazily on the first frame `CoreLook::fine_sun == FineSun::Hardware` is drawn while
 //! the hardware sun is active, so the default (`FineSun::March`) pays zero compile or draw cost.
 
@@ -107,7 +107,6 @@ impl FineHwSun {
                 "core fine hardware sun images",
                 &[
                     texture_entry(16, T::Float { filterable: false }, false),
-                    texture_entry(29, T::Float { filterable: false }, false),
                     wgpu::BindGroupLayoutEntry {
                         binding: PLANT_TLAS,
                         visibility: wgpu::ShaderStages::FRAGMENT,

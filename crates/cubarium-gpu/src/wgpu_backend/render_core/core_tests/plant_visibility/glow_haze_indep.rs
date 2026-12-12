@@ -285,3 +285,136 @@ fn glow_haze_indep_water_over_a_strong_plant_marks_it_wet_and_keeps_its_strength
     eprintln!("under water: {checked} strong pixels, {gained} gain");
     audit.finish();
 }
+
+/// Five crowns span two groups of four. Their feed slots, draw order and brightness
+/// are independent. Keep one fine pass alive across the turn and the subsequent fade.
+#[test]
+fn fine_crowns_keep_their_own_light_when_the_view_turns_and_they_dim() {
+    let Some(mut audit) = Audit::new() else { return };
+    let xs = [14, 17, 20, 23, 26];
+    stage(&mut audit, false);
+    audit.publish(&xs.map(|x| stand(wood([x, 4, 10]), 0.0)));
+    let scene = FineScene { models: vec![tree()], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+
+    let initial = [1.0, 0.25, 0.75, 0.0, 0.5];
+    let turned = [4, 2, 3, 0, 1];
+    for (frame, yaw, order, glow) in [
+        ("start", -10.0, [1, 3, 0, 4, 2], initial),
+        ("turn", 10.0, turned, initial),
+        ("fade", 10.0, turned, [0.0, 0.25, 0.5, 1.0, 0.75]),
+    ] {
+        let instances = order.map(|slot: usize| FineInstance {
+            key: 100 + slot as u64,
+            model: 0,
+            place: FinePlace::Grown {
+                root: [xs[slot] as f32, 4.0, 10.0],
+                quarter: 0,
+                plant: Some(slot as u32),
+                exponent: 1.0,
+                top: 3.0,
+                morph: PlantMorph { glow: glow[slot], ..PlantMorph::standing(0, [0; 4]) },
+            },
+        });
+        audit.core.set_fine_instances(instances.into(), Default::default(), Some(0));
+        let view = perspective([20.5, 6.5, 10.5], yaw, 15.0, 10.5);
+        let look = CoreLook { life: true, haze: false, water: false, ..plain() };
+        let shot = audit.rig.shot(&mut audit.core, &view, look);
+        assert_eq!(audit.core.fine_stats().unwrap().plants_drawn, 5, "{frame}");
+
+        // At each crown's centre all samples see its emitting palette row. Even a
+        // dark crown must still be present and pick the right plant.
+        for (slot, x) in xs.into_iter().enumerate() {
+            let [u, v, _] = view.project([x as f32 + 0.5, 6.5, 10.5], PIC).unwrap();
+            let pixel = shot.surface[(v as u32 * PIC.0 + u as u32) as usize];
+            assert_eq!(plant_pick_slot(pixel), Some(slot as u32), "{frame}, crown x={x}");
+            let got = light(pixel[3]);
+            let want = CROWN_GLOW.map(|c| c * glow[slot]);
+            // Half an sRGB byte at white (< 0.0045 linear), plus the shared
+            // exponent's rounding (< 0.001) and 16-bit dimming.
+            for c in 0..3 {
+                assert!((got[c] - want[c]).abs() < 0.006, "{frame}, crown x={x}: got {got:?}, want {want:?}");
+            }
+        }
+    }
+    audit.finish();
+}
+
+/// The front coarse cell is solid and dark. The fine crown behind it fills
+/// the same central square. At every handover the two together must fill
+/// every sample, and only the fine share of the square can emit light.
+#[test]
+fn a_reused_crown_keeps_its_light_and_coverage_through_both_handover_directions() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[
+        Plant { cells: vec![wood(ROOT), wood([20, 6, 9])], tip: 0.0 },
+        stand(wood([23, 4, 10]), 0.0),
+    ]);
+    let mut scene = FineScene { models: vec![tree()], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene.clone())).unwrap();
+    let mut control = grown(1.0);
+    control.key += 1;
+    let FinePlace::Grown { root, plant, morph, .. } = &mut control.place else { unreachable!() };
+    root[0] = 23.0;
+    *plant = Some(1);
+    morph.glow = 0.5;
+
+    for (handover, glow, yaw, reverse) in [
+        (1.0, 0.25, -8.0, false),
+        (0.25, 1.0, 8.0, true),
+        (0.0, 1.0, 8.0, true),
+        (1.0, 1.0, 8.0, true),
+        (0.75, 0.75, -8.0, false),
+    ] {
+        let mut target = grown(1.0);
+        let FinePlace::Grown { morph, .. } = &mut target.place else { unreachable!() };
+        morph.handover = handover;
+        morph.glow = glow;
+        scene.instances = vec![target, control.clone()];
+        if reverse {
+            scene.instances.reverse();
+        }
+        audit.core.set_fine_instances(scene.instances.clone(), scene.look, scene.level);
+        let view = perspective([20.5, 6.5, 10.5], yaw, 0.0, 5.5);
+        let frame = audit.frame(&view);
+
+        // Four by four pixels span whole dither periods. All 64 samples
+        // are inside both silhouettes, even at the two oblique angles.
+        let mut fine = 0;
+        for y in PIC.1 - 4..PIC.1 + 4 {
+            for x in PIC.0 - 4..PIC.0 + 4 {
+                let i = 8 * (y * 2 * PIC.0 + x) as usize;
+                let sample = &frame.samples[i..i + 8];
+                assert_ne!(sample, &[0; 8], "hole at sample {x},{y}, handover {handover}");
+                fine += usize::from(sample[0] & 7 >= 6);
+            }
+        }
+        assert_eq!(fine, (64.0 * handover) as usize, "handover {handover}");
+        let mut mean = [0.0; 3];
+        for y in PIC.1 / 2 - 2..PIC.1 / 2 + 2 {
+            for x in PIC.0 / 2 - 2..PIC.0 / 2 + 2 {
+                assert_eq!(frame.pick_at(x, y), Some(0), "handover {handover} at {x},{y}");
+                let rgb = light(frame.image.surface[(y * PIC.0 + x) as usize][3]);
+                for c in 0..3 {
+                    mean[c] += rgb[c] / 16.0;
+                }
+            }
+        }
+        let [u, v, _] = view.project([23.5, 6.5, 10.5], PIC).unwrap();
+        let other = frame.image.surface[(v as u32 * PIC.0 + u as u32) as usize];
+        assert_eq!(plant_pick_slot(other), Some(1));
+        for (slot, got, scale) in [(0, mean, handover * glow), (1, light(other[3]), 0.5)] {
+            let want = CROWN_GLOW.map(|c| c * scale);
+            // The same sRGB and shared-exponent rounding as for a full crown.
+            for c in 0..3 {
+                assert!((got[c] - want[c]).abs() < 0.006, "slot {slot}, handover {handover}: got {got:?}, want {want:?}");
+            }
+        }
+        if handover == 0.75 {
+            audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene.clone())).unwrap();
+            let fresh = audit.frame(&view);
+            assert!(frame.image.rgba == fresh.image.rgba, "the returning crown differs from a fresh draw");
+        }
+    }
+    audit.finish();
+}

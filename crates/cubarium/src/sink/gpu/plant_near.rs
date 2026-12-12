@@ -35,14 +35,27 @@ fn stand_in_view(view: &CoreView) -> impl Fn([f32; 3], f32) -> bool + '_ {
 }
 
 /// Positions and squared offsets along one wrapped axis of fine::plant_copy_band.
-/// Try the rounded lap first, but compare real distances for ties at the seam.
-fn laps(p: f32, eye: f32, period: f32) -> [(f32, f32); 3] {
+type Laps = [(f32, f32); 3];
+
+fn laps(p: f32, eye: f32, period: f32) -> Laps {
     let base = if (0.0..period).contains(&p) { p } else { p - (p / period).floor() * period };
     let k = ((eye - base) / period).round() as i32;
-    [k, k - 1, k + 1].map(|i| {
+    let mut out = [k, k - 1, k + 1].map(|i| {
         let q = base + i as f32 * period;
         (q, (q - eye) * (q - eye))
-    })
+    });
+    // At a seam rounding need not give the closest copy.
+    out.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    out
+}
+
+/// Every stand in a column shares its three x copies, and likewise for z.
+/// Bound the table by the encoder's 12-bit anchor range. For other roots
+/// (including negative ones) compute the same positions on demand.
+fn root_laps(eye: f32, period: f32) -> impl Fn(i64) -> Laps {
+    let at = move |root: i64| laps(root as f32 + 0.5, eye, period);
+    let cached: Vec<_> = (0..(period as i64).min(4096)).map(at).collect();
+    move |root| cached.get(root as usize).copied().unwrap_or_else(|| at(root))
 }
 
 /// The fine pass can keep any copy within `hold` of the nearest. We only need
@@ -50,21 +63,18 @@ fn laps(p: f32, eye: f32, period: f32) -> [(f32, f32); 3] {
 /// increases monotonically in each squared offset. Minimise each separately,
 /// preserving (dx² + dy²) + dz² and the two multiplies by hold at the cutoff.
 fn any_copy(
-    [x, y, z]: [f32; 3], eye: [f32; 3], (w, d, wrap_z): (f32, f32, bool),
+    xs: Laps, zs: &[(f32, f32)], y: f32, eye_y: f32,
     hold: f32, mut accepts: impl FnMut([f32; 3]) -> bool,
 ) -> bool {
-    let xs = laps(x, eye[0], w);
-    let dy2 = (y - eye[1]) * (y - eye[1]);
-    let dz2 = (z - eye[2]) * (z - eye[2]);
-    let zs = if wrap_z { laps(z, eye[2], d) } else { [(z, dz2); 3] };
-    let closest = |p: &[(f32, f32); 3]| p[0].1.min(p[1].1).min(p[2].1);
-    let z_min = closest(&zs);
-    let limit = (closest(&xs) + dy2 + z_min) * hold * hold;
+    let dy2 = (y - eye_y) * (y - eye_y);
+    let z_min = zs[0].1;
+    let limit = (xs[0].1 + dy2 + z_min) * hold * hold;
     for (x, dx2) in xs {
         let xy = dx2 + dy2;
-        if xy + z_min > limit { continue; }
-        for &(z, dz2) in &zs[..if wrap_z { 3 } else { 1 }] {
-            if xy + dz2 <= limit && accepts([x, y, z]) { return true; }
+        if xy + z_min > limit { break; }
+        for &(z, dz2) in zs {
+            if xy + dz2 > limit { break; }
+            if accepts([x, y, z]) { return true; }
         }
     }
     false
@@ -86,11 +96,20 @@ pub(crate) fn plant_near_rule(
     let h = LodLook::default().hysteresis;
     let hold = 2f32.powf(h.max(0.0));
     let visible = stand_in_view(view);
+    let (w, d, wrap_z) = world;
+    let xs = root_laps(view.eye[0], w);
+    let zs = wrap_z.then(|| root_laps(view.eye[2], d));
     move |s, fine_now| {
         let edge = boundary + if fine_now { h } else { -h };
-        let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
+        let [x, y, z] = s.root;
+        let copies = if let Some(zs) = &zs {
+            zs(z)
+        } else {
+            let z = z as f32 + 0.5;
+            [(z, (z - view.eye[2]) * (z - view.eye[2])); 3]
+        };
         let r = s.top.max(1) as f32 + 4.0;
-        any_copy(anchor, view.eye, world, hold, |p| {
+        any_copy(xs(x), &copies[..if wrap_z { 3 } else { 1 }], y as f32, view.eye[1], hold, |p| {
             if !visible(p, r) { return false; }
             let px = px_per_voxel(view, size, p);
             px > 0.0 && ideal_level(px, finest, target_px) < edge
@@ -114,10 +133,62 @@ mod tests {
                         let p = [-96., 2., 0.];
                         let expected: Vec<_> = plant_copy_band(p, eye, (48., 64.), wrap, hold).map(|(_, p)| p).collect();
                         let mut tried = Vec::new();
-                        any_copy(p, eye, (48., 64., wrap), hold, |q| { tried.push(q); false });
+                        let xs = laps(p[0], eye[0], 48.);
+                        let zs = laps(p[2], eye[2], 64.);
+                        let single = [(p[2], (p[2] - eye[2]).powi(2))];
+                        any_copy(xs, if wrap { &zs } else { &single }, p[1], eye[1], hold, |q| { tried.push(q); false });
                         assert_eq!(tried.len(), expected.len());
                         assert!(expected.iter().all(|p| tried.contains(p)), "{expected:?} vs {tried:?}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_axis_copies_select_the_same_rows_as_the_full_band() {
+        use super::super::{plant_distance, plant_selection};
+        use crate::voxel::fine_plants::{FineDraw, Shape};
+        let species = cubarium_voxel_flora::Species::Siphonreed;
+        let fine = Some(FineDraw {
+            shape: Shape { species, step: 1, variant: 0, state: 0, fruit: None, under: None },
+            look: 0, accent: false, fill: [1 << 24; 4], straw: 0, thins: true,
+        });
+        // Shuffled, including shared sites, off-map roots and a coarse row.
+        let roots = [
+            [47, 3, 0], [8, 4, 11], [0, 4, 0], [-1, 3, 0], [8, 4, 11],
+            [11, 3, 63], [1, 3, 0], [23, 4, 31], [48, 4, 64], [4151, 4, -53],
+        ];
+        let rows: Vec<_> = roots.into_iter().enumerate().map(|(i, root)| PlantSlot {
+            stand: (20 - i) as u64, species, plant: i as u32, root, top: i as i64,
+            fine: if i == 2 { None } else { fine },
+        }).collect();
+        let size = (240, 135);
+        let focus = [2., 4., 1.];
+        let bend = Bend { at: [2., 1.], k: 0.02, flat: 5. };
+        let h = LodLook::default().hysteresis;
+        for view in [
+            CoreCamera::perspective(focus, 140., 30., 37., 28.).view(size).with_bend(bend),
+            CoreCamera::orthographic(focus, 45., 45., 50.).view(size),
+        ] {
+            for wrap in [false, true] {
+                let world = (48., 64., wrap);
+                let dist = plant_distance(&view, world);
+                let near = plant_near_rule(&view, size, 2., 16, world);
+                let reference = |s: &PlantSlot, held: bool| {
+                    let [x, y, z] = s.root;
+                    let p = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
+                    let r = s.top.max(1) as f32 + 4.;
+                    plant_copy_band(p, view.eye, (48., 64.), wrap, 2f32.powf(h.max(0.))).any(|(_, [x, y, z])| {
+                        let px = px_per_voxel(&view, size, [x, y, z]);
+                        mesh_core::in_view_of(&view, [x - r, y - 1., z - r], [x + r, y + r, z + r])
+                            && px > 0. && ideal_level(px, 1. / 16., 2.) < 3.5 + if held { h } else { -h }
+                    })
+                };
+                for budget in [2, rows.len() as u32] {
+                    let held = |i: usize| i % 3 == 0;
+                    let expected = plant_selection(&rows, &reference, &held, &dist, budget, None);
+                    assert_eq!(plant_selection(&rows, &near, &held, &dist, budget, None), expected);
                 }
             }
         }

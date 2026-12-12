@@ -10,7 +10,7 @@
 
 // FINE-PLANTS-6: the fine pass's arena (`fine.rs`'s `entry_slots`), one binding so the plant
 // jobs and shade stay within the shared device's 13 storage buffers a stage: the frame's
-// entries first (PF_ENTRY_WORDS vec4s each, `rcore_fine.wgsl`'s `FineEntry`), then the models'
+// dimming words first (one per possible plant entry), then FineEntry records, then the models'
 // faces (two to a vec4) and palette rows (two vec4s each: base, emit), at their absolute slots.
 @group(3) @binding(40) var<storage, read> pfArena: array<vec4<u32>>;
 const PF_ENTRY_WORDS = 20u;
@@ -25,7 +25,7 @@ fn pfWord(i: u32) -> vec4<u32> {
 }
 // Entry `ei`'s vec4 `k`.
 fn pfEntry(ei: u32, k: u32) -> vec4<u32> {
-    return pfWord(ei * PF_ENTRY_WORDS + k);
+    return pfWord(PF_MAX_ENTRIES / 4u + ei * PF_ENTRY_WORDS + k);
 }
 fn pfEntryF(ei: u32, k: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(pfEntry(ei, k));
@@ -105,7 +105,8 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
         out.entry = e;
         out.tuple = i32(w.y & 4095u);
         out.crease = (w.y >> 18u) & 255u;
-        out.glow = 1.0 - f32(pfEntry(e, PF_GROWN).w >> 16u) / 65535.0;
+        // The candle changes independently of the entry, which can stay in place.
+        out.glow = 1.0 - f32(pfWord(e / 4u)[e % 4u]) / 65535.0;
         out.ok = true;
     }
     return out;
