@@ -18,7 +18,8 @@ BUILDS = ('man', 'woman')
 CHOICES = {
     'jaw': ('square','oval','broad'),
     'nose': ('button','bridge'),
-    'style': ('sweep','gathered','kerchief','plait','waves','curls','coils','forelock','bare'),
+    'style': ('sweep','gathered','kerchief','plait','waves','curls','coils','forelock',
+              'crest','crop','bob','twists','bare'),
     'colour': tuple(portraits.HAIR),
     'expression': ('bright','steady','calm','wry'),
     'beard': ('none','trim','full'),

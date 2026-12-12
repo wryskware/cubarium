@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cuts
 from study import section
 
 # One palette layout across all pieces. Complexion changes do not affect hair or clothing.
@@ -16,6 +17,11 @@ HAIR = {
     'plum': ('1e1931', '302243', '56375a', '815064'),
     'copper': ('642939', 'a64131', 'd86534', 'f5904c'),
     'silver': ('514558', '8b8288', 'c6b9ad', 'f5dfc1'),
+    'ink': ('121321', '1c1c2e', '303247', '535675'),
+    'ash': ('322633', '56464a', '786966', 'a89281'),
+    'honey': ('593238', '955434', 'c7823f', 'f7bf62'),
+    'flax': ('704941', 'a97651', 'd7b174', 'ffe0a6'),
+    'wine': ('351b31', '59223c', '8d3658', 'bd6176'),
 }
 
 
@@ -76,6 +82,10 @@ class Head:
                                 + .55*mound(21.5, 7, 3.5, 8) + .55*mound(6, 0, 4, 7))
         # Interpolate only along y, then displace the front plane in the distance field.
         hull = section(x, y, z, rows, 3.1) - relief
+        # The broad cheek widens the front plane. Ease it back to the common
+        # nape behind the ears so every haircut still covers the skull.
+        if look.jaw == 'broad':
+            hull += 1.15*np.clip((-x-4)/5,0,1)*np.clip(1-((y-14)/7)**2,0,1)**2
         ear = section(x, y, z, [(9, 1, 16, 1.4, 1.5), (12, 1, 16, 2.6, 2.6),
                                  (17, .5, 16, 3.2, 3.1), (19, .5, 16, 2, 2)], 2.2)
         shape = (hull<=0) | (ear<=0)
@@ -171,6 +181,9 @@ class Head:
         def lock(ink, *path, aspect=(1,1,1)):
             self.strand(out, ink, path, aspect)
 
+        if style in cuts.STYLES:
+            cuts.STYLES[style](out, x, y, z, lock)
+            return out
         if style not in ('kerchief','curls'):
             # Swept side planes flow under the silhouette of the crown into the nape.
             for side in (-1, 1):
@@ -462,4 +475,8 @@ EXAMPLES = {
     'Traveller': Look('square', 'waves', 'silver', 4, 'trim', expression='calm'),
     'Redsun': Look('oval', 'coils', 'copper', 0, freckles=True),
     'Lichenologist': Look('square', 'forelock', 'chestnut', 1, 'trim', expression='steady'),
+    'Apprentice': Look('oval', 'crest', 'honey', 2, expression='wry', freckles=True),
+    'Steward': Look('broad', 'crop', 'ash', 4, 'trim', expression='steady', nose='bridge'),
+    'Tender': Look('square', 'bob', 'ink', 0, expression='calm', nose='bridge'),
+    'Naturalist': Look('broad', 'twists', 'wine', 3, expression='bright'),
 }

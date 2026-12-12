@@ -47,6 +47,9 @@ select{border-radius:7px;background:#285359;padding:8px 10px;color:var(--paper);
 .swatches button{width:28px;height:28px;padding:0;border-radius:50%;background:var(--tint);border:1px solid #ffffff28}
 .swatches button[aria-pressed=true]{outline:2px solid var(--copper)}
 .swatches button:hover{border-color:#fff}
+#colour{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:7px;width:100%;max-width:380px}
+#colourName{color:#cde1dd}
+#colour button{width:100%;height:auto;aspect-ratio:1}
 .toggles{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .toggles label{display:flex;align-items:center;gap:8px;cursor:pointer}
 input{margin:0;accent-color:var(--copper);width:17px;height:17px}
@@ -115,9 +118,9 @@ header{top:13px;left:14px}h1{display:none}.brand{font-size:10px;letter-spacing:.
     <div class="line"><label for="expression">Expression</label><select id="expression"></select></div>
   </section>
   <section>
-    <h2>Hair</h2>
+    <div class="line"><h2>Hair</h2><span id="colourName" class="title"></span></div>
     <div class="line"><label for="style">Style</label><select id="style"></select></div>
-    <div class="line"><span class="title">Colour</span><div id="colour" class="swatches" role="group" aria-label="Hair colour"></div></div>
+    <div id="colour" class="swatches" role="group" aria-label="Hair colour"></div>
     <div class="line"><label for="beard">Beard</label><select id="beard"></select></div>
   </section>
   <section>
@@ -471,8 +474,11 @@ options('jaw',[['Oval','oval'],['Square','square'],['Broad','broad']]);
 options('expression',[['Bright','bright'],['Calm','calm'],['Steady','steady'],['Wry','wry']]);
 options('style',[['Swept fringe','sweep'],['Short curls','curls'],['Waves','waves'],
                  ['Curled forelock','forelock'],['Ringlets','coils'],
-                 ['Gathered curls','gathered'],['Knotted kerchief','kerchief'],['Side braid','plait'],['Shaved','bare']]);
-buttons('colour',['umber','chestnut','plum','copper','silver'].map(k=>[k[0].toUpperCase()+k.slice(1),k,kit.colours[k][2]]));
+                 ['Gathered curls','gathered'],['Knotted kerchief','kerchief'],['Side braid','plait'],
+                 ['Close crop','crop'],['Windblown crest','crest'],['Angled bob','bob'],['Tied twists','twists'],
+                 ['Shaved','bare']]);
+buttons('colour',['ink','umber','chestnut','copper','honey','flax','ash','silver','wine','plum'].map(k=>[k[0].toUpperCase()+k.slice(1),k,kit.colours[k][2]]));
+sync.push(()=>$('colourName').textContent=look.colour[0].toUpperCase()+look.colour.slice(1));
 options('beard',[['None','none'],['Trimmed','trim'],['Full','full']]);
 buttons('field',[['Base layers',false],['Field kit',true]]);
 for (const id of ['spectacles','goggles','freckles']){
@@ -512,7 +518,8 @@ $('json').onchange=async e=>{
     $('feedback').textContent='Choose a JSON file saved by this workshop.';
   }
 };
-for(const name of ['Botanist','Cartographer','Redsun','Lichenologist','Tinkerer','Archivist','Traveller','Surveyor']){
+for(const name of ['Botanist','Cartographer','Redsun','Lichenologist','Tinkerer','Archivist',
+                   'Traveller','Surveyor','Apprentice','Steward','Tender','Naturalist']){
   $('person').add(new Option(name,name));
 }
 $('person').onchange=choose;

@@ -50,17 +50,19 @@ def bodies(folder, out, dressed=False):
 def roster(pair, samples, out):
     # The same full-body view in each slot keeps the scale of each hairstyle visible.
     w, h = 612, 466
-    page = Image.new('RGB', (4*w,2*h), BG)
+    page = Image.new('RGB', (4*w,3*h), BG)
     draw = ImageDraw.Draw(page)
     font = ImageFont.truetype('NotoSans-Bold.ttf',32)
     caption = ImageFont.truetype('NotoSans-Regular.ttf',24)
     entries = [(pair,'B-man','Swept fringe','turn'), (samples,'surveyor','Short curls','face'),
                (samples,'traveller','Waves','turn'), (samples,'lichenologist','Curled forelock','turn'),
                (pair,'B-woman','Gathered curls','turn'), (samples,'redsun','Ringlets','face'),
-               (samples,'tinkerer','Knotted kerchief','face'), (samples,'archivist','Side braid','face')]
+               (samples,'tinkerer','Knotted kerchief','face'), (samples,'archivist','Side braid','face'),
+               (samples,'apprentice','Windblown crest','turn'), (samples,'steward','Close crop','turn'),
+               (samples,'tender','Angled bob','turn'), (samples,'naturalist','Tied twists','turn')]
     for n,(folder,stem,title,shot) in enumerate(entries):
         x, y = n%4*w, n//4*h
-        draw.rectangle((x,y,x+w-1,y+h-1), fill=ALT if n%2 else BG)
+        draw.rectangle((x,y,x+w-1,y+h-1), fill=ALT if (n+n//4)%2 else BG)
         draw.rectangle((x,y,x+w-1,y+63), fill=BAR)
         draw.text((x+22,y+31),title,font=font,fill=INK,anchor='lm')
         name = {'B-man': 'Cartographer', 'B-woman': 'Botanist'}.get(stem, stem.title())

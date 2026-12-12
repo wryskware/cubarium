@@ -11,7 +11,8 @@ from portraits import EXAMPLES
 
 
 CAST = {'Tinkerer': 'woman', 'Archivist': 'woman', 'Surveyor': 'man', 'Traveller': 'man',
-        'Redsun': 'woman', 'Lichenologist': 'man'}
+        'Redsun': 'woman', 'Lichenologist': 'man', 'Apprentice': 'man', 'Steward': 'man',
+        'Tender': 'woman', 'Naturalist': 'woman'}
 
 
 def samples(folder):
@@ -19,7 +20,7 @@ def samples(folder):
     for name, build in CAST.items():
         frame, current, original, template = source(folder/'base'/f'B-{build}.npz')
         assert build == current
-        look = replace(EXAMPLES[name], carved=original.carved, nose=original.nose)
+        look = replace(EXAMPLES[name], carved=original.carved)
         person = make(frame, build, look, template)
         slug = name.lower()
         save_base(out, frame, build, look, person, slug)
