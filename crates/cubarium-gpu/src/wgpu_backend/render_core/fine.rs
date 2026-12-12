@@ -458,8 +458,8 @@ fn grown_words(m: &PlantMorph, pal: i32, palette: usize, t: &PlantTiming) -> [[u
 /// FINE-PLANTS-4: vec4 words of a grown plant's entry ([`grown_words`]).
 const GROWN_WORDS: usize = 3 + 2 * MORPH_STATES;
 
-/// FINE-PLANTS-2: a glow's dimming as `rcore_fine.wgsl`'s `fineGlow` reads it: `1 - glow` in
-/// 16 bits (0: steady, so every entry without a candle reads 1).
+/// A candle's dimming is `1 - glow` in 16 bits (0 steady). `plantFineFace` in
+/// `rcore_plant_fine.wgsl` reads it from the separate per-entry candle buffer.
 fn glow_bits(glow: f32) -> u32 {
     ((1.0 - glow.clamp(0.0, 1.0)) * 65535.0).round() as u32
 }
@@ -4373,8 +4373,7 @@ mod tests {
         assert_eq!(px_per_voxel(&view, size, at(-120.0)), 0.0);
     }
 
-    /// FINE-PLANTS-2: a glow's dimming rides above the order's bit and reads back as the glow
-    /// (`rcore_fine.wgsl`'s `fineGlow`); every entry without one reads steady.
+    /// The packed dimming above the order's bit uses the candle encoding. Zero reads steady.
     #[test]
     fn a_grown_plants_glow_reads_back_and_zero_words_read_steady() {
         let read = |w: u32| 1.0 - (w >> 16) as f32 / 65535.0;
