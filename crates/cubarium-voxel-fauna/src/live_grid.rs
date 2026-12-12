@@ -729,7 +729,7 @@ impl LiveGrid {
         // the address the layer's own list had after the last write its log listed (a deposit
         // on a new face moved the list): the log describes that list.
         let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize) || fv.ground_logged();
-        let touched = if plant_clock {
+        let mut touched = if plant_clock {
             self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
         } else {
             None
@@ -748,9 +748,23 @@ impl LiveGrid {
         cubarium_voxel::voxel_seq!(spots, "grid.diff_stands");
         // SIGHT-PUSH: the structural splices (births and deaths) and the stands whose footprint
         // the plant layer says moved; a spread step's re-read runs are not read.
-        let listed = touched.as_ref().and_then(|t| {
+        let listed = touched.as_mut().and_then(|t| {
             if let Some(sp) = &t.sight_splices {
                 spliced = self.diff_spliced(fv, sp)?;
+                // A promotion can move a fungus past the plant that came up.
+                // If that plant also dies before this read, its sight entry
+                // disappears from the combined edit. Check the surviving rows
+                // bordering each run while their stored keys are still available.
+                for edit in sp.list() {
+                    let run = edit.new_range();
+                    for i in run.start.checked_sub(1).into_iter().chain([run.end]) {
+                        if let Some(s) = fv.stands.get(i)
+                            && self.stands[i].key != (s.site, s.place)
+                        {
+                            t.sight_stands.to_mut().push(i as u32);
+                        }
+                    }
+                }
             }
             self.diff_touched(fv, &t.sight_stands)
         });
