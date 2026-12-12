@@ -849,6 +849,12 @@ impl Stands {
         self.inc.as_ref().map_or(&[][..], |inc| &inc.dirty[..])
     }
 
+    /// Sites whose dead wood crossed the glowcap perch threshold on the last sparse
+    /// ground walk. A reset or a whole walk has no such list.
+    pub(crate) fn log_changes(&self) -> Option<&[Site]> {
+        self.inc.as_ref()?.log_changes.as_deref()
+    }
+
     /// Ease the film marks on this clock instead of the wall clock; `None` goes back to it.
     pub fn set_film_now(&mut self, now: Option<std::time::Instant>) {
         self.film_now = now;
