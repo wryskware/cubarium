@@ -128,3 +128,56 @@ fn live_vine_growth_and_uprooting_match_a_fresh_world_version() {
     check(&mut s, &world, &flora, None, 0, &[(4, 2, 3), (4, 3, 3)]);
     check(&mut s, &world, &flora, None, 0, &[]);
 }
+
+#[test]
+fn published_slots_keep_plain_marks_equal_to_scanning_every_face() {
+    use cubarium_voxel_flora::RenderCover;
+    use std::sync::Arc;
+
+    let (mut world, mut flora) = plot();
+    let face = |x| Face::new(x, 2, 4, FaceDir::NegZ);
+    let root = |x| Site { x, y: 1, z: 3 };
+    let seed = |x| VineSeed { root: root(x), first: face(x), reserve: 1.0, lineage: None };
+    for x in [4, 8, 12] {
+        world.apply(cubarium_voxel::Command::SetMaterial { x, y: 2, z: 4, material: Material::Rock });
+        flora.seed_vine(&world, seed(x as u32)).unwrap();
+    }
+    let mut pictures = RenderCover::default();
+    let mut kept = grid(true);
+    let mut scan = grid(true);
+    for s in [&mut kept, &mut scan] { s.set_marks_only(true); }
+    let first = pictures.read(&flora);
+    let mut last = Arc::downgrade(&first);
+    for step in 0..8 {
+        match step {
+            0 => {} // The first stamp needs every face even for an empty list.
+            1 => {
+                assert!(flora.set_spur(face(8), SpurPhase::Flower, 1.0));
+                pictures.read(&flora); // Skip a picture before the swap removal.
+                assert_eq!(flora.clear_vines_at(root(4)), 1);
+            }
+            2 => { flora.seed_vine(&world, seed(4)).unwrap(); }
+            3 | 4 => {
+                let material = if step == 3 { Material::Rock } else { Material::Air };
+                world.apply(cubarium_voxel::Command::SetMaterial { x: 8, y: 2, z: 3, material });
+                for s in [&mut kept, &mut scan] { s.terrain_flipped([(8, 2, 3)]); }
+            }
+            5 => assert_eq!(flora.clear_vines_at(root(4)), 1), // Tail only.
+            6 => { kept.reset_incremental(); scan.reset_incremental(); }
+            _ => assert_eq!(flora.clear_vines_at(root(8)), 1),
+        }
+        let pic = pictures.read(&flora);
+        let fv = FloraView { cover: &pic, ..flora.view() };
+        let this = Arc::downgrade(&pic);
+        let slots = if this.ptr_eq(&last) { Vec::new() } else { pic.drawn_since(&last).unwrap() };
+        last = this;
+        kept.rebuild_marks(&world.view(), fv, None, Some(&slots));
+        scan.rebuild_marks(&world.view(), fv, None, None);
+        assert_eq!(kept.dirty(), scan.dirty(), "step {step}");
+        assert_eq!(kept.stamped, scan.stamped, "step {step}");
+        for i in 0..(16 * 10 * 6) {
+            let (p, q) = (kept.at_index(i), scan.at_index(i));
+            assert_eq!((p, kept.style(p), kept.glow(p)), (q, scan.style(q), scan.glow(q)), "step {step}, cell {i}");
+        }
+    }
+}

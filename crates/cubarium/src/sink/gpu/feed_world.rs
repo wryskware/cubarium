@@ -132,9 +132,9 @@ pub(super) struct FeedWorld {
     occupancy: PlantOccupancy,
     // Fine replacements captured with the carried plant records. While a dense
     // revision is building, later packets go to the following revision.
-    pub(super) fine_plants: Option<Vec<super::PlantSlot>>,
-    fine_building: Option<Vec<super::PlantSlot>>,
-    pub(super) fine_next: Option<Vec<super::PlantSlot>>,
+    pub(super) fine_plants: Option<std::sync::Arc<Vec<super::PlantSlot>>>,
+    fine_building: Option<std::sync::Arc<Vec<super::PlantSlot>>>,
+    pub(super) fine_next: Option<std::sync::Arc<Vec<super::PlantSlot>>>,
     terrain_pending: bool,
     sky: Option<SkyResident>,
     /// The shape library as the GPU has it (it only grows).

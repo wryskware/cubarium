@@ -43,11 +43,14 @@ struct GlowParams {
 @group(0) @binding(3) var<storage, read> marks: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read_write> outGlow: array<u32>;
 @group(0) @binding(5) var<storage, read_write> args: array<u32>;
+// glow_offsets in life_planes.rs. End indices by step, then xyz biased by MAX_REACH
+// in the low bytes and Manhattan distance in the high byte.
+@group(0) @binding(6) var<storage, read> offsets: array<u32>;
 
 const SCALE: f32 = 65536.0;
 // The widest reach the window holds: (2·11 + 1)³ cells at a byte each, 12 KB.
 const MAX_REACH: u32 = 11u;
-const SIDE: u32 = 23u;
+const FIRST: u32 = MAX_REACH + 1u;
 const WORDS: u32 = 3042u;
 const NONE: u32 = 0xFFFFFFFFu;
 
@@ -100,13 +103,19 @@ fn setDist(k: u32, v: u32) {
     atomicOr(&dist[k >> 2u], v << (8u * (k & 3u)));
 }
 
-// The glow cell at window cell `k` about source `(sx, sy, sz)`, or NONE outside the world.
-fn worldOf(k: u32, w: u32, r: i32, s: vec3<i32>) -> u32 {
-    let wx = i32(k % w);
-    let wy = i32((k / w) % w);
-    let wz = i32(k / (w * w));
-    let y = s.y + wy - r;
-    var z = s.z + wz - r;
+fn windowCell(word: u32, r: i32) -> vec3<i32> {
+    let xyz = vec3<u32>(word, word >> 8u, word >> 16u) & vec3<u32>(255u);
+    return vec3<i32>(xyz) + vec3<i32>(r - i32(MAX_REACH));
+}
+
+fn windowIndex(p: vec3<i32>, w: u32) -> u32 {
+    return (u32(p.z) * w + u32(p.y)) * w + u32(p.x);
+}
+
+// The glow cell at window cell p about source s, or NONE outside the world.
+fn worldOf(p: vec3<i32>, r: i32, s: vec3<i32>) -> u32 {
+    let y = s.y + p.y - r;
+    var z = s.z + p.z - r;
     if (y < 0 || y >= i32(gp.gh)) {
         return NONE;
     }
@@ -117,7 +126,7 @@ fn worldOf(k: u32, w: u32, r: i32, s: vec3<i32>) -> u32 {
         z = ((z % i32(gp.gd)) + i32(gp.gd)) % i32(gp.gd);
     }
     let gw = i32(gp.gw);
-    let x = (((s.x + wx - r) % gw) + gw) % gw;
+    let x = (((s.x + p.x - r) % gw) + gw) % gw;
     return (u32(z) * gp.gh + u32(y)) * gp.gw + u32(x);
 }
 
@@ -161,20 +170,26 @@ fn glow_spread(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
     workgroupBarrier();
     // Layer `step + 1` from layer `step` (stored as `step + 1`).
     for (var step = 0u; step < reach; step += 1u) {
-        for (var k = li; k < cells; k += 64u) {
+        // Each face step changes Manhattan distance by one. Detours can
+        // return to an inner shell, always with the same parity as the step.
+        let end = offsets[step + 1u];
+        for (var i = FIRST + li; i < end; i += 64u) {
+            let word = offsets[i];
+            if (((word >> 24u) & 1u) != ((step + 1u) & 1u)) {
+                continue;
+            }
+            let p = windowCell(word, r);
+            let k = windowIndex(p, w);
             if (getDist(k) != 0u) {
                 continue;
             }
-            let g = worldOf(k, w, r, s);
+            let g = worldOf(p, r, s);
             if (g == NONE || air(g) == 0u) {
                 continue;
             }
-            let wx = k % w;
-            let wy = (k / w) % w;
-            let wz = k / (w * w);
             var reached = false;
             for (var f = 0u; f < 6u; f += 1u) {
-                var n = vec3<i32>(i32(wx), i32(wy), i32(wz));
+                var n = p;
                 switch f {
                     case 0u: { n.x -= 1; }
                     case 1u: { n.x += 1; }
@@ -186,11 +201,11 @@ fn glow_spread(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
                 if (any(n < vec3<i32>(0)) || any(n >= vec3<i32>(i32(w)))) {
                     continue;
                 }
-                let nk = (u32(n.z) * w + u32(n.y)) * w + u32(n.x);
+                let nk = windowIndex(n, w);
                 if (getDist(nk) != step + 1u) {
                     continue;
                 }
-                if (step == 0u || passes(worldOf(nk, w, r, s))) {
+                if (step == 0u || passes(worldOf(n, r, s))) {
                     reached = true;
                     break;
                 }
@@ -208,12 +223,14 @@ fn glow_spread(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
     ) / SCALE;
     let fall = 1.0 / (f32(reach) + 1.0);
     let n = gp.n;
-    for (var k = li; k < cells; k += 64u) {
-        let d = getDist(k);
+    let end = offsets[reach];
+    for (var i = FIRST + li; i < end; i += 64u) {
+        let p = windowCell(offsets[i], r);
+        let d = getDist(windowIndex(p, w));
         if (d == 0u) {
             continue;
         }
-        let g = worldOf(k, w, r, s);
+        let g = worldOf(p, r, s);
         let v = rgb * (1.0 - f32(d - 1u) * fall) * SCALE;
         atomicAdd(&work[4u * n + g * 3u], u32(round(v.x)));
         atomicAdd(&work[4u * n + g * 3u + 1u], u32(round(v.y)));

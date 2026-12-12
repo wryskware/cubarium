@@ -151,7 +151,7 @@ impl Scene {
         let at = self.t0 + Duration::from_secs_f64(self.now_s);
         for s in [&mut self.main, &mut self.new] {
             s.set_film_now(Some(at));
-            s.rebuild_marks(&self.world.view(), fv, (!whole).then_some(&sites[..]));
+            s.rebuild_marks(&self.world.view(), fv, (!whole).then_some(&sites[..]), None);
         }
         self.versions += 1;
         same(&self.main, &self.new, &format!("version {} ({what})", self.versions));
