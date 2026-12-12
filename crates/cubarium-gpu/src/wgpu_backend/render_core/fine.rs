@@ -648,9 +648,7 @@ struct Draw {
     b: bool,
     /// FINE-PLANTS-3: a grown plant's, drawn into the plant pass's layer (never A or B).
     plant: bool,
-    /// QUAD-MERGE: a grown plant's level drawn from its quads: `first_face`, `faces` and
-    /// `spans` count quad words ([`LevelGpu::quad_first`]).
-    quads: bool,
+    /// For a grown level with quads this offset and its spans count quad words.
     first_face: u32,
     /// Faces submitted per entry. The whole level always has spans[6] faces.
     faces: u32,
@@ -669,9 +667,9 @@ impl Draw {
     /// QUAD-MERGE: a grown plant's (`plant`) of its quads when it has them.
     fn of(l: &LevelGpu, b: bool, plant: bool, first: u32, count: u32) -> Draw {
         if plant && l.quads > 0 {
-            return Draw { b, plant, quads: true, first_face: l.quad_first, faces: l.quads, skin: l.skin, first, count, spans: l.quad_spans, dims: l.dims, dirs: fine::ALL_DIRS };
+            return Draw { b, plant, first_face: l.quad_first, faces: l.quads, skin: l.skin, first, count, spans: l.quad_spans, dims: l.dims, dirs: fine::ALL_DIRS };
         }
-        Draw { b, plant, quads: false, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
+        Draw { b, plant, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
     }
 
     /// FINE-DIRS: the runs of its level's faces it submits (from `first_face`).
@@ -690,6 +688,23 @@ impl Draw {
     fn chunks(&self) -> u32 {
         self.runs().map(|r| (r.end - r.start).div_ceil(QUAD_CHUNK)).sum()
     }
+}
+
+/// The camera order is already sorted by model, level and layer. Make one draw
+/// per run and feed it straight to the facing test. Even two levels at the
+/// same arena offset (an empty level followed by a filled one) have distinct keys.
+fn camera_draws<'a>(order: &'a [(u64, u32)], models: &'a [ModelGpu], plant_room: u32) -> impl Iterator<Item = Draw> + 'a {
+    let mut first = 0;
+    order.chunk_by(|a, b| a.0 == b.0).filter_map(move |run| {
+        let key = run[0].0;
+        let (m, level, b) = Cands::unpack(key);
+        let plant = Cands::is_plant(key);
+        let len = run.len() as u32;
+        let count = if plant { len.min(plant_room.saturating_sub(first)) } else { len };
+        let draw = Draw::of(&models[m].levels[level as usize], b, plant, first, count);
+        first += len;
+        (draw.faces > 0 && count > 0).then_some(draw)
+    })
 }
 
 /// **FINE-DIRS: what a fine face turns toward to be drawn**: the eye at a point (a perspective
@@ -778,8 +793,10 @@ fn split_by_dirs(draws: Vec<Draw>, entries: &[EntryGpu], toward: Toward) -> Vec<
     split_with(draws, |i, dims| entry_dirs(&entries[i], dims, toward))
 }
 
-fn split_with(draws: Vec<Draw>, mut directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
-    let mut out: Vec<Draw> = Vec::with_capacity(draws.len());
+fn split_with(draws: impl IntoIterator<Item = Draw>, mut directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
+    let draws = draws.into_iter();
+    let (min, max) = draws.size_hint();
+    let mut out = Vec::with_capacity(max.unwrap_or(min));
     for d in draws {
         let mut emit = |first, end, dirs| {
             let faces = d.drawn(dirs);
@@ -1029,7 +1046,9 @@ pub(super) struct FineFrame {
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
-    draws: Arc<[Draw]>,
+    // Keep the original allocation. Converting to an Arc slice would copy
+    // every draw even on moving frames that are never shared.
+    draws: Arc<Vec<Draw>>,
     /// The quads' index buffer, when drawn indexed.
     quads: Option<wgpu::Buffer>,
     /// PIC-FINE: the frame's indirect records and each layer's steps (A, B; FINE-PLANTS-3 and the
@@ -1039,7 +1058,7 @@ pub(super) struct FineFrame {
     /// The composite's rows after the frame's own, excluding grown plants.
     /// Each follows `figures::FigGpu` with anchor (-, -, layer B's weight, fade),
     /// tiles (-1, -1, the followed figure's frame index or -1, layered) and k (highlight, -, -, -).
-    figs: Arc<[[u32; 12]]>,
+    figs: Arc<Vec<[u32; 12]>>,
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Arc<[bool]>,
     has_b: bool,
@@ -1273,7 +1292,7 @@ impl FineFrame {
     }
     /// The figure records' bytes, written after the frame's `before` records.
     pub(super) fn fig_bytes(&self) -> &[u8] {
-        bytemuck::cast_slice(&self.figs)
+        bytemuck::cast_slice(self.figs.as_slice())
     }
     /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
     /// after the frame's `before` figure records; the layer's texel (0, 0) is screen pixel
@@ -3867,37 +3886,6 @@ impl FinePass {
         let mut plant_buf = Vec::new();
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
         stage(&mut cpu, 2);
-        let mut draws: Vec<Draw> = Vec::new();
-        for (i, &(key, _)) in order.iter().enumerate() {
-            let (m, level, b) = Cands::unpack(key);
-            let plant = Cands::is_plant(key);
-            let lg = &self.models[m].levels[level as usize];
-            let next = Draw::of(lg, b, plant, i as u32, 1);
-            match draws.last_mut() {
-                Some(dr) if dr.b == b && dr.plant == plant && dr.quads == next.quads && dr.first_face == next.first_face && dr.first + dr.count == i as u32 => dr.count += 1,
-                _ => draws.push(next),
-            }
-        }
-        // FINE-PLANTS-3: a grown plant's entry past what its samples can name is not drawn
-        // ([`PLANT_ENTRIES`]; its keys come first, so only past that many grown entries).
-        for d in draws.iter_mut().filter(|d| d.plant) {
-            d.count = d.count.min(PLANT_ENTRIES.saturating_sub(d.first));
-        }
-        draws.retain(|d| d.faces > 0 && d.count > 0);
-        // PLANT-CAP: the plants this frame draws fine (an entry of theirs in a plant draw), and
-        // those it saw: only a plant drawn fine hides its coarse cells, so one left out by a cap
-        // is drawn by them instead, never by nothing.
-        for d in draws.iter().filter(|d| d.plant) {
-            for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
-                if let Some(p) = keyed.plant_of(c) {
-                    stats.plants_drawn += u32::from(plant_copies.mark_drawn(p));
-                }
-            }
-        }
-        stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
-        stats.plant_entries = draws.iter().filter(|d| d.plant).map(|d| d.count).sum();
-        stats.plants_cut = stats.plants_seen - stats.plants_drawn;
-        handing.retain(|w| plant_copies.drawn(w.0 >> 8));
         let entries = &mut self.entry_buf;
         {
             // Admission and draw order stay logical. A plant sample names the
@@ -3925,15 +3913,31 @@ impl FinePass {
             }
         }
         let cover_count = order.len() - entries.len();
+        // Count and mark the selected plants before splitting runs by facing.
+        // A plant beyond either cap, or with no faces, keeps its coarse cells.
+        // Turning the camera away from some faces does not expose those cells.
+        let mut faces_whole = 0;
+        let groups = camera_draws(&order, &self.models, PLANT_ENTRIES).inspect(|d| {
+            faces_whole += u64::from(d.faces) * u64::from(d.count);
+            if d.plant {
+                stats.plant_entries += d.count;
+                for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
+                    if let Some(p) = keyed.plant_of(c) {
+                        stats.plants_drawn += u32::from(plant_copies.mark_drawn(p));
+                    }
+                }
+            }
+        });
+        let draws = if self.dirs_cull {
+            split_with(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, &entries.rows, sway_bound))
+        } else { groups.collect() };
+        stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
+        stats.plants_cut = stats.plants_seen - stats.plants_drawn;
+        handing.retain(|w| plant_copies.drawn(w.0 >> 8));
         self.meadow_grid = grid;
         self.order_buf = order;
         self.cands = keyed;
         self.plant_copies = plant_copies;
-        // FINE-DIRS: each draw submits only the directions its entries can show the camera.
-        let faces_whole: u64 = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-        let draws = if self.dirs_cull {
-            split_with(draws, |i, dims| self.cover_data.dirs(i, dims, camera_toward, &entries.rows, sway_bound))
-        } else { draws };
         stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
@@ -4130,7 +4134,7 @@ impl FinePass {
         handing.dedup_by_key(|w| w.0 >> 8);
         let frame = FineFrame {
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
-            group, draws: draws.into(), quads, indirect, figs: figs.into(),
+            group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
             hidden: hidden.into(), has_b, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
             a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun: sun.map(Arc::new),
         };
@@ -5156,6 +5160,32 @@ mod tests {
             spans[j + 1] = spans[j] + counts[j];
         }
         LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2], quad_first: 0, quads: 0, quad_spans: [0; 7] }
+    }
+
+    #[test]
+    fn camera_runs_keep_layer_boundaries_and_skip_empty_levels_at_the_same_address() {
+        let empty = level_of([0; 6], 10, -1);
+        let mut leaf = level_of([1; 6], 10, -1);
+        leaf.quad_first = 32;
+        leaf.quads = 2;
+        leaf.quad_spans = [0, 1, 2, 2, 2, 2, 2];
+        let models = [ModelGpu {
+            levels: vec![empty, leaf], bounds: None, palette: 0, face_at: 10, face_room: 8, palette_room: 0,
+        }];
+        let plant = Cands::pack_plant(0, 1);
+        let a = Cands::pack((0, 1, false));
+        let b = Cands::pack((0, 1, true));
+        let order = [
+            (plant, 0), (plant, 1), (plant, 2),
+            (Cands::pack((0, 0, false)), 3), (a, 4), (a, 5), (b, 6),
+        ];
+        let draws: Vec<_> = camera_draws(&order, &models, 2)
+            .map(|d| (d.plant, d.b, d.first_face, d.faces, d.first, d.count)).collect();
+        assert_eq!(draws, [
+            (true, false, 32, 2, 0, 2),
+            (false, false, 10, 6, 4, 2),
+            (false, true, 10, 6, 6, 1),
+        ]);
     }
 
     #[test]
