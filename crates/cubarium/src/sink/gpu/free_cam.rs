@@ -331,7 +331,25 @@ pub struct FreeRig {
     /// eye stays put ([`Self::drone_turn`]); the keys fly the eye ([`Self::drone_fly`]); the
     /// focus is held [`DRONE_REACH`] ahead of the eye. Perspective and unlocked only.
     pub drone: bool,
+    /// DRONE-THIRD (Wrysk, card 20261209-s5pmk): while flying, the view is the drone's from
+    /// behind ([`Self::camera`] is the chase camera [`CHASE_BACK`] behind and [`CHASE_UP`] over
+    /// the drone, which is where the first-person eye is: [`Self::drone_at`]). Flying and
+    /// turning move the drone exactly as they move the eye in first person. Off: first person.
+    pub third: bool,
+    /// DRONE-THIRD: the chase camera of the last framed frame, and how far along its boom it
+    /// stood (voxels; the terrain pulls it in at once and lets it out eased).
+    chase: Option<(CoreCamera, f32)>,
 }
+
+/// DRONE-THIRD: **the chase camera's place**: [`CHASE_BACK`] voxels behind the drone along its
+/// look (2 m) and [`CHASE_UP`] voxels straight up from there (0.5 m), looking along the
+/// drone's look tilted [`CHASE_TILT_DEG`] further down, so the whole drone sits a little under
+/// the middle of the picture (level, it sat on the bottom edge of the 35° view). Terrain
+/// between the drone and that place pulls the camera in along the line toward the drone (the
+/// eye's clearance, [`clear::Clearance::reach`]); it never goes through.
+pub const CHASE_BACK: f32 = 16.0;
+pub const CHASE_UP: f32 = 4.0;
+pub const CHASE_TILT_DEG: f32 = 8.0;
 
 /// DRONE: how far ahead of the eye the focus is held while flying, voxels. Short, so the
 /// focus (which the bend, the haze and the torus's zoom limit are measured from) stays with
@@ -376,6 +394,8 @@ impl FreeRig {
             bend: Bend::default(),
             cloud_floor: None,
             drone: false,
+            third: false,
+            chase: None,
         }
     }
 
@@ -391,6 +411,8 @@ impl FreeRig {
             return true;
         }
         self.drone = on;
+        // DRONE-THIRD: each flight starts in first person.
+        self.set_third_unchecked(false);
         self.ease_s = if on { DRONE_EASE_S } else { EASE_S };
         self.pivot = None;
         self.pan = None;
@@ -417,6 +439,56 @@ impl FreeRig {
             }
         }
         true
+    }
+
+    /// DRONE-THIRD: see the drone from behind (`true`) or fly in first person. Refused (returns
+    /// `false`) off drone mode; turning drone mode off goes back to first person.
+    pub fn set_third(&mut self, on: bool) -> bool {
+        if on && !self.drone {
+            return false;
+        }
+        self.set_third_unchecked(on);
+        true
+    }
+
+    fn set_third_unchecked(&mut self, on: bool) {
+        self.third = on;
+        if !on {
+            self.chase = None;
+        }
+    }
+
+    /// DRONE-THIRD: where the drone is drawn and which way it faces (its yaw, degrees), while
+    /// the view is in third person: the drawn first-person eye and its look.
+    pub fn drone_at(&self) -> Option<([f32; 3], f32)> {
+        (self.drone && self.third).then(|| (self.current.eye(), self.current.yaw_deg))
+    }
+
+    /// DRONE-THIRD: the chase camera behind the drone drawn as `drone` (the first-person camera),
+    /// at most `back` voxels along its boom (`None`: the whole boom), the terrain kept out by
+    /// `rule`; and how far along the boom it stands. With no rule, or a drone itself in the
+    /// terrain, the boom is not cut.
+    pub fn chase_of(drone: &CoreCamera, rule: Option<&Clearance<'_>>, back: Option<f32>) -> (CoreCamera, f32) {
+        let (f, _, _) = drone.basis();
+        let boom = [-f[0] * CHASE_BACK, -f[1] * CHASE_BACK + CHASE_UP, -f[2] * CHASE_BACK];
+        let len = boom.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let dir = boom.map(|v| v / len);
+        let eye = drone.eye();
+        let reach = match rule {
+            Some(c) if c.clear(eye) => c.reach(eye, dir, len),
+            _ => len,
+        };
+        let at = back.map_or(reach, |b| b.min(reach));
+        let mut cam = *drone;
+        for i in 0..3 {
+            cam.focus[i] += dir[i] * at;
+        }
+        // Tilted down about its own eye.
+        let eye = cam.eye();
+        cam.pitch_deg = (cam.pitch_deg + CHASE_TILT_DEG).min(cubarium_gpu::wgpu_backend::render_core::camera::PITCH_MAX);
+        let (f, _, _) = cam.basis();
+        cam.focus = std::array::from_fn(|i| eye[i] + f[i] * cam.zoom);
+        (cam, at)
     }
 
     /// DRONE: turn by `dyaw` and tilt by `dpitch` degrees about the asked eye: it stays where it
@@ -593,6 +665,7 @@ impl FreeRig {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
                 self.drone = false;
+                self.set_third_unchecked(false);
                 self.pivot = None;
                 self.set_perspective(false);
                 let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
@@ -1015,7 +1088,8 @@ impl FreeRig {
         c.pitch_deg = lifted_pitch(c, collide, &ground);
         self.offset = self.clear_offset(before, offset, k, collide, terrain);
         self.current.focus = std::array::from_fn(|i| self.current.focus[i] + self.offset[i]);
-        let moved = self.current != before;
+        let mut moved = self.current != before;
+        let before_chase = self.chase.map(|(c, _)| c);
         // The drawn focus stays on the first lap and the asked one moves with it, so the
         // ease never runs the long way round (in z too on a torus).
         let shift = self.current.wrap(wraps.x);
@@ -1037,6 +1111,25 @@ impl FreeRig {
             }
         }
         self.drawn = Some(self.current);
+        // DRONE-THIRD: the chase camera behind the drone drawn now: pulled in at once by terrain
+        // in the way, let out eased as the drawn camera is.
+        if self.drone && self.third {
+            let rule = match collide {
+                Collide::Clear { clearance } if clearance > 0.0 => {
+                    let top = cubarium_gpu::wgpu_backend::render_core::camera::visible_top(self.current.slice, u32::MAX >> 1);
+                    Some(Clearance::new(terrain, clearance, top))
+                }
+                _ => None,
+            };
+            let (_, reach) = Self::chase_of(&self.current, rule.as_ref(), None);
+            let back = match self.chase {
+                Some((_, was)) if was < reach => was + (reach - was) * k,
+                _ => reach,
+            };
+            let chase = Self::chase_of(&self.current, rule.as_ref(), Some(back));
+            self.chase = Some(chase);
+            moved |= before_chase != Some(chase.0);
+        }
         moved
     }
 
@@ -1108,9 +1201,13 @@ impl FreeRig {
         }
     }
 
-    /// The camera drawn.
+    /// The camera drawn: DRONE-THIRD's chase camera while the drone is seen from behind (once
+    /// a framed frame has placed it), else the eased camera.
     pub fn camera(&self) -> CoreCamera {
-        self.current
+        match self.chase {
+            Some((c, _)) if self.drone && self.third => c,
+            _ => self.current,
+        }
     }
 }
 
@@ -4015,6 +4112,16 @@ mod cloud_voxels_config_tests;
 #[cfg(test)]
 #[path = "free_cam_drone_indep_tests.rs"]
 mod drone_indep_tests;
+
+/// DRONE-THIRD: the drone seen from behind (the chase camera).
+#[cfg(test)]
+#[path = "free_cam_third_tests.rs"]
+mod third_tests;
+
+/// DRONE-THIRD: the independent pass over the chase camera.
+#[cfg(test)]
+#[path = "free_cam_third_indep_tests.rs"]
+mod third_indep_tests;
 
 /// CAM-POSE-TESTS: a loaded world opens where its save left the camera (independent pass).
 #[cfg(test)]

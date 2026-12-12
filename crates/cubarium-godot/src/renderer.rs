@@ -459,6 +459,52 @@ impl WorldRenderer {
         self.hosted.as_ref().is_some_and(|h| h.free_drone())
     }
 
+    /// DRONE-THIRD: see the drone from behind (`true`) or fly in first person. Whether it is now
+    /// as asked (not off drone mode; each flight starts in first person).
+    #[func]
+    fn free_set_third(&self, on: bool) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_set_third(on))
+    }
+
+    /// DRONE-THIRD: whether the drone is seen from behind.
+    #[func]
+    fn free_third(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.free_third())
+    }
+
+    /// DRONE-THIRD: the drone's face image's size, pixels (each a voxel of its screen).
+    #[func]
+    fn drone_face_size(&self) -> Vector2i {
+        Vector2i::new(cubarium::voxel::drone::FACE_W as i32, cubarium::voxel::drone::FACE_H as i32)
+    }
+
+    /// DRONE-THIRD: draw `image` on the drone's screen from the next frame: `drone_face_size()`
+    /// pixels, RGBA8, as one faces the drone (row 0 at the top). A pixel at least half opaque
+    /// glows its colour; the rest shows the dark glass. `null` clears it. Whether it was taken
+    /// (not another size or format).
+    #[func]
+    fn set_drone_face(&self, image: Variant) -> bool {
+        // Image's class is not in this build's bindings (no full codegen): read it by its methods.
+        const RGBA8: i64 = 5; // Image.FORMAT_RGBA8
+        let Some(h) = &self.hosted else { return false };
+        let rgba = if image.is_nil() {
+            None
+        } else {
+            let Ok(mut i) = image.try_to::<Gd<Object>>() else { return false };
+            if !i.is_class("Image") {
+                return false;
+            }
+            let mut int = |m: &str| i.call(m, &[]).try_to::<i64>().ok();
+            let (w, ht, format) = (int("get_width"), int("get_height"), int("get_format"));
+            if (w, ht, format) != (Some(i64::from(cubarium::voxel::drone::FACE_W)), Some(i64::from(cubarium::voxel::drone::FACE_H)), Some(RGBA8)) {
+                return false;
+            }
+            let Ok(data) = i.call("get_data", &[]).try_to::<PackedByteArray>() else { return false };
+            Some(data.to_vec())
+        };
+        h.set_drone_face(rgba)
+    }
+
     /// DRONE: fly the eye `right` (level), `up` and `forward` (along the look) voxels. Returns
     /// how far it went, voxels: less than asked where the ground or the clouds stopped it.
     #[func]
@@ -838,6 +884,16 @@ impl WorldRenderer {
         d.set("side", lock.map_or(-1, |l| i64::from(l.side)));
         d.set("top", lock.is_some_and(|l| l.top));
         d.set("drone", self.hosted.as_ref().is_some_and(|h| h.free_drone()));
+        // DRONE-THIRD: the view from behind, where the drone is, whether the newest frame drew
+        // it, and whether that frame's eye is clear of the terrain.
+        d.set("third", self.hosted.as_ref().is_some_and(|h| h.free_third()));
+        if let Some(p) = self.hosted.as_ref().and_then(|h| h.free_drone_at()) {
+            d.set("drone_at", Vector3::new(p[0], p[1], p[2]));
+        }
+        d.set("drone_shown", self.hosted.as_ref().is_some_and(|h| h.free_drone_shown()));
+        if let Some(clear) = self.hosted.as_ref().and_then(|h| h.free_shown_clear()) {
+            d.set("drawn_clear", clear);
+        }
         if let Some(shown) = self.hosted.as_ref().and_then(|h| h.free_shown_camera()) {
             d.set("drawn_zoom", f64::from(shown.zoom));
             d.set("drawn_yaw", f64::from(shown.yaw_deg));

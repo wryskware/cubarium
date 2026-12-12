@@ -89,7 +89,7 @@ func _ready() -> void:
 	flight.add_child(steps)
 	hints = _plate("Hints")
 	var first := _hint_row(6, ["W", "A", "S", "D", "Fly", "Space", "Up", "Ctrl", "Down", "Shift", "Fast"])
-	var second := _hint_row(50, ["Wheel", "Speed", "Right drag", "Turn", "V", "or", "Home", "Orbit view"])
+	var second := _hint_row(50, ["Wheel", "Speed", "Right drag", "Turn", "C", "View", "V", "or", "Home", "Orbit view"])
 	hints.size = Vector2(maxf(first.size.x, second.size.x) + 28, 100)
 	for row in [first, second]:
 		row.position.x = roundf((hints.size.x - row.size.x) / 2)
@@ -135,7 +135,7 @@ func _hint_row(y: float, tokens: Array) -> Control:
 	row.position.y = y
 	var x := 0.0
 	for word: String in tokens:
-		var key := word in ["W", "A", "S", "D", "Space", "Ctrl", "Shift", "Wheel", "Right drag", "V", "Home"]
+		var key := word in ["W", "A", "S", "D", "Space", "Ctrl", "Shift", "Wheel", "Right drag", "C", "V", "Home"]
 		var l := _label(row, " " + word + " " if key else word, _key_font if key else Pixel, 26 if key else 18)
 		if not key:
 			x += 2 if word == "or" else 4

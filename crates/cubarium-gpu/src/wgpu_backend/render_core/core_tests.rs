@@ -1947,6 +1947,44 @@ fn fine_models_put_in_place_draw_as_the_whole_list_would() {
     rig.no_errors();
 }
 
+/// DRONE-THIRD: a model's palette rows put in place (the drone's face) draw exactly what a
+/// whole list with those colours draws, and the pass's model takes them; rows past its palette
+/// are refused and change nothing.
+#[test]
+fn fine_colours_put_in_place_draw_as_the_whole_list_would() {
+    use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};
+    use super::{FineScene, FineInstance, FinePlace};
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    // Three cubes coloured by row 1 of two.
+    let row = |second: [f32; 3]| Model::build(&ModelSpec { name: "row".into(), finest: 1.0,
+        anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..3).map(|x| ([2 * x, 0, 0], 1, 0))),
+        vec![Colour { base: [1.0, 0.0, 0.0], emit: None }, Colour { base: second, emit: None }]).unwrap();
+    let (blue, green) = (row([0.0, 0.0, 1.0]), row([0.0, 1.0, 0.0]));
+    let at = vec![FineInstance { key: 1, model: 0, place: FinePlace::Free { pos: [12.0, 5.0, 6.0], heading: 0.0 } }];
+    let look = crate::fine::LodLook::default();
+    let view = CoreCamera::framing([12.0, 5.0, 6.0], 20.0, 25.0, 35.0, 20.0, PIC).view(PIC);
+
+    let mut whole = rig.core();
+    whole.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![green.clone()], ..Default::default() })).unwrap();
+    whole.set_fine_instances(at.clone(), look, Some(0));
+    let want = rig.shot(&mut whole, &view, CoreLook::default()).rgba;
+
+    let mut put = rig.core();
+    put.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![blue.clone()], ..Default::default() })).unwrap();
+    put.set_fine_instances(at, look, Some(0));
+    let first = rig.shot(&mut put, &view, CoreLook::default()).rgba;
+    assert_ne!(first, want, "blue draws otherwise");
+    assert!(!put.put_fine_colours(&rig.gpu, 0, 1, &green.palette), "two rows from row 1 pass a palette of two");
+    assert!(!put.put_fine_colours(&rig.gpu, 1, 0, &green.palette[1..]), "no model 1");
+    assert_eq!(put.fine_models().unwrap(), &[blue][..], "a refusal changes nothing");
+    assert!(put.put_fine_colours(&rig.gpu, 0, 1, &green.palette[1..]));
+    assert_eq!(put.fine_models().unwrap(), &[green][..], "the pass's model takes the rows");
+    assert!(rig.shot(&mut put, &view, CoreLook::default()).rgba == want, "the picture of the whole list");
+    rig.no_errors();
+}
+
 /// COVER-WIRE-TESTS (independent): fine models of `n` cubes two voxels apart in rows of
 /// four, two levels, coloured from `rgb` (alternating when given two), and the pictures of a
 /// pass at every forced level.

@@ -1890,6 +1890,10 @@ pub struct FineConfig {
     /// FINE-PLANTS: the directory of their models, one file a species (`<species>.fvp`, each
     /// model `s<step>-v<variant>-k<state>` in it; `scripts/blender/fine_pack.py`).
     pub plants_dir: std::path::PathBuf,
+    /// DRONE-THIRD: the colony AI drone's rig folder (FRIG1, a blank-screen build of
+    /// `art/drone/`), relative to the checkout's root as the rigs' are: drawn in the drone
+    /// view's third person (`cubarium::voxel::drone`).
+    pub drone_dir: std::path::PathBuf,
     /// FINE-PLANTS: model slots the fine pass keeps for plants (each model a plant shows, or a
     /// change it plays, takes one while in use; past them a plant keeps its coarse model).
     pub plant_slots: u32,
@@ -1957,6 +1961,7 @@ impl Default for FineConfig {
             models_dir: "assets/fine-models".into(),
             plants: ["bloomcrown", "umbrellafrond", "siphonreed", "glowcap", "lanternberry"].map(String::from).to_vec(),
             plants_dir: "assets/voxel-models/fine".into(),
+            drone_dir: "assets/fine-rigs/drone".into(),
             plant_slots: 768,
             plant_cache_mb: 768,
             plant_build_threads: 2,

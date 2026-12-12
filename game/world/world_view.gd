@@ -124,6 +124,10 @@ const FREE_TURN_PER_S := 90.0
 ## look, Space and Ctrl fly straight up and down, Shift flies faster, and the wheel sets the
 ## speed. Home goes back to the orbit camera's opening view.
 const DRONE_KEY := KEY_V
+## DRONE-THIRD (Wrysk, card 20261209-s5pmk): flying, this key switches between the drone's own
+## eye and the drone seen from behind (third person). Each flight starts in first person.
+const THIRD_KEY := KEY_C
+const DroneFace := preload("res://world/drone_face.gd")
 ## DRONE: flying speed, voxels a second: the start, the wheel's step per notch, the limits,
 ## and what Shift multiplies it by.
 const DRONE_SPEED_START := 48.0
@@ -258,6 +262,9 @@ var drone := false:
 		if drone != on:
 			drone = on
 			drone_changed.emit(on)
+## DRONE-THIRD: whether the drone is seen from behind ([constant THIRD_KEY]), and its face.
+var drone_third := false
+var drone_face = null
 var drone_speed := DRONE_SPEED_START
 ## DRONE-FEEL: the eye's eased velocity (voxels a second: right, up, forward) and how long a move
 ## key has been held (the hold ramp; 0 when none is).
@@ -813,6 +820,7 @@ func show_view(view: Dictionary) -> void:
 func reset_framing(keep_pose := false) -> void:
 	_map_pending = not _map_info.is_empty()
 	drone = false
+	drone_third = false
 	drone_velocity = Vector3.ZERO
 	if free_camera and renderer != null and not keep_pose:
 		renderer.free_reset()
@@ -1256,10 +1264,28 @@ func set_drone(on: bool) -> bool:
 	if not renderer.free_set_drone(on):
 		return false
 	drone = on
+	drone_third = false
 	drone_velocity = Vector3.ZERO
 	_drone_held_s = 0.0
 	if on:
 		stop_follow()
+	return true
+
+
+## DRONE-THIRD: see the drone from behind (true) or fly in first person. Only while flying;
+## returns whether the view is now as asked.
+func set_drone_third(on: bool) -> bool:
+	if on == drone_third:
+		return true
+	if not drone or renderer == null or not renderer.has_method("free_set_third"):
+		return not on
+	if not renderer.free_set_third(on):
+		return false
+	drone_third = on
+	if on:
+		if drone_face == null:
+			drone_face = DroneFace.new(renderer.drone_face_size())
+		renderer.set_drone_face(drone_face.image)
 	return true
 
 
@@ -2230,11 +2256,15 @@ func _input_pan(delta: float) -> void:
 
 
 func _free_input_pan(delta: float) -> void:
+	# DRONE-THIRD: the face blinks whether or not the keys are read.
+	if drone_third and drone_face != null and drone_face.step(delta):
+		renderer.set_drone_face(drone_face.image)
 	if not _input_allowed():
 		return
 	if drone and renderer.has_method("free_drone") and not renderer.free_drone():
 		# A camera framed afresh (a new world) orbits again.
 		drone = false
+		drone_third = false
 		drone_velocity = Vector3.ZERO
 		_end_orbit()
 	if drone:
@@ -2369,6 +2399,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode == DRONE_KEY and free_camera and renderer != null:
 		set_drone(not drone)
+		get_viewport().set_input_as_handled()
+	elif event.physical_keycode == THIRD_KEY and drone and renderer != null:
+		set_drone_third(not drone_third)
 		get_viewport().set_input_as_handled()
 	elif event.physical_keycode in [SIDE_PREV_KEY, SIDE_NEXT_KEY] and locked_view():
 		renderer.free_turn_side(-1 if event.physical_keycode == SIDE_PREV_KEY else 1)

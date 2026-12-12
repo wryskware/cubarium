@@ -3046,6 +3046,13 @@ impl RenderCore {
         }
     }
 
+    /// DRONE-THIRD: palette rows `first..` of fine model `index` set to `colours` in place
+    /// (`fine::FinePass::put_colours`: the drone's face). `false`: no fine pass, no such model,
+    /// or past its palette.
+    pub fn put_fine_colours(&mut self, gpu: &Gpu, index: usize, first: usize, colours: &[crate::fine::Colour]) -> bool {
+        self.fine.as_mut().is_some_and(|f| f.put_colours(gpu, index, first, colours))
+    }
+
     /// The fine pass's models (`None`: no fine pass).
     pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
         self.fine.as_ref().map(|f| f.models())

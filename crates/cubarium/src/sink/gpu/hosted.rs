@@ -1376,6 +1376,8 @@ struct SinkState {
     /// VRAM-FIT: the fit's step the last free frame was drawn at: another step draws again
     /// (a plant step changes the picture at the same size).
     free_fit_drawn: Option<free_cam::FitStep>,
+    /// DRONE-THIRD: the revision of the drone's face this world's sink holds.
+    drone_face_seen: u64,
     /// The look handed over with the latest completed free frame of this world.
     last_free_look: Option<CoreLook>,
     plan_revision: u64,
@@ -1501,6 +1503,11 @@ struct Shared {
     /// asked for, never a newer one of the same frame.
     pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
+    /// DRONE-THIRD: the drone's face asked for ([`Hosted::set_drone_face`]): its revision and
+    /// its RGBA8 pixels (`None`: clear); each world's sink takes each revision once.
+    drone_face: Mutex<(u64, Option<Vec<u8>>)>,
+    /// DRONE-THIRD: the newest free frame drew the drone.
+    drone_shown: AtomicBool,
     /// HORIZON: the newest shown free frame's bend (its strength and play area; flat on a
     /// ring or a flat horizon): [`Shared::bend_for`] measures it from a camera's focus.
     free_bend: Mutex<Bend>,
@@ -1817,6 +1824,7 @@ impl Shared {
             drawn_version: None,
             free_drawn: None,
             free_fit_drawn: None,
+            drone_face_seen: 0,
             last_free_look: None,
             plan_revision: 0,
             standing_seen: 0,
@@ -2899,6 +2907,15 @@ impl Shared {
             fs.look.sun = free_cam::sun_path(cubarium_voxel::registry::SunShadows::Traced);
         }
         let cam = fs.rig.unwrap().camera();
+        // DRONE-THIRD: the drone where the first-person eye is, seen from the chase camera; its
+        // face as last asked (taken once this world's sink has the drone's model).
+        st.sink.set_drone(fs.rig.and_then(|r| r.drone_at()).map(|(pos, yaw_deg)| super::DroneDraw { pos, yaw_deg }));
+        if let Ok(face) = self.drone_face.lock()
+            && face.0 != st.drone_face_seen
+            && st.sink.set_drone_face(face.1.as_deref())
+        {
+            st.drone_face_seen = face.0;
+        }
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
         // allocation failed); nothing when nothing fits (the last frame stays shown).
         // VRAM-FIT: a try back up first asks the device for the room it adds.
@@ -3184,6 +3201,7 @@ impl Shared {
             self.publish_fit(st);
             if sub.submitted {
                 st.free_fit_drawn = Some(plan);
+                self.drone_shown.store(st.sink.drone_drawn(), Ordering::SeqCst);
                 if let Some(picks) = st.sink.feed_picks() {
                     if st.free_plants.len() >= FREE_FIGURES { st.free_plants.pop_front(); }
                     st.free_plants.push_back((sub.tag, picks));
@@ -3526,6 +3544,7 @@ impl Hosted {
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
         cfg.render.fine.plants_dir = rooted(&cfg.render.fine.plants_dir);
+        cfg.render.fine.drone_dir = rooted(&cfg.render.fine.drone_dir);
         // SHREDDER-APP: the old form read into the frondgrazer's entry, then every rig rooted.
         cfg.render.fine.rigs = cfg.render.fine.rig_entries();
         cfg.render.fine.rig_dir = None;
@@ -3587,6 +3606,8 @@ impl Hosted {
             plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
             free_bend: Mutex::new(Bend::default()),
+            drone_face: Mutex::new((0, None)),
+            drone_shown: AtomicBool::new(false),
             wheel_shown: Mutex::new(None),
             wheel_seen: Mutex::new(None),
             wheel_sees: AtomicBool::new(true),
@@ -3930,6 +3951,61 @@ impl Hosted {
             }
         });
         done
+    }
+
+    /// DRONE-THIRD (Wrysk, card 20261209-s5pmk): see the drone from behind (`true`) or fly in
+    /// first person. Returns whether the view is now as asked: `false` off drone mode.
+    pub fn free_set_third(&self, on: bool) -> bool {
+        let mut done = false;
+        self.with_free(|fs| {
+            if let Some(r) = fs.rig.as_mut() {
+                done = r.set_third(on);
+            }
+        });
+        done
+    }
+
+    /// DRONE-THIRD: whether the drone is seen from behind.
+    pub fn free_third(&self) -> bool {
+        self.shared.controls.lock().is_ok_and(|c| c.free.is_some_and(|f| f.rig.is_some_and(|r| r.drone && r.third)))
+    }
+
+    /// DRONE-THIRD: where the drone is (the drawn first-person eye, world voxels) while it is
+    /// seen from behind.
+    pub fn free_drone_at(&self) -> Option<[f32; 3]> {
+        self.shared.controls.lock().ok()?.free?.rig?.drone_at().map(|(p, _)| p)
+    }
+
+    /// DRONE-THIRD: whether the newest free frame drew the drone.
+    pub fn free_drone_shown(&self) -> bool {
+        self.shared.drone_shown.load(Ordering::SeqCst)
+    }
+
+    /// DRONE-THIRD: whether the newest shown free frame's eye is clear of the terrain by the
+    /// eye's clearance ([`free_cam::clear::Clearance::clear`]; `None`: no frame or no map yet).
+    pub fn free_shown_clear(&self) -> Option<bool> {
+        use cubarium_gpu::wgpu_backend::render_core::camera::visible_top;
+        let (cam, _) = (*self.shared.free_shown.lock().ok()?)?;
+        let map = self.pick_map()?;
+        let rule = free_cam::clear::Clearance::new(Some(&*map as &dyn free_cam::clear::EyeTerrain), free_cam::clear::EYE_CLEARANCE, visible_top(cam.slice, map.height));
+        Some(rule.clear(cam.eye()))
+    }
+
+    /// DRONE-THIRD: the drone's face, an image of [`crate::voxel::drone::FACE_W`] x
+    /// [`crate::voxel::drone::FACE_H`] RGBA8 pixels, row 0 at the top, column 0 on the left as
+    /// one faces the drone; a pixel at least half opaque glows its colour, the rest is the
+    /// glass (`None`: all glass). Drawn from the next frame. `false`: the wrong size.
+    pub fn set_drone_face(&self, rgba: Option<Vec<u8>>) -> bool {
+        let n = (crate::voxel::drone::FACE_W * crate::voxel::drone::FACE_H * 4) as usize;
+        if rgba.as_ref().is_some_and(|p| p.len() != n) {
+            return false;
+        }
+        let Ok(mut face) = self.shared.drone_face.lock() else { return false };
+        if face.1 != rgba {
+            face.0 += 1;
+            face.1 = rgba;
+        }
+        true
     }
 
     /// DRONE: fly the eye `right`, `up` and `forward` voxels (right level as the camera faces,
