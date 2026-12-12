@@ -10,7 +10,7 @@ scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # prepare
 ```
 
 The probe can override the config stored in the fixture before its first warm tick.
-Here `BASE_REF` and `TIP_REF` are commit refs, and `TIP_REF` includes knob support:
+The examples use commit refs `BASE_REF` and `TIP_REF`. The latter includes knob support.
 
 ```sh
 python3 scripts/sim-bench/submit.py --base "$BASE_REF" --tip "$TIP_REF" --set world.water_sleep.still_head_cells=4e-4
@@ -20,15 +20,17 @@ python3 scripts/sim-bench/submit.py --base "$TIP_REF" --tip "$TIP_REF" --base-se
 Repeat `--set KNOB=VALUE` for edits shared by all tip arms and `--base-set KNOB=VALUE`
 for edits shared by both base passes per condition. `--tip-set N:KNOB=VALUE` adds an edit to
 tip N's arms only (tips count from 1, after the shared `--set`), so one commit given as two tips
-times two configurations. `--tip-save DIR` makes every tip arm load a second save (with its own
-`SHA256SUMS`, checked like the fixture) while the base arms keep `--save`: two saves timed in one
-job, e.g. a stand world against the same world with its ground cover in the field:
+times two configurations. `--tip-save DIR` makes every tip arm load a second save with its own
+`SHA256SUMS`, checked like the fixture. The base arms keep `--save`. Here both tip configurations
+use a second copy with the ground cover in the field.
 
 ```sh
-python3 scripts/sim-bench/submit.py --water gpu --rain dry --base main --tip main --tip main \
+python3 scripts/sim-bench/submit.py --rain dry --base main --tip main --tip main \
     --tip-save DIR --tip-set 2:flora.step_every=120 --tip-set 2:flora.plant_slices=120
-``` `--no-submit` writes the spec and
-prints the planned probe command for each arm. Each distinct commit builds once.
+```
+
+`--no-submit` writes the spec and prints the planned probe command for each arm. Each distinct
+commit builds once.
 
 Both probes take repeated `set=KNOB=VALUE` arguments in order. Use registry names from
 `design/parameters.md` (`world.` is optional for world knobs). Flora values use the
@@ -57,7 +59,7 @@ beside ordinary desktop load (14 left it waiting for outside load to drop). The 
 is shared. Read the two base timings and the load averages in `arms.json` together.
 
 The GPU route requires GPU-LEG clocks. An incomplete arm, a CPU fallback on any measured
-tick, or a device other than the RTX 5090 fails the run. The table reports the full WaterLeg,
+tick, or a device other than the requested card fails the run. The table reports the full WaterLeg,
 device time, readback wait and each measured water CPU phase. Device time overlaps biology.
 Use `--no-submit` to inspect the spec and the exact arm commands, including knob overrides.
 
@@ -83,8 +85,8 @@ work first.
   per-tick percentiles, the first ticks after the load and the phase order). It loads the save the
   way the app does (`prepare_loaded`, `ready_sim`), and times phases with `cubarium_voxel::profile`
   (always on in the `cubarium` crate). A commit whose own probe lacks `tick_ms` (any commit before
-  SIM-BENCH) builds with this tree's probe file dropped in; the sim is the commit's. `manifest.json`
-  says which.
+  SIM-BENCH) builds with `probe-before-water-cpu.rs` and its own simulation. `manifest.json`
+  records which probe ran.
 - **Arms**, one at a time: per condition base, each tip, base again (the two base runs show the
   noise; `table.txt` sets every tip against their mean with their spread beside it). Each arm runs
   through `scripts/run-study.py --slot 0` (one L3 group), warm 400 ticks, then 1200 measured ticks in
