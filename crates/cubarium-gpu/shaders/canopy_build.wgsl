@@ -285,7 +285,7 @@ fn crownPart(e: vec4<u32>) -> bool {
     return part == 2u || part == 3u;
 }
 
-// RF-SWITCH: RF-WORLD's terrain lane (`world_feed::terrain_word`s, x fastest, then y, then z)
+// RF-SWITCH: RF-WORLD's terrain lane (material bytes, x fastest, then y, then z)
 // and one bit a solid `Material` code: a crown cell inside solid terrain is not counted, as
 // `count_crowns` (which never sees it) does not. `on == 0`: no lane bound, every cell counts.
 struct CrownMask {
@@ -302,7 +302,8 @@ fn insideSolid(c: vec3<u32>) -> bool {
     if (crownMask.on == 0u) {
         return false;
     }
-    let code = lane[(c.z * crownMask.h + c.y) * crownMask.w + c.x] & 0xFFu;
+    let at = (c.z * crownMask.h + c.y) * crownMask.w + c.x;
+    let code = (lane[at >> 2u] >> ((at & 3u) * 8u)) & 0xFFu;
     return ((crownMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) != 0u;
 }
 

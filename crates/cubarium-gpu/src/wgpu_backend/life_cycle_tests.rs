@@ -770,13 +770,13 @@ fn crown_counts_ignore_crown_cells_inside_solid_terrain() {
         read_words(&gpu, &canopy.buffer, 9 * cols as u64 * 4).unwrap()[8 * cols..].to_vec()
     };
     // Code 1 (solid) at y 5 under x 16..=19, code 0 (air) everywhere else.
-    let mut words = vec![0u32; (w * h * d) as usize];
+    let mut codes = vec![0u8; (w * h * d).next_multiple_of(4) as usize];
     for z in 0..d {
         for x in 16..=19 {
-            words[((z * h + 5) * w + x) as usize] = 1;
+            codes[((z * h + 5) * w + x) as usize] = 1;
         }
     }
-    let lane = filled(&gpu, "crown mask lane", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE).unwrap();
+    let lane = filled(&gpu, "crown mask lane", &codes, wgpu::BufferUsages::STORAGE).unwrap();
     let (open_counts, masked) = (counts(None), counts(Some(&lane)));
     let col = |x: u32, z: u32| (z * w + x) as usize;
     let (ax, az) = (ANCHOR.0, ANCHOR.2);

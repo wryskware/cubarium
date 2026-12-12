@@ -1,8 +1,8 @@
 // RF-WORLD: the scatter of the change lists into the resident lanes (render-feed plan §4.1,
 // §5.1). `world_feed.rs` is the host.
 //
-// The terrain lane is one u32 a cell: material | water << 8 | pore << 16. A record writes
-// its byte (atomicAnd, then atomicOr: lanes of one cell share a word, cells share none).
+// Material, water and pore bytes occupy three equal planes. Each record changes
+// one byte atomically with respect to writes to the other three cells of that word.
 // The host addresses mark words and their page directory together, every destination
 // unique in the batch. The original cells still set dirty bits. A material record (or a whole slice of
 // material) also ORs its brick into the third set, from word `2·dirty_words`: the bricks whose
@@ -31,7 +31,7 @@ struct Params {
     // `scatter`: where the mark cells start. `whole_byte`: the first cell.
     // `mark_bricks`: the first brick.
     first: u32,
-    // `scatter`: where each lane's bytes start. `whole_byte`: a[0] is the byte lane's shift.
+    // `scatter`: where each lane's bytes start. `whole_byte`: plane and packed edge bytes.
     // `mark_bricks`: a[0] is the brick past the last, a[1] not 0 marks the material set too.
     a0: u32,
     a1: u32,
@@ -79,9 +79,11 @@ fn set_material(cell: u32) {
     atomicOr(&dirty[2u * P.dirty_words + (b >> 5u)], 1u << (b & 31u));
 }
 
-fn write_byte(cell: u32, shift: u32, v: u32) {
-    atomicAnd(&terrain[cell], ~(0xFFu << shift));
-    atomicOr(&terrain[cell], v << shift);
+fn write_byte(cell: u32, plane: u32, v: u32) {
+    let word = plane * (arrayLength(&terrain) / 3u) + (cell >> 2u);
+    let shift = (cell & 3u) * 8u;
+    atomicAnd(&terrain[word], ~(0xFFu << shift));
+    atomicOr(&terrain[word], v << shift);
 }
 
 @compute @workgroup_size(256)
@@ -106,22 +108,21 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
         write_byte(cell, 0u, byte_at(P.a0, i));
         set_material(cell);
     } else if (i < P.n_mat + P.n_wat) {
-        write_byte(cell, 8u, byte_at(P.a1, i - P.n_mat));
+        write_byte(cell, 1u, byte_at(P.a1, i - P.n_mat));
     } else {
-        write_byte(cell, 16u, byte_at(P.a2, i - P.n_mat - P.n_wat));
+        write_byte(cell, 2u, byte_at(P.a2, i - P.n_mat - P.n_wat));
     }
     set_dirty(cell);
 }
 
-// One byte lane of `n_mat` cells from `first`, its bytes packed from word 0. The cells'
-// bricks are marked by `mark_bricks`.
+// At most three unaligned edge bytes. Whole words are copied directly.
 @compute @workgroup_size(256)
 fn whole_byte(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = flat(gid, groups);
     if (i >= P.n_mat) {
         return;
     }
-    write_byte(P.first + i, P.a0, byte_at(0u, i));
+    write_byte(P.first + i, P.a0, (P.a1 >> (8u * i)) & 0xFFu);
 }
 
 // Bricks `first .. a0` dirty: one invocation a dirty word.

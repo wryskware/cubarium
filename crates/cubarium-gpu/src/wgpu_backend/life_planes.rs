@@ -682,8 +682,8 @@ impl LifeFeed {
     }
 
     /// **The glow's air from RF-WORLD's terrain lane** (RF-SWITCH 3; `set_glow_terrain`'s
-    /// counts, counted on the GPU): `terrain` the lane (`world_feed::terrain_word`s of this
-    /// feed's dims), `solid` one bit a `Material` code, set where the code is solid. Record
+    /// counts, counted on the GPU). The buffer starts with the material codes in
+    /// texture order, four per u32, low byte first. `solid` has one bit per solid code. Record
     /// after the lane changed and before [`LifeFeed::record_glow`].
     pub fn record_glow_terrain(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, terrain: &wgpu::Buffer, solid: [u32; 8]) -> Result<()> {
         let (w, h, d) = self.dims;
