@@ -1337,10 +1337,8 @@ pub(super) struct FinePass {
     /// between frames for their room (no frame grows them from empty).
     cands: Cands,
     near_buf: Vec<(f32, u32)>,
-    /// PLANT-CAP: the last prepared frame's copies in view of each grown plant (by its slot):
-    /// its candidate entries in layer A (one a lap in view; a level's fade adds a layer B
-    /// entry, not counted), before any cap.
-    plant_copies: FxHashMap<u32, u32>,
+    /// Candidate copies and the result of admission, indexed once by plant slot.
+    plant_copies: FxHashMap<u32, PlantCopy>,
     /// NEAREST-COPY: each grown plant's fine copy, the lap (x, z) it was drawn fine on or last
     /// chosen for ([`plant_copy`]: held until another copy is nearer by the levels' hysteresis).
     plant_laps: FxHashMap<u64, (i32, i32)>,
@@ -1560,28 +1558,39 @@ fn ring_dist2(eye: [f32; 3], p: [f32; 3], period: [Option<f32>; 2]) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
+/// One record per visible grown plant. Two fading levels share the same
+/// anchor and count once, even when only layer B has a nonempty span.
+#[derive(Default)]
+struct PlantCopy {
+    at: [f32; 2],
+    /// Layer A candidates before either admission limit.
+    copies: u32,
+    drawn: bool,
+}
+
 /// **The plants whose coarse cells the plant pass leaves out this frame**, of `instances`,
 /// ascending by slot: FINE-PLANTS-2: a plant handing over keeps its coarse cells drawn under it.
-/// PLANT-CAP: so does a grown plant not in `drawn` (the plants with an entry drawn fine this
-/// frame): one left out by a cap, or out of the fine pass's view. A plant is never drawn by
-/// nothing. NEAREST-COPY: a grown plant's are left out on its fine copy alone (`drawn`: the
-/// anchor, x and z, of the copy each is drawn fine on); a fine trial's plant's on every lap.
-fn coarse_hidden(instances: &[FineInstance], drawn: &FxHashMap<u32, [f32; 2]>) -> Vec<HiddenPlant> {
-    let mut hidden: BTreeMap<u32, Option<[f32; 2]>> = BTreeMap::new();
+/// A grown plant hidden by the cap or out of view keeps its coarse copy too.
+/// NEAREST-COPY: hide only the fine copy of a grown plant. A trial plant
+/// hides every lap and takes precedence if both refer to the same slot.
+fn coarse_hidden(instances: &[FineInstance], plants: &FxHashMap<u32, PlantCopy>) -> Vec<HiddenPlant> {
+    let mut hidden = Vec::with_capacity(plants.len());
     for i in instances {
         match i.place {
             FinePlace::Plant { plant: Some(slot), .. } => {
-                hidden.insert(slot, None);
+                hidden.push(HiddenPlant { slot, at: None });
             }
             FinePlace::Grown { plant: Some(slot), morph, .. } if morph.handover >= 1.0 => {
-                if let Some(&at) = drawn.get(&slot) {
-                    hidden.entry(slot).or_insert(Some(at));
+                if let Some(p) = plants.get(&slot).filter(|p| p.drawn) {
+                    hidden.push(HiddenPlant { slot, at: Some(p.at) });
                 }
             }
             _ => {}
         }
     }
-    hidden.into_iter().map(|(slot, at)| HiddenPlant { slot, at }).collect()
+    hidden.sort_unstable_by_key(|h| (h.slot, h.at.is_some()));
+    hidden.dedup_by_key(|h| h.slot);
+    hidden
 }
 
 /// COVER-FAULTS: **the order a frame takes its `n` instances in**: the scene's own while they
@@ -2181,7 +2190,7 @@ impl FinePass {
     /// PLANT-CAP: the last prepared frame's copies in view of grown plant `slot` (its layer A
     /// candidate entries, before any cap); `None` where it had none.
     pub(super) fn plant_copies(&self, slot: u32) -> Option<u32> {
-        self.plant_copies.get(&slot).copied()
+        self.plant_copies.get(&slot).map(|p| p.copies).filter(|&n| n != 0)
     }
 
     /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws, (model, level, faces an
@@ -2716,8 +2725,6 @@ impl FinePass {
         let mut plant_copies = std::mem::take(&mut self.plant_copies);
         plant_copies.clear();
         let mut handing: Vec<(u32, [f32; 2])> = Vec::new();
-        // NEAREST-COPY: each grown plant's fine copy's anchor (x, z), by slot.
-        let mut plant_at: FxHashMap<u32, [f32; 2]> = FxHashMap::default();
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
@@ -3056,13 +3063,20 @@ impl FinePass {
             let to = world_of(arriving);
             let apart = ((to[0] - centre[0]).powi(2) + (to[1] - centre[1]).powi(2) + (to[2] - centre[2]).powi(2)).sqrt();
             let r = model.radius.max(apart + arriving.radius) + CULL_MARGIN;
-            let [shift0, shift_z] = base_shift(pos, (wf, d as f32), p.wrap_z);
+            // NEAREST-COPY: decide which copy the fine pass owns before testing
+            // bounds. Other laps of this plant belong to the coarse pass. Keep
+            // the hysteresis and LOD clock running even when this copy is hidden.
+            let fine_copy = morph.map(|_| {
+                let lap = plant_copy(pos, eye, (wf, d as f32), p.wrap_z, self.plant_laps.get(&inst.key).copied(), copy_hold);
+                self.plant_laps.insert(inst.key, lap);
+                lap
+            });
             // (lap index, shift x, shift z) of the laps in view.
             let in_laps = &mut lap_buf;
             in_laps.clear();
             in_laps.extend(copy_shifts(pos, (wf, d as f32), p.wrap_z, &laps)
                 .filter(|&(i, dx, dz)| {
-                    if tile_laps >> i.min(63) & 1 == 0 {
+                    if fine_copy.is_some_and(|lap| laps[i] != lap) || tile_laps >> i.min(63) & 1 == 0 {
                         return false;
                     }
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
@@ -3074,18 +3088,6 @@ impl FinePass {
             };
             if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
                 in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
-            }
-            // NEAREST-COPY: a grown plant is drawn fine on one copy round the ring, its nearest
-            // (held against a nearer by the levels' hysteresis, [`plant_copy`]); its other
-            // copies are far scenery, drawn by their coarse cells. Out of view there, it is not
-            // drawn fine at all.
-            let fine_copy = morph.map(|_| {
-                let lap = plant_copy(pos, eye, (wf, d as f32), p.wrap_z, self.plant_laps.get(&inst.key).copied(), copy_hold);
-                self.plant_laps.insert(inst.key, lap);
-                lap
-            });
-            if let Some(lap) = fine_copy {
-                in_laps.retain(|&(i, _, _)| laps[i] == lap);
             }
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             // FINE-SEAM: seen on the copy the viewer sees nearest (the lap in view with the most
@@ -3115,7 +3117,8 @@ impl FinePass {
             // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
             // swept down its sun rays to the ground).
             let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. } | FinePlace::Grown { .. }));
-            let shadow_seen = casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
+            let [shift0, shift_z] = base_shift(pos, (wf, d as f32), p.wrap_z);
+            let shadow_seen = in_laps.is_empty() && casts_kind && (raster.is_some() || laps.iter().any(|&(lx, lz)| {
                 let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
                 let drop = c[1] + r;
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
@@ -3320,8 +3323,7 @@ impl FinePass {
             {
                 handing.push((slot << 8 | (alpha * 255.0).round().clamp(1.0, 254.0) as u32, [seen_at[0], seen_at[2]]));
             }
-            if grown {
-            } else if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
+            if !grown && let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
                 .map(|l| ma.levels[l.1 as usize].size).reduce(f32::max)
             {
                 let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
@@ -3442,13 +3444,12 @@ impl FinePass {
                     // leaves out the plant whole and its coarse cells show where it is left out.
                     match inst.place {
                         FinePlace::Grown { plant: Some(slot), .. } if grown => {
-                            if !layer_b {
-                                *plant_copies.entry(slot).or_insert(0) += 1;
-                                if at == seen_at {
-                                    stats.plant_nearest_copy_faces += self.models.get(m).and_then(|g| g.levels.get(usize::from(level))).map_or(0, |l| u64::from(l.faces));
-                                }
+                            if !layer_b && at == seen_at {
+                                stats.plant_nearest_copy_faces += u64::from(self.models[m].levels[level as usize].faces);
                             }
-                            plant_at.insert(slot, [at[0], at[2]]);
+                            let candidate = plant_copies.entry(slot).or_default();
+                            candidate.at = [at[0], at[2]];
+                            candidate.copies += u32::from(!layer_b);
                             keyed.push_plant(Cands::pack_plant(m, level), entry, eye_dist2(eye, at), slot)
                         }
                         _ if grown => keyed.push_key(Cands::pack_plant(m, level), entry, eye_dist2(eye, at)),
@@ -3488,24 +3489,22 @@ impl FinePass {
         // PLANT-CAP: the plants this frame draws fine (an entry of theirs in a plant draw), and
         // those it saw: only a plant drawn fine hides its coarse cells, so one left out by a cap
         // is drawn by them instead, never by nothing.
-        let seen_plants: FxHashSet<u32> = keyed.plant.iter().copied().filter(|&p| p != Cands::NO_PLANT).collect();
-        // NEAREST-COPY: with the anchor of the copy each is drawn fine on.
-        let mut drawn_plants: FxHashMap<u32, [f32; 2]> = FxHashMap::default();
+        stats.plants_seen = plant_copies.len() as u32;
         for d in draws.iter().filter(|d| d.plant) {
             for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
-                if let Some(p) = keyed.plant_of(c)
-                    && let Some(&at) = plant_at.get(&p)
-                {
-                    drawn_plants.insert(p, at);
+                if let Some(p) = keyed.plant_of(c) {
+                    let candidate = plant_copies.get_mut(&p).expect("plant entry has an anchor");
+                    if !candidate.drawn {
+                        candidate.drawn = true;
+                        stats.plants_drawn += 1;
+                    }
                 }
             }
         }
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plant_entries = draws.iter().filter(|d| d.plant).map(|d| d.count).sum();
-        stats.plants_seen = seen_plants.len() as u32;
-        stats.plants_drawn = drawn_plants.len() as u32;
-        stats.plants_cut = seen_plants.len().saturating_sub(drawn_plants.len()) as u32;
-        handing.retain(|w| drawn_plants.contains_key(&(w.0 >> 8)));
+        stats.plants_cut = stats.plants_seen - stats.plants_drawn;
+        handing.retain(|w| plant_copies.get(&(w.0 >> 8)).is_some_and(|p| p.drawn));
         // FINE-MOVE: made into the spare list; `entry_buf` keeps what the device holds.
         let mut entries = std::mem::take(&mut self.entry_spare);
         entries.clear();
@@ -3649,7 +3648,7 @@ impl FinePass {
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
-        let hidden_plants = coarse_hidden(&self.scene.instances, &drawn_plants);
+        let hidden_plants = coarse_hidden(&self.scene.instances, &self.plant_copies);
         let mut plant_cell_bytes = 0;
         // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
         // without the plants drawn fine on every copy, and leaves out of each lap's draws the
@@ -3907,13 +3906,23 @@ mod tests {
             model: 1,
             place: FinePlace::Grown { root: [0.0; 3], quarter: 0, plant: Some(slot), exponent: 1.0, top: 1.0, morph: PlantMorph { handover, ..PlantMorph::standing(0, [0; 4]) } },
         };
-        let drawn: FxHashMap<u32, [f32; 2]> = drawn.iter().map(|&p| (p, [0.5, 0.5])).collect();
+        let drawn: FxHashMap<_, _> = drawn.iter().map(|&p| (p, PlantCopy { at: [0.5, 0.5], copies: 1, drawn: true })).collect();
         let hidden = coarse_hidden(&[grown(7, 1.0), grown(3, 1.0), grown(9, 1.0)], &drawn);
         for slot in [7, 3, 9] {
             assert_eq!(hidden.iter().any(|h| h.slot == slot), drawn.contains_key(&slot), "plant {slot} is drawn fine or by its coarse cells, never by both or neither");
         }
         // A plant handing over keeps its coarse cells under it, drawn fine or not.
         assert!(coarse_hidden(&[grown(7, 0.5)], &drawn).is_empty());
+        // The trial plant hides all copies, even if another model for the
+        // same slot has one visible copy. A rejected entry hides nothing.
+        let mut candidates = drawn;
+        candidates.insert(9, PlantCopy { at: [1.5, 2.5], copies: 1, drawn: false });
+        let trial = FineInstance { key: 42, model: 1, place: FinePlace::Plant {
+            root: [0.0; 3], quarter: 0, plant: Some(7), exponent: 1.0, top: 1.0,
+        }};
+        let hidden = coarse_hidden(&[grown(7, 1.0), grown(9, 1.0), grown(3, 1.0), trial], &candidates);
+        assert_eq!(hidden.iter().map(|h| (h.slot, h.at)).collect::<Vec<_>>(),
+            [(3, Some([0.5, 0.5])), (7, None)]);
         // Plants that fit their room are kept before any nearer brick when the whole room is
         // short: max 3, two plant copies at 100, bricks at 1, 2 and 3.
         let mut c = Cands::default();
