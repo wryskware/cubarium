@@ -1533,19 +1533,22 @@ impl Encoder {
         };
         out.flora = tag;
         let mut vine_ms = 0.0;
+        let mut vine_slots = None;
         if !self.tiles {
             let same = cover.is_some_and(|v| self.vine_detail_cover.ptr_eq(&Arc::downgrade(v)));
             // PACK-MARKS: only the slots the picture lists as moved since the one read last
             // (a few hundred of World 5's 224,000); else the cover's records compared on the
             // feed pool (the walk was 40 ms of a 65 ms version). The same source either way.
-            let drawn = if same { None } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
+            // The plain vine marks and fine vines read the same cover on every version.
+            vine_slots = if same { Some(Vec::new()) } else { cover.and_then(|c| c.drawn_since(&self.vine_detail_cover)) };
             let pool = if cubarium_voxel_flora::cover_whole_switch() { None } else { self.pool.as_deref() };
             let start = Instant::now();
-            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, drawn.as_deref());
+            self.vine_detail.update_on(view, flora, same, out.material.whole, &out.material.cells, pool, vine_slots.as_deref());
             vine_ms = start.elapsed().as_secs_f64() * 1e3;
             self.vine_detail_cover = cover.map(Arc::downgrade).unwrap_or_default();
         }
-        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
+        let sites = since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice());
+        self.encode_marks(view, flora, fauna, &out.material, now, sites, vine_slots.as_deref(), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         out.mark_laps[4] = vine_ms;
@@ -1602,7 +1605,7 @@ impl Encoder {
 
     // --- marks ---------------------------------------------------------------------------
 
-    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, sites: Option<&[Site]>, out: &mut MarkList) {
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, sites: Option<&[Site]>, vine_slots: Option<&[u32]>, out: &mut MarkList) {
         let c = view.config;
         let (w, h, d) = (c.width, c.height, c.depth);
         // The terrain the mark pass stamps against moved where the material records say.
@@ -1629,7 +1632,7 @@ impl Encoder {
         // The vine swaps on the frame clock: a jump clears them, ended ramps go.
         self.vine_fades.begin(now);
         self.vine_fades.retire(now, |_| {});
-        self.stands.rebuild_marks(view, flora, sites);
+        self.stands.rebuild_marks(view, flora, sites, vine_slots);
         self.animals.rebuild(view, None);
         // REMAINS: the dead bodies, off the animal layer's list (in site order where two
         // overlap), where animals are stamped (REMAINS-MODEL: else they are figures).

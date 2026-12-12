@@ -442,7 +442,10 @@ fn reaches(lib: &ModelLibrary) -> Vec<Option<Reach>> {
 }
 
 /// One change-only rebuild.
-pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>, sites: Option<&[Site]>) {
+pub(super) fn rebuild(
+    s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>,
+    sites: Option<&[Site]>, vine_slots: Option<&[u32]>,
+) {
     let mut inc = s.inc.take().expect("an incremental rebuild");
     if inc.vines.topology.is_some_and(|t| t != view.config.topology) {
         inc.reset = true;
@@ -452,6 +455,7 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     // A rebuild from nothing restamps everything anyway.
     let touch = inc.touch.take().filter(|_| !inc.reset && inc.started);
     let sites = sites.filter(|_| inc.started && !inc.reset && flora.tick >= inc.ground_tick);
+    let vine_slots = vine_slots.filter(|_| inc.started && !inc.reset);
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
@@ -497,7 +501,7 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     s.inc.as_mut().unwrap().ground_tick = flora.tick;
     lap!("marks");
     if s.vine_cells {
-        vines(s, view, flora, touch.as_ref());
+        vines(s, view, flora, touch.as_ref(), vine_slots);
     }
     lap!("vines");
     resolve(s);
@@ -806,15 +810,6 @@ fn ground_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, was: [u8; 3],
     }
 }
 
-fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) -> Option<T> {
-    match (list.binary_search_by_key(&site, |p| p.0), value) {
-        (Ok(i), Some(v)) => Some(std::mem::replace(&mut list[i].1, v)),
-        (Ok(i), None) => Some(list.remove(i).1),
-        (Err(i), Some(v)) => { list.insert(i, (site, v)); None }
-        (Err(_), None) => None,
-    }
-}
-
 /// `ground`'s entry at `site` ([`FloraView::ground_at`]), searched from `*from` forward by
 /// doubling steps; `*from` moves to where `site` is or would be, so ascending sites search
 /// only the gaps between them.
@@ -825,7 +820,7 @@ fn seek_ground<'a>(ground: &'a [cubarium_voxel_flora::Ground], from: &mut usize,
 /// `list.binary_search_by_key(&site, key)` (a list sorted by site, one entry a site),
 /// searched from `*from` forward by doubling steps: every entry before `*from` must be below
 /// `site`. `*from` moves to the answer's index, which stays such a bound for any later site
-/// after an entry is put in or taken out there ([`patch_site_from`]).
+/// after an entry is put in or taken out there ([`patch_site_at`]).
 fn seek<T>(list: &[T], from: &mut usize, site: Site, key: impl Fn(&T) -> Site) -> Result<usize, usize> {
     let lo = (*from).min(list.len());
     let mut step = 1usize;
@@ -841,13 +836,13 @@ fn seek<T>(list: &[T], from: &mut usize, site: Site, key: impl Fn(&T) -> Site) -
     if list.get(at).is_some_and(|e| key(e) == site) { Ok(at) } else { Err(at) }
 }
 
-/// [`patch_site`], searched forward from `*from` ([`seek`]).
-fn patch_site_from<T: Copy>(list: &mut Vec<(Site, T)>, from: &mut usize, site: Site, value: Option<T>) -> Option<T> {
-    match (seek(list, from, site, |p| p.0), value) {
-        (Ok(i), Some(v)) => Some(std::mem::replace(&mut list[i].1, v)),
-        (Ok(i), None) => Some(list.remove(i).1),
-        (Err(i), Some(v)) => { list.insert(i, (site, v)); None }
-        (Err(_), None) => None,
+/// Install the new value at a previously found site or insertion point.
+fn patch_site_at<T>(list: &mut Vec<(Site, T)>, at: Result<usize, usize>, site: Site, value: Option<T>) {
+    match (at, value) {
+        (Ok(i), Some(v)) => list[i].1 = v,
+        (Ok(i), None) => { list.remove(i); }
+        (Err(i), Some(v)) => list.insert(i, (site, v)),
+        (Err(_), None) => {}
     }
 }
 
@@ -958,18 +953,29 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
     crate::sink::gpu::pack_timer::count!("#mark sites", sites.len());
     // The marks the walk leaves easing, merged into the list after it (by site).
     let mut easing: Vec<(Site, Option<f32>)> = Vec::new();
-    // The ground entry of each site, found forward from the last (the sites ascend): the
-    // ground list is large and its entries wide, so a search from scratch misses the cache at
-    // every probe.
+    // Search the compact mark list first. It mirrors every ground site in order, and we
+    // already applied insertions and removals at earlier sites, so the wide Ground row
+    // should be at the same index. Check its site before using it.
     let (mut ground_at, mut marks_at, mut drawn_at) = (0usize, 0usize, 0usize);
+    let mut ground_searches = 0;
     for &site in &sites {
         if every {
             // The reference walk searches from scratch, as main's did.
             (ground_at, marks_at, drawn_at) = (0, 0, 0);
         }
-        let g = seek_ground(flora.ground, &mut ground_at, site);
+        let ground = &mut inc(s).ground;
+        let at = seek(ground, &mut marks_at, site, |p| p.0);
+        let g = if !every && flora.ground.get(marks_at).is_some_and(|g| g.site == site) {
+            ground_at = marks_at;
+            Some(&flora.ground[marks_at])
+        } else {
+            ground_searches += 1;
+            seek_ground(flora.ground, &mut ground_at, site)
+        };
         let now = g.map(cubarium_session::view_state::ground_marks);
-        let was = patch_site_from(&mut inc(s).ground, &mut marks_at, site, now).unwrap_or_default();
+        let was = at.ok().map(|i| ground[i].1);
+        if was != now { patch_site_at(ground, at, site, now); }
+        let was = was.unwrap_or_default();
         let now = now.unwrap_or_default();
         let force = touch.is_some_and(|t| t.over(s.width, site));
         if was != now || force {
@@ -977,18 +983,21 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             ground_change(s, view, site, was, now, force);
         }
         let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
-        let old = seek(&s.film_drawn, &mut drawn_at, site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
+        let at = seek(&s.film_drawn, &mut drawn_at, site, |p| p.0);
+        let old = at.ok().map(|i| s.film_drawn[i].1);
         let drawn = eased(old.unwrap_or_default(), target, k);
         if every {
             if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
         } else if drawn != target {
             easing.push((site, target));
         }
-        if old != drawn { patch_site_from(&mut s.film_drawn, &mut drawn_at, site, drawn); }
+        if old != drawn { patch_site_at(&mut s.film_drawn, at, site, drawn); }
         let level = drawn.map(film_level);
         if old.map(film_level) != level || (force && level.is_some()) {
             film_changes += 1;
-            patch_site(&mut inc(s).film, site, level);
+            let film = &mut inc(s).film;
+            let at = film.binary_search_by_key(&site, |p| p.0);
+            patch_site_at(film, at, site, level);
             film_change(s, view, site, level);
         }
     }
@@ -1013,6 +1022,7 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             i.film_easing = merged;
         }
     }
+    crate::sink::gpu::pack_timer::count!("#wide ground searches", ground_searches);
     crate::sink::gpu::pack_timer::count!("#ground mark changes", ground_changes);
     crate::sink::gpu::pack_timer::count!("#film level changes", film_changes);
 }
@@ -1192,12 +1202,10 @@ struct VineStamps {
 }
 
 impl VineStamps {
-    /// The spread-step change list omits some owner transfers, and a posted version can
-    /// skip steps. Compare storage slots exactly, without hashing or stamping unchanged faces.
-    fn compare(&mut self, draws: impl Iterator<Item = PlainFace>, view: &VoxelView<'_>, moved: &mut Vec<VinePos>) {
-        let mut n = 0;
-        for (slot, draw) in draws.enumerate() {
-            n = slot + 1;
+    /// Changed slots in ascending order, including all new slots. A shrinking cover
+    /// drops its tail even when the retained slots are unchanged.
+    fn compare(&mut self, n: usize, draws: impl Iterator<Item = (usize, PlainFace)>, view: &VoxelView<'_>, moved: &mut Vec<VinePos>) {
+        for (slot, draw) in draws {
             let old = self.faces.get(slot).copied();
             if old == Some(draw) { continue; }
             if let Some(old) = old {
@@ -1206,6 +1214,7 @@ impl VineStamps {
                 }
                 self.faces[slot] = draw;
             } else {
+                debug_assert_eq!(slot, self.faces.len());
                 self.faces.push(draw);
             }
             if let Some(pos) = vine::front_cell(draw.face, view.config) {
@@ -1229,24 +1238,38 @@ impl VineStamps {
     }
 }
 
-fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
+fn vines(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, slots: Option<&[u32]>) {
     use crate::sink::gpu::pack_timer::enabled;
     let mut vines = std::mem::take(&mut inc(s).vines);
     vines.topology = Some(view.config.topology);
     let scan = enabled().then(std::time::Instant::now);
     let mut moved = Vec::new();
+    let n = flora.cover.face_count();
     if let Some(draws) = &s.cover_override {
-        vines.compare(draws.iter().map(|d| PlainFace {
+        vines.compare(draws.len(), draws.iter().map(|d| PlainFace {
             face: d.face, density: vine::density(d.leafiness, d.dormant), accent: vine::accent(d.spur),
+        }).enumerate(), view, &mut moved);
+    } else if let Some(slots) = slots {
+        // Cover::drawn_since includes owner dormancy, swap removals and skipped versions.
+        // Only the immutable pictures provide this guarantee. Terrain still runs below.
+        vines.compare(n, slots.iter().map(|&slot| {
+            let slot = slot as usize;
+            let d = flora.cover.in_slot(slot).expect("a published draw slot");
+            let dormant = flora.cover.vine(d.owner).is_some_and(|v| v.dormant);
+            (slot, PlainFace {
+                face: d.face, density: vine::density(d.leafiness, dormant), accent: vine::accent(d.spur),
+            })
         }), view, &mut moved);
     } else {
         let dormant: FxHashSet<_> = flora.cover.vines().iter().filter(|v| v.dormant).map(|v| v.id).collect();
-        vines.compare(flora.cover.iter().map(|d| PlainFace {
+        vines.compare(n, flora.cover.iter().map(|d| PlainFace {
             face: d.face, density: vine::density(d.leafiness, dormant.contains(&d.owner)), accent: vine::accent(d.spur),
-        }), view, &mut moved);
+        }).enumerate(), view, &mut moved);
     }
     if let Some(start) = scan {
         crate::sink::gpu::pack_timer::tally("vine face scan", start.elapsed().as_secs_f64() * 1e3);
+        let read = s.cover_override.as_ref().map_or_else(|| slots.map_or(n, <[_]>::len), Vec::len);
+        crate::sink::gpu::pack_timer::tally("#plain vine slots read", read as f64);
     }
     if let Some(touch) = touch {
         moved.extend(touch.cells.iter().filter(|pos| vines.cells.contains_key(pos)).copied());
