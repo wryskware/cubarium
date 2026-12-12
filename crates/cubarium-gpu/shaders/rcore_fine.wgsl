@@ -320,10 +320,21 @@ fn fineDraw(idmix: vec2<u32>, c: vec3<f32>, size: f32) -> f32 {
 // voxel goes on from where it is. `vm` is its middle (model frame), `c` its place in its level's
 // box.
 fn fineGrowScale(e: FineEntry, mask: u32, layer: u32, vm: vec3<f32>, c: vec3<f32>, size: f32) -> f32 {
-    var g = e.grown;
     let n = fineStates(e);
+    let thin = layer > 0u && (e.grown[0].x & 2u) != 0u && layer <= 4u;
+    // A single state is either absent or whole, also for the voxel beyond a thinning face.
+    // Only a partial fill needs the hash: its 24-bit threshold is strictly below 2^24.
+    if (n == 1u) {
+        if (((mask >> min(e.grown[3].w, 3u)) & 1u) == 0u) { return 0.0; }
+        if (!thin) { return 1.0; }
+        let q = e.grown[7][layer - 1u];
+        if (q == 0u) { return 0.0; }
+        if (q >= (1u << 24u)) { return 1.0; }
+        let off = vec3<i32>(floor(vm + vec3(0.5, 0.0, 0.5)));
+        return select(0.0, 1.0, fineKeeps(fineMix64(e.grown[0].yz), off, layer - 1u, q));
+    }
+    var g = e.grown;
     let idmix = fineMix64(vec2<u32>(g[0].y, g[0].z));
-    let thin = layer > 0u && (g[0].x & 2u) != 0u && layer <= 4u;
     let off = vec3<i32>(floor(vm + vec3(0.5, 0.0, 0.5)));
     var bits = 0u;
     for (var k = 0u; k < n; k++) {
@@ -382,7 +393,31 @@ struct FineCorner {
 fn fineCorner(e: FineEntry, vertexIndex: u32) -> FineCorner {
     let per = select(6u, 4u, pc.k.w == 1);
     let faceIndex = vertexIndex / per;
-    return fineCornerOf(e, fineFaces[u32(pc.k.x) + faceIndex], faceIndex, vertexIndex, vec2(1.0));
+    var fc = fineCornerOf(e, fineFaces[u32(pc.k.x) + faceIndex], faceIndex, vertexIndex, vec2(1.0));
+    // The fine pass mixes the two newest colours. Plant visibility calls fineCornerOf
+    // directly: it only needs geometry, and the plant shade reads the tuple per face.
+    let tuple = i32(fc.w.y & 4095u);
+    fc.toRow = e.k.z + tuple;
+    fc.fromRow = fc.toRow;
+    fc.share = 1.0;
+    if ((e.grown[0].x & 1u) != 0u) {
+        let n = fineStates(e);
+        let offset = i32(fineStride(e)) * tuple;
+        if (n == 1u) {
+            let state = e.grown[3];
+            fc.toRow = bitcast<i32>(state.z) + offset + i32(state.w);
+            fc.fromRow = fc.toRow;
+        } else {
+            var g = e.grown;
+            let newest = g[2u + n];
+            let before = g[1u + n];
+            fc.toRow = bitcast<i32>(newest.z) + offset + i32(newest.w);
+            fc.fromRow = bitcast<i32>(before.z) + offset + i32(before.w);
+            let a = bitcast<f32>(newest.y);
+            fc.share = a / max(a + bitcast<f32>(before.y), 1e-6);
+        }
+    }
+    return fc;
 }
 
 // `fineCorner` of entry `e`'s face word `w` (face `faceIndex` of the draw: its skin record),
@@ -409,29 +444,9 @@ fn fineCornerOf(e: FineEntry, w: vec2<u32>, faceIndex: u32, vertexIndex: u32, ex
     if (pc.k.w == 1) { ab = FV_QUAD[vertexIndex % 4u]; }
     var midLocal = base + (c + FV_O[face] + 0.5 * (FV_U[face] + FV_V[face])) * size;
     var cornerLocal = base + (c + FV_O[face] + (ab.x * ext.x) * FV_U[face] + (ab.y * ext.y) * FV_V[face]) * size;
-    var toRow = e.k.z + i32(w.y & 4095u);
-    var fromRow = toRow;
-    var share = 1.0;
     var cull = false;
     var cell = vec3(0.0, -1.0, 0.0);
     if ((e.grown[0].x & 1u) != 0u) {
-        // FINE-PLANTS-4: the voxel's colour tuple, its rows in its plant's newest state and the
-        // one before (the fine pass's own colour; the plant shade mixes every state's), and its
-        // size through the change chain.
-        var g = e.grown;
-        let tuple = i32(w.y & 4095u);
-        let n = fineStates(e);
-        let stride = i32(fineStride(e));
-        let newest = g[2u + n];
-        toRow = bitcast<i32>(newest.z) + stride * tuple + i32(newest.w);
-        if (n > 1u) {
-            let before = g[1u + n];
-            fromRow = bitcast<i32>(before.z) + stride * tuple + i32(before.w);
-            let a = bitcast<f32>(newest.y);
-            share = a / max(a + bitcast<f32>(before.y), 1e-6);
-        } else {
-            fromRow = toRow;
-        }
         let vm = base + (c + 0.5) * size;
         cell = finePlace(e, row, vm);
         let s = fineGrowScale(e, (w.y >> 28u) & 15u, (w.y >> 12u) & 7u, vm, c, size);
@@ -467,9 +482,6 @@ fn fineCornerOf(e: FineEntry, w: vec2<u32>, faceIndex: u32, vertexIndex: u32, ex
     out.face = face;
     out.w = w;
     out.cull = cull;
-    out.toRow = toRow;
-    out.fromRow = fromRow;
-    out.share = share;
     out.cell = cell;
     return out;
 }
