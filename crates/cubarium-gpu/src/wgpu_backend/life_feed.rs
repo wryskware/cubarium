@@ -2006,6 +2006,11 @@ impl LifeFeed {
         list.len() as u32
     }
 
+    /// The last published expansion's revision, without cloning its draw handles.
+    pub fn published_revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The buffers of the last expansion.
     pub fn out(&self) -> LifeOut {
         LifeOut {
