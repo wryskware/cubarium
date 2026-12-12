@@ -79,24 +79,42 @@ impl CopyRef {
 
     // entry_dirs for the unposed, identity axes of a cover patch.
     fn dirs(self, l: &Level, dims: [u32; 3], toward: Toward) -> u8 {
-        let mut dirs = 0;
-        let pos = self.position(l);
-        let (rel, lo, hi) = match toward {
+        match toward {
             Toward::Along(d) => {
                 let eps = 1e-5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                (d, [-eps; 3], [eps; 3])
+                direction_bits(d, [-eps; 3], [eps; 3])
             }
-            Toward::Eye(eye) => (
-                [0, 1, 2].map(|i| eye[i] - pos[i]),
-                [0, 1, 2].map(|i| l.origin[i]),
-                [0, 1, 2].map(|i| l.origin[i] + dims[i] as f32 * pos[3]),
-            ),
-        };
-        for i in 0..3 {
-            dirs |= (u8::from(rel[i] > lo[i]) * 2 + u8::from(rel[i] < hi[i])) << (2 * i);
+            Toward::Eye(eye) => {
+                let pos = self.position(l);
+                box_dirs([0, 1, 2].map(|i| eye[i] - pos[i]), l.origin, dims, pos[3])
+            }
         }
-        dirs
     }
+}
+
+fn direction_bits(rel: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> u8 {
+    let mut dirs = 0;
+    for i in 0..3 {
+        dirs |= (u8::from(rel[i] > lo[i]) * 2 + u8::from(rel[i] < hi[i])) << (2 * i);
+    }
+    dirs
+}
+
+fn box_dirs(rel: [f32; 3], origin: [f32; 4], dims: [u32; 3], size: f32) -> u8 {
+    let hi = [0, 1, 2].map(|i| origin[i] + dims[i] as f32 * size);
+    direction_bits(rel, [origin[0], origin[1], origin[2]], hi)
+}
+
+// Grown copies always use plant_frame's exact quarter turns with no bones or scale.
+// Sway can expose either side on the local axis aligned with world x.
+fn grown_eye_dirs(e: &EntryGpu, dims: [u32; 3], eye: [f32; 3]) -> u8 {
+    let [x, y, z] = [0, 1, 2].map(|i| eye[i] - e.pos[i]);
+    let rel = [e.ax[0] * x + e.ax[2] * z, y, e.az[0] * x + e.az[2] * z];
+    let mut dirs = box_dirs(rel, e.origin, dims, e.pos[3]);
+    if e.sway[2] > 0.5 {
+        dirs |= if e.ax[0] != 0.0 { 0b00_00_11 } else { 0b11_00_00 };
+    }
+    dirs
 }
 
 /// Coalesce nearby edits. A broad rebuild costs one upload, never a queue
@@ -119,8 +137,34 @@ fn spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>)) {
     write(start..end);
 }
 
-/// The physical entries in the arena. Settled plants keep their slots across
-/// camera reorders. A handover or growth chain goes immediately after
+/// Inputs to plant_frame and grown_words for one state. The slot map
+/// already checks instance key and level. Compare floats by their bits,
+/// including signed zero. Local figure, span and candle live outside the
+/// row, and grown_words forces this state's weight to one.
+#[derive(PartialEq, Eq)]
+struct PlantRowKey {
+    model: usize,
+    lap: (i32, i32),
+    root: [u32; 3],
+    quarter: u8,
+    plant: Option<u32>,
+    exponent: u32,
+    top: u32,
+    id: u64,
+    stride: u8,
+    thins: bool,
+    handing_over: bool,
+    morph_top: u32,
+    radius: u32,
+    haze: u32,
+    since: u32,
+    look: u32,
+    model_state: u8,
+    fill: [u32; 4],
+}
+
+/// The physical entries in the arena. Single-state plants keep their slots
+/// across camera reorders and handovers. Growth chains go immediately after
 /// them so changing many at once takes one write. Ordinary draws and then the
 /// sun follow. No gaps: the same cap always leaves the same room for casters.
 #[derive(Default)]
@@ -134,11 +178,11 @@ pub(super) struct EntryRows {
     // A slot is reusable only for its instance, level, actual lap (the index
     // in the camera's lap list can move), unchanged model and shared settings.
     slots: FxHashMap<(u64, u8), usize>,
-    owners: Vec<(FineInstance, (i32, i32))>,
+    owners: Vec<PlantRowKey>,
     // Cover models change on most frames. Check only a reused plant's own
     // model instead of searching all the owners on each of those updates.
     changed_models: Vec<bool>,
-    settings: Option<((f32, f32), bool, bool, PlantTiming)>,
+    settings: Option<([u32; 2], bool, bool, [u32; 4], bool)>,
     taken: Vec<bool>,
     dirty: Vec<usize>,
     tail: std::ops::Range<usize>,
@@ -169,41 +213,42 @@ impl EntryRows {
     fn plants(&mut self, order: &[(u64, u32)], keyed: &Cands, look: &CoverLook<'_>, list: &mut Vec<CopyRef>, cpu: &mut FineCpu) {
         const NEW: u32 = u32::MAX;
         const CHANGING: u32 = NEW - 1;
-        let settings = (look.period, look.wrap_z, look.debug, look.timing);
+        let PlantTiming { window, grow_s, jitter, centre_out, glow_fade_s } = look.timing;
+        let settings = ([look.period.0, look.period.1].map(f32::to_bits), look.wrap_z, look.debug,
+            [window, grow_s, jitter, glow_fade_s].map(f32::to_bits), centre_out);
         if self.settings != Some(settings) {
             self.slots.clear();
             self.settings = Some(settings);
         }
         let first = list.len();
         let mut settled = 0;
+        // Claim survivors before assigning holes. Only the first draw for
+        // a duplicate key can claim its slot. Trim to the actual count below.
+        self.taken.clear();
+        self.taken.resize(order.len(), false);
         for &(_, c) in order {
             let Src::Grown { inst, local, level, span, .. } = keyed.src[c as usize] else { unreachable!("a plant draw") };
             let i = &look.instances[inst as usize];
             let FinePlace::Grown { ref morph, .. } = i.place else { unreachable!("a grown instance") };
             cpu.plant_glow += u32::from(morph.glow != 1.0);
-            let at = if morph.count == 1 && morph.handover == 1.0 {
+            let at = if morph.count == 1 {
+                cpu.plant_handover += u32::from(morph.handover != 1.0);
                 settled += 1;
-                self.slots.get(&(i.key, level)).map_or(NEW, |&s| s as u32)
+                match self.slots.get(&(i.key, level)) {
+                    Some(&s) if s < self.taken.len() && !self.taken[s] => {
+                        self.taken[s] = true;
+                        s as u32
+                    }
+                    _ => NEW,
+                }
             } else {
-                if morph.count != 1 { cpu.plant_growth += 1; }
-                else { cpu.plant_handover += 1; }
+                cpu.plant_growth += 1;
                 CHANGING
             };
             list.push(CopyRef { at, local: PLANT | local as u32, shift: span });
         }
-        // Claim survivors first. Only newcomers and old slots beyond the new
-        // end need a hole. Duplicate keys still get distinct physical rows.
-        self.taken.clear();
-        self.taken.resize(settled, false);
-        for copy in &mut list[first..] {
-            if copy.at != CHANGING {
-                match self.taken.get_mut(copy.at as usize) {
-                    Some(slot @ false) => *slot = true,
-                    _ => copy.at = NEW,
-                }
-            }
-        }
-        self.slots.clear();
+        self.taken.truncate(settled);
+        self.slots.retain(|_, at| *at < settled && self.taken[*at]);
         self.owners.truncate(settled);
         self.rows.resize(self.rows.len().max(settled), EntryGpu::default());
         self.dirty.clear();
@@ -222,29 +267,37 @@ impl EntryRows {
                 continue;
             }
             let Src::Grown { inst, level, lap, .. } = keyed.src[c as usize] else { unreachable!() };
-            let mut owner = look.instances[inst as usize];
-            let lap = look.laps[lap as usize];
-            let at = if copy.at == NEW {
+            let i = &look.instances[inst as usize];
+            let FinePlace::Grown { root, quarter, plant, exponent, top, ref morph } = i.place else { unreachable!() };
+            let state = &morph.states[0];
+            let owner = PlantRowKey {
+                model: i.model, lap: look.laps[lap as usize], root: root.map(f32::to_bits),
+                quarter, plant, exponent: exponent.to_bits(), top: top.to_bits(),
+                id: morph.id, stride: morph.stride, thins: morph.thins, handing_over: morph.handover < 1.0,
+                morph_top: morph.top.to_bits(), radius: morph.radius.to_bits(), haze: morph.haze.to_bits(),
+                since: state.since.to_bits(), look: state.look, model_state: state.model_state, fill: state.fill,
+            };
+            // NEW and surviving slots now beyond the prefix need a hole.
+            let new = copy.at as usize >= settled;
+            let at = if new {
                 while self.taken[free] { free += 1; }
+                self.slots.insert((i.key, level), free);
                 free += 1;
                 free - 1
             } else {
                 copy.at as usize
             };
-            let FinePlace::Grown { ref mut morph, .. } = owner.place else { unreachable!() };
             self.candle(at, glow_bits(morph.glow));
-            morph.glow = 1.0;
-            self.slots.insert((owner.key, level), at);
-            if copy.at != NEW && !self.changed_models.get(owner.model).copied().unwrap_or(false)
-                && self.owners[at] == (owner, lap)
+            if !new && !self.changed_models.get(owner.model).copied().unwrap_or(false)
+                && self.owners[at] == owner
             {
                 continue;
             }
             copy.at = at as u32;
             if at == self.owners.len() {
-                self.owners.push((owner, lap));
+                self.owners.push(owner);
             } else {
-                self.owners[at] = (owner, lap);
+                self.owners[at] = owner;
             }
             self.rows[at] = keyed.entry_at(c, look);
             self.dirty.push(at);
@@ -411,7 +464,12 @@ impl CoverData {
     pub(super) fn dirs(&self, i: usize, dims: [u32; 3], toward: Toward, entries: &[EntryGpu]) -> u8 {
         let copy = self.list[HEADER + i];
         if copy.local & PLANT != 0 {
-            entry_dirs(&entries[copy.at as usize], dims, toward)
+            let e = &entries[copy.at as usize];
+            // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
+            match toward {
+                Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(e, dims, eye),
+                _ => entry_dirs(e, dims, toward),
+            }
         } else {
             copy.dirs(copy.level(&self.patches), dims, toward)
         }
@@ -534,6 +592,20 @@ mod tests {
         let fade = |x| [c, (0, 0, 0, [x, 1.]), b, (0, 1, 0, [0., x])];
         assert_eq!(frame(&mut entries, &instances, &fade(0.25)).0, 1);
         assert_eq!(frame(&mut entries, &instances, &fade(0.75)), (0, 0, vec![2, 0, 1, 3]));
+        // The handover flag changes on each boundary, on both levels.
+        // Inside the fade only the references and candles change.
+        for (alpha, made) in [(0.75, 2), (0.5, 0), (0.125, 0), (1., 2)] {
+            let FinePlace::Grown { ref mut morph, .. } = instances[0].place else { unreachable!() };
+            morph.handover = alpha;
+            morph.glow = alpha;
+            morph.states[0].weight = alpha;
+            morph.states[3].since = alpha;
+            let split = 0.25 * alpha;
+            let draws = [c, (0, 0, 0, [split, alpha]), b, (0, 1, 0, [0., split])];
+            let (rebuilt, sent, slots) = frame(&mut entries, &instances, &draws);
+            assert_eq!((rebuilt, slots), (made, vec![2, 0, 1, 3]));
+            if made == 0 { assert_eq!(sent, 0); }
+        }
         let across = (2, 0, 1, [0., 1.]);
         assert_eq!(frame(&mut entries, &instances, &[across, b]), (1, 1, vec![0, 1]));
         assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 1, "actual lap changed");
@@ -550,6 +622,23 @@ mod tests {
         }
         assert_eq!(frame(&mut entries, &instances, &[]), (0, 0, vec![]));
         assert_eq!(frame(&mut entries, &instances, &[a, a]), (2, 2, vec![0, 1]));
+        // Duplicate identity, distinct positions. A growth row shortens the
+        // prefix even when the number of draws stays the same.
+        instances[2].key = instances[0].key;
+        assert_eq!(frame(&mut entries, &instances, &[a, c]).2, [1, 0]);
+        assert_eq!(frame(&mut entries, &instances, &[a, c, b]).2, [0, 1, 2]);
+        assert_eq!(frame(&mut entries, &instances, &[b, c]).2, [1, 0]);
+        assert_eq!(frame(&mut entries, &instances, &[c]).0, 0);
+        for since in [0.0, -0.0, 1.0] {
+            let FinePlace::Grown { ref mut morph, .. } = instances[2].place else { unreachable!() };
+            morph.states[0].since = since;
+            assert_eq!(frame(&mut entries, &instances, &[c]).0, 1, "first-state bits changed");
+        }
+        let FinePlace::Grown { ref mut morph, .. } = instances[2].place else { unreachable!() };
+        morph.states[0].fill[3] = 9;
+        assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
+        entries.invalidate_models(&GridDirty { all: true, ..Default::default() });
+        assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
     }
 
     #[test]
@@ -564,6 +653,30 @@ mod tests {
         plant_spans(&(0..200).step_by(2).collect::<Vec<_>>(), |r| writes.push(r));
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0], 0..199);
+    }
+
+    #[test]
+    fn grown_eye_dirs_match_full_entries_at_every_turn_and_box_plane() {
+        let dims = [3, 7, 5];
+        for quarter in 0..4 {
+            for plant in [None, Some(13)] {
+                let (pos, [ax, ay, az], sway) = super::super::plant_frame([33., 4., -12.], quarter, plant, 1., 3.);
+                let axis = |[x, y, z]: [f32; 3]| [x, y, z, 0.];
+                let e = EntryGpu {
+                    pos: [pos[0], pos[1], pos[2], 0.25], origin: [-0.5, 0., -0.25, 3.],
+                    ax: axis(ax), ay: axis(ay), az: axis(az), sway, k: [-1, 0, 0, 0], ..Default::default()
+                };
+                // Asymmetric box, both boundary planes, interior and outside in each axis.
+                for x in [-2., -0.5, 0., 0.25, 2.] {
+                    for y in [-1., 0., 1., 1.75, 2.] {
+                        for z in [-2., -0.25, 0., 1., 2.] {
+                            let eye = [0, 1, 2].map(|i| pos[i] + ax[i] * x + ay[i] * y + az[i] * z);
+                            assert_eq!(grown_eye_dirs(&e, dims, eye), entry_dirs(&e, dims, Toward::Eye(eye)));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
