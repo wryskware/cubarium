@@ -265,6 +265,69 @@ fn a_budget_spreads_a_whole_bake_without_changing_it() {
 }
 
 #[test]
+fn resident_sky_groups_follow_the_buffers_and_planes() {
+    let Some(gpu) = device() else { return };
+    let dims = (8, 8, 8);
+    let fan = fan(dims.1);
+    let (feed, mut sky) = world(&gpu, dims, true, &fan, &[0; 512]);
+    let live = plane(&gpu, dims);
+    let other = plane(&gpu, dims);
+    let floor = SkyBox { x: 0..1, z: 0..1, lo: 0, top: 0 };
+    // Open sky costs one step per cell. Bake a cell into both planes and
+    // another 64 cells of the whole bake, using all three binding sets.
+    let record = |sky: &mut SkyResident, e: &mut wgpu::CommandEncoder, up: &mut Upload<'_>, plane: &wgpu::Texture| {
+        sky.bake_region(&floor);
+        let s = sky.bake_step(&gpu, e, up, &feed, plane, 128).unwrap();
+        assert!(s.region_groups > 0 && s.words > 0 && !s.swapped);
+    };
+    let before = gpu.creation_counts().bind_groups;
+    sky.bake_whole();
+    {
+        let mut ring = UploadRing::new(&gpu, 4096, 1);
+        let mut e = gpu.encoder("discarded sky step");
+        let mut up = ring.begin(&gpu, 0).unwrap();
+        record(&mut sky, &mut e, &mut up, &live);
+        up.finish(&mut e);
+        // Discard this recording. Restart the bake, keeping the bindings.
+    }
+    assert_eq!(gpu.creation_counts().bind_groups - before, 3);
+    sky.bake_whole();
+    frame(&gpu, |e, up| {
+        record(&mut sky, e, up, &live);
+        record(&mut sky, e, up, &live);
+    });
+    frame(&gpu, |e, up| record(&mut sky, e, up, &live));
+    assert_eq!(gpu.creation_counts().bind_groups - before, 3, "warm steps recreated groups");
+    frame(&gpu, |e, up| record(&mut sky, e, up, &other));
+    assert_eq!(gpu.creation_counts().bind_groups - before, 4, "only the live plane changed");
+    let bytes = sky.read_plane(&gpu, &feed, &other).unwrap();
+    assert_eq!(bytes.iter().filter(|&&b| b == 255).count(), 1);
+
+    // Eight strips grow the rows buffer. Check the new live writes before the swap.
+    for z in 0..8 {
+        sky.bake_region(&SkyBox { x: 0..8, z: z..z + 1, lo: 0, top: 0 });
+    }
+    let s = frame(&gpu, |e, up| sky.bake_step(&gpu, e, up, &feed, &other, 512).unwrap());
+    assert!(!s.swapped);
+    let bytes = sky.read_plane(&gpu, &feed, &other).unwrap();
+    assert_eq!(bytes.iter().filter(|&&b| b == 255).count(), 64);
+    assert!(frame(&gpu, |e, up| sky.bake_step(&gpu, e, up, &feed, &other, u64::MAX).unwrap()).swapped);
+
+    // A new back plane needs a new group. Reuse the live plane with another
+    // feed of the same shape and verify that it reads the new terrain.
+    let before = gpu.creation_counts().bind_groups;
+    sky.bake_whole();
+    assert!(frame(&gpu, |e, up| sky.bake_step(&gpu, e, up, &feed, &other, u64::MAX).unwrap()).swapped);
+    assert_eq!(gpu.creation_counts().bind_groups - before, 1);
+    assert_eq!(sky.read_plane(&gpu, &feed, &other).unwrap(), [255; 512]);
+    let (solid, _) = world(&gpu, dims, true, &fan, &[terrain_word(1, 0, 0); 512]);
+    sky.bake_region(&SkyBox { x: 0..8, z: 0..8, lo: 0, top: 0 });
+    frame(&gpu, |e, up| sky.bake_step(&gpu, e, up, &solid, &other, u64::MAX).unwrap());
+    let bytes = sky.read_plane(&gpu, &solid, &other).unwrap();
+    assert_eq!(bytes.iter().filter(|&&b| b == 0).count(), 64);
+}
+
+#[test]
 fn a_region_rebake_after_digs_is_a_whole_rebake() {
     let Some(gpu) = device() else { return };
     for (dims, wrap_z) in [((48, 20, 40), false), ((40, 20, 32), true)] {
