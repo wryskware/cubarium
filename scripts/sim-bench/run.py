@@ -4,7 +4,7 @@
     run.py INPUTS OUT [build|smoke|arms]
 
 INPUTS (staged by submit.py): bench/{plan.json, run.py, reduce.py, run-study.py, gpu_water_probe.rs},
-src/src-<sha12>.tar.gz per commit, save/ (the World 5 fixture with SHA256SUMS), and save-tip/ when
+src/src-<sha12>.tar.gz per commit, save/ (the shared fixture with SHA256SUMS), and save-tip/ when
 the tip arms load a second save (`--tip-save`; an arm's `save` names its dir, default save/).
 
 1. Checks the fixture against its SHA256SUMS (again at the end: no arm may write it).
@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 
-from reduce import check_gpu_summary, summary
+from reduce import check_cpu_summary, check_gpu_summary, summary
 
 PROBE_PATH = Path("crates/cubarium/examples/gpu_water_probe.rs")
 SET_CAPABILITY = 'const BENCH_PROBE_SET_V1: &str = "overrides";'
@@ -182,13 +182,15 @@ def main():
         if r.returncode:
             die(f"arm {arm['name']}: rc {r.returncode} (arms/{arm['name']}.err)")
 
-        if gpu:
-            try:
-                path = out / "arms" / f"{arm['name']}.jsonl"
-                _, _, end, _ = summary(path)
+        try:
+            path = out / "arms" / f"{arm['name']}.jsonl"
+            start, _, end, _ = summary(path)
+            if gpu:
                 check_gpu_summary(path, end, p["ticks"], remote["device"] if remote else "RTX 5090")
-            except ValueError as e:
-                die(str(e))
+            else:
+                check_cpu_summary(path, start, end, p)
+        except ValueError as e:
+            die(str(e))
     if phase == "smoke":
         return
 
@@ -244,7 +246,12 @@ def build_probes(inputs, out, bench, work, plan, host, sums, tip_sums, die):
         shutil.copy2(target / "release" / "examples" / "gpu_water_probe", dest / "gpu_water_probe")
         print(f"sim-bench: built {short} in {time.monotonic() - t:.0f} s (probe overlaid: {not own})", flush=True)
 
-    manifest = dict(plan, overlay=overlay, fixture_sha256=sums, tip_fixture_sha256=tip_sums, host=host["host"])
+    # One build per distinct commit. Multiple settings of one commit intentionally share it.
+    binaries = {sha: sha256(work / "bin" / sha[:12] / "gpu_water_probe") for sha in plan["commits"]}
+    if len(set(binaries.values())) != len(binaries):
+        die("distinct commits produced identical probe binaries, check the builds before comparing")
+    manifest = dict(plan, overlay=overlay, binaries=binaries, fixture_sha256=sums,
+                    tip_fixture_sha256=tip_sums, host=host["host"])
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 

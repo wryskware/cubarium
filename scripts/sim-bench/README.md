@@ -1,11 +1,11 @@
-# sim-bench: a World 5 tick, phase by phase, for a base and its tips
+# Comparing simulation ticks on one saved world
 
-One labd job that builds each commit from `git archive` in release, runs the same saved World 5
-on each, and writes one table: per commit and condition (dry; a downpour), ticks a second, the
-tick's p50 / p95 / p99 / max, the first tick after the load, and the mean time of every phase.
+One labd job builds each commit from `git archive` in release and runs the same grown world on
+each. For each commit and weather condition, it reports ticks per second, the tick's p50, p95,
+p99 and maximum, the first tick after loading, and the mean time of every phase.
 
 ```sh
-scripts/sim-bench/submit.py --base 9af48acad --tip 70c4f9b7d          # prepares and submits
+scripts/sim-bench/submit.py --base 7b4a31dba --tip ad715ae06          # prepares and submits
 scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # prepare without submitting
 ```
 
@@ -89,19 +89,27 @@ work first.
   noise; `table.txt` sets every tip against their mean with their spread beside it). Each arm runs
   through `scripts/run-study.py --slot 0` (one L3 group), warm 400 ticks, then 1200 measured ticks in
   windows of 200: 30 turns of the 40-tick plant clock and 6 of the 200-tick clocks.
-- **Threads:** 8, the app's on a 12-thread L3 group (`available_parallelism` less
-  `WORKER_RESERVE` = 4, `crates/cubarium/src/sink/gpu/voxel.rs`, `SimParams::sim_config_with_reserve`).
-- **Water on the CPU:** probe `backend=cpu` and `CUBARIUM_WATER_GPU=off`; labd sets it off anyway on
-  every task off a GPU lane (`scripts/lab/labkit/daemon.py`), and eidolon has none. The app on the
-  desktop steps water on the 5090, so this WaterLeg is the CPU route every machine can run.
+- The default CPU run uses eight workers on one 12-thread L3 group. On Linux the app can
+  also reserve physical cores for its presenter. Record that placement when comparing a
+  session with the standalone probe.
+- CPU runs use `backend=cpu` and `CUBARIUM_WATER_GPU=off`. The runner checks the configured
+  worker count, backend and number of measured CPU and GPU steps. Headless runs can use
+  either water backend. Compare timings within the same host, placement and backend.
+  Eidolon's RX 5600 XT [passed a small GPU water check](../../design/handoffs/gpu-water-d-device-2026-11-02.md#the-amd-data-point-eidolon-navi-10-radv).
+  Its [labd lane](../../config/lab/hosts.toml#L133) is for basic renders only.
 - **Conditions:** `dry` holds rain off; `steady` forces a downpour from the first warm tick (keeping
   the atmosphere stocked under a closed water budget). The downpour is a transient: wet cells grow
   through the window; compare windows in the JSONL when it matters.
-- **Fixture:** `runs/sim-bench/fixtures/world5-162129/`, a copy of the app's `World 5 (autosave)`
-  (2026-11-20, tick 162129, schema world 29 / flora 46 / fauna 98) with `SHA256SUMS`; run.py checks
-  it before the builds and after the last arm. Loading takes about 2 s. A later save format still
-  loads schema 29 (converters), so the fixture keeps working across format changes. `--save DIR`
-  takes any other save dir with a `SHA256SUMS`.
+- The default input is `runs/sim-bench/fixtures/day12-midday-146401/` in the main checkout,
+  a copy of `/build/scratch/GROWN-104/day12-midday` (512 × 256 × 512, world 30, flora 49,
+  fauna 104). The SHA-256 of its `SHA256SUMS` is
+  `de292831ca308b54a08cfb518a2307b9c45161c90df897e70e4bee9b0dc71f33`.
+  The fixture lives outside Git. Supply `--save DIR` to use another checked copy containing
+  `meta.json` and `SHA256SUMS`. For older builds that read flora 46 and fauna 98, the old
+  input was `runs/sim-bench/fixtures/world5-162129/`. Check all three layers before choosing
+  a fixture. The runner verifies its checksums before building and after the last arm.
+- The manifest records each release probe's SHA-256. Distinct commits must produce distinct
+  binaries. Comparing settings on the same commit uses one build.
 
 ## Where it runs, and why there
 
