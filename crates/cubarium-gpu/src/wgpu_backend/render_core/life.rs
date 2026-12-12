@@ -659,6 +659,11 @@ impl Layer {
 // Every figure pipeline shares the sample format of lifeFigSample in rcore_life.wgsl.
 const FIG_LOW: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 
+/// Figures, rigged models and ground cover all read the same occluder.
+pub(super) fn figure_images_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    layout(gpu, "core animal images", &[texture_entry(16, wgpu::TextureSampleType::Float { filterable: false }, false)])
+}
+
 pub(super) fn figure_targets() -> [Option<wgpu::ColorTargetState>; 3] {
     use wgpu::TextureFormat as F;
     [F::Rgba16Float, FIG_LOW, F::Rgba16Float].map(plain)
@@ -1309,7 +1314,7 @@ impl LifePipelines {
                 });
                 // The figure pass's data layout (`geometry::Figures`), shared through the cache.
                 let data_layout = figure_data_layout(gpu);
-                let fig_images_layout = layout(gpu, "core animal images", &[texture_entry(16, T::Float { filterable: false }, false), texture_entry(29, T::Float { filterable: false }, false)]);
+                let fig_images_layout = figure_images_layout(gpu);
                 let cube_storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
                     binding, visibility,
                     ty: wgpu::BindingType::Buffer {
@@ -1753,8 +1758,8 @@ impl Life {
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
         let occluder = image(gpu, "core occluder", size, occluder_format(), 1);
         let tv = wgpu::BindingResource::TextureView;
-        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view)), (29, tv(core.depth))]);
-        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth)), (29, tv(core.depth))]);
+        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
+        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
         let comp_images = self.comp_group(gpu, &a, &b, core.surface);
         let dims = if self.plant.is_some() { size } else { (1, 1) };
         let pixels = (u64::from(dims.0) * u64::from(dims.1)).max(64);
@@ -2644,7 +2649,6 @@ impl Life {
                 if self.fine_hw_images.as_ref().is_none_or(|(k, l, _)| *k != key || *l != fh.pipes.images) {
                     let g = group(gpu, "core fine hardware sun images", &fh.pipes.images, &[
                         (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
-                        (29, wgpu::BindingResource::TextureView(core.depth)),
                         (PLANT_TLAS, fh.tlas.as_binding()),
                     ]);
                     self.fine_hw_images = Some((key, fh.pipes.images.clone(), g));

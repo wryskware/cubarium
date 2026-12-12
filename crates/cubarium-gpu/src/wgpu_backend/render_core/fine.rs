@@ -2390,12 +2390,10 @@ impl FinePipelines {
         wrap_z: bool,
     ) -> Result<Self> {
         use wgpu::TextureFormat as F;
-        use wgpu::TextureSampleType as T;
         gpu.validated("core fine pipelines", || {
             let data_layout = fine_data_layout(gpu);
             let cam_layout = life::cam_layout(gpu);
-            // Match the shared animal images layout in life.rs. Fine figures use only 16.
-            let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false), life::texture_entry(29, T::Float { filterable: false }, false)]);
+            let images_layout = life::figure_images_layout(gpu);
             let source = fine_source()?;
             let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
             let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();

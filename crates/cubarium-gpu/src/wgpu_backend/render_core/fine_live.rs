@@ -652,13 +652,12 @@ impl LivePipelines {
     /// Compile the arm for worlds of `world_layout` drawn with `params`' effects. Blocks for as
     /// long as the driver takes: off the frame path.
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Result<LivePipelines> {
-        use wgpu::TextureSampleType as T;
         let compute = LiveComputePipes::build(gpu)?;
         let spec_bits = super::CorePipelines::spec_of(params);
         let spec = Specialization(spec_bits);
         let draw_layout = life::layout(gpu, "live draw data", &[life::storage_entry(0), life::storage_entry(1)]);
         let cam_layout = life::cam_layout(gpu);
-        let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false), life::texture_entry(29, T::Float { filterable: false }, false)]);
+        let images_layout = life::figure_images_layout(gpu);
         let draw = gpu.validated("live draw pipeline", || {
             let source = live_draw_source()?;
             let constants = life::module_constants(&source, spec, params.wrap_z)?;
