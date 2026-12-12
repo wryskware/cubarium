@@ -730,13 +730,10 @@ impl LiveGrid {
         // on a new face moved the list): the log describes that list.
         let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize) || fv.ground_logged();
         let touched = if plant_clock {
-            self.touch.and_then(|t| fv.touched_since(t.0))
+            self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
         } else {
             None
         };
-        #[cfg(feature = "profile")]
-        let missing = touched.is_none();
-        let touched = touched.filter(|t| same_ground || t.splices.is_some());
         // SIGHT-PUSH: the ground's pushes are the plant layer's piles at the world's own voxel;
         // a layer configured at another (a hand-built fixture) is compared whole.
         let ground_listed = touched.as_ref().is_some_and(|t| !t.ground_all) && fv.config.voxel_m.to_bits() == c.voxel_m.to_bits();
@@ -764,19 +761,6 @@ impl LiveGrid {
             }
             // GRID-BY-LIST: a spot whose calls count the stages that compared every stand.
             None => cubarium_voxel::voxel_spot!("grid.whole_stands", {
-                #[cfg(feature = "profile")]
-                if cubarium_voxel::profile::fine() {
-                    if !plant_clock {
-                        cubarium_voxel::profile::spot::count("grid.reject.clock_off", 1);
-                    } else if let Some((cursor, _)) = self.touch {
-                        fv.profile_sight_cursor(cursor, missing);
-                        if !missing && touched.is_none() {
-                            cubarium_voxel::profile::spot::count("grid.reject.ground_address", 1);
-                        }
-                    } else {
-                        cubarium_voxel::profile::spot::count("grid.reject.no_cursor", 1);
-                    }
-                }
                 match self.diff_in_place(fv, threads) {
                     Some(boxes) => {
                         self.in_place += 1;
@@ -1122,12 +1106,7 @@ impl LiveGrid {
                 || (start..end).any(|i| self.stands[i].key.0 != site)
             {
                 #[cfg(feature = "profile")]
-                {
-                    use cubarium_voxel::profile::spot::count;
-                    count("grid.reject.site", 1);
-                    count("grid.reject.old_x_plus_one", u64::from(was.key.0.x) + 1);
-                    count("grid.reject.new_x_plus_one", u64::from(site.x) + 1);
-                }
+                cubarium_voxel::profile::spot::count("grid.reject.site", 1);
                 return None;
             }
             #[cfg(feature = "profile")]
