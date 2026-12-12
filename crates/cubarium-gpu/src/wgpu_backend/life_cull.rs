@@ -6,10 +6,10 @@
 //! own index, so the visibility key, picks and the shade are as without the cull, and with the
 //! order kept the picture is too.
 //!
-//! **The rule:** a cell is dropped only when every place the vertex shader can put it is
-//! outside one clip plane (its box, as [`super::super::render_core::plant_cull`] bounds it:
-//! the sway from this frame's own tip, a drape cord's reach, a voxel of margin), or when it
-//! is drawn at size 0 (not yet arriving, or gone).
+//! The frustum test encloses the current sway and drape reach with a voxel of margin.
+//! The camera pass can also drop a cell wholly behind the plant shade's depth limit,
+//! using the current frame's farthest depth in each 8x8 tile. The sun and standalone
+//! draws have no camera depth and keep their original lists.
 //!
 //! **RF-VRAM: the list's room.** The list has room for every cell once (the cells' capacity
 //! and a quarter), not once a lap: World 5's orbit sees 11 laps, and room for every cell on
@@ -36,6 +36,8 @@ pub const CULL_MARGIN: f32 = 1.0;
 const BLOCK: u32 = 256;
 /// `life_scan.wgsl`'s block of values.
 const SCAN_BLOCK: u32 = 1024;
+/// Render pixels on a side of a depth tile (`life_cull.wgsl`'s TILE).
+const TILE: u32 = 8;
 
 /// RF-VRAM: the list's room, in cells, for an expansion with room for `cells` cells: every
 /// cell once and a quarter more (laps share it; past it the cull draws every cell).
@@ -72,6 +74,7 @@ struct CullParams {
     /// NEAREST-COPY: the ring's width and depth (0 where z does not wrap), 0, 0
     /// ([`LifeCull::set_ring`]).
     ring: [f32; 4],
+    depth: [f32; 4],
 }
 
 /// **NEAREST-COPY: a plant the fine pass draws, whose coarse cells the plant pass leaves out**
@@ -176,10 +179,23 @@ struct CullGroups {
 
 #[derive(Clone)]
 pub(crate) struct CullPipelines {
+    depth_tiles: wgpu::ComputePipeline,
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     order: wgpu::ComputePipeline,
     scan: [wgpu::ComputePipeline; 3],
+}
+
+struct DepthTiles {
+    source: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    buffer: wgpu::Buffer,
+    dims: [u32; 2],
+    params: [f32; 4],
+}
+
+fn depth_tiles(size: (u32, u32)) -> [u32; 2] {
+    [size.0.div_ceil(TILE), size.1.div_ceil(TILE)]
 }
 
 /// The cull's buffers, grown to the cells and laps they serve.
@@ -215,6 +231,8 @@ pub struct LifeCull {
     /// FAR-COVER-2: this frame's far level (`None`: off), and the table bound without one.
     far: Option<FarInput>,
     far_none: wgpu::Buffer,
+    depth_cull: bool,
+    depth: Option<DepthTiles>,
 }
 
 impl CullPipelines {
@@ -245,6 +263,7 @@ impl CullPipelines {
             )
         };
         Self {
+            depth_tiles: make(&cull, "depth_tiles"),
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
             order: make(&cull, "order_chunks"),
@@ -299,6 +318,8 @@ impl LifeCull {
             ring: [0.0; 4],
             far: None,
             far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
+            depth_cull: false,
+            depth: None,
         }
     }
 
@@ -314,7 +335,49 @@ impl LifeCull {
         cull.omit_coincident = std::env::var_os("CUBARIUM_PLANT_BENCH_KEEP_SHARED").is_none();
         cull.compact_faces = std::env::var_os("CUBARIUM_PLANT_BENCH_SIX_FACES").is_none();
         cull.order_chunks = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_LIST_ORDER").is_none();
+        cull.depth_cull = !cull.flat && std::env::var_os("CUBARIUM_PLANT_BENCH_NO_DEPTH_CULL").is_none();
         cull
+    }
+
+    pub(crate) fn release_depth(&mut self) {
+        if self.depth.take().is_some() { self.groups = None; }
+    }
+
+    /// Use the same resolved view depth and bias as the shade's plantGroups.
+    /// Only the camera calls this. Resolution changes rebind the source, and
+    /// projection changes need just a uniform update.
+    pub(crate) fn set_depth(
+        &mut self,
+        gpu: &Gpu,
+        source: &wgpu::TextureView,
+        size: (u32, u32),
+        draw: &LifeDraw,
+        parallel_reach: f32,
+        bias: f32,
+    ) {
+        let dims = depth_tiles(size);
+        let tiles = u64::from(dims[0]) * u64::from(dims[1]);
+        // A small feed has fewer candidates than even the number of tiles.
+        if !self.depth_cull || draw.out.cells.size() / 16 < tiles {
+            self.release_depth();
+            return;
+        }
+        let params = [size.0 as f32, size.1 as f32, parallel_reach, bias];
+        if let Some(d) = &mut self.depth && &d.source == source {
+            d.params = params;
+            return;
+        }
+        let buffer = storage(gpu, "plant depth tiles", 4 * tiles, wgpu::BufferUsages::empty());
+        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("plant depth tiles"),
+            layout: &self.pipes.depth_tiles.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 16, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(source) },
+            ],
+        });
+        self.groups = None;
+        self.depth = Some(DepthTiles { source: source.clone(), group, buffer, dims, params });
     }
 
     pub(crate) fn set_indexed(&mut self, gpu: &Gpu, on: bool) {
@@ -427,6 +490,7 @@ impl LifeCull {
             far_height: self.far.as_ref().map_or(0.0, |f| f.height),
             bend: self.bend,
             ring: self.ring,
+            depth: self.depth.as_ref().map_or([0.0; 4], |d| d.params),
             draw_flags: u32::from(self.compact_faces) | (u32::from(self.order_chunks) << 1) | (u32::from(self.omit_coincident) << 2) | (u32::from(self.indexed) << 3),
         };
         if hidden.len() as u64 > self.hidden_cap {
@@ -462,7 +526,8 @@ impl LifeCull {
             if !self.legacy_bindings { entries.push((8, &self.masks)); entries.push((14, far_bricks)); }
             let mut inputs = entries.to_vec();
             if !self.legacy_bindings { inputs.extend([(9, &out.keys), (10, &out.prev_keys),
-                (11, &draw.params), (12, &out.rows), (13, &out.row_of)]); }
+                (11, &draw.params), (12, &out.rows), (13, &out.row_of),
+                (15, self.depth.as_ref().map_or(&self.far_none, |d| &d.buffer))]); }
             let count = bind(gpu, &self.pipes.count, "life cull count", &inputs);
             let mut all = entries.to_vec();
             all.extend([(5, &self.list), (6, &self.args)]);
@@ -475,6 +540,11 @@ impl LifeCull {
         }
         let groups = self.groups.as_ref().unwrap();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life cull"), timestamp_writes: None });
+        if let Some(d) = &self.depth {
+            pass.set_pipeline(&self.pipes.depth_tiles);
+            pass.set_bind_group(0, &d.group, &[]);
+            pass.dispatch_workgroups(d.dims[0].div_ceil(8), d.dims[1], 1);
+        }
         pass.set_pipeline(&self.pipes.count);
         pass.set_bind_group(0, &groups.count, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
@@ -569,4 +639,20 @@ mod indexed_tests {
             assert_eq!(unique.len(), 4);
         }
     }
+}
+
+#[test]
+fn the_life_feed_plant_cull_matches_the_depth_tile_shader() {
+    // A partial tile at either screen edge must have storage and a workgroup.
+    assert_eq!(depth_tiles((1, 1)), [1, 1]);
+    assert_eq!(depth_tiles((8 * TILE + 1, TILE + 1)), [9, 2]);
+    let module = naga::front::wgsl::parse_str(&cull_source()).unwrap();
+    let tile = module.constants.iter().find(|(_, c)| c.name.as_deref() == Some("TILE")).unwrap().1;
+    assert!(matches!(module.global_expressions[tile.init], naga::Expression::Literal(naga::Literal::U32(TILE))));
+    let reduce = module.entry_points.iter().find(|p| p.name == "depth_tiles").unwrap();
+    assert_eq!(reduce.workgroup_size, [8 * TILE, 1, 1]);
+    let params = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("CullParams")).unwrap().1;
+    let naga::TypeInner::Struct { span, members } = &params.inner else { panic!("uniform block") };
+    assert_eq!(*span as usize, std::mem::size_of::<CullParams>());
+    assert_eq!(members.last().unwrap().offset as usize, std::mem::offset_of!(CullParams, depth));
 }

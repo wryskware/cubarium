@@ -1664,6 +1664,7 @@ impl Life {
     /// FREE-CAM-OOM: drop the images, buffers and groups sized by the picture (made again on
     /// the next frame).
     pub(super) fn release_targets(&mut self) {
+        if let Some(cull) = &mut self.life_cull { cull.release_depth(); }
         self.targets = None;
         self.hw_images = None;
         self.fig_cube_answers = None;
@@ -2228,6 +2229,8 @@ impl Life {
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
                     cull.set_bend(view.bend.row());
                     cull.set_ring(wf, if wrap_z { df } else { 0.0 });
+                    let parallel = view.view_proj[..3].iter().all(|col| col[3] == 0.0);
+                    cull.set_depth(gpu, core.depth, size, &ld, if parallel { view.rays.reach } else { 0.0 }, BIAS);
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                     far_frame = far.filter(|_| culled.is_some()).map(|(frame, _)| (frame, far_cover.is_some_and(|s| s.fill)));
                 }

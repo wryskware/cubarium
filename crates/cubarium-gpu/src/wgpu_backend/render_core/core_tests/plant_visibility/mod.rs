@@ -1017,6 +1017,45 @@ fn indexed_quads_preserve_holes_seams_and_republished_picks() {
     audit.finish();
 }
 
+/// Four cells on one sight line, centred across four depth tiles. A single
+/// uncovered pixel in any tile must keep them, including in a partial tile.
+#[test]
+fn a_plant_box_needs_an_occluder_in_every_touched_depth_tile() {
+    let Some(mut audit) = Audit::new() else { return };
+    let plants: Vec<_> = (10..14).map(|z| stand(wood([20, 8, z]), 0.0)).collect();
+    let draw = audit.publish(&plants);
+    let gpu = &audit.rig.gpu;
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(gpu);
+    let mut cull = LifeCull::for_visibility(gpu, &pipes);
+    let size = (15, 15);
+    let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+    let depth = gpu.texture("plant occlusion test", extent, wgpu::TextureDimension::D2,
+        wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+    let source = depth.create_view(&Default::default());
+    for (view, reach) in [(parallel(FOCUS, false, 0.125), 80.0), (perspective(FOCUS, 0.0, 0.0, 20.0), 0.0)] {
+        let mut listed = |gap: Option<usize>, bias: f32| {
+            // The first cell's front is at 19.5 voxels. Figures see past this
+            // surface through the other depth channel.
+            let mut pixels = [[18.0f32, 1e30]; 15 * 15];
+            if let Some(i) = gap { pixels[i][0] = 1e30; }
+            gpu.queue.write_texture(depth.as_image_copy(), bytemuck::cast_slice(&pixels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * size.0), rows_per_image: None }, extent);
+            cull.set_depth(gpu, &source, size, &draw, reach, bias);
+            let mut enc = gpu.encoder("plant occlusion test");
+            cull.record(gpu, &mut enc, &draw, view.view_proj, &[[0.0; 3]], 0.0, &[]).unwrap().unwrap();
+            gpu.queue.submit([enc.finish()]);
+            cull.listed(gpu, 1).unwrap()
+        };
+        assert_eq!(listed(None, 0.0), 0, "all behind terrain");
+        for i in [0, 14, 14 * 15, 15 * 15 - 1] {
+            assert_eq!(listed(Some(i), 0.0), 4, "gap at {i}");
+        }
+        assert_eq!(listed(None, 2.0), 1, "the plant bias keeps only the first cell");
+        assert_eq!(listed(None, 0.0), 0, "no stale depth or bias");
+    }
+    audit.finish();
+}
+
 #[test]
 fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
     let Some(mut audit) = Audit::new() else { return };
