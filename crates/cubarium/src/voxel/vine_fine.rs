@@ -362,9 +362,10 @@ impl<'a> Wall<'a> {
     /// Finest cubes with the winning source face, suitable for grouping by output
     /// cell/slice. Solid receives canonical world voxel addresses only.
     pub fn cubes(&self, look: &Look, solid: impl Fn(Cell) -> bool) -> BTreeMap<Cell, (Face, Tone)> {
-        self.paint(&solid, |_| true, |_| true, |input, stems, quarters|
-            self.grow(input, look, &solid, stems, quarters))
-            .into_iter().map(|(p, c)| (p, (c.face, c.tone))).collect()
+        let (mut stems, quarters, spurs) = self.stamps(|_| true, |input, stems, quarters|
+            self.grow(input, look, &solid, stems, quarters));
+        self.paint(&solid, &mut stems, quarters, spurs);
+        stems.into_iter().map(|(p, c)| (p, (c.face, c.tone))).collect()
     }
 
     fn grow(&self, input: Input, look: &Look, solid: &impl Fn(Cell) -> bool,
@@ -374,21 +375,24 @@ impl<'a> Wall<'a> {
         tree.spot
     }
 
-    fn paint(&self, solid: &impl Fn(Cell) -> bool, grow: impl Fn(Face) -> bool,
-             expand: impl Fn(Cell) -> bool,
-             mut stamp: impl FnMut(Input, &mut Layer, &mut Layer) -> UV) -> Layer {
+    fn stamps(&self, grow: impl Fn(Face) -> bool,
+              mut stamp: impl FnMut(Input, &mut Layer, &mut Layer) -> UV) -> (Layer, Layer, Vec<Face>) {
         let mut stems = Layer::default();
         let mut quarters = Layer::default();
         let mut spurs = Vec::with_capacity(self.faces.len());
         for (&f, input) in &self.faces {
             if !grow(f) { continue; }
-            spurs.push((f, stamp(*input, &mut stems, &mut quarters)));
+            stamp(*input, &mut stems, &mut quarters);
+            spurs.push(f);
         }
+        (stems, quarters, spurs)
+    }
+
+    fn paint(&self, solid: &impl Fn(Cell) -> bool, stems: &mut Layer, quarters: Layer, spurs: Vec<Face>) {
         // Each quarter can add at most eight fine cubes. Grow the stems map once
         // before expanding the foliage instead of rehashing it as the patch fills.
         stems.reserve(8 * quarters.len());
         for (&p, paint) in &quarters {
-            if !expand(p) { continue; }
             let supported: [[bool; 2]; 3] = std::array::from_fn(|axis|
                 [-1, 1].map(|step| {
                     let mut q = p;
@@ -399,18 +403,17 @@ impl<'a> Wall<'a> {
                 let b: Cell = std::array::from_fn(|a| (bits >> a) & 1);
                 if (0..3).any(|a| supported[a][b[a] as usize]) {
                     let q = std::array::from_fn(|a| 2 * p[a] + b[a]);
-                    ink(&mut stems, q, *paint);
+                    ink(stems, q, *paint);
                 }
             }
         }
         let mut accents = quarters;
         accents.clear();
         // FRUIT-BUNCH: the sim's spurs hang only on its bunches, and each is drawn as one.
-        for (f, _) in spurs {
-            growth::bunch(self, self.faces[&f], &stems, &solid, &mut accents);
+        for f in spurs {
+            growth::bunch(self, self.faces[&f], &|p| stems.contains_key(&p), solid, &mut accents);
         }
         stems.extend(accents);
-        stems
     }
 
     /// Last level uses the presenter's cell arbitration, density and accent.
