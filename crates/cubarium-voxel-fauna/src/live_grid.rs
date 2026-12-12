@@ -945,13 +945,20 @@ impl LiveGrid {
         {
             cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridColumnsRelaid, dirty.len() as u64);
             cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridStandsRelaid, near.len() as u64);
+            cubarium_voxel::profile::spot::count("grid.relay.columns", dirty.len() as u64);
+            cubarium_voxel::profile::spot::count("grid.relay.plant_columns", env_dirty as u64);
         }
-        // Re-lay the stand classes over the stand-dirty columns, then every dirty column's
-        // pools.
-        let height = c.height as usize;
-        for &col in &dirty[..env_dirty] {
-            for y in 0..height {
-                self.cells[y * plane + col] &= !(ENV_MASK | POOL_BIT);
+        // Clear each dirty cell once, one horizontal plane at a time so nearby
+        // columns share cache lines. A change only to a pile keeps the plants.
+        // The disc passes touch only ENV_MASK, so the pool bits stay clear
+        // until every dirty column gets its pools back below.
+        let (plants, piles_only) = dirty.split_at(env_dirty);
+        for layer in self.cells.chunks_exact_mut(plane) {
+            for &col in plants {
+                layer[col] &= !(ENV_MASK | POOL_BIT);
+            }
+            for &col in piles_only {
+                layer[col] &= !POOL_BIT;
             }
         }
         for foliage_pass in [true, false] {
@@ -967,7 +974,7 @@ impl LiveGrid {
         // Then the field cells whose discs may cover those columns, after every stand and in
         // field order as in the whole build, each laid over the masked columns only.
         if !fv.field.is_empty() && env_dirty > 0 {
-            let cols: Vec<(i64, u32)> = dirty[..env_dirty]
+            let cols: Vec<(i64, u32)> = plants
                 .iter()
                 .map(|&col| ((col % width as usize) as i64, (col / width as usize) as u32))
                 .collect();
@@ -1004,9 +1011,6 @@ impl LiveGrid {
             }
         }
         for &col in &dirty {
-            for y in 0..height {
-                self.cells[y * plane + col] &= !POOL_BIT;
-            }
             for &(from, to, _) in self.pools.column(col) {
                 for y in from..to {
                     let b = &mut self.cells[y as usize * plane + col];
