@@ -92,7 +92,8 @@ struct FineSunU {
 }
 @group(1) @binding(6) var<uniform> fineSunU: FineSunU;
 // fine/resident.rs: two frame words, a reference per camera instance and
-// the resident cover levels. The sun and grown plants use fineEntries directly.
+// the resident cover levels. The sun uses fineEntries directly. A grown
+// plant's reference carries its arena row and this draw's dither interval.
 @group(1) @binding(7) var<storage, read> fineCopies: array<vec4<u32>>;
 
 fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
@@ -616,7 +617,8 @@ struct FinePlantV {
 
 @vertex
 fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantV {
-    let e = fineEntries[instanceIndex];
+    let copyRef = fineCopies[2u + instanceIndex];
+    let e = fineEntries[copyRef.x];
     let per = select(6u, 4u, pc.k.w == 1);
     let at = u32(pc.k.x) + vertexIndex / per;
     var w: vec2<u32>;
@@ -641,8 +643,8 @@ fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_
         out.position = lifeCamClip(fc.q);
         out.vWorld = fc.q;
         out.vFace = vec2(fc.ab.x * f32(span.x), (1.0 - fc.ab.y) * f32(span.y));
-        out.vPick = vec2(instanceIndex, first);
-        out.vSpan = e.sunCast.zw;
+        out.vPick = vec2(copyRef.x, first);
+        out.vSpan = bitcast<vec2<f32>>(copyRef.zw);
         out.vQuad = span;
     }
     return out;

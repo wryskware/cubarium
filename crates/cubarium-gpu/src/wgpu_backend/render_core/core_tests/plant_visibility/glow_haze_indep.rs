@@ -285,3 +285,57 @@ fn glow_haze_indep_water_over_a_strong_plant_marks_it_wet_and_keeps_its_strength
     eprintln!("under water: {checked} strong pixels, {gained} gain");
     audit.finish();
 }
+
+/// Five crowns span two groups of four. Their feed slots, draw order and brightness
+/// are independent. Keep one fine pass alive across the turn and the subsequent fade.
+#[test]
+fn fine_crowns_keep_their_own_light_when_the_view_turns_and_they_dim() {
+    let Some(mut audit) = Audit::new() else { return };
+    let xs = [14, 17, 20, 23, 26];
+    stage(&mut audit, false);
+    audit.publish(&xs.map(|x| stand(wood([x, 4, 10]), 0.0)));
+    let scene = FineScene { models: vec![tree()], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+
+    let initial = [1.0, 0.25, 0.75, 0.0, 0.5];
+    let turned = [4, 2, 3, 0, 1];
+    for (frame, yaw, order, glow) in [
+        ("start", -10.0, [1, 3, 0, 4, 2], initial),
+        ("turn", 10.0, turned, initial),
+        ("fade", 10.0, turned, [0.0, 0.25, 0.5, 1.0, 0.75]),
+    ] {
+        let instances = order.map(|slot: usize| FineInstance {
+            key: 100 + slot as u64,
+            model: 0,
+            place: FinePlace::Grown {
+                root: [xs[slot] as f32, 4.0, 10.0],
+                quarter: 0,
+                plant: Some(slot as u32),
+                exponent: 1.0,
+                top: 3.0,
+                morph: PlantMorph { glow: glow[slot], ..PlantMorph::standing(0, [0; 4]) },
+            },
+        });
+        audit.core.set_fine_instances(instances.into(), Default::default(), Some(0));
+        let view = perspective([20.5, 6.5, 10.5], yaw, 15.0, 10.5);
+        let look = CoreLook { life: true, haze: false, water: false, ..plain() };
+        let shot = audit.rig.shot(&mut audit.core, &view, look);
+        assert_eq!(audit.core.fine_stats().unwrap().plants_drawn, 5, "{frame}");
+
+        // At each crown's centre all samples see its emitting palette row. Even a
+        // dark crown must still be present and pick the right plant.
+        for (slot, x) in xs.into_iter().enumerate() {
+            let [u, v, _] = view.project([x as f32 + 0.5, 6.5, 10.5], PIC).unwrap();
+            let pixel = shot.surface[(v as u32 * PIC.0 + u as u32) as usize];
+            assert_eq!(plant_pick_slot(pixel), Some(slot as u32), "{frame}, crown x={x}");
+            let got = light(pixel[3]);
+            let want = CROWN_GLOW.map(|c| c * glow[slot]);
+            // Half an sRGB byte at white (< 0.0045 linear), plus the shared
+            // exponent's rounding (< 0.001) and 16-bit dimming.
+            for c in 0..3 {
+                assert!((got[c] - want[c]).abs() < 0.006, "{frame}, crown x={x}: got {got:?}, want {want:?}");
+            }
+        }
+    }
+    audit.finish();
+}

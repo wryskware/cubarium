@@ -578,8 +578,9 @@ fn the_device_holds_a_whole_uploads_entries_after_every_partial_upload() {
     };
     let first = check(&mut core, &list, &view, "the first frame");
     let settled = check(&mut core, &list, &view, "the bricks settled");
-    let [(_, _, full), (_, _, refs), (_, _, levels)] = core.fine.as_ref().unwrap().entries_on_device();
+    let [(_, _, full), (_, _, candles), (_, _, refs), (_, _, levels)] = core.fine.as_ref().unwrap().entries_on_device();
     assert!(full.is_empty(), "settled cover alone needs no full entry");
+    assert!(candles.is_empty(), "settled cover alone needs no plant dimming");
     assert!(!levels.is_empty(), "the patches are resident");
     assert_eq!(refs.len(), 32 + 16 * settled.stats.entries as usize, "frame header and one compact reference per copy");
     let mut last = first.entries.clone();
