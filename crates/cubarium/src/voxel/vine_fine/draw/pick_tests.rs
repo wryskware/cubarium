@@ -785,3 +785,31 @@ fn creating_and_releasing_copies_over_many_cycles_grows_nothing() {
         }
     }
 }
+
+/// With space for just one mesh, an edit to the losing brick must survive a still
+/// frame. Removing the winner makes room for the new mesh at once.
+#[test]
+fn fine_picture_promotes_the_edited_brick_after_its_neighbour_leaves() {
+    let c = world(256, 16, 256, Topology::Torus);
+    let (near, far) = ([12, 0, 3], [12, 0, 5]);
+    let first = Arc::new(source_of(&c, [near, far], 1));
+    let edited = Arc::new(publish(&first, &[(far, true)], 4));
+    let removed = Arc::new(publish(&edited, &[(near, false)], 4));
+    let restored = Arc::new(publish(&removed, &[(near, true)], 4));
+    let size = (320, 320);
+    let view = from_eye([100., 4., 0.], 0., 0., 90., size, 80.);
+    for limits in [(2, BIG.1), (BIG.0, 16)] {
+        let look = LodLook { target_px: 2e-4, ..PINNED };
+        let mut run = Run::new(size, look, limits, [2; 3]);
+        for (source, winner, revision) in [(&first, near, 1), (&edited, near, 1), (&removed, far, 2), (&restored, near, 4)] {
+            run.frame(source, &view, "one brick fits");
+            assert_eq!(run.core.copies.len(), 1);
+            assert_eq!(run.core.meshes.len(), 1);
+            let shown = &run.core.copies[&winner.map(|v| v * SIDE)];
+            assert_eq!(shown.2[0], Arc::as_ptr(&run.meshes[&(winner, revision, 0)]) as usize);
+            assert_eq!((run.a.counts.submitted_quads, run.a.counts.resident_bytes), (2, 16));
+            assert!(run.a.keep(Some(source), &view, size, look, Some(limits)));
+            assert_eq!((run.a.counts.budgeted, run.a.counts.admitted), (0, 0));
+        }
+    }
+}
