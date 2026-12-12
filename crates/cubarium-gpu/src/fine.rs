@@ -1769,3 +1769,58 @@ mod tests {
         println!("merge_cost: {} faces, {} quads; best of 5: map {map:.1} ms, plane {plane:.1} ms", l.faces.len(), m.quads.len());
     }
 }
+
+#[cfg(test)]
+mod coarse_tests {
+    use super::*;
+
+    #[test]
+    fn cropped_rows_carry_fractional_votes_across_two_levels() {
+        // The six occupied children under (-1, -1, -1) at the second level
+        // hold 1, 2, 1, 4, 2, 1 finest cells. The far corner stands alone.
+        let half = Grid::from_cells([
+            ([-3, -3, -3], 9, 8),
+            ([-2, -3, -3], 9, 7), ([-1, -3, -3], 9, 7),
+            ([-3, -2, -3], 9, 3),
+            ([-2, -2, -3], 8, 8), ([-1, -2, -3], 8, 8),
+            ([-2, -1, -3], 8, 8), ([-1, -1, -3], 8, 8),
+            ([-3, -3, -2], 2, 7), ([-3, -3, -1], 2, 7),
+            ([-2, -3, -2], 2, 7),
+            ([0, 2, 1], 6, 4),
+        ]).downsample();
+        assert_eq!((half.min, half.dims), ([-2; 3], [3, 4, 3]));
+
+        // Colours 8 and 9 each cover four cells, bones 7 and 8 each cover
+        // five. Neither counting children nor copying the largest works.
+        let quarter = half.downsample();
+        assert_eq!((quarter.min, quarter.dims), ([-1; 3], [2; 3]));
+        assert_eq!(quarter.cover, [11., 0., 0., 0., 0., 0., 0., 1.].map(|n| n / 64.));
+        assert_eq!(quarter.colour, [8, 0, 0, 0, 0, 0, 0, 6]);
+        assert_eq!(quarter.bone, [7, 0, 0, 0, 0, 0, 0, 4]);
+    }
+
+    #[test]
+    fn a_kept_joint_at_a_box_corner_still_has_interior_creases() {
+        let grid = Grid::from_cells([
+            ([-1, 0, 0], 1, 0), ([0, 0, 0], 2, 0),
+            ([0, 0, 1], 2, 0), ([0, 1, 1], 2, 0), ([0, 1, 0], 2, 0),
+        ]);
+        let mut drawn = grid.mask(0.5);
+        drawn[grid.index([0, 1, 0]).unwrap()] = false;
+        let (faces, slots) = grid.faces_keeping(&drawn, |i, j| (i, j) == (0, 1)).unwrap();
+        // Four cells, three shared sides, one side of the joint kept.
+        assert_eq!(faces.len(), 4 * 6 - 3 * 2 + 1);
+        assert_eq!(slots.len(), faces.len());
+        let mut corner = Vec::new();
+        for (face, slot) in faces.iter().zip(slots) {
+            if slot == 0 {
+                assert_eq!(word_voxel(face[0]), [0; 3]);
+                corner.push((word_face(face[0]), face[1] >> 18));
+            }
+        }
+        // On +X only +U and +U+V are drawn. The +V cell is masked.
+        // +Y sees one diagonal, +Z sees -U and -U+V. Negative faces look out.
+        corner.sort_unstable();
+        assert_eq!(corner, [(0, 0), (1, 0x82), (2, 0), (3, 0x80), (4, 0), (5, 0x41)]);
+    }
+}
