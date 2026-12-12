@@ -1770,7 +1770,7 @@ impl Shared {
         // Opened while the background warm-up compiles: wait for the phase this renderer
         // needs rather than compile a second copy beside it (`super::warm`).
         let key = super::warm::key_of(&self.options.config, &self.options.root);
-        super::warm::wait_observed(&key, options.pipelines, || self.quit.load(Ordering::SeqCst), |terrain, all| {
+        super::warm::wait_observed(&key, options.pipelines, world.wrap().wrap_z, || self.quit.load(Ordering::SeqCst), |terrain, all| {
             if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
             if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
         });
