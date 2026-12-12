@@ -793,7 +793,7 @@ pub struct HostedOptions {
 /// One frame for the app.
 #[derive(Clone, Debug, Default)]
 pub struct HostedFrame {
-    /// `width · height · 4` sRGB RGBA bytes.
+    /// Read-back pixels (see `hdr`). Empty for a shared GPU image without verification.
     pub rgba: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -837,6 +837,26 @@ pub struct HostedFrame {
     /// HDR-OUTPUT: `true` when `rgba` (and any shared `handoff` slot) holds `Rgba16Float`
     /// linear HDR pixels (8 bytes/pixel) instead of `Rgba8UnormSrgb` SDR pixels (4 bytes/pixel).
     pub hdr: bool,
+}
+
+/// GPU-only frames have no mapped rows. They use neither a CPU buffer nor its pool lock.
+/// A self-check or verify frame has both a shared slot and rows, so test the rows alone.
+fn copy_frame_rows(spare: &Mutex<Vec<Vec<u8>>>, rows: cubarium_gpu::wgpu_backend::ReadbackRows<'_>) -> Vec<u8> {
+    if rows.height == 0 {
+        return Vec::new();
+    }
+    let mut buf = spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
+    rows.copy_into(&mut buf);
+    buf
+}
+
+fn recycle_frame_bytes(spare: &Mutex<Vec<Vec<u8>>>, bytes: Vec<u8>) {
+    if !bytes.is_empty()
+        && let Ok(mut s) = spare.lock()
+        && s.len() < 4
+    {
+        s.push(bytes);
+    }
 }
 
 /// What the presenter has spent, cumulatively.
@@ -2326,9 +2346,7 @@ impl Shared {
             let (trace, traced) = (st.trace, &mut st.traced);
             ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
-                let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
-                buf.clear();
-                bytes.copy_into(&mut buf);
+                let mut buf = copy_frame_rows(&self.spare, bytes);
                 copy_ms += at.elapsed().as_secs_f64() * 1e3;
                 while let Some((t, mut meta)) = flight.pop_front() {
                     if t == tag && t < shown_from {
@@ -2632,11 +2650,8 @@ impl Shared {
             } else {
                 self.warm_progress.finish(ticket);
             }
-            if let Some(old) = old
-                && let Ok(mut s) = self.spare.lock()
-                && s.len() < 4
-            {
-                s.push(old.rgba);
+            if let Some(old) = old {
+                recycle_frame_bytes(&self.spare, old.rgba);
             }
         }
     }
@@ -2650,8 +2665,7 @@ impl Shared {
         let mut done = Vec::new();
         st.sink.free_poll(&mut st.free_flight, wait, |meta: FreeMeta, rows, times, latency| {
             let at = Instant::now();
-            let mut buf = self.spare.lock().ok().and_then(|mut s| s.pop()).unwrap_or_default();
-            rows.copy_into(&mut buf);
+            let buf = copy_frame_rows(&self.spare, rows);
             copy_ms += at.elapsed().as_secs_f64() * 1e3;
             done.push((meta, buf, times, latency, rows.handoff.cloned()));
         })?;
@@ -3765,11 +3779,7 @@ impl Hosted {
 
     /// Give a taken frame's buffer back for reuse.
     pub fn recycle(&self, frame: HostedFrame) {
-        if let Ok(mut s) = self.shared.spare.lock()
-            && s.len() < 4
-        {
-            s.push(frame.rgba);
-        }
+        recycle_frame_bytes(&self.shared.spare, frame.rgba);
     }
 
     /// Turn the picture round the ring by `x` raster columns (the camera's pan, whole
@@ -5538,6 +5548,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn gpu_only_frames_leave_the_readback_spare_ready_for_fallback() {
+        use cubarium_gpu::wgpu_backend::ReadbackRows;
+        let spare = Mutex::new(Vec::new());
+        let pixels = ReadbackRows {
+            data: &[1, 2, 3, 4, 99, 99, 99, 99, 5, 6, 7, 8, 99, 99, 99, 99],
+            stride: 8, row_bytes: 4, height: 2, handoff: None,
+        };
+        let first = copy_frame_rows(&spare, pixels);
+        assert_eq!(first, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let ptr = first.as_ptr();
+        recycle_frame_bytes(&spare, first);
+        let shared = ReadbackRows { data: &[], stride: 4, height: 0, ..pixels };
+        let empty = copy_frame_rows(&spare, shared);
+        assert_eq!(empty.capacity(), 0);
+        recycle_frame_bytes(&spare, empty);
+        assert_eq!(spare.lock().unwrap().len(), 1);
+        let resumed = copy_frame_rows(&spare, ReadbackRows { data: &[8, 7, 6, 5], height: 1, ..shared });
+        assert_eq!(resumed.as_ptr(), ptr);
+        assert_eq!(resumed, [8, 7, 6, 5]);
+    }
 
     #[test]
     fn the_newest_frame_wins() {
