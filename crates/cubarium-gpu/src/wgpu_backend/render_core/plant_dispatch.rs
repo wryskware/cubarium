@@ -172,7 +172,7 @@ impl LifeFeed {
         for &column in &self.update.dirty_columns {
             for y in 0..bh {
                 let b = column % bw + bw * (y + bh * (column / bw));
-                if self.ranges.pages.contains_key(&b) { edges.insert(b); }
+                if self.ranges.page_groups(b) != 0 { edges.insert(b); }
             }
         }
         self.dirty_bricks.clear();
