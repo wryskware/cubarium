@@ -1000,7 +1000,7 @@ impl DetritusField {
                     fv.stands.iter().filter_map(read).for_each(emit);
                 } else {
                     let jobs = ranges.into_iter().map(|r| -> crate::par::Job<'_, Vec<(u32, f64)>> {
-                        Box::new(move || fv.stands[r].iter().filter_map(read).collect())
+                        Box::new(move || fv.stands.range(r).filter_map(read).collect())
                     }).collect();
                     for part in crate::par::run(threads, jobs) {
                         part.into_iter().for_each(&mut emit);
@@ -3764,7 +3764,7 @@ mod tests {
         for (stock, expected) in [(threshold * 0.5, Fine::StrippedCrown), (threshold * 2.0, Fine::FoliageCrown), (threshold * 0.5, Fine::StrippedCrown)] {
             stands[0].layer_stock[layer.foliage_index.unwrap()] = layer.floor + stock;
             stands[0].foliage = stands[0].layer_stock.iter().sum();
-            let fv = FloraView { stands: &stands, ..flora.view() };
+            let fv = FloraView { stands: (&stands).into(), ..flora.view() };
             let resolved = fv.layers(&stands[0]).next().unwrap();
             let cue = resolved.edible() / reference;
             assert_eq!(cue / (cue + 1.0) > fauna.config.teachers.feed_gate, expected == Fine::FoliageCrown);

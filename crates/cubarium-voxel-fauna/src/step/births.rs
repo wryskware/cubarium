@@ -1646,7 +1646,8 @@ pub(super) fn larva_stand_goal(
     debug_assert!(crate::near::x_sorted(fv.stands), "the flora view's stands in site order");
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, a.pose.x, reach);
     let none = |_: u64| false;
-    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
+    let candidates = fv.stands.range(r0).chain(fv.stands.range(r1));
+    let best = pick(candidates.clone(), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
         let key = |b: Option<Picked<'_>>| b.map(|p| (p.load.to_bits(), p.d.to_bits(), p.stand.id, p.low.to_bits(), p.high.to_bits(), p.radius.to_bits()));
@@ -1666,7 +1667,7 @@ pub(super) fn larva_stand_goal(
     // next best other (it lays on one it is at all the same).
     let shun = |id: u64| shunned.contains(&nest_stand_key(id));
     let goal = if shun(best.stand.id) {
-        pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?
+        pick(candidates, &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?
     } else {
         best
     };

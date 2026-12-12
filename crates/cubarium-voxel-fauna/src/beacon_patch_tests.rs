@@ -435,7 +435,7 @@ fn a_splice_keeps_the_glowcap_when_its_faces_flower_drains() {
     let mut other = flower;
     other.site.x = W - 1;
     let before = [flower, cap, other];
-    let mut plants = FloraView { stands: &before, crowns: CrownCache::none(), ..fv };
+    let mut plants = FloraView { stands: (&before).into(), crowns: CrownCache::none(), ..fv };
     let full = crate::FaunaConfig::default().scent.nectar_full;
     let mut cached = Beacons::default();
     cached.refresh(&world.view(), &plants, full);
@@ -445,7 +445,7 @@ fn a_splice_keeps_the_glowcap_when_its_faces_flower_drains() {
     flower.nectar = 0.0;
     other.site.x = 1;
     let after = [flower, cap, other];
-    plants.stands = &after;
+    plants.stands = (&after).into();
     listed.splices = Some(std::borrow::Cow::Owned(Splices::rereading(3, std::iter::once(0..3))));
     listed.stands = vec![1, 1].into();
     assert!(cached.patch_listed(&world.view(), &plants, full, &listed));

@@ -186,7 +186,7 @@ fn a_fade_asked_onward_mid_fade_reaches_the_third_state_with_the_stand_unchanged
     let t0 = std::time::Instant::now();
     let mut rebuild = |stand: Stand, at_s: f64, what: &str| -> model::FoliageTrack {
         let list = [stand];
-        let fv = FloraView { stands: &list, config: &cfg, ..flora.view() };
+        let fv = FloraView { stands: (&list).into(), config: &cfg, ..flora.view() };
         for s in [&mut delta, &mut full] {
             s.set_film_now(Some(t0 + std::time::Duration::from_secs_f64(at_s)));
             s.rebuild_with(&world.view(), fv, &lib);

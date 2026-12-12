@@ -545,7 +545,7 @@ fn plot_at(p: &str) -> Result<(Species, i32, i32)> {
 fn today_cells(world: &World, flora: &Flora, lib: &cubarium::voxel::model::ModelLibrary, species: &[Species]) -> FxHashMap<Site, Vec<Cell>> {
     let c = world.config();
     let mine: Vec<Stand> = flora.view().stands.iter().filter(|s| species.contains(&s.species)).copied().collect();
-    let view = FloraView { stands: &mine, ground: &[], burrs: &[], ..flora.view() };
+    let view = FloraView { stands: (&mine).into(), ground: &[], burrs: &[], ..flora.view() };
     let mut stands = Stands::empty(c.width, c.height, c.depth);
     stands.track_owners();
     stands.rebuild_with(&world.view(), view, lib);

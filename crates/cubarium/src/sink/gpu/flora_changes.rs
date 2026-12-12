@@ -326,7 +326,7 @@ impl FloraTrack {
             let (mut gone, mut came) = (Vec::new(), Vec::new());
             s.apply_in_place(&mut self.ids, 0, |old, new, slots| {
                 gone.extend_from_slice(old);
-                for (slot, st) in slots.iter_mut().zip(&flora.stands[new.clone()]) {
+                for (slot, st) in slots.iter_mut().zip(flora.stands.range(new.clone())) {
                     *slot = st.id;
                 }
                 came.extend_from_slice(slots);

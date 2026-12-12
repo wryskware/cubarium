@@ -76,7 +76,7 @@ fn soak(w: &mut World, x: u32, z: u32) {
 
 fn view<'a>(f: &'a Flora, stands: &'a [Stand], tick: u64) -> FloraView<'a> {
     FloraView {
-        stands,
+        stands: stands.into(),
         tick,
         crowns: CrownCache::none(),
         ..f.view()

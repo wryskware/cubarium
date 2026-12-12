@@ -186,7 +186,7 @@ fn the_stand_index_keeps_each_ids_first_place_across_runs_at_any_thread_count() 
         .collect();
     assert!(stands.len() >= 2 * STANDS_PER_JOB, "fixture: two runs");
     let want = ref_stands(&stands);
-    let fixture = FloraView { stands: &stands, ..fv };
+    let fixture = FloraView { stands: (&stands).into(), ..fv };
     // The fixture's cases: an id first in run 1 with its repeat in run 2 where only the repeat
     // holds reserve; an id three times over.
     assert!(want.iter().any(|(&id, &(k, r))| k < 10_000 && r && stands[k].reserve == 0.0 && id < 8_000), "fixture: reserve only on a later twin");
@@ -215,7 +215,7 @@ fn the_stand_index_keeps_each_ids_first_place_across_runs_at_any_thread_count() 
         }
     }
     // No stands at all.
-    let none = FloraView { stands: &[], ..fv };
+    let none = FloraView { stands: (&[]).into(), ..fv };
     for threads in [1, 8] {
         let reads = HostReads { vines: Default::default(), stands: stand_reads(&none, threads) };
         assert_eq!(reads.stand(0), None, "no stands at {threads} threads");

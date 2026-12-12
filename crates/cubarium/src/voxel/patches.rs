@@ -39,8 +39,8 @@ pub struct Patches {
 
 /// The faces `species` holds in the top plant place (not [`FaceLayer::Under`]), from a
 /// flora view's `stands`.
-pub fn held_faces(stands: &[Stand], species: Species) -> Vec<Site> {
-    stands.iter().filter(|s| s.species == species && s.place == FaceLayer::Plant).map(|s| s.site).collect()
+pub fn held_faces<'a>(stands: impl IntoIterator<Item = &'a Stand>, species: Species) -> Vec<Site> {
+    stands.into_iter().filter(|s| s.species == species && s.place == FaceLayer::Plant).map(|s| s.site).collect()
 }
 
 /// The faces of drained ground now (the module doc).

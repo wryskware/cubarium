@@ -310,7 +310,7 @@ fn open_with(s: &Scene, stands: &[Stand], fine: bool, edit: impl FnOnce(&mut Vox
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, cubarium::voxel::load_models(&cfg), OffscreenOptions::default())?;
     sink.open_gpu_world(&cfg, s.world.config())?;
-    let fv = FloraView { stands, crowns: CrownCache::none(), ..s.flora.view() };
+    let fv = FloraView { stands: stands.into(), crowns: CrownCache::none(), ..s.flora.view() };
     sink.set_clock(TICK0, 0.0);
     let fed = sink.feed_whole(&cfg, &s.world, fv, s.fauna.view(), TICK0 as f64 / HZ)?;
     let mut look = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
@@ -321,7 +321,7 @@ fn open_with(s: &Scene, stands: &[Stand], fine: bool, edit: impl FnOnce(&mut Vox
 impl Drawn {
     /// Tick `k` after [`TICK0`]'s lists (`stands` as they are then) staged.
     fn stage(&mut self, s: &Scene, stands: &[Stand], k: u64) -> Result<()> {
-        let fv = FloraView { stands, crowns: CrownCache::none(), ..s.flora.view() };
+        let fv = FloraView { stands: stands.into(), crowns: CrownCache::none(), ..s.flora.view() };
         self.sink.feed_next(&mut self.fed, &s.world, fv, s.fauna.view(), (TICK0 + k) as f64 / HZ)
     }
 

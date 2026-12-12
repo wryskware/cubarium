@@ -382,7 +382,7 @@ const MOTION_S: f64 = 13.0;
 fn stage(sink: &mut VoxelGpuSink, scene: &Scene, tick: u64) -> Result<()> {
     let mut wv = scene.world.view();
     wv.tick = tick;
-    let fv = FloraView { stands: &scene.stands, crowns: CrownCache::none(), ..scene.flora.view() };
+    let fv = FloraView { stands: (&scene.stands).into(), crowns: CrownCache::none(), ..scene.flora.view() };
     let av = FaunaView { animals: &scene.animals, ..scene.fauna.view() };
     let started = Instant::now();
     loop {
@@ -2201,7 +2201,7 @@ impl AppChecks {
 fn app_stage<T: SinkTarget>(sink: &mut VoxelGpuSink<T>, scene: &Scene, tick: u64) -> Result<()> {
     let mut wv = scene.world.view();
     wv.tick = tick;
-    let fv = FloraView { stands: &scene.stands, crowns: CrownCache::none(), ..scene.flora.view() };
+    let fv = FloraView { stands: (&scene.stands).into(), crowns: CrownCache::none(), ..scene.flora.view() };
     let av = FaunaView { animals: &scene.animals, ..scene.fauna.view() };
     let started = Instant::now();
     loop {

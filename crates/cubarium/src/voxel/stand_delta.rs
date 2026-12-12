@@ -310,7 +310,8 @@ fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, 
     inc.same.reserve(n);
     let have = inc.prev.len().min(n);
     crate::sink::gpu::pack_timer::count!("#stand compares", have);
-    for (p, s) in inc.prev[..have].iter_mut().zip(&flora.stands[..have]) {
+    let mut stands = flora.stands.iter();
+    for (p, s) in inc.prev[..have].iter_mut().zip(&mut stands) {
         let eq = p == s;
         if !eq {
             *p = *s;
@@ -318,7 +319,7 @@ fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, 
         inc.same.push(eq);
     }
     inc.prev.truncate(n);
-    inc.prev.extend_from_slice(&flora.stands[have..]);
+    inc.prev.extend(stands.copied());
     inc.same.resize(n, false);
 }
 

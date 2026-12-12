@@ -2464,9 +2464,13 @@ fn food_reach(
     pool: Option<&TaskPool>,
 ) -> FoodReach {
     FoodReach {
-        stands: ordered_map(fv.stands, pool, |stand| fv.layers(stand).into_iter().map(|layer|
-            (map.faces_reaching_layer(fv, view, stand, &layer, diet), layer.edible())
-        ).collect()),
+        stands: ordered_ranges(fv.stands.len(), pool, |range| {
+            fv.stands.range(range).map(|stand| {
+                fv.layers(stand).into_iter().map(|layer|
+                    (map.faces_reaching_layer(fv, view, stand, &layer, diet), layer.edible())
+                ).collect()
+            }).collect()
+        }),
         field: ordered_map(&fv.field.sorted().collect::<Vec<_>>(), pool, |cell| map.faces_reaching_field(fv, view, cell, diet)),
     }
 }
@@ -3834,15 +3838,22 @@ fn compute_pool() -> Option<&'static TaskPool> {
 fn ordered_map<T: Sync, R: Send>(
     input: &[T], pool: Option<&TaskPool>, query: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    let Some(pool) = pool.filter(|p| p.thread_num() > 1 && !input.is_empty()) else {
-        return input.iter().map(query).collect();
+    ordered_ranges(input.len(), pool, |range| input[range].iter().map(&query).collect())
+}
+
+/// Split by logical index so each worker can walk its range across plant slabs.
+fn ordered_ranges<R: Send>(
+    len: usize, pool: Option<&TaskPool>, read: impl Fn(std::ops::Range<usize>) -> Vec<R> + Sync,
+) -> Vec<R> {
+    let Some(pool) = pool.filter(|p| p.thread_num() > 1 && len > 0) else {
+        return read(0..len);
     };
-    let chunk = input.len().div_ceil(pool.thread_num());
-    let mut output: Vec<Vec<R>> = (0..input.len().div_ceil(chunk)).map(|_| Vec::new()).collect();
+    let chunk = len.div_ceil(pool.thread_num());
+    let mut output: Vec<Vec<R>> = (0..len.div_ceil(chunk)).map(|_| Vec::new()).collect();
     pool.scope(|scope| {
-        for (input, output) in input.chunks(chunk).zip(&mut output) {
-            let query = &query;
-            scope.spawn(async move { *output = input.iter().map(query).collect(); });
+        for (start, output) in (0..len).step_by(chunk).zip(&mut output) {
+            let read = &read;
+            scope.spawn(async move { *output = read(start..(start + chunk).min(len)); });
         }
     });
     output.into_iter().flatten().collect()
@@ -4148,6 +4159,21 @@ mod tests {
         assert_eq!(out, input);
         assert_eq!(out.into_iter().sum::<f64>().to_bits(), 2.0_f64.to_bits());
         assert!(ordered_map::<u8, u8>(&[], Some(&pool), |&x| x).is_empty());
+    }
+
+    #[test]
+    fn stand_queries_keep_site_order_across_uneven_worker_ranges() {
+        let world = plain(128, 4);
+        let mut flora = Flora::new(cubarium_voxel_flora::FloraConfig::for_voxel_size(world.config().voxel_m));
+        for x in [127, 64, 0, 96, 32] {
+            plant(&mut flora, &world, x, 2, Species::Bloomcrown, 0.5);
+        }
+        let stands = flora.view().stands;
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        for workers in [None, Some(&pool)] {
+            let xs = ordered_ranges(stands.len(), workers, |r| stands.range(r).map(|s| s.site.x).collect());
+            assert_eq!(xs, [0, 32, 64, 96, 127]);
+        }
     }
 
     #[test]

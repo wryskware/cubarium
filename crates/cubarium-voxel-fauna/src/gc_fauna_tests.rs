@@ -246,7 +246,7 @@ fn a_fruit_hit_reads_as_the_full_crown_list() {
     for (k, s) in stands.iter_mut().enumerate() {
         s.fruit = if k % 2 == 0 { 1.0 } else { 0.0 };
     }
-    let fv = FloraView { stands: &stands, crowns: CrownCache::none(), ..base };
+    let fv = FloraView { stands: (&stands).into(), crowns: CrownCache::none(), ..base };
     let (mut fruit, mut field_layers) = (0, 0);
     for cell in 0..view.config.cells() {
         let (x, y, z) = view.config.coords(cell);

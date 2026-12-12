@@ -113,7 +113,7 @@ fn exact(threads: usize) {
                     }
                     let fv = FloraView {
                         ground: if turn >= 3 { &[] } else { &ground },
-                        stands: if turn >= 3 { &[] } else { &stands },
+                        stands: if turn >= 3 { (&[]).into() } else { (&stands).into() },
                         ..flora.view()
                     };
                     let a = serial.serial_update(&view, &fv);
@@ -143,7 +143,7 @@ fn exact(threads: usize) {
                 let mut split = serial.clone();
                 let fv = FloraView {
                     ground: &ground[..1],
-                    stands: &stands,
+                    stands: (&stands).into(),
                     ..flora.view()
                 };
                 assert_eq!(

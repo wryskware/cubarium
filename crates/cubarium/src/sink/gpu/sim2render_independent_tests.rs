@@ -224,7 +224,7 @@ fn the_hinted_host_lookup_finds_what_a_search_by_id_finds_for_any_hint() {
         let dead: Vec<u64> = (0..rng.below(4)).map(|_| list[rng.below(n as u64) as usize].id).collect();
         list.retain(|s| !dead.contains(&s.id));
         list.sort_by_key(|s| s.site);
-        let view = FloraView { stands: &list, ..flora.view() };
+        let view = FloraView { stands: (&list).into(), ..flora.view() };
         let ids: Vec<u64> = base.iter().map(|s| s.id).collect();
         for _ in 0..40 {
             let id = ids[rng.below(ids.len() as u64) as usize];
