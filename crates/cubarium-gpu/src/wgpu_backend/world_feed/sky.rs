@@ -131,11 +131,22 @@ pub struct SkyResident {
     costs: Option<(Option<u32>, PlaneCosts, Vec<u64>)>,
     /// The whole bake's next word, while one runs.
     whole: Option<u64>,
-    back: Option<wgpu::Texture>,
+    back: Option<wgpu::TextureView>,
+    terrain: wgpu::Buffer,
+    groups: SkyGroups,
     regions: VecDeque<RegionRow>,
     max_groups: u32,
     /// Timestamps inside [`Self::bake_step`] (benches): [`STAMPS`] queries.
     stamps: Option<wgpu::QuerySet>,
+}
+
+/// Cast and put share a group. Only the terrain and growing rows buffer can change
+/// under these bindings; the plane and Params offset select one of the three slots.
+#[derive(Default)]
+struct SkyGroups {
+    live_rows: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    back_rows: Option<wgpu::BindGroup>,
+    back_words: Option<wgpu::BindGroup>,
 }
 
 /// Timestamps [`SkyResident::bake_step`] writes when given a query set
@@ -267,6 +278,8 @@ impl SkyResident {
                 costs: None,
                 whole: None,
                 back: None,
+                terrain: feed.terrain.clone(),
+                groups: SkyGroups::default(),
                 regions: VecDeque::new(),
                 max_groups: limits.max_compute_workgroups_per_dimension,
                 stamps: None,
@@ -479,22 +492,8 @@ impl SkyResident {
         (x as u32, groups.div_ceil(x) as u32)
     }
 
-    /// One pass of `pipeline` over `groups` workgroups (by `depth`: the rays of a cast) with
-    /// the `Params` at `slot`, writing `target`.
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::ComputePipeline,
-        slot: u64,
-        terrain: &wgpu::Buffer,
-        target: &wgpu::Texture,
-        groups: u64,
-        depth: u32,
-    ) {
-        let target = view(target);
-        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+    fn group(&self, gpu: &Gpu, slot: u64, target: &wgpu::TextureView) -> wgpu::BindGroup {
+        gpu.bind_group(&wgpu::BindGroupDescriptor {
             label: Some("resident sky"),
             layout: &self.layout,
             entries: &[
@@ -509,16 +508,19 @@ impl SkyResident {
                 wgpu::BindGroupEntry { binding: 1, resource: self.steps_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: self.rays_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.lut_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: terrain.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.terrain.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.rows_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&target) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(target) },
                 wgpu::BindGroupEntry { binding: 7, resource: self.masks.as_entire_binding() },
             ],
-        });
+        })
+    }
+
+    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, groups: u64, depth: u32) {
         let (x, y) = self.grid(groups);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("resident sky"), timestamp_writes: None });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(x, y, depth);
     }
 
@@ -546,6 +548,13 @@ impl SkyResident {
                 && plane.usage().contains(SKY_USAGE),
             "the sky plane is not this world's {w}x{h}x{d} R8Uint with {SKY_USAGE:?}"
         );
+        if self.terrain != feed.terrain {
+            self.terrain = feed.terrain.clone();
+            self.groups = SkyGroups::default();
+        }
+        if self.groups.live_rows.as_ref().is_some_and(|(v, _)| v.texture() != plane) {
+            self.groups.live_rows = None;
+        }
         let mut step = SkyStep::default();
         if self.idle() {
             return Ok(step);
@@ -556,13 +565,13 @@ impl SkyResident {
         let wrap = u32::from(self.wrap_z);
         let top_word = top.map_or(-1, |t| t as i32) as u32;
         if self.whole.is_some() && self.back.is_none() {
-            self.back = Some(gpu.texture(
+            self.back = Some(view(&gpu.texture(
                 "resident sky back plane",
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
                 wgpu::TextureDimension::D3,
                 wgpu::TextureFormat::R8Uint,
                 wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            ));
+            )));
         }
         // Region rows first, within the budget.
         if !self.regions.is_empty() {
@@ -598,15 +607,25 @@ impl SkyResident {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                self.groups = SkyGroups::default();
             }
             upload.bytes(encoder, &self.rows_buf, 0, bytes)?;
             let params = [w, h, d, top_word, 0, groups as u32, wrap, rows.len() as u32, 0, 0, 0, 0];
             upload.bytes(encoder, &self.params, self.slot, bytemuck::cast_slice(&params))?;
             encoder.clear_buffer(&self.masks, 0, Some(groups * u64::from(GROUP) * 4));
-            self.dispatch(gpu, encoder, &self.cast_rows, self.slot, &feed.terrain, plane, groups, RAYS);
-            self.dispatch(gpu, encoder, &self.put_rows, self.slot, &feed.terrain, plane, groups, 1);
+            if self.groups.live_rows.is_none() {
+                let live = view(plane);
+                let group = self.group(gpu, self.slot, &live);
+                self.groups.live_rows = Some((live, group));
+            }
+            let (_, live) = self.groups.live_rows.as_ref().expect("bound above");
+            self.dispatch(encoder, &self.cast_rows, live, groups, RAYS);
+            self.dispatch(encoder, &self.put_rows, live, groups, 1);
             if let Some(back) = &self.back {
-                self.dispatch(gpu, encoder, &self.put_rows, self.slot, &feed.terrain, back, groups, 1);
+                if self.groups.back_rows.is_none() {
+                    self.groups.back_rows = Some(self.group(gpu, self.slot, back));
+                }
+                self.dispatch(encoder, &self.put_rows, self.groups.back_rows.as_ref().expect("bound above"), groups, 1);
             }
             step.region_groups = groups;
         }
@@ -627,18 +646,24 @@ impl SkyResident {
             encoder.clear_buffer(&self.masks, MAX_CELLS * 4, Some((c1 - c0) * 4));
             let back = self.back.as_ref().expect("made above");
             let groups = (c1 - c0).div_ceil(u64::from(GROUP));
-            self.dispatch(gpu, encoder, &self.cast_words, 0, &feed.terrain, back, groups, RAYS);
-            self.dispatch(gpu, encoder, &self.put_words, 0, &feed.terrain, back, groups, 1);
+            if self.groups.back_words.is_none() {
+                self.groups.back_words = Some(self.group(gpu, 0, back));
+            }
+            let words_group = self.groups.back_words.as_ref().expect("bound above");
+            self.dispatch(encoder, &self.cast_words, words_group, groups, RAYS);
+            self.dispatch(encoder, &self.put_words, words_group, groups, 1);
             step.steps += cost;
             step.words = e - s;
             self.stamp(encoder, 2);
             if e >= words {
                 encoder.copy_texture_to_texture(
-                    back.as_image_copy(),
+                    back.texture().as_image_copy(),
                     plane.as_image_copy(),
                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
                 );
                 self.whole = None;
+                self.groups.back_rows = None;
+                self.groups.back_words = None;
                 self.back = None;
                 step.swapped = true;
             } else {
