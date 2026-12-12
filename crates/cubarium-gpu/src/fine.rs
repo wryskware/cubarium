@@ -57,17 +57,26 @@ pub const VOXEL_MASK: u32 = (1 << FACE_SHIFT) - 1;
 pub const MAX_COLOURS: usize = 4096;
 pub const MAX_BONES: u8 = 64;
 
-/// The largest weight among `(key, weight)` pairs summed by key; the smallest key on a tie.
-fn heaviest<K: Copy + Ord>(pairs: &[(K, f32)]) -> Option<K> {
-    let mut sums: Vec<(K, f32)> = Vec::with_capacity(pairs.len());
-    for &(k, w) in pairs {
-        match sums.iter_mut().find(|(s, _)| *s == k) {
-            Some(e) => e.1 += w,
-            None => sums.push((k, w)),
+/// Sum one to eight positive child weights by key in the front of the same buffer.
+/// The largest total wins, with the smallest key on a tie.
+fn heaviest<K: Copy + Ord>(pairs: &mut [(K, f32)]) -> K {
+    let mut distinct = 1;
+    for i in 1..pairs.len() {
+        let (key, weight) = pairs[i];
+        if let Some(pair) = pairs[..distinct].iter_mut().find(|p| p.0 == key) {
+            pair.1 += weight;
+        } else {
+            pairs[distinct] = (key, weight);
+            distinct += 1;
         }
     }
-    sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    sums.first().map(|e| e.0)
+    let mut best = pairs[0];
+    for &(key, weight) in &pairs[1..distinct] {
+        if weight > best.1 || (weight == best.1 && key < best.0) {
+            best = (key, weight);
+        }
+    }
+    best.0
 }
 
 impl Grid {
@@ -198,31 +207,54 @@ impl Grid {
             return self.clone();
         }
         let lo = self.min.map(|v| v.div_euclid(2));
-        let hi = [0, 1, 2].map(|a| (self.min[a] + self.dims[a] as i32 - 1).div_euclid(2));
-        let dims = [0, 1, 2].map(|a| (hi[a] - lo[a] + 1) as u32);
+        // An odd minimum cuts the first pair down to one child, even below zero.
+        let skip = self.min.map(|v| v.rem_euclid(2) as usize);
+        let size = self.dims.map(|d| d as usize);
+        let dims = [0, 1, 2].map(|a| (size[a] + skip[a]).div_ceil(2) as u32);
+        let children = |a: usize, parent: usize| {
+            let first = parent * 2;
+            first.saturating_sub(skip[a])..(first + 2 - skip[a]).min(size[a])
+        };
         let n = dims.iter().map(|&d| d as usize).product();
         let mut out = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
-        let mut colours = Vec::with_capacity(8);
-        let mut bones = Vec::with_capacity(8);
-        for j in 0..n {
-            let c = out.at(j);
-            colours.clear();
-            bones.clear();
-            let mut sum = 0.0f32;
-            for k in 0..8 {
-                let p = [2 * c[0] + (k & 1), 2 * c[1] + ((k >> 1) & 1), 2 * c[2] + ((k >> 2) & 1)];
-                if let Some(i) = self.index(p) {
-                    let w = self.cover[i];
-                    if w > 0.0 {
-                        sum += w;
-                        colours.push((self.colour[i], w));
-                        bones.push((self.bone[i], w));
+        let mut colours = [(0, 0.0); 8];
+        let mut bones = [(0, 0.0); 8];
+        let mut j = 0;
+        for z in 0..dims[2] as usize {
+            for y in 0..dims[1] as usize {
+                // A whole output row shares the same four (or fewer) source rows.
+                // Visit children x fastest, then y, then z to keep the sum order.
+                let mut rows = [0; 4];
+                let mut row_count = 0;
+                for cz in children(2, z) {
+                    for cy in children(1, y) {
+                        rows[row_count] = size[0] * (cy + size[1] * cz);
+                        row_count += 1;
                     }
                 }
+                for x in 0..dims[0] as usize {
+                    let xs = children(0, x);
+                    let mut count = 0;
+                    let mut sum = 0.0;
+                    for &row in &rows[..row_count] {
+                        for i in row + xs.start..row + xs.end {
+                            let w = self.cover[i];
+                            if w > 0.0 {
+                                sum += w;
+                                colours[count] = (self.colour[i], w);
+                                bones[count] = (self.bone[i], w);
+                                count += 1;
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        out.cover[j] = sum / 8.0;
+                        out.colour[j] = heaviest(&mut colours[..count]);
+                        out.bone[j] = heaviest(&mut bones[..count]);
+                    }
+                    j += 1;
+                }
             }
-            out.cover[j] = sum / 8.0;
-            out.colour[j] = heaviest(&colours).unwrap_or(0);
-            out.bone[j] = heaviest(&bones).unwrap_or(0);
         }
         out
     }
@@ -272,20 +304,18 @@ impl Grid {
                 return Err(format!("colour {} or bone {} is past a face word", self.colour[i], self.bone[i]));
             }
             let p = self.at(i);
+            let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
             for f in 0..6 {
                 let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
-                let open = match self.index(q) {
-                    Some(j) if drawn[j] => keep(i, j),
-                    _ => true,
+                let crease = match self.index(q) {
+                    Some(j) if drawn[j] && !keep(i, j) => continue,
+                    // Outside the box the whole open plane is empty.
+                    None => 0,
+                    Some(_) => EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
+                        let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
+                        m | (u32::from(set(r)) << bit)
+                    }),
                 };
-                if !open {
-                    continue;
-                }
-                let crease = EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
-                    let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
-                    m | (u32::from(set(r)) << bit)
-                });
-                let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
                 out.push([
                     pack_voxel(local, f as u32),
                     u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
@@ -1050,6 +1080,52 @@ mod tests {
         let c = Grid::from_cells(cells).downsample();
         let i = c.index([0, 0, 0]).unwrap();
         assert_eq!((c.colour[i], c.bone[i]), (7, 3));
+    }
+
+    #[test]
+    fn downsample_clips_each_pair_to_the_box_and_leaves_holes_empty() {
+        let empty = Grid::from_cells([]);
+        assert_eq!(empty.downsample(), empty);
+        // Each axis starts on the second child. The first parent has just
+        // one child, the last has all eight. Leave the fourth parent empty.
+        let mut cells = cube(3, [-1, -3, 1]);
+        cells.retain(|&([x, y, z], _, _)| x < 0 || y < -2 || z > 1);
+        let c = Grid::from_cells(cells.into_iter().map(|(p, _, _)| (p, 7, 3))).downsample();
+        assert_eq!(c.min, [-1, -2, 0]);
+        assert_eq!(c.dims, [2; 3]);
+        assert_eq!(c.cover, [1., 2., 2., 0., 2., 4., 4., 8.].map(|v| v / 8.));
+        assert_eq!(c.colour, [7, 7, 7, 0, 7, 7, 7, 7]);
+        assert_eq!(c.bone, [3, 3, 3, 0, 3, 3, 3, 3]);
+    }
+
+    #[test]
+    fn downsample_breaks_weighted_ties_for_colour_and_bone_independently() {
+        // Colours 7 and 8 tie at 3/4 despite 8 having more children.
+        // Bones 5 and 6 also tie at 3/4. No one child has the winning pair.
+        let mut g = Grid {
+            min: [0; 3], dims: [2; 3],
+            cover: vec![0.5, 0.25, 0.25, 0.5, 0.25, 0.25, 0., 0.],
+            colour: vec![9, 8, 8, 7, 7, 8, 0, 0],
+            bone: vec![5, 5, 6, 6, 3, 3, 0, 0],
+        };
+        let c = g.downsample();
+        assert_eq!(c.cover, [0.25]);
+        assert_eq!((c.colour[0], c.bone[0]), (7, 5));
+
+        // All eight keys fit, including a zero key arriving last.
+        g.cover.fill(1.);
+        g.colour = (0..8).rev().collect();
+        g.bone = (0..8).collect();
+        let c = g.downsample();
+        assert_eq!((c.colour[0], c.bone[0]), (0, 0));
+    }
+
+    #[test]
+    fn boundary_faces_have_no_crease_even_on_a_solid_box() {
+        let g = Grid::from_cells(cube(3, [-1; 3]));
+        let faces = g.faces(0.5, false).unwrap();
+        assert_eq!(faces.len(), 6 * 9);
+        assert!(faces.iter().all(|face| face[1] >> 18 == 0));
     }
 
     #[test]
