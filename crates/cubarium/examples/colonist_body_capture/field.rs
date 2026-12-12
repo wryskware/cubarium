@@ -63,6 +63,7 @@ pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &
     let mut clock = 0.0;
     let mut base = 100;
     let mut shots = vec![
+        Shot { name: "portrait", pitch: 13., across: 10., size: (1280, 640), frames: 1, half: false },
         Shot { name: "near", pitch: 21., across: 20., size: (1280, 960), frames: 1, half: false },
         Shot { name: "group", pitch: 32., across: 31., size: (960, 720), frames: 1, half: false },
         Shot { name: "map", pitch: PITCH, across: 80., size: (960, 720), frames: 1, half: false },
@@ -75,6 +76,7 @@ pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &
     }
     for shot in &shots {
         let moving = shot.frames > 1;
+        let portrait = shot.name == "portrait";
         let mut look = free_cam::app_look();
         let aa = if shot.half { Antialiasing::Smooth } else { Antialiasing::FourSamples };
         cubarium::voxel::LightConfig::default().apply_antialiasing(&mut look, aa, if shot.half { 0.5 } else { 1.0 });
@@ -98,8 +100,11 @@ pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &
                 }
                 let mut focus = f.centre;
                 let along = (dt * f.cruise / f.sim.world().config().voxel_m) as f32;
-                // Give the grazer on the left a little room in the stills.
-                let left = if moving { 0. } else { 2.2 };
+                // Centre the head study on the pair. Leave room for the grazer in wider stills.
+                let left = if portrait {
+                    focus[1] += 3.1;
+                    -0.08 / f.sim.world().config().voxel_m as f32
+                } else if moving { 0. } else { 2.2 };
                 let (sin, cos) = YAW.to_radians().sin_cos();
                 focus[0] -= sin * along + cos * left;
                 focus[2] -= cos * along - sin * left;
@@ -115,7 +120,7 @@ pub(super) fn capture(sink: &mut VoxelGpuSink<Offscreen>, mut f: Fixture, run: &
                     let picks = levels(sink, &f);
                     run.note(format!("{name}/{}: fine levels (man, woman, frondgrazer) {picks:?}", shot.name));
                     ensure!(picks[0].is_some() && picks[1].is_some(), "missing colonist rig");
-                    ensure!(moving || picks[2].is_some(), "missing frondgrazer");
+                    ensure!(moving || portrait || picks[2].is_some(), "missing frondgrazer");
                 }
                 let file = if moving { format!("{}-{i:04}.png", shot.name) } else { format!("{}.png", shot.name) };
                 cubarium_gpu::target::write_png(&out.join(file), shot.size.0, shot.size.1, &frame.rgba)?;

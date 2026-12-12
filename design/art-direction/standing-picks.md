@@ -235,6 +235,9 @@ architecture plan for bodies, clothes, hair and held things (exploration):
   ChatGPT round is welcome for refinements, other angles or new characters.
 - **Scale.** Colonists match the other fine models in detail, at 32 fine voxels to a world voxel (3.9 mm, 256
   tall), like the frondgrazer.
+- **Adult proportions.** Wrysk picked B in the dressed walking comparison on 2026-12-12. Both builds use
+  the compact frame, about 4.7 heads tall. The larger face fits the feel of the game in the terrarium.
+  Build the shoulders without the pack and fit equipment over them.
 - **The base model is a bare body, built from references from several angles; it holds nothing and wears only
   baseline undergarments** that add little or no volume. Held things are separate, and clothes are probably
   separate models attached onto the body. The round 2 models (`art/gen/runs/colonist-model-2026-12-07/round-2/`),
