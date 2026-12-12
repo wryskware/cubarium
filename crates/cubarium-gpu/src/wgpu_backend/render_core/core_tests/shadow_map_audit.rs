@@ -819,6 +819,47 @@ fn flooding_every_column_leaves_settled_plant_depths_current() {
 mod shadow_hold;
 
 #[test]
+fn dirty_shadow_pages_are_reused_without_overwriting_the_shown_projection() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let mut f = Field::new(false, &[[0; 3]]);
+    let look = CoreLook {
+        shadow_tile_texels: 512,
+        shadow_tiles_per_frame: 6,
+        shadow_index_pages_per_frame: 8,
+        shadow_drift_texels: 0.,
+        ..cached(false)
+    };
+    f.view = CoreCamera::orthographic([20., G, 12.], 0., PITCH_MAX, 40.).view(PIC);
+    set_sun(&mut f.rig, [0.5, 1., 0.]);
+    f.feed.upsert(&[instance(0, f.shape, (1, 7, 9)), instance(1, f.shape, (38, 7, 9))]);
+    f.publish(look, 1.);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    f.rig.gpu.set_fail_hook(Some(Arc::new(move |_, label, _| {
+        if label == "dirty shadow pages" { count.fetch_add(1, Ordering::Relaxed); }
+        false
+    })));
+    f.settle(look, 2);
+    // Each projection touches three tile columns in two rows. On a turn the
+    // first frame repaints one row of each, with opposite copies at the seam.
+    for slope in [-0.5, 0.5] {
+        f.core.feed_columns(None, TerrainChange::Unknown);
+        set_sun(&mut f.rig, [slope, 1., 0.]);
+        for shown in [-slope, slope] {
+            f.frame(look);
+            let depths = f.depths(true);
+            for x in [1.5, 38.5] {
+                depths.expect(x - shown * 8., 9.5, 8.);
+            }
+        }
+        assert!(!f.core.shadow_work_pending());
+    }
+    f.rig.gpu.set_fail_hook(None);
+    assert_eq!(calls.load(Ordering::Relaxed), 2, "one allocation per pass across both turns");
+    f.rig.no_errors();
+}
+
+#[test]
 fn map_default_allocation_failure_draws_the_traced_picture_once() {
     use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     let mut rig = rig().expect("GPU for allocation fallback");

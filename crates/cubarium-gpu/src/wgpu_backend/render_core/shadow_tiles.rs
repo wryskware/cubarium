@@ -253,6 +253,10 @@ pub(crate) struct Cache {
     pages: BTreeMap<u32, u32>,
     front: Option<Epoch>,
     back: Option<Epoch>,
+    // Queue writes run before either pass. Give each pass its own vertex buffer,
+    // kept across projection swaps and rewritten once per submitted frame.
+    front_jobs: Option<wgpu::Buffer>,
+    back_jobs: Option<wgpu::Buffer>,
     settings: Option<(i32, bool, u32)>,
     /// Counts painting frames: a queued edit carries the stamp current when it was queued, a
     /// painted tile the stamp of its first paint, so "queued before the paint" is `<`.
@@ -494,7 +498,7 @@ impl Cache {
         let stamp = self.stamp;
         if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
             let before = counts.tiles;
-            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+            p.paint(gpu, enc, e, &mut self.front_jobs, &self.pages, life, self.records.as_ref(), world,
                 &front_visible, &returning, cap - back_owed.min(cap / 2), hold, stamp, self.excluded, top, filtered, &mut counts)?;
             budget = budget.saturating_sub(counts.tiles - before);
         }
@@ -505,7 +509,7 @@ impl Cache {
             // SUNMAP-STALE: with `shadow_swap_painted` a painted tile past the budget holds its
             // depths, as the shown map's do, instead of being cleared while it waits.
             let hold_back = look.shadow_swap_painted && hold;
-            p.paint(gpu, enc, e, &self.pages, life, self.records.as_ref(), world,
+            p.paint(gpu, enc, e, &mut self.back_jobs, &self.pages, life, self.records.as_ref(), world,
                 visible, &[], budget, hold_back, stamp, self.excluded, top, filtered, &mut counts)?;
             // SUNMAP-STALE: plants growing in view re-dirty tiles and queue page edits faster than
             // the shared budget repays them, so "owes nothing" may never come. Painted once, a
@@ -581,6 +585,30 @@ pub(crate) struct Counts {
     pub sun_slopes: [f32; 2],
     /// Map texels per world voxel along x and z.
     pub texels_per_voxel: [f32; 2],
+}
+
+/// Keep at most 4 MiB per pass. An unusually large repaint (e.g. returning
+/// tiles outside the rolling budget) gets an exact-sized, one-use buffer.
+fn upload_casters(gpu: &Gpu, slot: &mut Option<wgpu::Buffer>, bytes: &[u8]) -> Result<wgpu::Buffer> {
+    const RETAIN: u64 = 4 << 20;
+    let len = bytes.len() as u64;
+    let buffer = if let Some(b) = slot.as_ref().filter(|b| b.size() >= len) {
+        b.clone()
+    } else {
+        let (buffer, fault) = gpu.scoped(|| gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("dirty shadow pages"),
+            size: if len <= RETAIN { len.next_power_of_two() } else { len },
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+        if let Some(fault) = fault { anyhow::bail!("plant caster list: {fault}"); }
+        if len <= RETAIN {
+            *slot = Some(buffer.clone());
+        }
+        buffer
+    };
+    gpu.queue.write_buffer(&buffer, 0, bytes);
+    Ok(buffer)
 }
 
 /// Claim entries a caster draw instance covers.
@@ -689,6 +717,7 @@ impl Pipes {
         gpu: &Gpu,
         enc: &mut wgpu::CommandEncoder,
         e: &mut Epoch,
+        job_buffer: &mut Option<wgpu::Buffer>,
         pages: &BTreeMap<u32, u32>,
         life: &Life,
         records: Option<&wgpu::Buffer>,
@@ -751,18 +780,8 @@ impl Pipes {
         if blocks.is_empty() && clear.is_empty() {
             return Ok(());
         }
-        let jobs = if blocks.is_empty() { None } else {
-            let bytes = bytemuck::cast_slice(&blocks);
-            let (buffer, fault) = gpu.scoped(|| gpu.buffer(&wgpu::BufferDescriptor {
-                label: Some("dirty shadow pages"),
-                size: bytes.len() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-            if let Some(fault) = fault { anyhow::bail!("plant caster list: {fault}"); }
-            gpu.queue.write_buffer(&buffer, 0, bytes);
-            Some(buffer)
-        };
+        let bytes = bytemuck::cast_slice(&blocks);
+        let jobs = if bytes.is_empty() { None } else { Some(upload_casters(gpu, job_buffer, bytes)?) };
         let scissor = |pass: &mut wgpu::RenderPass<'_>, i: usize| {
             pass.set_scissor_rect(
                 i as u32 % e.row * e.side,
@@ -817,7 +836,7 @@ impl Pipes {
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, &group, &[]);
             pass.set_immediates(0, bytemuck::cast_slice(&u));
-            pass.set_vertex_buffer(0, jobs.slice(..));
+            pass.set_vertex_buffer(0, jobs.slice(..bytes.len() as u64));
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
             let n = CELLS_PER_BLOCK * TRIANGLES_PER_CELL * 3;
             for (i, range) in draws {
