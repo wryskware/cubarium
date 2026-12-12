@@ -139,6 +139,72 @@ fn warming_a_bank_preserves_saved_state_before_and_after_walkers_prepare_routes(
 }
 
 #[test]
+fn stale_walkers_share_a_private_patch_with_live_water_and_per_lineage_doors() {
+    // Four chunks allow a local patch. Put the edit well inside the first one.
+    let side = crate::route_l0::CHUNK + 1;
+    let mut w = World::empty(Config { width: side, depth: side, height: 20, voxel_m: V, ..Config::default() });
+    for z in 0..side {
+        for x in 0..side {
+            material(&mut w, [x, 1, z], Material::Rock);
+        }
+    }
+    let mut c = config();
+    c.founders[Founder::Colonist.index()] = c.founders[GRAZER.index()];
+    c.maps.drink_work_per_tick = 8 * (side * side) as usize;
+    let mut f = grazer(c, &w, site(9, 9));
+    assert!(f.apply(&w, Command::IntroduceFounder {
+        x: 16, z: 9, founder: Founder::Colonist, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    // The first request sees doors as open. Its patch must still close them to grazers.
+    let founders = [Founder::Colonist, GRAZER];
+    f.maps.drinking.first = founders[0].index();
+    let mut fresh = f.clone();
+    let old = founders.map(|who| f.probe_routes(&w.view(), who));
+    w.advance_tick();
+    material(&mut w, [12, 2, 12], Material::Door);
+    water(&mut w, [14, 2, 12], V);
+    let view = w.view();
+    let before = f.save();
+    let patch = OnceCell::new();
+    for who in founders {
+        assert!(f.drinking_terrain(who, &view, &patch).is_some());
+    }
+    assert_eq!(patch.get().unwrap().as_ref().unwrap().key(), view.solid_cache_key());
+    let protected = FxHashSet::default();
+    let work = f.warm_drinking_fields(&view, &founders, &protected);
+    assert_eq!(work.builds, 2);
+    assert_eq!(work, fresh.warm_drinking_fields(&view, &founders, &protected));
+    for (who, old) in founders.into_iter().zip(old) {
+        let field = f.drinking_field(who).unwrap();
+        let expected = fresh.drinking_field(who).unwrap();
+        assert!(Arc::ptr_eq(&old, &f.pack_routes[&who.index()].graph));
+        assert!(!Arc::ptr_eq(&old, &field.graph));
+        assert!(field.graph.same_shape(expected.graph()));
+        assert_eq!(field.graph.differs_from(expected.graph()), None);
+        assert_eq!(field.graph.face(site(12, 12)).is_some(), who.passes_doors());
+        assert_eq!(field.graph.face(site(14, 12)), None);
+        assert_eq!(field.distances, expected.distances);
+        assert_eq!(field.sources, expected.sources);
+    }
+    assert_eq!(f.warm_drinking_fields(&view, &founders, &protected), DrinkWork::default());
+    assert!(f.save() == before, "private patch changed movement history");
+}
+
+#[test]
+fn an_edit_over_the_patch_limit_uses_fresh_terrain() {
+    let mut w = floor(Topology::Ring);
+    let mut f = grazer(config(), &w, site(9, 9));
+    f.probe_routes(&w.view(), GRAZER);
+    material(&mut w, [10, 2, 9], Material::Rock);
+    let patch = OnceCell::new();
+    assert!(f.drinking_terrain(GRAZER, &w.view(), &patch).is_none());
+    assert!(matches!(patch.get(), Some(None)));
+    assert_eq!(warm(&mut f, &w, &FxHashSet::default()).builds, 1);
+    let fresh = f.config.walking_graph(&w.view(), f.config.founder(GRAZER));
+    assert_eq!(f.drinking_field(GRAZER).unwrap().graph.differs_from(&fresh), None);
+}
+
+#[test]
 fn a_single_puddle_needs_five_full_checks_but_still_charges_the_entire_brick() {
     let mut w = floor(Topology::Ring);
     let c = config();
