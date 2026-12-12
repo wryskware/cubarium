@@ -47,6 +47,7 @@ use super::fruit::{FruitDraw, dress_fine};
 use super::model::{self, ModelCell, Tag};
 use super::stand::{self, ModelKey};
 use crate::present::srgb_linear;
+use crate::sink::gpu::voxel::PlantSlot;
 
 /// The neighbour across each face, in `figure.wgsl`'s face order (`fine::Grid::faces`).
 const FACE_NEIGHBOURS: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
@@ -849,6 +850,8 @@ struct Track {
     /// and is let go once the hand-over is done.
     stuck: Option<Option<Drawn>>,
     place: crate::sink::gpu::voxel::PlantSlot,
+    /// The last picture that included this stand, even if handing back.
+    seen: u64,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
 }
@@ -881,7 +884,7 @@ impl Track {
     fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
         let mut all = [NO_LINK; STATES];
         all[..links.len()].copy_from_slice(links);
-        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, hand }
+        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, seen: 0, hand }
     }
 
     fn chain(&self) -> &[Link] {
@@ -990,11 +993,14 @@ pub struct Stats {
 
 type Builder = Arc<dyn Fn(&Key) -> Result<Built> + Send + Sync>;
 
-/// Keep the first sighting even for a stand off camera. Its birth clock runs
-/// until admitted, or until a frame without it in the fed list.
-struct Sighting {
-    frame: u64,
-    born: Option<f64>,
+/// One small record per published plant, in list order. A model waiting to
+/// build keeps its birth clock even off camera. A plant handing back still
+/// has a track, but no longer gets the near test's hysteresis.
+#[derive(Clone, Copy)]
+enum Sighting {
+    Coarse,
+    Born(f64),
+    Tracked { fine: bool },
 }
 
 /// **The fine plants**: their models (built off the frame, kept by key, each in use in one of
@@ -1011,7 +1017,8 @@ pub struct FinePlants {
     /// device by putting nothing there).
     emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
-    known: FxHashMap<u64, Sighting>,
+    list: Arc<Vec<PlantSlot>>,
+    known: Vec<Sighting>,
     /// How many stands currently draw each chain, including those handing back.
     users: FxHashMap<Key, usize>,
     /// The first candidate slot still to try this frame. Slots only fill during a step.
@@ -1058,7 +1065,8 @@ impl FinePlants {
             owed: Vec::new(),
             emptied: Vec::new(),
             stands: FxHashMap::default(),
-            known: FxHashMap::default(),
+            list: Arc::default(),
+            known: Vec::new(),
             users: FxHashMap::default(),
             next_free: 0,
             next_idle: 0,
@@ -1117,13 +1125,66 @@ impl FinePlants {
     /// PLANT-CAP: whether stand `stand` is drawn fine now (handing over to its fine model or
     /// there; not one handing back), as [`Self::step`]'s `near` is told.
     pub fn fine_now(&self, stand: u64) -> bool {
-        self.fine_lookup()(stand)
+        self.stands.get(&stand).is_some_and(|t| t.hand.to >= 1.0)
     }
 
-    /// The presenter's helpers need only the immutable stand table for hysteresis.
-    pub(crate) fn fine_lookup(&self) -> impl Fn(u64) -> bool + Sync + '_ {
-        let stands = &self.stands;
-        move |stand| stands.get(&stand).is_some_and(|t| t.hand.to >= 1.0)
+    /// Match a new publication to the last picture actually stepped, even if
+    /// intermediate packets were skipped. The encoder normally lists plants
+    /// in site order. Compare roots only to find matching runs. Stand IDs
+    /// alone carry history across moves, shared roots and recycled slots.
+    pub(crate) fn observe(&mut self, list: &Arc<Vec<PlantSlot>>, now: f64) {
+        if Arc::ptr_eq(list, &self.list) {
+            return;
+        }
+        if self.list.is_empty() || list.is_empty() {
+            self.known = list.iter().map(|s| self.first_sighting(s, now)).collect();
+        } else {
+            let mut next = Vec::with_capacity(list.len());
+            let mut moved = FxHashMap::default();
+            let mut unmatched = Vec::new();
+            let mut old = self.list.iter().zip(&self.known).filter(|(s, _)| s.fine.is_some()).peekable();
+            for (row, s) in list.iter().enumerate() {
+                if s.fine.is_none() {
+                    next.push(Sighting::Coarse);
+                    continue;
+                }
+                while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
+                    moved.insert(prev.stand, *seen);
+                }
+                if let Some((_, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
+                    next.push(*seen);
+                } else {
+                    unmatched.push(row);
+                    next.push(Sighting::Coarse);
+                }
+            }
+            if !unmatched.is_empty() {
+                moved.extend(old.map(|(s, &seen)| (s.stand, seen)));
+                for row in unmatched {
+                    let s = &list[row];
+                    next[row] = moved.get(&s.stand).copied().unwrap_or_else(|| self.first_sighting(s, now));
+                }
+            }
+            self.known = next;
+        }
+        self.list = Arc::clone(list);
+    }
+
+    fn first_sighting(&self, s: &PlantSlot, now: f64) -> Sighting {
+        if self.first || s.fine.is_none() {
+            Sighting::Coarse
+        } else if let Some(t) = self.stands.get(&s.stand) {
+            // Back before its disappearance finished playing.
+            Sighting::Tracked { fine: t.hand.to >= 1.0 }
+        } else {
+            Sighting::Born(now)
+        }
+    }
+
+    /// The presenter's helpers read hysteresis in the same order as the list.
+    pub(crate) fn fine_lookup(&self) -> impl Fn(usize) -> bool + Sync + '_ {
+        let known = &self.known;
+        move |row| matches!(known[row], Sighting::Tracked { fine: true })
     }
 
     pub fn slot_count(&self) -> usize {
@@ -1318,9 +1379,15 @@ impl FinePlants {
         self.step_selected(list, now, &nears);
     }
 
-    /// The presenter already chose the stands in list order. Every stand still
-    /// participates, including offscreen births and stands handing back.
-    pub(crate) fn step_selected(&mut self, list: &[crate::sink::gpu::voxel::PlantSlot], now: f64, nears: &[bool]) {
+    pub(crate) fn step_selected(&mut self, list: &[PlantSlot], now: f64, nears: &[bool]) {
+        self.observe(&Arc::new(list.to_vec()), now);
+        self.step_observed(now, nears);
+    }
+
+    /// Step the observed list in admission order. Only selected plants and
+    /// active tracks need to visit the model table.
+    pub(crate) fn step_observed(&mut self, now: f64, nears: &[bool]) {
+        let list = Arc::clone(&self.list);
         debug_assert_eq!(list.len(), nears.len());
         self.frame += 1;
         self.poll();
@@ -1347,17 +1414,15 @@ impl FinePlants {
             debug_assert!(model.slot.is_some());
             model.used = self.frame;
         }
-        for (s, &is_near) in list.iter().zip(nears) {
-            let Some(d) = s.fine else { continue };
-            let seen = self.known.entry(s.stand).or_insert(Sighting {
-                frame: self.frame,
-                born: (!self.first).then_some(now),
-            });
-            if self.frame - seen.frame > 1 {
-                seen.born = None;
+        for (row, &is_near) in nears.iter().enumerate() {
+            let seen = self.known[row];
+            if !is_near && !matches!(seen, Sighting::Tracked { .. }) {
+                continue;
             }
-            seen.frame = self.frame;
+            let s = &list[row];
+            let Some(d) = s.fine else { continue };
             if let Some(t) = stands.get_mut(&s.stand) {
+                t.seen = self.frame;
                 t.place = *s;
                 if !is_near {
                     t.hand = t.hand.toward(0.0, now, hand_s);
@@ -1371,20 +1436,23 @@ impl FinePlants {
                 if t.handed_back(now, hand_s) {
                     self.transfer(t.key(), None);
                     stands.remove(&s.stand);
+                    self.known[row] = Sighting::Coarse;
+                } else {
+                    self.known[row] = Sighting::Tracked { fine: t.hand.to >= 1.0 };
                 }
             } else if is_near {
-                let born = seen.born.filter(|&t0| now - t0 < landed);
                 let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
                 let target = Some(Drawn::of(&d));
-                let t = match born {
-                    Some(t0) => Track::new(&[NO_LINK, Link { drawn: target, t0 }], *s, hand),
-                    None => Track::new(&[Link { drawn: target, t0: f64::NEG_INFINITY }], *s, hand),
+                let mut t = match seen {
+                    Sighting::Born(t0) if now - t0 < landed => Track::new(&[NO_LINK, Link { drawn: target, t0 }], *s, hand),
+                    _ => Track::new(&[Link { drawn: target, t0: f64::NEG_INFINITY }], *s, hand),
                 };
                 let key = t.key().expect("a new stand has its target");
                 if self.want(key).is_some() {
                     self.transfer(None, Some(key));
+                    t.seen = self.frame;
                     stands.insert(s.stand, t);
-                    self.known.get_mut(&s.stand).expect("seen").born = None;
+                    self.known[row] = Sighting::Tracked { fine: true };
                 } else {
                     waiting += 1;
                     if self.on_its_way(&key) {
@@ -1396,8 +1464,8 @@ impl FinePlants {
         self.first &= list.is_empty();
         // A stand gone shrinks out. If that model failed or lacked a slot it
         // hands back instead, so it still leaves within the fade.
-        stands.retain(|id, t| {
-            if self.known[id].frame == self.frame {
+        stands.retain(|_, t| {
+            if t.seen == self.frame {
                 return true;
             }
             self.advance(t, None, now);
@@ -1406,7 +1474,6 @@ impl FinePlants {
             }
             if t.spent(now, landed) || t.handed_back(now, hand_s) {
                 self.transfer(t.key(), None);
-                self.known.remove(id);
                 return false;
             }
             true
@@ -1967,6 +2034,42 @@ mod tests {
     }
 
     #[test]
+    fn offscreen_churn_keeps_only_the_living_plants() {
+        let mut p = plants(1);
+        for i in 1..=64 {
+            let rows = [slot(i * 2, draw(0)), slot(1, draw(0)), slot(i * 2 + 1, draw(0))];
+            p.step_selected(&rows, i as f64, &[false; 3]);
+        }
+        assert_eq!(p.known.len(), 3);
+        assert_eq!(p.stats.drawn, 0);
+        p.step_selected(&[], 65.0, &[]);
+        assert_eq!(p.known.len(), 0);
+    }
+
+    #[test]
+    fn moved_plants_keep_their_clocks_and_hysteresis_across_skipped_publications() {
+        let mut p = plants(8);
+        let at = |stand, x| PlantSlot { root: [x, 1, 0], ..slot(stand, draw(0)) };
+        p.step_selected(&[at(10, 0), at(20, 1)], 0.0, &[true, false]);
+        p.step_selected(&[at(10, 0), at(20, 1), at(30, 2)], 1.0, &[true, false, false]);
+
+        // One packet later a transplant crosses the others, one stand is
+        // gone and a new one has taken its place. All share a fixture slot.
+        let rows = Arc::new(vec![at(30, 0), at(40, 1), at(10, 2)]);
+        p.observe(&rows, 1.5);
+        assert_eq!([0, 1, 2].map(p.fine_lookup()), [false, false, true]);
+        p.step_observed(1.5, &[true, true, false]);
+        assert_eq!(since(&p, 1.75), [(10, 1.0e6), (30, 0.75), (40, 0.25)]);
+
+        // The camera turns back while the very same packet is still current.
+        p.observe(&rows, 1.75);
+        assert_eq!([0, 1, 2].map(p.fine_lookup()), [true, true, false]);
+        p.step_observed(1.75, &[true; 3]);
+        assert!(p.fine_now(10));
+        assert_eq!(since(&p, 2.0), [(10, 1.0e6), (30, 1.0), (40, 0.5)]);
+    }
+
+    #[test]
     fn an_offscreen_birth_keeps_its_clock_and_an_unchanged_stand_takes_its_new_slot() {
         let mut p = plants(8);
         p.step_selected(&[slot(1, draw(0))], 0.0, &[true]);
@@ -1985,7 +2088,7 @@ mod tests {
         let list: Vec<_> = (1..=4096).rev().map(|id| slot(id, draw(1))).collect();
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         for helpers in [None, Some(&pool)] {
-            let (flags, count) = plant_selection(&list, &|s, _| s.stand != 1, &|id| id == 4096,
+            let (flags, count) = plant_selection(&list, &|s, _| s.stand != 1, &|row| list[row].stand == 4096,
                 &|s| if s.stand == 4096 { 110.0 } else { 100.0 }, 3, helpers);
             assert_eq!(count, 3);
             let kept: Vec<_> = list.iter().zip(flags).filter_map(|(s, yes)| yes.then_some(s.stand)).collect();

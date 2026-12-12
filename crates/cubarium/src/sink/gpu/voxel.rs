@@ -1781,22 +1781,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         {
             // Only the encoder supplies FineDraw (the stamped tracker's slots are all
             // coarse). Borrow its list intact unless some draws or assets are missing.
-            let fed = by_slot.and_then(|f| f.fine_plants.as_deref()).map_or(&[][..], Vec::as_slice);
+            let fed = by_slot.and_then(|f| f.fine_plants.clone()).unwrap_or_default();
             let mut loaded = [false; cubarium_voxel_flora::Species::COUNT];
             for sp in &self.fine_plant_species {
                 loaded[sp.index()] = true;
             }
             let draws = |s: &PlantSlot| s.fine.is_some_and(|d| loaded[d.shape.species.index()]);
-            let filtered: Vec<_>;
             let list = if fed.iter().all(draws) {
                 fed
             } else {
-                filtered = fed.iter().copied().filter(draws).collect();
-                &filtered
+                Arc::new(fed.iter().copied().filter(draws).collect())
             };
             laps.plant_slots = list.len();
             tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
+            fp.observe(&list, now);
+            tick(&mut laps.plant_step_ms);
             // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
             let p = self.renderer.params();
@@ -1805,10 +1805,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // coarse (one drawn fine hands back, eased). NEAREST-COPY: a stand drawn fine takes
             // one entry, its nearest copy's (its other copies are drawn by their coarse cells).
             let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
-            let (selected, count) = plant_selection(list, &near, &fp.fine_lookup(), &dist2, PLANT_FINE_ENTRIES, self.pose_pool.as_deref());
+            let (selected, count) = plant_selection(&list, &near, &fp.fine_lookup(), &dist2, PLANT_FINE_ENTRIES, self.pose_pool.as_deref());
             laps.plant_admitted = count;
             tick(&mut laps.plant_budget_ms);
-            fp.step_selected(list, now, &selected);
+            fp.step_observed(now, &selected);
             tick(&mut laps.plant_step_ms);
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
@@ -3078,12 +3078,11 @@ struct PlantRank {
 fn rank_plant(
     (row, s): (usize, &PlantSlot),
     near: &dyn Fn(&PlantSlot, bool) -> bool,
-    fine_now: &dyn Fn(u64) -> bool,
+    now: bool,
     dist2: &dyn Fn(&PlantSlot) -> f32,
     copies: &dyn Fn(&PlantSlot) -> u32,
 ) -> Option<PlantRank> {
     s.fine?;
-    let now = fine_now(s.stand);
     near(s, now).then(|| {
         let d2 = dist2(s);
         let distance = if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 };
@@ -3101,7 +3100,7 @@ pub(crate) fn plant_fine_budget(
     copies: &dyn Fn(&PlantSlot) -> u32,
     budget: u32,
 ) -> rustc_hash::FxHashSet<u64> {
-    let mut ranked: Vec<_> = list.iter().enumerate().filter_map(|row| rank_plant(row, near, fine_now, dist2, copies)).collect();
+    let mut ranked: Vec<_> = list.iter().enumerate().filter_map(|row| rank_plant(row, near, fine_now(row.1.stand), dist2, copies)).collect();
     keep_nearest(&mut ranked, budget);
     ranked.into_iter().map(|r| r.stand).collect()
 }
@@ -3111,12 +3110,12 @@ pub(crate) fn plant_fine_budget(
 pub(crate) fn plant_selection(
     list: &[PlantSlot],
     near: &(dyn Fn(&PlantSlot, bool) -> bool + Sync),
-    fine_now: &(dyn Fn(u64) -> bool + Sync),
+    fine_now: &(dyn Fn(usize) -> bool + Sync),
     dist2: &(dyn Fn(&PlantSlot) -> f32 + Sync),
     budget: u32,
     pool: Option<&rayon::ThreadPool>,
 ) -> (Vec<bool>, usize) {
-    let rank = |row| rank_plant(row, near, fine_now, dist2, &|_| 1);
+    let rank = |(row, s)| rank_plant((row, s), near, fine_now(row), dist2, &|_| 1);
     let mut ranked = if let Some(pool) = pool.filter(|_| list.len() >= 4096) {
         use rayon::prelude::*;
         pool.install(|| list.par_iter().enumerate().with_min_len(1024).filter_map(rank).collect())
