@@ -241,7 +241,7 @@ fn locked_cam(focus: [f32; 3], width: f32, elevation: f32) -> CoreCamera {
 const COLUMNS: [&str; 8] = ["primary", "water", "plants", "figures", "particles", "bloom", "resolve", "total"];
 
 fn timing(t: &CoreTimes) -> [f64; 8] {
-    [t.primary, t.water, t.plants, t.figures, t.particles, t.bloom, t.resolve, t.frame() + t.resolve]
+    [t.primary, t.water, t.plants, t.figures, t.particles, t.bloom, t.resolve, t.frame()]
 }
 
 fn main() -> Result<()> {

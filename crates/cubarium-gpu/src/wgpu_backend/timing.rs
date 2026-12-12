@@ -124,14 +124,25 @@ impl Timing {
             ready.store(true, std::sync::atomic::Ordering::Release);
         });
     }
+    /// Retire a picture in submission order. A frame without a query slot
+    /// must not inherit the previous frame's timestamps.
     pub fn retire(&mut self) {
-        if let Some(Some((ticket, _))) = self.pending.pop_front() {
-            self.done = Some(ticket);
+        self.done = self.pending.pop_front().flatten().map(|(ticket, _)| ticket);
+        if let Some(ticket) = self.done {
             self.values
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .retain(|&key, _| key >= ticket);
         }
+    }
+    /// For an independently submitted stream (the world feed), collect each
+    /// completed query once. A late callback stays eligible for the next call.
+    /// Use this instead of retiring one ticket per displayed picture.
+    pub fn take_completed(&mut self) -> impl Iterator<Item = (Vec<u64>, [u32; 2])> + use<> {
+        self.pending.clear();
+        self.done = None;
+        let mut values = self.values.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *values).into_values()
     }
     pub fn discard(&mut self) {
         if let Some(Some((ticket, slot))) = self.pending.pop_back() {
@@ -155,6 +166,36 @@ impl Timing {
             .cloned()
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::Timing;
+
+    #[test]
+    fn an_untimed_picture_does_not_repeat_the_last_sample() {
+        let mut timer = Timing::default();
+        timer.pending.extend([Some((0, 0)), None]);
+        timer.values.lock().unwrap().insert(0, (vec![1, 2], [0; 2]));
+        timer.retire();
+        assert_eq!(timer.stamps(), Some(vec![1, 2]));
+        timer.retire();
+        assert_eq!(timer.stamps(), None);
+    }
+
+    #[test]
+    fn independent_submissions_are_collected_once_even_when_late_or_batched() {
+        let mut timer = Timing::default();
+        timer.pending.extend([Some((0, 0)), None, Some((1, 1))]);
+        assert_eq!(timer.take_completed().count(), 0);
+        for i in [1, 0] {
+            timer.values.lock().unwrap().insert(i, (vec![i, i + 1], [i as u32, 0]));
+        }
+        let values: Vec<_> = timer.take_completed().collect();
+        assert_eq!(values, [(vec![0, 1], [0, 0]), (vec![1, 2], [1, 0])]);
+        assert!(timer.pending.is_empty());
+        assert_eq!(timer.take_completed().count(), 0);
+    }
+}
+
 impl Frame {
     pub fn stamp(&self, encoder: &mut wgpu::CommandEncoder, index: u32) {
         encoder.write_timestamp(&self.queries, index);

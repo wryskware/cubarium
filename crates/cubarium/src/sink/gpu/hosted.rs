@@ -867,9 +867,10 @@ pub struct HostedStats {
     pub displaced: u64,
     /// The picture is visible while its sky shading is still being baked or eased in.
     pub unlit: bool,
-    /// Free-camera frames drawn; their GPU ms (the core's passes and resolve), their wall
-    /// ms on the presenter (an upload-only walk frame when the world changed, the core, the
-    /// read-back), and how many carried that upload frame.
+    /// Free-camera pictures delivered, cumulative timed GPU work (core through
+    /// display resolve plus separate world feed submissions), presenter wall ms
+    /// and uploads. GPU work per picture is a window average. Feed submissions
+    /// can retire independently, including when a picture was withheld.
     pub free_frames: u64,
     pub free_gpu_ms: f64,
     pub free_wall_ms: f64,
@@ -1085,13 +1086,13 @@ impl PackLaps {
 /// sky and sun, its figures alone and its bloom. FREE-WATER: then the free water's parts: its
 /// build, its raster alone, its every-pixel shade (with the copies of the core's images) and
 /// its pass over the listed pixels (their sum is `free_water`).
-pub const PASS_NAMES: [&str; 30] = [
+pub const PASS_NAMES: [&str; 31] = [
     "fixed_upload", "fixed_world", "fixed_present", "fixed_walk", "fixed_plants", "fixed_after_walk",
     "fixed_weather", "free_primary", "free_raster", "free_shade", "free_extra", "free_water", "free_flag",
     "free_refine", "free_plants", "free_figures", "free_atmos", "free_particles", "free_bloom",
     "free_resolve", "free_particle_prep_cpu", "free_particle_upload_cpu", "fixed_sky_sun", "fixed_figures",
     "fixed_bloom", "free_water_build", "free_water_raster", "free_water_shade", "free_water_extra",
-    "free_figure_cube_sun",
+    "free_figure_cube_sun", "free_pre",
 ];
 
 /// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
@@ -2711,8 +2712,8 @@ impl Shared {
                 if meter_on() {
                     let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
                     eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_frame","wall_s":wall_s,
-                        "ms":times.as_ref().map_or(-1.0, |t| t.core() + t.resolve),"hold_ms":latency,
-                        "frame_gpu_ms":times.as_ref().map(|t| t.frame() + t.resolve),
+                        "ms":times.as_ref().map_or(-1.0, |t| t.frame()),"hold_ms":latency,
+                        "frame_gpu_ms":times.as_ref().map(|t| t.frame()),
                         // GPU-PROF: every pass in order (`STAMP_LAPS`) and the frame's span on the GPU clock.
                         "laps":times.as_ref().map(|t| t.laps.to_vec()),"span":times.as_ref().map(|t| t.span_ms),
                         "generation":meta.frame.generation,"tag":meta.tag}));
@@ -2720,8 +2721,8 @@ impl Shared {
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
-                    s.free_gpu_ms += t.core() + t.resolve;
-                    s.gpu_ms += t.core() + t.resolve;
+                    s.free_gpu_ms += t.frame();
+                    s.gpu_ms += t.frame();
                     let each = [
                         t.primary, t.raster, t.shade, t.extra, t.water, t.flag, t.refine, t.plants, t.figures,
                         t.atmos, t.particles, t.bloom, t.resolve, t.particle_prep, t.particle_upload,
@@ -2734,6 +2735,7 @@ impl Shared {
                         *acc += ms;
                     }
                     s.passes[29] += t.figure_cube_sun;
+                    s.passes[30] += t.laps[0];
                     let plants = [t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade];
                     s.shadow_map_max_ms = s.shadow_map_max_ms.max(t.sun_map_ms.iter().sum());
                     for (acc, ms) in s.plant_passes.iter_mut().zip(plants.into_iter().chain(t.sun_map_ms)) {
@@ -3162,14 +3164,18 @@ impl Shared {
                 }
                 eprintln!("RENDER_METER {meter}");
             }
-            // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
-            let feed_times = st.sink.feed_times();
-            if let Some(t) = feed_times.filter(|_| meter_on()) {
-                // GPU-PROF: the GPU world's frame on the GPU clock, beside the core's `free_frame` spans.
-                eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","span":t.span_ms,"ms":t.ms}));
-            }
+            // Feed commands precede the core's first stamp. Their timings can
+            // become readable a different number of frames later.
             if let Ok(mut s) = self.stats.lock() {
-                if let Some(t) = feed_times {
+                for t in st.sink.feed_times() {
+                    if meter_on() {
+                        let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                        eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_gpu","wall_s":wall_s,
+                            "span":t.span_ms,"ms":t.ms,"scrub_fixed_texels":t.scrub_fixed_texels}));
+                    }
+                    let total = t.ms.iter().sum::<f64>();
+                    s.free_gpu_ms += total;
+                    s.gpu_ms += total;
                     for (acc, ms) in s.feed_passes.iter_mut().zip(t.ms) {
                         *acc += ms;
                     }
@@ -6339,7 +6345,7 @@ fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3],
         for (k, v) in ["marks", "instances", "shapes_glow"].into_iter().zip(l) {
             phases.insert(k.into(), serde_json::json!(v));
         }
-        for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply"].into_iter().zip(m) {
+        for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply", "marks_vine_detail"].into_iter().zip(m) {
             phases.insert(k.into(), serde_json::json!(v));
         }
     }

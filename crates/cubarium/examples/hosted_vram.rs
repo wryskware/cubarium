@@ -896,7 +896,7 @@ fn main() -> Result<()> {
             while start.elapsed().as_secs_f64() < args.run {
                 let (_, t) = core.render(gpu,renderer,&view,look,size)?;
                 let t = t.context("GPU timestamps unavailable")?;
-                for (out,v) in sum.iter_mut().zip([t.frame()+t.resolve,t.raster,t.shade,t.extra,t.resolve]) { *out += v; }
+                for (out,v) in sum.iter_mut().zip([t.frame(),t.raster,t.shade,t.extra,t.resolve]) { *out += v; }
                 frames += 1;
             }
             anyhow::ensure!(frames > 0, "empty timing window");

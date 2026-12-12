@@ -601,14 +601,16 @@ pub const STAMP_LAPS: [&str; STAMPS as usize - 1] = [
 ];
 
 impl CoreTimes {
-    /// The core: everything but the readback resolve.
+    /// Scene geometry and shading, including the sun map, water and life.
     pub fn core(&self) -> f64 {
         self.primary + self.water + self.flag + self.refine + self.plants + self.figures
     }
 
-    /// The core and the sky passes: the frame but the readback resolve.
+    /// All timed work from the first core command through the display resolve.
+    /// The separately submitted world feed has its own timestamps. Use the pass
+    /// totals so captures aggregating individual passes can also call this.
     pub fn frame(&self) -> f64 {
-        self.core() + self.atmos + self.particles + self.bloom
+        self.laps[0] + self.core() + self.atmos + self.particles + self.bloom + self.resolve
     }
 
     /// The passes' times from [`RenderCore::record`]'s [`STAMPS`] timestamps `t` (ticks of
@@ -4714,6 +4716,20 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn frame_includes_every_timed_interval_once() {
+        use super::{CoreTimes, STAMP_ORDER, STAMPS};
+        let mut stamps = [0; STAMPS as usize];
+        for (i, stamp) in STAMP_ORDER.into_iter().enumerate() {
+            stamps[stamp] = (i as u64 + 7).pow(2);
+        }
+        for mesh in [false, true] {
+            let t = CoreTimes::from_stamps(&stamps, 0.25, mesh, 0, 0, Default::default());
+            assert_eq!(t.frame(), t.span_ms[1] - t.span_ms[0]);
+            assert_eq!(t.frame(), t.laps.iter().sum::<f64>());
+        }
     }
 
     #[test]

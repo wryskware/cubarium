@@ -188,9 +188,9 @@ pub(super) struct FeedWorld {
     shapes_ms: f64,
     /// RF-SWITCH 4b: each frame's GPU timestamps between its stages, with the scrub's fixed
     /// count and the plant cell total in the read-back's two spare words (where the device
-    /// stamps inside encoders); a frame's stamps are read at the next frame, once.
+    /// stamps inside encoders). Each submission drains all completed readbacks.
     timing: cubarium_gpu::wgpu_backend::timing::Timing,
-    timed: bool,
+    timed: Vec<FeedTimes>,
     /// FRAME-TAILS: the last frame's CPU milliseconds outside the plant revision's steps,
     /// which this frame's revision budget makes room for ([`plant_budget`]).
     other_ms: f64,
@@ -336,7 +336,7 @@ impl FeedWorld {
             shapes_ms: 0.0,
             other_ms: 0.0,
             timing: Default::default(),
-            timed: false,
+            timed: Vec::new(),
             revisions: None,
         })
     }
@@ -730,9 +730,15 @@ impl FeedWorld {
         let planes = renderer.feed_planes();
         let lit = renderer.params().lit;
         let mut encoder = gpu.encoder("render feed");
-        // The last frame's stamps are readable from here on ([`Self::take_times`]).
-        self.timing.retire();
-        self.timed = true;
+        // There may be zero or several completed feeds between pictures.
+        // Drain on every submission, even in tools which never read the meter.
+        let period = f64::from(gpu.queue.get_timestamp_period()) * 1e-6;
+        self.timed.clear();
+        self.timed.extend(self.timing.take_completed().map(|(stamps, aux)| {
+            let ms = std::array::from_fn(|i| stamps[i + 1].saturating_sub(stamps[i]) as f64 * period);
+            let span_ms = [stamps[0] as f64 * period, stamps[FEED_STAMPS as usize - 1] as f64 * period];
+            FeedTimes { ms, span_ms, scrub_fixed_texels: aux[0], plant_cells: aux[1] }
+        }));
         let stamps = self.timing.begin(gpu, FEED_STAMPS);
         let mut k = 0u32;
         // The CPU clock at each GPU stamp (ms from `began`): the stages between them.
@@ -939,21 +945,9 @@ impl FeedWorld {
         Ok(out)
     }
 
-    /// RF-SWITCH 4b: **the last frame's GPU stages and counters**, once per frame recorded
-    /// (`None`: already taken, not yet read back, or the device stamps no encoders).
-    /// `period_ns`: the queue's timestamp period.
-    pub(super) fn take_times(&mut self, period_ns: f32) -> Option<FeedTimes> {
-        if !std::mem::take(&mut self.timed) {
-            return None;
-        }
-        let (stamps, aux) = self.timing.stamps_and_aux()?;
-        let mut t = FeedTimes { scrub_fixed_texels: aux[0], plant_cells: aux[1], ..FeedTimes::default() };
-        for (i, ms) in t.ms.iter_mut().enumerate() {
-            *ms = stamps.get(i + 1).zip(stamps.get(i)).map_or(0.0, |(b, a)| b.saturating_sub(*a) as f64 * f64::from(period_ns) * 1e-6);
-        }
-        let at = |i: usize| stamps.get(i).map_or(0.0, |&s| s as f64 * f64::from(period_ns) * 1e-6);
-        t.span_ms = [at(0), at(FEED_STAMPS as usize - 1)];
-        Some(t)
+    /// Timings that were ready at the start of this submission, once each.
+    pub(super) fn take_times(&mut self) -> impl Iterator<Item = FeedTimes> + '_ {
+        self.timed.drain(..)
     }
 
     /// RF-SWITCH 4b (tests): the last expansion's cells' instance slots, read back (waits).

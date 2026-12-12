@@ -983,11 +983,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.core_vines
     }
 
-    /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),
-    /// once.
-    pub(super) fn feed_times(&mut self) -> Option<feed_world::FeedTimes> {
-        let period = self.gpu.queue.get_timestamp_period();
-        self.feed_world.as_mut()?.take_times(period)
+    /// Completed GPU world submissions, each reported once.
+    pub(super) fn feed_times(&mut self) -> impl Iterator<Item = feed_world::FeedTimes> + '_ {
+        self.feed_world.iter_mut().flat_map(feed_world::FeedWorld::take_times)
     }
 
     /// RF-SWITCH 4b: whether the GPU world makes every plane the pack made (the volume, the
