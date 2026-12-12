@@ -503,6 +503,36 @@ const AHEAD_FLOOR: usize = 16;
 /// The fewest due sites a worker reads the verdicts of.
 const AHEAD_PIECE: usize = 2;
 
+/// The bank's whole seeds that could ask for an establishment verdict, once per
+/// species. A field cell may still be bare on its draw, so only stands exclude seeds.
+fn possible_seedlings<'a>(
+    config: &'a FloraConfig,
+    stands: &'a [Stand],
+    g: &'a Ground,
+    daylight: f64,
+    cols: Option<&'a crate::columns::StandColumns>,
+) -> impl Iterator<Item = Species> + 'a {
+    g.seeds.chunk_by(|a, b| a.species == b.species).filter_map(move |bins| {
+        let species = bins[0].species;
+        let sc = config.species(species);
+        let package = package_of(sc);
+        if crate::groundcover::in_field(config, species)
+            || (sc.trophic == crate::Trophic::Photo && daylight <= 0.0)
+            || !bins.iter().any(|c| seeds_in(c, package) > 0)
+        {
+            return None;
+        }
+        let place = config.face_layer(species);
+        let held = |layer| crate::columns::find(cols, config, stands, g.site, layer);
+        if place == FaceLayer::Plant && held(FaceLayer::Under).is_some()
+            || held(place).is_some_and(|i| !may_overtop(config, species, stands[i].species))
+        {
+            return None;
+        }
+        Some(species)
+    })
+}
+
 impl Ahead {
     /// The verdicts the due checks of the step's `span` ticks may ask for: each due site's
     /// banked species, but for a place held by a stand that keeps every seed out, and the
@@ -549,31 +579,8 @@ impl Ahead {
                     continue;
                 };
                 let g = &ground[gi];
-                if g.seeds.is_empty() {
-                    continue;
-                }
-                let mut counts = [0u64; Species::COUNT];
-                for c in &g.seeds {
-                    counts[c.species.index()] += seeds_in(c, package_of(config.species(c.species)));
-                }
                 let mut vis = None;
-                for species in Species::ALL {
-                    let sc = config.species(species);
-                    if counts[species.index()] == 0
-                        || crate::groundcover::in_field(config, species)
-                        || (sc.trophic == crate::Trophic::Photo && daylight <= 0.0)
-                    {
-                        continue;
-                    }
-                    let place = config.face_layer(species);
-                    if place == FaceLayer::Plant && crate::columns::find(cols, config, stands, site, FaceLayer::Under).is_some() {
-                        continue;
-                    }
-                    match crate::columns::find(cols, config, stands, site, place) {
-                        Some(si) if !config.species(stands[si].species).ground_cover => continue,
-                        Some(si) if !may_overtop(config, species, stands[si].species) => continue,
-                        _ => {}
-                    }
+                for species in possible_seedlings(config, stands, g, daylight, cols) {
                     let v = *vis.get_or_insert_with(|| {
                         sky.binary_search_by_key(&site, |&(s, _)| s)
                             .map_or_else(|_| view.sky_visibility(i64::from(site.x), site.y, site.z), |i| sky[i].1)
@@ -658,38 +665,57 @@ fn ground_read(g: &Ground) -> [u64; 3] {
 struct PendingBirths {
     born: Vec<Stand>,
     gone: Vec<usize>,
-    footprints: Vec<(Site, i64)>,
+    footprints: Vec<(Site, f64, f64)>, // site, widest foliage radius, highest foliage top
 }
 
 impl PendingBirths {
     fn push(&mut self, config: &FloraConfig, stands: &[Stand], voxel_m: f64, birth: Stand) {
-        // The canopy gate tests the distance between integer column centres
-        // against each foliage disc's radius. The disc's bounding square therefore
-        // reaches floor(radius) columns. Include the old layers at this site too:
-        // a wide cover can die or swap places with a much narrower recruit.
+        // One conservative cylinder per edit, including a cover that may die
+        // or swap places. The widest and highest layers need not be the same.
         let old = &stands[crate::on_site(stands, birth.site)];
-        let reach = old.iter().chain([&birth])
+        let (radius, top) = old.iter().chain([&birth])
             .flat_map(|s| crate::layer_iter(config, s, voxel_m))
             .filter(|layer| layer.kind.bears_foliage())
-            .map(|layer| layer.radius_v.floor() as i64)
-            .max()
-            .unwrap_or(0);
-        self.footprints.push((birth.site, reach));
+            .fold((0.0_f64, f64::NEG_INFINITY), |(r, h), layer| {
+                (r.max(layer.radius_v), h.max(layer.band_v[1]))
+            });
+        self.footprints.push((birth.site, radius, top));
         self.born.push(birth);
     }
 
     /// Publish before a later slot can see any changed face. Occupancy reads only the
     /// face itself. The only other stand read is the canopy gate, through the wrapped
     /// window of `canopy_light_with`. Sky, substrate, ageing and vines read no stands.
-    fn visible_to(&self, flora: &Flora, view: &VoxelView<'_>, due: &[usize]) -> bool {
+    fn visible_to(
+        &self, flora: &Flora, view: &VoxelView<'_>, due: &[usize], daylight: f64,
+        cols: Option<&crate::columns::StandColumns>,
+    ) -> bool {
+        let wrap = view.config.wrap().metres(1.0);
+        let column = |s: Site| (f64::from(s.x), f64::from(s.z));
         due.iter().any(|&gi| {
             let g = &flora.ground[gi];
-            let canopy = g.seeds.iter().any(|seed| {
-                let sc = flora.config.species(seed.species);
+            let mut highest = f64::NEG_INFINITY;
+            for &(site, radius, top) in &self.footprints {
+                if site == g.site {
+                    return true;
+                }
+                // Reject distant columns before computing wrapped disc distances.
+                if top > highest && columns_within(view.config, site, g.site, radius as i64)
+                    && wrap.dist2(column(site), column(g.site)) <= radius * radius
+                {
+                    highest = top;
+                }
+            }
+            if highest == f64::NEG_INFINITY {
+                return false;
+            }
+            // shade_share permits equal tops. Check each possible receiver only
+            // once, even when several pending plants reach the column.
+            possible_seedlings(&flora.config, &flora.stands, g, daylight, cols).any(|species| {
+                let sc = flora.config.species(species);
                 sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0
-            });
-            self.footprints.iter().any(|&(site, reach)| {
-                site == g.site || (canopy && columns_within(view.config, site, g.site, reach))
+                    && crate::layer_iter(&flora.config, &newborn_stand(&flora.config, g.site, species), view.config.voxel_m)
+                        .any(|l| l.kind.bears_foliage() && l.band_v[1] <= highest)
             })
         })
     }
@@ -724,7 +750,7 @@ impl PendingBirths {
             cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::removed(edits, stands, gone) });
             gone.clear();
         }
-        let sites: Vec<Site> = self.footprints.drain(..).map(|(site, _)| site).collect();
+        let sites: Vec<Site> = self.footprints.drain(..).map(|(site, ..)| site).collect();
         let at = cubarium_voxel::voxel_spot!(if born.len() == 1 { "germ.single" } else { "germ.merge" }, {
             crate::step::insert_sorted_at(config, stands, born)
         });
@@ -796,7 +822,7 @@ fn seed_bank_at_with(
     }
 
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.germinate");
-    if !pending.born.is_empty() && (flush || pending.visible_to(flora, &view, &due)) {
+    if !pending.born.is_empty() && (flush || pending.visible_to(flora, &view, &due, daylight, cols.as_deref())) {
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count(if flush { "germ.force.rain" } else { "germ.force.visible" }, 1);
         pending.publish(flora, cols.as_deref_mut());
@@ -3215,6 +3241,47 @@ mod tests {
             .view()
             .ground_at(site)
             .map_or(0.0, |g| g.seed_organic(species) / package)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn only_a_reachable_seedling_needs_a_neighbour_published() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, face, floor, knobs, land, plant};
+        let world = floor(8, 8);
+        let mut config = knobs(&world);
+        let flower = config.species_mut(FLOWER);
+        flower.ground_cover = false;
+        flower.establish_light_margin = 1.0;
+        flower.crown_radius_m = [world.config().voxel_m; 2];
+        for stage in &mut flower.profile {
+            stage.height_m_max = None;
+            for layer in &mut stage.layers {
+                layer.radius = 1.0;
+                layer.band = [0.0, 1.0];
+            }
+        }
+        let mut f = Flora::new(config);
+        let source = face(0, 0);
+        let edge = face(7, 0);
+        let diagonal = face(7, 7);
+        let higher = Site { y: edge.y + 1, ..edge };
+        let blocked = face(0, 1);
+        plant(&mut f, &world, blocked, FLOWER);
+        for site in [source, edge, diagonal, higher, blocked] {
+            land(&mut f, site, FLOWER, 1.0);
+        }
+        let mut pending = PendingBirths::default();
+        pending.push(&f.config, &f.stands, world.config().voxel_m, newborn_stand(&f.config, source, FLOWER));
+        let needs = |site, daylight| {
+            let gi = f.ground.binary_search_by_key(&site, |g| g.site).unwrap();
+            pending.visible_to(&f, &world.view(), &[gi], daylight, None)
+        };
+        assert!(needs(source, 0.0)); // Occupancy even at night.
+        assert!(needs(edge, 1.0)); // Equal tops at the disc's edge across the seam.
+        assert!(!needs(edge, 0.0));
+        assert!(!needs(diagonal, 1.0));
+        assert!(!needs(higher, 1.0));
+        assert!(!needs(blocked, 1.0));
     }
 
     #[cfg(feature = "parallel")]
