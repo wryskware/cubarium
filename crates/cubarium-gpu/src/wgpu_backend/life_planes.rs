@@ -975,25 +975,27 @@ impl LifeFeed {
         }
         columns.sort_unstable();
         columns.dedup();
-        let mut resident: Vec<(u32, u32, u32)> = if whole {
-            self.ranges.pages.keys().map(|&b| (column(b), (b / bw) % bh, b)).collect()
-        } else {
-            let mut list = Vec::new();
-            for &col in &columns {
-                for y in 0..bh {
-                    let b = col % bw + bw*(y + bh*(col/bw));
-                    if self.ranges.pages.contains_key(&b) { list.push((col, y, b)); }
-                }
-            }
-            list
-        };
-        resident.sort_unstable();
+        // The sparse path already visits pages in column then height order.
+        // Read the compact workgroup counts without searching the page tree.
         let mut jobs = Vec::new();
         let mut pages = Vec::new();
-        for &(_, _, b) in &resident {
-            let page = &self.ranges.pages[&b];
-            pages.push(b);
-            for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
+        let mut add = |b| {
+            let groups = self.ranges.page_groups(b);
+            if groups != 0 {
+                pages.push(b);
+                for k in 0..groups { jobs.push([b, k * 64]); }
+            }
+        };
+        if whole {
+            let mut resident: Vec<_> = self.ranges.pages.keys().map(|&b| (column(b), b)).collect();
+            resident.sort_unstable();
+            for (_, b) in resident { add(b); }
+        } else {
+            for &col in &columns {
+                for y in 0..bh {
+                    add(col % bw + bw * (y + bh * (col / bw)));
+                }
+            }
         }
         if columns.is_empty() { return Ok(()); }
         self.update.dirty_pages.extend(&pages);
