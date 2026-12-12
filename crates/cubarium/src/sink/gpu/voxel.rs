@@ -1771,12 +1771,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the fine pass draws no plants this view (the plant pass draws every cell), the
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
         let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
-        let mut grown = Vec::new();
         // QUAD-MERGE-2: plants not stepped this frame owe nothing (their last count is stale).
         if !plants_on && let Some(fp) = self.fine_plants.as_mut() {
             fp.stats.arriving = 0;
         }
-        if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
+        let grown = if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
         {
             // Only the encoder supplies FineDraw (the stamped tracker's slots are all
@@ -1828,18 +1827,28 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 Some(c) if species == cubarium_voxel_flora::Species::Glowcap => c.brightness(stand, clock),
                 _ => 1.0,
             };
-            grown = fp.instances(first, self.fine_exponent, self.fine_turn, now, &glow);
-            laps.plant_instances = grown.len();
-            tick(&mut laps.plant_instances_ms);
+            Some(fp.iter_instances(first, self.fine_exponent, self.fine_turn, now, glow))
         } else {
             tick(&mut laps.plant_filter_ms);
-        }
-        laps.plants_ms = laps.plant_filter_ms + laps.plant_budget_ms + laps.plant_step_ms
-            + laps.plant_puts_ms + laps.plant_instances_ms;
+            None
+        };
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
-        instances.extend(grown);
+        // Leave room for the rest of the scene before writing the stands, so appending
+        // the drone, buildings and resident cover bricks cannot move the whole forest.
+        let cover = self.cover_scene.iter_instances(head);
+        let buildings = if buildings_on && self.buildings.lib.is_some() { self.buildings.standing.len() } else { 0 };
+        let drone = usize::from(animals_on && self.drone.is_some() && self.drone_draw.is_some());
+        laps.plant_instances = grown.as_ref().map_or(0, ExactSizeIterator::len);
+        instances.reserve(laps.plant_instances + drone + buildings + cover.len());
+        if let Some(grown) = grown {
+            tick(&mut laps.instances_ms);
+            instances.extend(grown);
+            tick(&mut laps.plant_instances_ms);
+        }
+        laps.plants_ms = laps.plant_filter_ms + laps.plant_budget_ms + laps.plant_step_ms
+            + laps.plant_puts_ms + laps.plant_instances_ms;
         // DRONE-THIRD: the drone, hovering in its rest clip where the view asks, its face's rows
         // put each frame it is drawn (a few kilobytes; a whole list set again keeps them too).
         self.drone_drawn = false;
@@ -1882,7 +1891,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         tick(&mut laps.instances_ms);
         // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
-        instances.extend(self.cover_scene.iter_instances(animal_models + building_models));
+        instances.extend(cover);
         tick(&mut laps.cover_instances_ms);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {

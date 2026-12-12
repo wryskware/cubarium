@@ -1790,9 +1790,13 @@ impl FinePlants {
     /// FINE-PLANTS-4: each state's colour share is layered as its voxels are: each change's look
     /// fades in over `[light] colour_fade_s` from its start over the mix of the ones before it.
     pub fn instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: &dyn Fn(u64, Species) -> f32) -> Vec<FineInstance> {
-        let mut out = Vec::with_capacity(self.draws.len());
+        self.iter_instances(first, exponent, turn, now, glow).collect()
+    }
+
+    /// Stream the stands in draw order so the presenter can write into the scene's list.
+    pub(crate) fn iter_instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: impl Fn(u64, Species) -> f32) -> impl ExactSizeIterator<Item = FineInstance> {
         let fade = f64::from(self.timing.colour_fade_s);
-        for (&(key, id), p) in &self.draws {
+        self.draws.iter().map(move |(&(key, id), p)| {
             let mut morph = p.morph;
             for k in 1..usize::from(morph.count) {
                 let since = (now - p.starts[k]).max(0.0);
@@ -1807,13 +1811,12 @@ impl FinePlants {
             morph.haze = self.haze.get(&p.species).copied().unwrap_or(1.0);
             morph.handover = p.hand.at(now, self.timing.hand_s);
             let quarter = if turn { model::plant_quarter(id) } else { 0 };
-            out.push(FineInstance {
+            FineInstance {
                 key,
                 model: first + p.slot,
                 place: FinePlace::Grown { root: p.root, quarter, plant: Some(p.plant), exponent, top: p.top, morph },
-            });
-        }
-        out
+            }
+        })
     }
 }
 
@@ -2058,6 +2061,22 @@ mod tests {
             FinePlace::Grown { morph, .. } => (i.key & !(1 << 63), morph.newest().since),
             _ => unreachable!(),
         }).collect()
+    }
+
+    #[test]
+    fn stands_stream_in_draw_order_after_the_animals() {
+        let mut p = plants(1);
+        p.step(&[slot(9, draw(0)), slot(2, draw(0))], 0.0, &|_, _| true);
+        let mut scene = vec![FineInstance { key: 7, model: 0, place: FinePlace::Figure { id: 7, pose: None, tint: 0 } }];
+        let stands = p.iter_instances(3, 2.0, false, 0.0, |id, _| id as f32);
+        assert_eq!(stands.len(), 2);
+        scene.extend(stands);
+        assert_eq!(scene.len(), 3);
+        assert_eq!(scene[0].key, 7);
+        for (instance, id) in scene[1..].iter().zip([2_u64, 9]) {
+            let FinePlace::Grown { morph, .. } = instance.place else { unreachable!() };
+            assert_eq!((instance.key, instance.model, morph.glow), ((1 << 63) | id, 3, id as f32));
+        }
     }
 
     #[test]
