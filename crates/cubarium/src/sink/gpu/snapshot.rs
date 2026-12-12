@@ -82,7 +82,7 @@ use cubarium_gpu::voxel::BRICK;
 use cubarium_voxel::weather::WeatherView;
 use cubarium_voxel::{Config, Ledger, Material, VoxelView};
 use cubarium_voxel_fauna::{Animal, Clutch, FaunaConfig, FaunaLedger, FaunaView};
-use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, FloraView, Ground, Stand};
+use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, FloraView, Ground, Site, Stand};
 
 /// The default sweep ([`crate::voxel::PackConfig::pore_sweep`]). RB-PACK: no longer read
 /// (the pack's pore water follows the soil's journal); kept for the config's field.
@@ -502,6 +502,8 @@ pub struct SnapshotCopier {
     material_feed: MaterialFeed,
     /// STEP3-FLORA: its place in the live flora's change list ([`flora_changes`]).
     flora_track: FloraTrack,
+    /// Sorted keys of the live ground. Hints only, shared by all buffers this copier fills.
+    ground_keys: Vec<Site>,
     render_cover: cubarium_voxel_flora::RenderCover,
     /// COVER-WIRE: the cover looks' face reader, with `[render.meadow] cover_looks` on: the
     /// tufts of the species it draws are then left out of the stands.
@@ -536,6 +538,7 @@ impl SnapshotCopier {
             soil_how: 0.0,
             material_feed: MaterialFeed::new(),
             flora_track: FloraTrack::default(),
+            ground_keys: Vec::new(),
             render_cover: Default::default(),
             cover: None,
             cover_tufts: Vec::new(),
@@ -580,6 +583,7 @@ impl SnapshotCopier {
         self.soil_key = None;
         self.material_feed.reset();
         self.flora_track.reset();
+        self.ground_keys.clear();
         self.render_cover = Default::default();
         if let Some(c) = &mut self.cover {
             c.reset();
@@ -900,7 +904,7 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
-        let SnapshotCopier { tufts, material_feed, flora_track, render_cover, cover: cover_reader, cover_tufts, .. } = self;
+        let SnapshotCopier { tufts, material_feed, flora_track, ground_keys, render_cover, cover: cover_reader, cover_tufts, .. } = self;
         let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, cover: cover_faces, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
@@ -949,7 +953,7 @@ impl SnapshotCopier {
                 });
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
-                    ground_copied = copy_ground_sites(ground, flora, touched.as_ref());
+                    ground_copied = copy_ground_sites(ground, flora, touched.as_ref(), live_records.then_some(ground_keys));
                     ground_ms = ms(t);
                 });
                 s.spawn(|_| {
@@ -991,6 +995,7 @@ impl SnapshotCopier {
                 ("#stand copies avoided by offset", stands_copied.avoided as f64),
                 ("#copied ground records", ground_copied.copied as f64),
                 ("#listed ground sites", ground_copied.listed as f64),
+                ("#ground index hits", ground_copied.hits as f64),
                 ("#ground entries", flora.ground.len() as f64),
                 ("#stand entries", flora.stands.len() as f64),
                 ("#no cursor", f64::from(u8::from(cursor_at.is_none()))),
@@ -1269,6 +1274,16 @@ struct GroundCopied {
     copied: usize,
     listed: usize,
     shifts: usize,
+    /// Live records found without searching the full-size ground entries.
+    hits: usize,
+}
+
+#[derive(Default)]
+struct GroundRun {
+    copied: usize,
+    hits: usize,
+    shifts: Vec<(usize, Option<usize>)>,
+    key_shifts: Vec<(usize, Option<Site>)>,
 }
 
 /// Listed ground sites a parallel run of [`copy_ground_sites`] copies (a work size).
@@ -1277,15 +1292,15 @@ const GROUND_RUN: usize = 1024;
 /// The first index at or after `from` whose site is not below `site`, in `s` sorted by site:
 /// a galloping search from `from`, so ascending sites cost about the log of the gap between
 /// them, not of the layer.
-fn seek_site(s: &[Ground], from: usize, site: cubarium_voxel_flora::Site) -> usize {
+fn seek_site<T>(s: &[T], from: usize, site: Site, key: impl Fn(&T) -> Site) -> usize {
     let (mut lo, mut hi, mut step) = (from, from, 1);
-    while hi < s.len() && s[hi].site < site {
+    while hi < s.len() && key(&s[hi]) < site {
         lo = hi + 1;
         hi += step;
         step *= 2;
     }
     let hi = hi.min(s.len());
-    lo + s[lo..hi].partition_point(|g| g.site < site)
+    lo + s[lo..hi].partition_point(|g| key(g) < site)
 }
 
 /// The ground as the live layer has it: the listed sites only, when the change list can say
@@ -1293,8 +1308,11 @@ fn seek_site(s: &[Ground], from: usize, site: cubarium_voxel_flora::Site) -> usi
 /// a departure removed), else the whole layer. APP-POST: the list names a site as often as it
 /// moved, in the order it moved, and each entry is read from the live layer as it stands, so
 /// one ascending pass leaves `out` as the old per-entry binary searches did.
-fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>) -> GroundCopied {
-    if let Some(t) = touched.filter(|t| !t.ground_all) {
+fn copy_ground_sites(
+    out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Option<&cubarium_voxel_flora::TouchedSince<'_>>,
+    mut index: Option<&mut Vec<Site>>,
+) -> GroundCopied {
+    if let (Some(t), Some(keys)) = (touched.filter(|t| !t.ground_all), index.as_deref_mut()) {
         let mut sites = t.ground.to_vec();
         sites.sort_unstable();
         sites.dedup();
@@ -1304,68 +1322,104 @@ fn copy_ground_sites(out: &mut Vec<Ground>, flora: FloraView<'_>, touched: Optio
         // and lists its inserts (`Some(live index)`) and removals (`None`) at their index in
         // `out` before any of them, in ascending site order. The copy is bound by memory
         // latency (cold entries of a large layer), so the runs overlap their misses.
-        let runs: Vec<&[cubarium_voxel_flora::Site]> = sites.chunks(GROUND_RUN).collect();
-        let starts: Vec<usize> = runs.iter().map(|r| seek_site(out, 0, r[0])).collect();
-        let mut parts: Vec<(usize, &mut [Ground], &[cubarium_voxel_flora::Site])> = Vec::with_capacity(runs.len());
+        let runs = sites.chunks(GROUND_RUN);
+        let mut parts = Vec::with_capacity(runs.len());
         let mut rest: &mut [Ground] = out.as_mut_slice();
-        for (k, run) in runs.iter().enumerate().rev() {
-            let (head, tail) = rest.split_at_mut(starts[k]);
-            parts.push((starts[k], tail, run));
+        for run in runs.rev() {
+            let start = seek_site(rest, 0, run[0], |g| g.site);
+            let (head, tail) = rest.split_at_mut(start);
+            parts.push((start, tail, run));
             rest = head;
         }
         parts.reverse();
         use rayon::prelude::*;
-        let done: Vec<(usize, Vec<(usize, Option<usize>)>)> = parts
+        let done: Vec<GroundRun> = parts
             .into_par_iter()
             .map(|(base, out, run)| {
-                let (mut shifts, mut copied) = (Vec::new(), 0);
-                let (mut li, mut oi) = (seek_site(live, 0, run[0]), 0);
-                for &site in run {
-                    let next = seek_site(live, li, site);
+                let mut done = GroundRun::default();
+                let (mut ki, mut li, mut oi) = (0, 0, 0);
+                for (i, &site) in run.iter().enumerate() {
+                    // Gallop over compact keys, avoiding a string of cold Ground
+                    // reads. Re-anchor on the live layer whenever a guess fails.
+                    let slot = seek_site(keys, ki, site, |&k| k);
+                    let hint = li + (slot - ki);
+                    let next = if live.get(hint).is_some_and(|g| g.site == site) {
+                        done.hits += 1;
+                        hint
+                    } else {
+                        seek_site(live, li, site, |g| g.site)
+                    };
+                    ki = slot;
                     // Between insertions and removals both cursors move the
                     // same distance. Confirm the key before using that slot.
-                    let guess = oi + (next - li);
+                    let guess = if i == 0 { 0 } else { oi + (next - li) };
                     oi = if out.get(guess).is_some_and(|g| g.site == site) {
                         guess
                     } else {
-                        seek_site(out, oi, site)
+                        seek_site(out, oi, site, |g| g.site)
                     };
                     li = next;
                     let here = li < live.len() && live[li].site == site;
                     let held = oi < out.len() && out[oi].site == site;
+                    // The keys may be newer than this buffer. Update membership
+                    // independently, even for a site that came and went since it.
+                    if (keys.get(ki) == Some(&site)) != here {
+                        done.key_shifts.push((ki, here.then_some(site)));
+                    }
                     match (held, here) {
                         (true, true) => {
                             copy_ground(&mut out[oi], &live[li]);
-                            copied += 1;
+                            done.copied += 1;
                         }
-                        (false, true) => shifts.push((base + oi, Some(li))),
-                        (true, false) => shifts.push((base + oi, None)),
+                        (false, true) => done.shifts.push((base + oi, Some(li))),
+                        (true, false) => done.shifts.push((base + oi, None)),
                         (false, false) => {}
                     }
                 }
-                (copied, shifts)
+                done
             })
             .collect();
-        let copied: usize = done.iter().map(|d| d.0).sum();
-        let shifts: Vec<(usize, Option<usize>)> = done.into_iter().flat_map(|d| d.1).collect();
+        let mut stats = GroundCopied { listed: t.ground.len(), ..Default::default() };
         // Last first: each touches only the entries at and after its own index.
-        for &(at, from) in shifts.iter().rev() {
-            match from {
-                Some(li) => out.insert(at, live[li].clone()),
-                None => {
-                    out.remove(at);
+        for run in done.into_iter().rev() {
+            stats.copied += run.copied + run.shifts.len();
+            stats.shifts += run.shifts.len();
+            stats.hits += run.hits;
+            for (at, from) in run.shifts.into_iter().rev() {
+                match from {
+                    Some(li) => out.insert(at, live[li].clone()),
+                    None => { out.remove(at); }
+                }
+            }
+            for (at, key) in run.key_shifts.into_iter().rev() {
+                match key {
+                    Some(site) => keys.insert(at, site),
+                    None => { keys.remove(at); }
                 }
             }
         }
-        return GroundCopied { copied: copied + shifts.len(), listed: t.ground.len(), shifts: shifts.len() };
+        return stats;
     }
     out.truncate(flora.ground.len());
     let kept = out.len();
-    for (g, src) in out.iter_mut().zip(flora.ground) {
-        copy_ground(g, src);
+    if let Some(keys) = index {
+        keys.clear();
+        let n = flora.ground.len();
+        if keys.capacity() < n {
+            keys.reserve_exact(n + n / 32);
+        }
+        for (g, src) in out.iter_mut().zip(flora.ground) {
+            copy_ground(g, src);
+            keys.push(src.site);
+        }
+        keys.extend(flora.ground[kept..].iter().map(|g| g.site));
+    } else {
+        for (g, src) in out.iter_mut().zip(flora.ground) {
+            copy_ground(g, src);
+        }
     }
     out.extend_from_slice(&flora.ground[kept..]);
-    GroundCopied { copied: flora.ground.len(), listed: flora.ground.len(), shifts: 0 }
+    GroundCopied { copied: flora.ground.len(), listed: flora.ground.len(), ..Default::default() }
 }
 
 /// RB-PACK-2: `*d = s.clone()` without a new seed-bank vector: every field (the pattern is
@@ -1688,6 +1742,7 @@ impl cubarium_voxel::memory::HeapBytes for SnapshotCopier {
         self.material.heap_bytes(r, &child(path, "material"));
         self.spare.heap_bytes(r, &child(path, "spare"));
         self.render_cover.heap_bytes(r, &child(path, "cover"));
+        r.vec(&child(path, "ground_keys"), &self.ground_keys);
         self.tufts.heap_bytes(r, &child(path, "tufts"));
     }
 }
