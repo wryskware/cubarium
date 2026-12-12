@@ -152,6 +152,51 @@ fn frames_under_the_same_weather_rebuild_nothing() {
     rig.no_errors();
 }
 
+/// Count only the atmosphere's groups. Two full-size colour views stand in for
+/// the temporal history pair so the test needs neither meshes nor a resolve.
+#[test]
+fn sky_groups_follow_the_bound_views() {
+    let Some(mut rig) = torus_rig() else { return };
+    rig.load(&floor());
+    let mut core = sky_core(&rig);
+    let gpu = &rig.gpu;
+    let params = rig.r.params();
+    let (_, world) = rig.r.world_inputs().unwrap();
+    let view = above().view(SIZE);
+    core.ensure_targets(gpu, SIZE, SIZE, false);
+    let t = core.targets.as_ref().unwrap();
+    core.sky.ensure_targets(gpu, t, &core.resolve_layout);
+    let mut encoder = gpu.encoder("sky bindings");
+    let mut made = |clouds: Clouds, temporal: bool, odd: bool, water: bool| {
+        let colour = &t.final_colour(odd).view;
+        let surface = &t.final_surface(water).view;
+        let inputs = core.cloud_layer.record(gpu, &mut encoder, world, &view, SIZE, [0.; 2], &clouds, 0.,
+            [0.6, 0., 0.], params.sun, [WORLD.0, WORLD.1, WORLD.2], true, colour, surface, &core.sky.sky_buffer);
+        let before = gpu.creation_counts().bind_groups;
+        core.sky.record_atmos(gpu, &mut encoder, world, &core.cam_group, &view, &core.sky_look, &clouds, 0.,
+            inputs, (colour, surface), &params, [0.; 2], temporal);
+        gpu.creation_counts().bind_groups - before
+    };
+    let cells = volumes(CloudLook::Blocky);
+    assert_eq!(made(cells, false, false, false), 1);
+    assert_eq!(made(Clouds { view: CloudView::Off, ..cells }, false, false, false), 0);
+    assert_eq!(made(cells, false, true, true), 1);
+    // Same surface, different colour. No unused plain group on the cloud path.
+    assert_eq!(made(cells, true, false, true), 1);
+    assert_eq!(made(cells, true, true, true), 0);
+    assert_eq!(made(cells, true, false, true), 0);
+    let finer = Clouds { cell: 4., ..cells };
+    assert_eq!(made(finer, true, false, true), 1, "the columns outgrew their buffer");
+    assert_eq!(made(finer, true, true, true), 1, "both colours need the new buffer");
+    assert_eq!(made(finer, true, true, false), 1, "the dry surface replaced the wet one");
+    assert_eq!(made(Clouds::SKY, true, true, false), 1);
+    assert_eq!(made(Clouds::SKY, true, false, false), 1);
+    assert_eq!(made(Clouds::SKY, true, true, false), 0);
+    assert_eq!(made(cells, true, true, false), 1, "the cells returned with new images");
+    let _ = encoder.finish();
+    rig.no_errors();
+}
+
 /// Cover 0 draws no cloud and no shadow: every volume look under a clear sky draws the
 /// painted sky's picture under it (which has no cloud either). Under cover the same looks
 /// change it: from above the clouds hide the floor, from under them their shadows darken it
