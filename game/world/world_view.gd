@@ -1802,6 +1802,8 @@ func _write_frame_log(delta: float) -> void:
 	line["step_ms"] = status.get("step_ms", 0.0)
 	line["feed_ms"] = status.get("feed_ms", 0.0)
 	line["pass_free_n"] = nfree
+	line["feed_pass_n"] = nfeed
+	line["pass_fixed_n"] = nf
 	# RF-SWITCH 4b (the render feed's bench keys): interval deltas of the list and scrub
 	# counters; the post and producer as cumulative means with counts; the latest plant cell
 	# count, RSS and VRAM. Absent from a renderer that has none.

@@ -134,6 +134,27 @@ class Step3Test(unittest.TestCase):
             driver.summary(out)
             return json.loads((out / 'summary.json').read_text())
 
+    def test_camera_and_world_submit_independently_of_display(self):
+        # Four camera pictures. Three display frames accept two of them.
+        # Two world submissions finish in an interval with no new camera picture.
+        rows = [
+            dict(t_ms=1100, tick=1, took=True, frame_ms=30, free_frames=3,
+                 pass_free_n=3, feed_pass_n=1, free_gpu_ms=31, passes={'free_primary': 10, 'feed_expand': 1}),
+            dict(t_ms=1400, tick=2, took=False, frame_ms=30, free_frames=0,
+                 pass_free_n=0, feed_pass_n=2, free_gpu_ms=10, passes={'feed_expand': 5}),
+            dict(t_ms=1800, tick=2, took=True, frame_ms=30, free_frames=1,
+                 pass_free_n=1, feed_pass_n=0, free_gpu_ms=7, passes={'free_primary': 7}),
+        ]
+        lines = [dict(event='free_frame', wall_s=100.5, ms=10), dict(event='feed_gpu', span=[1, 2], ms=[1])]
+        row = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)['windows'][0]
+        self.assertEqual(row['camera_pictures_s'], 2)
+        self.assertEqual(row['display_frames_s'], 1.5)
+        self.assertEqual(row['fresh_pictures_s'], 1)
+        self.assertAlmostEqual(row['gpu_pass_ms']['feed_expand'], 11 / 3)
+        self.assertAlmostEqual(row['gpu_pass_ms']['free_primary'], 37 / 4)
+        self.assertEqual(row['camera_frame_gpu_ms_p50'], 10)
+        self.assertEqual(row['budget']['gpu_work_ms_per_picture'], 12)
+
     def test_one_skipped_sample_is_counted_and_never_drawn(self):
         # Samples 1, 2, 3 are published; the presenter applies 1, then 3 (it skipped 2), and
         # draws 1 twice and 3 twice; the mover's position changes on every draw but the first.

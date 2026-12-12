@@ -42,8 +42,11 @@ def read_log(path):
             except json.JSONDecodeError:
                 torn += 1
                 continue
-            events.append(e)
-            wall = e.get('wall_s', wall)
+            # Some logs include raw GPU spans without a host clock. They
+            # cannot be assigned to a window or date a subsequent plant event.
+            if e.get('wall_s') is not None:
+                events.append(e)
+                wall = e['wall_s']
         elif s.startswith('PLANT_GPU ') and wall is not None:
             parts = s.split()
             if len(parts) == 5:
@@ -183,14 +186,18 @@ def budget(row):
     tick = row.get('tick_ms_p50') if row.get('tick_ms_p50') is not None else row.get('step_ms')
     frame_ms = 1000 / cam if cam else None
     gpu_ms = row.get('camera_frame_gpu_ms_p50')
+    work = row.get('gpu_work_ms_per_picture')
     out = dict(budget_ms=BUDGET_MS, camera_frame_ms=frame_ms, camera_frame_gpu_ms_p50=gpu_ms,
+               gpu_work_ms_per_picture=work,
                over_budget_ms=frame_ms - BUDGET_MS if frame_ms is not None else None,
                largest_passes_ms=dict(top), sim_tick_ms=tick, sim_ticks_s=row.get('sim_ticks_s'))
     if frame_ms is None:
         out['statement'] = f"{row['name']}: no camera frames measured"
         return out
     passes_text = ', '.join(f'{k.removeprefix("free_")} {v:.1f}' for k, v in top)
-    gpu_text = f'GPU {gpu_ms:.1f} ms a frame (p50); ' if gpu_ms is not None else ''
+    gpu_text = f'camera GPU {gpu_ms:.1f} ms (p50), ' if gpu_ms is not None else ''
+    if work is not None:
+        gpu_text += f'camera and world GPU work {work:.1f} ms per picture (mean), '
     tick_text = f'; sim tick {tick:.0f} ms ({row["sim_ticks_s"]:.1f} ticks/s of 20)' if tick is not None and row.get('sim_ticks_s') is not None else ''
     out['statement'] = (f"{row['name']}: a camera frame every {frame_ms:.1f} ms ({cam:.1f}/s) against {BUDGET_MS:.1f}; "
                         f"{gpu_text}largest passes {passes_text} ms{tick_text}")
@@ -234,7 +241,8 @@ def summary(out):
             # STEP3-MEASURE: an empty window is recorded as one, every measure unknown (None),
             # never zero, and never a reason to lose the other windows.
             row = dict(head, empty=True)
-            row.update({k: None for k in ('world_pictures_s', 'camera_pictures_s', 'world_versions_s', 'sim_ticks_s')})
+            row.update({k: None for k in ('world_pictures_s', 'camera_pictures_s', 'world_versions_s', 'sim_ticks_s',
+                                          'fresh_pictures_s', 'gpu_work_ms_per_picture')})
             row.update(step3_fields(w, max(seconds, 1e-9), [], [], set()))
             row['budget'] = budget(row)
             result['windows'].append(row)
@@ -288,9 +296,14 @@ def summary(out):
         passes = sorted({k for r in data for k in (r.get('passes') or {})})
         gpu_ms = {}
         for key in passes:
-            measured = [r for r in data if (r.get('passes') or {}).get(key) is not None and r.get('pass_free_n', 0) > 0]
-            n = sum(r['pass_free_n'] for r in measured)
-            gpu_ms[key] = sum(r['passes'][key] * r['pass_free_n'] for r in measured) / n if n else None
+            count = 'feed_pass_n' if key.startswith('feed_') else 'pass_fixed_n' if key.startswith('fixed_') else 'pass_free_n'
+            measured = [r for r in data if (r.get('passes') or {}).get(key) is not None and r.get(count, 0) > 0]
+            n = sum(r[count] for r in measured)
+            gpu_ms[key] = sum(r['passes'][key] * r[count] for r in measured) / n if n else None
+        # The GPU world can submit between camera frames. Include those intervals
+        # in total work, keeping the camera-only quantiles for the frame tail.
+        samples = total('pass_free_n')
+        complete = samples and all('feed_pass_n' in r and 'free_gpu_ms' in r for r in data)
         row = dict(head,
             world_pictures_s=total('free_uploads') / seconds, camera_pictures_s=total('free_frames') / seconds,
             world_versions_s=total('adoptions') / seconds, installed_chunks=total('installed_chunks'),
@@ -310,6 +323,8 @@ def summary(out):
             rss_mib=rss[-1] if rss else None, rss_mib_max=max(rss, default=None),
             vram_mib=vram[-1] if vram else None, vram_mib_max=max(vram, default=None),
             display_frames_s=len(display) / seconds,
+            fresh_pictures_s=total('took') / seconds if all('took' in r for r in data) else None,
+            gpu_work_ms_per_picture=total('free_gpu_ms') / samples if complete else None,
             display_frame_ms_p95=quantile(display, .95), display_frame_ms_max=max(display, default=None),
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds if before else None, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),
@@ -343,6 +358,7 @@ def main():
     if not re.fullmatch(r'[1-9][0-9]{1,4}x[1-9][0-9]{1,4}', size):
         raise SystemExit(f'RENDER_BENCH_SIZE must be WxH, not {size!r}')
     env = dict(os.environ, XDG_DATA_HOME=str(out / 'data'), XDG_CACHE_HOME=str(out / 'cache'),
+               XDG_CONFIG_HOME=str(out / 'config'),
                CARGO_TARGET_DIR=str(root / 'target'), CARGO_BUILD_JOBS='4', CUBARIUM_CPUS='',
                CUBARIUM_GODOT_GPU='0', CUBARIUM_HIDDEN_SCREEN=size,
                CUBARIUM_FRAME_LOG=str(out / 'frames.jsonl'), CUBARIUM_PACK_LAPS='1',
@@ -380,7 +396,7 @@ def main():
         extra = os.environ.get('RENDER_BENCH_ARGS', '').split()
         with (out / 'game.log').open('w') as log:
             # RENDER_BENCH_TIMEOUT: a shorter bound for a hand-run proof (seconds; 600 by default).
-            subprocess.run(['timeout', '--kill-after=10', os.environ.get('RENDER_BENCH_TIMEOUT', '600'), 'scripts/run-study.py', '--slot', '0', '--',
+            subprocess.run(['timeout', os.environ.get('RENDER_BENCH_TIMEOUT', '600'), 'scripts/run-study.py', '--slot', '0', '--',
                             'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', size,
                             '--script', 'res://tests/render_meter.gd', *extra], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         summary(out)
