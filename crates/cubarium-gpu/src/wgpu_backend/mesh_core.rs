@@ -3238,7 +3238,9 @@ impl MeshCore {
             let cell = [(i/ny)%nx, i%ny, i/(ny*nx)].map(|c| (c*CHUNK) as f32);
             let lo = [cell[0] + lap[0],cell[1],cell[2] + lap[1]];
             let hi = lo.map(|v| v + CHUNK as f32);
-            if cell[1] >= top as f32 || !in_view(vp,lo,hi) || !reaches(lo,hi) { continue; }
+            // Most wrapped copies miss the cached map's receiver tiles. Reject those
+            // on the two map axes before projecting up to eight corners per chunk.
+            if cell[1] >= top as f32 || !reaches(lo,hi) || !in_view(vp,lo,hi) { continue; }
             count += u64::from(slot.quads);
             for at in (0..slot.quads).step_by(MAX_QUADS as usize) {
                 pass.draw_indexed(0..6 * (slot.quads - at).min(MAX_QUADS), (slot.base + 4 * at) as i32, 0..1);
