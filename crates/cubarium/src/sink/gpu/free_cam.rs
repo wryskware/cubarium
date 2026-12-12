@@ -339,6 +339,12 @@ pub struct FreeRig {
     /// DRONE-THIRD: the chase camera of the last framed frame, and how far along its boom it
     /// stood (voxels; the terrain pulls it in at once and lets it out eased).
     chase: Option<(CoreCamera, f32)>,
+    /// DRONE-ZOOM (Wrysk, card 20261210-xjpuf: entering the drone "changes how the scene is
+    /// rendered"): the zooms the asked and the drawn camera had on entering the drone view.
+    /// Flying, the world is drawn at the drawn one ([`Self::camera`]: the focus depth, the
+    /// view's reach and the bend's centre are the orbit camera's), while the flight keeps its
+    /// focus [`DRONE_REACH`] ahead; leaving gives both back ([`Self::set_drone`]).
+    drone_from: Option<(f32, f32)>,
 }
 
 /// DRONE-THIRD: **the chase camera's place**: [`CHASE_BACK`] voxels behind the drone along its
@@ -351,10 +357,22 @@ pub const CHASE_BACK: f32 = 16.0;
 pub const CHASE_UP: f32 = 4.0;
 pub const CHASE_TILT_DEG: f32 = 8.0;
 
-/// DRONE: how far ahead of the eye the focus is held while flying, voxels. Short, so the
-/// focus (which the bend, the haze and the torus's zoom limit are measured from) stays with
-/// the drone and never reaches past a world's limit.
+/// DRONE: how far ahead of the eye the flown focus is held, voxels. Short, so the focus the
+/// flight's limits measure from (the torus's zoom limit, the clouds' and the clearance's) stays
+/// with the drone and never reaches past a world's limit. The world is drawn at the zoom the
+/// orbit camera had on entering (DRONE-ZOOM, [`FreeRig::camera`]), so the switch changes no
+/// picture.
 pub const DRONE_REACH: f32 = 48.0;
+
+/// DRONE-ZOOM: `cam` with its eye and look kept and its focus `zoom` ahead of the eye.
+fn at_zoom(mut cam: CoreCamera, zoom: f32) -> CoreCamera {
+    if cam.zoom != zoom {
+        let (eye, f) = (cam.eye(), cam.basis().0);
+        cam.zoom = zoom;
+        cam.focus = std::array::from_fn(|i| eye[i] + f[i] * zoom);
+    }
+    cam
+}
 
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
 /// asked focus's lap); `None` when the press found no point (its ray never comes down to the
@@ -396,13 +414,16 @@ impl FreeRig {
             drone: false,
             third: false,
             chase: None,
+            drone_from: None,
         }
     }
 
     /// DRONE: fly the camera like a drone (`true`) or orbit it as ever (`false`). Turned on,
     /// each camera keeps its eye and its look and brings its focus in to [`DRONE_REACH`] ahead
-    /// of the eye (a nearer one stays), so the picture does not move. Refused (returns
-    /// `false`) while locked or orthographic.
+    /// of the eye (a nearer one stays); the world is still drawn at the zoom it had
+    /// ([`Self::camera`]), so the picture does not change. Turned off, each camera keeps its
+    /// eye and its look and takes back the zoom it had on entering, its focus that far out
+    /// along the look (DRONE-ZOOM). Refused (returns `false`) while locked or orthographic.
     pub fn set_drone(&mut self, on: bool) -> bool {
         if on && (self.lock.is_some() || !matches!(self.target.projection, Projection::Perspective { .. })) {
             return false;
@@ -416,20 +437,23 @@ impl FreeRig {
         self.ease_s = if on { DRONE_EASE_S } else { EASE_S };
         self.pivot = None;
         self.pan = None;
+        let was = self.current;
         if on {
-            let was = self.current;
+            self.drone_from = Some((self.target.zoom, self.current.zoom));
             for cam in [&mut self.target, &mut self.current] {
                 if cam.zoom > DRONE_REACH {
-                    let (eye, f) = (cam.eye(), cam.basis().0);
-                    cam.zoom = DRONE_REACH;
-                    cam.focus = std::array::from_fn(|i| eye[i] + f[i] * DRONE_REACH);
+                    *cam = at_zoom(*cam, DRONE_REACH);
                 }
             }
-            // CAM-COLLIDE: the clearance's offset still applies to the camera it was drawn on.
-            if self.drawn == Some(was) {
-                self.drawn = Some(self.current);
-            }
-        } else {
+        } else if let Some((asked, drawn)) = self.drone_from.take() {
+            self.target = at_zoom(self.target, asked);
+            self.current = at_zoom(self.current, drawn);
+        }
+        // CAM-COLLIDE: the clearance's offset still applies to the camera it was drawn on.
+        if self.drawn == Some(was) {
+            self.drawn = Some(self.current);
+        }
+        if !on {
             // Back to the orbit camera: a look above its lowest tilt comes down to it, turning
             // in place about the eye as the drone did.
             let (eye, lowest) = (self.target.eye(), self.lowest());
@@ -664,8 +688,8 @@ impl FreeRig {
         match &mut self.lock {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
-                self.drone = false;
-                self.set_third_unchecked(false);
+                // DRONE-ZOOM: leaving the drone view as V does, its zoom given back.
+                self.set_drone(false);
                 self.pivot = None;
                 self.set_perspective(false);
                 let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
@@ -1202,11 +1226,18 @@ impl FreeRig {
     }
 
     /// The camera drawn: DRONE-THIRD's chase camera while the drone is seen from behind (once
-    /// a framed frame has placed it), else the eased camera.
+    /// a framed frame has placed it), else the eased camera. Flying, its focus is the drawn
+    /// zoom the drone view was entered at ahead of its eye (DRONE-ZOOM), so the world is drawn
+    /// as the orbit camera drew it: the same focus depth (the haze, the glow's size, the clouds'
+    /// rows, the fine models' and meadow's view), the same reach and the same bend.
     pub fn camera(&self) -> CoreCamera {
-        match self.chase {
+        let cam = match self.chase {
             Some((c, _)) if self.drone && self.third => c,
             _ => self.current,
+        };
+        match self.drone_from {
+            Some((_, drawn)) if self.drone => at_zoom(cam, drawn),
+            _ => cam,
         }
     }
 }
@@ -4130,6 +4161,10 @@ mod pose_indep_tests;
 
 /// CAM-POSE: the orbit pose a save keeps, and the camera a loaded world opens at.
 #[cfg(test)]
+#[path = "free_cam_drone_zoom_tests.rs"]
+mod drone_zoom_tests;
+
+#[cfg(test)]
 mod orbit_pose_tests {
     use super::*;
     use cubarium_gpu::wgpu_backend::render_core::camera::{PITCH_MIN, ZOOM_MAX, ZOOM_MIN};
@@ -4226,13 +4261,14 @@ mod orbit_pose_tests {
     #[test]
     fn the_drone_keeps_the_orbit_pose_it_would_leave_at() {
         // Flying, the focus is held DRONE_REACH ahead of the eye; leaving keeps the eye and
-        // the look, so the pose kept is the eye's, DRONE_REACH out.
+        // the look and gives back the zoom the drone view was entered at (DRONE-ZOOM), so the
+        // pose kept is the eye's, that zoom out.
         let mut rig = FreeRig::new(CoreCamera::perspective([60.0, 10.0, 150.0], 30.0, 35.0, FOV_Y_DEG, 120.0));
         let eye = rig.target.eye();
         assert!(rig.set_drone(true));
         let kept = rig.orbit_pose().expect("the drone keeps an orbit pose");
         assert!(rig.drone, "reading the pose does not leave the drone view");
-        assert_eq!(kept.zoom, DRONE_REACH);
+        assert!((kept.zoom - 120.0).abs() < 1e-3, "the zoom entered at: {}", kept.zoom);
         assert_eq!((kept.yaw_deg, kept.pitch_deg), (30.0, 35.0));
         let back = kept.camera_in(&world(128, 64, 256, false)).expect("a focus inside the world");
         assert!(close(back.eye(), eye, 1e-3), "the same eye: {:?} vs {eye:?}", back.eye());
