@@ -138,3 +138,90 @@ fn a_moved_ground_list_after_a_spread_step_is_read_from_the_list_and_equals_a_re
     assert!(moved_by_list > 0, "fixture: a ground list re-laid at another address by a step, then read from the list");
 }
 
+
+/// Drowning the top plant removes the first row. The survivor comes up past a
+/// fungus whose footprint need not have moved, so its row must follow too.
+#[test]
+fn a_promotion_at_the_seam_repairs_every_layer_of_the_site() {
+    use cubarium_voxel::fixture;
+    use cubarium_voxel_flora::SpeciesConfig;
+    let site = Site { x: 0, y: 1, z: 0 };
+    let mut world = fixture::flat(fixture::torus(16, 10, 16), site.y);
+    world.apply(WorldCommand::SetMaterial { x: 0, y: site.y, z: 0, material: Material::Soil });
+    let v = world.config().voxel_m;
+    let mut config = FloraConfig {
+        step_every: 2, plant_slices: 2, plant_slice_tile: 0, groundcover_field: false,
+        ..FloraConfig::for_voxel_size(v)
+    };
+    for (species, height, tolerance, radius) in [
+        (Species::Springturf, 4.0, 0.25, 1.25),
+        (Species::Velvetpad, 1.0, 2.0, 0.5),
+        (Species::Glowcap, 2.0, 2.0, 0.5),
+    ] {
+        let sc = config.species_mut(species);
+        sc.wood_max = 1.0;
+        sc.alpha = 1.0;
+        sc.maintenance = 0.0;
+        sc.senescence = 0.0;
+        sc.propagule_rate = 0.0;
+        sc.cure_after_s = 0.0;
+        sc.crown_height_m = [height * v; 2];
+        sc.crown_radius_m = [radius * v; 2];
+        sc.drown_depth_m = tolerance * v;
+        sc.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.3)]);
+    }
+    let mut flora = Flora::new(config);
+    for species in [Species::Springturf, Species::Glowcap] {
+        assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species, wood: 1.0 }));
+    }
+    assert!(flora.apply(&world, FloraCommand::SeedBeneath { site, species: Species::Velvetpad, wood: 1.0 }));
+    flora.step_clocked(&mut world, 1);
+    let fauna = crate::Fauna::new(crate::FaunaConfig::default());
+    let mut grid = LiveGrid::default();
+    grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
+    assert_eq!(grid.stands.len(), 3);
+    let edge = world.config().index(-1, site.y + 4, 0);
+    assert_ne!(grid.cells[edge] & ENV_MASK, 0);
+
+    world.advance_tick();
+    world.advance_tick();
+    world.apply(WorldCommand::AddWater { x: 0, y: site.y + 1, z: 0, volume_m3: v * v * v });
+    let _step = flora.begin_planned_clocked(&world, 1).unwrap();
+    let fv = flora.view();
+    assert_eq!(fv.stands.len(), 2);
+    assert_eq!(fv.stands[0].species, Species::Velvetpad);
+    assert_eq!(fv.stands[1].place, FaceLayer::Fungus);
+    grid.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
+    assert_eq!(grid.cells[edge] & ENV_MASK, 0);
+    let mut fresh = LiveGrid::default();
+    fresh.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
+    super::patch_follow_grid_indep_tests::same_as_fresh("promoted", &grid, &fresh);
+    assert_eq!((grid.rebuilds, grid.patches, grid.touched), (1, 1, 1));
+}
+
+#[test]
+fn a_listed_replacement_is_atomic_and_refuses_changed_site_bounds() {
+    let (world, flora) = scene(9, Topology::Ring);
+    let fv = flora.view();
+    let mut grid = LiveGrid::default();
+    grid.rebuild(&world.view(), &fv, 1);
+    let original = super::sight_records(&grid);
+    let mut stands = fv.stands.to_vec();
+    let (a, b) = (stands[0].species, stands.iter().find(|s| s.species != stands[0].species).unwrap().species);
+    stands[0].species = b;
+    stands[1].site = stands[0].site;
+    let broken = FloraView { stands: &stands, ..fv };
+    assert!(grid.diff_touched(&broken, &[0]).is_none(), "the face bounds changed");
+    assert_eq!(super::sight_records(&grid), original);
+
+    stands[1].site = fv.stands[1].site;
+    let replacement = FloraView { stands: &stands, ..fv };
+    assert!(grid.diff_touched(&replacement, &[0, stands.len() as u32]).is_none());
+    assert_eq!(super::sight_records(&grid), original, "no partial commit on a later invalid index");
+    assert!(grid.diff_touched(&replacement, &[0, 0]).is_some());
+    assert_eq!(original[0].1, a);
+    assert_eq!(grid.stands[0].species, b);
+    let mut fresh = LiveGrid::default();
+    fresh.rebuild(&world.view(), &replacement, 1);
+    assert_eq!(super::sight_records(&grid), super::sight_records(&fresh));
+}
