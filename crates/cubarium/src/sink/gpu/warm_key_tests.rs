@@ -67,7 +67,7 @@ fn fed_key(cfg: &VoxelConfig) -> Key {
 fn warm_key_is_a_fed_worlds_on_a_ring_and_on_a_torus() {
     for own in [Topology::Ring, Topology::Torus] {
         let warm = params(&config(world(64, 32, 16, own)));
-        let keys: Vec<Key> = live_core_params(&warm, true).iter().map(key).collect();
+        let keys: Vec<Key> = live_core_params(&warm, true, None).iter().map(key).collect();
         assert_ne!(keys[0], keys[1], "{own:?}: one key twice");
         assert_eq!(keys[0].2, own == Topology::Torus, "{own:?}: the config's own topology first");
         for opened in [world(256, 48, 96, Topology::Ring), world(128, 40, 128, Topology::Torus), world(24, 8, 12, Topology::Ring)] {
@@ -76,9 +76,23 @@ fn warm_key_is_a_fed_worlds_on_a_ring_and_on_a_torus() {
             assert!(keys.contains(&want), "{own:?} warm-up: a fed {}x{}x{} {:?} world's key is not warmed", opened.width, opened.height, opened.depth, opened.topology);
         }
         assert!(!keys.contains(&key(&warm)), "{own:?}: the bare renderer's key (no FEED_LIFE) is warmed");
-        let unfed: Vec<Key> = live_core_params(&warm, false).iter().map(key).collect();
+        let unfed: Vec<Key> = live_core_params(&warm, false, None).iter().map(key).collect();
         assert!(unfed.iter().all(|k| !k.0[FEED_LIFE]), "{own:?}: unfed live worlds' keys carry FEED_LIFE");
         assert_eq!(unfed.iter().map(|k| k.2).collect::<Vec<_>>(), vec![own == Topology::Torus, own != Topology::Torus]);
+    }
+}
+
+#[test]
+fn warm_key_a_waiting_world_changes_only_the_order_of_the_same_two_cores() {
+    for own in [Topology::Ring, Topology::Torus] {
+        let warm = params(&config(world(64, 32, 16, own)));
+        for fed in [false, true] {
+            let [first, second] = live_core_params(&warm, fed, None).each_ref().map(key);
+            for requested in [false, true] {
+                let ordered = live_core_params(&warm, fed, Some(requested)).each_ref().map(key);
+                assert_eq!(ordered, if requested == own.wraps_z() { [first, second] } else { [second, first] });
+            }
+        }
     }
 }
 
