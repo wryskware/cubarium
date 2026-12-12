@@ -494,8 +494,8 @@ struct LevelGpu {
 
 struct ModelGpu {
     levels: Vec<LevelGpu>,
-    /// PIC-FINE: made the first time a frame's tile mask asks (`None` until then): a put
-    /// brick's bounds cost nothing until the brick is in view.
+    /// Joint and face bounds, made only when the tile mask needs them. Layered
+    /// ground cover projects its grids directly, even on the first frame.
     bounds: Option<Vec<super::vine_bounds::ModelBounds>>,
     palette: u32,
     /// COVER-WIRE: the face and palette slots it holds from `face_at` and `palette`
@@ -3092,7 +3092,6 @@ impl FinePass {
             let walk = cover::CoverWalk {
                 instances: &self.scene.instances,
                 models: &self.scene.models,
-                gpu_models: &self.models,
                 grid: &grid,
                 history: &self.history,
                 tile_seen: &tile_seen,
@@ -3622,6 +3621,15 @@ impl FinePass {
                 if sway[2] > 0.5 {
                     mask.add(super::layer_b::Need::Full);
                     needs.push(super::layer_b::Need::Full);
+                } else if layered {
+                    // The layered draw below takes the current patch, including
+                    // during a model switch or on a lap outside the tile grid.
+                    let shape = cover::project_patch(view, current);
+                    for &(_, dx, dz) in in_laps.iter() {
+                        let need = shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]);
+                        mask.add(need);
+                        needs.push(need);
+                    }
                 } else {
                     for &(m, level, _, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
                         let bounds = self.models[m].bounds.get_or_insert_with(|| model_bounds(&self.scene.models[m]));
@@ -4511,6 +4519,29 @@ mod tests {
     }
 
     #[test]
+    fn patch_tiles_follow_each_grid_and_the_shifted_base() {
+        use super::super::layer_b::Need;
+        let size = (640, 480);
+        let view = CoreCamera::orthographic([0.; 3], 0., 0., 48.).view(size);
+        let mut model = brick_model(6, 0.25);
+        model.levels[1] = model.levels[0].clone();
+        model.levels[1].size = 0.5;
+        model.levels[1].origin = [-12., 6., 0.];
+        let shape = cover::project_patch(&view, &model);
+        for dx in [0., 14.] {
+            let Need::Rect([x0, y0, x1, y1]) = shape.screen(&view, size, [dx, 0., 0.]) else {
+                panic!("a patch in the middle of the view covers a finite rectangle");
+            };
+            for p in [[dx, 0., 0.], [dx - 12., 6.5, 0.], [dx - 13., 5., 0.]] {
+                let [x, y, _] = view.project(p, size).unwrap();
+                assert!((x0 as f32..x1 as f32).contains(&x) && (y0 as f32..y1 as f32).contains(&y));
+            }
+        }
+        for level in &mut model.levels { level.faces.clear(); }
+        assert_eq!(cover::project_patch(&view, &model).screen(&view, size, [0.; 3]), Need::None);
+    }
+
+    #[test]
     fn cover_walk_keeps_lap_order_and_picks_the_nearer_copy() {
         let pos = [8., 3., 2.];
         let size = (640, 360);
@@ -4518,10 +4549,6 @@ mod tests {
         let (focal, depth_scale) = meadow_projection_of(&view, size);
         let models = [brick_model(6, 0.25)];
         let m = &models[0];
-        let gpu_models = [ModelGpu {
-            levels: level_table(m, 0), bounds: Some(m.levels.iter().map(super::super::vine_bounds::ModelBounds::fine).collect()),
-            palette: 0, face_at: 0, face_room: 0, palette_room: 0,
-        }];
         let instances = [FineInstance { key: 7, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false } }];
         let history = [(7, InstanceHistory { swap: Some(ModelSwap::new(0)), ..Default::default() })].into_iter().collect();
         let mut grid = MeadowGrid::default();
@@ -4529,7 +4556,7 @@ mod tests {
         // Visit the farther copy first. The middle copy would also be
         // visible, but its tile was omitted from this test's mask.
         let walk = cover::CoverWalk {
-            instances: &instances, models: &models, gpu_models: &gpu_models, grid: &grid, history: &history,
+            instances: &instances, models: &models, grid: &grid, history: &history,
             tile_seen: &[0b101], tiles: true, view: &view, size, lod_size: size,
             shifts: &[(0., 32.), (0., 16.), (0., 0.)], target_px: 2., eye: view.eye,
             focal, depth_scale, side: view_side(&view), needs: true, on: true, cover_far_px: 0.,
@@ -4902,7 +4929,6 @@ mod tests {
             let walk = cover::CoverWalk {
                 instances: &instances,
                 models,
-                gpu_models: &[],
                 grid: &grid,
                 history: &history,
                 tile_seen: &tile_seen,
