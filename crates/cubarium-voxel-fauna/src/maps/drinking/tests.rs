@@ -139,6 +139,132 @@ fn warming_a_bank_preserves_saved_state_before_and_after_walkers_prepare_routes(
 }
 
 #[test]
+fn stale_walkers_share_a_private_patch_with_live_water_and_per_lineage_doors() {
+    // Four chunks allow a local patch. Put the edit well inside the first one.
+    let side = crate::route_l0::CHUNK + 1;
+    let mut w = World::empty(Config { width: side, depth: side, height: 20, voxel_m: V, ..Config::default() });
+    for z in 0..side {
+        for x in 0..side {
+            material(&mut w, [x, 1, z], Material::Rock);
+        }
+    }
+    let mut c = config();
+    c.founders[Founder::Colonist.index()] = c.founders[GRAZER.index()];
+    c.maps.drink_work_per_tick = 8 * (side * side) as usize;
+    let mut f = grazer(c, &w, site(9, 9));
+    assert!(f.apply(&w, Command::IntroduceFounder {
+        x: 16, z: 9, founder: Founder::Colonist, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    // The first request sees doors as open. Its patch must still close them to grazers.
+    let founders = [Founder::Colonist, GRAZER];
+    f.maps.drinking.first = founders[0].index();
+    let mut fresh = f.clone();
+    let old = founders.map(|who| f.probe_routes(&w.view(), who));
+    w.advance_tick();
+    material(&mut w, [11, 1, 12], Material::Air);
+    material(&mut w, [12, 2, 12], Material::Door);
+    water(&mut w, [14, 2, 12], V);
+    water(&mut w, [24, 2, 12], V);
+    let view = w.view();
+    let before = f.save();
+    let patch = OnceCell::new();
+    for who in founders {
+        let bank = f.drinking_terrain(who, &view, &patch).unwrap();
+        let mut keep = Vec::new();
+        bank.shape.wadeable(&crate::passage_view(&view, who.passes_doors()), &mut keep);
+        let repaired = bank.repair_labels(&keep).expect("a small dig repairs labels locally");
+        assert_eq!(repaired.differs_from(&bank.shape.graph(&keep)), None);
+        assert_eq!(repaired.face(site(24, 12)), None, "new deep water outside the dig");
+    }
+    assert_eq!(patch.get().unwrap().as_ref().unwrap().key(), view.solid_cache_key());
+    let protected = FxHashSet::default();
+    let work = f.warm_drinking_fields(&view, &founders, &protected);
+    assert_eq!(work.builds, 2);
+    assert_eq!(work, fresh.warm_drinking_fields(&view, &founders, &protected));
+    for (who, old) in founders.into_iter().zip(old) {
+        let field = f.drinking_field(who).unwrap();
+        let expected = fresh.drinking_field(who).unwrap();
+        assert!(Arc::ptr_eq(&old, &f.pack_routes[&who.index()].graph));
+        assert!(!Arc::ptr_eq(&old, &field.graph));
+        assert!(field.graph.same_shape(expected.graph()));
+        assert_eq!(field.graph.differs_from(expected.graph()), None);
+        assert_eq!(field.graph.face(site(12, 12)).is_some(), who.passes_doors());
+        assert_eq!(field.graph.face(site(14, 12)), None);
+        assert_eq!(field.distances, expected.distances);
+        assert_eq!(field.sources, expected.sources);
+    }
+    assert_eq!(f.warm_drinking_fields(&view, &founders, &protected), DrinkWork::default());
+    assert!(f.save() == before, "private patch changed movement history");
+}
+
+#[test]
+fn an_edit_over_the_patch_limit_uses_fresh_terrain() {
+    let mut w = floor(Topology::Ring);
+    let mut f = grazer(config(), &w, site(9, 9));
+    f.probe_routes(&w.view(), GRAZER);
+    material(&mut w, [10, 2, 9], Material::Rock);
+    let patch = OnceCell::new();
+    assert!(f.drinking_terrain(GRAZER, &w.view(), &patch).is_none());
+    assert!(matches!(patch.get(), Some(None)));
+    assert_eq!(warm(&mut f, &w, &FxHashSet::default()).builds, 1);
+    let fresh = f.config.walking_graph(&w.view(), f.config.founder(GRAZER));
+    assert_eq!(f.drinking_field(GRAZER).unwrap().graph.differs_from(&fresh), None);
+}
+
+#[test]
+fn a_single_puddle_needs_five_full_checks_but_still_charges_the_entire_brick() {
+    let mut w = floor(Topology::Ring);
+    let c = config();
+    let p = c.founder(GRAZER);
+    let adult = p.adult_body();
+    let reach = Reach::new(&adult, p.wade_depth_m(&adult), c.maps.min_drink_depth_m, V);
+    let protected = FxHashSet::default();
+    let view = w.view();
+    let graph = Arc::new(c.walking_graph(&view, p));
+    let mut entry = Entry::build(graph, view.solid_cache_key(), view.free_water_key(), reach);
+    entry.advance(&view, &protected, usize::MAX, &mut DrinkWork::default());
+
+    water(&mut w, [10, 2, 10], c.maps.min_drink_depth_m * 4.0);
+    let view = w.view();
+    let (wet, _) = view.wet_solid_masks().unwrap();
+    let faces = &entry.field.bricks[&(1, 0, 1)];
+    let n = faces.len();
+    assert_eq!(n, (BRICK * BRICK) as usize);
+    assert_eq!(faces.iter().filter(|&&i| !dry_face(&view, wet, entry.field.graph.faces[i])).count(), 5);
+    entry.refresh(&view, view.free_water_key(), &mut DrinkWork::default());
+
+    // The same rows without trusted masks must take the direct path.
+    let mut direct = VoxelView::of_terrain(view.config, view.material, view.ledger);
+    direct.free = view.free;
+    for current in [view, direct] {
+        let mut run = entry.clone();
+        let mut work = DrinkWork::default();
+        run.advance(&current, &protected, n, &mut work);
+        assert_eq!((work.rechecked, work.work_items, work.repairs), (n, n, 0));
+        run.advance(&current, &protected, n + 1, &mut work);
+        assert_eq!((work.rechecked, work.work_items, work.repairs), (n, n + 1, 0));
+        run.advance(&current, &protected, usize::MAX, &mut work);
+        assert_eq!(work.repairs, 1);
+        check_bfs(&run.field, &sources(10, 10));
+    }
+}
+
+#[test]
+fn dry_check_keeps_all_three_neighbour_rows_across_mask_words() {
+    let mut w = World::empty(Config { width: 5, depth: 5, height: 140, voxel_m: V, ..Config::default() });
+    for y in [125, 126, 127, 128, 132] {
+        let face = Site { x: 2, y, z: 2 };
+        for dy in 0..=2 {
+            let cell = [3, y + dy, 2];
+            water(&mut w, cell, V / 4.0);
+            let view = w.view();
+            assert!(!dry_face(&view, view.wet_solid_masks().unwrap().0, face), "{cell:?}");
+            water(&mut w, cell, -V / 4.0);
+        }
+    }
+}
+
+#[test]
 fn pond_appears_grows_shrinks_and_vanishes_with_bounded_repairs() {
     let mut w = floor(Topology::Ring);
     let mut c = config();
@@ -312,4 +438,42 @@ fn a_sliced_build_catches_water_changed_after_its_face_was_read() {
     warm(&mut f, &w, &protected);
     warm(&mut f, &w, &protected);
     assert_eq!(f.drinking_field(GRAZER).unwrap().route(site(0, 0)), Some(DrinkRoute::Drink { cell: [0, 2, 0] }));
+}
+
+#[test]
+fn overlapping_bricks_charge_both_visits_and_keep_banks_above_and_below_water() {
+    let mut w = World::empty(Config {
+        width: 16, depth: 12, height: 140, voxel_m: V, topology: Topology::Ring, ..Config::default()
+    });
+    // Four steps in the second wet-mask word. Both water bricks cover all four faces.
+    let steps = [(2, 134), (3, 135), (4, 134), (5, 135)].map(|(z, y)| Site { x: 10, y, z });
+    for face in steps {
+        for y in 1..=face.y {
+            material(&mut w, [face.x, y, face.z], Material::Rock);
+        }
+    }
+    let mut c = config();
+    c.maps.min_drink_depth_m = V / 4.0;
+    c.maps.drink_work_per_tick = 3;
+    let mut f = grazer(c, &w, steps[1]);
+    let protected = FxHashSet::default();
+    warm(&mut f, &w, &protected);
+
+    let low = [10, 135, 2];
+    let high = [10, 136, 5];
+    water(&mut w, low, V / 4.0);
+    water(&mut w, high, V / 4.0);
+    // Four faces and an end per brick. Slice two crosses the boundary and
+    // slice three is entirely duplicates, leaving the last end still due.
+    for rechecked in [3, 1, 0] {
+        let work = f.warm_drinking_fields(&w.view(), &[GRAZER], &protected);
+        assert_eq!((work.work_items, work.rechecked, work.repairs), (3, rechecked, 0));
+        assert!(f.drinking_field_updating(GRAZER));
+    }
+    let rest = warm(&mut f, &w, &protected);
+    assert_eq!((rest.builds, rest.rechecked, rest.repairs), (0, 0, 1));
+    // The middle two steps have only a neighbour at y and y+2 respectively.
+    check_bfs(f.drinking_field(GRAZER).unwrap(), &[
+        (steps[0], low), (steps[1], low), (steps[2], high), (steps[3], high),
+    ]);
 }

@@ -1715,7 +1715,13 @@ impl RouteGraph {
 
     /// The node on `site`, if the disc stands clear there (and its water does not mask it).
     pub fn face(&self, site: Site) -> Option<usize> {
-        self.index.get(&site).filter(|&i| self.is_node(i))
+        self.terrain_face(site).filter(|&i| self.is_node(i))
+    }
+
+    /// Index into terrain-aligned facts, even on faces currently masked by water.
+    /// Walking queries use [`Self::face`] instead.
+    pub(crate) fn terrain_face(&self, site: Site) -> Option<usize> {
+        self.index.get(&site)
     }
 
     /// The walkable component of the node on `site`.

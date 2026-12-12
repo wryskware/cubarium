@@ -945,13 +945,20 @@ impl LiveGrid {
         {
             cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridColumnsRelaid, dirty.len() as u64);
             cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridStandsRelaid, near.len() as u64);
+            cubarium_voxel::profile::spot::count("grid.relay.columns", dirty.len() as u64);
+            cubarium_voxel::profile::spot::count("grid.relay.plant_columns", env_dirty as u64);
         }
-        // Re-lay the stand classes over the stand-dirty columns, then every dirty column's
-        // pools.
-        let height = c.height as usize;
-        for &col in &dirty[..env_dirty] {
-            for y in 0..height {
-                self.cells[y * plane + col] &= !(ENV_MASK | POOL_BIT);
+        // Clear each dirty cell once, one horizontal plane at a time so nearby
+        // columns share cache lines. A change only to a pile keeps the plants.
+        // The disc passes touch only ENV_MASK, so the pool bits stay clear
+        // until every dirty column gets its pools back below.
+        let (plants, piles_only) = dirty.split_at(env_dirty);
+        for layer in self.cells.chunks_exact_mut(plane) {
+            for &col in plants {
+                layer[col] &= !(ENV_MASK | POOL_BIT);
+            }
+            for &col in piles_only {
+                layer[col] &= !POOL_BIT;
             }
         }
         for foliage_pass in [true, false] {
@@ -967,7 +974,7 @@ impl LiveGrid {
         // Then the field cells whose discs may cover those columns, after every stand and in
         // field order as in the whole build, each laid over the masked columns only.
         if !fv.field.is_empty() && env_dirty > 0 {
-            let cols: Vec<(i64, u32)> = dirty[..env_dirty]
+            let cols: Vec<(i64, u32)> = plants
                 .iter()
                 .map(|&col| ((col % width as usize) as i64, (col / width as usize) as u32))
                 .collect();
@@ -1004,9 +1011,6 @@ impl LiveGrid {
             }
         }
         for &col in &dirty {
-            for y in 0..height {
-                self.cells[y * plane + col] &= !POOL_BIT;
-            }
             for &(from, to, _) in self.pools.column(col) {
                 for y in from..to {
                     let b = &mut self.cells[y as usize * plane + col];
@@ -1061,11 +1065,13 @@ impl LiveGrid {
 
     /// FAUNA-MAPS M2: [`LiveGrid::diff_in_place`] over the stands `listed` (the plant layer's
     /// change list since the grid last read it: possibly repeated, in any order) instead of
-    /// every stand. Every stand it does not list is, to the bit, the one the grid recorded, so
-    /// the boxes are the whole comparison's. `None`, nothing touched, as there.
+    /// every stand. A listed change of occupant may reorder other layers at that site.
+    /// Return `None` without committing when the list cannot explain the new order.
     fn diff_touched(&mut self, fv: &FloraView<'_>, listed: &[u32]) -> Option<Vec<(i64, i64, i64)>> {
         let n = fv.stands.len();
         if n != self.stands.len() {
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count("grid.reject.length", 1);
             return None;
         }
         let mut order: Vec<u32> = listed.to_vec();
@@ -1073,14 +1079,54 @@ impl LiveGrid {
         order.dedup();
         let mut changed = Vec::new();
         let mut buf = Vec::new();
+        let mut repaired_until = 0;
         for si in order {
             let si = si as usize;
+            if si < repaired_until {
+                continue;
+            }
             if si >= n {
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("grid.reject.index", 1);
                 return None;
             }
-            if let Some(c) = restand(fv, si, &self.stands[si], &mut buf)? {
-                changed.push(c);
+            let was = &self.stands[si];
+            if let Some(change) = restand(fv, si, was, &mut buf) {
+                if let Some(c) = change {
+                    changed.push(c);
+                }
+                continue;
             }
+            // A death splice can leave [fungus, under] where flora has already
+            // promoted the survivor to [plant, fungus]. Its fungus has the same
+            // footprint and need not be listed. Reread all layers of this site
+            // together, but only if both lists agree on its exact bounds.
+            let site = fv.stands[si].site;
+            let (mut start, mut end) = (si, si + 1);
+            while start > 0 && fv.stands[start - 1].site == site { start -= 1; }
+            while end < n && fv.stands[end].site == site { end += 1; }
+            if (start > 0 && self.stands[start - 1].key.0 == site)
+                || (end < n && self.stands[end].key.0 == site)
+                || (start..end).any(|i| self.stands[i].key.0 != site)
+            {
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("grid.reject.site", 1);
+                return None;
+            }
+            #[cfg(feature = "profile")]
+            {
+                let reason = if was.key.1 != fv.stands[si].place { "grid.repair.place" } else { "grid.repair.species" };
+                cubarium_voxel::profile::spot::count(reason, 1);
+                cubarium_voxel::profile::spot::count("grid.repair.rows", (end - start) as u64);
+            }
+            // Replace any earlier pending change on this face, once, in rank order.
+            changed.truncate(changed.partition_point(|(i, _, _)| *i < start));
+            for i in start..end {
+                let mut discs = Vec::new();
+                let laid = read_stand(fv, i, &mut buf, &mut discs);
+                changed.push((i, laid, discs));
+            }
+            repaired_until = end;
         }
         Some(self.commit_changed(changed))
     }
@@ -1089,6 +1135,12 @@ impl LiveGrid {
     /// spans, and new discs reuse vacated spans of the same length.
     fn diff_spliced(&mut self, fv: &FloraView<'_>, splices: &cubarium_voxel_flora::Splices) -> Option<Vec<(i64, i64, i64)>> {
         if self.stands.len() != splices.from_len as usize || fv.stands.len() != splices.to_len as usize {
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::spot::count(if self.stands.len() != splices.from_len as usize {
+                "grid.reject.splice_from"
+            } else {
+                "grid.reject.splice_to"
+            }, 1);
             return None;
         }
         let mut boxes = Vec::new();

@@ -232,6 +232,67 @@ fn newborn_shade_reaches_the_later_check_across_the_torus_corner() {
 }
 
 #[test]
+fn a_later_whole_seed_sees_shade_on_just_its_lower_tier_across_both_seams() {
+    let w = floor(12, 8);
+    let (source, receiver) = seam_pair(&w);
+    let tier = |band, share| crate::Layer {
+        kind: crate::LayerKind::Foliage, band, radius: 1.0, share, porosity: 0.0,
+    };
+    for (height, shaded) in [(0.49, false), (0.5, true)] {
+        let mut c = knobs(&w);
+        c.column_index = ColumnIndex::Settle;
+        c.light_extinction_k = 1e6;
+        c.productivity_scale = 1.0;
+        let tree = c.species_mut(TREE);
+        tree.crown_radius_m = [2.0 * w.config().voxel_m; 2];
+        tree.crown_height_m = [height; 2];
+        for stage in &mut tree.profile {
+            stage.height_m_max = None;
+            stage.layers = vec![tier([0.0, 1.0], 1.0)];
+        }
+        canopy_gate(&mut c);
+        let flower = c.species_mut(FLOWER);
+        flower.seed_max_age_s = 8.0 * DT;
+        flower.seed_cohorts_max = 8;
+        flower.crown_height_m = [1.0; 2];
+        for stage in &mut flower.profile {
+            stage.height_m_max = None;
+            stage.layers = vec![tier([0.0, 0.5], 0.5), tier([0.5, 1.0], 0.5)];
+        }
+        // Equal foliage in each tier. At equal lower tops only the upper half
+        // gets light, so the cover ratio drops from 1 to 2/3.
+        flower.propagule_split = [0.5, 0.5, 0.0];
+        flower.alpha = 1.0;
+        flower.maintenance = 1.0;
+        flower.assimilation = 1.0;
+        flower.senescence = 0.0;
+        flower.nutrient_half = 0.0;
+        flower.light_half = 1.0;
+        flower.establish_light_margin = 0.8;
+        let package = package_of(flower);
+        let mut f = Flora::new(c);
+        land(&mut f, receiver, FLOWER, 0.25);
+        f.tick = 1;
+        land(&mut f, receiver, FLOWER, 1.0);
+        land(&mut f, source, TREE, 1.0);
+        f.tick = 4;
+        assert_eq!(f.view().ground_at(receiver).unwrap().seeds.len(), 2);
+        assert_eq!(verdict(&f, &w, receiver, FLOWER), Establish::Yes);
+        let plain = compare(&f, &w, &Active::all(), true, true);
+        assert!(stand(&plain, source, TREE));
+        assert_eq!(stand(&plain, receiver, FLOWER), !shaded);
+        assert_eq!(plain.ledger.canopy_refused[FLOWER.index()], u64::from(shaded));
+        let v = plain.view();
+        let g = v.ground_at(receiver).unwrap();
+        assert_eq!(g.litter, 0.25 * package);
+        assert_eq!(g.seed_organic(FLOWER), if shaded { package } else { 0.0 });
+        assert!((v.organic() - v.ledger.expected_organic()).abs() < 1e-9);
+        assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9);
+        assert!((v.energy() - v.ledger.expected_energy()).abs() < 1e-9);
+    }
+}
+
+#[test]
 fn replacing_a_cover_reopens_the_shade_gate_and_feeds_a_fungus() {
     let w = floor(12, 8);
     let (source, receiver) = seam_pair(&w);

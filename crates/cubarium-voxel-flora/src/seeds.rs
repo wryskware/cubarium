@@ -440,9 +440,11 @@ pub(crate) fn seed_bank(
     } else {
         flora.shower_end.is_some_and(|t| t + span > last && t <= last)
     };
+    let mut pending = PendingBirths::default();
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut(), ahead.as_mut());
+        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut(), ahead.as_mut(), &mut pending);
     }
+    pending.publish(flora, cols);
     #[cfg(feature = "profile")]
     if let Some(a) = &ahead {
         cubarium_voxel::profile::spot::count("seedbank.ahead.read", a.verdicts.len() as u64);
@@ -454,7 +456,9 @@ pub(crate) fn seed_bank(
 /// [`seed_bank`]'s checks due on tick `tick`, and every bank's lottery on `flush`.
 #[cfg(test)]
 fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &Active) {
-    seed_bank_at_with(flora, world, tick, flush, act, None, None);
+    let mut pending = PendingBirths::default();
+    seed_bank_at_with(flora, world, tick, flush, act, None, None, &mut pending);
+    pending.publish(flora, None);
 }
 
 /// **PAR-FINISH: the seed bank's establishment verdicts, read ahead on the workers.**
@@ -498,6 +502,36 @@ pub(crate) struct Ahead {
 const AHEAD_FLOOR: usize = 16;
 /// The fewest due sites a worker reads the verdicts of.
 const AHEAD_PIECE: usize = 2;
+
+/// The bank's whole seeds that could ask for an establishment verdict, once per
+/// species. A field cell may still be bare on its draw, so only stands exclude seeds.
+fn possible_seedlings<'a>(
+    config: &'a FloraConfig,
+    stands: &'a [Stand],
+    g: &'a Ground,
+    daylight: f64,
+    cols: Option<&'a crate::columns::StandColumns>,
+) -> impl Iterator<Item = Species> + 'a {
+    g.seeds.chunk_by(|a, b| a.species == b.species).filter_map(move |bins| {
+        let species = bins[0].species;
+        let sc = config.species(species);
+        let package = package_of(sc);
+        if crate::groundcover::in_field(config, species)
+            || (sc.trophic == crate::Trophic::Photo && daylight <= 0.0)
+            || !bins.iter().any(|c| seeds_in(c, package) > 0)
+        {
+            return None;
+        }
+        let place = config.face_layer(species);
+        let held = |layer| crate::columns::find(cols, config, stands, g.site, layer);
+        if place == FaceLayer::Plant && held(FaceLayer::Under).is_some()
+            || held(place).is_some_and(|i| !may_overtop(config, species, stands[i].species))
+        {
+            return None;
+        }
+        Some(species)
+    })
+}
 
 impl Ahead {
     /// The verdicts the due checks of the step's `span` ticks may ask for: each due site's
@@ -545,31 +579,8 @@ impl Ahead {
                     continue;
                 };
                 let g = &ground[gi];
-                if g.seeds.is_empty() {
-                    continue;
-                }
-                let mut counts = [0u64; Species::COUNT];
-                for c in &g.seeds {
-                    counts[c.species.index()] += seeds_in(c, package_of(config.species(c.species)));
-                }
                 let mut vis = None;
-                for species in Species::ALL {
-                    let sc = config.species(species);
-                    if counts[species.index()] == 0
-                        || crate::groundcover::in_field(config, species)
-                        || (sc.trophic == crate::Trophic::Photo && daylight <= 0.0)
-                    {
-                        continue;
-                    }
-                    let place = config.face_layer(species);
-                    if place == FaceLayer::Plant && crate::columns::find(cols, config, stands, site, FaceLayer::Under).is_some() {
-                        continue;
-                    }
-                    match crate::columns::find(cols, config, stands, site, place) {
-                        Some(si) if !config.species(stands[si].species).ground_cover => continue,
-                        Some(si) if !may_overtop(config, species, stands[si].species) => continue,
-                        _ => {}
-                    }
+                for species in possible_seedlings(config, stands, g, daylight, cols) {
                     let v = *vis.get_or_insert_with(|| {
                         sky.binary_search_by_key(&site, |&(s, _)| s)
                             .map_or_else(|_| view.sky_visibility(i64::from(site.x), site.y, site.z), |i| sky[i].1)
@@ -647,7 +658,130 @@ fn ground_read(g: &Ground) -> [u64; 3] {
     [g.dead_wood.to_bits(), g.litter.to_bits(), g.mineral.to_bits()]
 }
 
+/// Only the physical edits of the sorted list wait. Each slot still books its draws,
+/// deaths (including fallen wood), seed payments, ids and read-ahead invalidations in order.
+/// A removed cover and its replacement always share a site, so `born` covers both edits.
+#[derive(Default)]
+struct PendingBirths {
+    born: Vec<Stand>,
+    gone: Vec<usize>,
+    footprints: Vec<(Site, f64, f64)>, // site, widest foliage radius, highest foliage top
+}
+
+impl PendingBirths {
+    fn push(&mut self, config: &FloraConfig, stands: &[Stand], voxel_m: f64, birth: Stand) {
+        // One conservative cylinder per edit, including a cover that may die
+        // or swap places. The widest and highest layers need not be the same.
+        let old = &stands[crate::on_site(stands, birth.site)];
+        let (radius, top) = old.iter().chain([&birth])
+            .flat_map(|s| crate::layer_iter(config, s, voxel_m))
+            .filter(|layer| layer.kind.bears_foliage())
+            .fold((0.0_f64, f64::NEG_INFINITY), |(r, h), layer| {
+                (r.max(layer.radius_v), h.max(layer.band_v[1]))
+            });
+        self.footprints.push((birth.site, radius, top));
+        self.born.push(birth);
+    }
+
+    /// Publish before a later slot can see any changed face. Occupancy reads only the
+    /// face itself. The only other stand read is the canopy gate, through the wrapped
+    /// window of `canopy_light_with`. Sky, substrate, ageing and vines read no stands.
+    fn visible_to(
+        &self, flora: &Flora, view: &VoxelView<'_>, due: &[usize], daylight: f64,
+        cols: Option<&crate::columns::StandColumns>,
+    ) -> bool {
+        let wrap = view.config.wrap().metres(1.0);
+        let column = |s: Site| (f64::from(s.x), f64::from(s.z));
+        due.iter().any(|&gi| {
+            let g = &flora.ground[gi];
+            let mut highest = f64::NEG_INFINITY;
+            for &(site, radius, top) in &self.footprints {
+                if site == g.site {
+                    return true;
+                }
+                // Reject distant columns before computing wrapped disc distances.
+                if top > highest && columns_within(view.config, site, g.site, radius as i64)
+                    && wrap.dist2(column(site), column(g.site)) <= radius * radius
+                {
+                    highest = top;
+                }
+            }
+            if highest == f64::NEG_INFINITY {
+                return false;
+            }
+            // shade_share permits equal tops. Check each possible receiver only
+            // once, even when several pending plants reach the column.
+            possible_seedlings(&flora.config, &flora.stands, g, daylight, cols).any(|species| {
+                let sc = flora.config.species(species);
+                sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0
+                    && crate::layer_iter(&flora.config, &newborn_stand(&flora.config, g.site, species), view.config.voxel_m)
+                        .any(|l| l.kind.bears_foliage() && l.band_v[1] <= highest)
+            })
+        })
+    }
+
+    fn publish(&mut self, flora: &mut Flora, cols: Option<&mut crate::columns::StandColumns>) {
+        if self.born.is_empty() {
+            return;
+        }
+        #[cfg(feature = "profile")]
+        use cubarium_voxel::profile::spot::count;
+        #[cfg(feature = "profile")]
+        let _insert = cubarium_voxel::profile::spot::start("germ.insert");
+        let Flora { config, stands, ledger, spread_edits: edits, .. } = flora;
+        let born = std::mem::take(&mut self.born);
+        let gone = &mut self.gone;
+        if !gone.is_empty() {
+            cubarium_voxel::voxel_spot!("germ.compact", {
+                if gone.len() == 1 {
+                    stands.remove(gone[0]);
+                } else {
+                    gone.sort_unstable();
+                    crate::step::remove_at(stands, gone);
+                }
+            });
+            #[cfg(feature = "profile")]
+            {
+                count("germ.compact.rows", (stands.len() - gone[0]) as u64);
+                if let Some(e) = edits.as_ref() {
+                    count("germ.remap.refs", e.mine.len() as u64);
+                }
+            }
+            cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::removed(edits, stands, gone) });
+            gone.clear();
+        }
+        let sites: Vec<Site> = self.footprints.drain(..).map(|(site, ..)| site).collect();
+        let at = cubarium_voxel::voxel_spot!(if born.len() == 1 { "germ.single" } else { "germ.merge" }, {
+            crate::step::insert_sorted_at(config, stands, born)
+        });
+        #[cfg(feature = "profile")]
+        {
+            // The backward merge moves each old row from the first insertion to the end once.
+            let rows = stands.len() - at.len() - at[0];
+            count(if at.len() == 1 { "germ.single.rows" } else { "germ.merge.rows" }, rows as u64);
+            count("germ.newborns", at.len() as u64);
+            if let Some(e) = edits.as_ref() {
+                count("germ.remap.refs", e.mine.len() as u64);
+            }
+        }
+        cubarium_voxel::voxel_spot!("germ.remap", { crate::spread::inserted(edits, stands, &at) });
+        // A recruit taller than its cover at birth (a short mat) holds the face at once.
+        cubarium_voxel::voxel_spot!("germ.settle", {
+            crate::step::settle_places_at(config, stands, ledger, &sites, edits)
+        });
+        if let Some(c) = cols {
+            cubarium_voxel::voxel_spot!("germ.repair", {
+                let mut xs: Vec<u32> = sites.iter().map(|s| s.x).collect();
+                c.repair(stands, &mut xs);
+                #[cfg(feature = "profile")]
+                count("germ.repair.slabs", xs.len() as u64);
+            });
+        }
+    }
+}
+
 /// [`seed_bank_at`] through the step's column index, when there is one.
+#[allow(clippy::too_many_arguments)]
 fn seed_bank_at_with(
     flora: &mut Flora,
     world: &World,
@@ -656,27 +790,13 @@ fn seed_bank_at_with(
     act: &Active,
     mut cols: Option<&mut crate::columns::StandColumns>,
     mut ahead: Option<&mut Ahead>,
+    pending: &mut PendingBirths,
 ) {
     ensure_wheel(flora);
     let view = world.view();
-
-    let Flora {
-        config,
-        stands,
-        ground,
-        ledger,
-        sky,
-        bank_wheel,
-        attempts,
-        death_log,
-        field,
-        spread_edits,
-        ..
-    } = flora;
-    let field = &*field;
-    let mut attempts = attempts.as_deref_mut();
+    let ground = &mut flora.ground;
     let world_seed = view.config.seed;
-    let period = check_period(config);
+    let period = check_period(&flora.config);
     let slot = (tick % period) as usize;
     let daylight = world.life_daylight();
 
@@ -684,7 +804,7 @@ fn seed_bank_at_with(
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
     cubarium_voxel::voxel_seq!(spots, "seedbank.due");
-    let mut due_sites = bank_wheel[slot].take_due(act);
+    let mut due_sites = flora.bank_wheel[slot].take_due(act);
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesDue, due_sites.len() as u64);
     due_sites.sort_unstable();
@@ -702,24 +822,33 @@ fn seed_bank_at_with(
     }
 
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.germinate");
-    if flush {
-        let every: Vec<usize> = flora.ground_slices
-            .members(act, ground)
+    if !pending.born.is_empty() && (flush || pending.visible_to(flora, &view, &due, daylight, cols.as_deref())) {
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count(if flush { "germ.force.rain" } else { "germ.force.visible" }, 1);
+        pending.publish(flora, cols.as_deref_mut());
+    }
+    let every;
+    let tested = if flush {
+        every = flora.ground_slices
+            .members(act, &flora.ground)
             .into_iter()
             .map(|gi| gi as usize)
-            .filter(|&gi| !ground[gi].seeds.is_empty())
-            .collect();
-        germinate(
-            config, tick, flora.tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
-        );
+            .filter(|&gi| !flora.ground[gi].seeds.is_empty())
+            .collect::<Vec<_>>();
+        &every
     } else {
-        germinate(
-            config, tick, flora.tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(), ahead.as_deref_mut(),
-        );
+        &due
+    };
+    germinate(
+        &flora.config, tick, flora.tick, world_seed, &view, &flora.stands, &mut flora.ground,
+        &mut flora.ledger, &mut flora.sky, tested, daylight, flora.attempts.as_deref_mut(),
+        &mut flora.death_log, &flora.field, pending, cols.as_deref(), ahead.as_deref_mut(),
+    );
+    if crate::step::serial_reference() {
+        pending.publish(flora, cols);
     }
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.age");
+    let Flora { config, ground, ledger, .. } = flora;
     for &gi in &due {
         let was = ground_read(&ground[gi]);
         age_bank(
@@ -797,7 +926,7 @@ fn germinate(
     birth_tick: u64,
     world_seed: u64,
     view: &VoxelView<'_>,
-    stands: &mut Vec<Stand>,
+    stands: &[Stand],
     ground: &mut Vec<Ground>,
     ledger: &mut FloraLedger,
     sky: &mut Vec<(Site, f64)>,
@@ -806,8 +935,8 @@ fn germinate(
     mut trace: Option<&mut AttemptTrace>,
     death_log: &mut Vec<DeathRecord>,
     field: &crate::GroundCover,
-    edits: &mut Option<crate::spread::StandEdits>,
-    cols: Option<&mut crate::columns::StandColumns>,
+    pending: &mut PendingBirths,
+    cols: Option<&crate::columns::StandColumns>,
     mut ahead: Option<&mut Ahead>,
 ) {
     use crate::columns::find as find_in;
@@ -827,7 +956,7 @@ fn germinate(
         // arm across checks — that is an overtopping arm; any other stand holds its place,
         // and a place that has gained such a stand clears its arm.
         // A face holding two plants (CONTEST, `FaceLayer::Under`) takes no third.
-        let ro = cols.as_deref();
+        let ro = cols;
         if place == FaceLayer::Plant && find_in(ro, config, stands, site, FaceLayer::Under).is_some() {
             *ground[gi].arm_mut(place) = None;
             continue;
@@ -986,13 +1115,11 @@ fn germinate(
         }
         }
     }
-    // The births join `stands` in one merge after the loop; each winner's place is its
-    // own (a face's plant and fungus are two places), so no two births share one. A
-    // ground cover a winner comes up through leaves `stands` first.
+    // One winner per place. A later slot that touches this face will see it settled.
     cubarium_voxel::voxel_seq_next!(gmsp, "germ.births");
-    let mut born: Vec<Stand> = Vec::with_capacity(winners.len());
-    // Column index: the faces this tick's births and overtoppings touch.
-    let mut touched: Vec<Site> = Vec::new();
+    #[cfg(feature = "profile")]
+    let before = pending.born.len();
+    pending.born.reserve(winners.len());
     for (site, species, cover, field_cover) in winners {
         let sc = config.species(species);
         let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) else {
@@ -1027,9 +1154,8 @@ fn germinate(
         if let Ok(si) = held
             && !recruit
         {
-            let cover = stands.remove(si);
-            crate::spread::removed(edits, stands, &[si]);
-            touched.push(cover.site);
+            let cover = stands[si];
+            pending.gone.push(si);
             if let Some(a) = ahead.as_deref_mut() {
                 a.stands_moved(cover.site);
                 a.ground_moved(cover.site);
@@ -1059,25 +1185,18 @@ fn germinate(
         } else if field_cover {
             ledger.recruits[species.index()] += 1;
         }
-        touched.push(b.site);
         if let Some(a) = ahead.as_deref_mut() {
             a.stands_moved(b.site);
             // The seed spent is the site's bank, which no verdict reads; noted all the same.
             a.ground_moved(b.site);
         }
-        born.push(b);
+        pending.push(config, stands, view.config.voxel_m, b);
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
-    cubarium_voxel::voxel_seq_next!(gmsp, "germ.insert");
-    let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
-    let at = crate::step::insert_sorted_at(config, stands, born);
-    crate::spread::inserted(edits, stands, &at);
-    // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    crate::step::settle_places_at(config, stands, ledger, &sites, edits);
-    if let Some(c) = cols {
-        let mut xs: Vec<u32> = touched.iter().map(|s| s.x).collect();
-        c.repair(stands, &mut xs);
+    #[cfg(feature = "profile")]
+    if before != 0 && pending.born.len() > before {
+        cubarium_voxel::profile::spot::count("germ.merge.saved", 1);
     }
 }
 
@@ -3122,6 +3241,256 @@ mod tests {
             .view()
             .ground_at(site)
             .map_or(0.0, |g| g.seed_organic(species) / package)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn only_a_reachable_seedling_needs_a_neighbour_published() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, face, floor, knobs, land, plant};
+        let world = floor(8, 8);
+        let mut config = knobs(&world);
+        let flower = config.species_mut(FLOWER);
+        flower.ground_cover = false;
+        flower.establish_light_margin = 1.0;
+        flower.crown_radius_m = [world.config().voxel_m; 2];
+        for stage in &mut flower.profile {
+            stage.height_m_max = None;
+            for layer in &mut stage.layers {
+                layer.radius = 1.0;
+                layer.band = [0.0, 1.0];
+            }
+        }
+        let mut f = Flora::new(config);
+        let source = face(0, 0);
+        let edge = face(7, 0);
+        let diagonal = face(7, 7);
+        let higher = Site { y: edge.y + 1, ..edge };
+        let blocked = face(0, 1);
+        plant(&mut f, &world, blocked, FLOWER);
+        for site in [source, edge, diagonal, higher, blocked] {
+            land(&mut f, site, FLOWER, 1.0);
+        }
+        let mut pending = PendingBirths::default();
+        pending.push(&f.config, &f.stands, world.config().voxel_m, newborn_stand(&f.config, source, FLOWER));
+        let needs = |site, daylight| {
+            let gi = f.ground.binary_search_by_key(&site, |g| g.site).unwrap();
+            pending.visible_to(&f, &world.view(), &[gi], daylight, None)
+        };
+        assert!(needs(source, 0.0)); // Occupancy even at night.
+        assert!(needs(edge, 1.0)); // Equal tops at the disc's edge across the seam.
+        assert!(!needs(edge, 0.0));
+        assert!(!needs(diagonal, 1.0));
+        assert!(!needs(higher, 1.0));
+        assert!(!needs(blocked, 1.0));
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn the_next_draw_sees_a_changed_crown_at_its_edge_and_batches_just_outside() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, TURF, face, floor, knobs, land, plant, stand};
+        let world = floor(8, 4);
+        let (source, receiver) = (face(0, 1), face(6, 1)); // Two columns across the seam.
+        let tree = Species::Umbrellafrond;
+        for (radius, edge) in [(2.0, true), (1.75, false)] {
+            let mut c = knobs(&world);
+            c.light_extinction_k = 1e6;
+            // A much wider species exists but never grows here.
+            c.species_mut(Species::Vaulttree).crown_radius_m = [2.0; 2];
+            let cover = c.species_mut(tree);
+            cover.ground_cover = true;
+            cover.falls = false;
+            cover.crown_height_m = [1.0; 2];
+            cover.crown_radius_m = [4.0 * world.config().voxel_m; 2];
+            for stage in &mut cover.profile {
+                stage.height_m_max = None;
+                for layer in &mut stage.layers {
+                    layer.radius = radius / 4.0;
+                }
+            }
+            let turf = c.species_mut(TURF);
+            turf.crown_radius_m = [0.0; 2];
+            turf.overtop_per_check = 1.0;
+            turf.overtop_covers = vec![tree];
+            let flower = c.species_mut(FLOWER);
+            flower.establish_light_margin = 1e-12;
+            flower.wilt_water = 0.0;
+            flower.full_water = 0.0;
+            for removing in [false, true] {
+                let mut f = Flora::new(c.clone());
+                if removing {
+                    plant(&mut f, &world, source, tree);
+                }
+                let winner = if removing { TURF } else { tree };
+                land(&mut f, source, winner, 1.0);
+                land(&mut f, receiver, FLOWER, 1.0);
+                // Schedule the two draws explicitly, independent of the site's phase hash.
+                f.bank_wheel = vec![Default::default(), Default::default()];
+                f.bank_wheel[1].push(source);
+                f.bank_wheel[0].push(receiver);
+                f.tick = 2;
+                let mut pending = PendingBirths::default();
+                for tick in 1..=2 {
+                    seed_bank_at_with(&mut f, &world, tick, false, &Active::all(), None, None, &mut pending);
+                }
+                // Only an edge read needs the first birth published before the second draw.
+                assert_eq!(stand(&f, source, winner), edge, "radius {radius}, removing {removing}");
+                pending.publish(&mut f, None);
+                assert!(stand(&f, source, winner));
+                assert_eq!(stand(&f, source, tree), !removing);
+                assert_eq!(stand(&f, receiver, FLOWER), removing || !edge);
+                assert_conserved(&f, "crown edge");
+            }
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn rain_end_revisits_a_shaded_corner_after_its_cover_dies_in_the_same_draw() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, FUNGUS, TURF, face, floor, knobs, land, plant, stand};
+        let world = floor(4, 5);
+        let (source, corner) = (face(0, 0), face(3, 4));
+        // Both draw on tick 1. Tick 2 has no scheduled sites to force a merge.
+        assert_eq!((check_phase(source, 2), check_phase(corner, 2)), (1, 1));
+        let mut c = knobs(&world);
+        c.light_extinction_k = 1e6;
+        let tree = Species::Umbrellafrond;
+        let cover = c.species_mut(tree);
+        cover.ground_cover = true;
+        cover.falls = false;
+        cover.crown_radius_m = [1.0; 2];
+        cover.crown_height_m = [1.0; 2];
+        let turf = c.species_mut(TURF);
+        turf.crown_radius_m = [0.0; 2];
+        turf.overtop_per_check = 1.0;
+        turf.overtop_covers = vec![tree];
+        let flower = c.species_mut(FLOWER);
+        flower.establish_light_margin = 1e-12;
+        flower.wilt_water = 0.0;
+        flower.full_water = 0.0;
+        let mut base = Flora::new(c);
+        plant(&mut base, &world, source, tree);
+        base.config.species_mut(FUNGUS).establish_substrate_min = base.stands[0].wood / 2.0;
+        land(&mut base, source, TURF, 1.0);
+        land(&mut base, corner, FLOWER, 1.0);
+        land(&mut base, corner, FUNGUS, 1.0);
+        base.tick = 2;
+        for rain_end in [false, true] {
+            let mut f = base.clone();
+            f.was_raining = rain_end;
+            crate::step::with_test_pieces(false, 1, || seed_bank(&mut f, &world, 2, &Active::all(), None, 2));
+            // The corner first sees the live tree. Only a rain-end draw sees
+            // the newly opened sky and the dead wood across both seams.
+            assert!(stand(&f, source, TURF));
+            assert_eq!(f.ledger.canopy_refused[FLOWER.index()], 1);
+            for species in [FLOWER, FUNGUS] {
+                assert_eq!(stand(&f, corner, species), rain_end);
+                assert_eq!(whole_seeds(&f, corner, species), if rain_end { 0.0 } else { 1.0 });
+            }
+            assert_conserved(&f, "rain-end draw");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn replacing_adjacent_covers_books_both_places_and_deaths_in_site_order() {
+        use crate::columns::StandColumns;
+        use crate::par_finish_bank_indep_tests::{FUNGUS, TURF, face, floor, knobs, land, plant};
+        let world = floor(4, 4);
+        let mut c = knobs(&world);
+        c.seed_check_s = DT;
+        c.species_mut(TURF).overtop_per_check = 1.0;
+        c.species_mut(TURF).overtop_covers = vec![Species::Velvetpad];
+        c.species_mut(FUNGUS).establish_substrate_min = 0.0;
+        let mut f = Flora::new(c);
+        // Reverse input order. Each place retains a second seed for the recheck.
+        for site in [face(1, 2), face(1, 1)] {
+            plant(&mut f, &world, site, Species::Velvetpad);
+            land(&mut f, site, FUNGUS, 2.0);
+            land(&mut f, site, TURF, 2.0);
+        }
+        let covers = f.stands.clone();
+        let first = f.ledger.births;
+        let mut cols = StandColumns::build(&f.stands, 4, 4).unwrap();
+        f.tick = 2;
+        seed_bank(&mut f, &world, 2, &Active::all(), Some(&mut cols), 1);
+        assert_eq!(f.death_log.len(), 2);
+        assert_eq!(f.stands.len(), 4);
+        for (i, cover) in covers.iter().enumerate() {
+            assert_eq!(f.death_log[i], DeathRecord {
+                id: cover.id, site: cover.site, species: cover.species, cause: DeathCause::Overtopped,
+            });
+            assert_eq!(f.view().ground_at(cover.site).unwrap().dead_wood, cover.wood);
+            for (j, species) in [TURF, FUNGUS].into_iter().enumerate() {
+                let k = 2 * i + j;
+                let b = &f.stands[k];
+                assert_eq!((b.site, b.species, b.id), (cover.site, species, first + k as u64));
+                assert_eq!(whole_seeds(&f, cover.site, species), 1.0);
+            }
+        }
+        assert_eq!(cols, StandColumns::build(&f.stands, 4, 4).unwrap());
+        assert_conserved(&f, "simultaneous cover replacements");
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn two_slots_share_one_merge_until_a_recheck_or_rain_and_match_immediate_edits() {
+        use crate::columns::StandColumns;
+        use crate::par_finish_bank_indep_tests::{TURF, face, floor, knobs, land, plant};
+        use crate::spread::StandEdits;
+        let world = floor(16, 8);
+        let mut c = knobs(&world);
+        let tree = Species::Umbrellafrond;
+        c.species_mut(tree).ground_cover = true;
+        c.species_mut(tree).falls = false;
+        c.species_mut(TURF).overtop_per_check = 1.0;
+        c.species_mut(TURF).overtop_covers = vec![tree];
+        // Two covers fall in reverse row order, with an untouched row between them
+        // and another after both. A second package stays to test the new occupant.
+        let at = |xs: std::ops::Range<u32>, phase| xs.flat_map(|x| (0..8).map(move |z| face(x, z)))
+            .find(|&s| check_phase(s, 2) == phase).unwrap();
+        let first = at(9..14, 1);
+        let second = at(0..6, 0);
+        let mut base = Flora::new(c);
+        for site in [second, face(7, 4), first, face(15, 4)] {
+            plant(&mut base, &world, site, tree);
+        }
+        for site in [first, second] {
+            land(&mut base, site, TURF, 2.0);
+        }
+        base.tick = 3;
+        let act = Active::all();
+        for rain in [false, true] {
+            let run = |serial| {
+                let mut f = base.clone();
+                f.trace_attempts(Some(TURF));
+                f.spread_edits = Some(StandEdits::new(&act, &f.stands));
+                let mut cols = StandColumns::build(&f.stands, 16, 8).unwrap();
+                let mut pending = PendingBirths::default();
+                crate::step::with_test_pieces(serial, 1, || {
+                    for tick in 1..=3 {
+                        seed_bank_at_with(&mut f, &world, tick, tick == 3 && rain, &act, Some(&mut cols), None, &mut pending);
+                        if tick == 2 && !serial {
+                            assert_eq!(pending.gone, [2, 0]);
+                            assert_eq!(pending.born.iter().map(|b| b.site).collect::<Vec<_>>(), [first, second]);
+                        }
+                    }
+                });
+                assert!(pending.born.is_empty());
+                assert_eq!(cols, StandColumns::build(&f.stands, 16, 8).unwrap());
+                assert_eq!(f.ledger.overtopped[tree.index()], 2);
+                assert_eq!(f.ledger.seeds_germinated[TURF.index()], 2);
+                f
+            };
+            let (plain, got) = (run(true), run(false));
+            assert!(crate::snapshot::encode(&plain) == crate::snapshot::encode(&got));
+            assert_eq!(plain.sky, got.sky);
+            assert_eq!(plain.death_log, got.death_log);
+            assert_eq!(plain.attempts.unwrap().sites, got.attempts.unwrap().sites);
+            let (a, b) = (plain.spread_edits.unwrap(), got.spread_edits.unwrap());
+            assert_eq!(a.mine, b.mine);
+            assert_eq!(a.structural, b.structural);
+            assert_eq!(a.splices, b.splices);
+        }
     }
 
     #[test]

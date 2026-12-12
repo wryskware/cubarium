@@ -382,10 +382,11 @@ pub struct PlantStep {
     sky: Vec<(Site, f64)>,
     /// The layer's drink scratch, likewise.
     scratch: DrinkScratch,
-    /// Per stand, from the reads.
+    /// Light, moisture and feed results use the same order as `stand_areas`.
+    /// Row `m` belongs to stand `mine[m]` until growth removes the dead.
     light: Vec<f64>,
     film_open: Vec<f64>,
-    /// Per stand, from the drink's close.
+    /// Per active stand, from the drink's close.
     moisture: Vec<Drink>,
     /// The ground-cover field's per-stock root reads (prep) and light (reads), and its
     /// light receivers, in field order ([`crate::groundcover`]).
@@ -1674,7 +1675,7 @@ pub(crate) fn founder_light(config: &FloraConfig, stands: &[Stand], world: &Worl
 }
 
 /// A spread step's light (PLANT-SPREAD) is read for its slice's stands only, shaded by the
-/// stands within [`shade_reach`] of the slice; every other stand's entry is 0 and unread.
+/// stands within [`shade_reach`] of the slice. Results follow the receivers in stand order.
 #[allow(clippy::too_many_arguments)]
 fn light_per_stand(
     config: &FloraConfig,
@@ -1937,19 +1938,14 @@ fn light_per_stand(
         )
         .concat()
     } else {
-        let part = for_chunks(
+        for_chunks(
             mine.len(),
             threads,
             &mut Vec::new(),
             || (),
             |r, _| r.map(|m| receive(mine[m] as usize, open[m])).collect::<Vec<f64>>(),
         )
-        .concat();
-        let mut lit = vec![0.0; stands.len()];
-        for (&si, l) in mine.iter().zip(part) {
-            lit[si as usize] = l;
-        }
-        lit
+        .concat()
     };
     // The ground-cover field's receivers ([`crate::groundcover`]): each read at its own
     // layer bands like a stand, shaded by every stand's taller layers (the individual
@@ -2833,6 +2829,11 @@ fn drink_reads(
     }
     let chunks = &chunks[..*used];
     for_bands(cell, threads, |b, band| {
+        // The vines and field seeded the band above. Only stands can add
+        // more keys, so skip both the bitmap and the sums if nobody asked.
+        if band.is_empty() && chunks.iter().all(|c| c.bands[b].is_empty()) {
+            return;
+        }
         let base = b * DRINK_BAND;
         let mut keys = [0u64; DRINK_BAND / 64];
         for v in band.iter().map(|p| p.0).chain(
@@ -2857,6 +2858,12 @@ fn drink_reads(
             }
         }
     });
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::fine() {
+        let active = cell.0.iter().filter(|band| !band.is_empty()).count();
+        cubarium_voxel::profile::spot::count("n.drink.active_bands", active as u64);
+        cubarium_voxel::profile::spot::count("n.drink.bands", cell.0.len() as u64);
+    }
     for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
         cell[v as usize][0] += share;
     }
@@ -2869,7 +2876,7 @@ fn drink_reads(
 
 /// The drink after [`drink_reads`]: withdrawn from the live world at once (the chained
 /// tick) or held as the plan (the overlapped tick), and what each voxel gave split among
-/// its demanders proportional to demand. Returns every stand's [`Drink`], in stand order.
+/// its demanders proportional to demand. Returns active stands' [`Drink`]s in stand order.
 fn drink_settle(
     flora: &mut Flora,
     target: &mut Target<'_>,
@@ -2909,7 +2916,7 @@ fn drink_settle(
 /// [`drink_book`] books it. Nothing the book writes (the vines' drink, the field's water) is
 /// read here.
 pub(crate) struct DrinkSplit {
-    /// Every stand's [`Drink`]; a spread step's other slices' at the default.
+    /// One [`Drink`] per active stand in stand order.
     out: Vec<Drink>,
     /// Each of the vines' wants' share, in the wants' order.
     vine_shares: Vec<f64>,
@@ -2928,11 +2935,10 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
         ..
     } = scratch;
     cubarium_voxel::voxel_seq!(sp, "settle.stands");
-    let n = flora.stands.len();
+    let read: usize = chunks.iter().take(*used).map(|c| c.ids.len()).sum();
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
         let cell = &*cell;
-        let read: usize = chunks.iter().take(*used).map(|c| c.ids.len()).sum();
         for_chunks(read, threads, chunks, DrinkChunk::default, |_, chunk| {
             let DrinkChunk { out, bands, .. } = chunk;
             for &(v, k, want) in bands.iter().flatten() {
@@ -2990,19 +2996,12 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
         }
     });
     cubarium_voxel::voxel_seq_next!(sp, "settle.out");
-    // Every stand's entry; a spread step's other slices' stay at the default, unread.
-    let mut out = Vec::with_capacity(n);
-    if chunks.iter().take(*used).map(|c| c.out.len()).sum::<usize>() == n {
-        for chunk in chunks.iter().take(*used) {
-            out.extend_from_slice(&chunk.out);
-        }
-    } else {
-        out.resize(n, Drink::default());
-        for chunk in chunks.iter().take(*used) {
-            for (&si, d) in chunk.ids.iter().zip(&chunk.out) {
-                out[si as usize] = *d;
-            }
-        }
+    // The chunks are consecutive runs of the active list. Keep their global
+    // stand indices in scratch for the planned withdrawal's identity check.
+    let mut out = Vec::with_capacity(read);
+    for chunk in chunks.iter().take(*used) {
+        debug_assert_eq!(chunk.ids.len(), chunk.out.len());
+        out.extend_from_slice(&chunk.out);
     }
     cubarium_voxel::voxel_seq_next!(sp, "settle.hold");
     // Under a plan, who it was made for, until the settle. The book changes no stand and no
@@ -3020,7 +3019,7 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
 
 /// **The drink's split, booked**: each vine credited its wants' shares in the wants' order,
 /// the vines' drink and the field's water set, and the scratch left for the next call (the
-/// chained tick) or the plan held for the settle (the overlapped tick). Each stand's
+/// chained tick) or the plan held for the settle (the overlapped tick). Each active stand's
 /// [`Drink`].
 fn drink_book(flora: &mut Flora, split: DrinkSplit, scratch: &mut DrinkScratch, planned: bool) -> Vec<Drink> {
     let DrinkSplit { out, vine_shares } = split;
@@ -3503,29 +3502,49 @@ impl MyceliumBox {
     }
 
     /// Every ground entry in the box, `(order, ground index)` sorted in the site list's
-    /// order, found by one search per column of `x` in the site-sorted ground instead of
-    /// one per site. Not for a box that [`MyceliumBox::may_repeat`].
-    fn ground_sorted(&self, ground: &[Ground], out: &mut Vec<(u64, usize)>) {
+    /// order. Returns the number of candidates scanned, excluding search probes.
+    /// Not for a box that [`MyceliumBox::may_repeat`].
+    fn ground_sorted(&self, ground: &[Ground], out: &mut Vec<(u64, usize)>) -> usize {
         out.clear();
-        let (z_lo, z_hi) = (i64::from(self.site.z) - self.r, i64::from(self.site.z) + self.r);
-        for dx in -self.r..=self.r {
-            let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as u32;
-            let from = ground.partition_point(|g| g.site < Site { x, y: self.y_lo, z: 0 });
-            for (gi, g) in ground.iter().enumerate().skip(from) {
-                if g.site.x != x || g.site.y > self.y_hi {
-                    break;
-                }
-                let z = i64::from(g.site.z);
-                let dz = self.wrap.dz(i64::from(self.site.z), z);
-                if if self.wrap.wrap_z { dz.abs() <= self.r } else { z >= z_lo && z <= z_hi && z < i64::from(self.wrap.depth) } {
-                    out.push((self.order(dx, g.site.y, dz), gi));
+        let mut scanned = 0;
+        let z = i64::from(self.site.z);
+        let Some(span) = self.wrap.z_interval(z - self.r, z + self.r) else { return 0 };
+        // Ground is sorted by (x, y, z). Seek to the near edge of each row and
+        // skip the rest of it after the far edge. A seam gives two such intervals.
+        for zs in span.runs() {
+            if zs.is_empty() {
+                continue;
+            }
+            for dx in -self.r..=self.r {
+                let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as u32;
+                let first = Site { x, y: self.y_lo, z: zs.start };
+                let mut gi = ground.partition_point(|g| g.site < first);
+                while let Some(g) = ground.get(gi) {
+                    let Site { x: gx, y, z: gz } = g.site;
+                    if gx != x || y > self.y_hi {
+                        break;
+                    }
+                    scanned += 1;
+                    if gz < zs.start {
+                        gi = gallop(ground, gi, Site { x, y, z: zs.start });
+                    } else if gz >= zs.end {
+                        if y == self.y_hi {
+                            break;
+                        }
+                        gi = gallop(ground, gi, Site { x, y: y + 1, z: zs.start });
+                    } else {
+                        let dz = self.wrap.dz(z, i64::from(gz));
+                        out.push((self.order(dx, y, dz), gi));
+                        gi += 1;
+                    }
                 }
             }
         }
         out.sort_unstable_by_key(|e| e.0);
+        scanned
     }
 
-    /// [`MyceliumBox::ground_sorted`] through a [`GroundIndex`]: one short column per
+    /// The same entries through a [`GroundIndex`]: one short column per
     /// `(x, z)` of the box.
     fn ground_indexed(&self, index: &GroundIndex, out: &mut Vec<(u64, usize)>) {
         out.clear();
@@ -3707,41 +3726,17 @@ pub(crate) struct FeedPlan {
 
 fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> FeedPlan {
     cubarium_voxel::voxel_seq!(fsp, "feed.index");
-    let mut out = vec![Substrate::default(); flora.stands.len()];
     // A spread step (PLANT-SPREAD) feeds its own slice's fungi.
     let mine = crate::spread::mine(act, &flora.spread_edits, &flora.stands);
+    debug_assert_eq!(drink.len(), mine.len());
+    let mut out = vec![Substrate::default(); mine.len()];
     let upkeep = Climate::of(world, flora.config.upkeep_q10).upkeep;
     let view = world.view();
-    // PLANT-SPREAD E: a slice's fungi read their boxes' columns only.
-    let index = if act.is_all() {
+    // Only a whole step builds the column index. In a slice, each hungry
+    // fungus can seek straight to its rows in the live, site-sorted ground.
+    let index = act.is_all().then(|| {
         GroundIndex::build(&flora.ground, view.config.width, view.config.depth)
-    } else {
-        let mut want: Vec<u32> = Vec::new();
-        let (w, d) = (view.config.width, view.config.depth);
-        for &si in &mine {
-            let stand = &flora.stands[si as usize];
-            let sc = flora.config.species(stand.species);
-            if sc.trophic != Trophic::Saprotroph {
-                continue;
-            }
-            let b = MyceliumBox::of(&view, stand.site, sc);
-            if b.may_repeat() {
-                // Read through the site list: its sites' columns.
-                let mut sites = Vec::new();
-                mycelium_sites_into(&view, stand.site, sc, &mut sites);
-                want.extend(sites.iter().filter(|s| s.x < w && s.z < d).map(|s| s.z * w + s.x));
-                continue;
-            }
-            for dz in -b.r..=b.r {
-                let Some(z) = b.wrap.z(i64::from(stand.site.z) + dz) else { continue };
-                for dx in -b.r..=b.r {
-                    let x = (i64::from(stand.site.x) + dx).rem_euclid(b.width) as u32;
-                    want.push(z * w + x);
-                }
-            }
-        }
-        GroundIndex::build_for(&flora.ground, w, d, want)
-    };
+    });
     cubarium_voxel::voxel_seq_next!(fsp, "feed.wants");
     // Every fungus's wants, gathered per chunk of stands in stand order: what each asks of
     // each pool of its box. A read of the ground alone, so the chunks split cleanly.
@@ -3752,7 +3747,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
             ground,
             ..
         } = &*flora;
-        let (index, view, mine) = (&index, &view, &mine[..]);
+        let (index, view, mine) = (index.as_ref(), &view, &mine[..]);
         for_chunks(
             mine.len(),
             threads,
@@ -3764,14 +3759,14 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                 let mut sites: Vec<Site> = Vec::new();
                 let mut found: Vec<(u64, usize)> = Vec::new();
                 let mut pools: Vec<(usize, Pool, f64)> = Vec::new();
-                for si in range.map(|m| mine[m] as usize) {
-                    let stand = &stands[si];
+                for m in range {
+                    let stand = &stands[mine[m] as usize];
                     let sc = config.species(stand.species);
                     if sc.trophic != Trophic::Saprotroph {
                         continue;
                     }
                     let dt = time.dt(stand.last_step_tick);
-                    let mu = drink[si].moisture;
+                    let mu = drink[m].moisture;
                     let raw = (sc.substrate_uptake_per_s * stand.wood * mu * dt).max(0.0);
                     if !(raw > 0.0) {
                         continue;
@@ -3783,9 +3778,14 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                     found.clear();
                     if b.may_repeat() {
                         mycelium_sites_into(view, stand.site, sc, &mut sites);
-                        found.extend(sites.iter().filter_map(|&s| index.get(s)).map(|gi| (0, gi)));
-                    } else {
+                        found.extend(sites.iter().filter_map(|&s| match index {
+                            Some(index) => index.get(s),
+                            None => ground.binary_search_by_key(&s, |g| g.site).ok(),
+                        }).map(|gi| (0, gi)));
+                    } else if let Some(index) = index {
                         b.ground_indexed(index, &mut found);
+                    } else {
+                        b.ground_sorted(ground, &mut found);
                     }
                     for &(_, gi) in &found {
                         for pool in [Pool::DeadWood, Pool::Litter] {
@@ -3799,7 +3799,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                     if !(total > 0.0) {
                         continue;
                     }
-                    helds.push((si, total));
+                    helds.push((m, total));
                     // A satiated decomposer cannot remove its neighbours' litter simply
                     // to respire income it has nowhere to put. This is a demand rule,
                     // using the same upkeep, construction and reserve room as growth —
@@ -3824,7 +3824,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                             wants.push(Want {
                                 gi,
                                 pool,
-                                si,
+                                rank: m,
                                 want: share,
                             });
                         }
@@ -3836,8 +3836,8 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
     };
     cubarium_voxel::voxel_seq_next!(fsp, "feed.take");
     let (parts, helds): (Vec<Vec<Want>>, Vec<Vec<(usize, f64)>>) = parts.into_iter().unzip();
-    for &(si, held) in helds.iter().flatten() {
-        out[si].held = held;
+    for &(m, held) in helds.iter().flatten() {
+        out[m].held = held;
     }
     // Filed by `(site, pool)`: a stable counting sort of wants generated in ascending
     // stand order is the sort by `(ground index, pool, stand)` — no stand asks one pool
@@ -3876,19 +3876,19 @@ fn feed_apply(flora: &mut Flora, plan: FeedPlan) -> Vec<Substrate> {
             ledger.substrate_by_pool[match pool { Pool::DeadWood => 0, Pool::Litter => 1 }] += taken.organic;
             split_shares(taken, &wants[at..end], &mut shares);
             for (w, share) in wants[at..end].iter().zip(shares.iter().copied()) {
-                let s = &mut out[w.si];
+                let s = &mut out[w.rank];
                 s.taken.organic += share.organic;
                 s.taken.mineral += share.mineral;
                 s.taken.energy += share.energy;
                 // Per pool, at that pool's own mineral and energy density.
-                s.gross += yield_of(config.species(stands[w.si].species), share);
+                let si = mine[w.rank] as usize;
+                s.gross += yield_of(config.species(stands[si].species), share);
             }
         }
         at = end;
     }
-    for &si in &mine {
-        let si = si as usize;
-        ledger.substrate_uptake[stands[si].species.index()] += out[si].taken.organic;
+    for (&si, substrate) in mine.iter().zip(&out) {
+        ledger.substrate_uptake[stands[si as usize].species.index()] += substrate.taken.organic;
     }
     out
 }
@@ -3933,7 +3933,7 @@ fn file_by_pool(parts: &[Vec<Want>], grounds: usize) -> Vec<Want> {
     let blank = Want {
         gi: 0,
         pool: Pool::DeadWood,
-        si: 0,
+        rank: 0,
         want: 0.0,
     };
     out.resize(n, blank);
@@ -3952,15 +3952,10 @@ fn file_by_pool(parts: &[Vec<Want>], grounds: usize) -> Vec<Want> {
 struct GroundIndex {
     width: usize,
     depth: usize,
-    /// Per column `z * width + x` (`width * depth + 1`), its first entry; empty for a
-    /// sparse index ([`GroundIndex::build_for`]), which keeps `cols` and `col_start`.
+    /// Per column `z * width + x` (`width * depth + 1`), its first entry.
     start: Vec<u32>,
     /// `(y, ground index)`.
     entries: Vec<(u32, u32)>,
-    /// PLANT-SPREAD E, a sparse index: the columns it holds, ascending, and each one's first
-    /// entry (one more, the end).
-    cols: Vec<u32>,
-    col_start: Vec<u32>,
 }
 
 impl GroundIndex {
@@ -3992,64 +3987,12 @@ impl GroundIndex {
             depth,
             start,
             entries,
-            cols: Vec::new(),
-            col_start: Vec::new(),
         }
-    }
-
-    /// **[`GroundIndex::build`] of the columns `want` only** (PLANT-SPREAD E: a slice's
-    /// fungi read a few columns, and the whole index cost a pass over the ground and a
-    /// world-sized table per slice): each column's entries as the whole index holds them,
-    /// found through the ground's `x` runs (the list is sorted by site, `x` first). A
-    /// column not in `want` reads as empty.
-    fn build_for(ground: &[Ground], width: u32, depth: u32, mut want: Vec<u32>) -> GroundIndex {
-        let (width, depth) = (width as usize, depth as usize);
-        want.sort_unstable();
-        want.dedup();
-        let mut xs: Vec<u32> = want.iter().map(|&c| c % width as u32).collect();
-        xs.sort_unstable();
-        xs.dedup();
-        // `(column, y, ground index)` for every wanted column's entries, in the ground's order
-        // within each column (ascending `y`, as the whole index files them).
-        let mut found: Vec<(u32, u32, u32)> = Vec::new();
-        for x in xs {
-            let lo = ground.partition_point(|g| g.site.x < x);
-            let hi = lo + ground[lo..].partition_point(|g| g.site.x <= x);
-            for (k, g) in ground[lo..hi].iter().enumerate() {
-                if (g.site.z as usize) < depth {
-                    let col = g.site.z * width as u32 + x;
-                    if want.binary_search(&col).is_ok() {
-                        found.push((col, g.site.y, (lo + k) as u32));
-                    }
-                }
-            }
-        }
-        // By column, each column's entries kept in order.
-        found.sort_by_key(|e| e.0);
-        let mut cols = Vec::new();
-        let mut col_start = Vec::new();
-        let mut entries = Vec::with_capacity(found.len());
-        for (k, &(col, y, gi)) in found.iter().enumerate() {
-            if k == 0 || found[k - 1].0 != col {
-                cols.push(col);
-                col_start.push(k as u32);
-            }
-            entries.push((y, gi));
-        }
-        col_start.push(entries.len() as u32);
-        GroundIndex { width, depth, start: Vec::new(), entries, cols, col_start }
     }
 
     /// Column `c`'s range of `entries`.
     fn range(&self, c: usize) -> std::ops::Range<usize> {
-        if self.start.is_empty() {
-            match self.cols.binary_search(&(c as u32)) {
-                Ok(k) => self.col_start[k] as usize..self.col_start[k + 1] as usize,
-                Err(_) => 0..0,
-            }
-        } else {
-            self.start[c] as usize..self.start[c + 1] as usize
-        }
+        self.start[c] as usize..self.start[c + 1] as usize
     }
 
     /// Column `(x, z)`'s entries, `(y, ground index)` ascending in `y`.
@@ -4117,7 +4060,8 @@ impl Pool {
 struct Want {
     gi: usize,
     pool: Pool,
-    si: usize,
+    /// Position in `FeedPlan::mine` and its result vector.
+    rank: usize,
     want: f64,
 }
 
@@ -4227,7 +4171,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
         spread_edits,
         ..
     } = flora;
-    if light.len() != stands.len() || moisture.len() != stands.len() {
+    let mine = crate::spread::mine(act, spread_edits, stands);
+    if light.len() != mine.len() || moisture.len() != mine.len() {
         return;
     }
     let Climate {
@@ -4239,7 +4184,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
     // A spread step (PLANT-SPREAD) reads its own slice's daughters; a parent over the edge
     // pays from its reserve as it stands.
     let mut over_edge: Vec<std::ops::Range<usize>> = Vec::new();
-    for i in crate::spread::mine(act, spread_edits, stands).into_iter().map(|i| i as usize) {
+    for (m, &si) in mine.iter().enumerate() {
+        let i = si as usize;
         let Some(tie) = stands[i].support else {
             continue;
         };
@@ -4259,8 +4205,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
             Err(_) => config.initial_mineral,
         };
         let f = monod(sc, n);
-        let mu = moisture[i].moisture * (1.0 - d.aeration_stress).clamp(0.0, 1.0);
-        let l = light[i];
+        let mu = moisture[m].moisture * (1.0 - d.aeration_stress).clamp(0.0, 1.0);
+        let l = light[m];
         let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
         // Established: past its seedling size ([`SpeciesConfig::seedling_below`]) and
         // paying its own upkeep at full daylight.
@@ -4469,10 +4415,10 @@ fn grow(
                     config,
                     &mut stands[si - stand_base],
                     &mut ground[slots[m] - base],
-                    light[si],
+                    light[m],
                     Climate { dt, ..climate },
-                    drink[si],
-                    substrate[si],
+                    drink[m],
+                    substrate[m],
                     &mut books[k],
                 );
             }
@@ -6907,6 +6853,75 @@ mod tests {
     }
 
     #[test]
+    fn mycelium_skips_distant_ground_in_long_rows() {
+        let world = World::empty(cubarium_voxel::fixture::torus(3, 5, 128));
+        let view = world.view();
+        let mut sc = FloraConfig::default().glowcap;
+        sc.rooting_radius = 1;
+        sc.substrate_reach_up_down = 1;
+        let site = Site { x: 1, y: 2, z: 64 };
+        let mut ground = Vec::new();
+        for x in 0..3 {
+            for y in 1..=3 {
+                for z in 0..128 {
+                    ground.push(Ground::new(Site { x, y, z }, 0.0));
+                }
+            }
+        }
+        // Scanning every z in these nine rows would visit all 1,152 entries.
+        let mut found = Vec::new();
+        let scanned = MyceliumBox::of(&view, site, &sc).ground_sorted(&ground, &mut found);
+        assert_eq!(found.len(), 27);
+        assert!(scanned <= 9 * 4, "{scanned} candidates for nine three-site intervals");
+    }
+
+    #[test]
+    fn mycelium_reads_live_stocks_across_seams_and_in_repeated_boxes() {
+        for (width, depth, r) in [(7, 9, 2), (5, 5, 2), (4, 4, 3)] {
+            let world = World::empty(cubarium_voxel::fixture::torus(width, 5, depth));
+            let view = world.view();
+            let mut sc = FloraConfig::default().glowcap;
+            sc.rooting_radius = r;
+            sc.substrate_reach_up_down = 1;
+            let site = Site { x: 0, y: 1, z: 0 };
+            let mut ground = Vec::new();
+            for x in 0..width {
+                for y in 0..4 {
+                    for z in 0..depth {
+                        let s = Site { x, y, z };
+                        if s != site {
+                            let mut g = Ground::new(s, 0.0);
+                            g.dead_wood = 0.1 * (1 + ground.len()) as f64;
+                            ground.push(g);
+                        }
+                    }
+                }
+            }
+            let sites = mycelium_sites(&view, site, &sc);
+            let check = |ground: &[Ground]| {
+                let want: Vec<_> = sites.iter()
+                    .filter_map(|s| ground.binary_search_by_key(s, |g| g.site).ok()).collect();
+                let b = MyceliumBox::of(&view, site, &sc);
+                if !b.may_repeat() {
+                    let mut found = Vec::new();
+                    b.ground_sorted(ground, &mut found);
+                    assert!(found.iter().map(|e| e.1).eq(want.iter().copied()));
+                }
+                let expected = want.iter().fold((0.0, 0.0), |(w, l), &i| {
+                    (w + ground[i].dead_wood, l + ground[i].litter)
+                });
+                assert_eq!(substrate_pools_in_box(&view, ground, site, &sc), expected);
+            };
+            check(&ground);
+            let gi = ground_slot(&mut ground, site);
+            ground[gi].litter = 2.0;
+            check(&ground);
+            ground[gi].litter = 0.25;
+            check(&ground);
+        }
+    }
+
+    #[test]
     fn a_share_is_proportional_and_never_zero_over_zero() {
         let accepted = 0.6;
         let (a, b) = (0.25, 0.75);
@@ -7372,9 +7387,10 @@ mod tests {
             let act = Active::slice(map.clone(), k);
             for crowns in [&flora.crowns, crate::CrownCache::none()] {
                 let part = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], &[], &[], 2, &act, &None, crowns).0;
-                for i in act.stands(&flora.stands) {
-                    let i = i as usize;
-                    assert_eq!(part[i].to_bits(), whole[i].to_bits(), "slice {k}, stand {i}");
+                let mine = act.stands(&flora.stands);
+                assert_eq!(part.len(), mine.len());
+                for (&l, &i) in part.iter().zip(&mine) {
+                    assert_eq!(l.to_bits(), whole[i as usize].to_bits(), "slice {k}, stand {i}");
                 }
             }
         }
@@ -7549,6 +7565,24 @@ mod tests {
         }
         flora.ledger.transpired_m3 += booked;
         out
+    }
+
+    #[test]
+    fn sparse_drink_keeps_vine_and_field_bands_without_stands() {
+        let world = World::empty(cubarium_voxel::Config {
+            width: 32, depth: 32, height: 40, ..Default::default()
+        });
+        let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+        let mut scratch = DrinkScratch::default();
+        // Two requests in dry cells on either side of an untouched band.
+        let vine = world.config().index(0, 1, 0);
+        let field = world.config().index(0, 32, 0);
+        scratch.vine_wants.push((vine as u32, 0, 0.25));
+        scratch.field_wants.push((field as u32, 0, 0.5));
+        drink_reads(&flora, &[], &[], &world, 2, &mut scratch, BodyTime::Fixed(DT), &Active::all());
+        assert_eq!(scratch.cell[vine], [0.25, 0.0]);
+        assert_eq!(scratch.cell[field], [0.5, 0.0]);
+        assert!(scratch.cell.0[1].is_empty());
     }
 
     #[test]
@@ -7748,6 +7782,95 @@ mod tests {
             }
         }
         (flora, world)
+    }
+
+    #[test]
+    fn sliced_drink_and_growth_keep_stand_order_across_gaps() {
+        let world = slab(16, 0.6);
+        let mut flora = Flora::new(FloraConfig::default());
+        let species = Species::Springturf;
+        let sc = flora.config.species_mut(species);
+        sc.transpiration_m_per_s = 0.001;
+        sc.rooting_radius = 0;
+        let wood = sc.wood_max;
+        for x in 0..16 {
+            let site = Site { x, y: 2, z: 0 };
+            assert!(flora.apply(&world, crate::Command::SeedOnFace { site, species, wood }));
+        }
+        flora.tick += 1;
+        let act = Active::slice(crate::spread::SliceMap::new(2, 1, world.config().wrap()), 0);
+        let mine = act.stands(&flora.stands);
+        let gap = mine.windows(2).find(|w| w[1] > w[0] + 1).expect("a gap between tiles");
+        let daughter = gap[1] as usize;
+        let parent = flora.stands[daughter - 1];
+        assert!(!act.has(parent.site));
+        flora.stands[daughter].support = Some(crate::Support {
+            parent: parent.id, parent_site: parent.site, left_s: 100.0,
+        });
+
+        // The same demands on the whole step, with zero area outside the slice.
+        let areas: Vec<_> = flora.stands.iter().map(|s| {
+            if act.has(s.site) { (s.site.x + 1) as f64 / 16.0 } else { 0.0 }
+        }).collect();
+        let split = |act: &Active, areas: &[f64], threads| {
+            let mut scratch = DrinkScratch::default();
+            drink_reads(&flora, areas, &[], &world, threads, &mut scratch, BodyTime::Fixed(DT), act);
+            drink_split(&flora, threads, &mut scratch, true).out
+        };
+        let full = split(&Active::all(), &areas, 1);
+        let active: Vec<_> = mine.iter().map(|&i| areas[i as usize]).collect();
+        let drink = with_test_pieces(false, 1, || split(&act, &active, 4));
+        assert_eq!(drink.len(), mine.len());
+        assert!(drink.iter().any(|d| d.taken_m3 > 0.0));
+        for (&i, d) in mine.iter().zip(&drink) {
+            assert_eq!(d.taken_m3, full[i as usize].taken_m3);
+        }
+
+        // A shaded daughter draws on a parent in a different slice.
+        let mut light = active;
+        light[mine.binary_search(&(daughter as u32)).unwrap()] = 0.0;
+        let climate = Climate::of(&world, flora.config.upkeep_q10);
+        support_runners(&mut flora, &light, &drink, climate, &act);
+        assert!(flora.stands[daughter - 1].reserve < parent.reserve);
+        let substrate = vec![Substrate::default(); mine.len()];
+        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, climate, &drink, &substrate, 4, &act));
+        assert_eq!(flora.stands.len(), full.len());
+        for (m, &i) in mine.iter().enumerate() {
+            let s = &flora.stands[i as usize];
+            assert_eq!((s.light, s.water_m3), (light[m], full[i as usize].taken_m3));
+        }
+    }
+
+    #[test]
+    fn sliced_feed_matches_the_full_index_for_the_same_hungry_stands() {
+        let (flora, world) = crowded_with_dead_pools(41);
+        let map = crate::spread::SliceMap::new(3, 4, world.config().wrap());
+        for k in 0..3 {
+            let act = Active::slice(map.clone(), k);
+            let drink: Vec<Drink> = flora.stands.iter().map(|s| Drink {
+                moisture: if act.has(s.site) { 0.8 } else { 0.0 },
+                ..Drink::default()
+            }).collect();
+            let mine = act.stands(&flora.stands);
+            let active: Vec<_> = mine.iter().map(|&i| drink[i as usize]).collect();
+            let full = feed_plan(&flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());
+            let slice = with_test_pieces(false, 1, || {
+                feed_plan(&flora, &world, &active, 4, BodyTime::Fixed(DT), &act)
+            });
+            assert!(!full.wants.is_empty());
+            assert_eq!(slice.mine, mine);
+            let claim = |w: &Want| (w.gi, w.pool, mine[w.rank] as usize, w.want);
+            assert!(slice.wants.iter().map(claim).eq(full.wants.iter().map(|w| (w.gi, w.pool, w.rank, w.want))));
+            let (mut a, mut b) = (flora.clone(), flora.clone());
+            let all = feed_apply(&mut a, full);
+            let got = feed_apply(&mut b, slice);
+            assert_eq!(got.len(), mine.len());
+            for (&i, result) in mine.iter().zip(got) {
+                assert_eq!(result, all[i as usize], "slice {k}, stand {i}");
+            }
+            assert_eq!(a.ledger.substrate_uptake, b.ledger.substrate_uptake);
+            assert_eq!(a.ledger.substrate_by_pool, b.ledger.substrate_by_pool);
+        }
     }
 
     /// The feed's wants gathered over threads and filed by pool are the one-thread sorted
@@ -8019,21 +8142,6 @@ mod tests {
                         flora.ground.binary_search_by_key(&site, |g| g.site).ok(),
                         "{site:?}"
                     );
-                }
-            }
-        }
-        // PLANT-SPREAD E: a sparse index holds its wanted columns as the whole one does,
-        // and every other column empty.
-        let want: Vec<u32> = (0..c.width * c.depth).filter(|col| col % 3 != 1).collect();
-        let sparse = GroundIndex::build_for(&flora.ground, c.width, c.depth, want.clone());
-        for x in 0..c.width + 1 {
-            for z in 0..c.depth + 1 {
-                let wanted = x < c.width && z < c.depth && want.contains(&(z * c.width + x));
-                let whole = if wanted { index.column(x as usize, z as usize) } else { &[][..] };
-                assert_eq!(sparse.column(x as usize, z as usize), whole, "({x}, {z})");
-                for y in 0..c.height {
-                    let site = Site { x, y, z };
-                    assert_eq!(sparse.get(site), if wanted { index.get(site) } else { None }, "{site:?}");
                 }
             }
         }

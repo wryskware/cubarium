@@ -4222,6 +4222,19 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     let reach2 = (margin_m / v) * (margin_m / v) + 1e-9;
     let lo = (i64::from(y) - k).max(0) as u32;
     let hi = (i64::from(y) + k).min(i64::from(c.height) - 1) as u32;
+    if k == 0 || lo >= c.height.saturating_sub(1) {
+        return false;
+    }
+    // Water on any candidate support starts one cell above it. Rule out a dry
+    // column with one mask read when that entire band fits in a single word.
+    // Across a word boundary or without a trusted wet set, search as usual.
+    let (first, last) = (lo + 1, (hi + 1).min(c.height - 1));
+    let wet_band = view.wet_solid_masks()
+        .filter(|_| first / 128 == last / 128)
+        .map(|(wet, _)| {
+            let mask = (u128::MAX << (first % 128)) & (u128::MAX >> (127 - last % 128));
+            (wet, (c.height as usize).div_ceil(128), (first / 128) as usize, mask)
+        });
     // Standing water can occur only on support faces. Enumerate those with the
     // terrain's column bits instead of visiting every solid and air voxel in the sphere.
     for dz in -k..=k {
@@ -4233,6 +4246,12 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
                 continue;
             }
             let xx = (x + dx).rem_euclid(i64::from(c.width));
+            if let Some((wet, words, word, mask)) = wet_band {
+                let column = zz as usize * c.width as usize + xx as usize;
+                if wet[column * words + word] & mask == 0 {
+                    continue;
+                }
+            }
             let mut from = lo;
             while let Some(yy) = view.lowest_support_in(xx, zz as u32, from, hi) {
                 let dy = i64::from(yy) - i64::from(y);

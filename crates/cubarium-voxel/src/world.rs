@@ -58,6 +58,34 @@ pub const RAY_FAN: [(f64, f64, f64, f64); 17] = [
 /// along it, `k = 1, 2, …` ([`VoxelView::sky_visibility`]).
 pub const RAY_STEP: f64 = 0.25;
 
+// A torus samples whole-cell offsets, so every face takes the same path translated
+// to its own column. Keep just the distinct cells the quarter steps land in. This
+// is geometry only: the material test is still live, including after a terrain edit.
+// Bound the shared table, using the ordinary march on taller worlds.
+const SKY_PATH_ROWS: u32 = 512;
+type SkyOffset = (i16, u16, i16);
+static SKY_PATHS: std::sync::LazyLock<[Vec<SkyOffset>; RAY_FAN.len()]> = std::sync::LazyLock::new(|| {
+    RAY_FAN.map(|(dx, dy, dz, _)| {
+        let mut path = Vec::new();
+        for k in 1u32.. {
+            let t = RAY_STEP * f64::from(k);
+            let rise = dy * t;
+            if rise >= f64::from(SKY_PATH_ROWS) {
+                break;
+            }
+            let cell = (
+                (0.5 + dx * t).floor() as i16,
+                rise.floor() as u16,
+                (0.5 + dz * t).floor() as i16,
+            );
+            if path.last() != Some(&cell) {
+                path.push(cell);
+            }
+        }
+        path
+    })
+});
+
 /// A frontend or a test changes the world only through these. Every one of them takes
 /// effect at the moment [`World::apply`] is called, paused or not, and `apply` returns
 /// the volume in cubic metres it accepted — see there for the receipt contract.
@@ -1033,12 +1061,15 @@ impl<'a> VoxelView<'a> {
     /// [`VoxelView::sky_visibility`] computed: the hemisphere of rays.
     fn sky_visibility_direct(&self, x: i64, y: u32, z: u32) -> f64 {
         let torus = self.config.topology.wraps_z();
+        let paths = (torus && self.config.height <= SKY_PATH_ROWS).then(|| &*SKY_PATHS);
         let origin = (x as f64 + 0.5, (y + 1) as f64, z as f64 + 0.5);
         let mut total = 0.0;
         let mut open = 0.0;
-        for &(dx, dy, dz, weight) in RAY_FAN.iter() {
+        for (i, &(dx, dy, dz, weight)) in RAY_FAN.iter().enumerate() {
             total += weight;
-            let escapes = if torus {
+            let escapes = if let Some(paths) = paths {
+                self.sky_path_open(x, y + 1, z, &paths[i])
+            } else if torus {
                 self.ray_escapes_torus((x, y, z), (dx, dy, dz))
             } else {
                 self.ray_escapes(origin, (dx, dy, dz))
@@ -1048,6 +1079,23 @@ impl<'a> VoxelView<'a> {
             }
         }
         open / total
+    }
+
+    fn sky_path_open(&self, x: i64, first_row: u32, z: u32, path: &[SkyOffset]) -> bool {
+        let c = self.config;
+        for &(dx, rise, dz) in path {
+            let y = first_row + u32::from(rise);
+            if y >= c.height {
+                break;
+            }
+            let sx = wrap_x(x + i64::from(dx), c.width);
+            let sz = wrap_x(i64::from(z) + i64::from(dz), c.depth);
+            let cell = (y as usize * c.depth as usize + sz) * c.width as usize + sx;
+            if self.material[cell].is_solid() {
+                return false;
+            }
+        }
+        true
     }
 
     /// The sample a torus ray of face `(x, y, z)` takes at `t` voxels along `dir`: its cell's

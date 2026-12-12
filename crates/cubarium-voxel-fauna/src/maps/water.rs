@@ -289,6 +289,20 @@ fn water_facts(view: &VoxelView<'_>, s: Site, facts: u32, margin_m: f64, moistur
         }
 }
 
+/// Ground entries are ordered by (x, y, z), walking faces by (y, x, z).
+/// Walk the stocks once and use the terrain's column index to mark edible
+/// faces. These facts include masked faces, just like the saved field.
+fn read_film(nodes: &mut [Node], graph: &RouteGraph, fv: &FloraView<'_>) {
+    for node in nodes.iter_mut() {
+        node.facts &= !EDIBLE;
+    }
+    for g in fv.ground {
+        if fv.edible_film(g) > 0.0 && let Some(i) = graph.terrain_face(g.site) {
+            nodes[i].facts |= EDIBLE;
+        }
+    }
+}
+
 pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>) {
     if !fauna.config.maps.water_fields {
         fauna.maps.water = WaterFields::default();
@@ -367,43 +381,29 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
         (None, true) => vec![0..n],
         (Some(runs), true) => runs.iter().map(|&r| run_faces(r, n, period)).collect(),
     };
-    let was: Vec<u32> = ranges.iter().flat_map(|r| field.nodes[r.clone()].iter().map(|n| n.facts)).collect();
-    // The reads, split over the workers: each job a disjoint slice of nodes.
+    // On a new graph both distances start from a whole search. There is no
+    // earlier set of facts to copy out or compare against.
+    let was: Vec<u32> = if reset {
+        Vec::new()
+    } else {
+        ranges.iter().flat_map(|r| field.nodes[r.clone()].iter().map(|n| n.facts)).collect()
+    };
     let (margin, moisture) = (phys.water_margin_m, am.step_moisture_min);
     if film_due {
-        // The film: every face, its own timer. With the water due on every face, one pass.
-        let whole = ranges.len() == 1 && ranges[0] == (0..n);
-        let chunk = n.div_ceil(threads).max(1);
-        let jobs: Vec<crate::par::Job<'_, ()>> = field
-            .nodes
-            .chunks_mut(chunk)
-            .enumerate()
-            .map(|(k, nodes)| -> crate::par::Job<'_, ()> {
-                Box::new(move || {
-                    for (offset, node) in nodes.iter_mut().enumerate() {
-                        let s = graph.faces[k * chunk + offset];
-                        if whole {
-                            node.facts = water_facts(view, s, node.facts, margin, moisture);
-                        }
-                        let edible = fv.edible_film_at(s) > 0.0;
-                        node.facts = (node.facts & !EDIBLE) | if edible { EDIBLE } else { 0 };
-                    }
-                })
-            })
-            .collect();
-        crate::par::run(threads, jobs);
-        if !whole {
-            read_ranges(&mut field.nodes, graph, &ranges, threads, view, margin, moisture);
-        }
-    } else {
-        read_ranges(&mut field.nodes, graph, &ranges, threads, view, margin, moisture);
+        cubarium_voxel::voxel_spot!("maps.water.film", { read_film(&mut field.nodes, graph, fv) });
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("maps.water.film_faces", n as u64);
     }
+    read_ranges(&mut field.nodes, graph, &ranges, threads, view, margin, moisture);
     let read: usize = ranges.iter().map(|r| r.len()).sum();
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add(cubarium_voxel::profile::Count::WaterMapFaces, read as u64);
     if water_due {
         let flips = |bit: u32| -> Vec<usize> {
             let mut out = Vec::new();
+            if reset {
+                return out;
+            }
             let mut k = 0;
             for r in &ranges {
                 for i in r.clone() {
@@ -477,7 +477,12 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
             // Fine clocks only: the faces flipped, and the distance entries copied out and
             // back (the replaced sparse path's two copies of every node, per kind updated).
             let sparse = kinds.iter().filter(|k| !k.3 && !k.1.is_empty()).count();
-            cubarium_voxel::profile::spot::count("maps.water.flipped", (water_flips.len() + land_flips.len()) as u64);
+            let flipped = if reset {
+                field.nodes.iter().filter(|n| n.facts & (WATER | WET_LAND) != 0).count()
+            } else {
+                water_flips.len() + land_flips.len()
+            };
+            cubarium_voxel::profile::spot::count("maps.water.flipped", flipped as u64);
             cubarium_voxel::profile::spot::count("maps.water.sparse_updates", sparse as u64);
             cubarium_voxel::profile::spot::count("maps.water.sparse_visited", searched.saturating_sub(n * kinds.iter().filter(|k| k.3).count()) as u64);
         }
@@ -682,6 +687,31 @@ mod tests {
         p.adult_width_m = 0.1;
         p.adult_height_m = 0.1;
         c.walking_graph(&w.view(), c.founder(Founder::RippleSnail))
+    }
+
+    #[test]
+    fn film_facts_match_the_ground_even_on_masked_faces_and_clear_on_depletion() {
+        let mut w = crate::reflex_test_support::flat(Topology::Torus);
+        let mut flora = crate::reflex_test_support::plants();
+        // The raised strip puts the terrain and ground lists in different orders.
+        for z in 0..5 {
+            w.apply(Edit::SetMaterial { x: 0, y: 3, z, material: Material::Rock });
+        }
+        crate::reflex_test_support::seed_land_film(&mut w, &mut flora);
+        let first = graph(&w);
+        let i = first.nodes().find(|&i| flora.view().edible_film_at(first.faces[i]) > 0.0).unwrap();
+        let (masked, _) = first.rewet(&[(i as u32, true)]);
+        assert_eq!(masked.face(masked.faces[i]), None);
+        let mut nodes = vec![Node { facts: WATER, ..Node::default() }; masked.faces.len()];
+        read_film(&mut nodes, &masked, &flora.view());
+        assert_ne!(nodes[i].facts & EDIBLE, 0);
+        for (&site, node) in masked.faces.iter().zip(&nodes) {
+            assert_eq!(node.facts & EDIBLE != 0, flora.view().edible_film_at(site) > 0.0);
+            assert_eq!(node.facts & WATER, WATER);
+        }
+        flora.take_film(masked.faces[i], f64::MAX).unwrap();
+        read_film(&mut nodes, &masked, &flora.view());
+        assert_eq!(nodes[i].facts, WATER);
     }
 
     #[test]

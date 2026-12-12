@@ -104,7 +104,7 @@ const DENSE_SHARE: usize = 8;
 const DENSE_MIN_NODES: usize = 1024;
 /// The smallest node range of a dense update's pool job.
 const DENSE_MIN_RANGE: usize = 1024;
-/// The smallest ground range of a source scan's pool job.
+/// The smallest ground or stand range of a source scan's pool job.
 const SCAN_MIN_ENTRIES: usize = 1024;
 
 fn decay_factor(cue: &CueConfig) -> f64 {
@@ -901,8 +901,8 @@ impl DetritusField {
     /// **Read the sources into `held`** (a scan, SIM3X-SMELL), in the scan's order: the
     /// ground's detritus or film per face, in ground order, read in ground ranges on the pool
     /// and joined in range order (one ground entry per site, so a face is a source once); the
-    /// fungal stands serially, two stands on one face summing in stand order through the
-    /// `seen`/`emit` scratch of `epoch`.
+    /// fungal stands likewise, summing in stand order through the `seen`/`emit` scratch of
+    /// `epoch` even where two stands on one face fall on opposite sides of a range boundary.
     fn scan_sources(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, graph: &Connectivity, threads: usize, epoch: u32) {
         self.held.clear();
         let emit_reference = self.cue.emit_reference;
@@ -971,19 +971,19 @@ impl DetritusField {
                 // mycelium when the species offers it to grazers.
                 self.work.clear();
                 self.emit_dense = false;
-                for st in fv.stands.iter().filter(|st| {
-                    fv.config.species(st.species).trophic
-                        == cubarium_voxel_flora::Trophic::Saprotroph
-                }) {
+                let read = |st: &cubarium_voxel_flora::Stand| {
+                    if fv.config.species(st.species).trophic != cubarium_voxel_flora::Trophic::Saprotroph {
+                        return None;
+                    }
                     let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
                     if !(edible > 0.0) {
-                        continue;
+                        return None;
                     }
-                    let Some(n) = graph.node(i64::from(st.site.x), st.site.y, st.site.z) else {
-                        continue;
-                    };
+                    let n = graph.node(i64::from(st.site.x), st.site.y, st.site.z)?;
+                    Some((n, edible / emit_reference * UPDATE_S))
+                };
+                let mut emit = |(n, add): (u32, f64)| {
                     let n = n as usize;
-                    let add = edible / emit_reference * UPDATE_S;
                     if self.seen[n] == epoch {
                         // Two stands on one face emit as their summed stock would.
                         self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
@@ -991,6 +991,19 @@ impl DetritusField {
                         self.emit[n] = add.min(UPDATE_S);
                         self.seen[n] = epoch;
                         self.work.push(n as u32);
+                    }
+                };
+                let ranges = crate::par::ranges(fv.stands.len(), threads, SCAN_MIN_ENTRIES);
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("cue.fungal.scan_ranges", ranges.len() as u64);
+                if ranges.len() == 1 {
+                    fv.stands.iter().filter_map(read).for_each(emit);
+                } else {
+                    let jobs = ranges.into_iter().map(|r| -> crate::par::Job<'_, Vec<(u32, f64)>> {
+                        Box::new(move || fv.stands[r].iter().filter_map(read).collect())
+                    }).collect();
+                    for part in crate::par::run(threads, jobs) {
+                        part.into_iter().for_each(&mut emit);
                     }
                 }
                 self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
