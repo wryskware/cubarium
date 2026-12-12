@@ -442,14 +442,12 @@ pub(crate) fn seed_bank(
     };
     let mut pending = PendingBirths::default();
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut(), ahead.as_mut(), &mut pending);
+        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut(), ahead.as_mut(), &mut pending, threads);
     }
     pending.publish(flora, cols);
     #[cfg(feature = "profile")]
     if let Some(a) = &ahead {
-        cubarium_voxel::profile::spot::count("seedbank.ahead.read", a.verdicts.len() as u64);
-        cubarium_voxel::profile::spot::count("seedbank.ahead.used", a.used);
-        cubarium_voxel::profile::spot::count("seedbank.ahead.stale", a.stale);
+        a.report();
     }
 }
 
@@ -457,7 +455,7 @@ pub(crate) fn seed_bank(
 #[cfg(test)]
 fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &Active) {
     let mut pending = PendingBirths::default();
-    seed_bank_at_with(flora, world, tick, flush, act, None, None, &mut pending);
+    seed_bank_at_with(flora, world, tick, flush, act, None, None, &mut pending, 1);
     pending.publish(flora, None);
 }
 
@@ -534,6 +532,18 @@ fn possible_seedlings<'a>(
 }
 
 impl Ahead {
+    #[cfg(feature = "profile")]
+    fn report(&self) {
+        use cubarium_voxel::profile::spot::count;
+        count("seedbank.ahead.read", self.verdicts.len() as u64);
+        count("seedbank.ahead.used", self.used);
+        count("seedbank.ahead.stale", self.stale);
+    }
+
+    fn enabled(flora: &Flora, threads: usize) -> bool {
+        threads > 1 && flora.attempts.is_none() && !crate::step::serial_reference()
+    }
+
     /// The verdicts the due checks of the step's `span` ticks may ask for: each due site's
     /// banked species, but for a place held by a stand that keeps every seed out, and the
     /// photosynthetic ones at night (refused before they read anything). `None` with too few,
@@ -546,12 +556,10 @@ impl Ahead {
         cols: Option<&crate::columns::StandColumns>,
         threads: usize,
     ) -> Option<Ahead> {
-        if flora.attempts.is_some() || crate::step::serial_reference() || threads <= 1 {
+        if !Self::enabled(flora, threads) {
             return None;
         }
-        let Flora { config, stands, ground, sky, bank_wheel, .. } = flora;
-        let view = world.view();
-        let daylight = world.life_daylight();
+        let Flora { config, ground, bank_wheel, .. } = flora;
         let period = check_period(config);
         let last = flora.tick;
         let mut sites: Vec<Site> = Vec::new();
@@ -566,19 +574,33 @@ impl Ahead {
         }
         sites.sort_unstable();
         sites.dedup();
-        if sites.is_empty() || sites.len() < crate::step::chunk_floor(AHEAD_FLOOR) {
+        Self::read_sites(flora, world, cols, threads, sites.len(), |i| {
+            ground.binary_search_by_key(&sites[i], |g| g.site).ok()
+        })
+    }
+
+    // The wheel names sites, whereas the rain-end sweep already has their ground indices.
+    fn read_sites(
+        flora: &Flora,
+        world: &World,
+        cols: Option<&crate::columns::StandColumns>,
+        threads: usize,
+        n: usize,
+        ground_index: impl Fn(usize) -> Option<usize> + Sync,
+    ) -> Option<Ahead> {
+        if n == 0 || n < crate::step::chunk_floor(AHEAD_FLOOR) {
             return None;
         }
+        let Flora { config, stands, ground, sky, .. } = flora;
+        let view = world.view();
+        let daylight = world.life_daylight();
         // Each site's asks and their verdicts, a piece of the sites a task.
-        let sites = &sites[..];
         let read = |range: std::ops::Range<usize>| -> Vec<((Site, Species), Establish, f64)> {
             let mut out = Vec::new();
             let mut one: Vec<(Site, f64)> = Vec::with_capacity(1);
-            for &site in &sites[range] {
-                let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) else {
-                    continue;
-                };
+            for gi in range.filter_map(&ground_index) {
                 let g = &ground[gi];
+                let site = g.site;
                 let mut vis = None;
                 for species in possible_seedlings(config, stands, g, daylight, cols) {
                     let v = *vis.get_or_insert_with(|| {
@@ -594,7 +616,7 @@ impl Ahead {
             out
         };
         let mut verdicts: Vec<((Site, Species), Establish, f64)> =
-            crate::step::for_pieces(sites.len(), threads, AHEAD_PIECE, 8, read).concat();
+            crate::step::for_pieces(n, threads, AHEAD_PIECE, 8, read).concat();
         verdicts.sort_by_key(|e| e.0);
         Some(Ahead {
             verdicts,
@@ -791,6 +813,7 @@ fn seed_bank_at_with(
     mut cols: Option<&mut crate::columns::StandColumns>,
     mut ahead: Option<&mut Ahead>,
     pending: &mut PendingBirths,
+    threads: usize,
 ) {
     ensure_wheel(flora);
     let view = world.view();
@@ -839,11 +862,26 @@ fn seed_bank_at_with(
     } else {
         &due
     };
+    // The shower ends on the last draw. Every bank in the slice gets a
+    // chance, including sites outside this step's wheel slots. Read their
+    // gates together *after* the earlier births and litter are visible.
+    // Germination still draws all winners in order before applying any.
+    let mut rain = if flush && Ahead::enabled(flora, threads) {
+        cubarium_voxel::voxel_spot!("seedbank.rain_read", {
+            Ahead::read_sites(flora, world, cols.as_deref(), threads, tested.len(), |i| Some(tested[i]))
+        })
+    } else {
+        None
+    };
     germinate(
         &flora.config, tick, flora.tick, world_seed, &view, &flora.stands, &mut flora.ground,
         &mut flora.ledger, &mut flora.sky, tested, daylight, flora.attempts.as_deref_mut(),
-        &mut flora.death_log, &flora.field, pending, cols.as_deref(), ahead.as_deref_mut(),
+        &mut flora.death_log, &flora.field, pending, cols.as_deref(), rain.as_mut().or(ahead.as_deref_mut()),
     );
+    #[cfg(feature = "profile")]
+    if let Some(a) = &rain {
+        a.report();
+    }
     if crate::step::serial_reference() {
         pending.publish(flora, cols);
     }
@@ -3330,7 +3368,7 @@ mod tests {
                 f.tick = 2;
                 let mut pending = PendingBirths::default();
                 for tick in 1..=2 {
-                    seed_bank_at_with(&mut f, &world, tick, false, &Active::all(), None, None, &mut pending);
+                    seed_bank_at_with(&mut f, &world, tick, false, &Active::all(), None, None, &mut pending, 1);
                 }
                 // Only an edge read needs the first birth published before the second draw.
                 assert_eq!(stand(&f, source, winner), edge, "radius {radius}, removing {removing}");
@@ -3468,7 +3506,7 @@ mod tests {
                 let mut pending = PendingBirths::default();
                 crate::step::with_test_pieces(serial, 1, || {
                     for tick in 1..=3 {
-                        seed_bank_at_with(&mut f, &world, tick, tick == 3 && rain, &act, Some(&mut cols), None, &mut pending);
+                        seed_bank_at_with(&mut f, &world, tick, tick == 3 && rain, &act, Some(&mut cols), None, &mut pending, 1);
                         if tick == 2 && !serial {
                             assert_eq!(pending.gone, [2, 0]);
                             assert_eq!(pending.born.iter().map(|b| b.site).collect::<Vec<_>>(), [first, second]);

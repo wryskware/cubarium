@@ -158,6 +158,58 @@ fn later_fungus_reads_expired_and_attrited_seed_litter_across_both_seams() {
 }
 
 #[test]
+fn shower_draw_on_one_slice_sees_litter_from_the_first_tick_of_its_window() {
+    let w = floor(12, 8);
+    let act = Active::slice(crate::spread::SliceMap::new(2, 0, w.config().wrap()), 0);
+    let mut c = knobs(&w);
+    c.seed_check_s = 4.0 * DT;
+    let period = crate::seeds::check_period(&c);
+    let flower = c.species_mut(FLOWER);
+    flower.establish_light_min = 2.0;
+    flower.seed_max_age_s = 0.0;
+    let package = package_of(flower);
+    c.species_mut(FUNGUS).establish_substrate_min = package / 2.0;
+
+    // Ticks 3 and 4 visit phases 3 and 0. Only the extra draw can reach
+    // the fungus, and it needs the flower that expires after tick 3's draw.
+    let (source, receiver) = (0..4).flat_map(|x| (0..7).map(move |z| (face(x, z), face(x, z + 1))))
+        .find(|&(a, b)| check_phase(a, period) == 3 && matches!(check_phase(b, period), 1 | 2))
+        .expect("neighbour whose regular draw falls outside the window");
+    let mut base = Flora::new(c);
+    land(&mut base, source, FLOWER, 1.0);
+    land(&mut base, receiver, FUNGUS, 1.0);
+    land(&mut base, receiver, FLOWER, 1.0); // A rain-only draw must not age this seed.
+    let strip = || (4..8).flat_map(|x| (0..8).map(move |z| face(x, z)));
+    for site in strip() {
+        land(&mut base, site, TURF, 1.0);
+    }
+    base.tick = 4;
+    assert_eq!(verdict(&base, &w, receiver, FUNGUS), Establish::Gates);
+    for (end, flush) in [(2, false), (3, true), (4, true)] {
+        let run = |threads, serial| {
+            let mut f = base.clone();
+            f.shower_end = Some(end);
+            with_test_pieces(serial, 1, || seed_bank(&mut f, &w, 2, &act, None, threads));
+            f
+        };
+        let plain = run(1, true);
+        assert_eq!(stand(&plain, receiver, FUNGUS), flush);
+        assert_eq!(plain.ledger.seeds_died[FLOWER.index()], 1);
+        assert_eq!(plain.view().ground_at(receiver).unwrap().seed_organic(FLOWER), package);
+        for site in strip() {
+            let due = matches!(check_phase(site, period), 3 | 0);
+            assert_eq!(stand(&plain, site, TURF), site.x < 6 && (flush || due), "{site:?}, end {end}");
+        }
+        let saved = crate::snapshot::encode(&plain);
+        for threads in [1, 2, 8] {
+            let got = run(threads, false);
+            assert!(crate::snapshot::encode(&got) == saved, "{threads} workers, end {end}");
+            assert_eq!(got.sky, plain.sky, "{threads} workers, end {end}");
+        }
+    }
+}
+
+#[test]
 fn expired_vine_lot_feeds_a_later_fungus() {
     let w = floor(12, 8);
     let (source, receiver) = seam_pair(&w);
