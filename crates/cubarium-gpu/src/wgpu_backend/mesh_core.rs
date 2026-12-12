@@ -472,6 +472,12 @@ fn floor_storage_bytes(px: u64, samples: u32, limit: u64, traced_water: bool) ->
     if traced_water { (floor_bytes(px, samples, limit), 4 * px.max(1)) } else { (32, 4) }
 }
 
+/// One sample can only list vine blockers (pixel index and depth). With
+/// multiple samples a listed pixel also has a two-word shared-light stash.
+fn extra_list_bytes(px: u64, samples: u32) -> u64 {
+    16 + px * if samples == 1 { 8 } else { 12 }
+}
+
 /// The jobs' buffer: their head and room for `room` jobs.
 fn job_buffer(gpu: &Gpu, room: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
@@ -485,6 +491,10 @@ fn job_buffer(gpu: &Gpu, room: u64) -> wgpu::Buffer {
 fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_water: bool, room: u64) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
     let (floors, floor_at) = floor_storage_bytes(px, samples, floor_limit(gpu, room_cap), traced_water);
+    // The compact vine pass reads its requests from the list itself.
+    // A single sample cannot have another texel to shade. Keep valid
+    // bindings for the common layout, even after a multisampled frame.
+    let (room, bases) = if samples == 1 { (1, 1) } else { (room, px.max(1)) };
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -496,7 +506,7 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_w
     ExtraJobs {
         jobs: job_buffer(gpu, room),
         room,
-        base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
+        base: buffer("mesh extra job bases", 4 * bases, wgpu::BufferUsages::COPY_DST),
         floors: buffer("mesh floors under water", floors, wgpu::BufferUsages::COPY_DST),
         floor_at: buffer("mesh floor entries", floor_at, wgpu::BufferUsages::COPY_DST),
         args: gpu.buffer(&wgpu::BufferDescriptor {
@@ -3694,7 +3704,7 @@ impl MeshCore {
             self.attached = Some(self.attach(gpu, size, samples, &out));
         }
         let room = self.job_room.for_picture(px, self.job_floor);
-        if self.split_extra && self.attached.as_ref().is_some_and(|a| a.jobs.room != room) {
+        if self.split_extra && samples > 1 && self.attached.as_ref().is_some_and(|a| a.jobs.room != room) {
             // Only the jobs' buffer and the extra pass's group are made again (the water's
             // floors, lent through the same struct, are kept, so it need not rebind).
             let mut a = self.attached.take().unwrap();
@@ -3844,8 +3854,7 @@ impl MeshCore {
         });
         let list = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh extra list"),
-            // ONE-LIGHT-3: each entry, then two words an entry for the blend's shared light.
-            size: 16 + 12 * u64::from(size.0) * u64::from(size.1),
+            size: extra_list_bytes(u64::from(size.0) * u64::from(size.1), samples),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -3984,6 +3993,18 @@ pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_listed_pixel_has_room_for_its_payload() {
+        let pixels = 23 * 37;
+        let last = pixels - 1;
+        // mesh_shade.wgsl uses two adjacent words for a vine request,
+        // or a word in the list plus two in the following stash.
+        assert_eq!(extra_list_bytes(pixels, 1), 16 + 4 * (2 * last + 2));
+        for samples in [4, 8] {
+            assert_eq!(extra_list_bytes(pixels, samples), 16 + 4 * (pixels + 2 * last + 2));
+        }
+    }
 
     #[test]
     fn floor_storage_follows_the_traced_consumer() {
