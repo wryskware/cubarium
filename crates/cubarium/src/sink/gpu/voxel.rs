@@ -300,6 +300,16 @@ impl SinkTarget for Offscreen {
     fn destroy(&mut self, _gpu: &Gpu, _renderer: &mut VoxelRenderer) {}
 }
 
+/// Inputs the vine scan can read while the picture thread prepares the other models.
+struct VineFrame {
+    source: Option<Arc<crate::voxel::vine_fine::live::Source>>,
+    view: cubarium_gpu::wgpu_backend::render_core::CoreView,
+    size: (u32, u32),
+    lod: cubarium_gpu::fine::LodLook,
+    now: f64,
+    limits: Option<(u32, u32)>,
+}
+
 /// `cubarium voxel --sink gpu`.
 pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// Shared with the presenting thread, which submits on the same queue.
@@ -1450,7 +1460,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// the presenter forgets what it uploaded before choosing this frame's copies.
     fn prepare_vines(&mut self, view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
                      size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Option<cubarium_gpu::wgpu_backend::memory::GpuFault> {
-        let Some((core,_)) = &mut self.core else { return None };
+        let frame = self.vine_frame(view, size, look)?;
+        self.upload_vines(&frame, None)
+    }
+
+    fn vine_frame(&mut self, view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
+                  size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Option<VineFrame> {
+        let (core, _) = self.core.as_mut()?;
         let epoch = core.vine_epoch();
         if epoch != self.vine_epoch {
             if self.vine_epoch.is_some() { self.vine_presenter.forget_device(); }
@@ -1467,23 +1483,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             core.idle_vine_meter();
             return None;
         }
+        Some(VineFrame { source: self.packer.vine_source.clone(), view, size, lod, now, limits })
+    }
+
+    fn upload_vines(&mut self, frame: &VineFrame,
+                    scanned: Option<(crate::voxel::vine_fine::draw::Scanned<'_>, Duration)>)
+                    -> Option<cubarium_gpu::wgpu_backend::memory::GpuFault> {
+        let (core, _) = self.core.as_mut()?;
         let scope = self.gpu.fault_scope();
         let select_at = Instant::now();
-        if let Some((_, bytes)) = limits { core.begin_vine_uploads(bytes); }
-        let picked = self.vine_presenter.frame(self.packer.vine_source.as_ref(),&view,size,lod,now,limits,
-            |faces, budget| core.upload_vine(&self.gpu, faces, budget));
+        if let Some((_, bytes)) = frame.limits { core.begin_vine_uploads(bytes); }
+        let upload = |faces: &_, budget| core.upload_vine(&self.gpu, faces, budget);
+        let (picked, helper) = match scanned {
+            Some((scan, elapsed)) => (self.vine_presenter.finish(scan, upload), elapsed),
+            None => (self.vine_presenter.frame(frame.source.as_ref(), &frame.view, frame.size,
+                frame.lod, frame.now, frame.limits, upload), Duration::ZERO),
+        };
         let set_at = Instant::now();
         // VINE-PICK: only the copies that changed, and the meshes let go.
         let table = core.change_vine_draws(&self.gpu,picked.changes,picked.released);
-        self.vine_presenter.counts.select_ms = (set_at - select_at).as_secs_f32() * 1e3;
+        self.vine_presenter.counts.select_ms = (helper + (set_at - select_at)).as_secs_f32() * 1e3;
         self.vine_presenter.counts.set_ms = set_at.elapsed().as_secs_f32() * 1e3;
         let fault = scope.end();
         let table = match (fault, table) {
             (None, Ok(table)) => table,
             (Some(fault), _) | (None, Err(fault)) => {
-                core.forget_vines();
-                self.vine_presenter.forget_device();
-                self.vine_epoch = core.vine_epoch();
+                self.discard_vines();
                 return Some(fault);
             }
         };
@@ -1492,6 +1517,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         c.peak_total_bytes = c.peak_total_bytes.max(c.upload_bytes + table);
         c.peak_total_writes = c.peak_total_writes.max(c.upload_writes + u32::from(table != 0));
         None
+    }
+
+    /// A failed upload or an abandoned scan breaks the correspondence between the
+    /// presenter's records and the core's draws. Start both afresh on the next picture.
+    fn discard_vines(&mut self) {
+        self.forget_vines();
+        if let Some((core, _)) = &mut self.core {
+            core.forget_vines();
+            self.vine_epoch = core.vine_epoch();
+        }
     }
 
     /// VINE-VRAM: the core's vine meshes are gone with it (a core dropped by the fit): the
