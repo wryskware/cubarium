@@ -382,10 +382,11 @@ pub struct PlantStep {
     sky: Vec<(Site, f64)>,
     /// The layer's drink scratch, likewise.
     scratch: DrinkScratch,
-    /// Per stand, from the reads.
+    /// Light, moisture and feed results use the same order as `stand_areas`.
+    /// Row `m` belongs to stand `mine[m]` until growth removes the dead.
     light: Vec<f64>,
     film_open: Vec<f64>,
-    /// Per stand, from the drink's close.
+    /// Per active stand, from the drink's close.
     moisture: Vec<Drink>,
     /// The ground-cover field's per-stock root reads (prep) and light (reads), and its
     /// light receivers, in field order ([`crate::groundcover`]).
@@ -1674,7 +1675,7 @@ pub(crate) fn founder_light(config: &FloraConfig, stands: &[Stand], world: &Worl
 }
 
 /// A spread step's light (PLANT-SPREAD) is read for its slice's stands only, shaded by the
-/// stands within [`shade_reach`] of the slice; every other stand's entry is 0 and unread.
+/// stands within [`shade_reach`] of the slice. Results follow the receivers in stand order.
 #[allow(clippy::too_many_arguments)]
 fn light_per_stand(
     config: &FloraConfig,
@@ -1937,19 +1938,14 @@ fn light_per_stand(
         )
         .concat()
     } else {
-        let part = for_chunks(
+        for_chunks(
             mine.len(),
             threads,
             &mut Vec::new(),
             || (),
             |r, _| r.map(|m| receive(mine[m] as usize, open[m])).collect::<Vec<f64>>(),
         )
-        .concat();
-        let mut lit = vec![0.0; stands.len()];
-        for (&si, l) in mine.iter().zip(part) {
-            lit[si as usize] = l;
-        }
-        lit
+        .concat()
     };
     // The ground-cover field's receivers ([`crate::groundcover`]): each read at its own
     // layer bands like a stand, shaded by every stand's taller layers (the individual
@@ -2880,7 +2876,7 @@ fn drink_reads(
 
 /// The drink after [`drink_reads`]: withdrawn from the live world at once (the chained
 /// tick) or held as the plan (the overlapped tick), and what each voxel gave split among
-/// its demanders proportional to demand. Returns every stand's [`Drink`], in stand order.
+/// its demanders proportional to demand. Returns active stands' [`Drink`]s in stand order.
 fn drink_settle(
     flora: &mut Flora,
     target: &mut Target<'_>,
@@ -2920,7 +2916,7 @@ fn drink_settle(
 /// [`drink_book`] books it. Nothing the book writes (the vines' drink, the field's water) is
 /// read here.
 pub(crate) struct DrinkSplit {
-    /// Every stand's [`Drink`]; a spread step's other slices' at the default.
+    /// One [`Drink`] per active stand in stand order.
     out: Vec<Drink>,
     /// Each of the vines' wants' share, in the wants' order.
     vine_shares: Vec<f64>,
@@ -2939,11 +2935,10 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
         ..
     } = scratch;
     cubarium_voxel::voxel_seq!(sp, "settle.stands");
-    let n = flora.stands.len();
+    let read: usize = chunks.iter().take(*used).map(|c| c.ids.len()).sum();
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
         let cell = &*cell;
-        let read: usize = chunks.iter().take(*used).map(|c| c.ids.len()).sum();
         for_chunks(read, threads, chunks, DrinkChunk::default, |_, chunk| {
             let DrinkChunk { out, bands, .. } = chunk;
             for &(v, k, want) in bands.iter().flatten() {
@@ -3001,19 +2996,12 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
         }
     });
     cubarium_voxel::voxel_seq_next!(sp, "settle.out");
-    // Every stand's entry; a spread step's other slices' stay at the default, unread.
-    let mut out = Vec::with_capacity(n);
-    if chunks.iter().take(*used).map(|c| c.out.len()).sum::<usize>() == n {
-        for chunk in chunks.iter().take(*used) {
-            out.extend_from_slice(&chunk.out);
-        }
-    } else {
-        out.resize(n, Drink::default());
-        for chunk in chunks.iter().take(*used) {
-            for (&si, d) in chunk.ids.iter().zip(&chunk.out) {
-                out[si as usize] = *d;
-            }
-        }
+    // The chunks are consecutive runs of the active list. Keep their global
+    // stand indices in scratch for the planned withdrawal's identity check.
+    let mut out = Vec::with_capacity(read);
+    for chunk in chunks.iter().take(*used) {
+        debug_assert_eq!(chunk.ids.len(), chunk.out.len());
+        out.extend_from_slice(&chunk.out);
     }
     cubarium_voxel::voxel_seq_next!(sp, "settle.hold");
     // Under a plan, who it was made for, until the settle. The book changes no stand and no
@@ -3031,7 +3019,7 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
 
 /// **The drink's split, booked**: each vine credited its wants' shares in the wants' order,
 /// the vines' drink and the field's water set, and the scratch left for the next call (the
-/// chained tick) or the plan held for the settle (the overlapped tick). Each stand's
+/// chained tick) or the plan held for the settle (the overlapped tick). Each active stand's
 /// [`Drink`].
 fn drink_book(flora: &mut Flora, split: DrinkSplit, scratch: &mut DrinkScratch, planned: bool) -> Vec<Drink> {
     let DrinkSplit { out, vine_shares } = split;
@@ -3738,9 +3726,10 @@ pub(crate) struct FeedPlan {
 
 fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> FeedPlan {
     cubarium_voxel::voxel_seq!(fsp, "feed.index");
-    let mut out = vec![Substrate::default(); flora.stands.len()];
     // A spread step (PLANT-SPREAD) feeds its own slice's fungi.
     let mine = crate::spread::mine(act, &flora.spread_edits, &flora.stands);
+    debug_assert_eq!(drink.len(), mine.len());
+    let mut out = vec![Substrate::default(); mine.len()];
     let upkeep = Climate::of(world, flora.config.upkeep_q10).upkeep;
     let view = world.view();
     // Only a whole step builds the column index. In a slice, each hungry
@@ -3770,14 +3759,14 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                 let mut sites: Vec<Site> = Vec::new();
                 let mut found: Vec<(u64, usize)> = Vec::new();
                 let mut pools: Vec<(usize, Pool, f64)> = Vec::new();
-                for si in range.map(|m| mine[m] as usize) {
-                    let stand = &stands[si];
+                for m in range {
+                    let stand = &stands[mine[m] as usize];
                     let sc = config.species(stand.species);
                     if sc.trophic != Trophic::Saprotroph {
                         continue;
                     }
                     let dt = time.dt(stand.last_step_tick);
-                    let mu = drink[si].moisture;
+                    let mu = drink[m].moisture;
                     let raw = (sc.substrate_uptake_per_s * stand.wood * mu * dt).max(0.0);
                     if !(raw > 0.0) {
                         continue;
@@ -3810,7 +3799,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                     if !(total > 0.0) {
                         continue;
                     }
-                    helds.push((si, total));
+                    helds.push((m, total));
                     // A satiated decomposer cannot remove its neighbours' litter simply
                     // to respire income it has nowhere to put. This is a demand rule,
                     // using the same upkeep, construction and reserve room as growth —
@@ -3835,7 +3824,7 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
                             wants.push(Want {
                                 gi,
                                 pool,
-                                si,
+                                rank: m,
                                 want: share,
                             });
                         }
@@ -3847,8 +3836,8 @@ fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time
     };
     cubarium_voxel::voxel_seq_next!(fsp, "feed.take");
     let (parts, helds): (Vec<Vec<Want>>, Vec<Vec<(usize, f64)>>) = parts.into_iter().unzip();
-    for &(si, held) in helds.iter().flatten() {
-        out[si].held = held;
+    for &(m, held) in helds.iter().flatten() {
+        out[m].held = held;
     }
     // Filed by `(site, pool)`: a stable counting sort of wants generated in ascending
     // stand order is the sort by `(ground index, pool, stand)` — no stand asks one pool
@@ -3887,19 +3876,19 @@ fn feed_apply(flora: &mut Flora, plan: FeedPlan) -> Vec<Substrate> {
             ledger.substrate_by_pool[match pool { Pool::DeadWood => 0, Pool::Litter => 1 }] += taken.organic;
             split_shares(taken, &wants[at..end], &mut shares);
             for (w, share) in wants[at..end].iter().zip(shares.iter().copied()) {
-                let s = &mut out[w.si];
+                let s = &mut out[w.rank];
                 s.taken.organic += share.organic;
                 s.taken.mineral += share.mineral;
                 s.taken.energy += share.energy;
                 // Per pool, at that pool's own mineral and energy density.
-                s.gross += yield_of(config.species(stands[w.si].species), share);
+                let si = mine[w.rank] as usize;
+                s.gross += yield_of(config.species(stands[si].species), share);
             }
         }
         at = end;
     }
-    for &si in &mine {
-        let si = si as usize;
-        ledger.substrate_uptake[stands[si].species.index()] += out[si].taken.organic;
+    for (&si, substrate) in mine.iter().zip(&out) {
+        ledger.substrate_uptake[stands[si as usize].species.index()] += substrate.taken.organic;
     }
     out
 }
@@ -3944,7 +3933,7 @@ fn file_by_pool(parts: &[Vec<Want>], grounds: usize) -> Vec<Want> {
     let blank = Want {
         gi: 0,
         pool: Pool::DeadWood,
-        si: 0,
+        rank: 0,
         want: 0.0,
     };
     out.resize(n, blank);
@@ -4071,7 +4060,8 @@ impl Pool {
 struct Want {
     gi: usize,
     pool: Pool,
-    si: usize,
+    /// Position in `FeedPlan::mine` and its result vector.
+    rank: usize,
     want: f64,
 }
 
@@ -4181,7 +4171,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
         spread_edits,
         ..
     } = flora;
-    if light.len() != stands.len() || moisture.len() != stands.len() {
+    let mine = crate::spread::mine(act, spread_edits, stands);
+    if light.len() != mine.len() || moisture.len() != mine.len() {
         return;
     }
     let Climate {
@@ -4193,7 +4184,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
     // A spread step (PLANT-SPREAD) reads its own slice's daughters; a parent over the edge
     // pays from its reserve as it stands.
     let mut over_edge: Vec<std::ops::Range<usize>> = Vec::new();
-    for i in crate::spread::mine(act, spread_edits, stands).into_iter().map(|i| i as usize) {
+    for (m, &si) in mine.iter().enumerate() {
+        let i = si as usize;
         let Some(tie) = stands[i].support else {
             continue;
         };
@@ -4213,8 +4205,8 @@ fn support_runners(flora: &mut Flora, light: &[f64], moisture: &[Drink], climate
             Err(_) => config.initial_mineral,
         };
         let f = monod(sc, n);
-        let mu = moisture[i].moisture * (1.0 - d.aeration_stress).clamp(0.0, 1.0);
-        let l = light[i];
+        let mu = moisture[m].moisture * (1.0 - d.aeration_stress).clamp(0.0, 1.0);
+        let l = light[m];
         let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
         // Established: past its seedling size ([`SpeciesConfig::seedling_below`]) and
         // paying its own upkeep at full daylight.
@@ -4423,10 +4415,10 @@ fn grow(
                     config,
                     &mut stands[si - stand_base],
                     &mut ground[slots[m] - base],
-                    light[si],
+                    light[m],
                     Climate { dt, ..climate },
-                    drink[si],
-                    substrate[si],
+                    drink[m],
+                    substrate[m],
                     &mut books[k],
                 );
             }
@@ -7395,9 +7387,10 @@ mod tests {
             let act = Active::slice(map.clone(), k);
             for crowns in [&flora.crowns, crate::CrownCache::none()] {
                 let part = light_per_stand(&flora.config, &flora.stands, &mut flora.sky.clone(), &world, &[], &[], &[], 2, &act, &None, crowns).0;
-                for i in act.stands(&flora.stands) {
-                    let i = i as usize;
-                    assert_eq!(part[i].to_bits(), whole[i].to_bits(), "slice {k}, stand {i}");
+                let mine = act.stands(&flora.stands);
+                assert_eq!(part.len(), mine.len());
+                for (&l, &i) in part.iter().zip(&mine) {
+                    assert_eq!(l.to_bits(), whole[i as usize].to_bits(), "slice {k}, stand {i}");
                 }
             }
         }
@@ -7792,6 +7785,63 @@ mod tests {
     }
 
     #[test]
+    fn sliced_drink_and_growth_keep_stand_order_across_gaps() {
+        let world = slab(16, 0.6);
+        let mut flora = Flora::new(FloraConfig::default());
+        let species = Species::Springturf;
+        let sc = flora.config.species_mut(species);
+        sc.transpiration_m_per_s = 0.001;
+        sc.rooting_radius = 0;
+        let wood = sc.wood_max;
+        for x in 0..16 {
+            let site = Site { x, y: 2, z: 0 };
+            assert!(flora.apply(&world, crate::Command::SeedOnFace { site, species, wood }));
+        }
+        flora.tick += 1;
+        let act = Active::slice(crate::spread::SliceMap::new(2, 1, world.config().wrap()), 0);
+        let mine = act.stands(&flora.stands);
+        let gap = mine.windows(2).find(|w| w[1] > w[0] + 1).expect("a gap between tiles");
+        let daughter = gap[1] as usize;
+        let parent = flora.stands[daughter - 1];
+        assert!(!act.has(parent.site));
+        flora.stands[daughter].support = Some(crate::Support {
+            parent: parent.id, parent_site: parent.site, left_s: 100.0,
+        });
+
+        // The same demands on the whole step, with zero area outside the slice.
+        let areas: Vec<_> = flora.stands.iter().map(|s| {
+            if act.has(s.site) { (s.site.x + 1) as f64 / 16.0 } else { 0.0 }
+        }).collect();
+        let split = |act: &Active, areas: &[f64], threads| {
+            let mut scratch = DrinkScratch::default();
+            drink_reads(&flora, areas, &[], &world, threads, &mut scratch, BodyTime::Fixed(DT), act);
+            drink_split(&flora, threads, &mut scratch, true).out
+        };
+        let full = split(&Active::all(), &areas, 1);
+        let active: Vec<_> = mine.iter().map(|&i| areas[i as usize]).collect();
+        let drink = with_test_pieces(false, 1, || split(&act, &active, 4));
+        assert_eq!(drink.len(), mine.len());
+        assert!(drink.iter().any(|d| d.taken_m3 > 0.0));
+        for (&i, d) in mine.iter().zip(&drink) {
+            assert_eq!(d.taken_m3, full[i as usize].taken_m3);
+        }
+
+        // A shaded daughter draws on a parent in a different slice.
+        let mut light = active;
+        light[mine.binary_search(&(daughter as u32)).unwrap()] = 0.0;
+        let climate = Climate::of(&world, flora.config.upkeep_q10);
+        support_runners(&mut flora, &light, &drink, climate, &act);
+        assert!(flora.stands[daughter - 1].reserve < parent.reserve);
+        let substrate = vec![Substrate::default(); mine.len()];
+        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, climate, &drink, &substrate, 4, &act));
+        assert_eq!(flora.stands.len(), full.len());
+        for (m, &i) in mine.iter().enumerate() {
+            let s = &flora.stands[i as usize];
+            assert_eq!((s.light, s.water_m3), (light[m], full[i as usize].taken_m3));
+        }
+    }
+
+    #[test]
     fn sliced_feed_matches_the_full_index_for_the_same_hungry_stands() {
         let (flora, world) = crowded_with_dead_pools(41);
         let map = crate::spread::SliceMap::new(3, 4, world.config().wrap());
@@ -7801,13 +7851,25 @@ mod tests {
                 moisture: if act.has(s.site) { 0.8 } else { 0.0 },
                 ..Drink::default()
             }).collect();
-            let plan = |active: &Active| feed_plan(&flora, &world, &drink, 1, BodyTime::Fixed(DT), active);
-            let full = plan(&Active::all());
-            let slice = plan(&act);
+            let mine = act.stands(&flora.stands);
+            let active: Vec<_> = mine.iter().map(|&i| drink[i as usize]).collect();
+            let full = feed_plan(&flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());
+            let slice = with_test_pieces(false, 1, || {
+                feed_plan(&flora, &world, &active, 4, BodyTime::Fixed(DT), &act)
+            });
             assert!(!full.wants.is_empty());
-            let claim = |w: &Want| (w.gi, w.pool, w.si, w.want);
-            assert!(slice.wants.iter().map(claim).eq(full.wants.iter().map(claim)));
-            assert!(slice.out.iter().zip(&full.out).all(|(a, b)| a.held == b.held));
+            assert_eq!(slice.mine, mine);
+            let claim = |w: &Want| (w.gi, w.pool, mine[w.rank] as usize, w.want);
+            assert!(slice.wants.iter().map(claim).eq(full.wants.iter().map(|w| (w.gi, w.pool, w.rank, w.want))));
+            let (mut a, mut b) = (flora.clone(), flora.clone());
+            let all = feed_apply(&mut a, full);
+            let got = feed_apply(&mut b, slice);
+            assert_eq!(got.len(), mine.len());
+            for (&i, result) in mine.iter().zip(got) {
+                assert_eq!(result, all[i as usize], "slice {k}, stand {i}");
+            }
+            assert_eq!(a.ledger.substrate_uptake, b.ledger.substrate_uptake);
+            assert_eq!(a.ledger.substrate_by_pool, b.ledger.substrate_by_pool);
         }
     }
 
