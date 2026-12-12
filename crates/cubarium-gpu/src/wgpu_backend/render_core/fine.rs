@@ -252,7 +252,7 @@ pub struct FineCpu {
     pub plant_rows_made: u32,
     pub plant_rows_sent: u32,
     pub plant_writes: u32,
-    /// Plant draws with a growth chain, a candle, or a handover, counted once in that order.
+    /// Growth chains and handovers require full entries. Candle values update independently.
     pub plant_growth: u32,
     pub plant_glow: u32,
     pub plant_handover: u32,
@@ -347,15 +347,20 @@ const MAX_ENTRIES_LIMIT: usize = ((64 << 20) / ENTRY_BYTES) as usize;
 // lifeFigSample stores the low 7 bits of the zero-based slot plus one in R8Uint.
 // The upper 11 bits are exact integers in the otherwise unused RGBA16F alpha.
 const _: () = assert!(crate::figures::MAX_FIGS + MAX_ENTRIES_LIMIT <= 1 << 18);
-/// FINE-PLANTS-6: **one arena holds the frame's entries, the models' faces and their palette
-/// rows**, in slots of 8 bytes (a face's): the first [`entry_slots`] the entries
-/// ([`max_entries`] of them, written each frame), then the models' faces and palette rows
+/// Each camera plant has a 16-bit dimming factor in its own aligned word.
+/// The plant shade sees this prefix through pfArena. The ordinary entry
+/// binding starts past it. The offset is a multiple of 256 for WebGPU.
+const CANDLE_BYTES: u64 = PLANT_ENTRIES as u64 * 4;
+
+/// FINE-PLANTS-6: **one arena holds candles, entries and the models** in
+/// slots of 8 bytes (a face's). The first [`entry_slots`] hold the candle
+/// prefix and [`max_entries`] entries. Model faces and palette rows follow
 /// wherever [`Slots`] puts them, a palette row four slots from a multiple of four
 /// ([`PAL_ALIGN`]). The pass binds it three times (its faces, its entries' range, its palette
 /// rows: `rcore_fine.wgsl` as before); the plant pass binds it once (`rcore_plant_fine.wgsl`'s
 /// `pfArena`), so its jobs and shade stay within the shared device's 13 storage buffers a stage.
 pub(super) fn entry_slots() -> u32 {
-    (max_entries() as u64 * ENTRY_BYTES / 8) as u32
+    ((CANDLE_BYTES + max_entries() as u64 * ENTRY_BYTES) / 8) as u32
 }
 /// A palette row's slots (32 bytes), and the multiple its first slot is.
 pub(super) const PAL_ALIGN: u32 = 4;
@@ -2457,7 +2462,7 @@ impl FinePass {
     /// The entries in draw order, expanded for comparisons with the general walk.
     #[cfg(test)]
     pub(super) fn entry_bytes(&self) -> Vec<u8> {
-        if self.stats.entries == 0 { Vec::new() } else { self.cover_data.logical(&self.entry_buf.rows) }
+        if self.stats.entries == 0 { Vec::new() } else { self.cover_data.logical(&self.entry_buf.rows, &self.entry_buf.candles) }
     }
 
     /// FINE-PLANTS-6 (tests): `bytes` (whole entries) with the words that name arena slots
@@ -2477,9 +2482,10 @@ impl FinePass {
 
     /// MOVE-TESTS: each device range and its expected bytes, including the resident levels.
     #[cfg(test)]
-    pub(super) fn entries_on_device(&self) -> [(&wgpu::Buffer, u64, &[u8]); 3] {
+    pub(super) fn entries_on_device(&self) -> [(&wgpu::Buffer, u64, &[u8]); 4] {
         let [(a, copies), (b, patches)] = self.cover_data.uploads();
-        [(&self.arena, 0, bytemuck::cast_slice(&self.entry_buf.rows)),
+        [(&self.arena, CANDLE_BYTES, bytemuck::cast_slice(&self.entry_buf.rows)),
+            (&self.arena, 0, bytemuck::cast_slice(&self.entry_buf.candles)),
             (&self.cover_data.buffer, a, copies), (&self.cover_data.buffer, b, patches)]
     }
 
@@ -2758,7 +2764,7 @@ impl FinePass {
     /// The device bytes of the pass's models, full entries, resident patches,
     /// camera copies, bone rows and quad indices.
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.stats.model_bytes + max_entries() as u64 * ENTRY_BYTES + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+        self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
             + self.cover_data.buffer.size() + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
@@ -3702,8 +3708,8 @@ impl FinePass {
             _ => {
                 let entries_range = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &self.arena,
-                    offset: 0,
-                    size: std::num::NonZeroU64::new(u64::from(entry_slots()) * 8),
+                    offset: CANDLE_BYTES,
+                    size: std::num::NonZeroU64::new(max_entries() as u64 * ENTRY_BYTES),
                 });
                 let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, if i == 1 { entries_range.clone() } else { b.as_entire_binding() })).collect();
                 let group = life::group(gpu, "core fine data", &self.data_layout, &resources);
