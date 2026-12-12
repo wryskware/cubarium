@@ -3929,7 +3929,7 @@ impl FinePass {
             }
         });
         let draws = if self.dirs_cull {
-            split_with(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, &entries.rows, sway_bound))
+            split_with(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound))
         } else { groups.collect() };
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
