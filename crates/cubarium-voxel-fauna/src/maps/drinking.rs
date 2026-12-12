@@ -10,6 +10,7 @@ use cubarium_voxel::water_journal::BRICK;
 use cubarium_voxel_flora::Site;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::encounter::route_splice::Splice;
 use crate::{Body, Fauna, FaunaCore, Founder, RouteGraph, RouteL0, RouteTerrain};
 
 use super::distance::{self, Repair, UNREACHED};
@@ -486,11 +487,34 @@ impl DrinkingFields {
     }
 }
 
+/// A splice can also carry the walker's component labels onto the bank's new terrain.
+struct DrinkTerrain<'a> {
+    shape: Cow<'a, RouteTerrain>,
+    splice: Option<(&'a RouteGraph, Splice)>,
+}
+
+impl DrinkTerrain<'_> {
+    fn repair_labels(&self, keep: &[bool]) -> Option<RouteGraph> {
+        let (from, splice) = self.splice.as_ref()?;
+        #[cfg(feature = "profile")]
+        let _spot = cubarium_voxel::profile::spot::start("maps.drinking.label_repair");
+        // Use the bank's live mask even where water changed far from the dig.
+        let deep: Vec<_> = keep.iter().enumerate().filter_map(|(i, &k)| (!k).then_some(i as u32)).collect();
+        let (graph, _work, _) = from.spliced(self.shape.shape_graph(), splice, &deep)?;
+        #[cfg(feature = "profile")]
+        {
+            cubarium_voxel::profile::spot::count("maps.drinking.label_repairs", 1);
+            cubarium_voxel::profile::spot::count("maps.drinking.label_visits", _work.visited as u64);
+        }
+        Some(graph)
+    }
+}
+
 impl FaunaCore {
     // Drinkers warm before movement. Share one private patch (or its failure) across this
     // warm only: even the shared L0's revision and requested lineages are saved history.
     fn drinking_terrain(&self, founder: Founder, view: &VoxelView<'_>, patch: &OnceCell<Option<RouteL0>>)
-        -> Option<Cow<'_, RouteTerrain>>
+        -> Option<DrinkTerrain<'_>>
     {
         let key = view.solid_cache_key()?;
         let shared = self.route_l0.as_ref()?;
@@ -517,21 +541,24 @@ impl FaunaCore {
         };
         if let Some(old) = self.pack_routes.get(&i).filter(|c| c.terrain_key.0 == key.0) {
             if l0.unchanged_since(slot, old.terrain_key) {
-                return Some(Cow::Borrowed(&old.terrain));
+                return Some(DrinkTerrain { shape: Cow::Borrowed(&old.terrain), splice: None });
             }
             let splice = cubarium_voxel::voxel_spot!("maps.drinking.splice", {
                 let cells: Vec<_> = view.solid_changes_since(old.terrain_key.1)?.collect();
                 l0.spliced(view, slot, &old.terrain, &cells)
             });
-            if let Some((shape, _)) = splice {
+            if let Some((shape, sp)) = splice {
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::spot::count("maps.drinking.splices", 1);
-                return Some(Cow::Owned(shape));
+                // The public graph can retain older numbering after a change under water.
+                let from = old.shaped.as_ref().unwrap_or(&old.graph);
+                return Some(DrinkTerrain { shape: Cow::Owned(shape), splice: Some((from, sp)) });
             }
         }
-        Some(Cow::Owned(cubarium_voxel::voxel_spot!("maps.drinking.exports", {
+        let shape = cubarium_voxel::voxel_spot!("maps.drinking.exports", {
             l0.terrain(view, slot, self.config.founder(founder))
-        })))
+        });
+        Some(DrinkTerrain { shape: Cow::Owned(shape), splice: None })
     }
 
     // Observing a bank must not take a walker's staggered water turn. When movement
@@ -558,14 +585,17 @@ impl FaunaCore {
             }).collect();
             return if flips.is_empty() { graph.clone() } else { Arc::new(graph.rewet(&flips).0) };
         }
-        let shape = self.drinking_terrain(founder, view, patch).unwrap_or_else(|| {
-            cubarium_voxel::voxel_spot!("maps.drinking.whole", {
-                Cow::Owned(self.config.walking_terrain(&passage, self.config.founder(founder)))
-            })
+        let bank = self.drinking_terrain(founder, view, patch).unwrap_or_else(|| {
+            let shape = cubarium_voxel::voxel_spot!("maps.drinking.whole", {
+                self.config.walking_terrain(&passage, self.config.founder(founder))
+            });
+            DrinkTerrain { shape: Cow::Owned(shape), splice: None }
         });
         let mut keep = Vec::new();
-        cubarium_voxel::voxel_spot!("maps.drinking.wadeable", { shape.wadeable(&passage, &mut keep) });
-        cubarium_voxel::voxel_spot!("maps.drinking.graph", { Arc::new(shape.graph(&keep)) })
+        cubarium_voxel::voxel_spot!("maps.drinking.wadeable", { bank.shape.wadeable(&passage, &mut keep) });
+        cubarium_voxel::voxel_spot!("maps.drinking.graph", {
+            Arc::new(bank.repair_labels(&keep).unwrap_or_else(|| bank.shape.graph(&keep)))
+        })
     }
 
     /// The latest complete drinking field. While a rebuild or repair is in progress behind it,
