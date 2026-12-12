@@ -293,34 +293,58 @@ impl Grid {
         if drawn.len() != self.cover.len() {
             return Err(format!("{} drawn flags for {} voxels", drawn.len(), self.cover.len()));
         }
-        let set = |r: [i32; 3]| self.index(r).is_some_and(|j| drawn[j]);
+        // One bit per box wall in N order. A step is in bounds if none of
+        // the walls it crosses touch this voxel (both walls on a thin axis).
+        fn sides(p: i32, lo: i32, hi: i32) -> u8 {
+            u8::from(p == lo) | u8::from(p == hi) << 1
+        }
+        // Signed slots fit in 3 * COORD_BITS. The open plane shares both
+        // tangential coordinates with the voxel, so its edges use the same walls.
+        let [dx, dy, dz] = self.dims.map(|d| d as i32);
+        let stride = |[x, y, z]: [i32; 3]| x + dx * (y + dy * z);
+        let steps = std::array::from_fn::<_, 6, _>(|f| {
+            let rim = EDGES.map(|[du, dv]| {
+                let d = [0, 1, 2].map(|a| du * U[f][a] + dv * V[f][a]);
+                let walls = sides(d[0], -1, 1) | sides(d[1], -1, 1) << 2 | sides(d[2], -1, 1) << 4;
+                (stride(d), walls)
+            });
+            (stride(N[f]), rim)
+        });
         let mut out = Vec::new();
         let mut slots = Vec::new();
-        for i in 0..self.cover.len() {
-            if !drawn[i] {
-                continue;
-            }
-            if self.colour[i] as usize >= MAX_COLOURS || self.bone[i] >= MAX_BONES {
-                return Err(format!("colour {} or bone {} is past a face word", self.colour[i], self.bone[i]));
-            }
-            let p = self.at(i);
-            let local = [0, 1, 2].map(|a| (p[a] - self.min[a]) as u32);
-            for f in 0..6 {
-                let q = [p[0] + N[f][0], p[1] + N[f][1], p[2] + N[f][2]];
-                let crease = match self.index(q) {
-                    Some(j) if drawn[j] && !keep(i, j) => continue,
-                    // Outside the box the whole open plane is empty.
-                    None => 0,
-                    Some(_) => EDGES.iter().enumerate().fold(0u32, |m, (bit, &[du, dv])| {
-                        let r = [0, 1, 2].map(|a| q[a] + du * U[f][a] + dv * V[f][a]);
-                        m | (u32::from(set(r)) << bit)
-                    }),
-                };
-                out.push([
-                    pack_voxel(local, f as u32),
-                    u32::from(self.colour[i]) | u32::from(self.bone[i]) << 12 | crease << 18,
-                ]);
-                slots.push(i as u32);
+        for z in 0..dz {
+            for y in 0..dy {
+                let row = stride([0, y, z]);
+                let yz = sides(y, 0, dy - 1) << 2 | sides(z, 0, dz - 1) << 4;
+                for x in 0..dx {
+                    let i = (row + x) as usize;
+                    if !drawn[i] {
+                        continue;
+                    }
+                    let (colour, bone) = (self.colour[i], self.bone[i]);
+                    if colour as usize >= MAX_COLOURS || bone >= MAX_BONES {
+                        return Err(format!("colour {colour} or bone {bone} is past a face word"));
+                    }
+                    let local = [x as u32, y as u32, z as u32];
+                    let material = u32::from(colour) | u32::from(bone) << 12;
+                    let walls = yz | sides(x, 0, dx - 1);
+                    for (f, (step, rim)) in steps.iter().enumerate() {
+                        let mut crease = 0;
+                        // Outside the box the whole open plane is empty.
+                        if walls & (1 << f) == 0 {
+                            let j = row + x + step;
+                            if drawn[j as usize] && !keep(i, j as usize) {
+                                continue;
+                            }
+                            for (bit, &(offset, crosses)) in rim.iter().enumerate() {
+                                let set = walls & crosses == 0 && drawn[(j + offset) as usize];
+                                crease |= u32::from(set) << bit;
+                            }
+                        }
+                        out.push([pack_voxel(local, f as u32), material | crease << 18]);
+                        slots.push(i as u32);
+                    }
+                }
             }
         }
         Ok((out, slots))
@@ -1134,6 +1158,24 @@ mod tests {
         let faces = g.faces(0.5, false).unwrap();
         assert_eq!(faces.len(), 6 * 9);
         assert!(faces.iter().all(|face| face[1] >> 18 == 0));
+    }
+
+    #[test]
+    fn a_lone_occluder_sets_only_its_bit_even_on_a_thin_box() {
+        for f in 0..6 {
+            for (bit, [du, dv]) in EDGES.into_iter().enumerate() {
+                let p = [0, 1, 2].map(|a| N[f][a] + du * U[f][a] + dv * V[f][a]);
+                let g = Grid::from_cells([([0; 3], 1, 0), (p, 2, 0)]);
+                let (faces, slots) = g.faces_with_slots(&g.mask(0.5), false).unwrap();
+                // The cells meet at an edge or corner. Each contributes six
+                // faces, lower slot first even when the origin is a mixed corner.
+                let i = g.index([0; 3]).unwrap();
+                let k = if i < g.index(p).unwrap() { f } else { 6 + f };
+                assert_eq!(faces.len(), 12);
+                assert_eq!((slots[k], word_face(faces[k][0])), (i as u32, f as u32));
+                assert_eq!(faces[k][1] >> 18, 1 << bit, "face {f}, occluder {p:?}");
+            }
+        }
     }
 
     #[test]
