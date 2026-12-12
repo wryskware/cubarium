@@ -11,7 +11,7 @@ use crate::wgpu_backend::{
 
 pub(crate) const TERRAIN: &str = include_str!("raster_terrain.wgsl");
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Frame {
     pub(crate) window: Option<SunWindow>,
     pub(crate) side: u32,
@@ -546,6 +546,20 @@ impl Receivers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_receivers_can_disqualify_a_cached_caster_under_the_same_sun() {
+        let mut frame = Frame::new(SunPath::FILTERED_MAP, (64, 32, 48), true, [0., 1., 0.]).unwrap();
+        frame.still_plants = true;
+        frame.receiver_axes = Some((vec![true, false], vec![true, true]));
+        let old = frame.clone();
+        let casts = |f: &Frame| f.sphere_reaches([12., 3., 8.], 1., 0., 0.);
+        assert!(old == frame && casts(&old));
+        frame.receiver_axes = Some((vec![false, true], vec![true, true]));
+        assert!(!casts(&frame));
+        assert!(old != frame, "a different set of casts needs fresh draw records");
+    }
+
     #[test]
     fn ring_window_covers_rays_leaving_both_ends_of_the_strip() {
         let f = Frame::new(
