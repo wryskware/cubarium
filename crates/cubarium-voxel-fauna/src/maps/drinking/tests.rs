@@ -366,3 +366,41 @@ fn a_sliced_build_catches_water_changed_after_its_face_was_read() {
     warm(&mut f, &w, &protected);
     assert_eq!(f.drinking_field(GRAZER).unwrap().route(site(0, 0)), Some(DrinkRoute::Drink { cell: [0, 2, 0] }));
 }
+
+#[test]
+fn overlapping_bricks_charge_both_visits_and_keep_banks_above_and_below_water() {
+    let mut w = World::empty(Config {
+        width: 16, depth: 12, height: 140, voxel_m: V, topology: Topology::Ring, ..Config::default()
+    });
+    // Four steps in the second wet-mask word. Both water bricks cover all four faces.
+    let steps = [(2, 134), (3, 135), (4, 134), (5, 135)].map(|(z, y)| Site { x: 10, y, z });
+    for face in steps {
+        for y in 1..=face.y {
+            material(&mut w, [face.x, y, face.z], Material::Rock);
+        }
+    }
+    let mut c = config();
+    c.maps.min_drink_depth_m = V / 4.0;
+    c.maps.drink_work_per_tick = 3;
+    let mut f = grazer(c, &w, steps[1]);
+    let protected = FxHashSet::default();
+    warm(&mut f, &w, &protected);
+
+    let low = [10, 135, 2];
+    let high = [10, 136, 5];
+    water(&mut w, low, V / 4.0);
+    water(&mut w, high, V / 4.0);
+    // Four faces and an end per brick. Slice two crosses the boundary and
+    // slice three is entirely duplicates, leaving the last end still due.
+    for rechecked in [3, 1, 0] {
+        let work = f.warm_drinking_fields(&w.view(), &[GRAZER], &protected);
+        assert_eq!((work.work_items, work.rechecked, work.repairs), (3, rechecked, 0));
+        assert!(f.drinking_field_updating(GRAZER));
+    }
+    let rest = warm(&mut f, &w, &protected);
+    assert_eq!((rest.builds, rest.rechecked, rest.repairs), (0, 0, 1));
+    // The middle two steps have only a neighbour at y and y+2 respectively.
+    check_bfs(f.drinking_field(GRAZER).unwrap(), &[
+        (steps[0], low), (steps[1], low), (steps[2], high), (steps[3], high),
+    ]);
+}
