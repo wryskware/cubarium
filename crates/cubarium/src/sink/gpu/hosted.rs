@@ -1491,6 +1491,7 @@ fn timing(what: std::fmt::Arguments<'_>) {
 
 struct Shared {
     warm_progress: Progress,
+    warm_on_open: AtomicBool,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -1780,6 +1781,13 @@ impl Shared {
     /// lit as `still` says.
     fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
+        let key = warm::key_of(&self.options.config, &self.options.root);
+        // A load already queued at startup installs here before we load models. Give the
+        // worker the topology before it can claim either core. A preview has no preference.
+        if self.warm_on_open.swap(false, Ordering::Relaxed) {
+            let first = still.is_none().then_some(world.wrap().wrap_z);
+            warm::start_with_hint(key.clone(), &self.cfg, self.options.screen, first);
+        }
         // DEV-ROWS: with the dev panel's options of this run.
         let mut cfg = self.live_cfg();
         cfg.sim.world = world.clone();
@@ -1813,7 +1821,6 @@ impl Shared {
         };
         // Opened while the background warm-up compiles: wait for the phase this renderer
         // needs rather than compile a second copy beside it (`super::warm`).
-        let key = super::warm::key_of(&self.options.config, &self.options.root);
         super::warm::wait_observed(&key, options.pipelines, world.wrap().wrap_z, || self.quit.load(Ordering::SeqCst), |terrain, all| {
             if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
             if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
@@ -3644,6 +3651,7 @@ impl Hosted {
         let fps = options.fps;
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
+            warm_on_open: AtomicBool::new(false),
             options,
             cfg,
             pins,
@@ -3780,6 +3788,15 @@ impl Hosted {
     /// and `work` is dropped here).
     fn spawn(&self, name: &str, work: impl FnOnce(&Arc<Shared>) + Send + 'static) {
         spawn_on(&self.shared, name, work);
+    }
+
+    /// The app warms immediately unless it is already loading a save. On the first
+    /// open, supply the topology to the pending or already running compile.
+    pub fn warm_for_view(&self, loading: bool) {
+        self.shared.warm_on_open.store(true, Ordering::Relaxed);
+        if !loading {
+            self.warm_pipelines();
+        }
     }
 
     /// Compile this config's shader pipelines in the background now (`super::warm`): the

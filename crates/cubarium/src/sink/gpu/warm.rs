@@ -1,5 +1,6 @@
 //! **Shader pipelines compiled ahead of need**, on a thread of their own, from when the app asks
-//! ([`super::hosted::Hosted::warm_pipelines`]; the Godot app does as its first renderer starts).
+//! ([`super::hosted::Hosted::warm_pipelines`] at renderer startup, or on the first install
+//! if the app was already loading a save).
 //!
 //! Hosted renderers and this warm-up share one GPU in the app process. Compiled
 //! pipelines stay resident on that device, so previews and live worlds reuse
@@ -70,16 +71,22 @@ struct State {
 struct Warm {
     state: Mutex<State>,
     moved: Condvar,
-    /// A save can differ from the presentation config. The first live waiter gets
-    /// priority if it arrives before we choose the order of the two core builds.
+    /// The first live world known before the worker chooses core order. It can be
+    /// the world that starts the compile or a matching waiter on an earlier one.
     first_live_wrap_z: OnceLock<bool>,
 }
 
-static WARM: Warm = Warm {
-    state: Mutex::new(State { key: None, still: Phase::Done, all: Phase::Done, started: None }),
-    moved: Condvar::new(),
-    first_live_wrap_z: OnceLock::new(),
-};
+impl Warm {
+    const fn empty() -> Self {
+        Self {
+            state: Mutex::new(State { key: None, still: Phase::Done, all: Phase::Done, started: None }),
+            moved: Condvar::new(),
+            first_live_wrap_z: OnceLock::new(),
+        }
+    }
+}
+
+static WARM: Warm = Warm::empty();
 
 /// The app's headless/hosted device. Window surfaces select their own device.
 static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
@@ -285,16 +292,32 @@ fn report_save(saved: Result<cubarium_gpu::pipeline_cache::Saved>, took: Duratio
 /// already started in this process (a second config's renderers compile for themselves).
 /// `screen` sizes the projection as a hosted renderer's would be. Returns at once.
 pub fn start(key: String, cfg: &VoxelConfig, screen: (u32, u32)) -> bool {
+    start_with_hint(key, cfg, screen, None)
+}
+
+/// Reserve the one compile and publish a known live topology before the worker starts.
+/// A matching compile already running can take the hint until it chooses its core order.
+fn reserve(warm: &Warm, key: String, first: Option<bool>) -> bool {
+    let mut s = warm.state.lock().unwrap_or_else(|e| e.into_inner());
+    let start = s.key.is_none();
+    if start {
+        *s = State { key: Some(key), still: Phase::Running, all: Phase::Running, started: Some(Instant::now()) };
+    } else if s.key.as_ref() != Some(&key) {
+        return false;
+    }
+    if let Some(wrap_z) = first {
+        let _ = warm.first_live_wrap_z.set(wrap_z);
+    }
+    start
+}
+
+pub(super) fn start_with_hint(key: String, cfg: &VoxelConfig, screen: (u32, u32), first: Option<bool>) -> bool {
     // WARM-KEY: whether live worlds open the GPU world, asked on the thread that opens them.
     let fed = super::hosted::live_worlds_fed();
     // Serialize publication with stop, which must join even a just-started compile.
     let mut thread = THREAD.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut s = WARM.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.key.is_some() || STOPPING.load(Ordering::SeqCst) {
-            return false;
-        }
-        *s = State { key: Some(key.clone()), still: Phase::Running, all: Phase::Running, started: Some(Instant::now()) };
+    if STOPPING.load(Ordering::SeqCst) || !reserve(&WARM, key, first) {
+        return false;
     }
     let cfg = cfg.clone();
     #[cfg(test)]
@@ -1315,6 +1338,19 @@ mod observed_tests {
 
     fn store(key: &str, still: Phase, all: Phase) -> Warm {
         Warm { state: Mutex::new(State { key: Some(key.into()), still, all, started: None }), moved: Condvar::new(), first_live_wrap_z: OnceLock::new() }
+    }
+
+    #[test]
+    fn a_load_at_startup_sets_core_order_before_a_waiter_can_arrive() {
+        for hint in [None, Some(false), Some(true)] {
+            let w = Warm::empty();
+            assert!(reserve(&w, "k".into(), hint));
+            assert_eq!(w.first_live_wrap_z.get().copied(), hint);
+            assert!(!reserve(&w, "other".into(), Some(true)));
+            assert_eq!(w.first_live_wrap_z.get().copied(), hint);
+            assert!(!reserve(&w, "k".into(), Some(false)));
+            assert_eq!(w.first_live_wrap_z.get().copied(), Some(hint.unwrap_or(false)));
+        }
     }
 
     #[test]

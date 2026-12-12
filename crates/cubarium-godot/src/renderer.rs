@@ -125,9 +125,9 @@ impl WorldRenderer {
     /// Start the renderer: `config` is the presentation config (a `cubarium voxel` config
     /// file), `root` what its relative asset paths are relative to (the repository), `screen`
     /// the size it draws for (`px_per_voxel = "auto"` covers it), `fps` the most frames a
-    /// second. Returns "" or why not.
+    /// second. Pass `loading` only if a live save is already opening. Returns "" or why not.
     #[func]
-    fn start(&mut self, config: GString, root: GString, screen: Vector2i, fps: f64) -> GString {
+    fn start(&mut self, config: GString, root: GString, screen: Vector2i, fps: f64, #[opt(default = false)] loading: bool) -> GString {
         // Draw on the GPU Godot draws on, so a frame never crosses between GPUs on its way
         // to the screen (`CUBARIUM_GPU` still overrides).
         let adapter = RenderingServer::singleton().get_video_adapter_name().to_string();
@@ -148,8 +148,7 @@ impl WorldRenderer {
         // Hosted renderers share the warm-up's device and resident pipelines.
         match Hosted::new(options) {
             Ok(h) => {
-                // The first renderer the app starts compiles every pipeline in the background.
-                h.warm_pipelines();
+                h.warm_for_view(loading);
                 crate::teardown::renderer(h.stopper());
                 self.hosted = Some(h);
                 GString::new()
