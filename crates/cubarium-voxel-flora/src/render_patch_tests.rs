@@ -12,6 +12,39 @@ const W: u32 = 16;
 const D: u32 = 12;
 const WALL: u32 = 8;
 
+#[cfg(feature = "parallel")]
+#[test]
+fn patch_runs_keep_global_slots_and_cross_run_parent_rows() {
+    let (_, mut flora) = scene();
+    let live = &mut *flora.cover;
+    // Three runs, the last just one slot. A child in the first run points to
+    // a parent that will move from the second run to the last one.
+    let last = PICTURE_CHUNK * 2;
+    for i in live.faces.len()..=last {
+        let face = Face::new(W + i as u32, 3, 2, FaceDir::PosX);
+        live.faces.push(CoveredFace { face, ..live.faces[0] });
+        live.rt.index.insert(face, i as u32);
+        live.rt.extra.push(FaceExtra::new(1, None));
+    }
+    let first = PICTURE_CHUNK - 1;
+    live.rt.extra[first].parent = Some(live.faces[PICTURE_CHUNK].face);
+    let mut pic = Cover::whole_picture(live);
+    live.faces.swap(PICTURE_CHUNK, last);
+    for i in [PICTURE_CHUNK, last] {
+        live.rt.index.insert(live.faces[i].face, i as u32);
+    }
+    live.rt.extra[PICTURE_CHUNK + 1].dist += 1;
+    live.faces[last - 1].leafiness = 0.125;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let listed = pool.install(|| pic.patch_picture(live));
+    assert_eq!(listed, [first, PICTURE_CHUNK, PICTURE_CHUNK + 1, last - 1, last].map(|i| i as u32));
+    let whole = Cover::whole_picture(live);
+    assert_eq!(pic.faces, whole.faces);
+    assert_eq!(pic.rt.render_paths, whole.rt.render_paths);
+    assert_eq!(pic.rt.render_raw, whole.rt.render_raw);
+    assert_eq!(pic.rt.lookup.get(), whole.rt.lookup.get());
+}
+
 fn world() -> World {
     let mut w = World::empty(VoxelConfig {
         width: W,
