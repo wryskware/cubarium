@@ -44,7 +44,7 @@ use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Stand, VineId};
 
 use super::super::feed::Lane;
-use super::super::pack_timer;
+use crate::sink::gpu::pack_timer;
 use super::super::snapshot::flora_changes::StandChanges;
 use super::{Encoded, Encoder, Instance, Pre, SlotChange, BIT_LEAVING, NO_SHAPE, PAR_STANDS, change, lib_has, settle_record};
 use crate::voxel::vine;
