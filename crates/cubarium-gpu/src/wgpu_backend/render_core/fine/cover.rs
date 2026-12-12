@@ -16,7 +16,7 @@ use super::super::camera::transform;
 use super::super::layer_b::Need;
 use super::{
     copy_shifts, ideal_level, skin_spheres, Cands, FineInstance, FinePick, FinePlace, MeadowGrid, Model,
-    ModelGpu, ModelSwap, CULL_MARGIN,
+    InstanceHistory, ModelGpu, ModelSwap, CULL_MARGIN,
 };
 
 /// Draw-order positions a run of the walk takes (one helper's share at a time).
@@ -83,7 +83,7 @@ pub(super) struct CoverWalk<'a> {
     pub(super) models: &'a [Model],
     pub(super) gpu_models: &'a [ModelGpu],
     pub(super) grid: &'a MeadowGrid,
-    pub(super) swaps: &'a FxHashMap<u64, ModelSwap>,
+    pub(super) history: &'a FxHashMap<u64, InstanceHistory>,
     pub(super) tile_seen: &'a [u64],
     /// Whether tiles out of view are passed over ([`super::FinePass::tiles`]).
     pub(super) tiles: bool,
@@ -131,7 +131,7 @@ impl CoverWalk<'_> {
         let FinePlace::Meadow { pos, layered: true, .. } = inst.place else { return CoverOut::General };
         let Some(model) = self.models.get(inst.model) else { return CoverOut::General };
         // Settled: the model it shows is its own, nothing fades (a switch walks as before).
-        if self.swaps.get(&inst.key) != Some(&ModelSwap::new(inst.model)) {
+        if self.history.get(&inst.key).and_then(|h| h.swap) != Some(ModelSwap::new(inst.model)) {
             return CoverOut::General;
         }
         if self.needs && self.gpu_models.get(inst.model).is_none_or(|g| g.bounds.is_none()) {
