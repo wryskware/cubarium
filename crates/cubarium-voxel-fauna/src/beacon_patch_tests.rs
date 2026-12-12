@@ -422,6 +422,39 @@ fn a_held_cover_follows_the_live_journal_only_on_the_live_view() {
 mod cover_cursor_indep;
 
 #[test]
+fn a_splice_keeps_the_glowcap_when_its_faces_flower_drains() {
+    use cubarium_voxel_flora::{CrownCache, Splices};
+    let (world, flora, _, _, _) = spread_scene(41, 14);
+    let fv = flora.view();
+    let mut listed = fv.touched_since(fv.touch_cursor()).unwrap();
+    let mut flower = *fv.stands.iter().find(|s| s.nectar > 0.0).unwrap();
+    flower.site.x = 0;
+    let mut cap = *fv.stands.iter().find(|s| s.species == Species::Glowcap).unwrap();
+    cap.site = flower.site;
+    cap.foliage = 1.0;
+    let mut other = flower;
+    other.site.x = W - 1;
+    let before = [flower, cap, other];
+    let mut plants = FloraView { stands: &before, crowns: CrownCache::none(), ..fv };
+    let full = crate::FaunaConfig::default().scent.nectar_full;
+    let mut cached = Beacons::default();
+    cached.refresh(&world.view(), &plants, full);
+
+    // An old key before the retained cap dries out, the one after it vanishes,
+    // and a new flower opens. The journal also lists the cap twice.
+    flower.nectar = 0.0;
+    other.site.x = 1;
+    let after = [flower, cap, other];
+    plants.stands = &after;
+    listed.splices = Some(std::borrow::Cow::Owned(Splices::rereading(3, std::iter::once(0..3))));
+    listed.stands = vec![1, 1].into();
+    assert!(cached.patch_listed(&world.view(), &plants, full, &listed));
+    let mut fresh = Beacons::default();
+    fresh.refresh(&world.view(), &plants, full);
+    assert_full_build(&cached, &fresh, &world, &mut Rng(3), "shared face");
+}
+
+#[test]
 fn colony_batches_match_every_beacon_and_sky_sample() {
     let (mut world, mut flora, _, _, _) = spread_scene(41, 14);
     let mut rng = Rng(3);
