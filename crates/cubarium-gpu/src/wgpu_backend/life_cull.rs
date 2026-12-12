@@ -15,10 +15,9 @@
 //! and a quarter), not once a lap: World 5's orbit sees 11 laps, and room for every cell on
 //! every one took 187 MiB, where a view lists under a million cells (4 MiB). A view whose
 //! laps together see more cells than the room has (`cull_write` reads the scan's total)
-//! writes no list: each lap's head is [`ALL_CELLS`] and its draw covers every cell, which
-//! `lifeCellOf` reads as no cull. The plant pass's clip and size test then drop what the
-//! cull would have, so the picture is the same. The vertex pass reads the hidden slots
-//! from the suffix of the list when a lap overflows.
+//! uses [`ALL_CELLS`] for each lap's head and its draw covers every cell. With camera depth,
+//! one mask per cell still fits and `lifeCellOf` skips copies missing from its mask. Otherwise
+//! the vertex pass reads hidden slots from the list's suffix and tests clip and size as usual.
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -30,6 +29,8 @@ pub const CULL_LAPS: usize = 16;
 /// RF-VRAM: a lap head meaning "no list: every cell" (`life_cull.wgsl`'s `ALL_CELLS`), written
 /// when the laps see more cells than the list has room for.
 pub const ALL_CELLS: u32 = u32::MAX;
+// life_cull.wgsl can store a physical cell address in 24 bits beside seven lap bits.
+const _: () = assert!(super::MAX_DRAWN_CELLS < (1 << 24));
 /// World voxels added to every side of a cell's box (`plant_cull::MARGIN`'s reason).
 pub const CULL_MARGIN: f32 = 1.0;
 /// Cells a block (the shader's workgroup).

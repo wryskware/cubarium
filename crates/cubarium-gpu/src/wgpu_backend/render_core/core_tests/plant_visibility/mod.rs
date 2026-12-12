@@ -1057,6 +1057,39 @@ fn a_plant_box_needs_an_occluder_in_every_touched_depth_tile() {
 }
 
 #[test]
+fn overflow_preserves_visible_copies_on_both_sides_of_the_packed_address_limit() {
+    let Some(mut audit) = Audit::new() else { return };
+    let cells: Vec<_> = (4..6).flat_map(|y| (2..22).flat_map(move |z| (4..36).map(move |x| wood([x, y, z])))).collect();
+    let count = cells.len();
+    let draw = audit.publish(&[Plant { cells, tip: 0.0 }]);
+    assert!(6 * count as u64 > list_room((draw.out.cells.size() / 16) as u32), "six copies overflow");
+    let gpu = &audit.rig.gpu;
+    let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(gpu);
+    let mut cull = LifeCull::for_visibility(gpu, &pipes);
+    let view = CoreCamera::orthographic([20.0, 4.5, 12.0], 0.0, 90.0, 320.0).view(PIC);
+    // A zero depth cannot prove occlusion. Only the last copy is off screen.
+    let depth = gpu.texture("empty plant occluder", wgpu::Extent3d { width: PIC.0, height: PIC.1, depth_or_array_layers: 1 },
+        wgpu::TextureDimension::D2, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::TEXTURE_BINDING);
+    cull.set_depth(gpu, &depth.create_view(&Default::default()), PIC, &draw, view.rays.reach, 0.0);
+    let base = read_words(gpu, &draw.out.offsets, 4).unwrap()[0];
+    for n in [7u32, 8] {
+        let mut laps: Vec<_> = (0..n - 1).map(|i| [(i as f32 - 3.0) * W as f32, 0.0, 0.0]).collect();
+        laps.push([10000.0, 0.0, 0.0]);
+        let mut enc = gpu.encoder("plant visibility overflow");
+        let listed = cull.record(gpu, &mut enc, &draw, view.view_proj, &laps, 0.0, &[]).unwrap().unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let list = read_words(gpu, &listed.list, listed.list.size()).unwrap();
+        assert!(list[..n as usize].iter().all(|&h| h == u32::MAX));
+        assert_eq!(list.last(), Some(&(0x80000000 | n)));
+        for (i, &word) in list[CULL_LAPS..CULL_LAPS + count].iter().enumerate() {
+            assert_eq!(word & ((1 << n) - 1), (1 << (n - 1)) - 1);
+            if n == 7 { assert_eq!((word & 0x7fffffff) >> 7, base + i as u32); }
+        }
+    }
+    audit.finish();
+}
+
+#[test]
 fn indexed_commands_fit_the_lap_limit_and_reuse_storage_after_grazing() {
     let Some(mut audit) = Audit::new() else { return };
     let pipes = crate::wgpu_backend::life_feed::CullPipelines::build(&audit.rig.gpu);
