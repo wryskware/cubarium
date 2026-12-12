@@ -16,7 +16,7 @@ COLOURS = dict(teal='187477', sea='2b9993', deep='154455', linen='ffdfae',
                rust='c54939', coral='eb6750', slate='474058', light='63ede4')
 
 
-def fit(person, ratio, woman):
+def fit(person, ratio, woman, *, with_bones=False):
     base = person['base']
     bone = person['bone']
     worn = np.zeros_like(base)
@@ -24,9 +24,19 @@ def fit(person, ratio, woman):
     y = height / ((256-46*ratio)/210)
     z = abs(side)
     cloth = {k: i+1 for i,k in enumerate(COLOURS)}
+    # Store attachment with the last layer painted at each cell. A sleeve can lie
+    # closer to the chest than to the elbow, and a hem must not stick to a knee.
+    attachment = np.full_like(bone, 255)
+    pair = np.where(side<0,0,6)
+    legs = pair + np.where(y<np.where(x>4,18,13),10,np.where(y<65,9,8))
+    hands = pair + np.where(y<113,7,np.where(y<145,6,5))
+    body = np.where(y<132,0,np.where(y<156,1,2))
+    joint = np.where(y<121,legs,0)
 
     def put(mask, colour):
         worn[mask] = cloth[colour]
+        if with_bones:
+            np.copyto(attachment, np.asarray(joint, dtype='B'), where=mask)
 
     def expand(mask):
         return ndi.distance_transform_edt(~mask).astype('f')
@@ -59,6 +69,7 @@ def fit(person, ratio, woman):
         put(box(8,36,17*sign,2,3,4),'brass')
         put(box(10,36,17*sign,1,1,2),'umber')
 
+    joint = body
     put((torso<=1.5)&(y>=124)&(y<196)&(z<21),'linen')
     put((torso<=3)&(abs(y-139)<5)&(z<17),'leather')
     put(box(17,139,0,3,6,8),'umber')
@@ -66,6 +77,7 @@ def fit(person, ratio, woman):
     put(box(21,139,0,1,3,5),'leather')
     put(box(22,139,-4,1,1,3),'copper')
 
+    joint = hands
     sleeve = (arm<=3.5)&(y>=145)&(y<201)
     put(sleeve,'teal')
     put(sleeve & (abs(y-157)<1.4),'sea')
@@ -86,6 +98,7 @@ def fit(person, ratio, woman):
     gap = 11 + np.maximum(138-y,0)*.135 + np.maximum(y-176,0)*.21
     coat = (shell<=0)&((shell>=-3.4)|(y>=124))&((x<0)|(z>=gap))
     coat &= (arm>1.1)|(y>175)
+    joint = np.where(y<124,17,body)
     put(coat,'teal')
     put(coat & (shell<-2)&(y<124),'grape')
     put(coat & (y<64),'linen')
@@ -97,6 +110,7 @@ def fit(person, ratio, woman):
     put(coat & (x<0)&(abs(y-80-z*.42)<2),'sea')
 
     # Map case, shoulder strap, clasp and a small luminous survey instrument.
+    joint = body
     front = np.max(np.where((worn>0)&(arm>1),x,-36), axis=0)
     strap = (abs(side-(171-y)*.9)<4)&(x>=front)&(x<=front+3)&(y>139)&(y<199)&(front>0)
     put(strap,'leather')
@@ -114,6 +128,7 @@ def fit(person, ratio, woman):
     put(box(28,179,-16,1,1,3),'light')
 
     # The pack abuts the back panel without altering the silhouette of either shoulder.
+    joint = 18
     put(box(-23,164,0,8,25,19,5),'umber')
     put(box(-29,164,0,4,23,18,4),'leather')
     put(box(-32,176,0,2,10,18,3),'honey')
@@ -128,13 +143,16 @@ def fit(person, ratio, woman):
     put(roll & (z>21)&(z<23),'honey')
     put(((x+25)**2+(y-192)**2<3**2)&(z<23),'linen')
     # Stitched sleeve badges and reinforced lower panels.
+    joint = hands
     patch = sleeve & (x>4)&(abs(z-shoulder-4)<5)&(abs(y-174)<7)
     put(patch,'linen')
     put(patch & (abs(y-175)+abs(z-shoulder-4)<5),'rust')
+    joint = 17
     put(coat & (x>0)&(side>gap+5)&(abs(y-78)<9),'rust')
     put(coat & (x>0)&(side>gap+5)&(abs(y-85)<2),'coral')
     put(coat & (x>0)&(side<-gap-5)&(abs(y-85)<12),'ink')
     put(coat & (x>0)&(side<-gap-5)&(abs(y-85)<12)&((y%6<1)|(z%6<1)),'sea')
+    joint = 2
     hood = ((x+5)**2/19**2+z**2/24**2+((y-198)/11)**2 < 1)&(x<8)
     put(hood,'linen')
     scarf = (x*x/19**2+z*z/17**2<1)&(y<207)&(y>196-np.maximum(x,0)*.71+.48*z)
@@ -142,6 +160,7 @@ def fit(person, ratio, woman):
     put(scarf & (abs(y-199+.22*x-.25*z)<1.7),'berry')
 
     # The same removable goggles scale with the head, independent of the coat.
+    joint = 4
     u,v,w = (x+1.5)/ratio, 256+(height-256)/ratio, z/ratio
     put((abs(v-242)<2.4)&(u*u/22**2+w*w/20**2<1)&(u*u/19**2+w*w/17**2>1),'umber')
     lens = np.maximum(np.maximum(abs(w-8),abs(v-242)),(abs(w-8)+abs(v-242))*.71)
@@ -150,7 +169,7 @@ def fit(person, ratio, woman):
     put((u>22)&(u<25)&(lens<4.5),'copper')
     put((u>24)&(u<25)&(lens<4.5)&(v<243),'brass')
     put((u>24)&(u<25)&(abs(w-9)<1.5)&(abs(v-244)<1),'linen')
-    return worn
+    return (worn, attachment) if with_bones else worn
 
 
 def preview(out):

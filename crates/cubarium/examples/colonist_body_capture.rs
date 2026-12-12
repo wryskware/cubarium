@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! colonist_body_capture stills|timing|smoke OUT --config TOML [--root DIR] [--size WxHxD]
+//! colonist_body_capture field OUT --config TOML --kit DIR [--root DIR] [--size WxHxD] [--motion]
 //! ```
 //!
 //! The fixture: the config's world founded small (128 x 128 unless `--size`, seed 53, 11:00),
@@ -33,6 +34,9 @@
 //! `OUT/log.txt` says which colonist is which, the fine level each was drawn at, and the
 //! numbers (the fine models must have loaded).
 #![forbid(unsafe_code)]
+
+#[path = "colonist_body_capture/field.rs"]
+mod field;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -135,7 +139,7 @@ fn patch(world: &World, plants: &std::collections::HashSet<(i64, i64)>) -> Optio
     None
 }
 
-fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Fixture> {
+fn fixture(cfg: &VoxelConfig, run: &mut Run, field: bool) -> Result<Fixture> {
     let mut params = cfg.sim.clone();
     params.world.day.start_hour = 11.0;
     let t = Instant::now();
@@ -144,7 +148,16 @@ fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Fixture> {
     let c = world.config().clone();
     let v = c.voxel_m;
     let plants: std::collections::HashSet<(i64, i64)> = flora.view().stands.iter().map(|s| (i64::from(s.site.x), i64::from(s.site.z))).collect();
-    let at = patch(&world, &plants).context("no flat dry patch clear of plants")?;
+    let at = if field {
+        field::clearing(&world, flora.view(), run).context("no open camera path to a dry clearing")?
+    } else {
+        patch(&world, &plants).context("no flat dry patch clear of plants")?
+    };
+    if field {
+        ensure!(fauna.apply(&world, FaunaCommand::IntroduceFounder {
+            x: at[0], z: at[1] as u32, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0,
+        }), "could not stage the frondgrazer");
+    }
     let before: std::collections::HashSet<u64> = fauna.view().animals.iter().map(|a| a.id).collect();
     // Colonists until two of each build are in (the stand-in's build: 0 the man, 1 the woman).
     let mut builds: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
@@ -180,9 +193,12 @@ fn fixture(cfg: &VoxelConfig, run: &mut Run) -> Result<Fixture> {
     ];
     let ground = world.view().surface_y(at[0], at[1] as u32).unwrap_or(0);
     let centre = [(cx / v) as f32, ground as f32 + 1.0 + 3.5, (cz / v) as f32];
-    for (k, c) in cast.iter().enumerate() {
-        let (b, tone) = cubarium::voxel::fine::stand_in(c.id, 2, 5);
-        run.note(format!("colonist {} ({}): {} , tone {} of 5 (light to deep), {}", c.id, ["walker A", "walker B", "stander A", "stander B"][k], ["man", "woman"][b as usize], tone + 1, if c.walks { "walks" } else { "stands" }));
+    // The fitting assigns its own display IDs.
+    if !field {
+        for (k, c) in cast.iter().enumerate() {
+            let (b, tone) = cubarium::voxel::fine::stand_in(c.id, 2, 5);
+            run.note(format!("colonist {} ({}): {} , tone {} of 5 (light to deep), {}", c.id, ["walker A", "walker B", "stander A", "stander B"][k], ["man", "woman"][b as usize], tone + 1, if c.walks { "walks" } else { "stands" }));
+        }
     }
     run.note(format!("world {}x{}x{} (seed 53) founded in {:.1} s; the group at ({}, {}); colonist cruise {cruise:.3} m/s", c.width, c.height, c.depth, t.elapsed().as_secs_f64(), at[0], at[1]));
     let sim = Sim::ambient(world, flora, fauna, params.sim_config());
@@ -420,7 +436,7 @@ fn timing(sink: &mut VoxelGpuSink<Offscreen>, f: &Fixture, cfg: &VoxelConfig, ru
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "colonist_body_capture stills|timing|smoke OUT --config TOML [--root DIR] [--size WxHxD]";
+    let usage = "colonist_body_capture stills|timing|smoke|field OUT --config TOML [--root DIR] [--size WxHxD] [--kit DIR] [--motion]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -464,11 +480,16 @@ fn main() -> Result<()> {
     cfg.render.fine.rigs = rigs;
     cfg.render.fine.rig_dir = None;
     cfg.render.fine.rig_per_world = None;
-    run.note(format!("{mode}: config {}, world {}x{}x{}, root {}, colonist entry {:?}", config.display(), cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, root.display(), cfg.render.fine.rigs.get("colonist")));
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
-    let f = fixture(&cfg, &mut run)?;
+    if mode == "field" {
+        let kit = PathBuf::from(flag("--kit").context("field needs --kit DIR")?);
+        field::load(&mut cfg, &kit)?;
+    }
+    run.note(format!("{mode}: config {}, world {}x{}x{}, root {}, colonist entry {:?}", config.display(), cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth, root.display(), cfg.render.fine.rigs.get("colonist")));
+    let f = fixture(&cfg, &mut run, mode == "field")?;
     let mut sink = new_sink(&cfg, &f)?;
     match mode.as_str() {
+        "field" => field::capture(&mut sink, f, &mut run, argv.iter().any(|a| a == "--motion"))?,
         "stills" => stills(&mut sink, &f, &cfg, &["on", "off"], (1280, 720), &mut run)?,
         "timing" => timing(&mut sink, &f, &cfg, &mut run)?,
         "smoke" => stills(&mut sink, &f, &cfg, &["on"], (320, 180), &mut run)?,
