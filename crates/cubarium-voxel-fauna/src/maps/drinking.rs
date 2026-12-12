@@ -318,10 +318,7 @@ impl Entry {
         }
         if let Pending::Dirty(dirty) = &mut pending {
             let done = cubarium_voxel::voxel_spot!("maps.drinking.sources", {
-                while work.work_items < stop && dirty.step(field, view, protected, work) {
-                    work.work_items += 1;
-                }
-                work.work_items < stop
+                dirty.advance(field, view, protected, stop, work)
             });
             if done {
                 if !dirty.flipped {
@@ -372,13 +369,42 @@ fn build_step(field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSe
     true
 }
 
+/// A standing column must be wet at y+1 to start a wade. The four neighbours
+/// can offer water only at y..=y+2. Leave seams and word carries to source_at.
+fn dry_face(view: &VoxelView<'_>, wet: &[u128], face: Site) -> bool {
+    let c = view.config;
+    let bit = face.y % 128;
+    if face.x == 0 || face.x + 1 >= c.width || face.z == 0 || face.z + 1 >= c.depth || bit > 125 {
+        return false;
+    }
+    let words = (c.height as usize).div_ceil(128);
+    let row = c.width as usize * words;
+    let i = face.z as usize * row + face.x as usize * words + (face.y / 128) as usize;
+    let adjacent = wet[i - words] | wet[i + words] | wet[i - row] | wet[i + row];
+    (adjacent | wet[i]) & (0b111 << bit) == 0
+}
+
 impl Dirty {
-    fn step(&mut self, field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, work: &mut DrinkWork) -> bool {
-        let Some(brick) = self.changes.get(self.tile) else { return false };
-        if let Some(&i) = field.bricks.get(brick).and_then(|faces| faces.get(self.face)) {
-            self.face += 1;
-            if self.seen.insert(i) {
-                let cell = source_at(view, field.graph.faces[i], field.reach, protected);
+    fn advance(&mut self, field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>,
+        stop: usize, work: &mut DrinkWork,
+    ) -> bool {
+        // A sliced pass must read the current view on each call, even within one brick.
+        let masks = view.wet_solid_masks();
+        while work.work_items < stop {
+            let Some(brick) = self.changes.get(self.tile) else { return true };
+            let faces = field.bricks.get(brick).map_or(&[][..], Vec::as_slice);
+            let remaining = &faces[self.face..];
+            let count = remaining.len().min(stop - work.work_items);
+            for &i in &remaining[..count] {
+                if !self.seen.insert(i) {
+                    continue;
+                }
+                let face = field.graph.faces[i];
+                let cell = if masks.is_some_and(|(wet, _)| dry_face(view, wet, face)) {
+                    None
+                } else {
+                    source_at(view, face, field.reach, protected)
+                };
                 let old = match cell {
                     Some(cell) => field.sources.insert(i, cell),
                     None => field.sources.remove(&i),
@@ -389,11 +415,18 @@ impl Dirty {
                     self.flipped = true;
                 }
             }
-        } else {
+            // Charge every visit (including duplicates) and a separate brick-end
+            // item as before, even when the last face exactly consumed the budget.
+            work.work_items += count;
+            if work.work_items == stop {
+                self.face += count;
+                return false;
+            }
+            work.work_items += 1;
             self.tile += 1;
             self.face = 0;
         }
-        true
+        false
     }
 }
 

@@ -139,6 +139,59 @@ fn warming_a_bank_preserves_saved_state_before_and_after_walkers_prepare_routes(
 }
 
 #[test]
+fn a_single_puddle_needs_five_full_checks_but_still_charges_the_entire_brick() {
+    let mut w = floor(Topology::Ring);
+    let c = config();
+    let p = c.founder(GRAZER);
+    let adult = p.adult_body();
+    let reach = Reach::new(&adult, p.wade_depth_m(&adult), c.maps.min_drink_depth_m, V);
+    let protected = FxHashSet::default();
+    let view = w.view();
+    let graph = Arc::new(c.walking_graph(&view, p));
+    let mut entry = Entry::build(graph, view.solid_cache_key(), view.free_water_key(), reach);
+    entry.advance(&view, &protected, usize::MAX, &mut DrinkWork::default());
+
+    water(&mut w, [10, 2, 10], c.maps.min_drink_depth_m * 4.0);
+    let view = w.view();
+    let (wet, _) = view.wet_solid_masks().unwrap();
+    let faces = &entry.field.bricks[&(1, 0, 1)];
+    let n = faces.len();
+    assert_eq!(n, (BRICK * BRICK) as usize);
+    assert_eq!(faces.iter().filter(|&&i| !dry_face(&view, wet, entry.field.graph.faces[i])).count(), 5);
+    entry.refresh(&view, view.free_water_key(), &mut DrinkWork::default());
+
+    // The same rows without trusted masks must take the direct path.
+    let mut direct = VoxelView::of_terrain(view.config, view.material, view.ledger);
+    direct.free = view.free;
+    for current in [view, direct] {
+        let mut run = entry.clone();
+        let mut work = DrinkWork::default();
+        run.advance(&current, &protected, n, &mut work);
+        assert_eq!((work.rechecked, work.work_items, work.repairs), (n, n, 0));
+        run.advance(&current, &protected, n + 1, &mut work);
+        assert_eq!((work.rechecked, work.work_items, work.repairs), (n, n + 1, 0));
+        run.advance(&current, &protected, usize::MAX, &mut work);
+        assert_eq!(work.repairs, 1);
+        check_bfs(&run.field, &sources(10, 10));
+    }
+}
+
+#[test]
+fn dry_check_keeps_all_three_neighbour_rows_across_mask_words() {
+    let mut w = World::empty(Config { width: 5, depth: 5, height: 140, voxel_m: V, ..Config::default() });
+    for y in [125, 126, 127, 128, 132] {
+        let face = Site { x: 2, y, z: 2 };
+        for dy in 0..=2 {
+            let cell = [3, y + dy, 2];
+            water(&mut w, cell, V / 4.0);
+            let view = w.view();
+            assert!(!dry_face(&view, view.wet_solid_masks().unwrap().0, face), "{cell:?}");
+            water(&mut w, cell, -V / 4.0);
+        }
+    }
+}
+
+#[test]
 fn pond_appears_grows_shrinks_and_vanishes_with_bounded_repairs() {
     let mut w = floor(Topology::Ring);
     let mut c = config();
