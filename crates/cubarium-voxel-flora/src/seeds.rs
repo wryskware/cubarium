@@ -833,16 +833,18 @@ fn seed_bank_at_with(
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
-    for site in due_sites {
+    due_sites.retain(|&site| {
         if let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) {
             if banked(&ground[gi]) {
                 due.push(gi);
-            } else {
-                ground[gi].sprouting = None;
-                ground[gi].sprouting_fungus = None;
+                return true;
             }
+            ground[gi].sprouting = None;
+            ground[gi].sprouting_fungus = None;
         }
-    }
+        false
+    });
+    let ground_len = ground.len();
 
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.germinate");
     if !pending.born.is_empty() && (flush || pending.visible_to(flora, &view, &due, daylight, cols.as_deref())) {
@@ -887,6 +889,14 @@ fn seed_bank_at_with(
     }
     cubarium_voxel::voxel_seq_next!(spots, "seedbank.age");
     let Flora { config, ground, ledger, .. } = flora;
+    // A falling cover can add ground along its log. The sites already drawn
+    // still own the ageing, vine checks and next turn, even if their rows moved.
+    if ground.len() != ground_len {
+        for (gi, site) in due.iter_mut().zip(due_sites) {
+            *gi = ground.binary_search_by_key(&site, |g| g.site)
+                .expect("germination adds ground without removing a due site");
+        }
+    }
     for &gi in &due {
         let was = ground_read(&ground[gi]);
         age_bank(
