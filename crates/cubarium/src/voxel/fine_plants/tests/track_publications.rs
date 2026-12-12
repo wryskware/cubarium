@@ -98,3 +98,43 @@ fn an_offscreen_return_hands_back_to_coarse_even_if_the_packet_stays_current() {
     let m = morphs(&p, 2.25)[0];
     assert_eq!((m.id, m.count, m.handover), (10, 1, 0.5));
 }
+
+#[test]
+fn a_settled_model_still_reads_the_picture_clock_lighting_and_pass_settings() {
+    let mut p = presenter();
+    let rows = Arc::new(vec![slot(9, draw(0))]);
+    p.observe(&rows, 0.);
+    p.step_observed(0., &[false]);
+    p.step_observed(1., &[true]);
+    let first = p.instances(0, 2., false, 1., &|_, _| 1.)[0];
+    assert_eq!(p.puts(false).len(), 1);
+
+    p.step_observed(1.25, &[true]);
+    assert_eq!((p.stats.arriving, p.stats.changing), (1, 0));
+    let next = p.instances(12, 3., true, 1.25, &|_, _| 0.25)[0];
+    let FinePlace::Grown { quarter, exponent, morph, .. } = next.place else { unreachable!() };
+    assert_eq!(next.model, first.model + 12);
+    assert_eq!((quarter, exponent), (model::plant_quarter(9), 3.));
+    assert_eq!((morph.glow, morph.handover), (0.25, 0.5));
+
+    p.step_observed(1.5, &[true]);
+    assert_eq!(p.stats.arriving, 0);
+    assert_eq!(morphs(&p, 1.5)[0].handover, 1.);
+    assert!(p.puts(false).is_empty());
+}
+
+#[test]
+fn a_shifted_row_stays_put_while_its_missing_neighbour_shrinks() {
+    let mut p = presenter();
+    let row = |id| slot(id, draw(0));
+    p.step_selected(&[row(8), row(3), row(5)], 0., &[true; 3]);
+    let rows = Arc::new(vec![row(8), row(5)]);
+    p.observe(&rows, 1.);
+    p.step_observed(1., &[true; 2]);
+    p.step_observed(2., &[true; 2]);
+    let shown = morphs(&p, 2.);
+    assert_eq!(shown.iter().map(|m| (m.id, m.count)).collect::<Vec<_>>(), [(3, 2), (5, 1), (8, 1)]);
+    assert_eq!(p.stats.changing, 1);
+    p.step_observed(3., &[true; 2]);
+    assert_eq!(since(&p, 3.), [(5, 1.0e6), (8, 1.0e6)]);
+}
