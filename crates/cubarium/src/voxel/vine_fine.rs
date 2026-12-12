@@ -379,11 +379,14 @@ impl<'a> Wall<'a> {
              mut stamp: impl FnMut(Input, &mut Layer, &mut Layer) -> UV) -> Layer {
         let mut stems = Layer::default();
         let mut quarters = Layer::default();
-        let mut spurs = Vec::new();
+        let mut spurs = Vec::with_capacity(self.faces.len());
         for (&f, input) in &self.faces {
             if !grow(f) { continue; }
             spurs.push((f, stamp(*input, &mut stems, &mut quarters)));
         }
+        // Each quarter can add at most eight fine cubes. Grow the stems map once
+        // before expanding the foliage instead of rehashing it as the patch fills.
+        stems.reserve(8 * quarters.len());
         for (&p, paint) in &quarters {
             if !expand(p) { continue; }
             let supported: [[bool; 2]; 3] = std::array::from_fn(|axis|
@@ -400,7 +403,8 @@ impl<'a> Wall<'a> {
                 }
             }
         }
-        let mut accents = Layer::default();
+        let mut accents = quarters;
+        accents.clear();
         // FRUIT-BUNCH: the sim's spurs hang only on its bunches, and each is drawn as one.
         for (f, _) in spurs {
             growth::bunch(self, self.faces[&f], &stems, &solid, &mut accents);
