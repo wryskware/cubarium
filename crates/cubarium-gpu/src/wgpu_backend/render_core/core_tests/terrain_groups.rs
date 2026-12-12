@@ -4,7 +4,7 @@
 //! Contract (TERRAIN-GROUPS' brief): the picture and the surface buffer are unchanged at 1, 4
 //! and 8 samples, split and unsplit; the visibility reads to group a listed pixel's samples fall
 //! from one grouping a pass to one in `shade` plus one representative read a texel in each later
-//! pass, and no other counter moves. Oracle: the same frame drawn with the reference switch
+//! pass. Only the last partial pixel can change the job count. Oracle: the same frame drawn with the reference switch
 //! (`MeshCore::regroup_samples`: both later passes group the samples by key again, as before the
 //! change), byte for byte, on small hand-built worlds and views chosen to put many partition
 //! shapes in their pixels: far zoom (a texel a quarter of a pixel or less: up to eight texels a
@@ -48,7 +48,7 @@ struct Reached {
 }
 
 /// The frame with saved groups against the regrouping reference, byte for byte, and the
-/// counters: only the grouping reads differ, as `S x PX + passes x S x listed` against `S x PX`
+/// counters: check the queue on each draw. Grouping reads differ as `S x PX + passes x S x listed` against `S x PX`
 /// plus one representative read a listed texel a pass.
 fn saved_against_regrouped(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook, split: bool, at: &str) -> WorkCounts {
     let samples = match look.primary {
@@ -62,14 +62,11 @@ fn saved_against_regrouped(rig: &Rig, core: &mut RenderCore, scene: &Scene, view
     let (saved, new) = counted(rig, core, scene, view, look);
     same_picture(&saved, &reference, at);
     let (a, b) = (pass_counters(&old), pass_counters(&new));
-    // 24 and 25 are the grouping and representative reads; every other counter is the same.
-    // Past the job room (FAR-512's 1.5 a pixel), `shaded`, `jobs` and `extra_suns` (10, 14, 15)
-    // hang on the threads' order even between two reference frames (the job pass also shades
-    // the slots a pixel that did not fit reserved: see this package's report), so there they
-    // are left out.
-    let room = (PX * 3).div_ceil(2) as u32;
-    let overflow = split && (old.jobs >= room || new.jobs >= room);
-    for i in (0..a.len()).filter(|&i| i != 24 && i != 25 && !(overflow && matches!(i, 10 | 14 | 15))) {
+    // Only job placement (14) and the two grouping counters (24, 25)
+    // can differ. Total shading and sun work must now match even at overflow.
+    check_extra_jobs(core, &old, samples, split, at);
+    check_extra_jobs(core, &new, samples, split, at);
+    for i in (0..a.len()).filter(|&i| !matches!(i, 14 | 24 | 25)) {
         assert_eq!(a[i], b[i], "{at}: counter {i} moved: regrouped {old:?}, saved {new:?}");
     }
     assert_eq!(old.water, new.water, "{at}: the water's counters moved");

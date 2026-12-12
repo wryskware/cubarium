@@ -465,6 +465,25 @@ fn the_split_plant_shade_draws_the_single_pass_picture_with_and_past_its_room() 
 
 // --- 3. the counters ----------------------------------------------------------------------
 
+/// The planner reserves a whole pixel at once. When its last group crosses
+/// the end of the queue, that entire pixel shades locally. At most one such
+/// group can straddle the end, no matter which thread gets there first.
+pub(super) fn check_extra_jobs(core: &RenderCore, n: &WorkCounts, samples: u32, split: bool, at: &str) {
+    // Over-cap fallback shades run locally and never request a slot.
+    let planned = n.shaded.checked_sub(n.fallback).expect("every fallback shades a texel");
+    if !split {
+        assert_eq!(n.jobs, 0, "{at}: no job pass");
+        return;
+    }
+    let room = core.mesh.as_ref().and_then(|mesh| mesh.job_room_held()).expect("mesh job room") as u32;
+    if planned <= room {
+        assert_eq!(n.jobs, planned, "{at}: every requested job fits");
+    } else {
+        assert!(n.jobs <= room && room - n.jobs < samples,
+            "{at}: {} of {planned} jobs in {room} slots, at most one partial {samples}-sample pixel", n.jobs);
+    }
+}
+
 /// Every counter of a frame's passes (the CPU-side laps and draws aside).
 fn pass_counters(n: &WorkCounts) -> [u32; 27] {
     [
