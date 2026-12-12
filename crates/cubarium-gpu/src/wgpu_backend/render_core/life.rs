@@ -1775,8 +1775,11 @@ impl Life {
         t.a_origin = origin;
         let (b, origin) = t.b_plan.step(t.size, needs[1]);
         t.b_origin = origin;
-        if std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() && (a.is_some() || b.is_some()) {
-            eprintln!("layer A: screen={:?} need={:?} allocation={:?} origin={:?}", t.size, needs[0], t.a_plan.alloc, t.a_origin);
+        if (a.is_some() || b.is_some()) && std::env::var_os("CUBARIUM_LAYER_A_TRACE").is_some() {
+            for (name, need, plan, origin) in [("A", needs[0], t.a_plan, t.a_origin), ("B", needs[1], t.b_plan, t.b_origin)] {
+                eprintln!("layer {name}: screen={:?} need={need:?} allocation={:?} origin={origin:?} extent={:?}",
+                    t.size, plan.alloc, need.extent(t.size));
+            }
         }
         if let Some(size) = a {
             t.a = layer(gpu, "A", size);
@@ -1827,7 +1830,9 @@ impl Life {
         mut tiles: Option<&mut super::layer_b::FigureTiles>,
         models: &[figures::FigureVoxel],
     ) -> [super::layer_b::Need; 2] {
-        let mut covers = [super::layer_b::Cover::layer(size), super::layer_b::Cover::layer(size)];
+        let plans = self.targets.as_ref().filter(|t| t.size == size)
+            .map_or([super::layer_b::Plan::new(); 2], |t| [t.a_plan, t.b_plan]);
+        let mut covers = plans.map(|plan| super::layer_b::Cover::layer(size, plan));
         for (cover, full) in covers.iter_mut().zip([self.full_layer_a, self.full_layer_b]) {
             if full {
                 cover.full();
@@ -1841,6 +1846,9 @@ impl Life {
                 continue;
             }
             let cover = &mut covers[usize::from(is_b)];
+            if cover.is_full() && tiles.is_none() {
+                continue;
+            }
             let Some(t) = frame.figures.get(index).and_then(|f| if is_b { f.b } else { Some(f.a) }) else {
                 cover.full();
                 if let Some(t) = tiles.as_deref_mut() { t.add(super::layer_b::Need::Full); }
@@ -1859,7 +1867,9 @@ impl Life {
                 if let (Some(shape), Some(mask)) = (&projected, tiles.as_deref_mut()) {
                     mask.add(shape.screen(view, size, base));
                 }
-                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
+                if !cover.is_full() || (tiles.is_some() && !tight) {
+                    super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.figure_sphere(view, c, r, tiles.as_deref_mut().filter(|_| !tight)));
+                }
             }
         }
         if let Some(f) = fine {
