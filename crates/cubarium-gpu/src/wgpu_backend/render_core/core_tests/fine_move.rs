@@ -66,7 +66,7 @@ fn frame(rig: &Rig, core: &mut RenderCore, view: &CoreView) -> (Drawn, u32) {
     // And the bytes uploaded follow what the device held before (a pass uploads what differs).
     // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
     let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
-    (Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }, f.cpu.cover_walked)
+    (Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes(), pic }, f.cpu.cover_walked)
 }
 
 /// FINE-PLANTS-6: `d` with its entries' arena slots zeroed (a put model lands wherever there is

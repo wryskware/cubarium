@@ -91,6 +91,33 @@ struct FineSunU {
     win: vec4<f32>,
 }
 @group(1) @binding(6) var<uniform> fineSunU: FineSunU;
+// fine/resident.rs: two frame words, a reference per camera instance and
+// the resident cover levels. The sun and grown plants use fineEntries directly.
+@group(1) @binding(7) var<storage, read> fineCopies: array<vec4<u32>>;
+
+fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
+    let copyRef = fineCopies[2u + instanceIndex];
+    var e: FineEntry;
+    if (copyRef.y == 0xffffffffu) {
+        e = fineEntries[copyRef.x];
+    } else {
+        let params = fineCopies[1];
+        let at = params.w + 3u * copyRef.x;
+        let pos = bitcast<vec4<f32>>(fineCopies[at]);
+        let shift = bitcast<vec2<f32>>(copyRef.zw);
+        let info = fineCopies[at + 2u];
+        e.pos = vec4(pos.x + shift.x, pos.y, pos.z + shift.y, pos.w);
+        e.ax = vec4(1.0, 0.0, 0.0, 0.0);
+        e.ay = vec4(0.0, 1.0, 0.0, 0.0);
+        e.az = vec4(0.0, 0.0, 1.0, 0.0);
+        e.origin = bitcast<vec4<f32>>(fineCopies[at + 1u]);
+        e.sway = vec4(bitcast<f32>(params.x), f32(info.z), -2.0, bitcast<f32>(params.y));
+        e.k = vec4(-1, i32(copyRef.y), i32(info.x), i32(info.w * params.z));
+        e.sunCast = bitcast<vec4<f32>>(fineCopies[0]);
+        e.face.x = info.y;
+    }
+    return e;
+}
 
 @group(3) @binding(16) var fineOccluder: texture_2d<f32>;
 // FINE-PLANTS-2: the core's own depth (the terrain alone): what hides a plant handing over
@@ -351,8 +378,7 @@ struct FineCorner {
     cell: vec3<f32>,
 }
 
-fn fineCorner(instanceIndex: u32, vertexIndex: u32) -> FineCorner {
-    let e = fineEntries[instanceIndex];
+fn fineCorner(e: FineEntry, vertexIndex: u32) -> FineCorner {
     let per = select(6u, 4u, pc.k.w == 1);
     let faceIndex = vertexIndex / per;
     return fineCornerOf(e, fineFaces[u32(pc.k.x) + faceIndex], faceIndex, vertexIndex, vec2(1.0));
@@ -468,8 +494,8 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
-    let e = fineEntries[instanceIndex];
-    let fc = fineCorner(instanceIndex, vertexIndex);
+    let e = fineCameraEntry(instanceIndex);
+    let fc = fineCorner(e, vertexIndex);
     if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }
     var q = fc.q;
     var gain = 1.0;
@@ -663,7 +689,7 @@ struct FineSunV {
 @vertex
 fn rcFineSunVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineSunV {
     let e = fineEntries[instanceIndex];
-    let fc = fineCorner(instanceIndex, vertexIndex);
+    let fc = fineCorner(e, vertexIndex);
     var out: FineSunV;
     out.span = e.sunCast.zw;
     if (fc.cull || dot(fc.n, vec3(fineSunU.k.x, 1.0, fineSunU.k.y)) <= 0.0) {
