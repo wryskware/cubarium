@@ -811,9 +811,10 @@ pub const STAMPS: u32 = 30;
 pub struct CoreOutputs<'a> {
     /// rgba16float, linear light: the antialiased picture.
     pub colour: &'a wgpu::TextureView,
-    /// rgba16float, linear light: the centre ray's colour alone (with its water: the water
-    /// most of the pixel's samples met, over the centre's colour).
-    pub centre: &'a wgpu::TextureView,
+    /// Centre ray with the water most samples met (linear rgba16float).
+    /// When water is on, available only after [`RenderCore::set_water_centre`].
+    /// Without water this is the dry centre, already drawn by the primary.
+    pub centre: Option<&'a wgpu::TextureView>,
     /// rgba16float, linear light: the centre ray's colour before the water (RC-WATER), for a
     /// pass that draws something under it.
     pub dry: &'a wgpu::TextureView,
@@ -854,6 +855,7 @@ struct Targets {
     /// surface and final colour it writes (selected by downstream passes), and the life layer
     /// it composes (the life passes draw there with the water on).
     wet: Image,
+    water_centre: bool,
     water: Image,
     wet_surface: Image,
     final_wet: Image,
@@ -1010,6 +1012,8 @@ pub struct RenderCore {
     scene_draws: u32,
     /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
     motion: bool,
+    /// Full-size wet centre output for water diagnostics only.
+    water_centre: bool,
     sky: sky::CoreSky,
     sky_look: SkyLook,
     torus_haze_start_worlds: f32,
@@ -2099,6 +2103,7 @@ impl RenderCore {
             levels_by_render_px: std::env::var("CUBARIUM_LEVELS_BY").is_ok_and(|v| v == "render"),
             scene_draws: 0,
             motion: false,
+            water_centre: false,
             sky,
             sky_look: SkyLook::default(),
             particles,
@@ -3367,6 +3372,15 @@ impl RenderCore {
         self.meadow_weather = Default::default();
     }
 
+    /// Request the water-composited centre sample for diagnostics. The app
+    /// displays the antialiased colour and never reads this extra 8 bytes/pixel.
+    pub fn set_water_centre(&mut self, on: bool) {
+        if self.water_centre != on {
+            self.water_centre = on;
+            self.release_targets();
+        }
+    }
+
     /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
     /// default: no pass reads it, and at 3840x2160 it is 64 MiB and the mesh's motion pass).
     /// A change makes the targets anew at the next frame.
@@ -3456,7 +3470,10 @@ impl RenderCore {
         let colour = image(gpu, "core colour", s, d2, F::Rgba16Float, rw);
         // The life passes draw over the dry final colour; water writes its own final colour.
         let final_ = image(gpu, "core final colour", s, d2, F::Rgba16Float, rw | U::RENDER_ATTACHMENT);
-        let wet = image(gpu, "core colour with water", s, d2, F::Rgba16Float, rw);
+        // Keep the same bind layout when the extra centre output is disabled.
+        // The shade skips its stores and dry tiles skip the centre read too.
+        let wet_size = if self.water_centre { s } else { (1, 1, 1) };
+        let wet = image(gpu, "core colour with water", wet_size, d2, F::Rgba16Float, rw);
         let water = image(gpu, "core water depth", s, d2, F::R32Float, rw | U::RENDER_ATTACHMENT);
         let wet_surface = image(gpu, "core surface with water", s, d2, F::Rgba32Uint, rw);
         let final_wet = image(gpu, "core final colour with water", s, d2, F::Rgba16Float, rw);
@@ -3504,6 +3521,7 @@ impl RenderCore {
             generation: self.target_generation,
             colour,
             wet,
+            water_centre: self.water_centre,
             water,
             wet_surface,
             final_wet,
@@ -3571,7 +3589,7 @@ impl RenderCore {
         let t = self.targets.as_ref()?;
         Some(CoreOutputs {
             colour: &t.final_colour(self.drew_water).view,
-            centre: if self.drew_water { &t.wet.view } else { &t.colour.view },
+            centre: if self.drew_water { t.water_centre.then_some(&t.wet.view) } else { Some(&t.colour.view) },
             dry: &t.colour.view,
             water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
@@ -4059,6 +4077,7 @@ impl RenderCore {
                 depth: &t.depth.view,
                 out_final: &t.final_wet.view,
                 out_centre: &t.wet.view,
+                write_centre: t.water_centre,
                 out_water: &t.water.view,
                 out_surface: &t.wet_surface.view,
                 sky: &self.sky.sky_buffer,

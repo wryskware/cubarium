@@ -3914,7 +3914,7 @@ impl MeshCore {
         let t = self.targets.as_ref()?;
         Some(super::render_core::CoreOutputs {
             colour: &t.final_.view,
-            centre: &t.colour.view,
+            centre: Some(&t.colour.view),
             // No water in the mesh study (RC-WATER's outputs).
             dry: &t.colour.view,
             water: None,
