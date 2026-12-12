@@ -29,9 +29,22 @@ def join(a,b,k):
     return np.minimum(a,b)-np.maximum(k-abs(a-b),0)**2/(4*k)
 
 
-def sculpt(f, ratio, hair):
+_BIND = rig.J.copy()
+HEAD_SCALES = {'A': 1., 'B': 1.19, 'C': .86}
+# Outward lean of the upper arm and forearm. Clear the moving coat at the hip.
+HANG = {'man': (.245,.102), 'woman': (.345,.16)}
+
+
+def arm_space(y, z, shoulder, inverse=False):
+    """Open the bind pose by seven degrees. The rest and walk poses set the actual hang."""
+    a = np.deg2rad(-7. if inverse else 7.)
+    c, s = np.cos(a), np.sin(a)
+    return (186+c*(y-186)+s*(z-shoulder), shoulder-s*(y-186)+c*(z-shoulder))
+
+
+def sculpt_body(f, ratio):
     # A common head socket. The compact build trades leg and trunk length for a larger head.
-    scale = {'A': 1., 'B': 1.19, 'C': .86}[ratio]
+    scale = HEAD_SCALES[ratio]
     stretch = (256-46*scale)/210
     X,Y,Z = [v.astype('f')+.5 for v in np.ogrid[-36:40,0:256,-64:64]]
     y = Y/stretch
@@ -43,34 +56,57 @@ def sculpt(f, ratio, hair):
 
     # One continuous yoke, including the trapezius. Shoulder width falls away from the neck.
     trunk = loft([
-        (111,0,0,6,10),(116,-1,0,12,20),(124,-2,0,16,27 if f else 25),
-        (130,-2,0,16,27 if f else 25),(141,0,0,13,22 if f else 23),
+        (110,-3,0,7,10),(116,-3,0,14.5,21),(123,-3,0,17,27 if f else 25.5),
+        (131,-2,0,16,26.5 if f else 25),(141,0,0,13.4,22 if f else 23),
         (149,1,0,12 if f else 14,20 if f else 23),(157,1,0,13 if f else 15,21 if f else 25),
-        (167,2 if f else 1,0,17,24 if f else 28),(175,2 if f else 1,0,17,25 if f else 30),
+        (164,1,0,15,23 if f else 27),(171,2 if f else 1,0,17,25 if f else 29),
+        (176,1,0,16.5,25.5 if f else 30),
         (182,0,0,14 if f else 16,26 if f else 31),(188,-1,0,13,27 if f else 32),
-        (192,-1,0,11,26 if f else 31),(195,-1,0,10,24 if f else 29),
-        (198,0,0,9,15 if f else 19),(202,1,0,8 if f else 10,8 if f else 10),
+        (192,-1,0,11.5,26 if f else 31),(195,-1,0,10.3,24.4 if f else 29.4),
+        (198,0,0,9.5,16 if f else 20.5),(202,1,0,8 if f else 10,8 if f else 10),
         (211,1,0,8 if f else 10,8 if f else 10),(218,1,0,7,7)],2.35)
+    # Ease the front into the sternum at the top of the rib cage. Keep the back smooth.
+    crest = np.clip(1-((y-171)/13)**2-((z-10)/13)**2,0,1)
+    if f:
+        trunk -= (x>7)*crest**2*2.0
     s = 27 if f else 33
     e = s+8
     w = e+4
-    arm = loft([
-        (87,3,w,2,1.8),(90,3,w,6,2.9),(96,3,w,8,3.7),(102,4,w,8,4),
-        (110,4,w,5,3.6),(114,3,w,4.6,3.7),(121,2,w-.5,5,4.5),
-        (134,-1,e+1,6.8,6.2),(141,-2,e,6,5.6),(146,-2,e,6,5.8),
-        (158,-1,e-2,7.6,6.8),(169,-1,e-4,8,7.3),(177,-1,s+2,8.6,8),
-        (185,-1,s+1,10,9),(190,-1,s,8.8,8),(194,-1,s-1,6,5),(196,-1,s-3,2,2)])
+    # Work in the local arm frame so the elbow and wrist keep their lengths.
+    ay, az = arm_space(y,z,s,inverse=True)
+    def arm_loft(rows, p=2):
+        return section(x,ay,az,rows,p)
+    # The palm narrows through the wrist. Rotate the heel of the palm slightly in
+    # toward the thigh and carry the arc into four staggered, relaxed fingertips.
+    arm = arm_loft([
+        (97,4,w,6,2.7),(100,4,w,7.9,3.7),(104,4,w,7.8,4.1),
+        (110,3.8,w,5.7,4.05),(114,3,w,5.25,4.1),(121,2,w-.5,5.55,4.7),
+        (133,-.6,e+1.6,6.96,6.32),(141,-1.8,e+.3,6.56,5.94),(146,-2,e,6.52,6),
+        (158,-1,e-2,7.55,6.92),(169,-1,e-4,8.15,7.4),(177,-1,s+2,8.8,8.2),
+        (185,-1,s+1,10,9),(190,-1,s,8.55,7.9),(193,-1,s-1,6,5.8),
+        (194.6,-1,s-3,3.6,3)],2.18)
     if f:
-        arm += .65
-    thumb = loft([(95,10,w-3,1,1),(99,11,w-3,2,2),(105,9,w-2,2.5,2),(108,7,w-1,1,1)])
+        arm += .58*np.clip((ay-96)/19,.35,1)
+    for knuckle, tip, width, curl in [(9.7,88.4,2.12,2.1),(5.85,86.8,2.13,2.8),
+                                      (2,88.1,2.04,3.2),(-1.6,91.3,1.86,3.65)]:
+        r = width - (.09 if f else 0)
+        digit = arm_loft([(tip, knuckle-.42,w-curl,1.25,1.3),
+                      (tip+1.65,knuckle-.34,w-.85*curl,r-.27,1.95),
+                      (95.5,knuckle,w-.44*curl,r,2.42),
+                      (100.7,knuckle,w,r+.36,3),
+                      (103,knuckle,w,1.6,1.9)],2.35)
+        arm = join(arm, digit, .77)
+    thumb = arm_loft([(94.9,11.85,w-4.65,1.32,1.2),(97,12.12,w-4.4,2.04,1.92),
+                  (101,11.75,w-3.84,2.3,2.27),(106,9.25,w-2.35,2.87,2.27),
+                  (109,7.2,w-1.2,1.8,1.25)])
     arm = join(arm,thumb,1.6)
     # Calf mass peaks higher behind the shin. Soft knee, distinct ankle and heel.
     h = 14 if f else 13
     leg = loft([
         (5,-4,17,5,5),(12,-4,17,7,6),(18,-4,17,6,5.4),
-        (24,-4,17,6.4,6),(42,-4,16,9.6,8.4),(48,-3,16,9.5,8.7),
-        (58,0,15,8,7.3),(65,1,15,9,8.5),(72,1,15,9.6,9.2),
-        (90,1,h+1,12,11),(106,0,h,14,12.6),(116,-2,h,16,13.4),
+        (25,-4,17,6.7,6),(41,-3.6,16,9.4,8.3),(48,-2.7,16,9.65,8.62),
+        (58,-.35,15,8.55,7.8),(65,1,15,9.25,8.7),(72,1,15,9.8,9.25),
+        (90,1,h+1,12.3,11.2),(106,-.2,h,14.35,12.85),(116,-2,h,16.1,13.4),
         (124,-2,h,15,12.5),(132,-1,h,10,9),(137,-1,h,4,4)])
     foot = section(z-17,x,y,[
         (-13,0,6,2,3),(-10,0,7,6,7),(-4,0,8,7,9),(4,0,6,7,7),
@@ -81,16 +117,44 @@ def sculpt(f, ratio, hair):
     ink = np.zeros(skin.shape,np.uint8)
     ink[skin] = 1
     shorts = (y>=101+.07*z)&(y<138)
-    top = (y>=159)&(y<183+np.minimum(z*.54,9))
-    cloth = (shorts & (arm>leg)) | (top & (arm>trunk))
-    cloth |= (y>=138)&(y<159)&(arm>trunk)&(not f)
+    # The top wraps over the shoulder. The outside edge curves into the armhole.
+    inner = (181 if f else 182) + 11*np.clip((z/14)**1.8,0,1)
+    outer = (20 if f else 23) + .045*np.maximum(0,195-y)**1.6
+    straps = (z>=14)&(z<outer)
+    top = (y>=(159 if f else 138))&((y<inner)|straps)&(z<outer)&(arm>trunk)
+    cloth = (shorts & (arm>leg)) | top
     ink[skin & cloth] = 2
-    ink[skin & cloth & (((y>=134)&(y<138))|((y>=159)&(y<162)&f)|(y>181+.54*z))] = 3
+    hem = ((y>=134)&(y<138))|((y>=159)&(y<162)&f)
+    edging = ((z<14)&(y>=inner-1.8)) | ((z<15.6)&(y>=191)) | ((z>outer-1.45)&(y>172))
+    ink[skin & cloth & (hem | (top & edging))] = 3
     ink[skin & cloth & (x>0)&(z<3)&(y>134)&(y<138)] = 4
     bn = np.where(y>198,3,np.where(y>156,2,np.where(y>132,1,0)))
     side = np.where(Z<0,0,6)
     bn = np.where(leg<trunk,side+np.where(y<13,10,np.where(y<65,9,8)),bn)
-    bn = np.where(arm<np.minimum(leg,trunk),side+np.where(y<113,7,np.where(y<145,6,5)),bn)
+    bn = np.where(arm<np.minimum(leg,trunk),side+np.where(ay<113,7,np.where(ay<145,6,5)),bn)
+    # Move pivots with the sculpt, preserving the game's bone names and hierarchy.
+    joints = _BIND.copy()
+    joints[:5] = [[0,123,0],[0,145,0],[0,172,0],[1,199,0],[3,211,0]]
+    for sign,i in [(-1,5),(1,11)]:
+        joints[i:i+6] = [[-1,186,sign*s],[-2,145,sign*e],[3,113,sign*w],
+                         [-2,123,sign*h],[1,65,sign*15],[-4,13,sign*17]]
+        joints[21+(sign>0)] = [4,104,sign*w]
+    # Hems follow the belt. Position pack, drone and slate at their new attachments.
+    joints[17:21] = [[0,132,0],[-19,170,0],[-23,188,-19],[4,104,w]]
+    for i in (6,7,12,13,20,21,22):
+        new_y, new_z = arm_space(joints[i,1],abs(joints[i,2]),s)
+        joints[i,1:3] = [new_y, np.sign(joints[i,2])*new_z]
+    joints[:,1] += 4*np.clip((joints[:,1]-145)/45,0,1)
+    joints[:,1] *= stretch
+    return ink, np.where(skin,bn,255).astype('B'), joints
+
+
+def sculpt(f, ratio, hair):
+    ink, bn, joints = sculpt_body(f, ratio)
+    scale = HEAD_SCALES[ratio]
+    X,Y,Z = [v.astype('f')+.5 for v in np.ogrid[-36:40,0:256,-64:64]]
+    def loft(rows, p=2):
+        return section(x,y,z,rows,p)
     # Sculpt and paint in head-local coordinates. Keep hair and facial details independently addressable.
     x = (X+1.5)/scale
     y = 256+(Y-256)/scale
@@ -124,15 +188,6 @@ def sculpt(f, ratio, hair):
     hairpiece = np.where(locks,np.where(y>248+.28*Z,9,8) if hair=='crop'
                          else np.where(y>247-.28*Z,11,10),0).astype('B')
     bn = np.where(head|locks,4,bn).astype('B')
-    # Move pivots with the sculpt, preserving the game's bone names and hierarchy.
-    joints = rig.J.copy()
-    joints[:5] = [[0,123,0],[0,145,0],[0,172,0],[1,199,0],[3,211,0]]
-    for sign,i in [(-1,5),(1,11)]:
-        joints[i:i+6] = [[-1,186,sign*s],[-2,145,sign*e],[3,113,sign*w],
-                         [-2,123,sign*h],[1,65,sign*15],[-4,13,sign*17]]
-        joints[21+(sign>0)] = [4,104,sign*w]
-    joints[:,1] += 4*np.clip((joints[:,1]-145)/45,0,1)
-    joints[:,1] *= stretch
     return ink, features, hairpiece, bn, joints
 
 

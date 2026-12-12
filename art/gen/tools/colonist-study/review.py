@@ -8,6 +8,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 PROPORTIONS = ('A    /    5.6 heads', 'B    /    4.7 heads')
 FACES = ('Painted', 'Sculpted')
+NOSES = ('Previous bridge', 'Button nose')
+CURRENT = ('Current game', 'Compact B')
 
 
 def header(width, caption, labels):
@@ -60,9 +62,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('capture', type=Path)
     parser.add_argument('dest', type=Path)
-    parser.add_argument('--faces', action='store_true', help='Both sides use the compact build')
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument('--faces', action='store_true', help='Both sides use the compact build')
+    comparison.add_argument('--noses', action='store_true', help='Both sides use the sculpted head')
+    comparison.add_argument('--current', action='store_true', help='Installed pair beside the compact study')
     opts = parser.parse_args()
-    labels = FACES if opts.faces else PROPORTIONS
+    labels = CURRENT if opts.current else NOSES if opts.noses else FACES if opts.faces else PROPORTIONS
     opts.dest.mkdir(parents=True, exist_ok=True)
     for name, text in [('portrait', 'Portrait   /   13°'), ('near', 'Close   /   21°'),
                        ('group', 'In the clearing   /   32°'), ('map', 'Map view   /   45°')]:

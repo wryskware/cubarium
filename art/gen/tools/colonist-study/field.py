@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 
 from plate import view
-from study import section
+from study import arm_space, section
 
 # Keep the outfit palette separate from the wearer.
 COLOURS = dict(teal='187477', sea='2b9993', deep='154455', linen='ffdfae',
@@ -16,7 +16,7 @@ COLOURS = dict(teal='187477', sea='2b9993', deep='154455', linen='ffdfae',
                rust='c54939', coral='eb6750', slate='474058', light='63ede4')
 
 
-def fit(person, ratio, woman, *, with_bones=False):
+def fit(person, ratio, woman, *, with_bones=False, goggles=True):
     base = person['base']
     bone = person['bone']
     worn = np.zeros_like(base)
@@ -29,14 +29,15 @@ def fit(person, ratio, woman, *, with_bones=False):
     attachment = np.full_like(bone, 255)
     pair = np.where(side<0,0,6)
     legs = pair + np.where(y<np.where(x>4,18,13),10,np.where(y<65,9,8))
-    hands = pair + np.where(y<113,7,np.where(y<145,6,5))
+    shoulder = 27 if woman else 33
+    ay, _ = arm_space(y-4*np.clip((y-145)/45,0,1),z,shoulder,inverse=True)
+    hands = pair + np.where(ay<113,7,np.where(ay<145,6,5))
     body = np.where(y<132,0,np.where(y<156,1,2))
     joint = np.where(y<121,legs,0)
 
     def put(mask, colour):
         worn[mask] = cloth[colour]
-        if with_bones:
-            np.copyto(attachment, np.asarray(joint, dtype='B'), where=mask)
+        np.copyto(attachment, np.asarray(joint, dtype='B'), where=mask)
 
     def expand(mask):
         return ndi.distance_transform_edt(~mask).astype('f')
@@ -49,7 +50,8 @@ def fit(person, ratio, woman, *, with_bones=False):
     lower = expand((base>0)&np.isin(bone,[0,8,9,10,14,15,16]))
     arm = expand((base>0)&np.isin(bone,[5,6,7,11,12,13]))
     torso = expand((base>0)&np.isin(bone,[0,1,2,3]))
-    pants = (lower<=2.6)&(y<135)
+    # Leave the space between the thighs open below the seat.
+    pants = (lower<=2.6)&(y<135)&((z>1.5)|(y>105)|(lower==0))
     put(pants,'slate')
     put(pants & (z>22),'ink')
     put((lower<=3.2)&(abs(y-52)<3),'ink')
@@ -78,31 +80,43 @@ def fit(person, ratio, woman, *, with_bones=False):
     put(box(22,139,-4,1,1,3),'copper')
 
     joint = hands
-    sleeve = (arm<=3.5)&(y>=145)&(y<201)
+    sleeve = (arm<=3.5)&(ay>=145)&(ay<199)
     put(sleeve,'teal')
-    put(sleeve & (abs(y-157)<1.4),'sea')
-    put((arm<=4.7)&(abs(y-148)<5),'linen')
-    put((arm<=4.7)&(abs(y-151)<1),'honey')
-    put((arm<=1.6)&(y>=97)&(y<121),'ink')
-    put((arm<=2.5)&(abs(y-117)<2),'leather')
-    put((arm<=2.8)&(abs(y-117)<1)&(x>4),'brass')
+    put(sleeve & (abs(ay-157)<1.4),'sea')
+    put((arm<=4.7)&(abs(ay-148)<5),'linen')
+    put((arm<=4.7)&(abs(ay-151)<1),'honey')
+    put((arm<=1.6)&(ay>=97)&(ay<121),'ink')
+    put((arm<=2.5)&(abs(ay-117)<2),'leather')
+    put((arm<=2.8)&(abs(ay-117)<1)&(x>4),'brass')
 
     # Open coat skirts hang clear of the thighs. Widen the opening toward the hem.
-    shoulder = 27 if woman else 33
     half = 27 if woman else 28
-    shell = section(x,y,z,[(58,-3,0,25,39),(92,-2,0,23,34),(123,-2,0,21,31),
+    # The wider seat needs a little ease at the back, including over the belt.
+    # Keep the fronts and the space for the hands where they were.
+    ease = np.clip(1-((y-125)/24)**2,0,1) if woman else 0.
+    # Let the back flare behind the lifted boot while the open fronts follow the thighs.
+    flare = np.clip((95-y)/37,0,1)**1.5
+    coat_x = np.where(x<0, x/(1+.14*ease+.18*flare), x)
+    coat_z = z/(1+.04*ease*np.clip(-x/6,0,1))
+    # Start the loft below the cut. Its closed end must not form a sheet across the knees.
+    shell = section(coat_x,y,coat_z,[(50,-3,0,27,40),(92,-2,0,25,35),(109,-2,0,25,34),(123,-2,0,22,32),
                            (141,0,0,18,half),(155,1,0,19,half+1),
                            (175,1,0,22,shoulder+1),(190,-1,0,18,shoulder+2),
                            (198,-1,0,15,shoulder),(203,0,0,12,19),
                            (205,1,0,10,11)],2.45)
     gap = 11 + np.maximum(138-y,0)*.135 + np.maximum(y-176,0)*.21
-    coat = (shell<=0)&((shell>=-3.4)|(y>=124))&((x<0)|(z>=gap))
+    # A shallow rising hem at the back clears the lifted calf at mid-swing.
+    hem = 58+9*np.clip((-x-2)/21,0,1)**2
+    coat = (y>=hem)&(shell<=0)&((shell>=-3.4)|(y>=124))&((x<0)|(z>=gap))
     coat &= (arm>1.1)|(y>175)
+    # Even a diagonal touch at a lattice corner can weld a pant leg to the hem.
+    trousers = (lower==0) | ((worn>0) & np.isin(attachment,[8,9,10,14,15,16]))
+    coat &= (y>=114) | ~ndi.maximum_filter(trousers,size=(5,3,3))
     joint = np.where(y<124,17,body)
     put(coat,'teal')
     put(coat & (shell<-2)&(y<124),'grape')
-    put(coat & (y<64),'linen')
-    put(coat & (abs(y-67)<1.4),'sea')
+    put(coat & (y<hem+6),'linen')
+    put(coat & (abs(y-hem-9)<1.4),'sea')
     put(coat & (x>=0)&(z<gap+4),'linen')
     put(coat & (x>=0)&(z<gap+1.3),'honey')
     put(coat & (x>0)&(side<0)&(abs(z-gap-2)<1.4)&(y%23<3),'copper')
@@ -144,9 +158,9 @@ def fit(person, ratio, woman, *, with_bones=False):
     put(((x+25)**2+(y-192)**2<3**2)&(z<23),'linen')
     # Stitched sleeve badges and reinforced lower panels.
     joint = hands
-    patch = sleeve & (x>4)&(abs(z-shoulder-4)<5)&(abs(y-174)<7)
+    patch = sleeve & (x>4)&(abs(z-shoulder-6)<5)&(abs(ay-171)<7)
     put(patch,'linen')
-    put(patch & (abs(y-175)+abs(z-shoulder-4)<5),'rust')
+    put(patch & (abs(ay-172)+abs(z-shoulder-6)<5),'rust')
     joint = 17
     put(coat & (x>0)&(side>gap+5)&(abs(y-78)<9),'rust')
     put(coat & (x>0)&(side>gap+5)&(abs(y-85)<2),'coral')
@@ -159,17 +173,40 @@ def fit(person, ratio, woman, *, with_bones=False):
     put(scarf,'grape')
     put(scarf & (abs(y-199+.22*x-.25*z)<1.7),'berry')
 
-    # The same removable goggles scale with the head, independent of the coat.
+    if not goggles:
+        return (worn, attachment) if with_bones else worn
+
+    # A short strap follows the scalp. The longer one sits on the hair.
     joint = 4
-    u,v,w = (x+1.5)/ratio, 256+(height-256)/ratio, z/ratio
-    put((abs(v-242)<2.4)&(u*u/22**2+w*w/20**2<1)&(u*u/19**2+w*w/17**2>1),'umber')
-    lens = np.maximum(np.maximum(abs(w-8),abs(v-242)),(abs(w-8)+abs(v-242))*.71)
-    put((u>14)&(u<23)&(lens<7),'ink')
-    put((u>20)&(u<24)&(lens<6),'linen')
-    put((u>22)&(u<25)&(lens<4.5),'copper')
-    put((u>24)&(u<25)&(lens<4.5)&(v<243),'brass')
-    put((u>24)&(u<25)&(abs(w-9)<1.5)&(abs(v-244)<1),'linen')
+    glasses = headband(ratio, 'hair' in person and not person['hair'].any())
+    worn[glasses>0] = glasses[glasses>0]
+    if with_bones:
+        attachment[glasses>0] = joint
     return (worn, attachment) if with_bones else worn
+
+
+def headband(ratio, shaved):
+    """A separate head mount, independent of the coat or body below it."""
+    x, height, side = [a.astype('f')+.5 for a in np.ogrid[-36:40,0:256,-64:64]]
+    u,v,w = (x+1.5)/ratio, 256+(height-256)/ratio, abs(side)/ratio
+    ink = {k:i+1 for i,k in enumerate(COLOURS)}
+    grid = np.zeros((76,256,128),'B')
+    if shaved:
+        # Match the temple section of the skull at y=32 in local head coordinates.
+        outer = abs(u/18.45)**3.1 + (w/17.35)**3.1
+        inner = abs(u/14.9)**3.1 + (w/14.6)**3.1
+        u = u+3.2
+    else:
+        outer = (u/22)**2+(w/20)**2
+        inner = (u/19)**2+(w/17)**2
+    grid[(abs(v-242)<2.4)&(outer<1)&(inner>1)] = ink['umber']
+    lens = np.maximum(np.maximum(abs(w-8),abs(v-242)),(abs(w-8)+abs(v-242))*.71)
+    grid[(u>14)&(u<23)&(lens<7)] = ink['ink']
+    grid[(u>20)&(u<24)&(lens<6)] = ink['linen']
+    grid[(u>22)&(u<25)&(lens<4.5)] = ink['copper']
+    grid[(u>24)&(u<25)&(lens<4.5)&(v<243)] = ink['brass']
+    grid[(u>24)&(u<25)&(abs(w-9)<1.5)&(abs(v-244)<1)] = ink['linen']
+    return grid
 
 
 def preview(out):

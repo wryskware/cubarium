@@ -26,7 +26,7 @@ def box_filter(a,r,axis):
     sl=[slice(None)]*3;sr=sl.copy();sl[axis]=slice(2*r+1,None);sr[axis]=slice(None,-2*r-1)
     return (cs[tuple(sl)]-cs[tuple(sr)])/(2*r+1)
 
-def vertex_skin(bones,points,whole=None):
+def vertex_skin(bones,points,whole=None,*,refine=None):
     # Filter per-bone occupancy, then sample it at the shared corners of surface cells.
     # Every face meeting a corner receives exactly the same deformation.
     # `whole`: cells whose every corner is weighted wholly to the cell's own bone (the head and hair).
@@ -46,6 +46,9 @@ def vertex_skin(bones,points,whole=None):
         for offset in np.ndindex(2,2,2):
             w+=density[tuple((q+offset).T)]
         weights[sel,joint]=w
+    if refine is not None:
+        # A fitted garment can constrain the filter to neighbouring parts of the same limb.
+        refine(bones,points,weights)
     if whole is not None:
         # A corner of any `whole` cell takes that cell's bone alone (the pieces are one bone's).
         bone_of=np.full(np.array(bones.shape)+1,255,'u1')
@@ -80,10 +83,10 @@ def faces(material):
             normal.append(np.full(len(idx),d*2+int(sign>0),dtype='u1'))
     return np.concatenate(corners),np.concatenate(colors),np.concatenate(normal)
 
-def write_glb(path,label,b,lo,colours,whole=None):
+def write_glb(path,label,b,lo,colours,whole=None,*,refine=None):
     """`label`: each voxel's colour, 0 empty, else `colours[label - 1]` (sRGB hex). One primitive a colour, so no
     vertex is shared between colours (the game takes a voxel's colour from its own faces' vertices). `whole`: cells
-    whose corners are weighted wholly to their own bone ([`vertex_skin`])."""
+    whose corners are weighted wholly to their own bone ([`vertex_skin`]). `refine` adjusts the raw corner weights."""
     quads,ink,face_normal=faces(label)
     # Encode a position by its lattice index, and share vertices on each coplanar surface.
     shape=np.array(label.shape)+1
@@ -91,7 +94,7 @@ def write_glb(path,label,b,lo,colours,whole=None):
     flat,inv=np.unique(qi,return_inverse=True)
     inv=inv.reshape(qi.shape)
     xyz=np.stack(np.unravel_index(flat,shape),axis=1)
-    joint,wt=vertex_skin(b,xyz,whole)
+    joint,wt=vertex_skin(b,xyz,whole,refine=refine)
     refl=np.diag([1,1,-1])
     allpos=((xyz+lo)@refl*PITCH).astype('<f4')
     normals=np.repeat(np.eye(3),2,axis=0)*np.tile([-1,1],3)[:,None]@refl

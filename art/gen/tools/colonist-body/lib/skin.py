@@ -66,11 +66,12 @@ def open_faces(occ, sel, d, sign):
     return np.argwhere(sel & ~n)
 
 
-def paint(g, b, lo, names, joints, pal, heads):
+def paint(g, b, lo, names, joints, pal, heads, *, key_radius=3):
     """(label grid, colours, skin doc, counts): label 0 empty, 1 the undergarments, 2.. the kept colours (the head's
     features and hair, `heads['kept_colours']`, lib/heads.py), then the skin classes; colours[label - 1] the sRGB
     hex the mesh carries. Head cells (`heads['head']`) are the head part of the rules, their colour scaled by their
-    drawn shading (`heads['ratio']`)."""
+    drawn shading (`heads['ratio']`). `key_radius` sets the search in bins for unused
+    mesh keys. It has no effect on the tones in the colour table."""
     idx, normal = skin_faces(g)
     cell = (idx + lo)[:, ORDER]
     head = heads['head'][tuple(idx.T)]
@@ -101,7 +102,8 @@ def paint(g, b, lo, names, joints, pal, heads):
     keys = []
     # Most voxels first, so the common classes keep their drawn colour.
     count = np.bincount(cls.ravel(), minlength=len(classes))
-    offsets = sorted(((dx, dy, dz) for dx in range(-3, 4) for dy in range(-3, 4) for dz in range(-3, 4)),
+    reach = range(-key_radius, key_radius + 1)
+    offsets = sorted(((dx, dy, dz) for dx in reach for dy in reach for dz in reach),
                      key=lambda o: (o[0] ** 2 + o[1] ** 2 + o[2] ** 2, o))
     key_of = {}
     for c in np.argsort(-count, kind='stable'):

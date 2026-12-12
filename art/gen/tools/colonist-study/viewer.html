@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'">
+<title>Cubarium · Colonist workshop</title>
+<style>
+:root{font:15px/1.35 'Noto Sans',system-ui,sans-serif;color:#233f42;background:#17363b;--paper:#f7f4e9;--evergreen:#123f42;--ink:#17363b;--cream:#f4eee1;--copper:#ffc677}
+*{box-sizing:border-box}
+body,h1,h2,p{margin:0}
+body{display:grid;grid-template-columns:minmax(0,1fr) 364px;height:100dvh}
+main{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 46% 39%,#f6f4e6 10%,#e2e9dc 70%,#cadace);min-width:0}
+header{position:absolute;top:30px;left:35px;pointer-events:none}
+.brand{display:flex;align-items:center;gap:10px;color:#286c65;font-size:13px;font-weight:800;letter-spacing:.22em;text-transform:uppercase}
+h1{font-size:clamp(23px,2.6vw,39px);font-family:Georgia,'Noto Serif',serif;font-weight:500;letter-spacing:-.024em;line-height:1.25;margin:10px 0}
+h2{font-size:17px;line-height:1.2;font-weight:650;color:#ffda9d}
+code,small,.hint{font-size:12px}
+small{color:#b3cdca}
+#hint{position:absolute;top:35px;right:32px;color:#567570;pointer-events:none;text-align:right}
+canvas{display:block;position:absolute;inset:0;touch-action:none;cursor:grab;outline-offset:-3px;width:100%;height:100%}
+canvas:active{cursor:grabbing}
+#shadow{position:absolute;left:50%;top:88%;width:min(40%,36vh);height:7%;transform:translate(-50%,-50%);background:radial-gradient(ellipse,rgba(24,57,54,.28),rgba(27,52,51,.08) 48%,transparent 71%);pointer-events:none}
+#views{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);display:flex;background:#f9f8f0;border:1px solid #93aba345;padding:5px;border-radius:12px;gap:2px;box-shadow:0 5px 15px #1b393512}
+button,select{font:inherit;cursor:pointer;border:0;outline-offset:2px;color:inherit}
+button{border-radius:7px;padding:9px 15px;white-space:nowrap;background:transparent}
+button:hover{background:#83ad9c35}
+#views button{font-size:13px}
+#views button[aria-pressed=true]{color:white;background:#276864}
+#walk{background:#fae6bf;min-width:72px;color:#654315;font-weight:650}
+#walk:hover{background:#fbd599}
+#scrub{position:absolute;right:28px;top:28px;background:#f9f8f0;border-radius:9px;padding:2px 9px 2px 0;box-shadow:0 5px 15px #1b393512}
+#scrub:not([hidden]){display:flex;align-items:center;gap:6px}
+#scrub button{font-size:13px;padding:8px 10px;color:#1d605a;font-weight:600}
+#phase{width:120px;cursor:pointer;accent-color:#31716c}
+#warning{max-width:350px;position:absolute;top:35%;left:50%;transform:translateX(-50%);background:var(--paper);padding:28px;border-radius:16px}
+aside{background:var(--ink);color:var(--cream);min-width:0;overflow-y:auto;scrollbar-color:#568380 transparent;padding:25px 26px;display:flex;flex-direction:column;gap:15px}
+section{display:grid;gap:12px;border-top:1px solid #ffffff26;padding-top:15px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+label,.title{font-size:14px}
+select{border-radius:7px;background:#285359;padding:8px 10px;color:var(--paper);color-scheme:dark;font-size:14px;min-width:54%}
+#person{width:100%;font-size:17px;font-weight:600;padding:10px 14px}
+#restore{padding:6px 0 6px 12px;color:#d2e3da}
+.choice{display:flex;gap:3px;background:#102d31;padding:4px;border-radius:9px}
+.choice button{font-size:14px;flex:1;padding:7px 6px;color:#cee2db}
+.choice button[aria-pressed=true]{background:#f2e8ce;color:var(--evergreen);font-weight:700}
+.swatches{display:flex;gap:9px}
+.swatches button{width:28px;height:28px;padding:0;border-radius:50%;background:var(--tint);border:1px solid #ffffff28}
+.swatches button[aria-pressed=true]{outline:2px solid var(--copper)}
+.swatches button:hover{border-color:#fff}
+.toggles{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.toggles label{display:flex;align-items:center;gap:8px;cursor:pointer}
+input{margin:0;accent-color:var(--copper);width:17px;height:17px}
+#files{display:flex;gap:10px}
+#load{color:#ecf4ea;border:1px solid #71948e}
+#save{flex:1;font-weight:750;background:var(--copper);color:#2b3636;padding:12px}
+#save:hover{background:#ffdc97}
+#note{margin-top:auto;display:grid;gap:12px}
+#note p{color:#b3cdca;font-size:12px}
+#save:disabled{cursor:wait;opacity:.64}
+label:has(input:disabled){opacity:.55;cursor:auto}
+#feedback{color:#ffd69b}
+#feedback:empty{display:none}
+#zoom{position:absolute;right:20px;bottom:20px;display:flex;gap:4px}
+#zoom button{padding:6px;width:35px;font-size:20px}
+@media(max-height:880px) and (min-width:801px){
+aside{padding:15px 22px;gap:10px}section{gap:8px;padding-top:11px}#person{font-size:15px;padding:8px 12px}.choice button{padding:6px}#note{gap:8px}
+}
+@media(max-width:1050px){#hint,#zoom{display:none}header{top:19px;left:24px}h1{font-size:21px}#views button{padding:8px 12px}}
+@media(max-width:800px){
+body{display:block;height:auto}
+main{height:54dvh;min-height:340px;position:sticky;top:0;z-index:1}
+aside{overflow:visible;min-height:45dvh;padding:20px max(22px,7vw);gap:12px}
+header{top:13px;left:14px}h1{display:none}.brand{font-size:10px;letter-spacing:.12em}.brand svg{width:23px}
+#views{bottom:10px}#views button{padding:6px 8px}#walk{min-width:56px}
+#scrub{right:10px;top:10px}#scrub button{padding:6px 8px;font-size:12px}#phase{width:91px}
+}
+@media(max-width:395px){#views button{font-size:12px;padding:6px}aside{padding:17px}.line{gap:5px}.swatches{gap:7px}
+}
+</style>
+<main>
+  <div id="shadow"></div>
+  <canvas id="model" tabindex="0" aria-label="Drag to rotate the 3D colonist. Arrow keys turn the model. Scroll to zoom."></canvas>
+  <header>
+    <div class="brand"><svg width="30" height="30" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <path fill="#216860" d="M1 10 18 1l17 9v16L18 35 1 26z"/>
+      <path fill="#ffce88" d="m18 6 2.5 9L30 18l-9.5 3L18 30l-2.5-9L6 18l9.5-3z"/>
+      <circle cx="18" cy="18" r="2.3" fill="#216860"/></svg>Cubarium</div>
+    <h1>Colonist workshop</h1>
+  </header>
+  <div class="hint" id="hint">Drag to turn · Scroll to zoom<br>Compact frame · 256 cells</div>
+  <div id="views" role="group" aria-label="View">
+    <button data-view="full" aria-pressed="true">Full body</button>
+    <button data-view="face">Portrait</button>
+    <button data-view="side">Profile</button>
+    <button data-view="back">Back</button>
+    <button id="walk">Walk</button>
+  </div>
+  <div id="scrub" hidden>
+    <button id="rest">Rest</button>
+    <input type="range" min="0" max="36" step="0.1" value="0" id="phase" aria-label="Walk cycle">
+  </div>
+  <div id="zoom"><button aria-label="Zoom out">−</button><button aria-label="Zoom in">+</button></div>
+  <p id="warning" hidden></p>
+</main>
+<aside>
+  <div class="line"><h2>Starting look</h2><button id="restore">Reset</button></div>
+  <select id="person" aria-label="Starting look"></select>
+  <div class="choice" id="build" role="group" aria-label="Build"></div>
+  <div class="line"><span class="title">Skin tone</span><div id="tone" class="swatches" role="group" aria-label="Skin tone"></div></div>
+  <section>
+    <h2>Face</h2>
+    <div class="choice" id="nose" role="group" aria-label="Nose shape"></div>
+    <div class="line"><label for="jaw">Jaw</label><select id="jaw"></select></div>
+    <div class="line"><label for="expression">Expression</label><select id="expression"></select></div>
+  </section>
+  <section>
+    <h2>Hair</h2>
+    <div class="line"><label for="style">Style</label><select id="style"></select></div>
+    <div class="line"><span class="title">Colour</span><div id="colour" class="swatches" role="group" aria-label="Hair colour"></div></div>
+    <div class="line"><label for="beard">Beard</label><select id="beard"></select></div>
+  </section>
+  <section>
+    <h2>Layers</h2>
+    <div class="choice" id="field" role="group" aria-label="Clothing"></div>
+    <div class="toggles"><label><input type="checkbox" id="spectacles">Glasses</label><label title="Available with the field kit"><input type="checkbox" id="goggles">Goggles</label></div>
+  </section>
+  <div id="note">
+    <p>Original voxel models and walk cycle. Skin shading is simplified. Save or load a set of choices as JSON.</p>
+    <div id="files"><button id="load">Load</button><button id="save" disabled>Save choices</button></div>
+    <input id="json" type="file" accept="application/json,.json" hidden>
+    <small id="feedback" role="status"></small>
+  </div>
+</aside>
+<script>
+'use strict';
+const kit = /*PIECES*/;
+const $ = id=>document.getElementById(id);
+const canvas = $('model');
+const gl = canvas.getContext('webgl2',{alpha:true,antialias:true,premultipliedAlpha:false});
+function fail(message){
+  $('warning').hidden = false;
+  $('warning').textContent = message;
+}
+if(!gl){
+  fail('This 3D preview needs WebGL 2. You can also open the GLB files in Blender.');
+  throw Error('WebGL 2 unavailable');
+}
+function stage(type, text){
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader,text);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+  return shader;
+}
+const shader = gl.createProgram();
+gl.attachShader(shader,stage(gl.VERTEX_SHADER,`#version 300 es
+precision highp float;
+layout(location=0) in vec4 corner;
+layout(location=1) in vec4 surface;
+layout(location=2) in float pigment;
+layout(location=3) in uvec4 edge0;
+layout(location=4) in uvec4 edge1;
+layout(location=5) in uvec4 edge2;
+layout(location=6) in uvec4 edge3;
+uniform mat4 pose[${kit.joints}];
+uniform vec3 right, up, eye, focus, swatch[48];
+uniform vec2 scale;
+out vec3 albedo;
+void main(){
+    int face=int(corner.w), axis=face/2;
+    int s=gl_VertexID;
+    vec3 v = corner.xyz;
+    v[axis] += float(face%2);
+    v[(axis+1)%3] += (s==1||s==2||s==4)?1.0:0.0;
+    v[(axis+2)%3] += (s==2||s==4||s==5)?1.0:0.0;
+    uvec4 pair=(s==0||s==3)?edge0:s==1?edge1:s==5?edge3:edge2;
+    uvec4 j=pair&31u;
+    vec4 w=vec4(pair>>5u);
+    w/=dot(w,vec4(1.));
+    mat4 skin=w.x*pose[j.x]+w.y*pose[j.y]+w.z*pose[j.z]+w.w*pose[j.w];
+    vec3 p=(skin*vec4(v,1.)).xyz-focus;
+    gl_Position=vec4(vec2(dot(right,p),dot(up,p))*scale,-dot(eye,p)/360.,1.);
+    vec3 n=normalize(mat3(skin)*surface.xyz);
+    vec3 L=normalize(-.6*right+1.7*up+1.25*eye);
+    vec3 R=normalize(.85*right+1.12*up-.73*eye);
+    float main=max(0.,dot(n,L));
+    float rim=max(0.,dot(n,R));
+    vec3 lit=vec3(.71,.74,.79)+vec3(.36,.32,.27)*main+vec3(.26,.215,.12)*rim*rim;
+    albedo=swatch[int(pigment)]*lit*surface.w + vec3(.025,.018,.009)*main;
+}`));
+gl.attachShader(shader,stage(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;
+in vec3 albedo;
+out vec4 pixel;
+void main(){ pixel=vec4(albedo,1.); }`));
+gl.linkProgram(shader);
+if (!gl.getProgramParameter(shader,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(shader));
+gl.useProgram(shader);
+gl.enable(gl.DEPTH_TEST);
+const uniforms = {};
+for (const name of ['focus','scale','swatch','eye','right','up','pose']) uniforms[name]=gl.getUniformLocation(shader,name);
+const shapes=gl.createBuffer(), influences=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,influences);
+for(let c=0;c<4;c++){
+  gl.enableVertexAttribArray(3+c);
+  gl.vertexAttribIPointer(3+c,4,gl.UNSIGNED_SHORT,32,8*c);
+  gl.vertexAttribDivisor(3+c,1);
+}
+gl.bindBuffer(gl.ARRAY_BUFFER,shapes);
+for (const [location,n,offset] of [[0,4,0],[1,4,4],[2,1,8]]){
+  gl.enableVertexAttribArray(location);
+  gl.vertexAttribPointer(location,n,gl.FLOAT,false,36,4*offset);
+  gl.vertexAttribDivisor(location,1);
+}
+
+const [nx,ny,nz]=kit.size, [ox,oy,oz]=kit.origin;
+const grid = new Uint8Array(nx*ny*nz);
+const sx=ny*nz, sy=nz;
+function decode(text){
+  const data=atob(text), bytes=new Uint8Array(data.length);
+  for(let i=0;i<data.length;i++) bytes[i]=data.charCodeAt(i);
+  return bytes.buffer;
+}
+const layers={}, tracks={}, weights={};
+for(const [name,data] of Object.entries(kit.pieces)) layers[name]=new Uint32Array(decode(data));
+for(const [name,data] of Object.entries(kit.weights)) weights[name]=new Uint32Array(decode(data));
+for(const [name,data] of Object.entries(kit.tracks)) tracks[name]=new Float32Array(decode(data));
+function layer(key){
+  const data=layers[key];
+  for(let i=0;i<data.length;i+=2){
+    grid.fill(data[i+1]&255,data[i],data[i]+(data[i+1]>>>8));
+  }
+}
+let look, count=0, faces=new Float32Array(120000*9);
+const X=nx+1,Y=ny+1,Z=nz+1,DX=Y*Z;
+const sums=new Int32Array(X*Y*Z);
+function lighting(){
+  // Summed volumes smooth only the lighting over voxel steps. The faces stay square.
+  for(let x=1;x<=nx;x++){
+    for(let y=1;y<=ny;y++){
+      let row=0, i=x*DX+y*Z+1, idx=(x-1)*sx+(y-1)*sy;
+      for(let z=0;z<nz;z++,i++,idx++){
+        row+=grid[idx] ? 1 : 0;
+        sums[i]=row+sums[i-DX]+sums[i-Z]-sums[i-DX-Z];
+      }
+    }
+  }
+}
+function mass(x,y,z,r){
+  const a=Math.max(x-r,0)*DX, b=Math.min(x+r+1,nx)*DX;
+  const c=Math.max(y-r,0)*Z, d=Math.min(y+r+1,ny)*Z;
+  const e=Math.max(z-r,0), f=Math.min(z+r+1,nz);
+  return sums[b+d+f]-sums[b+d+e]-sums[b+c+f]+sums[b+c+e]
+        -sums[a+d+f]+sums[a+d+e]+sums[a+c+f]-sums[a+c+e];
+}
+// Use the same four bone influences on every face sharing a lattice corner.
+const address=new Uint32Array(X*Y*Z);
+const step=[DX,Z,1];
+function bind(){
+  const anchors=weights[look.build+(look.field?'/kit':'')];
+  address.fill(0);
+  for(let i=0;i<anchors.length;i+=3) address[anchors[i]]=i+1;
+  const refs=new Uint32Array(count*8);
+  let t=0;
+  function attach(id){
+    const p=address[id];
+    // A different haircut, jaw or a pair of glasses all use the head bone.
+    refs[t++]=p?anchors[p]:(2047<<5)|4;
+    refs[t++]=p?anchors[p+1]:0;
+  }
+  for(let i=0;i<count*9;i+=9){
+    const d=faces[i+3],axis=d>>1;
+    const p=(faces[i]-ox)*DX+(faces[i+1]-oy)*Z+faces[i+2]-oz+(d&1)*step[axis];
+    const u=step[(axis+1)%3], v=step[(axis+2)%3];
+    attach(p);attach(p+u);attach(p+u+v);attach(p+v);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,influences);
+  gl.bufferData(gl.ARRAY_BUFFER,refs,gl.STATIC_DRAW);
+}
+function geometry(){
+  grid.fill(0);
+  layer(look.build);
+  if(look.beard!=='none') layer(look.beard);
+  if(look.style!=='bare') layer(look.style);
+  if(look.spectacles) layer('specs');
+  layer(look.jaw+'/'+look.expression+'/'+look.nose);
+  if(look.field) layer(look.build+'/kit');
+  if(look.goggles) layer(look.style==='bare'?'goggles/bare':'goggles');
+  lighting();
+  let t=0;
+  const directions=[-sx,sx,-sy,sy,-1,1];
+  for(let x=0;x<nx;x++) for(let y=0;y<ny;y++) for(let z=0,p=x*sx+y*sy;z<nz;z++,p++){
+    const k=grid[p];
+    if(!k) continue;
+    // z has padding. Out-of-grid x neighbours are undefined. Test the y edges explicitly.
+    let sides=0;
+    for(let d=0;d<6;d++){
+      if(!grid[p+directions[d]] || (d===2&&y===0) || (d===3&&y===ny-1)) sides|=1<<d;
+    }
+    if(!sides) continue;
+    let a=mass(x-2,y,z,2)-mass(x+2,y,z,2);
+    let b=mass(x,y-2,z,2)-mass(x,y+2,z,2);
+    let c=mass(x,y,z-2,2)-mass(x,y,z+2,2);
+    let u=1/Math.max(1,Math.sqrt(a*a+b*b+c*c));
+    a*=u;b*=u;c*=u;
+    for(let d=0;d<6;d++) if(sides&(1<<d)){
+      const dx=(d===1)-(d===0),dy=(d===3)-(d===2),dz=(d===5)-(d===4);
+      const cover=mass(x+dx*4,y+dy*4,z+dz*4,3);
+      if(t+9>faces.length){
+        const larger=new Float32Array(faces.length*2);
+        larger.set(faces); faces=larger;
+      }
+      faces[t++]=x+ox; faces[t++]=y+oy; faces[t++]=z+oz; faces[t++]=d;
+      faces[t++]=a+.34*dx;faces[t++]=b+.34*dy;faces[t++]=c+.34*dz;
+      faces[t++]=1-Math.min(.25,cover/820);
+      faces[t++]=k;
+    }
+  }
+  count=t/9;
+  bind();
+  gl.bindBuffer(gl.ARRAY_BUFFER,shapes);
+  gl.bufferData(gl.ARRAY_BUFFER,faces.subarray(0,t),gl.STATIC_DRAW);
+}
+function palette(){
+  let colours=kit.palette.slice();
+  colours.splice(1,5,...kit.tones[look.tone]);
+  colours.splice(9,4,...kit.colours[look.colour]);
+  const rgb=colours.flatMap(hex=>[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)/255));
+  gl.uniform3fv(uniforms.swatch,rgb);
+}
+let turn=.48, tilt=.115, zoom=1, close=false, pending=0;
+const rowSize=kit.joints*16, matrices=new Float32Array(rowSize);
+let playing=false, walking=false, phase=0, last=0;
+function animate(active, run){
+  walking=active; playing=run; last=0;
+  $('walk').textContent=playing?'Pause':walking?'Play':'Walk';
+  $('scrub').hidden=!walking;
+  $('hint').hidden=walking;
+  refresh();
+}
+$('walk').onclick=()=>animate(true,!playing);
+$('rest').onclick=()=>{phase=0;animate(false,false);};
+$('phase').oninput=e=>{phase=Number(e.target.value)%36;animate(true,false);};
+function pose(time){
+  if(playing){
+    if(last) phase=(phase+36*(time-last)/(kit.seconds*1000))%36;
+    last=time;
+    $('phase').value=phase;
+    refresh();
+  }
+  const track=tracks[look.build];
+  const k=Math.floor(phase), alpha=phase-k;
+  const a=walking?(1+k)*rowSize:0, b=walking?(1+(k+1)%36)*rowSize:0;
+  for(let i=0;i<rowSize;i++) matrices[i]=track[a+i]+alpha*(track[b+i]-track[a+i]);
+  gl.uniformMatrix4fv(uniforms.pose,false,matrices);
+}
+function refresh(){
+  if(!pending) pending=requestAnimationFrame(draw);
+}
+function draw(time){
+  pending=0;
+  pose(time);
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  const pixels=Math.min(2,devicePixelRatio||1);
+  if(canvas.width!==Math.round(w*pixels)||canvas.height!==Math.round(h*pixels)){
+    canvas.width=Math.round(w*pixels); canvas.height=Math.round(h*pixels);
+  }
+  const a=Math.cos(turn), b=Math.sin(turn), c=Math.cos(tilt), d=Math.sin(tilt);
+  const cell=Math.min((h-(w<600?126:184))/(close?97:259),(w-42)/(close?104:148))*zoom;
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.uniform3f(uniforms.focus,0,close?(walking?205:215):128,0);
+  gl.uniform3f(uniforms.right,b,0,a);
+  gl.uniform3f(uniforms.up,-a*d,c,b*d);
+  gl.uniform3f(uniforms.eye,a*c,d,-b*c);
+  gl.uniform2f(uniforms.scale,2*cell/w,2*cell/h);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.drawArraysInstanced(gl.TRIANGLES,0,6,count);
+  const shadow=$('shadow');
+  shadow.hidden=close||tilt<0;
+  shadow.style.top=(h/2+128*c*cell)+'px';
+  shadow.style.width=112*cell+'px';
+  shadow.style.height=(8+62*d)*cell+'px';
+  canvas.dataset.faces=count;
+}
+function frame(name){
+  close=name==='face'; zoom=1;
+  turn={full:.48,face:-.28,side:Math.PI/2,back:Math.PI}[name];
+  tilt=close?.06:name==='full'?.115:0;
+  document.querySelectorAll('[data-view]').forEach(el=>el.setAttribute('aria-pressed',el.dataset.view===name));
+  refresh();
+}
+function rotate(dx,dy){
+  turn+=dx;
+  tilt=Math.max(-.41,Math.min(.7854,tilt+dy));
+  refresh();
+}
+function magnify(factor){
+  zoom=Math.max(.6,Math.min(2.8,zoom*factor));
+  refresh();
+}
+for(const el of document.querySelectorAll('[data-view]')) el.onclick=()=>frame(el.dataset.view);
+[...$('zoom').children].forEach((el,i)=>el.onclick=()=>magnify(i?1.16:1/1.16));
+let drag=null;
+canvas.onpointerdown=e=>{
+  drag=[e.clientX,e.clientY];
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove=e=>{
+  if(!drag) return;
+  rotate((e.clientX-drag[0])*.011,(e.clientY-drag[1])*.007);
+  drag=[e.clientX,e.clientY];
+};
+canvas.onlostpointercapture=()=>drag=null;
+canvas.onwheel=e=>{ e.preventDefault(); magnify(Math.exp(-.001*e.deltaY)); };
+canvas.onkeydown=e=>{
+  const dirs={ArrowUp:[0,.09],ArrowDown:[0,-.09],ArrowRight:[.13,0],ArrowLeft:[-.13,0]};
+  if(dirs[e.key]){ e.preventDefault(); rotate(...dirs[e.key]); }
+};
+canvas.ondblclick=()=>frame(close?'full':'face');
+const allowed = {carved:[true],goggles:[true,false],spectacles:[true,false]};
+const sync=[()=>{ $('goggles').disabled=!look.field; }];
+function update(key,value){
+  look[key]=value;
+  if(!look.field) look.goggles=false;
+  $('feedback').textContent='';
+  if(key!=='colour' && key!=='tone') geometry();
+  palette();
+  sync.forEach(fn=>fn());
+  refresh();
+}
+function options(id, choices){
+  allowed[id]=choices.map(pair=>pair[1]);
+  for(const [label,key] of choices) $(id).add(new Option(label,key));
+  sync.push(()=>$(id).value=look[id]);
+  $(id).onchange=e=>update(id,e.target.value);
+}
+function buttons(id, choices){
+  allowed[id]=choices.map(pair=>pair[1]);
+  for(const [title,value,ink] of choices){
+    const item=document.createElement('button');
+    if(ink) item.style.setProperty('--tint','#'+ink);
+    else item.textContent=title;
+    item.title=title;
+    item.setAttribute('aria-label',title);
+    item.onclick=()=>update(id,value);
+    $(id).appendChild(item);
+    sync.push(()=>item.setAttribute('aria-pressed',look[id]===value));
+  }
+}
+buttons('build',[['Man','man'],['Woman','woman']]);
+buttons('tone',kit.tones.map((t,i)=>['Tone '+(i+1),i,t[0]]));
+buttons('nose',[['Button nose','button'],['Bridge','bridge']]);
+options('jaw',[['Oval','oval'],['Square','square'],['Broad','broad']]);
+options('expression',[['Bright','bright'],['Calm','calm'],['Steady','steady'],['Wry','wry']]);
+options('style',[['Swept fringe','sweep'],['Short curls','curls'],['Waves','waves'],
+                 ['Gathered curls','gathered'],['Knotted kerchief','kerchief'],['Side braid','plait'],['Shaved','bare']]);
+buttons('colour',['umber','plum','copper','silver'].map(k=>[k[0].toUpperCase()+k.slice(1),k,kit.colours[k][2]]));
+options('beard',[['None','none'],['Trimmed','trim'],['Full','full']]);
+buttons('field',[['Base layers',false],['Field kit',true]]);
+for (const id of ['spectacles','goggles']){
+  sync.push(()=>$(id).checked=look[id]);
+  $(id).onchange=e=>update(id,e.target.checked);
+}
+let imported;
+function choose(){
+  const name=$('person').value;
+  look=name==='custom' ? {...imported} : {...kit.styles[name],field:false,goggles:false};
+  update('style',look.style);
+}
+function readChoices(data){
+  if(!data || data.format!=='Cubarium B' || !data.look || typeof data.look!=='object'
+     || Object.keys(data).length!==5 || Object.keys(data.look).length!==Object.keys(allowed).length-3
+     || (data.goggles&&!data.field)) throw Error('format');
+  const candidate={...data.look,build:data.build,field:data.field,goggles:data.goggles};
+  for(const [key,values] of Object.entries(allowed)){
+    if(!values.includes(candidate[key])) throw Error(key);
+  }
+  if(!imported) $('person').add(new Option('Saved choices','custom'));
+  imported=candidate;
+  $('person').value='custom';
+  choose();
+}
+$('load').onclick=()=>$('json').click();
+$('json').onchange=async e=>{
+  const file=e.target.files[0];
+  if(!file) return;
+  e.target.value='';
+  try{
+    if(file.size>16384) throw Error('file too large');
+    readChoices(JSON.parse(await file.text()));
+    $('feedback').textContent='Loaded '+file.name;
+  }catch{
+    $('feedback').textContent='Choose a JSON file saved by this workshop.';
+  }
+};
+for(const name of ['Botanist','Cartographer','Tinkerer','Archivist','Traveller','Surveyor']){
+  $('person').add(new Option(name,name));
+}
+$('person').onchange=choose;
+$('restore').onclick=()=>{choose();frame('full');$('rest').click()};
+$('save').onclick=()=>{
+  const {build,field,goggles,...parts}=look;
+  const data={format:'Cubarium B',build,field,goggles,look:parts};
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');
+  a.href=url; a.download='colonist-'+build+'-'+look.style+'.json'; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
+new ResizeObserver(refresh).observe(canvas);
+choose();
+$('save').disabled=false;
+</script>
+</html>
