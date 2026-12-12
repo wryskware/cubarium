@@ -16,6 +16,105 @@ const PAR_ROWS: usize = if cfg!(test) { 8 } else { 16_384 };
 pub const CLUSTER_BRICKS: i32 = 8;
 type Bucket = BTreeMap<Face, (usize, Input)>;
 
+/// Sparse, shared 4×4×4 pages. A snapshot shares even the directory until a write,
+/// then copies page handles and at most 64 entries per touched page. The hot paths
+/// look up one brick at a time. A whole enumeration still returns brick order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrickMap<T>(Arc<FxHashMap<Cell, Arc<FxHashMap<Cell, T>>>>);
+
+fn page(b: Cell) -> Cell {
+    b.map(|v| v.div_euclid(4))
+}
+
+impl<T> BrickMap<T> {
+    pub fn get(&self, b: &Cell) -> Option<&T> {
+        self.0.get(&page(*b))?.get(b)
+    }
+
+    pub fn contains_key(&self, b: &Cell) -> bool {
+        self.get(b).is_some()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &Cell> {
+        self.into_iter().map(|(b, _)| b)
+    }
+}
+
+impl<T> std::ops::Index<&Cell> for BrickMap<T> {
+    type Output = T;
+    fn index(&self, b: &Cell) -> &T {
+        self.get(b).expect("missing brick")
+    }
+}
+
+impl<'a, T> IntoIterator for &'a BrickMap<T> {
+    type Item = (&'a Cell, &'a T);
+    type IntoIter = std::vec::IntoIter<Self::Item>;
+    fn into_iter(self) -> Self::IntoIter {
+        let mut rows: Vec<_> = self.0.values().flat_map(|p| p.iter()).collect();
+        rows.sort_unstable_by_key(|&(b, _)| *b);
+        rows.into_iter()
+    }
+}
+
+impl<T: Clone> BrickMap<T> {
+    fn entry(&mut self, b: Cell) -> std::collections::hash_map::Entry<'_, Cell, T> {
+        Arc::make_mut(Arc::make_mut(&mut self.0).entry(page(b)).or_default()).entry(b)
+    }
+
+    fn get_mut(&mut self, b: &Cell) -> Option<&mut T> {
+        let p = Arc::make_mut(&mut self.0).get_mut(&page(*b))?;
+        Arc::make_mut(p).get_mut(b)
+    }
+
+    fn remove(&mut self, b: &Cell) -> Option<T> {
+        self.get(b)?;
+        let pages = Arc::make_mut(&mut self.0);
+        let p = Arc::make_mut(pages.get_mut(&page(*b)).unwrap());
+        let old = p.remove(b);
+        if p.is_empty() {
+            pages.remove(&page(*b));
+        }
+        old
+    }
+}
+
+/// Only additions and removals copy a cluster's ordered brick list.
+#[derive(Clone, Default)]
+pub struct Cluster(Arc<BTreeSet<Cell>>);
+
+impl<'a> IntoIterator for &'a Cluster {
+    type Item = &'a Cell;
+    type IntoIter = std::collections::btree_set::Iter<'a, Cell>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// A rock edit detaches one 4 KiB page of the solid bitset.
+const WORDS: usize = 512;
+#[derive(Clone, Default)]
+struct Solid(Arc<Vec<Arc<[u64]>>>);
+
+impl Solid {
+    fn from_bits(bits: &[u64]) -> Self {
+        Self(Arc::new(bits.chunks(WORDS).map(Arc::from).collect()))
+    }
+
+    fn flip(&mut self, i: usize) {
+        let word = i / 64;
+        let p = &mut Arc::make_mut(&mut self.0)[word / WORDS];
+        Arc::make_mut(p)[word % WORDS] ^= 1 << (i % 64);
+    }
+}
+
+impl std::ops::Index<usize> for Solid {
+    type Output = u64;
+    fn index(&self, word: usize) -> &u64 {
+        &self.0[word / WORDS][word % WORDS]
+    }
+}
+
 #[derive(Clone)]
 pub struct Source {
     pub config: Config,
@@ -23,12 +122,12 @@ pub struct Source {
     pub look: Arc<Look>,
     pub(super) world_id: Arc<()>,
     /// Only bricks within reach of cover. Revisions include neighbouring inputs and rock.
-    pub bricks: BTreeMap<Cell, u64>,
-    pub clusters: BTreeMap<Cell, BTreeSet<Cell>>,
+    pub bricks: BrickMap<u64>,
+    pub clusters: Arc<BTreeMap<Cell, Cluster>>,
     /// Revision of the last addition, removal or ownership transfer in the halo.
-    pub(super) membership: FxHashMap<Cell, u64>,
-    faces: FxHashMap<Cell, Arc<Bucket>>,
-    solid: Arc<Vec<u64>>,
+    pub(super) membership: BrickMap<u64>,
+    faces: BrickMap<Arc<Bucket>>,
+    solid: Solid,
     /// VINE-PICK: the publisher's revision when a brick last changed here (0: never
     /// published, as a fixture), and the bricks each of the last [`CHANGE_LOG`] such
     /// revisions changed (their revision, membership or presence), oldest first: a reader
@@ -322,8 +421,8 @@ impl Publisher {
                 bits[i / 64] |= u64::from(m.is_solid()) << (i % 64);
             }
             if !first {
-                for (word, (&old, &new)) in source.solid.iter().zip(&bits).enumerate() {
-                    let mut diff = old ^ new;
+                for (word, &new) in bits.iter().enumerate() {
+                    let mut diff = source.solid[word] ^ new;
                     while diff != 0 {
                         let i = word * 64 + diff.trailing_zeros() as usize;
                         let plane = i / cfg.width as usize;
@@ -339,7 +438,7 @@ impl Publisher {
                     }
                 }
             }
-            Arc::make_mut(source).solid = Arc::new(bits);
+            Arc::make_mut(source).solid = Solid::from_bits(&bits);
         } else {
             for &t in material {
                 let p = [
@@ -350,7 +449,7 @@ impl Publisher {
                 let i = cfg.index(p[0] as i64, p[1] as u32, p[2] as u32);
                 let mask = 1u64 << (i % 64);
                 if (source.solid[i / 64] & mask != 0) != view.material[i].is_solid() {
-                    Arc::make_mut(&mut Arc::make_mut(source).solid)[i / 64] ^= mask;
+                    Arc::make_mut(source).solid.flip(i);
                     halo(&mut changed, p);
                 }
             }
@@ -364,6 +463,15 @@ impl Publisher {
             }
             s.changes.push_back((self.revision, Arc::new(changed.iter().copied().collect())));
             for b in changed {
+                // Brick presence depends only on the positions of support faces. A
+                // change in leafiness, paths or rock still revises geometry, but cannot
+                // move a face into or out of reach. Avoid walking its halo again.
+                if !first && !membership.contains(&b) {
+                    if let Some(revision) = s.bricks.get_mut(&b) {
+                        *revision = self.revision;
+                    }
+                    continue;
+                }
                 let lo = b.map(|v| v * SIDE);
                 let mut near = false;
                 region(
@@ -383,7 +491,7 @@ impl Publisher {
                 if !near {
                     s.membership.remove(&b);
                 } else if membership.contains(&b) {
-                    s.membership.insert(b, self.revision);
+                    *s.membership.entry(b).or_default() = self.revision;
                 }
                 s.set_brick(b, near.then_some(self.revision));
             }
@@ -495,14 +603,17 @@ impl Source {
     pub(super) fn set_brick(&mut self, b: Cell, revision: Option<u64>) {
         let cluster = b.map(|v| v / CLUSTER_BRICKS);
         if let Some(revision) = revision {
-            if self.bricks.insert(b, revision).is_none() {
-                self.clusters.entry(cluster).or_default().insert(b);
-            }
+            *self.bricks.entry(b).or_insert_with(|| {
+                let group = Arc::make_mut(&mut self.clusters).entry(cluster).or_default();
+                Arc::make_mut(&mut group.0).insert(b);
+                revision
+            }) = revision;
         } else if self.bricks.remove(&b).is_some() {
-            let group = self.clusters.get_mut(&cluster).unwrap();
+            let clusters = Arc::make_mut(&mut self.clusters);
+            let group = Arc::make_mut(&mut clusters.get_mut(&cluster).unwrap().0);
             group.remove(&b);
             if group.is_empty() {
-                self.clusters.remove(&cluster);
+                clusters.remove(&cluster);
             }
         }
     }
@@ -685,6 +796,53 @@ mod tests {
     use cubarium_voxel_flora::{FaceDir, FaceDraw, SpurPhase};
 
     #[test]
+    fn sparse_publication_keeps_distant_pages_and_the_readers_picture() {
+        use cubarium_voxel::{CellEdit, Material, World};
+        use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
+        let c = Config { width: 96, height: 16, depth: 32, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        let mut flora = Flora::new(FloraConfig::default());
+        let root = |x| Site { x, y: 3, z: 4 };
+        // The nearest face is last so removing it cannot swap a distant record.
+        for x in [40, 72, 8] {
+            world.apply_batch(&[
+                CellEdit { x: x.into(), y: 3, z: 4, material: Material::Soil },
+                CellEdit { x: x.into(), y: 4, z: 5, material: Material::Rock },
+            ]);
+            flora.seed_vine(&world, VineSeed {
+                root: root(x), first: Face::new(x, 4, 5, FaceDir::NegZ),
+                reserve: 1., lineage: None,
+            }).unwrap();
+        }
+        let mut publisher = Publisher::default();
+        publisher.update(&world.view(), flora.view(), false, true, &[]);
+        let old = publisher.source.clone().unwrap();
+        let near = [1, 0, 0];
+        let quads = old.bake(near, 0);
+        assert!(!quads.is_empty());
+        world.apply_batch(&[CellEdit { x: 9, y: 4, z: 4, material: Material::Rock }]);
+        publisher.update(&world.view(), flora.view(), true, false, &[9 + c.width * (4 + c.height * 4)]);
+        let rock = publisher.source.clone().unwrap();
+        assert_ne!(rock.bricks[&near], old.bricks[&near]);
+        assert!(Arc::ptr_eq(&rock.clusters, &old.clusters));
+        assert!(Arc::ptr_eq(&rock.membership.0, &old.membership.0));
+        assert!(Arc::ptr_eq(&rock.faces.0, &old.faces.0));
+        assert!(!Arc::ptr_eq(&rock.solid.0[0], &old.solid.0[0]));
+        assert!(Arc::ptr_eq(&rock.solid.0[1], &old.solid.0[1]));
+        assert_eq!(flora.clear_vines_at(root(8)), 1);
+        publisher.update(&world.view(), flora.view(), false, false, &[]);
+        let new = publisher.source.unwrap();
+        assert!(!new.bricks.contains_key(&near));
+        for x in [5, 9] {
+            let k = page([x, 0, 0]);
+            assert!(Arc::ptr_eq(&new.bricks.0[&k], &old.bricks.0[&k]));
+            assert!(Arc::ptr_eq(&new.faces.0[&k], &old.faces.0[&k]));
+        }
+        assert!(Arc::ptr_eq(&new.clusters[&[1, 0, 0]].0, &old.clusters[&[1, 0, 0]].0));
+        assert_eq!(old.bake(near, 0), quads);
+    }
+
+    #[test]
     fn bounded_brick_bakes_match_the_unclipped_specimen_at_all_levels() {
         use super::super::{Tone, levels};
         let mut s = empty_source(Config { width: 24, height: 16, depth: 24,
@@ -708,7 +866,7 @@ mod tests {
                 bits[i / 64] |= 1 << (i % 64);
             }
         }
-        s.solid = Arc::new(bits);
+        s.solid = Solid::from_bits(&bits);
         let cubes = Wall::new(&s.config, inputs).cubes(&Look::default(), |[x,y,z]| {
             let i = s.config.index(i64::from(x), y as u32, z as u32);
             s.solid[i / 64] & (1 << (i % 64)) != 0
@@ -774,7 +932,7 @@ mod tests {
             let i = s.config.index(f.x.into(), f.y, f.z);
             bits[i / 64] |= 1 << (i % 64);
         }
-        s.solid = Arc::new(bits);
+        s.solid = Solid::from_bits(&bits);
         let put = |s: &mut Source, order, r: Input| {
             let f = r.draw.face;
             Arc::make_mut(s.faces.entry(brick(rock(f))).or_default()).insert(f, (order, r));
@@ -819,7 +977,7 @@ mod tests {
             bits[i / 64] |= 1 << (i % 64);
             Arc::make_mut(source.faces.entry(brick(rock(f))).or_default()).insert(f, (slot, input));
         }
-        source.solid = Arc::new(bits);
+        source.solid = Solid::from_bits(&bits);
         let cubes = Wall::new(&source.config, [canopy, runner]).cubes(&Look::default(),
             |p| [rock(canopy.draw.face), rock(runner.draw.face)].contains(&p));
         let mut crossed = 0;

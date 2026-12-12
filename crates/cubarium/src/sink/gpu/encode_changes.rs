@@ -109,6 +109,8 @@ pub(super) struct Track {
     /// their ids in the same order.
     fine: Vec<u32>,
     pub(super) fine_ids: Vec<u64>,
+    /// Last published draw rows, evicted on upsert or slot release.
+    pub(super) fine_rows: FxHashMap<u64, super::super::PlantSlot>,
     /// Fades due, soonest first (entries a later record replaced are skipped when popped).
     due: BinaryHeap<Reverse<Due>>,
     /// Stands with no model that draw nothing ([`Encoded::unmodelled`]).
@@ -264,10 +266,11 @@ impl Encoder {
         visit.extend_from_slice(&c.stands);
         let listed = visit.len();
         let mut plants: Vec<Site> = Vec::new();
+        let mut rebuild_ids = false;
         {
             let Track { placed, watch, glow, fine, .. } = &mut self.track;
             if let Some(s) = &c.splices {
-                s.remap_sorted(fine);
+                rebuild_ids = s.remap_sorted(fine);
                 s.apply_in_place(placed, Placed::NONE, |old, new, slots| {
                     for p in old {
                         if p.place == FaceLayer::Plant {
@@ -350,19 +353,31 @@ impl Encoder {
         self.pre = pre;
         // The fine list: the visited stands' eligibility read again (no other stand moved).
         {
-            let fine = &mut self.track.fine;
+            let Track { fine, fine_ids, .. } = &mut self.track;
             for &i in &visit {
-                let at = fine.binary_search(&i);
-                match (fine_bloomcrown(&stands[i as usize], &self.fine_species), at) {
-                    (true, Err(k)) => fine.insert(k, i),
+                let stand = &stands[i as usize];
+                match (fine_bloomcrown(stand, &self.fine_species), fine.binary_search(&i)) {
+                    (true, Err(k)) => {
+                        fine.insert(k, i);
+                        if !rebuild_ids {
+                            fine_ids.insert(k, stand.id);
+                        }
+                    }
                     (false, Ok(k)) => {
                         fine.remove(k);
+                        if !rebuild_ids {
+                            fine_ids.remove(k);
+                        }
                     }
+                    (true, Ok(k)) if !rebuild_ids => fine_ids[k] = stand.id,
                     _ => {}
                 }
             }
-            self.track.fine_ids.clear();
-            self.track.fine_ids.extend(self.track.fine.iter().map(|&i| stands[i as usize].id));
+            // A splice that only shifts retained indices leaves their identities intact.
+            if rebuild_ids {
+                fine_ids.clear();
+                fine_ids.extend(fine.iter().map(|&i| stands[i as usize].id));
+            }
         }
         // The slots no stand claimed: the stands gone, those drawn as nothing now, the fades
         // that ended leaving.
@@ -462,6 +477,7 @@ impl Encoder {
         for slot in gone {
             let l = self.live.remove(&slot).expect("listed");
             self.states.remove(&l.rec.stand_id());
+            self.track.fine_rows.remove(&l.rec.stand_id());
             self.slots.free(slot);
             out.removes.push(slot);
             // What the receiver holds there (`Encoded::freed`), for a merge that sees the slot
