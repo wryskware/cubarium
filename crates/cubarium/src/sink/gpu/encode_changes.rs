@@ -36,6 +36,7 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -120,50 +121,76 @@ pub(super) struct Track {
     pub(super) unmodelled: FxHashSet<u64>,
 }
 
-/// Store the large draw records together. Only their positions need random
-/// lookups by stand identity. Swapping a row on eviction is safe because
-/// publication follows `fine_ids`, independent of cache order.
+/// Keep the last packet in draw order. The current list usually agrees with it
+/// for long runs. At a splice the live slot tells us where to resume. A slot
+/// that changed or went away has no reusable row, even across skipped packets.
 #[derive(Default)]
 pub(super) struct FineRows {
-    positions: FxHashMap<u64, usize>,
-    rows: Vec<super::super::PlantSlot>,
+    rows: Arc<Vec<super::super::PlantSlot>>,
+    by_slot: Vec<u32>,
+    dirty: bool,
 }
 
 impl FineRows {
+    const ABSENT: u32 = u32::MAX;
+
     pub(super) fn clear(&mut self) {
-        self.positions.clear();
-        self.rows.clear();
+        self.rows = Arc::default();
+        self.by_slot.clear();
+        self.dirty = true;
     }
 
-    pub(super) fn reserve(&mut self, n: usize) {
-        let extra = n.saturating_sub(self.rows.len());
-        self.positions.reserve(extra);
-        self.rows.reserve(extra);
-    }
-
+    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.rows.len()
+        self.by_slot.iter().filter(|&&i| i != Self::ABSENT).count()
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    pub(super) fn remove(&mut self, id: &u64) {
-        let Some(i) = self.positions.remove(id) else { return };
-        self.rows.swap_remove(i);
-        if let Some(row) = self.rows.get(i) {
-            self.positions.insert(row.stand, i);
+    pub(super) fn invalidate(&mut self, slot: u32) {
+        if let Some(i) = self.by_slot.get_mut(slot as usize) {
+            *i = Self::ABSENT;
         }
+        // A previously hidden stand may have gained its first slot.
+        self.dirty = true;
     }
 
-    pub(super) fn get(&self, id: &u64) -> Option<&super::super::PlantSlot> {
-        self.positions.get(id).map(|&i| &self.rows[i])
-    }
-
-    pub(super) fn insert(&mut self, row: super::super::PlantSlot) {
-        self.positions.insert(row.stand, self.rows.len());
-        self.rows.push(row);
+    pub(super) fn publish(&mut self, enc: &Encoder) -> Arc<Vec<super::super::PlantSlot>> {
+        let mut made = 0;
+        let mut lookups = 0;
+        if self.dirty {
+            let mut out = Vec::with_capacity(enc.track.fine_ids.len());
+            let mut next = if enc.track.fine_ids.is_empty() { Vec::new() } else { vec![Self::ABSENT; enc.slots.stand.len()] };
+            let mut cursor = 0;
+            for &id in &enc.track.fine_ids {
+                // Only splices, hidden plants and changed slots need the ID map.
+                // Advance even past an invalidated match to keep the next run aligned.
+                let aligned = self.rows.get(cursor).filter(|r| r.stand == id);
+                cursor += usize::from(aligned.is_some());
+                let row = if let Some(row) = aligned.filter(|r| self.by_slot[r.plant as usize] != Self::ABSENT) {
+                    *row
+                } else {
+                    lookups += 1;
+                    let Some(slot) = enc.slots.get(id) else { continue };
+                    let at = self.by_slot.get(slot as usize).copied().unwrap_or(Self::ABSENT);
+                    if let Some(row) = self.rows.get(at as usize).filter(|r| r.stand == id) {
+                        cursor = at as usize + 1;
+                        *row
+                    } else {
+                        let Some(row) = enc.fine_plant(id, slot) else { continue };
+                        made += 1;
+                        row
+                    }
+                };
+                next[row.plant as usize] = out.len() as u32;
+                out.push(row);
+            }
+            self.by_slot = next;
+            self.rows = Arc::new(out);
+            self.dirty = false;
+        }
+        pack_timer::count!("#fine id lookups", lookups);
+        pack_timer::count!("#fine rows made", made);
+        pack_timer::count!("#fine rows sent", self.rows.len());
+        self.rows.clone()
     }
 }
 
@@ -247,7 +274,10 @@ impl Track {
         fine.extend(self.fine[at..].iter().map(|&i| edit.to_len - (edit.from_len - i)));
         ids.extend_from_slice(&self.fine_ids[at..]);
         self.fine = fine;
-        self.fine_ids = ids;
+        if self.fine_ids != ids {
+            self.fine_rows.dirty = true;
+            self.fine_ids = ids;
+        }
         rebuilt
     }
 
@@ -559,7 +589,7 @@ impl Encoder {
         for slot in gone {
             let l = self.live.remove(&slot).expect("listed");
             self.states.remove(&l.rec.stand_id());
-            self.track.fine_rows.remove(&l.rec.stand_id());
+            self.track.fine_rows.invalidate(slot);
             self.slots.free(slot);
             out.removes.push(slot);
             // What the receiver holds there (`Encoded::freed`), for a merge that sees the slot

@@ -1277,11 +1277,10 @@ impl Encoder {
     /// one's slot as its plant index, its root (the anchor) and its shape's top over it. A
     /// stand with no live instance is left out.
     pub fn fine_plants(&self, stands: &[u64]) -> Vec<super::PlantSlot> {
-        stands.iter().filter_map(|&id| self.fine_plant(id)).collect()
+        stands.iter().filter_map(|&id| self.fine_plant(id, self.slots.get(id)?)).collect()
     }
 
-    fn fine_plant(&self, id: u64) -> Option<super::PlantSlot> {
-        let slot = self.slots.get(id)?;
+    fn fine_plant(&self, id: u64, slot: u32) -> Option<super::PlantSlot> {
         let live = self.live.get(&slot)?;
         let r = &live.rec;
         let a = r.anchor;
@@ -1297,23 +1296,10 @@ impl Encoder {
         })
     }
 
-    /// The fed packet needs an owned, ordered list. Retain the model work by stand
-    /// between packets, even when a splice moves it to a different list position.
-    pub(super) fn published_plants(&mut self) -> Vec<super::PlantSlot> {
+    /// One immutable picture, shared by the encoder, packet and presenter.
+    pub(super) fn published_plants(&mut self) -> Arc<Vec<super::PlantSlot>> {
         let mut rows = std::mem::take(&mut self.track.fine_rows);
-        let cached = rows.len();
-        rows.reserve(self.track.fine_ids.len());
-        let mut out = Vec::with_capacity(self.track.fine_ids.len());
-        for &id in &self.track.fine_ids {
-            if let Some(row) = rows.get(&id) {
-                out.push(*row);
-            } else if let Some(row) = self.fine_plant(id) {
-                rows.insert(row);
-                out.push(row);
-            }
-        }
-        crate::sink::gpu::pack_timer::count!("#fine rows made", rows.len() - cached);
-        crate::sink::gpu::pack_timer::count!("#fine rows sent", out.len());
+        let out = rows.publish(self);
         self.track.fine_rows = rows;
         out
     }
@@ -1559,9 +1545,9 @@ impl Encoder {
         // Invalidate on the encode, even if this version never gets published.
         if self.straws != old_straws || !out.sparse {
             self.track.fine_rows.clear();
-        } else if !self.track.fine_rows.is_empty() {
+        } else {
             for r in &out.upserts {
-                self.track.fine_rows.remove(&r.stand_id());
+                self.track.fine_rows.invalidate(r.slot);
             }
         }
         out.epoch = self.epoch_s;
@@ -2962,6 +2948,10 @@ fn sparse_publication_reuses_fine_rows_between_splices_and_slot_reuse() {
     enc.encode_since(&world.view(), flora.view(), fauna.view(), 0., None);
     let old = enc.published_plants();
     assert_eq!(old.len(), 4);
+    let quiet = StandChanges { old_len: 4, new_len: 4, ..Default::default() };
+    let packet = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.01, Some(&quiet));
+    assert!(packet.sparse && packet.upserts.is_empty());
+    assert!(Arc::ptr_eq(&old, &enc.published_plants()), "a quiet packet carries the same picture");
     assert!(flora.apply(&world, Command::Clear { x: 8, z: 3 }));
     let removed = StandChanges {
         old_len: 4, new_len: 3, removed: vec![old[1].stand],
@@ -2972,7 +2962,7 @@ fn sparse_publication_reuses_fine_rows_between_splices_and_slot_reuse() {
     let rows = enc.published_plants();
     eprintln!("one of four removed, encode and publish {:?}", start.elapsed());
     assert!(packet.sparse);
-    assert_eq!(rows, [old[0], old[2], old[3]]);
+    assert_eq!(rows.as_slice(), [old[0], old[2], old[3]]);
     assert_eq!(enc.track.fine_rows.len(), 3);
     // Skip publishing the fade's end and let the new plant reuse that slot.
     let quiet = StandChanges { old_len: 3, new_len: 3, ..Default::default() };
@@ -2991,5 +2981,16 @@ fn sparse_publication_reuses_fine_rows_between_splices_and_slot_reuse() {
     let rows = enc.published_plants();
     assert_eq!((rows[1].stand, rows[1].plant), (id, old[1].plant));
     let ids: Vec<_> = flora.view().stands.iter().map(|s| s.id).collect();
-    assert_eq!(rows, enc.fine_plants(&ids));
+    assert_eq!(*rows, enc.fine_plants(&ids));
+
+    // The presenter can still be drawing either packet when a new world
+    // installs. Reset slots start at zero again, with different owners.
+    let before_reset = rows.as_ref().clone();
+    assert!(flora.apply(&world, Command::Clear { x: 3, z: 3 }));
+    enc.whole(&world.view(), flora.view(), fauna.view(), FieldDelta::default(), 0.);
+    let reset = enc.published_plants();
+    assert_eq!(reset.iter().map(|p| p.stand).collect::<Vec<_>>(), &ids[1..]);
+    assert_eq!(reset[0].plant, old[0].plant);
+    assert_eq!(*rows, before_reset);
+    assert_ne!(old[1].stand, rows[1].stand);
 }
