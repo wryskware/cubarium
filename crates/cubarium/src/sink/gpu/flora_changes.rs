@@ -265,6 +265,7 @@ impl FloraTrack {
     pub(crate) fn fill(&mut self, flora: FloraView<'_>, world: Option<u64>, held: Option<&Held>, kept: bool) -> Held {
         let end = FloraStamp::next();
         let base = self.end;
+        let cursor = flora.scene_cursor();
         let config_moved = self.config.as_ref() != Some(flora.config);
         if config_moved {
             self.config = Some(flora.config.clone());
@@ -277,6 +278,8 @@ impl FloraTrack {
             Some(Whole::Config)
         } else if !flora.field.is_empty() {
             Some(Whole::Field)
+        } else if cursor.is_none() {
+            Some(Whole::Journal)
         } else {
             None
         };
@@ -288,7 +291,7 @@ impl FloraTrack {
             self.ids.clear();
             self.ids.extend(flora.stands.iter().map(|s| s.id));
         }
-        self.cursor = Some(flora.touch_cursor());
+        self.cursor = cursor;
         self.end = Some(end);
         self.world = world;
         let fresh = Held { base, end, what: what.map(Arc::new) };

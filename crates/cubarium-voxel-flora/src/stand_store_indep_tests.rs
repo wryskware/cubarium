@@ -143,3 +143,30 @@ fn saves_hold_one_ordered_sequence_and_rebuild_all_three_places() {
     check(&postcard::from_bytes::<StandStore>(&bytes).unwrap(), &flat);
     assert_eq!(postcard::from_bytes::<Vec<Stand>>(&bytes).unwrap(), flat);
 }
+
+#[test]
+fn reject_saved_duplicates_and_out_of_order_slabs() {
+    let mut flat = rows(&FloraConfig::default());
+    for row in &mut flat { row.last_send_tick = std::num::NonZeroU64::new(row.id); }
+    for bad in [[flat[0], flat[0]], [flat[1], flat[0]], [flat[32], flat[31]], [flat[64], flat[0]]] {
+        let bytes = postcard::to_stdvec(&bad.as_slice()).unwrap();
+        assert!(postcard::from_bytes::<StandStore>(&bytes).is_err());
+    }
+}
+
+#[test]
+fn a_cloned_layer_logs_its_own_stands_and_rejects_mixed_views() {
+    let mut seed = Flora::new(FloraConfig::default());
+    seed.stands = rows(seed.config()).into();
+    seed.ledger.births = seed.stands.len() as u64;
+    let live = snapshot::decode(&snapshot::encode(&seed)).unwrap();
+    let clone = live.clone();
+    let a = live.view();
+    let b = clone.view();
+    let cursor = b.scene_cursor().unwrap();
+    assert!(b.touched_since(cursor).is_some());
+    assert!(b.touched_since(a.touch_cursor()).is_none());
+    let mixed = crate::FloraView { stands: a.stands, ..b };
+    assert!(mixed.touched_since(cursor).is_none());
+    assert!(mixed.scene_cursor().is_none());
+}

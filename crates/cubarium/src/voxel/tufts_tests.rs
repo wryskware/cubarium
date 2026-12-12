@@ -140,7 +140,7 @@ fn the_tufts_follow_the_field_and_an_empty_field_leaves_the_view_alone() {
         ground: &[],
         ledger: Box::leak(Box::default()),
         cover: Box::leak(Box::default()),
-        cover_journal: None,
+        journal: None,
         crowns: cubarium_voxel_flora::CrownCache::none(),
         burrs: &[],
         field,

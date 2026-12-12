@@ -5378,13 +5378,11 @@ pub(crate) fn find_stand(
     stands.view().find(config, site, layer)
 }
 
-/// Which cover and change log belong together in a live view. A hand-built
-/// view may replace either reference, in which case the log cannot vouch for it.
+/// The live layer behind a view. Hand-built views can substitute a stand
+/// list, ground, cover or crowns. Each reader checks the sources it uses
+/// before trusting the layer's change log. A clone has its own log.
 #[derive(Clone, Copy, Debug)]
-pub struct CoverJournal<'a> {
-    cover: &'a Cover,
-    touched: &'a Touched,
-}
+pub struct FloraJournal<'a>(&'a Flora);
 
 /// Read-only access for drawing and inspection.
 #[derive(Clone, Copy, Debug)]
@@ -5400,7 +5398,7 @@ pub struct FloraView<'a> {
     /// The latticevines and their covered faces: what the tile layer draws from
     /// ([`Cover::draw`]).
     pub cover: &'a Cover,
-    pub cover_journal: Option<CoverJournal<'a>>,
+    pub journal: Option<FloraJournal<'a>>,
     /// The stands' cached crown geometry and the columns each can reach
     /// ([`CrownCache`]). Read through [`FloraView::cached_crown`], which checks each entry
     /// against its stand, and [`FloraView::stands_near`]; a view built by hand passes
@@ -5431,9 +5429,19 @@ impl<'a> FloraView<'a> {
     /// A cursor for both stands and cover. Its log survives moving the live
     /// cover on write. Cloning the plant layer or loading one starts a new log.
     pub fn cover_cursor(&self) -> Option<TouchCursor> {
-        let journal = self.cover_journal?;
-        (std::ptr::eq(self.cover, journal.cover) && std::ptr::eq(&self.crowns.touched, journal.touched))
-            .then(|| self.touch_cursor())
+        let layer = self.journal?.0;
+        (self.stands.belongs_to(&layer.stands) && std::ptr::eq(self.cover, &*layer.cover)
+            && std::ptr::eq(self.crowns, &layer.crowns)).then(|| self.touch_cursor())
+    }
+
+    /// A scene also copies ground and may merge field tufts into the stand
+    /// list. Only retain a cursor if the log describes all three lists.
+    pub fn scene_cursor(&self) -> Option<TouchCursor> {
+        let layer = self.journal?.0;
+        if !self.field.is_empty() || !std::ptr::eq(self.ground, layer.ground.as_slice()) {
+            return None;
+        }
+        self.cover_cursor()
     }
 
     /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
@@ -5443,7 +5451,10 @@ impl<'a> FloraView<'a> {
     /// consumer that also reads the ground or the cover checks those are the ones it last read.
     pub fn touched_since(&self, cursor: TouchCursor) -> Option<TouchedSince<'a>> {
         let c = self.crowns;
-        if c.generation == 0 || Some(c.stands_at) != self.stands.identity() || c.reach.len() != self.stands.len() {
+        let layer = self.journal?.0;
+        if c.generation == 0 || !std::ptr::eq(c, &layer.crowns)
+            || !self.stands.belongs_to(&layer.stands) || c.reach.len() != self.stands.len()
+        {
             return None;
         }
         c.touched.since(cursor)
@@ -7040,7 +7051,7 @@ impl Flora {
             ground: &self.ground,
             ledger: &self.ledger,
             cover: &self.cover,
-            cover_journal: Some(CoverJournal { cover: &self.cover, touched: &self.crowns.touched }),
+            journal: Some(FloraJournal(self)),
             crowns: &self.crowns,
             burrs: &self.burrs,
             field: &self.field,

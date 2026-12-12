@@ -14,6 +14,22 @@ pub(crate) struct Slab {
     rows: Vec<Stand>,
 }
 
+impl Slab {
+    // A single new plant must not double a full slab, either here or in
+    // each scene that copies it. Allow a little room for the next births.
+    fn reserve_rows(&mut self, additional: usize) {
+        if self.rows.capacity() < self.rows.len() + additional {
+            self.rows.reserve_exact(additional + self.rows.len() / 8);
+        }
+    }
+
+    fn copy_rows(&mut self, rows: &[Stand]) {
+        self.reserve_rows(rows.len().saturating_sub(self.rows.len()));
+        self.rows.clear();
+        self.rows.extend_from_slice(rows);
+    }
+}
+
 // A single entry for every 32 ranks (32 KiB for 262,144 plants). A lookup
 // normally hits the right slab immediately, and crosses at most 31 boundaries.
 // Empty slabs have no entry in the directory, even on a very sparse map.
@@ -151,6 +167,7 @@ impl StandStore {
         let k = match self.slab_for_x(row.site.x) {
             Ok(k) => {
                 let s = &mut self.slabs[k];
+                s.reserve_rows(1);
                 s.rows.insert(rank - s.start, row);
                 k
             }
@@ -184,10 +201,7 @@ impl StandStore {
             let offset = at.len();
             let mut end = s.rows.len();
             at.resize(offset + batch.len(), 0);
-            // A small allowance avoids doubling a full slab on its first birth.
-            if s.rows.capacity() < end + batch.len() {
-                s.rows.reserve_exact(batch.len() + end / 8);
-            }
+            s.reserve_rows(batch.len());
             s.rows.extend_from_slice(batch);
             for (i, row) in batch.iter().enumerate().rev() {
                 let pos = s.rows[..end].binary_search_by_key(&config.stand_key(row), |v| config.stand_key(v))
@@ -330,7 +344,11 @@ impl IndexMut<usize> for StandStore {
 }
 
 impl From<Vec<Stand>> for StandStore {
-    fn from(v: Vec<Stand>) -> Self {
+    fn from(v: Vec<Stand>) -> Self { v.as_slice().into() }
+}
+
+impl From<&[Stand]> for StandStore {
+    fn from(v: &[Stand]) -> Self {
         let mut out = Self::default();
         for rows in v.chunk_by(|a, b| a.site.x == b.site.x) {
             out.slabs.push(Slab { start: 0, rows: rows.to_vec() });
@@ -387,10 +405,20 @@ impl<'de> Deserialize<'de> for StandStore {
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut rows: A) -> Result<StandStore, A::Error> {
                 let mut store = StandStore::default();
-                while let Some(row) = rows.next_element()? { store.push(row); }
-                // Avoid retaining up to twice the number of records on a
-                // growing world. Keep a small amount of space for new births.
-                for s in &mut store.slabs { s.rows.shrink_to(s.rows.len() + s.rows.len() / 8); }
+                // Finish one slab at a time. Keep the append buffer's
+                // geometric growth confined to the slab still being read.
+                let finish = |s: &mut Slab| s.rows.shrink_to(s.rows.len() + s.rows.len() / 8);
+                while let Some(row) = rows.next_element::<Stand>()? {
+                    if let Some(s) = store.slabs.last_mut() {
+                        let prev = s.rows.last().unwrap();
+                        if (prev.site, prev.place) >= (row.site, row.place) {
+                            return Err(serde::de::Error::custom("plant sites and places must be strictly ordered"));
+                        }
+                        if prev.site.x != row.site.x { finish(s); }
+                    }
+                    store.push(row);
+                }
+                if let Some(s) = store.slabs.last_mut() { finish(s); }
                 Ok(store)
             }
         }
@@ -505,8 +533,8 @@ impl<'a> StandView<'a> {
     }
 
     /// A hand-built list is never the source a live change log describes.
-    pub(crate) fn identity(self) -> Option<usize> {
-        match self.0 { Source::Slabs(s) => Some(s.identity()), Source::Flat(_) => None }
+    pub(crate) fn belongs_to(self, store: &StandStore) -> bool {
+        matches!(self.0, Source::Slabs(s) if std::ptr::eq(s, store))
     }
 
     /// Reject a caller's copy even when all its fields match.
@@ -637,15 +665,26 @@ impl StandSnapshot {
     /// Update this spare from its own composed journal. Count row writes,
     /// including repeated hits, on the same basis as a dense scene copy.
     pub fn update(&mut self, live: StandView<'_>, touched: Option<&crate::TouchedSince<'_>>) -> usize {
-        let Source::Slabs(src) = live.0 else {
-            self.0 = live.to_vec().into();
-            return live.len();
+        let src = match live.0 {
+            Source::Slabs(src) => src,
+            Source::Flat(rows) => {
+                self.0 = rows.into();
+                return rows.len();
+            }
         };
         let dst = &mut self.0;
         let Some(t) = touched.filter(|t| t.splices.as_ref().map_or(dst.len == src.len, |s| {
             s.from_len as usize == dst.len && s.to_len as usize == src.len
         })) else {
-            dst.clone_from(src);
+            // A missed log still allows the spare to reuse its allocations.
+            dst.slabs.truncate(src.slabs.len());
+            for (old, page) in dst.slabs.iter_mut().zip(&src.slabs) {
+                old.start = page.start;
+                old.copy_rows(&page.rows);
+            }
+            dst.slabs.extend_from_slice(&src.slabs[dst.slabs.len()..]);
+            dst.hints.clone_from(&src.hints);
+            dst.len = src.len;
             return src.len;
         };
 
@@ -672,7 +711,7 @@ impl StandSnapshot {
                 let start = page.start;
                 let end = start + page.rows.len();
                 if old.rows.len() != page.rows.len() {
-                    old.rows.clone_from(&page.rows);
+                    old.copy_rows(&page.rows);
                     copied += page.rows.len();
                 } else {
                     let mut from = 0;
