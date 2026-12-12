@@ -2996,52 +2996,9 @@ fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackS
     staged
 }
 
-/// **FINE-PLANTS-2: whether a fine plant is near enough to be drawn fine**: on its fine copy
-/// in view (NEAREST-COPY: its nearest copy round the ring, or one held as the fine pass holds
-/// it, [`stand_copies_in_view`]; its box from the root up its height, widened by its top and
-/// four voxels each way), the level the fine pass would pick for it at its anchor
-/// ([`cubarium_gpu::fine::ideal_level`] with the fine voxel's pixels, `target_px` aimed for) is
-/// finer than the world's own voxel (the last of `per`'s levels): it comes near once that level
-/// would be picked, half a level plus the levels' hysteresis past the world's, and goes far
-/// once the pass would pick the world's again (the same margin back). A stand whose nearest
-/// copy is out of view is not near. Its second argument: whether it is drawn fine now.
-pub(crate) fn plant_near_rule(
-    view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
-    size: (u32, u32),
-    target_px: f32,
-    per: u16,
-    (w, d, wrap_z): (f32, f32, bool),
-) -> impl Fn(&PlantSlot, bool) -> bool + '_ {
-    let world_level = f32::from(per.max(1)).log2();
-    let h = cubarium_gpu::fine::LodLook::default().hysteresis;
-    let hold = 2f32.powf(h.max(0.0));
-    move |s: &PlantSlot, fine_now: bool| {
-        let edge = world_level - 0.5 + if fine_now { h } else { -h };
-        stand_copies_in_view(view, s, (w, d, wrap_z), hold).any(|p| {
-            let px = cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel(view, size, p);
-            px > 0.0 && cubarium_gpu::fine::ideal_level(px, 1.0 / f32::from(per.max(1)), target_px) < edge
-        })
-    }
-}
-
-/// NEAREST-COPY: **the copies of a stand round the ring that can be its fine copy, in view**,
-/// each its anchor: its nearest copy to the eye, and one whose distance is within `hold` times
-/// the nearest's (the fine pass holds the copy a plant is drawn fine on until another is nearer
-/// by that much, [`cubarium_gpu::wgpu_backend::render_core::fine::plant_copy`]); in view: its
-/// box from the root up its height, widened by its top and four voxels each way.
-fn stand_copies_in_view<'a>(
-    view: &'a cubarium_gpu::wgpu_backend::render_core::CoreView,
-    s: &PlantSlot,
-    (w, d, wrap_z): (f32, f32, bool),
-    hold: f32,
-) -> impl Iterator<Item = [f32; 3]> + 'a {
-    let anchor = [s.root[0] as f32 + 0.5, s.root[1] as f32, s.root[2] as f32 + 0.5];
-    let eye = [view.eye[0], view.eye[1], view.eye[2]];
-    let r = s.top.max(1) as f32 + 4.0;
-    cubarium_gpu::wgpu_backend::render_core::fine::plant_copy_band(anchor, eye, (w, d), wrap_z, hold)
-        .map(|(_, p)| p)
-        .filter(move |p| cubarium_gpu::wgpu_backend::mesh_core::in_view_of(view, [p[0] - r, p[1] - 1.0, p[2] - r], [p[0] + r, p[1] + r, p[2] + r]))
-}
+#[path = "plant_near.rs"]
+mod plant_near;
+pub(crate) use plant_near::plant_near_rule;
 
 /// PLANT-CAP: the entries the fine plants a frame draws fine may ask for (NEAREST-COPY: one a
 /// stand, its fine copy's): three quarters of what the plant layer's samples can name
@@ -3077,10 +3034,10 @@ struct PlantRank {
 
 fn rank_plant(
     (row, s): (usize, &PlantSlot),
-    near: &dyn Fn(&PlantSlot, bool) -> bool,
+    near: impl Fn(&PlantSlot, bool) -> bool,
     now: bool,
-    dist2: &dyn Fn(&PlantSlot) -> f32,
-    copies: &dyn Fn(&PlantSlot) -> u32,
+    dist2: impl Fn(&PlantSlot) -> f32,
+    copies: impl Fn(&PlantSlot) -> u32,
 ) -> Option<PlantRank> {
     s.fine?;
     near(s, now).then(|| {
@@ -3109,13 +3066,13 @@ pub(crate) fn plant_fine_budget(
 /// uploads, changes, offscreen births and handovers run in their usual order.
 pub(crate) fn plant_selection(
     list: &[PlantSlot],
-    near: &(dyn Fn(&PlantSlot, bool) -> bool + Sync),
-    fine_now: &(dyn Fn(usize) -> bool + Sync),
-    dist2: &(dyn Fn(&PlantSlot) -> f32 + Sync),
+    near: &(impl Fn(&PlantSlot, bool) -> bool + Sync),
+    fine_now: &(impl Fn(usize) -> bool + Sync),
+    dist2: &(impl Fn(&PlantSlot) -> f32 + Sync),
     budget: u32,
     pool: Option<&rayon::ThreadPool>,
 ) -> (Vec<bool>, usize) {
-    let rank = |(row, s)| rank_plant((row, s), near, fine_now(row), dist2, &|_| 1);
+    let rank = |(row, s)| rank_plant((row, s), near, fine_now(row), dist2, |_| 1);
     let mut ranked = if let Some(pool) = pool.filter(|_| list.len() >= 4096) {
         use rayon::prelude::*;
         pool.install(|| list.par_iter().enumerate().with_min_len(1024).filter_map(rank).collect())
