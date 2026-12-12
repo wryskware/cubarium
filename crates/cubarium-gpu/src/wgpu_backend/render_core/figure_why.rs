@@ -184,8 +184,8 @@ impl FigureWhy {
                 "fn rcFineFrag(f: FineV) -> FineOut {\n    if (true) { return FineOut(vec4(0.5, 0.5, 0.5, 1.0), u32(f.vInfo.w), vec4(0.0)); }\n    rcSetup();\n",
             )],
             Self::VertexTwice => &[(
-                "    let e = fineEntries[instanceIndex];\n    let fc = fineCorner(instanceIndex, vertexIndex);\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
-                "    let e = fineEntries[instanceIndex];\n    var fc = fineCorner(instanceIndex, vertexIndex);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(instanceIndex ^ fwZero, vertexIndex ^ fwZero);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
+                "    let e = fineCameraEntry(instanceIndex);\n    let fc = fineCorner(e, vertexIndex);\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
+                "    let e = fineCameraEntry(instanceIndex);\n    var fc = fineCorner(e, vertexIndex);\n    let fwZero = u32(pc.k.y) >> 16u;\n    let fwFc = fineCorner(fineCameraEntry(instanceIndex ^ fwZero), vertexIndex ^ fwZero);\n    fc.q = bitcast<vec3<f32>>(bitcast<vec3<u32>>(fc.q) | (bitcast<vec3<u32>>(fwFc.q + fwFc.n + fwFc.mid) & vec3(fwZero)));\n    if (fc.cull || !lifeFacing(fc.n, fc.mid) || fineInSolid(fc.cell)) { return fineCull(); }\n",
             )],
             _ => &[],
         }

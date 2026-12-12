@@ -24,7 +24,7 @@ use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene, Prima
 
 /// The floor's top (`Scene::floor`).
 const G: f32 = 2.0;
-/// Bytes of one entry on the device (FINE-PLANTS: the entry carries a grown plant's words).
+/// Bytes of one logical entry after expanding compact cover references.
 const ENTRY: usize = crate::wgpu_backend::render_core::fine::ENTRY_BYTES as usize;
 
 /// A model of `cells` cells (three to a row along x, rows along z), `levels` levels from
@@ -70,7 +70,7 @@ fn draw(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: 
     let f = core.fine.as_ref().unwrap();
     // FINE-PLANTS-2: the arena's size, as the models' bytes, depends on how it grew, not on what it draws.
     let stats = FineStats { model_bytes: 0, arena_bytes: 0, upload_bytes: 0, ..f.stats };
-    Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes().to_vec(), pic }
+    Drawn { stats, picks: f.picks.clone(), entries: f.entry_bytes(), pic }
 }
 
 /// `a` and `b` draw the same, with a message that says where they part.
@@ -510,9 +510,11 @@ fn under_the_cap_the_nearest_copies_are_kept_on_any_helpers() {
     rig.no_errors();
 }
 
-/// The entries the device's buffer holds, `count` of them.
-fn device_entries(rig: &Rig, core: &RenderCore, count: usize) -> Vec<u8> {
-    let bytes = (count.max(1) * ENTRY) as u64;
+/// Check every byte of the device ranges behind the frame's logical entries:
+/// the ordinary entries, the camera's references and the resident patches.
+fn check_device_entries(rig: &Rig, core: &RenderCore, what: &str) {
+    let ranges = core.fine.as_ref().unwrap().entries_on_device();
+    let bytes = ranges.iter().map(|r| r.2.len() as u64).sum::<u64>();
     let staging = rig.gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("move-indep entries readback"),
         size: bytes,
@@ -520,8 +522,21 @@ fn device_entries(rig: &Rig, core: &RenderCore, count: usize) -> Vec<u8> {
         mapped_at_creation: false,
     });
     let mut encoder = rig.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    encoder.copy_buffer_to_buffer(core.fine.as_ref().unwrap().entries_on_device(), 0, &staging, 0, bytes);
-    map_read(&rig.gpu, encoder, &staging, |b| b[..count * ENTRY].to_vec())
+    let mut at = 0;
+    for (buf, offset, expected) in ranges {
+        if !expected.is_empty() {
+            encoder.copy_buffer_to_buffer(buf, offset, &staging, at, expected.len() as u64);
+            at += expected.len() as u64;
+        }
+    }
+    map_read(&rig.gpu, encoder, &staging, |b| {
+        let mut from = 0;
+        for (i, (_, _, expected)) in ranges.iter().enumerate() {
+            let to = from + expected.len();
+            assert!(&b[from..to] == *expected, "{what}: range {i} on the device differs from the frame");
+            from = to;
+        }
+    });
 }
 
 /// **After each frame the device's entries are the frame's whole list, and that list is a
@@ -554,12 +569,17 @@ fn the_device_holds_a_whole_uploads_entries_after_every_partial_upload() {
         let d = draw(&rig, core, &scene, view, plain);
         let count = d.entries.len() / ENTRY;
         assert!(count > 0, "{what}: the fixture draws entries");
-        assert!(device_entries(&rig, core, count) == d.entries, "{what}: the device's entries are not the frame's");
+        assert_eq!(count, d.stats.entries as usize, "{what}: the logical list has every entry");
+        check_device_entries(&rig, core, what);
         same_as_fresh(&d, &fresh(&rig, &scene, &models, list, tile, view, plain), &format!("{what} against a fresh pass"));
         d
     };
     let first = check(&mut core, &list, &view, "the first frame");
-    check(&mut core, &list, &view, "the bricks settled");
+    let settled = check(&mut core, &list, &view, "the bricks settled");
+    let [(_, _, full), (_, _, refs), (_, _, levels)] = core.fine.as_ref().unwrap().entries_on_device();
+    assert!(full.is_empty(), "settled cover alone needs no full entry");
+    assert!(!levels.is_empty(), "the patches are resident");
+    assert_eq!(refs.len(), 32 + 16 * settled.stats.entries as usize, "frame header and one compact reference per copy");
     let mut last = first.entries.clone();
     let mut longest = last.len();
     let move_brick = |list: &mut Vec<FineInstance>, n: usize, dx: f32| {

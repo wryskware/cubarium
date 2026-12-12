@@ -521,18 +521,7 @@ impl Receivers {
                     FIG_SAMPLES,
                 ))
             };
-        let mut entries: Vec<_> = (0..6).map(storage_entry).collect();
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 6,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        });
-        let fine = layout(gpu, "core fine data", &entries);
+        let fine = super::super::fine::fine_data_layout(gpu);
         let live = layout(gpu, "live draw data", &[storage_entry(0), storage_entry(1)]);
         Ok(Self {
             figures: build(

@@ -180,18 +180,7 @@ impl FineHwSun {
                 &fig_cs_ref,
             );
 
-            let mut fine_entries: Vec<_> = (0..6).map(storage_entry).collect();
-            fine_entries.push(wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            });
-            let fine_data = layout(gpu, "core fine data", &fine_entries);
+            let fine_data = super::super::fine::fine_data_layout(gpu);
             let fine_src = fine_hw_source()?;
             let fine_cs = constants_for(&fine_src)?;
             let fine_cs_ref: Vec<_> = fine_cs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
