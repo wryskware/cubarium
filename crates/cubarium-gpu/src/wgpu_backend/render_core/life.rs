@@ -855,6 +855,7 @@ fn record_cube_sun(
 
 pub(super) struct FigureLayers {
     packed: figures::Packed,
+    sun_uploaded: bool,
     laps: Vec<(i32, i32)>,
     needs: [super::layer_b::Need; 2],
 }
@@ -1785,14 +1786,23 @@ impl Life {
         self.counts.copy_and_clear_tail(encoder, mask);
     }
 
+    fn upload_figures(&self, gpu: &Gpu, packed: &figures::Packed) {
+        for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
+            if !bytes.is_empty() {
+                gpu.queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+    }
+
     pub(super) fn plan_figures(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32),
-        tiles: Option<&mut super::layer_b::FigureTiles>) -> FigureLayers {
+        tiles: Option<&mut super::layer_b::FigureTiles>, sun_pose: Option<figures::Packed>) -> FigureLayers {
         let (frame, models, _) = renderer.life_inputs();
-        let packed = figures::pack_core(frame, self.s);
+        let sun_uploaded = sun_pose.is_some();
+        let packed = sun_pose.unwrap_or_else(|| figures::pack_core(frame, self.s));
         let laps = life_laps(view, self.world_size, self.wrap_z, 48.0);
         let fine = self.fine.as_ref().filter(|f| f.draws_any());
         let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles, models.model_cells());
-        FigureLayers { packed, laps, needs }
+        FigureLayers { packed, sun_uploaded, laps, needs }
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
@@ -2253,7 +2263,7 @@ impl Life {
                 fine.use_receiver_pipelines(&fh.pipes.fine, &fh.pipes.live);
             }
         }
-        let FigureLayers { packed, laps: fig_laps, needs } = layers;
+        let FigureLayers { packed, sun_uploaded, laps: fig_laps, needs } = layers;
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
         let has_b = packed.core_has_b() || fine_b;
         self.fit_layers(gpu, needs, core.surface);
@@ -2551,12 +2561,10 @@ impl Life {
             // FIGURE-WHY: the probe (none unless `CUBARIUM_FIGURE_WHY` names one).
             let why = super::figure_why::FigureWhy::get();
             if why.uploads_coarse() {
-                for (buffer, bytes) in self.fig_buffers.iter().zip(packed.core_bytes()) {
-                    if !bytes.is_empty() {
-                        gpu.queue.write_buffer(buffer, 0, bytes);
-                        drew.figure_upload_bytes += bytes.len() as u64;
-                    }
+                if !sun_uploaded {
+                    self.upload_figures(gpu, &packed);
                 }
+                drew.figure_upload_bytes = packed.core_bytes().iter().map(|b| b.len() as u64).sum();
                 if let Some(f) = &fine {
                     gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, f.fig_bytes());
                     drew.figure_upload_bytes += f.fig_bytes().len() as u64;
