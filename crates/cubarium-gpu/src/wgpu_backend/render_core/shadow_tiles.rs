@@ -587,10 +587,10 @@ pub(crate) struct Counts {
     pub texels_per_voxel: [f32; 2],
 }
 
-/// Keep at most 4 MiB per pass. An unusually large repaint (e.g. returning
+/// Keep at most 256 KiB per pass. An unusually large repaint (e.g. returning
 /// tiles outside the rolling budget) gets an exact-sized, one-use buffer.
 fn upload_casters(gpu: &Gpu, slot: &mut Option<wgpu::Buffer>, bytes: &[u8]) -> Result<wgpu::Buffer> {
-    const RETAIN: u64 = 4 << 20;
+    const RETAIN: u64 = 256 << 10;
     let len = bytes.len() as u64;
     let buffer = if let Some(b) = slot.as_ref().filter(|b| b.size() >= len) {
         b.clone()
