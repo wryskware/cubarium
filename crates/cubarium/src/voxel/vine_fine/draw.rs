@@ -24,7 +24,7 @@ use cubarium_gpu::{
         mesh_core::laps_2d,
         render_core::{
             CoreView,
-            fine::px_per_voxel,
+            fine::VoxelProjection,
             vine::{CopyChange, CopyDraw, Faces, Ranges, Sides, side_bounds, side_quads},
         },
     },
@@ -34,6 +34,9 @@ use std::sync::{
     Arc, Mutex, Condvar, Weak,
     mpsc::{Receiver, channel},
 };
+
+#[cfg(test)]
+use cubarium_gpu::wgpu_backend::render_core::fine::px_per_voxel;
 
 type Key = (Cell, u64, u8);
 /// A bake asked for, and the presenter's generation that asked ([`Presenter::forget_device`]).
@@ -307,6 +310,7 @@ struct Aim {
 struct Ctx<'a> {
     source: &'a Arc<Source>,
     view: &'a CoreView,
+    projection: VoxelProjection<'a>,
     pose: Option<Pose>,
     size: (u32, u32),
     look: LodLook,
@@ -615,6 +619,7 @@ impl Presenter {
         let ctx = Ctx {
             source,
             view,
+            projection: VoxelProjection::new(view, size),
             pose,
             size,
             look,
@@ -933,7 +938,7 @@ impl Presenter {
                 let cid = (brick, lap);
                 if judged.visible {
                     let centre = lo.map(|v| v + SIDE as f32 * 0.5);
-                    let pixels = px_per_voxel(x.view, x.size, centre);
+                    let pixels = x.projection.at(centre);
                     let ideal = ideal_level(pixels, 0.125, x.look.target_px);
                     let lod = self.book.entry(cid).or_insert_with(|| LodState::new(ideal, 4));
                     lod.update(ideal, 4, x.now, &x.look);
@@ -1075,7 +1080,7 @@ impl Presenter {
             (n.pixels, n.distance2)
         } else {
             let centre = origin.map(|v| v as f32 + SIDE as f32 * 0.5);
-            (px_per_voxel(x.view, x.size, centre), (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum())
+            (x.projection.at(centre), (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum())
         };
         Some(Visible { brick, rev, lap, origin, pixels, distance2, a: n.a, b: n.b, dirty: n.queued == self.stamp })
     }

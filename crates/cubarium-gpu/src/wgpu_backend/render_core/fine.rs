@@ -1329,8 +1329,7 @@ impl FineFrame {
     }
 }
 
-/// The camera walk needs these together. Keep them by instance key so one
-/// lookup follows a plant across model changes and draw-order changes.
+/// The camera walk needs these together, even across model and draw-order changes.
 #[derive(Default)]
 struct InstanceHistory {
     level: Option<LodState>,
@@ -1349,6 +1348,89 @@ impl InstanceHistory {
     fn forget_model_and_level(&mut self) {
         self.level = None;
         self.swap = None;
+    }
+}
+
+/// One history per key. The camera and cover walks only need the row number
+/// for a scene index. Resolve those numbers when the list of keys changes.
+#[derive(Default)]
+struct Histories {
+    rows: Vec<InstanceHistory>,
+    order: Vec<usize>,
+    by_key: FxHashMap<u64, usize>,
+    slots: Vec<HistorySlot>,
+    #[cfg(test)]
+    probes: usize,
+}
+
+struct HistorySlot {
+    key: u64,
+    occupied: bool,
+    seen: bool,
+}
+
+impl Histories {
+    fn at(&self, index: usize) -> &InstanceHistory {
+        &self.rows[self.order[index]]
+    }
+
+    fn at_mut(&mut self, index: usize) -> &mut InstanceHistory {
+        &mut self.rows[self.order[index]]
+    }
+
+    fn refresh(&mut self, instances: &[FineInstance], mut dropped: impl FnMut(u64)) {
+        const NEW: usize = usize::MAX;
+        self.order.resize(instances.len(), NEW);
+        // A splice shifts a whole run. Try the next consecutive row, then
+        // the instance's previous row. Only an exact key match can take it.
+        let mut next = 0;
+        let mut missing = false;
+        for (at, inst) in self.order.iter_mut().zip(instances) {
+            let fits = |i: usize| self.slots.get(i).is_some_and(|s| s.occupied && s.key == inst.key);
+            if fits(next) {
+                *at = next;
+            } else if !fits(*at) {
+                #[cfg(test)]
+                { self.probes += 1; }
+                *at = self.by_key.get(&inst.key).copied().unwrap_or(NEW);
+            }
+            if *at == NEW {
+                missing = true;
+            } else {
+                self.slots[*at].seen = true;
+                next = *at + 1;
+            }
+        }
+        // Wait for all survivors before reusing a row. Repeated keys
+        // (including new ones below) share one row in any draw order.
+        for slot in &mut self.slots {
+            if slot.occupied && !slot.seen {
+                #[cfg(test)]
+                { self.probes += 1; }
+                self.by_key.remove(&slot.key);
+                dropped(slot.key);
+            }
+            slot.occupied = std::mem::take(&mut slot.seen);
+        }
+        if !missing { return; }
+        let mut free = 0;
+        for (at, inst) in self.order.iter_mut().zip(instances) {
+            if *at != NEW { continue; }
+            #[cfg(test)]
+            { self.probes += 1; }
+            *at = *self.by_key.entry(inst.key).or_insert_with(|| {
+                while free < self.slots.len() && self.slots[free].occupied { free += 1; }
+                let slot = HistorySlot { key: inst.key, occupied: true, seen: false };
+                if free == self.slots.len() {
+                    self.slots.push(slot);
+                    self.rows.push(InstanceHistory::default());
+                } else {
+                    self.slots[free] = slot;
+                    self.rows[free] = InstanceHistory::default();
+                }
+                free
+            });
+        }
     }
 }
 
@@ -1397,7 +1479,7 @@ pub(super) struct FinePass {
     poses: Vec<[[f32; 4]; 3]>,
     /// RESOLVE-DEFAULT: the rows changed since [`Self::take_moved`] last asked.
     poses_moved: bool,
-    history: FxHashMap<u64, InstanceHistory>,
+    history: Histories,
     now: f64,
     debug_levels: bool,
     pub(super) stats: FineStats,
@@ -2277,19 +2359,20 @@ fn cover_entry(lm: &Model, level: u8, at: [f32; 3], still: bool, focal: f32, loc
 /// FINE-SEAM: where the viewer sees an instance at `pos` drawn at `shifts` (x, z): the copy
 /// with the most pixels a voxel, and those pixels; with no copy, `pos` itself.
 fn seen_copy(view: &CoreView, size: (u32, u32), pos: [f32; 3], shifts: impl Iterator<Item = (f32, f32)>) -> ([f32; 3], f32) {
+    let projection = VoxelProjection::new(view, size);
     shifts
         .map(|(dx, dz)| {
             let q = [pos[0] + dx, pos[1], pos[2] + dz];
-            (q, px_per_voxel(view, size, q))
+            (q, projection.at(q))
         })
         .reduce(|best, c| if c.1 > best.1 { c } else { best })
-        .unwrap_or_else(|| (pos, px_per_voxel(view, size, pos)))
+        .unwrap_or_else(|| (pos, projection.at(pos)))
 }
 
 /// Pixels one world voxel spans at world point `p` across the view (perpendicular to its
 /// forward direction): 0 behind the camera.
 pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
-    px_along(view, size, p, view_side(view))
+    VoxelProjection::new(view, size).at(p)
 }
 
 /// The side [`px_per_voxel`] measures a voxel along: the view's right, level.
@@ -2297,9 +2380,22 @@ fn view_side(view: &CoreView) -> [f32; 3] {
     unit(cross(view.forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0])
 }
 
-/// [`px_per_voxel`] along `side` ([`view_side`], made once a frame by a walk).
-fn px_along(view: &CoreView, size: (u32, u32), p: [f32; 3], side: [f32; 3]) -> f32 {
-    px_from_clip(view, size, p, side, transform(&view.view_proj, p, 1.0))
+/// Measure many voxels in the same picture with one horizontal camera axis.
+pub struct VoxelProjection<'a> {
+    view: &'a CoreView,
+    size: (u32, u32),
+    side: [f32; 3],
+}
+
+impl<'a> VoxelProjection<'a> {
+    pub fn new(view: &'a CoreView, size: (u32, u32)) -> Self {
+        Self { view, size, side: view_side(view) }
+    }
+
+    /// Horizontal span in pixels, as in [`px_per_voxel`].
+    pub fn at(&self, p: [f32; 3]) -> f32 {
+        px_from_clip(self.view, self.size, p, self.side, transform(&self.view.view_proj, p, 1.0))
+    }
 }
 
 fn px_from_clip(view: &CoreView, size: (u32, u32), p: [f32; 3], side: [f32; 3], a: [f32; 4]) -> f32 {
@@ -2584,7 +2680,7 @@ impl FinePass {
             scene,
             poses: Vec::new(),
             poses_moved: false,
-            history: FxHashMap::default(),
+            history: Histories::default(),
             now: 0.0,
             debug_levels: false,
             stats: FineStats { model_bytes, arena_bytes, ..FineStats::default() },
@@ -2960,10 +3056,7 @@ impl FinePass {
 
     /// Forget every instance's level and style (the next frame picks afresh, with no fades).
     pub(super) fn forget_levels(&mut self) {
-        self.history.retain(|_, h| {
-            h.forget_model_and_level();
-            h.plant_lap.is_some()
-        });
+        self.history.rows.iter_mut().for_each(InstanceHistory::forget_model_and_level);
         self.styles.clear();
         self.appeared.clear();
         self.forgot = true;
@@ -3087,10 +3180,10 @@ impl FinePass {
         // Instances gone from the scene (an animal that died) leave the level and style books
         // (PIC-FINE: only when the keys changed; entries are made only for the scene's keys).
         if std::mem::take(&mut self.keys_changed) {
-            let keys: FxHashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
-            self.styles.retain(|k, _| keys.contains(k));
-            self.history.retain(|k, _| keys.contains(k));
-            self.appeared.retain(|k, _| keys.contains(k));
+            self.history.refresh(&self.scene.instances, |key| {
+                self.styles.remove(&key);
+                self.appeared.remove(&key);
+            });
         }
         // NEAREST-COPY: a copy nearer than the held one by the levels' hysteresis takes over.
         let copy_hold = 2f32.powf(look.hysteresis.max(0.0));
@@ -3266,7 +3359,7 @@ impl FinePass {
                 stats.dropped += 1;
                 continue;
             }
-            let history = self.history.entry(inst.key).or_default();
+            let history = self.history.at_mut(index);
             if let FinePlace::Grown { root, quarter, plant, exponent, top, ref morph } = inst.place {
                 new_swap |= history.swap.is_none();
                 history.swap = Some(ModelSwap::new(inst.model));
@@ -4075,6 +4168,60 @@ mod tests {
         assert_eq!(&order[cover_start(&order, 3, 3)..], &[3, 2, 4]);
     }
 
+    fn instance(key: u64) -> FineInstance {
+        FineInstance { key, model: 0, place: FinePlace::Free { pos: [0.; 3], heading: 0. } }
+    }
+
+    #[test]
+    fn history_follows_a_key_through_reorders_and_duplicates_until_its_last_copy_goes() {
+        let mut h = Histories::default();
+        h.refresh(&[0, 5, 5, u64::MAX].map(instance), |_| unreachable!());
+        let look = LodLook { target_px: 1., hysteresis: 0., fade_s: 2. };
+        h.at_mut(1).plant_lap = Some((1, -1));
+        h.at_mut(1).step_level(0., 3, 0., &look);
+        h.at_mut(2).step_level(2., 3, 1., &look);
+        h.at_mut(3).swap = Some(ModelSwap::new(7));
+        h.refresh(&[u64::MAX, 0, 5].map(instance), |_| unreachable!());
+        assert_eq!(h.at(0).swap, Some(ModelSwap::new(7)));
+        assert_eq!(h.at(2).level.unwrap().draw(2., &look), (0, Some((2, 0.5))));
+        h.refresh(&[5, u64::MAX, 5].map(instance), |k| assert_eq!(k, 0));
+        assert_eq!(h.at(0).plant_lap, Some((1, -1)));
+        assert_eq!(h.at(2).plant_lap, Some((1, -1)));
+        let mut gone = Vec::new();
+        h.refresh(&[8, u64::MAX].map(instance), |k| gone.push(k));
+        assert_eq!(gone, [5]);
+        h.refresh(&[5, 0, u64::MAX].map(instance), |_| {});
+        assert_eq!(h.rows.len(), 3);
+        assert_eq!((h.at(0).level, h.at(0).plant_lap, h.at(0).swap), (None, None, None));
+        assert_eq!(h.at(2).swap, Some(ModelSwap::new(7)));
+        h.refresh(&[], |_| {});
+        h.refresh(&[u64::MAX].map(instance), |_| unreachable!());
+        assert_eq!(h.at(0).swap, None);
+    }
+
+    #[test]
+    fn stable_runs_skip_history_probes_even_after_a_splice() {
+        let mut h = Histories::default();
+        let mut list: Vec<_> = (0..1024).map(instance).collect();
+        h.refresh(&list, |_| unreachable!());
+        h.probes = 0;
+        for (i, inst) in list.iter().enumerate() {
+            h.at_mut(i).swap = Some(ModelSwap::new(inst.key as usize));
+        }
+        assert_eq!(h.probes, 0);
+        list.insert(3, instance(2000));
+        list.remove(800);
+        h.refresh(&list, |k| assert_eq!(k, 799));
+        assert!(h.probes <= 4, "{} history map operations", h.probes);
+        h.probes = 0;
+        list.reverse();
+        h.refresh(&list, |_| unreachable!());
+        assert!(h.probes <= list.len());
+        for (i, inst) in list.iter().enumerate() {
+            assert_eq!(h.at(i).swap, (inst.key != 2000).then(|| ModelSwap::new(inst.key as usize)));
+        }
+    }
+
     #[test]
     fn a_hidden_tree_keeps_its_lap_and_advances_its_fade_across_both_seams() {
         let size = (800, 600);
@@ -4116,6 +4263,41 @@ mod tests {
         camera.level = Some(7);
         let fixed = camera.project(&inst, &model, pos, centre, &mut history);
         assert_eq!((fixed.first, fixed.second), (0, None));
+    }
+
+    #[test]
+    fn a_returning_tree_takes_the_nearest_copy_while_its_neighbour_keeps_fading() {
+        let model = brick_model(6, 0.25);
+        let mut history = Histories::default();
+        let mut frame = |keys: &[u32], x, distance, now| {
+            let size = (800, 600);
+            let view = CoreCamera::perspective([x, 0., 0.5], 0., 15., 60., distance).view(size);
+            // At 32 units a quarter voxel covers about four pixels. At 64 it covers two.
+            let camera = PlantCamera {
+                view: &view, size, side: view_side(&view), eye: view.eye,
+                period: (32., 32.), wrap_z: false, laps: &[(0, 0), (1, 0)], hold: 2f32.powf(0.25),
+                look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now,
+            };
+            let list: Vec<_> = keys.iter().map(|&k| {
+                let mut place = grown(k, 1.);
+                if let FinePlace::Grown { ref mut root, .. } = place { root[0] = k as f32; }
+                FineInstance { key: u64::from(k), model: 0, place }
+            }).collect();
+            history.refresh(&list, |_| {});
+            list.iter().enumerate().map(|(i, inst)| {
+                let pos = [inst.key as f32 + 0.5, 0., 0.5];
+                let tree = camera.project(inst, &model, pos, pos, history.at_mut(i));
+                (tree.pick.key, tree.lap, tree.at[0], tree.first, tree.second, tree.pick.level)
+            }).collect::<Vec<_>>()
+        };
+        frame(&[1, 0, 0], 14., 32., 0.);
+        frame(&[0], 18., 64., 1.);
+        // Both wrapped copies are now closer, but the survivor is within the hold band.
+        // Only it has a previous level to fade from, halfway through the two seconds.
+        assert_eq!(frame(&[1, 0], 18., 64., 2.), [
+            (1, Some(1), 33.5, 1, None, 1),
+            (0, Some(0), 0.5, 0, Some((1, 0.5)), 1),
+        ]);
     }
 
     #[test]
@@ -4659,7 +4841,9 @@ mod tests {
         let models = [brick_model(6, 0.25)];
         let m = &models[0];
         let instances = [FineInstance { key: 7, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false } }];
-        let history = [(7, InstanceHistory { swap: Some(ModelSwap::new(0)), ..Default::default() })].into_iter().collect();
+        let mut history = Histories::default();
+        history.refresh(&instances, |_| unreachable!());
+        history.at_mut(0).swap = Some(ModelSwap::new(0));
         let mut grid = MeadowGrid::default();
         grid.refresh(&instances, &models, (16., 16.), 8., &mut GridDirty::default());
         // Visit the farther copy first. The middle copy would also be
@@ -5031,9 +5215,11 @@ mod tests {
             let mut grid = MeadowGrid::default();
             let mut dirty = GridDirty { all: true, ..GridDirty::default() };
             grid.refresh(&instances, models, (4096.0, 4096.0), 64.0, &mut dirty);
-            let history = instances.iter().map(|i| (i.key, InstanceHistory {
-                swap: Some(ModelSwap::new(i.model)), ..Default::default()
-            })).collect();
+            let mut history = Histories::default();
+            history.refresh(&instances, |_| unreachable!());
+            for (i, inst) in instances.iter().enumerate() {
+                history.at_mut(i).swap = Some(ModelSwap::new(inst.model));
+            }
             let tile_seen = vec![u64::MAX; grid.boxes.len()];
             let walk = cover::CoverWalk {
                 instances: &instances,

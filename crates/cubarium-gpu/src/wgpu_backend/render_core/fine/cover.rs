@@ -9,15 +9,13 @@
 //! An entry is a candidate's (instance, lap, level) until the cap has kept the nearest: only
 //! those kept are written out ([`Cands::entry_at`]).
 
-use rustc_hash::FxHashMap;
-
 use super::super::CoreView;
 use super::super::camera::transform;
 use super::super::layer_b::Need;
 use super::super::vine_bounds::ProjectedBox;
 use super::{
     ideal_level, px_from_clip, skin_spheres, Cands, FineInstance, FinePick, FinePlace, MeadowGrid, Model,
-    InstanceHistory, ModelSwap, CULL_MARGIN,
+    Histories, ModelSwap, CULL_MARGIN,
 };
 
 /// Draw-order positions a run of the walk takes (one helper's share at a time).
@@ -123,7 +121,7 @@ pub(super) struct CoverWalk<'a> {
     pub(super) instances: &'a [FineInstance],
     pub(super) models: &'a [Model],
     pub(super) grid: &'a MeadowGrid,
-    pub(super) history: &'a FxHashMap<u64, InstanceHistory>,
+    pub(super) history: &'a Histories,
     pub(super) tile_seen: &'a [u64],
     /// Whether tiles out of view are passed over ([`super::FinePass::tiles`]).
     pub(super) tiles: bool,
@@ -170,7 +168,7 @@ impl CoverWalk<'_> {
         let FinePlace::Meadow { pos, layered: true, .. } = inst.place else { return CoverOut::General };
         let Some(model) = self.models.get(inst.model) else { return CoverOut::General };
         // Settled: the model it shows is its own, nothing fades (a switch walks as before).
-        if self.history.get(&inst.key).and_then(|h| h.swap) != Some(ModelSwap::new(inst.model)) {
+        if self.history.at(index).swap != Some(ModelSwap::new(inst.model)) {
             return CoverOut::General;
         }
         let tile_laps = if self.tiles { self.tile_seen[tile as usize] } else { u64::MAX };
