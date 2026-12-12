@@ -250,9 +250,10 @@ architecture plan for bodies, clothes, hair and held things (exploration):
   that turns out to look bad.
 - **Hair is its own piece**, worn like clothing, so a hat can swap in a flattened version and hair can be cut or
   grow. Beards too.
-- **Faces.** One head is to be built both ways, a smooth head with the face drawn on as pixel art and a head
-  sculpted in voxels, for Wrysk to compare. In the end, sculpted faces are meant to come from a 3D artist, so
-  what agents make stands in until then.
+- **Faces.** Wrysk chose sculpted voxel faces on 2026-12-12. Use the short, rounded button nose by default
+  and keep the higher bridge as a variant. Keep all the options in the six-look workshop as interchangeable
+  features. More hair colours and cuts are welcome and can follow later. A 3D artist is still intended to
+  make the final faces.
 
 ## Dead bodies
 
