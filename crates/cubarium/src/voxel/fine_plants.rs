@@ -1088,7 +1088,7 @@ pub struct FinePlants {
     first_built: usize,
     first_build_ms: f64,
     /// GLOW-HAZE: each species' glow strength in the bloom ([`glow_haze_of`]; 1 unlisted).
-    haze: FxHashMap<Species, f32>,
+    haze: [f32; Species::COUNT],
     pub stats: Stats,
 }
 
@@ -1131,7 +1131,7 @@ impl FinePlants {
             first_build_s: 0.0,
             first_built: 0,
             first_build_ms: 0.0,
-            haze: FxHashMap::default(),
+            haze: [1.0; Species::COUNT],
             stats: Stats::default(),
         }
     }
@@ -1146,7 +1146,10 @@ impl FinePlants {
     /// GLOW-HAZE: each species' glow strength in the bloom ([`glow_haze_of`]): the bloom takes
     /// its stands' glow times it, their faces drawn as before (a species not listed: 1).
     pub fn set_glow_haze(&mut self, haze: FxHashMap<Species, f32>) {
-        self.haze = haze;
+        self.haze.fill(1.0);
+        for (species, amount) in haze {
+            self.haze[species.index()] = amount;
+        }
     }
 
     /// FINE-PLANTS-2: the first list's plain models, built now on every core (until
@@ -1853,7 +1856,7 @@ impl FinePlants {
                 morph.states[k].weight = share;
             }
             morph.glow = glow(id, p.species);
-            morph.haze = self.haze.get(&p.species).copied().unwrap_or(1.0);
+            morph.haze = self.haze[p.species.index()];
             morph.handover = p.hand.at(now, self.timing.hand_s);
             let quarter = if turn { model::plant_quarter(id) } else { 0 };
             FineInstance {
