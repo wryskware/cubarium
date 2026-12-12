@@ -79,24 +79,42 @@ impl CopyRef {
 
     // entry_dirs for the unposed, identity axes of a cover patch.
     fn dirs(self, l: &Level, dims: [u32; 3], toward: Toward) -> u8 {
-        let mut dirs = 0;
-        let pos = self.position(l);
-        let (rel, lo, hi) = match toward {
+        match toward {
             Toward::Along(d) => {
                 let eps = 1e-5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                (d, [-eps; 3], [eps; 3])
+                direction_bits(d, [-eps; 3], [eps; 3])
             }
-            Toward::Eye(eye) => (
-                [0, 1, 2].map(|i| eye[i] - pos[i]),
-                [0, 1, 2].map(|i| l.origin[i]),
-                [0, 1, 2].map(|i| l.origin[i] + dims[i] as f32 * pos[3]),
-            ),
-        };
-        for i in 0..3 {
-            dirs |= (u8::from(rel[i] > lo[i]) * 2 + u8::from(rel[i] < hi[i])) << (2 * i);
+            Toward::Eye(eye) => {
+                let pos = self.position(l);
+                box_dirs([0, 1, 2].map(|i| eye[i] - pos[i]), l.origin, dims, pos[3])
+            }
         }
-        dirs
     }
+}
+
+fn direction_bits(rel: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> u8 {
+    let mut dirs = 0;
+    for i in 0..3 {
+        dirs |= (u8::from(rel[i] > lo[i]) * 2 + u8::from(rel[i] < hi[i])) << (2 * i);
+    }
+    dirs
+}
+
+fn box_dirs(rel: [f32; 3], origin: [f32; 4], dims: [u32; 3], size: f32) -> u8 {
+    let hi = [0, 1, 2].map(|i| origin[i] + dims[i] as f32 * size);
+    direction_bits(rel, [origin[0], origin[1], origin[2]], hi)
+}
+
+// Grown copies always use plant_frame's exact quarter turns with no bones or scale.
+// Sway can expose either side on the local axis aligned with world x.
+fn grown_eye_dirs(e: &EntryGpu, dims: [u32; 3], eye: [f32; 3]) -> u8 {
+    let [x, y, z] = [0, 1, 2].map(|i| eye[i] - e.pos[i]);
+    let rel = [e.ax[0] * x + e.ax[2] * z, y, e.az[0] * x + e.az[2] * z];
+    let mut dirs = box_dirs(rel, e.origin, dims, e.pos[3]);
+    if e.sway[2] > 0.5 {
+        dirs |= if e.ax[0] != 0.0 { 0b00_00_11 } else { 0b11_00_00 };
+    }
+    dirs
 }
 
 /// Coalesce nearby edits. A broad rebuild costs one upload, never a queue
@@ -411,7 +429,12 @@ impl CoverData {
     pub(super) fn dirs(&self, i: usize, dims: [u32; 3], toward: Toward, entries: &[EntryGpu]) -> u8 {
         let copy = self.list[HEADER + i];
         if copy.local & PLANT != 0 {
-            entry_dirs(&entries[copy.at as usize], dims, toward)
+            let e = &entries[copy.at as usize];
+            // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
+            match toward {
+                Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(e, dims, eye),
+                _ => entry_dirs(e, dims, toward),
+            }
         } else {
             copy.dirs(copy.level(&self.patches), dims, toward)
         }
@@ -564,6 +587,30 @@ mod tests {
         plant_spans(&(0..200).step_by(2).collect::<Vec<_>>(), |r| writes.push(r));
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0], 0..199);
+    }
+
+    #[test]
+    fn grown_eye_dirs_match_full_entries_at_every_turn_and_box_plane() {
+        let dims = [3, 7, 5];
+        for quarter in 0..4 {
+            for plant in [None, Some(13)] {
+                let (pos, [ax, ay, az], sway) = super::super::plant_frame([33., 4., -12.], quarter, plant, 1., 3.);
+                let axis = |[x, y, z]: [f32; 3]| [x, y, z, 0.];
+                let e = EntryGpu {
+                    pos: [pos[0], pos[1], pos[2], 0.25], origin: [-0.5, 0., -0.25, 3.],
+                    ax: axis(ax), ay: axis(ay), az: axis(az), sway, k: [-1, 0, 0, 0], ..Default::default()
+                };
+                // Asymmetric box, both boundary planes, interior and outside in each axis.
+                for x in [-2., -0.5, 0., 0.25, 2.] {
+                    for y in [-1., 0., 1., 1.75, 2.] {
+                        for z in [-2., -0.25, 0., 1., 2.] {
+                            let eye = [0, 1, 2].map(|i| pos[i] + ax[i] * x + ay[i] * y + az[i] * z);
+                            assert_eq!(grown_eye_dirs(&e, dims, eye), entry_dirs(&e, dims, Toward::Eye(eye)));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

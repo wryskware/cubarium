@@ -645,6 +645,7 @@ struct Draw {
     /// `spans` count quad words ([`LevelGpu::quad_first`]).
     quads: bool,
     first_face: u32,
+    /// Faces submitted per entry. The whole level always has spans[6] faces.
     faces: u32,
     skin: i32,
     first: u32,
@@ -671,9 +672,11 @@ impl Draw {
         fine::direction_runs(&self.spans, self.dirs)
     }
 
-    /// FINE-DIRS: the faces it submits an entry.
-    fn drawn(&self) -> u32 {
-        self.runs().map(|r| r.end - r.start).sum()
+    /// Count the selected spans without finding contiguous runs until recording.
+    fn drawn(&self, dirs: u8) -> u32 {
+        fine::DIR_ORDER.iter().enumerate().map(|(j, &face)| {
+            u32::from((dirs >> face) & 1) * (self.spans[j + 1] - self.spans[j])
+        }).sum()
     }
 
     /// The draw calls a direct recording takes (a call a chunk of [`QUAD_CHUNK`] faces a run).
@@ -771,15 +774,26 @@ fn split_by_dirs(draws: Vec<Draw>, entries: &[EntryGpu], toward: Toward) -> Vec<
 fn split_with(draws: Vec<Draw>, mut directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
     let mut out: Vec<Draw> = Vec::with_capacity(draws.len());
     for d in draws {
-        for i in d.first..d.first + d.count {
-            let dirs = directions(i as usize, d.dims);
-            match out.last_mut() {
-                Some(r) if r.dirs == dirs && r.first + r.count == i && r.first >= d.first => r.count += 1,
-                _ => out.push(Draw { first: i, count: 1, dirs, ..d }),
+        let mut emit = |first, end, dirs| {
+            let faces = d.drawn(dirs);
+            if faces > 0 {
+                out.push(Draw { first, count: end - first, dirs, faces, ..d });
+            }
+        };
+        let end = d.first + d.count;
+        let mut entries = d.first..end;
+        let Some(mut first) = entries.next() else { continue };
+        let mut dirs = directions(first as usize, d.dims);
+        for i in entries {
+            let next = directions(i as usize, d.dims);
+            if next != dirs {
+                emit(first, i, dirs);
+                first = i;
+                dirs = next;
             }
         }
+        emit(first, end, dirs);
     }
-    out.retain(|d| d.drawn() > 0);
     out
 }
 
@@ -824,7 +838,7 @@ type Args = [u32; 5];
 /// [`QUAD_CHUNK`] faces as a direct draw is.
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
-        if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.faces) > (i32::MAX / 4) as u64 {
+        if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.spans[6]) > (i32::MAX / 4) as u64 {
             steps.push(Step::Direct(i as u32));
             continue;
         }
@@ -3775,7 +3789,7 @@ impl FinePass {
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
             gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
             stats.upload_bytes += std::mem::size_of_val(&u) as u64;
-            let faces = sun_draws.iter().map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
+            let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
             SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces, whole: sun_whole }
         });
         stage(&mut cpu, 4);
@@ -3809,13 +3823,16 @@ impl FinePass {
         };
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;
-        stats.faces = draws.iter().map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
         stats.faces_whole = faces_whole;
-        stats.plant_faces = draws.iter().filter(|d| d.plant).map(|d| u64::from(d.drawn()) * u64::from(d.count)).sum();
         self.plant_draws.clear();
-        for d in draws.iter().filter(|d| d.plant) {
-            let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
-            self.plant_draws.push((m, level, d.drawn(), d.count));
+        for d in &draws {
+            let faces = u64::from(d.faces) * u64::from(d.count);
+            stats.faces += faces;
+            if d.plant {
+                stats.plant_faces += faces;
+                let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
+                self.plant_draws.push((m, level, d.faces, d.count));
+            }
         }
         stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
@@ -4724,6 +4741,29 @@ mod tests {
             spans[j + 1] = spans[j] + counts[j];
         }
         LevelGpu { first, faces: spans[6], skin, spans, dims: [2, 2, 2], quad_first: 0, quads: 0, quad_spans: [0; 7] }
+    }
+
+    #[test]
+    fn face_runs_count_only_submitted_spans_and_skip_empty_masks() {
+        let level = level_of([0, 3, 0, 2, 7, 1], (i32::MAX / 4) as u32 - 1, -1);
+        let d = Draw::of(&level, false, false, 0, 128);
+        let mut tested = 0;
+        let draws = split_with(vec![d], |i, _| {
+            assert_eq!(i, tested);
+            tested += 1;
+            (i / 2) as u8
+        });
+        assert_eq!(tested, 128);
+        let expected = (0..64u8).filter_map(|dirs| {
+            let faces: u32 = fine::direction_runs(&level.spans, dirs).map(|r| r.end - r.start).sum();
+            (faces > 0).then_some((2 * u32::from(dirs), 2, dirs, faces))
+        });
+        assert!(draws.iter().map(|r| (r.first, r.count, r.dirs, r.faces)).eq(expected));
+        // The last span can exceed the indirect vertex limit even when it has just one face.
+        let last = draws.iter().find(|r| r.dirs == 1 << fine::DIR_ORDER[5]).unwrap();
+        let mut steps = Vec::new();
+        plan_steps(std::slice::from_ref(last), |_| true, &mut Vec::new(), &mut steps);
+        assert_eq!(steps, [Step::Direct(0)]);
     }
 
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
