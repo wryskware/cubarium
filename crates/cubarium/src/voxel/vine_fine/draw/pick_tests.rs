@@ -531,6 +531,66 @@ fn a_binding_quad_cap_keeps_the_nearest_copy_as_a_turn_swaps_which_is_nearer() {
     assert!(wrong.is_empty(), "the cap kept the farther copy at {} of 48 pictures:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Two near bricks want detail. The distant wall stays plain throughout a turn.
+/// A tiny move keeps the choices, then crossing the centre trades just two picks.
+#[test]
+fn a_binding_cap_budgets_only_detail_and_reuses_stable_picks() {
+    let c = world(1024, 16, 1024, Topology::Torus);
+    let near = [[31, 0, 3], [32, 0, 3]];
+    let wall = (26..38).flat_map(|x| (15..23).map(move |z| [x, 0, z]));
+    let source = Arc::new(source_of(&c, near.into_iter().chain(wall), 1));
+    let size = (320, 320);
+    let view = |yaw, z| from_eye([256., 4., z], yaw, 0., 90., size, 320.);
+    let look = LodLook { fade_s: 0.05, ..aim_at(&view(0., 0.), size, [256., 4., 28.]) };
+    let mut run = Run::new(size, look, (1, BIG.1), [1, 1, 1]);
+    for (yaw, admitted) in [(1., 2), (0.5, 0), (-0.5, 2), (-1., 0)] {
+        run.frame(&source, &view(yaw, 0.), "turn between the two near bricks");
+        let n = run.a.counts;
+        assert_eq!((n.active, n.detail, n.budgeted, n.admitted), (98, 2, 2, admitted));
+        assert_eq!((n.demoted, n.submitted_quads, n.copies_by_level[3]), (1, 1, 97));
+        assert_eq!(run.a.outcomes.len(), 2);
+    }
+    // Remove the cut copy, then back away without leaving the frustum. The last mesh
+    // must stay for the fade and leave both the presenter and the core at its end.
+    let cut = run.a.outcomes.iter().find(|(_, o)| o.drawn.is_none()).unwrap().0.0;
+    let source = Arc::new(publish(&source, &[(cut, false)], 32));
+    run.frame(&source, &view(-1., 0.), "one near brick remains");
+    run.frame(&source, &view(-1., -96.), "fading to plain");
+    assert_eq!(run.a.counts.fading, 1);
+    assert_eq!(run.core.meshes.len(), 1);
+    for _ in 0..5 {
+        run.frame(&source, &view(-1., -96.), "finish fading to plain");
+    }
+    let n = run.a.counts;
+    assert_eq!((n.active, n.detail, n.budgeted, n.copies_by_level[3]), (97, 0, 0, 97));
+    assert!(run.a.outcomes.is_empty() && run.a.charged.is_empty());
+    assert!(run.core.meshes.is_empty() && run.core.copies.is_empty());
+}
+
+/// The byte cap buys one brick. Every visible lap of that brick shares the same
+/// charge, even when a turn changes which brick wins the first place in the order.
+#[test]
+fn a_moving_byte_cap_charges_reused_meshes_once_across_laps() {
+    let c = world(32, 16, 256, Topology::Torus);
+    let source = Arc::new(source_of(&c, [[1, 0, 8], [2, 0, 8]], 1));
+    let size = (320, 320);
+    let look = LodLook { target_px: 2e-4, ..PINNED };
+    let mut run = Run::new(size, look, (BIG.0, 8), [1, 1, 1]);
+    let mut winners = BTreeSet::new();
+    for yaw in [1., 0.5, -0.5, -1.] {
+        let view = from_eye([16., 4., 0.], yaw, 0., 90., size, 120.);
+        run.frame(&source, &view, "shared mesh with one byte charge");
+        assert_eq!(run.a.counts.resident_bytes, 8);
+        assert_eq!(run.a.charged.len(), 1);
+        let (&(b, _, _), &(holders, _)) = run.a.charged.iter().next().unwrap();
+        assert!(holders > 1);
+        assert_eq!(holders as usize, run.last.len());
+        winners.insert(b);
+    }
+    assert_eq!(winners.len(), 2);
+    assert_eq!(run.a.counts.admitted, 0);
+}
+
 /// The caps bind across a field while the camera orbits slowly and drifts: copies are cut
 /// and set coarser every picture and the order of who keeps the room moves. Admitting only
 /// what changed must leave what admitting everything in priority order leaves.
