@@ -724,3 +724,42 @@ fn a_lone_face_does_not_bevel_toward_a_stair_step() {
     assert!(deepest(lone.clone()) <= 1, "a lone edge is bevelled to at most two quarters");
     assert_eq!(deepest(lone.iter().chain(&steps).copied().collect()), 2, "toward a step: full height");
 }
+
+/// One vine faces the air cell at (4, 8, 4), in the second page of a
+/// 64 × 64 plane stack. Filling that cell with rock must hide its fine voxels.
+#[test]
+fn fine_picture_rock_blocks_the_vine_only_in_the_snapshot_that_contains_it() {
+    use cubarium_voxel::{CellEdit, Material, World};
+    use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
+    let c = Config { width: 64, depth: 64, height: 12, ..config() };
+    let mut world = World::empty(c.clone());
+    let mut flora = Flora::new(FloraConfig::default());
+    world.apply_batch(&[
+        CellEdit { x: 4, y: 7, z: 4, material: Material::Soil },
+        CellEdit { x: 4, y: 8, z: 5, material: Material::Rock },
+    ]);
+    flora.seed_vine(&world, VineSeed {
+        root: Site { x: 4, y: 7, z: 4 }, first: Face::new(4, 8, 5, FaceDir::NegZ),
+        reserve: 1., lineage: None,
+    }).unwrap();
+    let mut feed = live::Publisher::default();
+    feed.update(&world.view(), flora.view(), false, true, &[]);
+    let before = feed.source.clone().unwrap();
+    let mut edit = |material| {
+        world.apply_batch(&[CellEdit { x: 4, y: 8, z: 4, material }]);
+        feed.update(&world.view(), flora.view(), true, false, &[4 + c.width * (8 + c.height * 4)]);
+        feed.source.clone().unwrap()
+    };
+    let blocked = edit(Material::Rock);
+    let after = edit(Material::Air);
+    let brick = [0, 1, 0];
+    // Local coordinates are packed in eighths, six bits per axis.
+    let paints_front = |s: &live::Source| s.bake(brick, 0).iter().any(|[word, _]| {
+        [word >> 3 & 7, word >> 9 & 7, word >> 15 & 7] == [4, 0, 4]
+    });
+    assert!(paints_front(&before));
+    assert!(!paints_front(&blocked));
+    assert!(paints_front(&after));
+    assert!(before.bricks[&brick] < blocked.bricks[&brick]);
+    assert!(blocked.bricks[&brick] < after.bricks[&brick]);
+}

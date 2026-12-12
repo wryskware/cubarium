@@ -1023,3 +1023,48 @@ fn the_sparse_encoder_holds_the_full_walk_and_keeps_its_promises_over_random_his
 // EDITOR-VANISH-TESTS: a paused version against the running fades.
 #[path = "encode_vanish_independent.rs"]
 mod vanish_independent;
+
+/// A wilted stand is encoded but that packet never gets published. Its next
+/// quiet packet must show the wilt, and a palette edit needs no stand change.
+#[test]
+fn fine_picture_keeps_an_unpublished_wilt_and_reads_a_new_cured_colour() {
+    let world = level(24, 8);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let flora = three(&world);
+    let species = Species::Umbrellafrond;
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![species.name().into()];
+    let lib = models(&world);
+    let mut encoder = Encoder::new(&cfg, lib.clone()).unwrap();
+    let mut stands = flora.view().stands.to_vec();
+    stands[1].moisture = 1.;
+    let mut colours = flora.config().clone();
+    colours.species_mut(species).cured_srgb = 0x112233;
+    let initial = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    encoder.encode_since(&world.view(), initial, fauna.view(), 0., None);
+    let first = encoder.published_plants();
+    assert_eq!(first.len(), 3);
+
+    stands[1].moisture = 0.;
+    let wilted = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    let changed = StandChanges { stands: vec![1], ..quiet(3) };
+    let edit = encoder.encode_since(&world.view(), wilted, fauna.view(), 0.01, Some(&changed));
+    assert!(edit.sparse && edit.upserts.iter().any(|r| r.stand_id() == first[1].stand));
+    let next = encoder.encode_since(&world.view(), wilted, fauna.view(), 0.02, Some(&quiet(3)));
+    assert!(next.sparse && next.upserts.is_empty());
+    let rows = encoder.published_plants();
+    assert_eq!([rows[0], rows[2]], [first[0], first[2]]);
+    assert_ne!(rows[1].fine.unwrap().look, first[1].fine.unwrap().look);
+    assert_eq!(rows[1].plant, first[1].plant);
+
+    colours.species_mut(species).cured_srgb = 0x445566;
+    let recoloured = FloraView { stands: &stands, config: &colours, ..flora.view() };
+    let palette = encoder.encode_since(&world.view(), recoloured, fauna.view(), 0.03, Some(&quiet(3)));
+    assert!(palette.sparse && palette.upserts.is_empty());
+    let current = encoder.published_plants();
+    let mut fresh = Encoder::new(&cfg, lib).unwrap();
+    fresh.encode_since(&world.view(), recoloured, fauna.view(), 0.03, None);
+    assert_eq!(current, fresh.published_plants());
+    assert!(current.iter().all(|p| p.fine.unwrap().straw == 0x445566));
+    assert!(first.iter().all(|p| p.fine.unwrap().straw == 0x112233));
+}
