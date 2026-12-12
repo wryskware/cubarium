@@ -60,7 +60,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
-use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
+use super::prepared::{FeedTimes, Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 
 // RF-SWITCH checks: a live world installed on this thread keeps today's CPU texel path (the
 // still beside main's).
@@ -1957,7 +1957,7 @@ impl Shared {
         let fed = side.fed();
         let (records, bytes) = lists.as_ref().map_or((0, 0), |l| (l.records(), l.bytes()));
         let enc_laps = lists.as_ref().map(|l| (l.laps, l.mark_laps));
-        let mut mesh_ms = 0.0;
+        let mut feed_times = FeedTimes::default();
         let (mut full, mut published) = (false, false);
         let packed = match prep {
             Prep::AwaitingLight => {
@@ -1968,10 +1968,9 @@ impl Shared {
             }
             Prep::Ready(mut p) => {
                 p.lists = lists.take();
-                let meshes_at = Instant::now();
-                side.feed_meshes(snap, &mut p, &ctx);
-                mesh_ms = meshes_at.elapsed().as_secs_f64() * 1e3;
-                encode_ms += mesh_ms;
+                let feed_at = Instant::now();
+                feed_times = side.feed_meshes(snap, &mut p, &ctx);
+                encode_ms += feed_at.elapsed().as_secs_f64() * 1e3;
                 full = p.carried.full;
                 published = true;
                 // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
@@ -2024,7 +2023,7 @@ impl Shared {
                 s.list_records += records;
                 s.list_bytes += bytes;
             }
-            meter_encoder(ms, pack_ms, mesh_ms, enc_laps, records, bytes);
+            meter_encoder(ms, pack_ms, feed_times, enc_laps, records, bytes);
         }
         meter_pack(pack_ms);
         if let Ok(mut s) = self.stats.lock() {
@@ -6340,7 +6339,7 @@ fn sched_fields(before: Option<ThreadSched>, after: Option<ThreadSched>) -> serd
 /// RF-SWITCH 4b: one fed version's encoder as a `RENDER_METER` `encoder` event (the bench's
 /// `encoder_ms_*` and `encoder_phases_ms_p50`): its whole ms, the fed preparation's, the
 /// encode's laps and the mark walk's, the meshes', and the list's records and bytes.
-fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3], [f64; super::encode::MARK_LAPS])>, records: u64, bytes: u64) {
+fn meter_encoder(ms: f64, prepare_ms: f64, feed: FeedTimes, laps: Option<([f64; 3], [f64; super::encode::MARK_LAPS])>, records: u64, bytes: u64) {
     if !meter_on() {
         return;
     }
@@ -6355,7 +6354,8 @@ fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3],
             phases.insert(k.into(), serde_json::json!(v));
         }
     }
-    phases.insert("meshes".into(), serde_json::json!(mesh_ms));
+    phases.insert("fine_plants".into(), serde_json::json!(feed.fine_plants_ms));
+    phases.insert("meshes".into(), serde_json::json!(feed.meshes_ms));
     eprintln!(
         "RENDER_METER {}",
         serde_json::json!({"event":"encoder","wall_s":wall_s,"ms":ms,"phases":phases,"list_records":records,"list_bytes":bytes})
