@@ -497,22 +497,20 @@ impl CoreSky {
     }
 
     /// Record the bloom over the sky pass's picture (and the particles drawn over it).
-    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &CoreView, look: &SkyLook, params: &VoxelParams) {
+    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, look: &SkyLook, params: &VoxelParams) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
-        let r = &view.rays;
-        let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        let perspective = len(r.dir_x) > 0.0;
-        let (px_rad, vpp) = if perspective { (len(r.dir_x), 0.0) } else { (reference_pixel(h as f32), len(r.origin_x)) };
-        // The halo: today's size in voxels at the focus.
-        let focus_vpp = if perspective { look.focus_depth.max(1.0) * px_rad } else { vpp };
-        let sigma = params.bloom_radius.max(0.0) * 0.5 / focus_vpp.max(1e-6);
+        // BLOOM-SCREEN (Wrysk 12-11, card 20261211-55kvj): an ordinary game's bloom, a halo of
+        // a fixed size on screen (`bloom_px` of a 1080-row picture, scaled with its height),
+        // the same at any zoom. It was `bloom_radius` voxel cells at the camera's focus, which
+        // grew to a wide haze close up and in the drone view.
+        let sigma = params.bloom_px.max(0.0) * 0.5 * h as f32 / 1080.0;
         let on = look.bloom && params.bloom > 0.0 && sigma > 0.0;
         let n = bloom_levels(sigma) as usize;
         let last = level_size((w, h), n - 1);
         let sigma_last = sigma * last.0 as f32 / w as f32;
         let taps = (3.0 * sigma_last).ceil().clamp(1.0, 32.0) as i32;
-        let strength = if on { params.bloom.max(0.0) * crate::bloom::SMOOTH_GAIN } else { 0.0 };
+        let strength = if on { params.bloom.max(0.0) * SCREEN_GAIN } else { 0.0 };
         // (group, mode, source size, target size)
         let mut plan: Vec<(&wgpu::BindGroup, i32, (u32, u32), (u32, u32))> = Vec::new();
         if on {
@@ -550,6 +548,11 @@ impl CoreSky {
     }
 
 }
+
+/// BLOOM-SCREEN: the halo's strength per unit of `[light] bloom` (times the blurred
+/// emission). `bloom::SMOOTH_GAIN` (20) was set for a halo spread thin over a wide blur; a
+/// tight one keeps its light near the emitter.
+pub const SCREEN_GAIN: f32 = 2.0;
 
 const BLOOM: &str = include_str!("../../../shaders/rcore_bloom.wgsl");
 

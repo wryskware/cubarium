@@ -274,6 +274,7 @@ fn params() -> VoxelParams {
         highlight: 0.0,
         bloom: 0.0,
         bloom_radius: 2.0,
+        bloom_px: 16.0,
         bloom_style: cubarium_gpu::bloom::BloomStyle::Smooth,
         debug_flow: false,
         effects: cubarium_gpu::sunvis::Effects::default(),
