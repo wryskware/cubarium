@@ -227,6 +227,19 @@ fn law(r: Run, seen: &mut Seen) {
         // the address the log recorded after its last listed ground write (SIGHT-PUSH: a
         // first deposit on a new face moves the list and is read from its push).
         let since = held.and_then(|(c, _)| fv.touched_since(c));
+        // Re-lay the same ground during a logged spread step even if the
+        // allocator grew the list in place. The changed address is an input
+        // to this check, independent of which other tests share the process.
+        let relocated;
+        let fv = if seen.moved_by_list == 0
+            && held.is_some_and(|(_, at)| at == fv.ground.as_ptr() as usize)
+            && since.as_ref().is_some_and(|t| t.splices.is_some() && !t.ground_all)
+        {
+            relocated = fv.ground.to_vec();
+            FloraView { ground: &relocated, ..fv }
+        } else {
+            fv
+        };
         let moved = held.is_some_and(|(_, at)| at != fv.ground.as_ptr() as usize);
         let must_compare_whole = match &since {
             None => true,
