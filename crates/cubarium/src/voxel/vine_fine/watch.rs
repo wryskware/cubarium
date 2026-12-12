@@ -9,7 +9,7 @@
 //! length, for its view depth. Ground haze follows the eye alone. A test whose margin is
 //! `m` voxels therefore holds until that bound has added up to `m`. Boxes wait in buckets by
 //! their distance from the eye (a power of two), each bucket with its own odometer of the bound
-//! for that distance, in a heap by the reading at which their turn comes ([`Schedule`]). A
+//! for that distance. Keep each bucket together and check it once its first box is due. A
 //! changed projection, picture size, level aim, cutaway, bend law or haze makes the caller
 //! test everything again ([`Pose::same_projection`]).
 use cubarium_gpu::{
@@ -19,7 +19,6 @@ use cubarium_gpu::{
         render_core::{CoreView, horizon::Bend, sky::ground_haze_distance},
     },
 };
-use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// What every margin gives up for rounding (voxels, and per voxel of distance from the eye):
 /// the tests themselves run in `f32`, and the projection may wobble within [`SAME`].
@@ -306,10 +305,16 @@ pub(super) fn usable(margin: f64, reach: f64) -> f64 {
     (margin - SAFE - SAFE_PER_VOXEL * reach).max(0.0)
 }
 
-#[derive(Default)]
 struct Bucket {
     odometer: f64,
-    heap: BinaryHeap<Reverse<(u64, u32, u32)>>,
+    first: f64,
+    waiting: Vec<(f64, u32, u32)>,
+}
+
+impl Default for Bucket {
+    fn default() -> Self {
+        Self { odometer: 0.0, first: f64::INFINITY, waiting: Vec::new() }
+    }
 }
 
 /// Boxes waiting for their turn to be tested again: each `(id, ticket)` in the bucket of its
@@ -336,7 +341,8 @@ impl Schedule {
         }
         let b = &mut self.buckets[Self::bucket(reach)];
         let at = b.odometer + margin;
-        b.heap.push(Reverse((at.to_bits(), id, ticket)));
+        b.first = b.first.min(at);
+        b.waiting.push((at, id, ticket));
         self.held += 1;
     }
 
@@ -352,17 +358,25 @@ impl Schedule {
 
     /// The boxes whose turn has come, taken off the schedule (stale tickets among them).
     pub(super) fn due(&mut self, out: &mut Vec<(u32, u32)>) {
+        let start = out.len();
         for b in &mut self.buckets {
-            while let Some(Reverse((at, id, ticket))) = b.heap.peek().copied() {
-                // Due once the camera has moved past the margin: a zero margin waits for any move.
-                if f64::from_bits(at) >= b.odometer {
-                    break;
+            // A turn can wake thousands of boxes together. They only need
+            // grouping by parent depth at the caller, never by due time.
+            if b.odometer <= b.first { continue; }
+            let mut first = f64::INFINITY;
+            b.waiting.retain(|&(at, id, ticket)| {
+                // A zero margin waits for the next move.
+                if at < b.odometer {
+                    out.push((id, ticket));
+                    false
+                } else {
+                    first = first.min(at);
+                    true
                 }
-                b.heap.pop();
-                self.held -= 1;
-                out.push((id, ticket));
-            }
+            });
+            b.first = first;
         }
+        self.held -= out.len() - start;
     }
 
     /// Tickets no longer live dropped once they outnumber the live ones.
@@ -372,13 +386,48 @@ impl Schedule {
         }
         self.held = 0;
         for b in &mut self.buckets {
-            b.heap.retain(|Reverse((_, id, ticket))| alive(*id, *ticket));
-            self.held += b.heap.len();
+            // An old lower bound can only trigger one earlier scan.
+            b.waiting.retain(|&(_, id, ticket)| alive(id, ticket));
+            self.held += b.waiting.len();
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.buckets.clear();
         self.held = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vine_checks_wait_for_motion_past_each_margin_even_when_a_batch_is_split() {
+        let mut s = Schedule::default();
+        let mut out = vec![(99, 9)];
+        s.put(1, 1, 4., 1.);
+        s.put(2, 1, 4., 0.);
+        s.put(1, 2, 4., 0.);
+        s.put(3, 1, 8., 1.);
+        s.put(4, 1, 8., f64::INFINITY);
+        s.due(&mut out);
+        assert_eq!(out, [(99, 9)]);
+        s.advance(0., 0.25);
+        s.due(&mut out);
+        out.sort_unstable();
+        assert_eq!(out, [(1, 2), (2, 1), (3, 1), (99, 9)]);
+        assert_eq!(s.held, 1);
+        out.clear();
+        s.put(2, 2, 4., 2.);
+        s.due(&mut out);
+        assert!(out.is_empty());
+        s.advance(0.5, 0.);
+        s.due(&mut out);
+        assert_eq!(out, [(1, 1)]);
+        s.advance(2., 0.);
+        s.due(&mut out);
+        assert_eq!(out, [(1, 1), (2, 2)]);
+        assert_eq!(s.held, 0);
     }
 }
