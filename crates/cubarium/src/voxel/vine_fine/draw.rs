@@ -4,12 +4,12 @@
 //! VINE-PICK: **the pick keeps its choice from frame to frame and changes only what changed.**
 //! Every copy of a vine brick in view (a brick in one lap of the world) keeps its level state
 //! and its admission (the meshes it draws, what it holds of the frame's caps) in a table. A
-//! frame tests again only the copies whose answer can have changed: those whose brick changed
-//! in a new world version (the source's change log), those whose turn has come as the camera
+//! frame checks the visibility and level of new bricks, those whose turn has come as the camera
 //! moved ([`super::watch`]: a copy waits until the camera has moved far enough that its place
 //! in view or its level could differ; laps and clusters of bricks wait the same way, so whole
 //! groups enter and leave view together), and those still in progress (fading, waiting for a
-//! bake or an upload, or set back). When a cap binds, the copies asking for detail compete
+//! bake or an upload, or set back). An edit to an existing brick updates its admission
+//! without resetting that watch. When a cap binds, the copies asking for detail compete
 //! in current camera order. Stable choices still fitting their turn keep their admission.
 //! Only changes go to the core ([`CopyChange`]). A new projection, picture size, level aim,
 //! cutaway, haze, cap or world tests everything and admits all detail copies afresh.
@@ -66,7 +66,7 @@ pub struct Counts {
     pub first_ready_frame: u64,
     /// PRESENTER-LEAN: vine bricks whose visibility and level this frame tested (0 when the
     /// frame kept the last frame's copies, [`Presenter::keep`]). VINE-PICK: only those whose
-    /// turn had come, whose brick changed, or still in progress.
+    /// turn had come, newly watched bricks, or those still in progress.
     pub scanned: u32,
     /// PIC-VINES: this frame's vine work on the presenter, ms: choosing the copies (the scan
     /// and admission, uploads included) and setting them on the core (draws, rows, table).
@@ -890,7 +890,7 @@ impl Presenter {
                     let centre = lo.map(|v| v + SIDE as f32 * 0.5);
                     let pixels = px_per_voxel(x.view, x.size, centre);
                     let ideal = ideal_level(pixels, 0.125, x.look.target_px);
-                    let mut lod = self.book.remove(&cid).unwrap_or_else(|| LodState::new(ideal, 4));
+                    let lod = self.book.entry(cid).or_insert_with(|| LodState::new(ideal, 4));
                     lod.update(ideal, 4, x.now, &x.look);
                     let fading = lod.fading(x.now, &x.look);
                     let (a, b) = lod.draw(x.now, &x.look);
@@ -898,7 +898,6 @@ impl Presenter {
                         (Some(p), false) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
                         _ => 0.0,
                     });
-                    self.book.insert(cid, lod);
                     self.moving |= fading;
                     if fading {
                         self.fading.insert(cid);
@@ -915,17 +914,19 @@ impl Presenter {
                             self.detail.insert(id);
                             self.queue(id);
                         } else if self.detail.remove(&id) {
-                            // Finished fading to the plain mark while still in view.
+                            // The fade to plain can finish after an edit queued the
+                            // old fine layer earlier in this frame.
+                            n.queued = 0;
                             self.owed.remove(&cid);
                             self.gone.push(cid);
                         }
                     }
-                } else {
+                } else if was {
                     self.book.remove(&cid);
                     self.fading.remove(&cid);
                     self.owed.remove(&cid);
                     self.detail.remove(&id);
-                    if was && self.outcomes.contains_key(&cid) {
+                    if self.outcomes.contains_key(&cid) {
                         self.gone.push(cid);
                     }
                 }
@@ -1003,7 +1004,13 @@ impl Presenter {
                                 self.test(id, x, false);
                             }
                             None => {}
-                            Some(id) if present => self.touch(id, x, true),
+                            Some(id) if present => {
+                                // A new bake or owner list changes admission only. The
+                                // box and its level keep the camera watch set above.
+                                if self.detail.contains(&id) {
+                                    self.queue(id);
+                                }
+                            }
                             Some(id) => self.remove(id, true),
                         }
                     }

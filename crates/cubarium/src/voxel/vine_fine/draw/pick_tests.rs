@@ -277,6 +277,72 @@ fn grid(at: [i32; 2], n: i32, step: i32) -> impl Iterator<Item = Cell> {
     (0..n).flat_map(move |i| (0..n).map(move |j| [at[0] + i * step, 0, at[1] + j * step]))
 }
 
+#[test]
+fn distant_bricks_keep_their_watch_through_turns_and_geometry_edits() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(1024, 64, 1024, Topology::Torus);
+    let bricks: Vec<_> = grid([60, 82], 8, 1).collect();
+    let mut source = Arc::new(source_of(&c, bricks.iter().copied(), 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1, 1, 1]);
+    // The whole 64-brick patch is well inside the frustum, about 400 voxels
+    // ahead. Each five-degree turn moves it over 32 voxels in camera space.
+    let mut scanned = 0;
+    for (i, yaw) in [0., 5., 0., -5.].into_iter().enumerate() {
+        let mut v = from_eye([512., 20., 260.], yaw, 0., 70., size, 768.);
+        v.bend = Bend { at: [512., 300.], flat: 128., k: 1. / 2048. };
+        if i == 2 {
+            let edits: Vec<_> = bricks.iter().map(|&b| (b, true)).collect();
+            source = Arc::new(publish(&source, &edits, 4));
+        }
+        run.frame(&source, &v, "turning past a distant patch");
+        assert_eq!(run.last.len(), bricks.len());
+        if i > 0 {
+            scanned += run.a.counts.scanned;
+        }
+    }
+    assert_eq!(scanned, 0, "the patch stayed inside every visibility and level margin");
+}
+
+#[test]
+fn a_geometry_edit_on_the_last_fade_frame_leaves_only_the_plain_mark() {
+    let c = world(1024, 16, 1024, Topology::Torus);
+    let brick = [32, 0, 3];
+    let source = Arc::new(source_of(&c, [brick], 1));
+    let size = (320, 320);
+    let view = |z| from_eye([256., 4., z], 0., 0., 90., size, 320.);
+    let look = LodLook { fade_s: 0.01, ..aim_at(&view(0.), size, [256., 4., 28.]) };
+    let mut run = Run::new(size, look, BIG, [1, 1, 1]);
+    run.frame(&source, &view(0.), "near");
+    run.frame(&source, &view(-96.), "fading to plain");
+    assert_eq!(run.a.counts.fading, 1);
+    let edited = Arc::new(publish(&source, &[(brick, true)], 4));
+    run.frame(&edited, &view(-96.), "the fade ends on an edited frame");
+    assert_eq!(run.a.counts.copies_by_level, [0, 0, 0, 1]);
+    assert!(run.a.outcomes.is_empty() && run.core.meshes.is_empty());
+}
+
+#[test]
+fn moving_the_bend_can_reveal_a_patch_to_a_still_eye() {
+    use cubarium_gpu::wgpu_backend::render_core::horizon::Bend;
+    let c = world(1024, 256, 1024, Topology::Torus);
+    let source = Arc::new(source_of(&c, [[63, 22, 82]], 1));
+    let size = (320, 180);
+    let mut run = Run::new(size, LodLook { target_px: 0.01, ..PINNED }, BIG, [1, 1, 1]);
+    let mut v = from_eye([512., 4., 260.], 0., 0., 30., size, 768.);
+    // At depth 400 the top of the picture is near y=111. The brick starts
+    // at y=176 and the second focus drops its low corner by over 130.
+    v.bend = Bend { at: [512., 660.], flat: 128., k: 1. / 2048. };
+    run.frame(&source, &v, "above the picture");
+    assert!(run.last.is_empty());
+    v.bend.at[1] = 0.;
+    run.frame(&source, &v, "lowered into view");
+    assert_eq!(run.last.len(), 1);
+    v.bend.k = 0.;
+    run.frame(&source, &v, "flat again");
+    assert!(run.last.is_empty());
+}
+
 /// A camera turning on the spot (the eye still): fast (37 and 173 degrees a picture, the
 /// second nearly a half turn), then slow, with the pitch swinging. Only the turn times the
 /// distance bounds how far a box moves in the camera's frame; a bound that counted only the
