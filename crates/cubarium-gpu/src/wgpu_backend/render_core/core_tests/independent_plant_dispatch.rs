@@ -391,19 +391,27 @@ fn independent_plant_dispatch_picture_and_overflow_match_single_pass() {
         water: false,
         ..plain()
     };
-    for (samples, zoom, overflow) in [(1, 8.0, false), (4, 24.0, true)] {
+    // One sample, 2 x 2 with both shared and distinct texels, then 4 x 4 past the cap.
+    for (samples, zoom, overflow) in [(1, 8.0, false), (2, 8.0, false), (2, 24.0, false), (4, 24.0, true)] {
         // RF-PLANT-COST: room for one job a sample, up to the cap.
         let capacity = PIC.0 * PIC.1 * super::super::life::plant_job_room(samples) as u32;
         core.cap_plant_supersample(Some(samples));
         let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, zoom).view(PIC);
         core.set_split_plants(false);
         let single = rig.shot(&mut core, &view, look);
+        let unsplit = core.work_counts(&rig.gpu).expect("single-pass plant counts");
         core.set_split_plants(true);
         let split = rig.shot(&mut core, &view, look);
-        let jobs = core
-            .work_counts(&rig.gpu)
-            .expect("plant counts")
-            .plant_texels;
+        let counted = core.work_counts(&rig.gpu).expect("split plant counts");
+        let jobs = counted.plant_texels;
+        assert_eq!(
+            (counted.plant_pixels, counted.plant_samples, counted.plant_hidden, jobs, counted.plant_shown),
+            (unsplit.plant_pixels, unsplit.plant_samples, unsplit.plant_hidden, unsplit.plant_texels, unsplit.plant_shown),
+            "samples={samples}, zoom={zoom}: planning must count every pixel exactly once"
+        );
+        assert_eq!(counted.plant_jobs_listed, jobs);
+        assert_eq!(unsplit.plant_self_lit, jobs);
+        assert_eq!(counted.plant_self_lit > 0, overflow);
         assert!(jobs > 0, "fixture must show plant texels");
         assert_eq!(
             jobs > capacity,

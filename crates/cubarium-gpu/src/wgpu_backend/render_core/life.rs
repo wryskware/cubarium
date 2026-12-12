@@ -410,7 +410,7 @@ fn compute_pipeline(
 /// shade, as before).
 struct PlantJobBuffers {
     jobs: wgpu::Buffer,
-    /// FINE-PLANTS-6: each pixel's first job + 1 (an image; the view is bound).
+    /// Each pixel's job base and sample decisions (`rcore_plant.wgsl`'s `plantJobBase`).
     _base: wgpu::Texture,
     base: wgpu::TextureView,
     args: wgpu::Buffer,
@@ -2084,8 +2084,6 @@ impl Life {
             mark(encoder, 5);
         } else {
             mark(encoder, 4);
-            // FINE-PLANTS-6: no jobs listed, so the shade reads every pixel's first job as none.
-            gpu.queue.write_buffer(&jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
             mark(encoder, 5);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2109,7 +2107,11 @@ impl Life {
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, &self.cam_group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(push));
+        // Only visibility uses the draw's cell count / lap in k.x. Tell the composite
+        // directly whether this frame wrote the plan, avoiding a job counter read per pixel.
+        let mut shade = *push;
+        shade.k[0] = i32::from(compute_data.is_some());
+        pass.set_immediates(0, bytemuck::bytes_of(&shade));
         pass.draw(0..3, 0..1);
     }
 

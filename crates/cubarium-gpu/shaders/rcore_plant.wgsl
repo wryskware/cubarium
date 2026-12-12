@@ -37,10 +37,10 @@ struct PlantCount {
 @group(2) @binding(5) var<storage, read_write> plantCount: PlantCount;
 const PL_N_FRAGS = 0u;     // visibility: fragments run
 const PL_N_WRITTEN = 1u;   // visibility: fragments written (not discarded)
-const PL_N_PIXELS = 2u;    // shade: pixels with a plant sample in the layer
-const PL_N_SAMPLES = 3u;   // shade: the layer's plant samples
-const PL_N_HIDDEN = 4u;    // shade: samples behind the core's surface
-const PL_N_TEXELS = 5u;    // shade: distinct texels shaded
+const PL_N_PIXELS = 2u;    // plan or unsplit shade: pixels with a plant sample in the layer
+const PL_N_SAMPLES = 3u;   // the layer's plant samples
+const PL_N_HIDDEN = 4u;    // samples behind the core's surface
+const PL_N_TEXELS = 5u;    // distinct texels shaded
 const PL_N_SUNS = 6u;      // shade: sun queries
 const PL_N_SHOWN = 7u;     // shade: pixels a plant covers
 // PLANT-WHY: the light jobs the plan listed (before the room's cap), the job pass's sun
@@ -51,6 +51,16 @@ const PL_N_SELF_LIT = 34u;
 
 fn plantTally(i: u32, k: u32) {
     if (plantCount.on != 0u && k != 0u) { atomicAdd(&plantCount.n[i], k); }
+}
+
+// Count each pixel at the first pass that sees its samples, including fully hidden pixels.
+fn plantTallyGroups(samples: u32, hidden: u32, texels: u32) {
+    if (plantCount.on != 0u && samples != 0u) {
+        plantTally(PL_N_PIXELS, 1u);
+        plantTally(PL_N_SAMPLES, samples);
+        plantTally(PL_N_HIDDEN, hidden);
+        plantTally(PL_N_TEXELS, texels);
+    }
 }
 
 const CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
@@ -463,9 +473,19 @@ struct PlantGroups {
     m: i32,
     samples: u32,
     hidden: u32,
+    order: u32,
 }
 
-fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
+// At 2 x 2 a sample's job number (0 = absent, jobs numbered from 1) cannot exceed
+// its position in scan order. Thus the four numbers have 2, 3, 4, 5 possibilities:
+// 120 combinations fit in seven bits beside a 25-bit job base, even at full-room 4K.
+const PLANT_ORDER_STRIDE = vec4(1u, 2u, 6u, 24u);
+const PLANT_BASE_MASK = (1u << 25u) - 1u;
+fn plantKeepsOrder() -> bool {
+    return pc.k.y == 2 && arrayLength(&plantJobs.job) <= PLANT_BASE_MASK;
+}
+
+fn plantGroups(px: vec2<i32>, wz: f32, keepOrder: bool) -> PlantGroups {
     var g: PlantGroups;
     g.m = 0;
     g.samples = 0u;
@@ -496,7 +516,32 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
             }
             g.counts[e] += 1.0;
             g.depths[e] = min(g.depths[e], z);
+            if (keepOrder) { g.order += u32(e + 1) * PLANT_ORDER_STRIDE[2 * j + i]; }
         }
+    }
+    return g;
+}
+
+// Reuse the planner's decisions. Only the surviving samples supply pick and occlusion
+// data. Keep the first texel on a merged face and its minimum depth, even if a later
+// sample supplied that depth (including a fine face's crease bits).
+fn plantOrderedGroups(px: vec2<i32>, order: u32) -> PlantGroups {
+    let ids = (vec4(order) / PLANT_ORDER_STRIDE) % vec4(2u, 3u, 4u, 5u);
+    var g: PlantGroups;
+    for (var i = 0; i < 4; i++) {
+        let e = i32(ids[i]) - 1;
+        if (e < 0) { continue; }
+        let s = textureLoad(plantLayer, px * 2 + vec2(i & 1, i >> 1u), 0).xy;
+        let z = plantIdDepth(s);
+        if (e == g.m) {
+            g.keys[e].x = plantIdCell(s);
+            g.texel[e] = plantIdTexel(s);
+            g.depths[e] = z;
+            g.m += 1;
+        } else {
+            g.depths[e] = min(g.depths[e], z);
+        }
+        g.counts[e] += 1.0;
     }
     return g;
 }
@@ -531,7 +576,7 @@ fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f3
 // dispatch, `rcPlantJob` lights each on a thread of its own (a warp lights one
 // texel a thread, coherent sun rays through the canopy, instead of waiting on its slowest
 // pixel's loop), and `rcPlantShade` takes their colours. The same computation's colours: the
-// picture does not change. A pixel whose jobs find no room (base 0) lights them itself.
+// picture does not change. A pixel whose jobs find no room lights them itself.
 struct PlantJobHead {
     groups: atomic<u32>,
     y: u32,
@@ -571,31 +616,55 @@ struct PlantJobs {
     job: array<PlantJob>,
 }
 @group(3) @binding(19) var<storage, read_write> plantJobs: PlantJobs;
-// Per pixel: its first job + 1, or 0 (no plant texel, or no room). FINE-PLANTS-6: an image,
-// so the plant shade's and jobs' storage buffers stay within the shared device's 13; a frame
-// whose shade lights every texel itself (no plan) leaves the jobs' count 0 and the shade reads
-// every pixel's as 0 (`rcPlantShade`).
+// Per pixel: first job + 1, 0 if empty, PLANT_SELF if out of room. At 2 x 2 the
+// high seven bits carry the sample order where it fits. At 1 x 1 the high bit marks
+// a plant in front of plain terrain, the occluder without a second terrain read.
+// FINE-PLANTS-6: an image to stay within the shared device's 13 storage buffers.
 @group(3) @binding(20) var plantJobBase: texture_storage_2d<r32uint, read_write>;
+const PLANT_SELF = 0xffffffffu;
+const PLANT_IN_FRONT = 0x80000000u;
+
+fn plantPlanOne(px: vec2<i32>) -> u32 {
+    let s = textureLoad(plantLayer, px, 0).xy;
+    if (plantIdEmpty(s)) { return 0u; }
+    let z = plantIdDepth(s);
+    let depth = textureLoad(plantCoreDepth, px, 0).rg;
+    let hidden = z > depth.x + life.k.y;
+    plantTallyGroups(1u, u32(hidden), u32(!hidden));
+    if (hidden) { return 0u; }
+    let b = atomicAdd(&plantJobs.head.count, 1u);
+    if (b >= arrayLength(&plantJobs.job)) { return PLANT_SELF; }
+    plantJobs.job[b] = PlantJob(vec4(plantIdCell(s), plantIdTexel(s), bitcast<u32>(z), 0u));
+    return (b + 1u) | select(0u, PLANT_IN_FRONT, z <= depth.x && depth.y == 0.0);
+}
 
 @compute @workgroup_size(8, 8)
 fn rcPlantPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
-    rcSetup();
     let size = vec2<u32>(pc.layer.zw);
     if (gid.x >= size.x || gid.y >= size.y) { return; }
     let px = vec2<i32>(gid.xy);
-    let g = plantGroups(px, textureLoad(plantCoreDepth, px, 0).r);
+    if (pc.k.y == 1) {
+        textureStore(plantJobBase, px, vec4(plantPlanOne(px), 0u, 0u, 0u));
+        return;
+    }
+    setWorld();
+    let keepOrder = plantKeepsOrder();
+    let g = plantGroups(px, textureLoad(plantCoreDepth, px, 0).r, keepOrder);
     var base = 0u;
     let k = u32(g.m);
+    plantTallyGroups(g.samples, g.hidden, k);
     if (k > 0u) {
         let b = atomicAdd(&plantJobs.head.count, k);
         if (b + k <= arrayLength(&plantJobs.job)) {
             for (var e = 0; e < g.m; e++) {
                 plantJobs.job[b + u32(e)] = PlantJob(vec4(g.keys[e].x, g.texel[e], bitcast<u32>(g.depths[e]), 0u));
             }
-            base = b + 1u;
+            base = (b + 1u) | (g.order << 25u);
+        } else {
+            base = PLANT_SELF;
         }
     }
-    textureStore(plantJobBase, vec2<i32>(gid.xy), vec4(base, 0u, 0u, 0u));
+    textureStore(plantJobBase, px, vec4(base, 0u, 0u, 0u));
 }
 
 // Finalize after every planner invocation has finished. Indirect dispatches over the
@@ -634,27 +703,80 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     }
 }
 
+fn plantGlowHaze(cell1: u32, texel: u32, light: vec3<f32>) -> vec3<f32> {
+    if (plantIsFine(texel) && any(light != vec3(0.0))) { return light * plantFineHaze(cell1); }
+    return light;
+}
+
+// The surface shared by the one-sample and supersampled paths. Picks use the first
+// texel of the most-covered group and that group's nearest surviving depth.
+fn plantStoreSurface(px: vec2<i32>, cell1: u32, first: u32, depth: f32, em: vec3<f32>, emHaze: vec3<f32>, inv: f32) {
+    var p: vec3<i32>;
+    var slot: u32;
+    var texel = first;
+    if (plantIsFine(texel)) {
+        let f = plantFineFace(cell1, texel);
+        p = vec3<i32>(floor(f.cell));
+        slot = f.slot;
+        texel = 3u;
+    } else {
+        let c = cells[i32(cell1) - 1];
+        p = plantCellAt(c);
+        slot = plantOf(c);
+    }
+    var info = texel | (2u << 11u);
+    if (FEED_LIFE) { info |= (slot + 1u) << PLANT_PICK_SHIFT; }
+    let lit = max(em.x, max(em.y, em.z));
+    let haze = select(1.0, max(emHaze.x, max(emHaze.y, emHaze.z)) / lit, lit > 0.0);
+    textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(depth),
+        pack4x8unorm(vec4(rcSrgb(em * inv), 0.0)) | rcHazeBits(haze)));
+}
+
 @fragment
 fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
-    rcSetup();
     let px = vec2<i32>(fragCoord.xy);
-    let depth = textureLoad(plantCoreDepth, px, 0);
-    let wz = depth.r;
+    // This draw's k.x says whether the plan ran. An unsplit frame must never
+    // consume the previous frame's bases, even when switching modes in place.
+    let planned = pc.k.x != 0;
+    var jobs = PLANT_SELF;
+    if (planned) { jobs = textureLoad(plantJobBase, px).r; }
     var out: PlantShadeOut;
+    if (pc.k.y == 1 && jobs != 0u && jobs != PLANT_SELF) {
+        let o = plantJobs.job[(jobs & ~PLANT_IN_FRONT) - 1u].a;
+        if (o.x != PLANT_JOB_HOLE) {
+            setWorld();
+            let s = textureLoad(plantLayer, px, 0).xy;
+            let cell1 = plantIdCell(s);
+            let texel = plantIdTexel(s);
+            let z = plantIdDepth(s);
+            let em = plantUnpackLight(o.w);
+            out.colour = vec4(bitcast<vec3<f32>>(o.xyz), 1.0);
+            out.occluder = vec2(z, 0.0);
+            if ((jobs & PLANT_IN_FRONT) == 0u) {
+                out.occluder = lifePlantLimit(textureLoad(plantCoreDepth, px, 0).rg, z);
+            }
+            plantStoreSurface(px, cell1, texel, z, em, plantGlowHaze(cell1, texel, em), 1.0);
+            plantTally(PL_N_SHOWN, 1u);
+            return out;
+        }
+        jobs = 0u;
+    }
+    let depth = textureLoad(plantCoreDepth, px, 0);
     out.colour = vec4(0.0);
     out.occluder = select(vec2(select(depth.r, depth.g, depth.g != 0.0), 0.0), depth.rg, RC_FIGURE_WALK);
+    if (jobs == 0u) { return out; }
+    rcSetup();
     let aa = clamp(pc.k.y, 1, 4);
-    let g = plantGroups(px, wz);
-    let m = g.m;
-    if (plantCount.on != 0u && g.samples > 0u) {
-        plantTally(PL_N_PIXELS, 1u);
-        plantTally(PL_N_SAMPLES, g.samples);
-        plantTally(PL_N_HIDDEN, g.hidden);
-        plantTally(PL_N_TEXELS, u32(m));
+    var g: PlantGroups;
+    if (jobs != PLANT_SELF && plantKeepsOrder()) {
+        g = plantOrderedGroups(px, jobs >> 25u);
+        jobs &= PLANT_BASE_MASK;
+    } else {
+        g = plantGroups(px, depth.r, false);
+        if (!planned) { plantTallyGroups(g.samples, g.hidden, u32(g.m)); }
     }
+    let m = g.m;
     if (m == 0) { return out; }
-    var jobs = textureLoad(plantJobBase, px).r;
-    if (jobs > atomicLoad(&plantJobs.head.count)) { jobs = 0u; }
     var col = vec3(0.0);
     var em = vec3(0.0);
     // GLOW-HAZE: the same light, each fine sample's times its plant's glow strength.
@@ -665,7 +787,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     for (var e = 0; e < m; e++) {
         var rgb = vec3(0.0);
         var emit = vec3(0.0);
-        if (jobs != 0u) {
+        if (jobs != PLANT_SELF) {
             let o = plantJobs.job[jobs - 1u + u32(e)].a;
             if (o.x == PLANT_JOB_HOLE) { continue; }
             rgb = bitcast<vec3<f32>>(o.xyz);
@@ -676,7 +798,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         }
         col += g.counts[e] * rgb;
         em += g.counts[e] * emit;
-        emHaze += g.counts[e] * emit * select(1.0, plantFineHaze(g.keys[e].x), plantIsFine(g.texel[e]));
+        emHaze += plantGlowHaze(g.keys[e].x, g.texel[e], g.counts[e] * emit);
         cover += g.counts[e];
         zNear = min(zNear, g.depths[e]);
         if (best < 0 || g.counts[e] > g.counts[best]) { best = e; }
@@ -684,36 +806,14 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (plantCount.on != 0u) {
         plantTally(PL_N_SUNS, RC_SUNS);
         plantTally(PL_N_SHOWN, select(0u, 1u, cover > 0.0));
-        plantTally(PL_N_SELF_LIT, select(0u, u32(m), jobs == 0u));
+        plantTally(PL_N_SELF_LIT, select(0u, u32(m), jobs == PLANT_SELF));
     }
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
     out.colour = vec4(col * inv, cover * inv);
     out.occluder = lifePlantLimit(depth.rg, zNear);
     if (cover * inv >= 0.5) {
-        // Picks (RF-LIFE, plan §2.4): under FEED_LIFE the cell's instance slot plus one over
-        // the texel and kind (`life_feed::plant_pick_slot`). FINE-PLANTS-3: a grown plant's
-        // face, its plant's slot and the world voxel its voxel lies in (its texel the top face's).
-        var p: vec3<i32>;
-        var slot: u32;
-        var texel = g.texel[best];
-        if (plantIsFine(texel)) {
-            let f = plantFineFace(g.keys[best].x, texel);
-            p = vec3<i32>(floor(f.cell));
-            slot = f.slot;
-            texel = 3u;
-        } else {
-            let c = cells[i32(g.keys[best].x) - 1];
-            p = plantCellAt(c);
-            slot = plantOf(c);
-        }
-        var info = texel | (2u << 11u);
-        if (FEED_LIFE) { info |= (slot + 1u) << PLANT_PICK_SHIFT; }
-        // GLOW-HAZE: the pixel's glow strength, its light's (1 where no fine sample has its own).
-        let lit = max(em.x, max(em.y, em.z));
-        let haze = select(1.0, max(emHaze.x, max(emHaze.y, emHaze.z)) / lit, lit > 0.0);
-        textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
-            pack4x8unorm(vec4(rcSrgb(em * inv), 0.0)) | rcHazeBits(haze)));
+        plantStoreSurface(px, g.keys[best].x, g.texel[best], g.depths[best], em, emHaze, inv);
     }
     return out;
 }
