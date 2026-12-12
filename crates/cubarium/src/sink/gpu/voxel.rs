@@ -1796,6 +1796,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         {
             let species = &self.fine_plant_species;
             let list: Vec<PlantSlot> = plants.iter().map(|(s, _)| *s).filter(|s| s.fine.is_some_and(|d| species.contains(&d.shape.species))).collect();
+            laps.plant_slots = list.len();
+            tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
             // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
@@ -1806,15 +1808,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // one entry, its nearest copy's (its other copies are drawn by their coarse cells).
             let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
             let fine = plant_fine_budget(&list, &near, &|id| fp.fine_now(id), &dist2, &|_| 1, PLANT_FINE_ENTRIES);
+            laps.plant_admitted = fine.len();
+            tick(&mut laps.plant_budget_ms);
             fp.step(&list, now, &|s, _| fine.contains(&s.stand));
+            tick(&mut laps.plant_step_ms);
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
                 for (slot, model) in fp.puts(whole_set) {
+                    laps.plant_puts += 1;
+                    laps.plant_put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
                     if !core.put_fine_model(&self.gpu, first + slot, model)? {
                         eprintln!("cubarium: a fine plant model found no room on the device");
                     }
                 }
             }
+            tick(&mut laps.plant_puts_ms);
             // FINE-PLANTS-2: a glowcap's candle, on the clock the coarse caps' emit gains take.
             let (candle, clock) = (self.packer.candle, self.clock_s);
             let glow = move |stand: u64, species: cubarium_voxel_flora::Species| match candle {
@@ -1822,8 +1830,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 _ => 1.0,
             };
             grown = fp.instances(first, self.fine_exponent, self.fine_turn, now, &glow);
+            laps.plant_instances = grown.len();
+            tick(&mut laps.plant_instances_ms);
+        } else {
+            tick(&mut laps.plant_filter_ms);
         }
-        tick(&mut laps.plants_ms);
+        laps.plants_ms = laps.plant_filter_ms + laps.plant_budget_ms + laps.plant_step_ms
+            + laps.plant_puts_ms + laps.plant_instances_ms;
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
@@ -2958,6 +2971,16 @@ pub struct FineLaps {
     pub instances_ms: f64,
     /// FINE-PLANTS: the plants' step, their models' puts and their instances.
     pub plants_ms: f64,
+    pub plant_filter_ms: f64,
+    pub plant_slots: usize,
+    pub plant_budget_ms: f64,
+    pub plant_admitted: usize,
+    pub plant_step_ms: f64,
+    pub plant_puts_ms: f64,
+    pub plant_puts: usize,
+    pub plant_put_bytes: usize,
+    pub plant_instances_ms: f64,
+    pub plant_instances: usize,
     pub cover_instances_ms: f64,
     pub set_ms: f64,
 }
