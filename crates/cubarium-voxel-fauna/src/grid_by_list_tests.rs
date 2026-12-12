@@ -225,3 +225,95 @@ fn a_listed_replacement_is_atomic_and_refuses_changed_site_bounds() {
     fresh.rebuild(&world.view(), &replacement, 1);
     assert_eq!(super::sight_records(&grid), super::sight_records(&fresh));
 }
+
+/// Two equally tall plants share each face. At the corner the wide one loses
+/// its leaves and shrinks below its neighbour. Farther along the seam it dies
+/// instead. The eye misses both changes until after the plants have settled.
+#[test]
+fn a_swap_and_a_promotion_before_one_read_change_cover_across_both_seams() {
+    use cubarium_voxel::fixture;
+    use cubarium_voxel_flora::SpeciesConfig;
+    let corner = Site { x: 0, y: 1, z: 0 };
+    let flooded = Site { x: 6, ..corner };
+    let mut world = fixture::flat(fixture::torus(16, 10, 16), corner.y);
+    let v = world.config().voxel_m;
+    let mut config = FloraConfig {
+        step_every: 2, plant_slices: 2, plant_slice_tile: 0, groundcover_field: false,
+        upkeep_q10: 1.0, ..FloraConfig::for_voxel_size(v)
+    };
+    for species in [Species::Springturf, Species::Velvetpad, Species::Glowcap] {
+        let sc = config.species_mut(species);
+        sc.wood_max = 1.0;
+        sc.alpha = 1.0;
+        sc.maintenance = 0.0;
+        sc.senescence = 0.0;
+        sc.propagule_rate = 0.0;
+        sc.cure_after_s = 0.0;
+        sc.graze_refuge = 0.0;
+        sc.drown_depth_m = 2.0 * v;
+        sc.crown_radius_m = [0.5 * v; 2];
+        sc.crown_height_m = [4.0 * v; 2];
+        sc.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::mat_layer([0.0, 1.0], 1.0, 1.0, 0.3)]);
+    }
+    // Even a small unpaid cost breaks the height tie once the sap is gone.
+    let wide = config.species_mut(Species::Springturf);
+    wide.crown_height_m = [2.0 * v, 4.0 * v];
+    wide.crown_radius_m = [1.5 * v; 2];
+    wide.drown_depth_m = 0.25 * v;
+    wide.rootstock_after_s = 0.0;
+    wide.reserve_cap = 1.0;
+    wide.assimilation = 0.0;
+    wide.maintenance = 0.01;
+    wide.dieback = 1.0;
+    let mut flora = Flora::new(config);
+    for site in [corner, flooded] {
+        world.apply(WorldCommand::SetMaterial { x: site.x.into(), y: site.y, z: site.z, material: Material::Soil });
+        for species in [Species::Springturf, Species::Glowcap] {
+            assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species, wood: 1.0 }));
+        }
+        assert!(flora.apply(&world, FloraCommand::SeedBeneath { site, species: Species::Velvetpad, wood: 1.0 }));
+    }
+    flora.step_clocked(&mut world, 1);
+    let fauna = crate::Fauna::new(crate::FaunaConfig::default());
+    let mut grid = LiveGrid::default();
+    let z = world.config().depth - 1;
+    let edges = [(-1, 0), (0, z), (-1, z)].map(|(x, z)| world.config().index(x, corner.y + 4, z));
+    let far = world.config().index(flooded.x.into(), flooded.y + 4, z);
+    let read = |grid: &mut LiveGrid, world: &World, flora: &Flora, what: &str, near, distant| {
+        let (view, fv) = (world.view(), flora.view());
+        grid.refresh(&view, &fv, &fauna.view(), 1, (false, false));
+        let eye = grid.view(&view, Flavour::Flat);
+        assert_eq!(edges.map(|i| eye.environment(i)), [near; 3], "{what}");
+        assert_eq!(eye.environment(far), distant, "{what}");
+        let mut fresh = LiveGrid::default();
+        fresh.rebuild(&view, &fv, 1);
+        super::patch_follow_grid_indep_tests::same_as_fresh(what, grid, &fresh);
+    };
+    let leaves = Some(Fine::FoliageCrown);
+    for site in [corner, flooded] {
+        assert_eq!(flora.view().stand_at(site).unwrap().species, Species::Springturf);
+    }
+    read(&mut grid, &world, &flora, "before", leaves, leaves);
+
+    flora.take_sap(corner, 1.0).unwrap();
+    flora.take_foliage(corner, 1.0).unwrap();
+    world.apply(WorldCommand::AddWater { x: flooded.x.into(), y: flooded.y + 1, z: flooded.z, volume_m3: v * v * v });
+    for _ in 0..2 {
+        world.advance_tick();
+        flora.step_clocked(&mut world, 1);
+    }
+    let fv = flora.view();
+    for site in [corner, flooded] {
+        assert_eq!(fv.stand_at(site).unwrap().species, Species::Velvetpad);
+        assert!(fv.fungus_at(site).is_some());
+    }
+    assert_eq!(fv.stand_in(corner, FaceLayer::Under).unwrap().species, Species::Springturf);
+    assert!(fv.stand_in(flooded, FaceLayer::Under).is_none());
+    read(&mut grid, &world, &flora, "swapped and promoted", Some(Fine::StrippedCrown), None);
+    assert_eq!((grid.rebuilds, grid.patches, grid.touched), (1, 1, 1));
+
+    assert!(flora.apply(&world, FloraCommand::Clear { x: 0, z: 0 }));
+    read(&mut grid, &world, &flora, "cleared", None, None);
+    assert!(flora.apply(&world, FloraCommand::SeedOnFace { site: corner, species: Species::Springturf, wood: 1.0 }));
+    read(&mut grid, &world, &flora, "replanted", leaves, None);
+}
