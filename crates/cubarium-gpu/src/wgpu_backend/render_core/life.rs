@@ -410,7 +410,7 @@ fn compute_pipeline(
 /// shade, as before).
 struct PlantJobBuffers {
     jobs: wgpu::Buffer,
-    /// Each pixel's job base and sample decisions (`rcore_plant.wgsl`'s `plantJobBase`).
+    /// FINE-PLANTS-6: each pixel's first job + 1 (an image; the view is bound).
     _base: wgpu::Texture,
     base: wgpu::TextureView,
     args: wgpu::Buffer,
@@ -2118,8 +2118,8 @@ impl Life {
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, &self.cam_group, &[]);
-        // Only visibility uses the draw's cell count / lap in k.x. Tell the composite
-        // directly whether this frame wrote the plan, avoiding a job counter read per pixel.
+        // The composite has no draw or lap of its own. Pass whether this picture
+        // has a plan here so every pixel needn't read the same atomic counter.
         let mut shade = *push;
         shade.k[0] = i32::from(compute_data.is_some());
         pass.set_immediates(0, bytemuck::bytes_of(&shade));
