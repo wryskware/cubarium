@@ -3,7 +3,7 @@
 //! same tiles as inserting it, including the copies across either seam.
 use super::raster_sun::{Frame, depth_pass};
 use super::*;
-use crate::wgpu_backend::life_feed::LifeFeed;
+use crate::wgpu_backend::life_feed::{LifeFeed, ShadowFades};
 use crate::wgpu_backend::render_core::{CoreLook, ShadowRebuild, SunPath, fine_sun};
 use fine_sun::{MAP, MAP_FORMAT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,8 +245,7 @@ pub(crate) struct Cache {
     pub(crate) pending: bool,
     feed: Option<crate::wgpu_backend::life_feed::ShadowJournal>,
     filtered: bool,
-    /// All fades queue at the same stamp. Only the epoch's edit queue needs page order.
-    fades: rustc_hash::FxHashMap<u32, f32>,
+    fades: ShadowFades,
     fade_step: Option<i64>,
     records: Option<wgpu::Buffer>,
     revision: Option<u64>,
@@ -295,9 +294,10 @@ impl Cache {
         }
         let claims = feed.shadow_changes(self.revision.filter(|_| !reset));
         let full = claims.is_none();
-        self.fades.clear();
         if filtered {
             feed.shadow_fades(mask, &mut self.fades);
+        } else {
+            self.fades.clear();
         }
         if full {
             self.front = None;
@@ -414,13 +414,12 @@ impl Cache {
             .floor() as i64;
             if self.fade_step != Some(step) {
                 self.fade_step = Some(step);
-                self.fades.retain(|id, end| {
-                    if self.pages.contains_key(id) {
+                self.fades.step(ld.clock, |id| {
+                    if self.pages.contains_key(&id) {
                         for e in self.front.iter_mut().chain(&mut self.back) {
-                            e.queue(*id, self.stamp);
+                            e.queue(id, self.stamp);
                         }
                     }
-                    *end > ld.clock
                 });
             }
         }
