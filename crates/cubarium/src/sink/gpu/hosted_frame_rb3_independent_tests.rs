@@ -240,6 +240,85 @@ fn manual_host(name: &str) -> TestHost {
     h
 }
 
+/// Observe the app mailbox at the point each new picture is offered for copying.
+/// Declining the copy gives us a real GPU readback without a second Vulkan device.
+#[test]
+fn hosted_handoff_posts_the_previous_view_before_the_next_submit() {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy, SlotTicket};
+
+    struct Readback {
+        shared: Weak<Shared>,
+        posts: Mutex<Vec<u64>>,
+    }
+    impl FrameHandoff for Readback {
+        fn has_room(&self, _: (u32, u32)) -> bool { true }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> {
+            let posted = self.shared.upgrade().unwrap().mailbox.counts().0;
+            self.posts.lock().unwrap().push(posted);
+            None
+        }
+        fn also_read_back(&self) -> bool { true }
+    }
+
+    let _queues = preview_queues();
+    let (c, _, sink) = fixture();
+    let h = manual_host("early-handoff");
+    h.set_free(true);
+    h.free_set_size(SIZE);
+    h.free_set_look(look());
+    h.free_set_collide(Collide::Off);
+    let cfg = VoxelConfig::default();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, &c).unwrap();
+    h.shared.install(sink, proj, true, h.shared.warm_progress.begin()).unwrap();
+    let mut state = h.shared.sink.lock().unwrap().take().unwrap();
+    let observer = Arc::new(Readback { shared: Arc::downgrade(&h.shared), posts: Mutex::default() });
+    state.free_flight.set_handoff(Some(observer.clone()));
+
+    let draw = |state: &mut SinkState, out: &mut Vec<HostedFrame>, x, at, sync| {
+        let mut cam = camera();
+        cam.focus[0] = x;
+        h.with_free(|f| {
+            f.rig = Some(FreeRig::new(cam));
+            f.locked = false;
+        });
+        h.free_set_pointer(Some(at), 0.0);
+        h.free_set_sync(sync);
+        h.shared.present_free(state, out).unwrap();
+        cameras(&h).unwrap().0
+    };
+
+    let mut out = Vec::new();
+    let at = (48, 32);
+    let first = draw(&mut state, &mut out, 8.0, at, false);
+    let (tag, submission) = state.free_flight.oldest().unwrap();
+    state.sink.gpu.wait(Some(submission), Duration::from_secs(10)).unwrap();
+    assert!(h.take_frame().is_none() && h.free_pick().is_none());
+
+    // No normal presenter poll between draws. The first picture must already be
+    // available when the second reaches the handoff, even though the cursor moved.
+    let waits = state.sink.gpu.waits();
+    let second = draw(&mut state, &mut out, 24.0, (52, 32), false);
+    assert_eq!(state.sink.gpu.waits(), waits);
+    assert_eq!(*observer.posts.lock().unwrap(), [0, 1]);
+    assert!(out.is_empty());
+    let frame = h.take_frame().unwrap();
+    assert_eq!(frame.capture_view.unwrap().0, first);
+    assert_eq!(frame.rgba.len(), (SIZE.0 * SIZE.1 * 4) as usize);
+    assert_eq!(h.free_shown_camera(), Some(first));
+    let pick = h.free_pick().unwrap();
+    assert_eq!((pick.tag, pick.cam, pick.at), (tag, first, at));
+    assert!(pick.hit.is_some());
+
+    // A synchronous pass owns both the ready predecessor and its own picture.
+    let (_, submission) = state.free_flight.oldest().unwrap();
+    state.sink.gpu.wait(Some(submission), Duration::from_secs(10)).unwrap();
+    let third = draw(&mut state, &mut out, 40.0, (56, 32), true);
+    assert_eq!(*observer.posts.lock().unwrap(), [0, 1, 1]);
+    assert_eq!(out.iter().map(|f| f.capture_view.unwrap().0).collect::<Vec<_>>(), [second, third]);
+    assert_eq!(state.free_flight.in_flight(), 0);
+    assert_eq!(h.shared.mailbox.counts(), (1, 0));
+}
+
 #[test]
 fn rb3_gpu_paused_host_drains_a_staged_mesh_without_a_new_key() {
     let _queues = preview_queues();
