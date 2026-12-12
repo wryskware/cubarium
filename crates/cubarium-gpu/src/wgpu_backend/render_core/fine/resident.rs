@@ -162,6 +162,13 @@ struct PlantRowKey {
     fill: [u32; 4],
 }
 
+/// One settled draw in the previous frame, in camera order.
+struct PlantSlot {
+    key: u64,
+    level: u8,
+    at: u32,
+}
+
 /// The physical entries in the arena. Single-state plants keep their slots
 /// across camera reorders and handovers. Growth chains go immediately after
 /// them so changing many at once takes one write. Ordinary draws and then the
@@ -177,6 +184,11 @@ pub(super) struct EntryRows {
     // A slot is reusable only for its instance, level, actual lap (the index
     // in the camera's lap list can move), unchanged model and shared settings.
     slots: FxHashMap<(u64, u8), usize>,
+    previous: Vec<PlantSlot>,
+    // From a physical slot back to its position in `previous`.
+    previous_index: Vec<u32>,
+    #[cfg(test)]
+    slot_lookups: usize,
     owners: Vec<PlantRowKey>,
     // Cover models change on most frames. Check only a reused plant's own
     // model instead of searching all the owners on each of those updates.
@@ -192,6 +204,8 @@ impl EntryRows {
     pub(super) fn clear(&mut self) {
         self.rows.clear();
         self.slots.clear();
+        self.previous.clear();
+        self.previous_index.clear();
         self.owners.clear();
         self.candles.clear();
         self.changed_models.clear();
@@ -225,6 +239,11 @@ impl EntryRows {
         // a duplicate key can claim its slot. Trim to the actual count below.
         self.taken.clear();
         self.taken.resize(order.len(), false);
+        // The previous draws name exactly the map's slots only when every
+        // key and level was unique and the map hasn't been invalidated.
+        let unique = self.previous.len() == self.slots.len();
+        let mut next = 0;
+        let mut hits = 0;
         for &(_, c) in order {
             let Src::Grown { inst, local, level, span, .. } = keyed.src[c as usize] else { unreachable!("a plant draw") };
             let i = &look.instances[inst as usize];
@@ -233,8 +252,23 @@ impl EntryRows {
             let at = if morph.count == 1 {
                 cpu.plant_handover += u32::from(morph.handover != 1.0);
                 settled += 1;
-                match self.slots.get(&(i.key, level)) {
-                    Some(&s) if s < self.taken.len() && !self.taken[s] => {
+                // A pan largely preserves draw order. After a gap, use the
+                // map once to resume at the following old draw.
+                let slot = if unique && let Some(prev) = self.previous.get(next)
+                    && (prev.key, prev.level) == (i.key, level)
+                {
+                    next += 1;
+                    hits += 1;
+                    Some(prev.at as usize)
+                } else {
+                    let slot = self.slots.get(&(i.key, level)).copied();
+                    if let Some(at) = slot {
+                        next = self.previous_index[at] as usize + 1;
+                    }
+                    slot
+                };
+                match slot {
+                    Some(s) if s < self.taken.len() && !self.taken[s] => {
                         self.taken[s] = true;
                         s as u32
                     }
@@ -246,8 +280,26 @@ impl EntryRows {
             };
             list.push(CopyRef { at, local: PLANT | local as u32, shift: span });
         }
+        #[cfg(test)]
+        { self.slot_lookups = settled - hits; }
         self.taken.truncate(settled);
-        self.slots.retain(|_, at| *at < settled && self.taken[*at]);
+        let same_order = hits == settled && self.previous.len() == settled;
+        if !same_order {
+            // With a few departures the dense claim flags tell us which
+            // keys to remove. For duplicates or a reshuffle scan the map.
+            if unique && hits > self.previous.len() / 2 {
+                for at in 0..self.previous.len() {
+                    if at >= settled || !self.taken[at] {
+                        let old = &self.previous[self.previous_index[at] as usize];
+                        self.slots.remove(&(old.key, old.level));
+                    }
+                }
+            } else {
+                self.slots.retain(|_, at| *at < settled && self.taken[*at]);
+            }
+            self.previous.clear();
+            self.previous_index.resize(settled, 0);
+        }
         self.owners.truncate(settled);
         self.rows.resize(self.rows.len().max(settled), EntryGpu::default());
         self.dirty.clear();
@@ -286,6 +338,10 @@ impl EntryRows {
             } else {
                 copy.at as usize
             };
+            if !same_order {
+                self.previous_index[at] = self.previous.len() as u32;
+                self.previous.push(PlantSlot { key: i.key, level, at: at as u32 });
+            }
             self.candle(at, glow_bits(morph.glow));
             if !new && !self.changed_models.get(owner.model).copied().unwrap_or(false)
                 && self.owners[at] == owner
@@ -577,6 +633,20 @@ mod tests {
             (cpu.plant_rows_made, cpu.plant_rows_sent, refs.iter().map(|r| r.at).collect::<Vec<_>>())
         };
         let (a, b, c) = ((0, 0, 0, [0., 1.]), (1, 0, 0, [0., 1.]), (2, 0, 0, [0., 1.]));
+        let (aa, bb, cc) = ((0, 1, 0, [0., 1.]), (1, 1, 0, [0., 1.]), (2, 1, 0, [0., 1.]));
+        // Keep physical slots through a gap, an arrival, a shrink and a
+        // reversal. Only a gap's first survivor needs a lookup to resync.
+        let initial = [a, aa, b, bb, c];
+        assert_eq!(frame(&mut entries, &instances, &initial).2, [0, 1, 2, 3, 4]);
+        assert_eq!(frame(&mut entries, &instances, &initial).0, 0);
+        assert_eq!(entries.slot_lookups, 0);
+        assert_eq!(frame(&mut entries, &instances, &[a, b, bb, c, cc]).2, [0, 2, 3, 4, 1]);
+        assert_eq!(entries.slot_lookups, 2);
+        assert_eq!(frame(&mut entries, &instances, &[a, b, bb, c]).2, [0, 2, 3, 1]);
+        assert_eq!(entries.slot_lookups, 0);
+        assert_eq!(frame(&mut entries, &instances, &[c, bb, b, a]).2, [1, 3, 2, 0]);
+        assert_eq!(entries.slot_lookups, 4);
+        entries.clear();
         assert_eq!(frame(&mut entries, &instances, &[a, b, c]), (3, 3, vec![0, 1, 2]));
         assert_eq!(frame(&mut entries, &instances, &[c, a, b]), (0, 0, vec![2, 0, 1]));
         assert!(!entries.candles_changed);
