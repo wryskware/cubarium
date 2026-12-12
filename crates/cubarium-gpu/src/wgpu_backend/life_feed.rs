@@ -988,6 +988,8 @@ impl JobBuffers {
 
 /// How many small upload sources the device's pool keeps (`Gpu::plant_staging`).
 const STAGING_POOL: usize = 32;
+/// Largest reusable source. All 32 together retain at most 4 MiB per device.
+const STAGING_BYTES: usize = 128 * 1024;
 
 /// One recording's uploads: bytes laid end to end, each copied to its place in the encoder.
 #[derive(Default)]
@@ -1003,12 +1005,19 @@ impl Staging {
 
     /// `data` to `to` at byte `dst` (both multiples of 4).
     fn put_at(&mut self, data: &[u8], to: &wgpu::Buffer, dst: u64) {
+        self.put_copies(data, &[(to, dst)]);
+    }
+
+    /// Stage the payload once even when several buffers read it.
+    fn put_copies(&mut self, data: &[u8], destinations: &[(&wgpu::Buffer, u64)]) {
         if data.is_empty() {
             return;
         }
         let at = self.bytes.len() as u64;
         self.bytes.extend_from_slice(data);
-        self.copies.push((at, to.clone(), dst, data.len() as u64));
+        for &(to, dst) in destinations {
+            self.copies.push((at, to.clone(), dst, data.len() as u64));
+        }
     }
 
     fn record(self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
@@ -1019,7 +1028,7 @@ impl Staging {
         // its own encoder was submitted and its copy finished. A dropped encoder simply
         // drops its source. Large one-off uploads never enter the pool.
         let len = self.bytes.len() as u64;
-        let reusable = len <= 128 * 1024;
+        let reusable = self.bytes.len() <= STAGING_BYTES;
         let src = if reusable {
             let mut free = gpu.plant_staging.lock().unwrap();
             let found = free.iter().enumerate().filter(|(_, b)| b.size() >= len)
