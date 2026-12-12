@@ -161,13 +161,20 @@ fn stale_walkers_share_a_private_patch_with_live_water_and_per_lineage_doors() {
     let mut fresh = f.clone();
     let old = founders.map(|who| f.probe_routes(&w.view(), who));
     w.advance_tick();
+    material(&mut w, [11, 1, 12], Material::Air);
     material(&mut w, [12, 2, 12], Material::Door);
     water(&mut w, [14, 2, 12], V);
+    water(&mut w, [24, 2, 12], V);
     let view = w.view();
     let before = f.save();
     let patch = OnceCell::new();
     for who in founders {
-        assert!(f.drinking_terrain(who, &view, &patch).is_some());
+        let bank = f.drinking_terrain(who, &view, &patch).unwrap();
+        let mut keep = Vec::new();
+        bank.shape.wadeable(&crate::passage_view(&view, who.passes_doors()), &mut keep);
+        let repaired = bank.repair_labels(&keep).expect("a small dig repairs labels locally");
+        assert_eq!(repaired.differs_from(&bank.shape.graph(&keep)), None);
+        assert_eq!(repaired.face(site(24, 12)), None, "new deep water outside the dig");
     }
     assert_eq!(patch.get().unwrap().as_ref().unwrap().key(), view.solid_cache_key());
     let protected = FxHashSet::default();
