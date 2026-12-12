@@ -41,7 +41,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Splices, Stand, VineId};
+use cubarium_voxel_flora::{Face, FaceDir, FaceDraw, FaceLayer, FloraView, Site, Species, Splices, Stand, StandView, VineId};
 
 use super::super::feed::Lane;
 use crate::sink::gpu::pack_timer;
@@ -203,9 +203,9 @@ fn beside(site: Site, w: u32, d: u32) -> impl Iterator<Item = Site> {
 }
 
 /// The stands on `site`, as a range of the list (sorted by `(site, place)`).
-fn on_site(stands: &[Stand], site: Site) -> Range<usize> {
+fn on_site(stands: StandView<'_>, site: Site) -> Range<usize> {
     let a = stands.partition_point(|s| s.site < site);
-    let b = a + stands[a..].iter().take_while(|s| s.site == site).count();
+    let b = a + stands.range(a..).take_while(|s| s.site == site).count();
     a..b
 }
 
@@ -249,7 +249,7 @@ impl Track {
     /// A consumer can change a stand's stocks, but its identity and species
     /// change only in a replaced run. Carry the retained fine rows together,
     /// moving each index at most once and reading only the new runs of stands.
-    fn splice_fine(&mut self, edit: &Splices, stands: &[Stand], species: &[Species], births: usize) -> usize {
+    fn splice_fine(&mut self, edit: &Splices, stands: StandView<'_>, species: &[Species], births: usize) -> usize {
         if edit.is_identity() || species.is_empty() {
             return 0;
         }
@@ -262,11 +262,11 @@ impl Track {
             fine.extend(self.fine[at..end].iter().map(|&i| r.new - (r.old - i)));
             ids.extend_from_slice(&self.fine_ids[at..end]);
             at = end + self.fine[end..].partition_point(|&i| i < r.old + r.old_len);
-            for i in r.new_range() {
-                if fine_bloomcrown(&stands[i], species) {
+            for (i, stand) in r.new_range().zip(stands.range(r.new_range())) {
+                if fine_bloomcrown(stand, species) {
                     rebuilt += 1;
                     fine.push(i as u32);
-                    ids.push(stands[i].id);
+                    ids.push(stand.id);
                 }
             }
         }
@@ -385,7 +385,7 @@ impl Encoder {
             s.apply_in_place(placed, Placed::NONE, |old, new, slots| {
                 splice_stands += new.len();
                 debug_assert!(new.clone().all(|i| c.stands.binary_search(&(i as u32)).is_ok()));
-                for (slot, st) in slots.iter_mut().zip(&stands[new]) {
+                for (slot, st) in slots.iter_mut().zip(stands.range(new)) {
                     *slot = Placed::of(st);
                 }
                 // Most replacements are growth in place. A site enters or

@@ -139,7 +139,7 @@ fn fm2_hand_built_stands_cannot_borrow_another_views_feed() {
     other_stands[0].nectar *= 0.25;
     let fv = FloraView {
         tick: f.tick() + 1,
-        stands: &other_stands,
+        stands: (&other_stands).into(),
         ..f.view()
     };
     assert!(

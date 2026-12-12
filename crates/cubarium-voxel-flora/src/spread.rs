@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use crate::splice::Splices;
-use crate::{FloraConfig, Ground, Site, Stand};
+use crate::{FloraConfig, Ground, Site};
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PlaySpeed {
@@ -276,7 +276,7 @@ impl Active {
     }
 
     /// The stands this step covers, ascending indices into `stands` (sorted by site).
-    pub(crate) fn stands(&self, stands: &[Stand]) -> Vec<u32> {
+    pub(crate) fn stands(&self, stands: &crate::StandStore) -> Vec<u32> {
         self.count_stand_scan(stands.len());
         self.sorted(stands.len(), |i| stands[i].site)
     }
@@ -358,7 +358,7 @@ impl Active {
     /// read off `cols` (current for `stands`) for a map of tiles, so finding them costs the
     /// slice's own stands and not a pass over the whole list. Bands are one binary search
     /// already, and without an index the pass is made as before.
-    pub(crate) fn stands_indexed(&self, stands: &[Stand], cols: Option<&crate::columns::StandColumns>, threads: usize) -> Vec<u32> {
+    pub(crate) fn stands_indexed(&self, stands: &crate::StandStore, cols: Option<&crate::columns::StandColumns>, threads: usize) -> Vec<u32> {
         match (&self.map, cols) {
             (Some(m), Some(c)) if m.tile != 0 && c.dims() == (m.width, m.depth) => {
                 let got = c.members(m, self.k);
@@ -395,17 +395,17 @@ pub(crate) struct StandEdits {
 impl StandEdits {
     /// The edits of a step of `act` over `stands` as they are now (one pass to find its own).
     #[cfg(test)]
-    pub(crate) fn new(act: &Active, stands: &[Stand]) -> StandEdits {
+    pub(crate) fn new(act: &Active, stands: &crate::StandStore) -> StandEdits {
         StandEdits::with_mine(act, stands, act.stands(stands))
     }
 
     /// The edits of a step of `act` over `stands`, whose own stands are `mine` (ascending).
-    pub(crate) fn with_mine(act: &Active, stands: &[Stand], mine: Vec<u32>) -> StandEdits {
+    pub(crate) fn with_mine(act: &Active, stands: &crate::StandStore, mine: Vec<u32>) -> StandEdits {
         StandEdits { splices: Splices::identity(stands.len()), structural: Splices::identity(stands.len()), mine, act: act.clone(), dirty: Vec::new() }
     }
 
     /// The stands at `gone` (ascending, distinct) were removed; `stands` is the list after.
-    pub(crate) fn removed(&mut self, stands: &[Stand], gone: &[usize]) {
+    pub(crate) fn removed(&mut self, stands: &crate::StandStore, gone: &[usize]) {
         if gone.is_empty() {
             return;
         }
@@ -436,7 +436,7 @@ impl StandEdits {
 
     /// Stands were inserted, landing at `at` (ascending positions in `stands`, which now
     /// holds them).
-    pub(crate) fn inserted(&mut self, stands: &[Stand], at: &[usize]) {
+    pub(crate) fn inserted(&mut self, stands: &crate::StandStore, at: &[usize]) {
         if at.is_empty() {
             return;
         }
@@ -865,14 +865,14 @@ impl Drop for GroundListing {
 }
 
 /// [`StandEdits::removed`] when a spread step is tracking; `stands` is the list after.
-pub(crate) fn removed(edits: &mut Option<StandEdits>, stands: &[Stand], gone: &[usize]) {
+pub(crate) fn removed(edits: &mut Option<StandEdits>, stands: &crate::StandStore, gone: &[usize]) {
     if let Some(e) = edits {
         e.removed(stands, gone);
     }
 }
 
 /// [`StandEdits::inserted`] when a spread step is tracking.
-pub(crate) fn inserted(edits: &mut Option<StandEdits>, stands: &[Stand], at: &[usize]) {
+pub(crate) fn inserted(edits: &mut Option<StandEdits>, stands: &crate::StandStore, at: &[usize]) {
     if let Some(e) = edits {
         e.inserted(stands, at);
     }
@@ -886,7 +886,7 @@ pub(crate) fn reread(edits: &mut Option<StandEdits>, runs: impl IntoIterator<Ite
 }
 
 /// The stands a step of `act` covers: the tracked list when there is one, else one pass.
-pub(crate) fn mine(act: &Active, edits: &Option<StandEdits>, stands: &[Stand]) -> Vec<u32> {
+pub(crate) fn mine(act: &Active, edits: &Option<StandEdits>, stands: &crate::StandStore) -> Vec<u32> {
     match edits {
         Some(e) if !act.is_all() => {
             debug_assert_eq!(e.splices.to_len as usize, stands.len(), "every edit tracked");

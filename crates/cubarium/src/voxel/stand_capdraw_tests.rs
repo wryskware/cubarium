@@ -45,7 +45,7 @@ fn lib(sc: &cubarium_voxel_flora::SpeciesConfig) -> ModelLibrary {
 /// The cells `stand` draws alone on [`world`], sorted, with whether each is a trunk cell.
 fn drawn(stands: &mut Stands, world: &World, flora: &Flora, lib: Option<&ModelLibrary>, stand: Stand) -> Vec<(u32, u32, u32, bool)> {
     let list = [stand];
-    let fv = FloraView { stands: &list, ..flora.view() };
+    let fv = FloraView { stands: (&list).into(), ..flora.view() };
     let view = world.view();
     match lib {
         Some(lib) => stands.rebuild_with(&view, fv, lib),

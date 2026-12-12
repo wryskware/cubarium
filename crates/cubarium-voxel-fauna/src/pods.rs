@@ -825,7 +825,7 @@ pub(crate) fn hosts_near(view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &Rimling
         }
         let lo = fv.stands.partition_point(|s| s.site.x < run.start);
         let hi = fv.stands.partition_point(|s| s.site.x < run.end);
-        for s in &fv.stands[lo..hi] {
+        for s in fv.stands.range(lo..hi) {
             *work += 1;
             if s.place == FaceLayer::Fungus || !zs.contains(s.site.z) {
                 continue;

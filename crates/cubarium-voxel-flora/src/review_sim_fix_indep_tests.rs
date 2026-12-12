@@ -219,7 +219,7 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
             continue;
         }
         assert!(step(&mut w_twin, &mut f_twin, threads, true, &mut |_, _, _| {}), "the twin steps on the same tick");
-        if let Some(d) = first_difference(&flora.stands, &f_twin.stands) {
+        if let Some(d) = first_difference(&flora.stands.to_vec(), &f_twin.stands.to_vec()) {
             panic!("{case:?}, {threads} thread(s), tick {tick}: the step's results differ from a full rebuild before its reads: {d}");
         }
         if talls(&flora) < n {
@@ -238,7 +238,7 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
         assert_eq!(on.first(), Some(&(case.under, FaceLayer::Plant)), "{case:?}: the plant beneath rose to the face at x {x}: {on:?}");
         assert!(!on.iter().any(|p| p.1 == FaceLayer::Under), "{case:?}: nothing is left beneath at x {x}");
     }
-    (flora.stands.clone(), deaths)
+    (flora.stands.to_vec(), deaths)
 }
 
 /// **Drowning in prep, at 1, 2 and 20 slices**: one promotion site mid-row, one at the

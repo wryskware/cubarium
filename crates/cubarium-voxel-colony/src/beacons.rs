@@ -456,7 +456,7 @@ fn targets(f: &Ctx<'_>, state: &ColonyState, b: &Beacon, want: usize) -> Vec<(Ve
             for &x in &xs {
                 let a = flora.stands.partition_point(|s| s.site.x < x);
                 let e = flora.stands.partition_point(|s| s.site.x <= x);
-                for s in &flora.stands[a..e] {
+                for s in flora.stands.range(a..e) {
                     let Some(d) = dist(s.site.x, s.site.z) else { continue };
                     if b.kind == BrushKind::Fell {
                         if free(Aim::Stand(s.id)) && crate::brush::fell(f.flora, s.id, s.site) {

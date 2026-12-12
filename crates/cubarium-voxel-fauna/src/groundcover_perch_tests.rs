@@ -248,7 +248,7 @@ fn a_covers_crown_is_a_stand_of_its_species_at_the_per_face_size() {
     let field = field_of(cells.clone());
     let flora = Flora::new(config.clone());
     let base = flora.view();
-    let fv = FloraView { field: &field, stands: &[], crowns: CrownCache::none(), config: &config, ..base };
+    let fv = FloraView { field: &field, stands: (&[]).into(), crowns: CrownCache::none(), config: &config, ..base };
     let tpl = template(&config);
 
     // The partial stock fills only its lower disc: its upper disc must never be read.
@@ -265,7 +265,7 @@ fn a_covers_crown_is_a_stand_of_its_species_at_the_per_face_size() {
             let a = s.cover * f64::from(cell.faces);
             let st = stand_like(&tpl, &config, s.species, cell.site, s.wood / a, s.foliage / a);
             let stands = [st];
-            let sv = FloraView { field: GroundCover::none(), stands: &stands, crowns: CrownCache::none(), config: &config, ..base };
+            let sv = FloraView { field: GroundCover::none(), stands: (&stands).into(), crowns: CrownCache::none(), config: &config, ..base };
             let owner = CrownOwner::Field { site: cell.site, species: s.species };
             for cz in 0..d {
                 for cx in 0..w {
@@ -447,7 +447,7 @@ fn a_field_perch_holds_only_while_its_cell_stock_layer_and_height_remain() {
 
     let holds = |cells: Vec<FieldCell>, kind: PerchKind, layer: u8, y: f64| {
         let field = field_of(cells);
-        let fv = FloraView { field: &field, stands: &[], crowns: CrownCache::none(), config: &config, ..base };
+        let fv = FloraView { field: &field, stands: (&[]).into(), crowns: CrownCache::none(), config: &config, ..base };
         let mut a = a0;
         a.mobility.mode = MobilityMode::Perched;
         a.mobility.perch = Some(Perch { kind, anchor: PerchAnchor::Field { site: s, species: TURF, layer } });
@@ -597,7 +597,7 @@ fn fruit_is_read_off_stands_only_never_off_a_cover_on_the_same_face() {
         stocks: vec![stock(&config, TURF, 0.5, 1, config.species(TURF).wood_max, 1.0)],
     }]);
     let base = seeded.view();
-    let fv = FloraView { field: &field, stands: &stands, crowns: CrownCache::none(), config: &config, ..base };
+    let fv = FloraView { field: &field, stands: (&stands).into(), crowns: CrownCache::none(), config: &config, ..base };
 
     let mut cover_only = None;
     let mut stand_cell = None;
@@ -749,7 +749,7 @@ fn fruit_is_read_off_the_stand_beneath_a_faces_top_plant() {
     berry.fruit = 1.0;
     let stands = [turf, berry];
     let base = seeded.view();
-    let fv = FloraView { stands: &stands, crowns: CrownCache::none(), ..base };
+    let fv = FloraView { stands: (&stands).into(), crowns: CrownCache::none(), ..base };
     assert!(fv.stand_in(s, FaceLayer::Under).is_some_and(|b| b.fruit > 0.0), "fixture: the fruit beneath");
     let mut berry_cell = None;
     let mut turf_only = None;

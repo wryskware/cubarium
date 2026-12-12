@@ -25,7 +25,7 @@ use super::*;
 mod gc_slice_independent_tests;
 #[path = "gc_slice_fix_tests.rs"]
 mod gc_slice_fix_tests;
-use crate::{Carrier, Command, DeathCause, Dispersal, Flora, FloraConfig, FloraLedger, Ground, SeedCohort, Site, Species};
+use crate::{Carrier, Command, DeathCause, Dispersal, Flora, FloraConfig, FloraLedger, Ground, SeedCohort, Site, Species, Stand};
 
 const TURF: Species = Species::Springturf;
 const PAD: Species = Species::Velvetpad;

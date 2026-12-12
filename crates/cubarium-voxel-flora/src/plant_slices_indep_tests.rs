@@ -156,7 +156,7 @@ struct Probe {
 /// start, `None` on a tick that stepped no slice.
 fn tick(flora: &mut Flora, world: &mut World, probe: Option<&mut Probe>) -> Option<SpreadWork> {
     world.step();
-    let before = flora.stands.clone();
+    let before = flora.stands.to_vec();
     take_spread_work();
     let mut step = flora.begin_planned_clocked(world, 1)?;
     let work = take_spread_work();
@@ -167,15 +167,15 @@ fn tick(flora: &mut Flora, world: &mut World, probe: Option<&mut Probe>) -> Opti
         } else {
             p.built += 1;
         }
-        if flora.stands == before {
+        if flora.stands.view() == before {
             let (w, d) = (world.config().width, world.config().depth);
             let cols = flora.column_scratch.as_ref().expect("an index mode keeps the step's index");
-            if let Err(e) = index_matches(cols, &flora.stands, w, d) {
+            if let Err(e) = index_matches(cols, &before, w, d) {
                 panic!("tick {}: the index a slice step began from is not the list's: {e}", world.tick());
             }
             let k = crate::spread::due(world.tick(), E, S).expect("a slice step's tick is a slice's");
             let map = flora.spread_map.as_ref().expect("a slice step has its map");
-            let want = members_by_pass(&flora.stands, map, k);
+            let want = members_by_pass(&before, map, k);
             assert_eq!(flora.spread_edits.as_ref().expect("sliced").mine, want, "tick {}: slice {k}'s stands", world.tick());
             p.checked += 1;
         }
@@ -418,23 +418,30 @@ fn list_of(config: &FloraConfig, sites: &[(u32, u32)]) -> Vec<Stand> {
 fn edit_and_check(case: &str, width: u32, depth: u32, wrap_z: bool, sites: &[(u32, u32)], gone: &[(u32, u32)], born: &[(u32, u32)]) {
     let config = FloraConfig::default();
     let mut list = list_of(&config, sites);
-    let mut cols = StandColumns::build(&list, width, depth).expect("in the world");
+    let mut store = crate::StandStore::from(list.clone());
+    let mut cols = StandColumns::build(&store, width, depth).expect("in the world");
     index_matches(&cols, &list, width, depth).unwrap_or_else(|e| panic!("{case}: a fresh build is the list's: {e}"));
     let wrap = cubarium_voxel::Wrap { width, depth, wrap_z };
     let map = SliceMap::new(S, TILE, wrap);
     let act = Active::slice(map.clone(), 0);
-    let mut edits = StandEdits::with_mine(&act, &list, members_by_pass(&list, &map, 0));
+    let mut edits = StandEdits::with_mine(&act, &store, members_by_pass(&list, &map, 0));
     let mut at: Vec<usize> = gone.iter().map(|&(x, z)| list.iter().position(|s| s.site == face(x, z)).expect("a listed stand")).collect();
     at.sort_unstable();
-    crate::step::remove_at(&mut list, &at);
-    edits.removed(&list, &at);
+    store.remove_at(&at);
+    edits.removed(&store, &at);
+    for &i in at.iter().rev() {
+        list.remove(i);
+    }
     if !born.is_empty() {
         let newborn: Vec<Stand> = born.iter().map(|&(x, z)| crate::seeds::newborn_stand(&config, face(x, z), TURF)).collect();
-        let at = crate::step::insert_sorted_at(&config, &mut list, newborn);
-        edits.inserted(&list, &at);
+        list.extend_from_slice(&newborn);
+        list.sort_by_key(|s| config.stand_key(s));
+        let at = crate::step::insert_sorted_at(&config, &mut store, newborn);
+        edits.inserted(&store, &at);
     }
     assert_eq!(list.len(), sites.len() - gone.len() + born.len(), "{case}: fixture");
-    cols.repair_ranges(&list, &mut edits.dirty);
+    assert_eq!(store.view(), list, "{case}: edited stands in rank order");
+    cols.repair_ranges(&store, &mut edits.dirty);
     index_matches(&cols, &list, width, depth).unwrap_or_else(|e| panic!("{case}: the repaired index: {e}"));
     for k in 0..S {
         assert_eq!(cols.members(&map, k), members_by_pass(&list, &map, k), "{case}: slice {k}'s stands");
@@ -469,12 +476,12 @@ fn the_repair_at_the_edges_is_the_lists_index() {
 #[test]
 fn a_batch_of_births_preserves_every_stand_and_reports_its_final_slots() {
     let config = FloraConfig::default();
-    let mut stands = list_of(&config, &[(2, 0), (5, 0), (9, 0)]);
+    let mut expected = list_of(&config, &[(2, 0), (5, 0), (9, 0)]);
     let mut births = list_of(&config, &[(1, 0), (3, 0), (4, 0), (10, 0)]);
     births.reverse();
-    let mut expected = stands.clone();
+    let mut stands = crate::StandStore::from(expected.clone());
     expected.extend_from_slice(&births);
     expected.sort_by_key(|s| config.stand_key(s));
     assert_eq!(crate::step::insert_sorted_at(&config, &mut stands, births), [0, 2, 3, 6]);
-    assert_eq!(stands, expected);
+    assert_eq!(stands.view(), expected);
 }

@@ -133,7 +133,7 @@ fn main() -> Result<()> {
         let mut halves = Vec::new();
         for (sink, fc) in sinks.iter_mut().zip([&before_cfg, &after_cfg]) {
             let view = FloraView {
-                stands: &stands,
+                stands: (&stands).into(),
                 config: fc,
                 crowns: cubarium_voxel_flora::CrownCache::none(),
                 ..flora.view()

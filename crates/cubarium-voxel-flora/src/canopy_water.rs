@@ -235,8 +235,7 @@ impl Flora {
                     _ => merged.push(r),
                 }
             }
-            let mut start = self.stands.partition_point(|s| s.site.x < x);
-            let mut slab = &self.stands[start..self.stands.partition_point(|s| s.site.x <= x)];
+            let (mut start, mut slab) = self.stands.x_rows(x);
             // z is ordered within a single support height in the stand list.
             while let Some(first) = slab.first() {
                 let len = slab.partition_point(|s| s.site.y == first.site.y);

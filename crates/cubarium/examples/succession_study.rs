@@ -1027,7 +1027,7 @@ fn sample(
     let g = Species::Glowcap.index();
     let taken: u64 = (0..Species::COUNT).map(|j| l.overtop_pairs[g][j] - start.ledger.overtop_pairs[g][j]).sum();
     // Faces holding a plant and a fungus at once (`FaceLayer`), world-wide.
-    let both = fv.stands.windows(2).filter(|w| w[0].site == w[1].site).count();
+    let both = fv.stands.iter().zip(fv.stands.iter().skip(1)).filter(|(a, b)| a.site == b.site).count();
     println!(
         "glowcap,{arm},{minute},dark={dark},lit={lit},dark_drained={dark_drained},lit_drained={lit_drained},both={both},taken_by_plants={taken},taken_by_runner={}",
         l.runner_displaced[g] - start.ledger.runner_displaced[g]

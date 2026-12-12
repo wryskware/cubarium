@@ -349,7 +349,7 @@ fn rf_independent_fill_band_suppresses_only_invisible_changes() {
             *v = cap * fill;
         }
         let mut v = f.view();
-        v.stands = std::slice::from_ref(&s);
+        v.stands = std::slice::from_ref(&s).into();
         v.crowns = CrownCache::none();
         e.encode(&w.view(), v, a.view(), FieldDelta::default(), 0.0)
     };

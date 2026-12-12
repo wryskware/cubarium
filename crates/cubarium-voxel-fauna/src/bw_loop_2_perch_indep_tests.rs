@@ -159,14 +159,14 @@ fn an_understorey_perch_ends_when_its_stand_is_gone_bare_or_has_grown_away() {
     // Gone: the face keeps only the vaulttree.
     let only_top: Vec<Stand> = base.stands.iter().filter(|s| s.species != Plant::Lanternberry).cloned().collect();
     assert_eq!(only_top.len() + 1, base.stands.len(), "fixture: one lanternberry removed");
-    let fv = FloraView { stands: &only_top, crowns: CrownCache::none(), ..base };
+    let fv = FloraView { stands: (&only_top).into(), crowns: CrownCache::none(), ..base };
     assert!(!holds(&world, &fv, site, ctop, 0, top_of(&u0)), "the lanternberry gone");
 
     // Bare: its layer 0 eaten to nothing.
     let mut bare: Vec<Stand> = base.stands.to_vec();
     let lb = bare.iter_mut().find(|s| s.species == Plant::Lanternberry).expect("fixture");
     lb.layer_stock[u0.foliage_index.expect("leafy")] = 0.0;
-    let fv = FloraView { stands: &bare, crowns: CrownCache::none(), ..base };
+    let fv = FloraView { stands: (&bare).into(), crowns: CrownCache::none(), ..base };
     let now = leafy(&fv, site, FaceLayer::Under);
     assert!(now[0].stock <= 0.0 && now[0].cell == u0.cell, "fixture: layer 0 bare in place: {:?}", now[0]);
     assert!(now[1].stock > 0.0, "fixture: layer 1 still leafy");

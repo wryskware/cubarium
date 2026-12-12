@@ -1705,7 +1705,7 @@ fn grid_splices_match_a_full_shift_across_empty_and_occupied_slabs() {
     for threads in [1, 2, 8] {
         let mut grid = LiveGrid::default();
         grid.rebuild(&ground.view(), &fv, threads);
-        for (sp, stands) in [(&remove, kept.as_slice()), (&insert, old)] {
+        for (sp, stands) in [(&remove, (&kept).into()), (&insert, old)] {
             let view = FloraView { stands, ..fv };
             let before: Vec<_> = grid.stands.iter().map(|l| l.key).collect();
             let expected = sp.apply(&before, |_, range, out| out.extend(range.map(|i| (stands[i].site, stands[i].place))));

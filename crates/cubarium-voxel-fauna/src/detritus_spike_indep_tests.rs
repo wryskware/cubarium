@@ -180,17 +180,17 @@ fn site_notes_follow_a_ground_list_that_shifts_between_reads() {
         let period = period as u64;
         let want = expected_sources(&view, g, &cue);
         assert!(!want.is_empty());
-        f.update_in(&view, &FloraView { ground: g, stands: &[], ..flora.view() }, 4, Some(period));
+        f.update_in(&view, &FloraView { ground: g, stands: (&[]).into(), ..flora.view() }, 4, Some(period));
         assert_sources(&f, &want, &format!("read {period}"));
         assert_bounds(&f, &view, &format!("read {period}"));
         // The ground changes again within the period: the field keeps what it read.
-        f.update_in(&view, &FloraView { ground: between, stands: &[], ..flora.view() }, 4, Some(period));
+        f.update_in(&view, &FloraView { ground: between, stands: (&[]).into(), ..flora.view() }, 4, Some(period));
         assert_sources(&f, &want, &format!("held through period {period}"));
         assert_bounds(&f, &view, &format!("held through period {period}"));
         if period == 1 {
             // A clone shares the notes until one of them reads: each reads its own ground.
             let mut c = f.clone();
-            c.update_in(&view, &FloraView { ground: &g3, stands: &[], ..flora.view() }, 4, Some(100));
+            c.update_in(&view, &FloraView { ground: &g3, stands: (&[]).into(), ..flora.view() }, 4, Some(100));
             assert_sources(&c, &expected_sources(&view, &g3, &cue), "the clone's read");
             clone = Some(c);
         }
@@ -237,7 +237,7 @@ fn terrain_edits_between_updates_keep_every_cue_on_the_new_ground() {
         let mut f = field(cue);
         let step = |f: &mut DetritusField, world: &World, g: &[Ground], period: u64, label: &str| {
             let view = world.view();
-            f.update_in(&view, &FloraView { ground: g, stands: &[], ..flora.view() }, 4, Some(period));
+            f.update_in(&view, &FloraView { ground: g, stands: (&[]).into(), ..flora.view() }, 4, Some(period));
             assert_bounds(f, &view, &format!("{what}, {label}"));
         };
 
@@ -320,7 +320,7 @@ fn crossing_run(w: u32, d: u32, threads: usize, updates: u64, mut each: impl FnM
     for u in 0..updates {
         let g = if (6..16).contains(&u) { &all } else { &few };
         let emitted: f64 = expected_sources(&view, g, &cue).iter().map(|p| p.1).sum();
-        f.update_in(&view, &FloraView { ground: g, stands: &[], ..flora.view() }, threads, Some(u / 2));
+        f.update_in(&view, &FloraView { ground: g, stands: (&[]).into(), ..flora.view() }, threads, Some(u / 2));
         each(u, &f, emitted, &view);
     }
 }

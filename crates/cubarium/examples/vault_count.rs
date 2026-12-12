@@ -88,7 +88,7 @@ fn main() -> Result<()> {
     let mut solo = vec![0u32; fv.stands.len()];
     let base = {
         let v0 = cubarium_voxel_flora::FloraView {
-            stands: &[],
+            stands: (&[]).into(),
             ground: &[],
             crowns: cubarium_voxel_flora::CrownCache::none(),
             ..fv
@@ -108,7 +108,7 @@ fn main() -> Result<()> {
     for &i in &vt {
         let one = std::slice::from_ref(&fv.stands[i]);
         let v1 = cubarium_voxel_flora::FloraView {
-            stands: one,
+            stands: one.into(),
             ground: &[],
             crowns: cubarium_voxel_flora::CrownCache::none(),
             ..fv

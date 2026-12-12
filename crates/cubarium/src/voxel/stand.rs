@@ -1083,7 +1083,7 @@ impl Stands {
         self.model_styles.fill(NO_STYLE);
         // Stands arrive in site order, which is the order the styles are pushed in, so
         // the grid is a pure function of the view and not of any iteration accident.
-        let stands = if self.marks_only { &[][..] } else { flora.stands };
+        let stands = if self.marks_only { (&[]).into() } else { flora.stands };
         for (k, stand) in stands.iter().enumerate() {
             self.placing = k as u32 + 1;
             let drawn = as_drawn(view, flora, stand);
@@ -3016,7 +3016,7 @@ mod tests {
             };
         }
         swapped.sort_by_key(|s| (s.site, s.place));
-        let view = FloraView { stands: &swapped, ..flora.view() };
+        let view = FloraView { stands: (&swapped).into(), ..flora.view() };
         let mut full = Stands::empty(32, 16, 4);
         full.set_plant_turn(false);
         full.rebuild_with(&world.view(), view, &lib);

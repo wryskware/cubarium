@@ -390,7 +390,7 @@ fn the_stand_band_holds_every_stand_in_reach_in_order() {
             _ => rng.unit() * ring,
         };
         let reach = rng.pick(&[0.0, 0.2, 0.25, 1.0, 2.0, 0.5 * ring - 0.3, 0.5 * ring, ring, 1e9]);
-        let [r0, r1] = crate::near::stands_in_x_band(&view, &stands, px, reach);
+        let [r0, r1] = crate::near::stands_in_x_band(&view, (&stands).into(), px, reach);
         let ctx = format!("case {case}: width {width} px {px} reach {reach} xs {xs:?} -> {r0:?} {r1:?}");
         let got: Vec<usize> = r0.clone().chain(r1.clone()).collect();
         assert!(got.iter().all(|&i| i < stands.len()), "{ctx}: in range");
@@ -649,7 +649,7 @@ fn grow2_fruit_queries_equal_scan_after_crop_growth_and_removal() {
     let mut stands = flora.view().stands.to_vec();
     for st in &mut stands { st.fruit = 0.02; }
     for edit in 0..4 {
-        let fv = cubarium_voxel_flora::FloraView { stands: &stands, ..flora.view() };
+        let fv = cubarium_voxel_flora::FloraView { stands: (&stands).into(), ..flora.view() };
         for only in [Some(None), Some(Some(Site { x: 0, y: 2, z: 3 })), None] {
             for p in [(0.125, 1.0, 0.875), (0.125, 2.0, 0.875)] {
                 let got = crate::flight::fruit_in_reach(&world.view(), &fv, p, 1.0, only);

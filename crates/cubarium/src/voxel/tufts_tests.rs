@@ -99,28 +99,32 @@ fn a_tuft_takes_the_plant_place_or_goes_beneath_a_stand_and_never_a_third_place(
     let f = field((0..4).map(|x| cell(site(x, 0), vec![stock(T, 1.0)])).collect());
     let tufts: Vec<Stand> =
         f.cells().iter().map(|c| tuft_of(&config, &f, c, None, 0, 64, 64).expect("drawn")).collect();
-    // Stand-ins for flora stands: a plant on face 1, a plant and an understorey on face 2,
-    // a fungus on face 3.
+    // A plant with a fungus on face 1, a plant with an understorey on face 2,
+    // a fungus alone on face 3 and a plant past the end of the field.
     let as_stand = |x: u32, place: FaceLayer| Stand { id: u64::from(x) * 10 + place.index() as u64, place, ..tufts[x as usize] };
     let stands = vec![
         as_stand(1, FaceLayer::Plant),
+        as_stand(1, FaceLayer::Fungus),
         as_stand(2, FaceLayer::Plant),
         as_stand(2, FaceLayer::Under),
         as_stand(3, FaceLayer::Fungus),
+        Stand { site: site(4, 0), ..as_stand(0, FaceLayer::Plant) },
     ];
     let mut out = Vec::new();
-    merge_into(&stands, &tufts, &mut out);
+    merge_into((&stands).into(), &tufts, &mut out);
     let got: Vec<(u32, FaceLayer, bool)> = out.iter().map(|s| (s.site.x, s.place, is_tuft(s.id))).collect();
     assert_eq!(
         got,
         vec![
             (0, FaceLayer::Plant, true),
             (1, FaceLayer::Plant, false),
+            (1, FaceLayer::Fungus, false),
             (1, FaceLayer::Under, true),
             (2, FaceLayer::Plant, false),
             (2, FaceLayer::Under, false),
             (3, FaceLayer::Plant, true),
             (3, FaceLayer::Fungus, false),
+            (4, FaceLayer::Plant, false),
         ]
     );
 }
@@ -132,21 +136,24 @@ fn the_tufts_follow_the_field_and_an_empty_field_leaves_the_view_alone() {
     let view = |field: &'static GroundCover| FloraView {
         config: Box::leak(Box::new(config.clone())),
         tick: 0,
-        stands: &[],
+        stands: (&[]).into(),
         ground: &[],
         ledger: Box::leak(Box::default()),
         cover: Box::leak(Box::default()),
-        cover_journal: None,
+        journal: None,
         crowns: cubarium_voxel_flora::CrownCache::none(),
         burrs: &[],
         field,
     };
     let mut tufts = Tufts::default();
-    let off = view(none);
-    assert!(std::ptr::eq(tufts.view(off, 64, 64).stands, off.stands), "switch off: the stands as they are");
-
     let full: &'static GroundCover =
         Box::leak(Box::new(field((0..8).map(|x| cell(site(x, 1), vec![stock(T, 1.0)])).collect())));
+    let one = [tuft_of(&config, full, &full.cells()[0], None, 0, 64, 64).unwrap()];
+    let off = FloraView { stands: (&one).into(), ..view(none) };
+    let unchanged = tufts.view(off, 64, 64);
+    assert_eq!(unchanged.stands.len(), 1);
+    assert!(std::ptr::eq(&unchanged.stands[0], &one[0]), "switch off: keep the original stands");
+
     let v = tufts.view(view(full), 64, 64);
     assert_eq!(v.stands.len(), 8, "full cover: a tuft on every face");
     assert!(v.field.is_empty(), "the field is drawn once, as tufts");

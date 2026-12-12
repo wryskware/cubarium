@@ -105,6 +105,23 @@ fn tick(flora: &mut Flora, world: &mut World) {
     flora.step_clocked(world, 1);
 }
 
+#[test]
+fn returning_from_an_unlogged_stand_list_requires_a_whole_read() {
+    let (mut world, mut flora) = busy(20);
+    tick(&mut flora, &mut world);
+    let live = flora.view();
+    assert!(live.touched_since(live.touch_cursor()).is_some());
+    let mut rows = live.stands.to_vec();
+    rows[0].foliage += 1.0;
+    let foreign = FloraView { stands: rows.as_slice().into(), ..live };
+
+    let mut track = FloraTrack::default();
+    let held = track.fill(foreign, Some(42), None, false);
+    let next = track.fill(live, Some(42), Some(&held), false);
+    assert_eq!(next.what.err(), Some(Whole::Journal));
+    assert!(track.fill(live, Some(42), None, false).what.is_ok());
+}
+
 /// What a reader holds of a snapshot's flora.
 #[derive(Clone, Debug, PartialEq)]
 struct Held {
@@ -590,7 +607,7 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
                 std::mem::size_of_val(fauna.view().animals), live.ground.len());
             eprintln!("scene records before {}/{} after {}/{}; stand bytes {}/{}",
                 live.stands.len(), live.ground.len(), want, want,
-                std::mem::size_of_val(live.stands), want * std::mem::size_of::<Stand>());
+                std::mem::size_of::<Stand>() * live.stands.len(), want * std::mem::size_of::<Stand>());
         }
         last_glow = packet.glow;
     }

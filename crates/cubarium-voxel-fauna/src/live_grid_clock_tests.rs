@@ -140,7 +140,7 @@ fn a_hand_built_view_is_read_whole() {
         stands[i].layer_stock[k] = 0.0;
     }
     stands[i].foliage = 0.0;
-    let fv = FloraView { stands: &stands, ..flora.view() };
+    let fv = FloraView { stands: (&stands).into(), ..flora.view() };
     assert!(fv.touched_since(flora.view().touch_cursor()).is_none(), "the list does not describe it");
     grid.refresh(&view, &fv, &fauna.view(), 1, (false, false));
     let mut fresh = LiveGrid::default();
