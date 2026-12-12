@@ -559,13 +559,22 @@ impl CoreView {
     /// (the drop grows with ground distance from the focus: largest at a corner of its ground
     /// rectangle): what a cull of bent geometry must test. Unchanged when flat.
     pub fn bent_box(&self, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+        (self.bent_lower_corner(lo, hi).0, hi)
+    }
+
+    /// Lower corner of the conservative box and the distance used for
+    /// the drop. A moving view can reuse the distance to bound the next
+    /// drop. A flat view never drops and needs no distance.
+    #[inline]
+    pub fn bent_lower_corner(&self, lo: Vec3, hi: Vec3) -> (Vec3, f32) {
         if self.bend.is_flat() {
-            return (lo, hi);
+            return (lo, 0.0);
         }
         let [ax, az] = self.bend.at;
         let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
         let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
-        ([lo[0], lo[1] - self.bend.drop(dx.hypot(dz)), lo[2]], hi)
+        let distance = dx.hypot(dz);
+        ([lo[0], lo[1] - self.bend.drop(distance), lo[2]], distance)
     }
 
     /// HORIZON: **where world point `p` is drawn** under this view's bend: pixel x, pixel y

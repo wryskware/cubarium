@@ -15,8 +15,8 @@
 use cubarium_gpu::{
     fine::LodLook,
     wgpu_backend::{
-        mesh_core::{haze_reach, in_view, in_view_of},
-        render_core::{CoreView, horizon::Bend, sky::ground_haze_distance},
+        mesh_core::{haze_margin, haze_reach, in_view, in_view_of},
+        render_core::{CoreView, horizon::Bend},
     },
 };
 
@@ -282,40 +282,17 @@ pub(super) fn judge(view: &CoreView, pose: Option<&Pose>, lo: [f32; 3], hi: [f32
         let visible = in_view_of(view, lo, hi) && haze_reach(view, lo, hi);
         return Judged { visible, margin: 0.0, reach: 0.0 };
     };
-    // CoreView::bent_box, keeping the ground distance for the margin too.
-    let mut blo = lo;
-    let flat = view.bend.is_flat();
-    let distance = if flat {
-        0.0
-    } else {
-        let [ax, az] = view.bend.at;
-        let dx = (lo[0] - ax).abs().max((hi[0] - ax).abs());
-        let dz = (lo[2] - az).abs().max((hi[2] - az).abs());
-        let d = dx.hypot(dz);
-        blo[1] -= view.bend.drop(d);
-        d
-    };
+    let (blo, distance) = view.bent_lower_corner(lo, hi);
     let reach = pose.reach(blo, hi);
     let (framed, mut frustum) = pose.view_margin(blo, hi, reach, || in_view(&view.view_proj, blo, hi));
-    if !flat {
+    if !view.bend.is_flat() {
         // A focus shift of d moves the bottom of the box by at most
         // k d (2 e + d), e its initial excess beyond the flat area. Since
         // d <= the motion bound <= margin, price even the quadratic term.
         let e = f64::from((distance - view.bend.flat).max(0.0));
         frustum /= 1.0 + f64::from(view.bend.k) * (2.0 * e + frustum);
     }
-    // haze_reach and its margin share the same f32 distance. Tangency is out.
-    let (clear, haze) = if view.haze_full <= 0.0 {
-        (true, f64::INFINITY)
-    } else {
-        let nearest = [view.eye[0].clamp(lo[0], hi[0]), view.eye[1], view.eye[2].clamp(lo[2], hi[2])];
-        let d = ground_haze_distance(nearest, view.eye);
-        if d.is_finite() {
-            (d < view.haze_full, (f64::from(view.haze_full) - f64::from(d)).abs())
-        } else {
-            (true, f64::INFINITY)
-        }
-    };
+    let (clear, haze) = haze_margin(view, lo, hi);
     // Every failing test must turn before the box can show.
     let margin = match (framed, clear) {
         (true, true) => frustum.min(haze),

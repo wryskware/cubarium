@@ -1214,8 +1214,15 @@ impl Laps {
 /// Uses drawn coordinates and the camera eye, ignoring height and view direction.
 /// Zero disables it; ring views always carry zero. Fully hazed tangencies are dropped.
 pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    haze_margin(view, lo, hi).0
+}
+
+/// Whether the box reaches into view through the haze, and how far
+/// the eye must move on the ground before that answer can change.
+#[inline]
+pub fn haze_margin(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> (bool, f64) {
     if view.haze_full <= 0.0 {
-        return true;
+        return (true, f64::INFINITY);
     }
     let nearest = [
         view.eye[0].clamp(lo[0], hi[0]),
@@ -1223,7 +1230,11 @@ pub fn haze_reach(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
         view.eye[2].clamp(lo[2], hi[2]),
     ];
     let distance = super::render_core::sky::ground_haze_distance(nearest, view.eye);
-    !distance.is_finite() || distance < view.haze_full
+    if distance.is_finite() {
+        (distance < view.haze_full, (f64::from(view.haze_full) - f64::from(distance)).abs())
+    } else {
+        (true, f64::INFINITY)
+    }
 }
 
 /// WRAP-RENDER's ≥ 1 px rule (§3.1): whether a voxel somewhere in the box `lo..hi` is still at
