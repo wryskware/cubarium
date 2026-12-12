@@ -1014,7 +1014,6 @@ mod tests {
 
     #[test]
     fn bounded_brick_bakes_match_the_unclipped_specimen_at_all_levels() {
-        use super::super::{Tone, levels};
         let mut s = empty_source(Config { width: 24, height: 16, depth: 24,
             topology: cubarium_voxel::Topology::Torus, ..Default::default() });
         let mut bits = vec![0u64; (24 * 16 * 24) / 64];
@@ -1037,10 +1036,43 @@ mod tests {
             }
         }
         s.solid = Solid::from_bits(&bits);
-        let cubes = Wall::new(&s.config, inputs).cubes(&Look::default(), |[x,y,z]| {
+        check_bricks_against_wall(&s, inputs);
+    }
+
+    #[test]
+    fn vines_competing_across_both_seams_keep_the_winning_faces_and_picks() {
+        let mut s = empty_source(Config { width: 10, height: 8, depth: 10,
+            topology: cubarium_voxel::Topology::Torus, ..Default::default() });
+        let make = |face, owner, spur| Input {
+            draw: FaceDraw { face, owner, leafiness: 1., rooted: true, dormant: false, spur },
+            parent: None, distance: 0, lip_root: false,
+        };
+        // Both face (0, 4, 9). The flush face across Z beats the side face
+        // across X, even though the side has the earlier slot. Its rock stays.
+        let side = make(Face::new(9, 4, 9, FaceDir::PosX), 7, SpurPhase::Flower);
+        let flush = make(Face::new(0, 4, 0, FaceDir::NegZ), 19, SpurPhase::Fruit);
+        let neighbour = make(Face::new(1, 4, 0, FaceDir::NegZ), 23, SpurPhase::Flower);
+        let mut bits = vec![0u64; (10usize * 8 * 10).div_ceil(64)];
+        for (slot, input) in [side, flush, neighbour].into_iter().enumerate() {
+            let f = input.draw.face;
+            let i = s.config.index(f.x.into(), f.y, f.z);
+            bits[i / 64] |= 1 << (i % 64);
+            let b = brick(rock(f));
+            Arc::make_mut(s.faces.entry(b).or_default()).insert(f, (slot, input));
+            s.set_brick(b, Some(1));
+        }
+        s.solid = Solid::from_bits(&bits);
+        check_bricks_against_wall(&s, [flush, neighbour]);
+    }
+
+    fn check_bricks_against_wall(s: &Source, winners: impl IntoIterator<Item = Input>) {
+        use super::super::{Tone, levels};
+        let wall = Wall::new(&s.config, winners);
+        let cubes = wall.cubes(&s.look, |[x,y,z]| {
             let i = s.config.index(i64::from(x), y as u32, z as u32);
             s.solid[i / 64] & (1 << (i % 64)) != 0
         });
+        assert!(!cubes.is_empty());
         let mut bricks: BTreeMap<Cell, Vec<(Cell, Tone)>> = BTreeMap::new();
         for (&p, &(_, tone)) in &cubes {
             let b = brick(p.map(|v| v / 8));
@@ -1075,6 +1107,7 @@ mod tests {
                 assert_eq!(cached, s.bake(b, level), "shared seeds changed geometry or picks");
                 let mut start = 0;
                 for run in runs {
+                    assert_eq!(run.owner, wall.faces[&run.face].draw.owner);
                     for &[packed, offset] in &cached[start..run.end as usize] {
                         let p: Cell = std::array::from_fn(|i| b[i] * 64 + ((packed >> (6*i)) & 63) as i32);
                         assert_eq!(run.face, owners[&p.map(|v| v >> level)]);
