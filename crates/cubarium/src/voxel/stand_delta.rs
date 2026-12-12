@@ -234,6 +234,8 @@ pub(crate) struct Inc {
     pub(crate) dirty: Vec<u32>,
     /// Each ground site's marks last rebuild: log, litter, carrion.
     ground: Vec<(Site, [u8; 3])>,
+    /// The sparse mark walk's changes to the log bit, before any clipping or occlusion.
+    pub(super) log_changes: Option<Vec<Site>>,
     /// Each film mark's site and level last rebuild.
     film: Vec<(Site, u8)>,
     /// The reference walk only ([`Inc::film_every`]): the film marks not yet at their target,
@@ -480,6 +482,9 @@ pub(super) fn rebuild(
     }
     inc.seen += 1;
     inc.restyled = false;
+    if sites.is_none() {
+        inc.log_changes = None;
+    }
     let turn = s.turn;
     if s.marks_only {
         forget_stands(&mut inc);
@@ -918,6 +923,8 @@ fn step_film(s: &mut Stands, k: f32, listed: &[Site], visit: &mut Vec<Site>) -> 
 fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, changed: &[Site]) {
     let k = s.film_step();
     let every = inc(s).film_every;
+    let mut logs = inc(s).log_changes.take().unwrap_or_default();
+    logs.clear();
     // APP-TICK (measurement only, with the pack laps on): where the sites come from, and how
     // many of them move a mark.
     crate::sink::gpu::pack_timer::count!("#journal sites", changed.len());
@@ -979,6 +986,9 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
         let now = now.unwrap_or_default();
         let force = touch.is_some_and(|t| t.over(s.width, site));
         if was != now || force {
+            if was[0] != now[0] {
+                logs.push(site);
+            }
             ground_changes += 1;
             ground_change(s, view, site, was, now, force);
         }
@@ -1022,6 +1032,7 @@ fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, to
             i.film_easing = merged;
         }
     }
+    inc(s).log_changes = Some(logs);
     crate::sink::gpu::pack_timer::count!("#wide ground searches", ground_searches);
     crate::sink::gpu::pack_timer::count!("#ground mark changes", ground_changes);
     crate::sink::gpu::pack_timer::count!("#film level changes", film_changes);

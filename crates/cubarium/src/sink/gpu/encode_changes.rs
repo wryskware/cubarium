@@ -11,10 +11,9 @@
 //!   a fungus drawn beside the plant on its face, or beside a neighbour's (it reads the plant
 //!   and the support on its own and the four faces round it, `stand::drawn_site`), a plant
 //!   beneath read through the top plant's shape (RENDER-UNDER), a glowcap through the dead wood
-//!   of the face it is drawn on (`stand::model_inputs_of`); found by **reverse site lookup** ([`Track`]'s
-//!   `roots`) from the changed plants, the listed ground sites (all of them after
-//!   a spread step, `ground_all`) and the material records (terrain under a fungus's
-//!   neighbours);
+//!   of the face it is drawn on (`stand::model_inputs_of`). Visit the plant beneath a listed
+//!   plant directly in the stand list. Use [`Track`]'s `roots` to find dependants of changes
+//!   to plant occupancy, log visibility and terrain. With `ground_all` revisit every glowcap;
 //! - **the slots whose fade is due** ([`Track`]'s queue): a fade's end settles its record, a
 //!   leaving one's removes it.
 //!
@@ -374,14 +373,19 @@ impl Encoder {
         pack_timer::count!("#due slots", due_at.len() + due_leaving.len());
         // The list's edit: the replaced runs' entries out of the lookups, the new ones in.
         let mut visit: Vec<u32> = Vec::with_capacity(c.stands.len() + due_at.len());
+        // StandChanges includes every new splice position, even across refills.
+        // No second copy of those indices to sort and deduplicate.
         visit.extend_from_slice(&c.stands);
         let listed = visit.len();
         let mut plants: Vec<Site> = Vec::new();
+        let mut splice_stands = 0;
         if let Some(s) = &c.splices {
             let Track { placed, roots, .. } = &mut self.track;
             let mut changed = Vec::new();
             s.apply_in_place(placed, Placed::NONE, |old, new, slots| {
-                for (slot, st) in slots.iter_mut().zip(&stands[new.clone()]) {
+                splice_stands += new.len();
+                debug_assert!(new.clone().all(|i| c.stands.binary_search(&(i as u32)).is_ok()));
+                for (slot, st) in slots.iter_mut().zip(&stands[new]) {
                     *slot = Placed::of(st);
                 }
                 // Most replacements are growth in place. A site enters or
@@ -398,11 +402,16 @@ impl Encoder {
                     }
                 }
                 for (k, p) in slots.iter().enumerate() {
-                    if p.reads_others() && old.get(k) != Some(p) {
+                    if old.get(k) == Some(p) {
+                        continue;
+                    }
+                    if p.place == FaceLayer::Plant {
+                        plants.push(p.site);
+                    }
+                    if p.reads_others() {
                         changed.push(p.site);
                     }
                 }
-                visit.extend(new.map(|i| i as u32));
             });
             for site in changed {
                 let i = placed.partition_point(|p| p.site < site);
@@ -415,13 +424,26 @@ impl Encoder {
         }
         pack_timer::lap!("instances: splice");
         pack_timer::count!("#listed stands", listed);
-        pack_timer::count!("#splice stands", visit.len() - listed);
+        pack_timer::count!("#splice stands", splice_stands);
         pack_timer::count!("#removed stands", c.removed.len());
-        // Plants that moved, the ground listed, the terrain under fungi: their dependants.
+        // A fungus reads only presence (stand::drawn_site). The splice above
+        // covers both ends of every change of occupancy. A take outside a
+        // splice only changes stocks. The plant beneath also reads the top
+        // plant's shape, so visit it even for growth in place. In (site, place)
+        // order it follows the plant, possibly with a fungus between them.
+        let before = visit.len();
+        let placed = &self.track.placed;
         for &i in &c.stands {
-            let p = self.track.placed[i as usize];
-            if p.place == FaceLayer::Plant {
-                plants.push(p.site);
+            let p = placed[i as usize];
+            if p.place != FaceLayer::Plant {
+                continue;
+            }
+            let mut j = i as usize + 1;
+            while j < placed.len() && placed[j].site == p.site {
+                if placed[j].place == FaceLayer::Under {
+                    visit.push(j as u32);
+                }
+                j += 1;
             }
         }
         for &t in &material.cells {
@@ -433,7 +455,7 @@ impl Encoder {
         plants.sort_unstable();
         plants.dedup();
         pack_timer::lap!("instances: find sites");
-        let before = visit.len();
+        pack_timer::count!("#neighbour searches", plants.len());
         let watched = plants.iter().filter(|&&site| self.track.affected(site, w, d, false, &mut visit)).count();
         pack_timer::lap!("instances: neighbours");
         pack_timer::count!("#watched sites", watched);
@@ -449,7 +471,12 @@ impl Encoder {
             }
             n
         } else {
-            c.ground.iter().filter(|&&site| self.track.affected(site, w, d, true, &mut visit)).count()
+            // The mark walk compares the same detritus_visible(dead_wood)
+            // as models and glyphs, including hidden logs. After a reset
+            // there's no comparison to reuse, so check every listed site.
+            let sites = self.stands.log_changes().unwrap_or(&c.ground);
+            pack_timer::count!("#log searches", sites.len());
+            sites.iter().filter(|&&site| self.track.affected(site, w, d, true, &mut visit)).count()
         };
         pack_timer::lap!("instances: glowcaps");
         pack_timer::count!("#glow sites", glow);
