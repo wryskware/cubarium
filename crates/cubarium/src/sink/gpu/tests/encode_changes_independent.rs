@@ -1101,3 +1101,92 @@ fn fine_picture_keeps_an_unpublished_wilt_and_reads_a_new_cured_colour() {
     assert!(current.iter().all(|p| p.fine.unwrap().straw == 0x445566));
     assert!(first.iter().all(|p| p.fine.unwrap().straw == 0x112233));
 }
+
+/// The stand list never changes. A capless fungus between visible plants
+/// gains its first slot in an encode the camera misses.
+#[test]
+fn fine_publication_inserts_new_caps_in_place_after_skipping_their_first_picture() {
+    let world = level(24, 8);
+    let mut flora = three(&world);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let species = Species::Glowcap;
+    let wood = flora.config().species(species).wood_max * 0.6;
+    assert!(flora.apply(&world, Command::Seed { x: 6, z: 3, species, wood }));
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![Species::Umbrellafrond.name().into(), species.name().into()];
+    let mut enc = Encoder::new(&cfg, models(&world)).unwrap();
+    let mut bare = flora.view().stands.to_vec();
+    let id = bare[1].id;
+    assert_eq!(bare[1].species, species);
+    bare[1].foliage = 0.;
+    let hidden = FloraView { stands: &bare, ..flora.view() };
+    enc.encode_since(&world.view(), hidden, fauna.view(), 0., None);
+    let held = enc.published_plants();
+    assert_eq!(held.iter().map(|r| r.root[0]).collect::<Vec<_>>(), [3, 8, 13]);
+    assert!(enc.slots().get(id).is_none());
+
+    let growth = StandChanges { stands: vec![1], ..quiet(4) };
+    let edit = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.01, Some(&growth));
+    assert!(edit.sparse);
+    let slot = slot_of(&enc, id);
+    let next = enc.encode_since(&world.view(), flora.view(), fauna.view(), 0.02, Some(&quiet(4)));
+    assert!(next.sparse && next.upserts.is_empty());
+    let shown = enc.published_plants();
+    assert_eq!(shown.len(), 4);
+    assert_eq!((shown[1].stand, shown[1].plant, shown[1].root), (id, slot, [6, 3, 3]));
+    assert!(shown[1].fine.is_some());
+    assert_eq!([shown[0], shown[2], shown[3]], held.as_slice());
+}
+
+/// The dry vine's owner changes in the skipped picture. Its two face
+/// records stay identical, and the last step changes no drawing inputs.
+#[test]
+fn fine_publication_carries_dormancy_to_both_vine_views_across_a_skipped_snapshot() {
+    let mut world = plot(24, 10, 0.25, |_| 0.);
+    let mut config = FloraConfig { voxel_m: 0.25, step_every: 1, plant_slices: 1, ..Default::default() };
+    config.latticevine.dry_spell_s = 0.001;
+    config.latticevine.leaf_fall_s = 1e20; // No measurable loss of leaf in two ticks.
+    let mut flora = Flora::new(config);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let face = |y| Face::new(16, y, 6, FaceDir::NegZ);
+    let seed = VineSeed { root: Site { x: 16, y: 2, z: 5 }, first: face(3), reserve: 20., lineage: None };
+    let id = flora.seed_vine(&world, seed).unwrap();
+    assert!(flora.cover_face(&world, id, face(4), 1.));
+    let mut copier = SnapshotCopier::new(0);
+    let mut feed = FieldFeed::new(pool());
+    let mut snap = PackSnapshot::default();
+    let cfg = encoder_config(&world);
+    let lib = models(&world);
+    let mut enc = Encoder::new(&cfg, lib.clone()).unwrap();
+    enc.set_vine_tiles(false);
+    copier.fill_live_scene(&world.view(), &flora, &fauna, &mut feed, &mut snap);
+    enc.encode_snapshot(&mut snap, 0.);
+    let first = snap.shared_cover().unwrap().clone();
+    let colours = |e: &Encoder| [3, 4].map(|y| e.stands.style(e.stands.at(16, y, 5)).unwrap());
+    let bakes = |s: &crate::voxel::vine_fine::live::Source| {
+        s.bricks.keys().map(|&b| (b, s.bake(b, 0))).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let green = colours(&enc);
+    let held = enc.vine_detail.source.clone().unwrap();
+    let leafy = bakes(&held);
+    for _ in 0..2 {
+        world.step();
+        flora.step_clocked(&mut world, 1);
+        copier.fill_live_scene(&world.view(), &flora, &fauna, &mut feed, &mut snap);
+    }
+    let last = snap.shared_cover().unwrap();
+    assert!(!first.vine(id).unwrap().dormant && last.vine(id).unwrap().dormant);
+    assert_eq!(first.faces(), last.faces());
+    assert_eq!(last.drawn_since(&Arc::downgrade(&first)).unwrap(), [0, 1]);
+    enc.encode_snapshot(&mut snap, 0.1);
+    let mut fresh = Encoder::new(&cfg, lib).unwrap();
+    fresh.set_vine_tiles(false);
+    fresh.encode_since(&world.view(), flora.view(), fauna.view(), 0.1, None);
+    let bare = colours(&fresh);
+    assert!(green.iter().zip(bare).all(|(a, b)| *a != b));
+    assert_eq!(colours(&enc), bare);
+    let dormant = bakes(fresh.vine_detail.source.as_ref().unwrap());
+    assert_ne!(leafy, dormant);
+    assert_eq!(bakes(enc.vine_detail.source.as_ref().unwrap()), dormant);
+    assert_eq!(bakes(&held), leafy);
+}
