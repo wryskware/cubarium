@@ -30,11 +30,43 @@ impl Range {
     }
 }
 
+/// A stand's halo is read as a whole on every shadow publication. Keep the
+/// sorted bricks together once built. Five fit beside the length and tag in
+/// the space of the old set header on a 64-bit host.
+#[derive(Clone)]
+enum Halo {
+    Inline([u32; 5], u8),
+    Large(Box<[u32]>),
+}
+
+impl Default for Halo {
+    fn default() -> Self { Self::Inline([0; 5], 0) }
+}
+
+impl Halo {
+    fn from_set(bricks: BTreeSet<u32>) -> Self {
+        let mut ids = [0; 5];
+        let len = bricks.len();
+        if len > ids.len() {
+            return Self::Large(bricks.into_iter().collect());
+        }
+        for (to, id) in ids.iter_mut().zip(bricks) { *to = id; }
+        Self::Inline(ids, len as u8)
+    }
+
+    fn bricks(&self) -> &[u32] {
+        match self {
+            Self::Inline(ids, len) => &ids[..*len as usize],
+            Self::Large(ids) => ids,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Stand {
     range: Range,
     footprint: Footprint,
-    halo: BTreeSet<u32>,
+    halo: Halo,
     orphan_pages: Footprint,
     orphan_halo: BTreeSet<u32>,
     row_keys: BTreeSet<u32>,
@@ -284,13 +316,13 @@ impl PlantRanges {
     }
 
     pub fn touch(&self, slot: u32, pages: &mut BTreeSet<u32>) {
-        if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
+        if let Some(stand) = self.stands.get(&slot) { pages.extend(stand.halo.bricks()); }
     }
 
     /// Each brick of slot `slot`'s halo (none when it has no stand).
     pub fn each_halo(&self, slot: u32, mut f: impl FnMut(u32)) {
         if let Some(stand) = self.stands.get(&slot) {
-            for &b in &stand.halo { f(b); }
+            for &b in stand.halo.bricks() { f(b); }
         }
     }
 
@@ -317,7 +349,7 @@ impl PlantRanges {
             page.bound -= n;
             dirty.insert(b);
         }
-        dirty.extend(&stand.halo);
+        dirty.extend(stand.halo.bricks());
         if !captured {
             stand.orphan_pages.clear();
             stand.orphan_halo.clear();
@@ -328,7 +360,7 @@ impl PlantRanges {
         stand.range.reserve(&mut self.cells, bound);
         if r.alive() {
             stand.footprint.clone_from(&stand.orphan_pages);
-            stand.halo.clone_from(&stand.orphan_halo);
+            let mut halo = stand.orphan_halo.clone();
             let leaving = r.bits & BIT_LEAVING != 0;
             let same_model = r.shape == r.prev_shape;
             if !leaving {
@@ -338,12 +370,13 @@ impl PlantRanges {
                         *layer = (*layer).max(previous);
                     }
                 }
-                lib.add_footprint(&r, r.shape, &fill, dims, wrap, &mut stand.footprint, &mut stand.halo);
+                lib.add_footprint(&r, r.shape, &fill, dims, wrap, &mut stand.footprint, &mut halo);
             }
             if leaving || (!same_model && !settled(&r)) {
-                lib.add_footprint(&r, r.prev_shape, &r.prev_fill, dims, wrap, &mut stand.footprint, &mut stand.halo);
+                lib.add_footprint(&r, r.prev_shape, &r.prev_fill, dims, wrap, &mut stand.footprint, &mut halo);
             }
-            dirty.extend(&stand.halo);
+            stand.halo = Halo::from_set(halo);
+            dirty.extend(stand.halo.bricks());
             for (&b,&n) in &stand.footprint {
                 let p = Arc::make_mut(self.pages.entry(b).or_default());
                 p.stands.insert(r.slot);
@@ -482,6 +515,29 @@ mod cow_tests {
         let mut pages = BTreeSet::new();
         r.touch(slot, &mut pages);
         pages
+    }
+
+    #[test]
+    fn halo_iteration_stays_sorted_when_a_stand_grows_and_shrinks_across_brick_seams() {
+        let lib = lib();
+        let mut ranges = PlantRanges::default();
+        let inside = stand(1, 4);
+        let corner = GpuInstance { anchor: pack_anchor(7, 7, 7), ..inside };
+        let visit = |ranges: &PlantRanges| {
+            let mut ids = Vec::new();
+            ranges.each_halo(1, |id| ids.push(id));
+            ids
+        };
+        put(&mut ranges, &lib, GpuInstance::default(), inside, 1);
+        assert_eq!(visit(&ranges), [0]);
+        // A corner touches two bricks on each axis. The grid is 8 by 4 by 8.
+        put(&mut ranges, &lib, inside, corner, 1);
+        let front = ranges.clone();
+        put(&mut ranges, &lib, corner, inside, 1);
+        assert_eq!(visit(&front), [0, 1, 8, 9, 32, 33, 40, 41]);
+        assert_eq!(visit(&ranges), [0]);
+        put(&mut ranges, &lib, inside, GpuInstance { slot: 1, ..Default::default() }, 0);
+        assert!(visit(&ranges).is_empty());
     }
 
     #[test]
