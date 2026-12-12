@@ -489,6 +489,80 @@ fn a_fungus_moves_with_its_neighbours_plants_its_neighbours_support_and_its_log(
     assert!(moved.iter().all(|&m| m > 0), "the fungus moved from a neighbour's clearing, a dig and a log: {moved:?}");
 }
 
+/// Mixed deletions, arrivals and rereads shift retained fine plants in both
+/// directions. The new list follows stand order, including births on
+/// each side of a non-fine plant.
+#[test]
+fn fine_list_follows_replaced_runs_and_keeps_the_rest_in_stand_order() {
+    let world = level(24, 8);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut flora = Flora::new(FloraConfig { voxel_m: 0.25, ..FloraConfig::default() });
+    let fine = Species::Umbrellafrond;
+    let plain = Species::Bloomcrown;
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![fine.name().into()];
+    let lib = models(&world);
+    let mut sparse = Encoder::new(&cfg, lib.clone()).unwrap();
+    let mut full = Encoder::new(&cfg, lib).unwrap();
+    for (x, species) in [(1, fine), (2, fine), (3, plain), (4, fine), (5, fine), (6, plain), (7, fine), (8, fine), (9, fine)] {
+        let wood = flora.config().species(species).wood_max * 0.8;
+        assert!(flora.apply(&world, Command::Seed { x, z: 3, species, wood }));
+    }
+    let all = flora.view();
+    let s = all.stands;
+    let old = [s[0], s[1], s[2], s[3], s[5], s[7], s[8]];
+    let new = [s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8]];
+    let first = FloraView { stands: &old, ..all };
+    sparse.encode_since(&world.view(), first, fauna.view(), 0., None);
+    full.encode_since(&world.view(), first, fauna.view(), 0., None);
+    assert_eq!(sparse.fine_bloomcrowns(), [s[0].id, s[1].id, s[3].id, s[7].id, s[8].id]);
+    let edit = Splices::removing(7, &[0])
+        .then(&Splices::inserting(8, &[3, 5]))
+        .then(&Splices::rereading(8, [1..3, 7..8]));
+    let c = StandChanges {
+        splices: Some(edit), old_len: 7, new_len: 8, stands: vec![1, 2, 3, 5, 7],
+        removed: vec![s[0].id], inserted: vec![s[4].id, s[6].id], ..Default::default()
+    };
+    let next = FloraView { stands: &new, ..all };
+    let packet = sparse.encode_since(&world.view(), next, fauna.view(), 0.05, Some(&c));
+    assert!(packet.sparse);
+    same(&packet, &full.encode_since(&world.view(), next, fauna.view(), 0.05, None), "mixed runs");
+    assert_eq!(sparse.fine_bloomcrowns(), [s[1].id, s[3].id, s[4].id, s[6].id, s[7].id, s[8].id]);
+    assert_eq!(sparse.published_plants(), full.published_plants());
+}
+
+/// On a spread step every patch of dead wood may change. Only glowcaps
+/// read those patches, including ones that shifted index in this same step.
+#[test]
+fn a_whole_ground_change_finds_each_glowcap_once_after_a_shift() {
+    let world = level(24, 8);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut flora = Flora::new(FloraConfig { voxel_m: 0.25, ..FloraConfig::default() });
+    for (x, species) in [(1, Species::Umbrellafrond), (7, Species::Glowcap), (8, Species::Glowcap), (16, Species::Bloomcrown)] {
+        let wood = flora.config().species(species).wood_max * 0.6;
+        assert!(flora.apply(&world, Command::Seed { x, z: 3, species, wood }));
+    }
+    let (mut sparse, mut full) = pair(&world, false);
+    for encoder in [&mut sparse, &mut full] {
+        encoder.encode_since(&world.view(), flora.view(), fauna.view(), 0., None);
+    }
+    let removed = flora.view().stands[0].id;
+    assert!(flora.apply(&world, Command::Clear { x: 1, z: 3 }));
+    let site = Site { x: 8, y: 2, z: 3 };
+    assert!(flora.deposit(site, Deposit { kind: DepositKind::DeadWood, organic: 5., mineral: 0., energy: 0. }));
+    let c = StandChanges {
+        old_len: 4, new_len: 3, splices: Some(Splices::removing(4, &[0])),
+        removed: vec![removed], ground_all: true, ..Default::default()
+    };
+    let packet = sparse.encode_since(&world.view(), flora.view(), fauna.view(), 0.05, Some(&c));
+    assert!(packet.sparse);
+    assert_eq!(packet.visits.dependants, 2);
+    let cap = flora.view().fungus_at(site).unwrap().id;
+    let r = sent(&sparse, &packet, cap).expect("the fungus perches on the new log");
+    assert_eq!((r.anchor >> 12) & 1023, site.y + 2);
+    same(&packet, &full.encode_since(&world.view(), flora.view(), fauna.view(), 0.05, None), "shift and log");
+}
+
 /// **Fades end by the queue**: a stand's change settles once its window has passed, and a gone
 /// stand's slot is removed after its fade, on versions whose descriptions name nothing (the
 /// world standing still). Each post equals the full walk's; the settled record and the removal
