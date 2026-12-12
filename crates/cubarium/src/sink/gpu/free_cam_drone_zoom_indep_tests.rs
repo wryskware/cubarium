@@ -38,10 +38,12 @@ fn assert_near(got: f32, want: f32, tol: f32, what: &str) {
     assert!((got - want).abs() <= tol, "{what}: got {got}, want {want}");
 }
 
-/// An orbit camera 300 voxels from its ground focus `[200, 0, 200]` (far past DRONE_REACH),
+/// An orbit camera 300 voxels from its ground focus `[200, 100, 200]` (far past DRONE_REACH;
+/// the ground 100 over the world's floor, as terrain is, so short flights leave the restored
+/// focus over the floor and the floor's cap, `at_floor`, does not come in),
 /// turned 30 and tilted 35 degrees.
 fn orbit_at(zoom: f32) -> FreeRig {
-    let mut r = FreeRig::new(CoreCamera::perspective([200.0, 0.0, 200.0], 30.0, 35.0, FOV_Y_DEG, zoom));
+    let mut r = FreeRig::new(CoreCamera::perspective([200.0, 100.0, 200.0], 30.0, 35.0, FOV_Y_DEG, zoom));
     r.ease_s = 0.1;
     r
 }
@@ -216,11 +218,11 @@ fn a_focus_nearer_than_the_reach_is_flown_and_given_back_at_its_own_zoom() {
 
 #[test]
 fn the_clearance_s_lift_carries_across_both_switches() {
-    // Flat ground at 170 under an eye at about 172: CAM-COLLIDE lifts the drawn eye to keep
+    // Flat ground at 270 under an eye at about 272: CAM-COLLIDE lifts the drawn eye to keep
     // its clearance, as an offset on the eased camera. The switch must not drop that offset
     // (the drawn eye would sink by it on the next frame: the picture moves).
     const CLEAR: Collide = Collide::Clear { clearance: clear::EYE_CLEARANCE };
-    let ground = |_: i32, _: i32| Some(170.0);
+    let ground = |_: i32, _: i32| Some(270.0);
     let mut r = orbit_at(300.0);
     for _ in 0..240 {
         r.advance_over(DT, WIDTH, CLEAR, ground);

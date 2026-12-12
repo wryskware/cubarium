@@ -374,6 +374,22 @@ fn at_zoom(mut cam: CoreCamera, zoom: f32) -> CoreCamera {
     cam
 }
 
+/// DRONE-ZOOM: `cam` with its eye and look kept and, looking down, its focus no further than
+/// where the look meets the world's floor (y = 0): the zoom given back on leaving the drone
+/// view, flown low and looking steeply down, would otherwise put the orbit's focus far under
+/// the world, and a torus's zoom limit then pulls the eye down to it.
+fn at_floor(cam: CoreCamera) -> CoreCamera {
+    use cubarium_gpu::wgpu_backend::render_core::camera::ZOOM_MIN;
+    let (eye, f) = (cam.eye(), cam.basis().0);
+    if f[1] < 0.0 && eye[1] > 0.0 {
+        let reach = (eye[1] / -f[1]).max(ZOOM_MIN);
+        if cam.zoom > reach {
+            return at_zoom(cam, reach);
+        }
+    }
+    cam
+}
+
 /// CAM: a pan drag's hold. `at`: the world point pressed on, kept under the cursor (on the
 /// asked focus's lap); `None` when the press found no point (its ray never comes down to the
 /// focus's level), and the drag moves the picture by the cursor's moves at the focus instead.
@@ -447,7 +463,7 @@ impl FreeRig {
             }
         } else if let Some((asked, drawn)) = self.drone_from.take() {
             self.target = at_zoom(self.target, asked);
-            self.current = at_zoom(self.current, drawn);
+            self.current = at_floor(at_zoom(self.current, drawn));
         }
         // CAM-COLLIDE: the clearance's offset still applies to the camera it was drawn on.
         if self.drawn == Some(was) {
@@ -461,6 +477,7 @@ impl FreeRig {
                 self.target.orbit_about_within(eye, 0.0, 0.0, lowest);
                 self.pivot = Some(Pivot { at: eye, held: false, world: eye });
             }
+            self.target = at_floor(self.target);
         }
         true
     }
