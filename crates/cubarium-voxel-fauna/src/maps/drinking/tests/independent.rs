@@ -181,6 +181,32 @@ fn a_nearer_pond_loses_until_the_shorter_walk_dries_up() {
 }
 
 #[test]
+fn replacing_route_clearance_closes_the_only_gap_to_the_pond() {
+    // A ridge circles the ring with a single one-cell opening.
+    let mut w = world(Topology::Ring, |x, z| if z == 7 && x != 9 { 4 } else { 1 });
+    let start = at(9, 1, 4);
+    let pond = [9, 2, 11];
+    water(&mut w, pond, SHALLOW);
+    let mut c = config();
+    let mut f = Fauna::new(c.clone());
+    introduce(&mut f, &w, GRAZER, start);
+    warm(&mut f, &w, &[GRAZER]);
+    assert_eq!(f.drinking_field(GRAZER).unwrap().distance(start), Some(6));
+
+    // Only the walking clearance changes. Mouth reach, terrain and water stay fixed.
+    c.route_clearance_m = V;
+    let mut fresh = Fauna::new(c.clone());
+    introduce(&mut fresh, &w, GRAZER, start);
+    f.replace_config(c).unwrap();
+    for (label, fauna) in [("fresh", &mut fresh), ("replaced", &mut f)] {
+        warm(fauna, &w, &[GRAZER]);
+        let field = fauna.drinking_field(GRAZER).unwrap();
+        assert_eq!(field.route(at(9, 1, 10)), Some(DrinkRoute::Drink { cell: pond }));
+        assert_eq!(field.route(start), None, "{label}");
+    }
+}
+
+#[test]
 fn flooding_the_only_path_masks_it_for_one_lineage_and_keeps_the_deep_bank() {
     const DRY: Founder = Founder::Loftstrider;
     let mut w = world(Topology::Ring, |x, z| if (4..=12).contains(&x) && z == 5 { 3 } else { 0 });
