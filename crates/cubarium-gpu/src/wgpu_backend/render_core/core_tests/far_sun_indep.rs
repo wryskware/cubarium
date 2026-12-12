@@ -195,6 +195,114 @@ mod traced {
         }
     }
 
+    /// A fine plant and an animal, both on x=21.5. The wall at x=24 intercepts
+    /// both rays below y=10, even with the lift off the plant's cap. Check the
+    /// visible surfaces too, so a missing receiver cannot pass as a shadow.
+    #[test]
+    fn hybrid_and_hardware_receivers_follow_the_current_wall_and_depth() {
+        use crate::figures::{CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
+        use crate::wgpu_backend::render_core::FigureSun;
+
+        let Some(mut rig) = traced_rig() else { return };
+        let mut open = Scene::empty();
+        for x in 19..24 {
+            for z in 9..16 { open.solid(x, 1, z, 3); }
+        }
+        let mut wall = walled();
+        for scene in [&mut open, &mut wall] {
+            for x in 16..19 {
+                for z in 9..16 { scene.solid(x, 20 - x, z, 2); }
+            }
+        }
+        // Grow from one occupied chunk to both layers across the map. These
+        // distant rocks force a replacement, clear of the two rays and camera.
+        for x in [1, 17, 38] {
+            for z in [1, 22] { wall.solid(x, 17, z, 2); }
+        }
+        let animal = [21.5, G, 14.5];
+        assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_NONE, false, 63, 0)]));
+        let a = FigureTile {
+            first: 0, count: 1, pos: animal, palette: 0, pose: [0.; 4], bones: None,
+            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], centre: [0., 0.5, 0.], radius: 1.,
+        };
+        rig.r.set_figures(FigureFrame {
+            figures: vec![FigureInstance { id: 7, a, b: None, weight_b: 0., alpha: 1., highlight: 0. }],
+            palette: vec![PaletteEntry { base: [0.8; 3], emit: None }],
+            ..Default::default()
+        });
+        rig.load(&open);
+        let hybrid = CoreLook {
+            sun: SunPath::Raster { terrain_ray: true, coarse: false, small: true, draw_only: false },
+            fine_sun: FineSun::March, figure_sun: FigureSun::PerCube, water: false, haze: false,
+            ..CoreLook::four_samples()
+        };
+        let hardware = CoreLook { sun: SunPath::HardwareTerrain, fine_sun: FineSun::Hardware, ..hybrid };
+        let mut core = rig.core();
+        let pipes = RtxPipelines::build_for(&rig.gpu, core.mesh_pipelines(), &[hybrid.hardware_sun_mode().unwrap()]).unwrap();
+        core.set_hardware_sun(&rig.gpu, pipes).unwrap();
+        core.set_hardware_sun_first_build(0);
+        core.set_counting(&rig.gpu, true);
+        core.sync_meshes(&rig.gpu, &rig.r, &open.cells).unwrap();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![box2()], ..Default::default() })).unwrap();
+        let place = FinePlace::Plant { root: [20., G, 9.], quarter: 0, plant: None, exponent: 1., top: 2. };
+        core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place }], now(), Some(0));
+
+        let draw = |rig: &Rig, core: &mut RenderCore, look: CoreLook, size, label: &str| {
+            let v = CoreCamera::orthographic([21.5, G, 12.5], 0., PITCH_MAX, 8.).view(size);
+            assert_eq!(core.ready_look(look).sun, look.sun, "{label}: shadow fallback");
+            let (rgba, _) = core.render(&rig.gpu, &rig.r, &v, look, size).unwrap();
+            let shot = Shot { rgba, surface: core.read_surface(&rig.gpu).unwrap() };
+            assert_eq!(core.hardware_sun_drawn(), look.sun.hardware(), "{label}: trace");
+            rig.no_errors();
+            [([21.5, 4., 10.5], u32::MAX), (add(animal, [0., 1., 0.]), 0)].map(|(top, id)| {
+                let [x, y, _] = v.project(top, size).unwrap();
+                let p = y as usize * size.0 as usize + x as usize;
+                let key = shot.surface[p];
+                assert_eq!((kind(key), key[0]), (3, id), "{label}: receiver at {top:?}");
+                lum(&shot, p)
+            })
+        };
+        let lit = draw(&rig, &mut core, hybrid, PIC, "open");
+        let reused = draw(&rig, &mut core, hybrid, PIC, "unchanged");
+        rig.load(&wall);
+        core.rebuild_bricks(&rig.gpu).unwrap();
+        core.sync_meshes(&rig.gpu, &rig.r, &wall.cells).unwrap();
+        let build = core.hardware_sun_sync(&rig.gpu).unwrap().unwrap();
+        assert!(build.tlas_recreated, "fixture must replace the terrain structure: {build:?}");
+        let edited = draw(&rig, &mut core, hybrid, PIC, "first after replacement");
+        core.reset_hardware_sun();
+        let dark = draw(&rig, &mut core, hybrid, PIC, "fresh shadow");
+        // Classify each cap by its own lit/shaded midpoint. Require more than
+        // quantisation noise (a few RGB codes) between the two references.
+        let check = |label: &str, got: [i32; 2], shaded: bool| {
+            for i in 0..2 {
+                let delta = lit[i] - dark[i];
+                let want = if shaded { dark[i] } else { lit[i] };
+                assert!(delta > 9 && 2 * (got[i] - want).abs() < delta,
+                    "{label}: [plant, animal] {got:?}, open {lit:?}, shadow {dark:?}");
+            }
+        };
+        check("unchanged", reused, false);
+        check("first after replacement", edited, true);
+        // Eight pixels per voxel. The widened frame moves both caps right
+        // 28 pixels, onto x=25 in the old depth image, inside the wall.
+        let wide = (152, 64);
+        let both = CoreLook { fine_sun: FineSun::Hardware, ..hybrid };
+        check("resized hybrid", draw(&rig, &mut core, both, wide, "resized hybrid"), true);
+        assert_eq!(core.work_counts(&rig.gpu).unwrap().figure_cube_suns, 0, "hybrid takes precedence");
+        check("hardware", draw(&rig, &mut core, hardware, wide, "hardware"), true);
+        assert_eq!(core.work_counts(&rig.gpu).unwrap().figure_cube_suns, 1, "one body cube");
+        let counted = CoreLook { figure_sun: FigureSun::March, ..hardware };
+        check("counted", draw(&rig, &mut core, counted, wide, "counted"), true);
+        assert!(core.work_counts(&rig.gpu).unwrap().figure_suns > 0, "body fragments query the sun");
+        let march = CoreLook { sun: SunPath::March, ..counted };
+        check("march", draw(&rig, &mut core, march, wide, "march"), true);
+        rig.load(&open);
+        core.rebuild_bricks(&rig.gpu).unwrap();
+        core.sync_meshes(&rig.gpu, &rig.r, &open.cells).unwrap();
+        check("wall gone", draw(&rig, &mut core, both, wide, "wall gone"), false);
+    }
+
     /// **On a hardware-capable core, `hardware` with a sun that is not traced draws the march
     /// picture** (the cached sun and the march on the mesh primary, a hardware sun asked of
     /// the ray primary, which does not trace).
