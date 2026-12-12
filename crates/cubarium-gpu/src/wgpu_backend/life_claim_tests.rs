@@ -252,13 +252,13 @@ fn overlapping_emitting_stands_light_the_glow_once_a_voxel() {
 fn an_emitting_cell_inside_solid_terrain_lights_nothing() {
     let Some(gpu) = open() else { return };
     let (w, h, d) = DIMS;
-    let mut words = vec![0u32; (w * h * d) as usize];
+    let mut codes = vec![0u8; (w * h * d).next_multiple_of(4) as usize];
     for z in 0..d {
         for x in 0..w {
-            words[((z * h + 4) * w + x) as usize] = 1;
+            codes[((z * h + 4) * w + x) as usize] = 1;
         }
     }
-    let lane = filled(&gpu, "glow lane", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE).unwrap();
+    let lane = filled(&gpu, "glow lane", &codes, wgpu::BufferUsages::STORAGE).unwrap();
     let mut solid = [0u32; 8];
     solid[0] = 1 << 1;
     let (mut feed, bush, _) = setup(&gpu);

@@ -3,14 +3,14 @@
 //!
 //! The presenter's world lives in two storage buffers. Cell ids are in texture order
 //! `(z·h + y)·w + x`:
-//! - the **terrain lane**: `material | water << 8 | pore << 16` ([`terrain_word`]), the sim's
-//!   `Material` code and the water and pore bytes;
+//! - the **terrain lane**: material, water and pore bytes in three consecutive planes.
+//!   Each plane starts at a word boundary. Tools exchange all three as [`terrain_word`].
 //! - the **mark lane**: a directory and 4³ pages of mark words (§2.6, §5.1), 0 where absent.
 //!
 //! The encoder's change lists ([`LaneLists`], [`MarkList`]) are [`WorldFeed::stage`]d on the
 //! CPU, then [`WorldFeed::record_apply`] writes them through the frame's [`Upload`] (its ring
 //! slot, or one-shot buffers past it) and scatters them (`shaders/feed_scatter.wgsl`): a lane
-//! record writes its byte of the cell's terrain word and leaves the other lanes, a mark
+//! record writes one byte and leaves the neighbouring cells alone, a mark
 //! record stores the whole word, and each record ORs its brick's dirty bit. Loads and
 //! resyncs write whole slices instead ([`WorldFeed::upload_whole`]).
 //!
@@ -198,7 +198,9 @@ impl WorldFeed {
         ensure!(cells > 0 && cells <= u64::from(u32::MAX), "a world of {cells} cells");
         ensure!(materials.len() <= 256, "{} material codes; a code is a byte", materials.len());
         let limits = gpu.device.limits();
-        let lane = cells * 4;
+        // Keep the three planes equally sized, even for a one-cell world
+        // (storage buffers here have a 16-byte minimum). Shaders use length / 3.
+        let lane = cells.next_multiple_of(4).max(8) * 3;
         ensure!(
             lane <= limits.max_storage_buffer_binding_size && lane <= limits.max_buffer_size,
             "a {lane} B lane is over this device's limits"
@@ -311,7 +313,8 @@ impl WorldFeed {
     pub fn materials(&self) -> &[FeedMaterial] {
         &self.materials
     }
-    /// The terrain lane (compose, sky bake, glow and roof read it).
+    /// Material, water and pore planes in that order, four cells per u32, low byte
+    /// first. Each occupies one third of the buffer. Only compose needs all three.
     pub fn terrain(&self) -> &wgpu::Buffer {
         &self.terrain
     }
@@ -560,6 +563,39 @@ impl WorldFeed {
         self.dispatch(encoder, upload, &self.mark_bricks, &params, words)
     }
 
+    /// The sim already sends one byte per cell in texture order. Copy whole
+    /// words directly. At a partial word only replace the bytes in this slice.
+    fn upload_lane(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        upload: &mut Upload<'_>,
+        lane: Lane,
+        first: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let plane = lane.shift() / 8;
+        let head = (first.wrapping_neg() & 3) as usize;
+        let (prefix, rest) = bytes.split_at(head.min(bytes.len()));
+        let (body, suffix) = rest.split_at(rest.len() / 4 * 4);
+        let start = first + prefix.len() as u32;
+        let offset = u64::from(plane) * (self.terrain.size() / 3) + u64::from(start);
+        upload.bytes(encoder, &self.terrain, offset, body)?;
+        for (cell, edge) in [(first, prefix), (start + body.len() as u32, suffix)] {
+            if edge.is_empty() {
+                continue;
+            }
+            let mut packed = [0; 4];
+            packed[..edge.len()].copy_from_slice(edge);
+            let mut params = self.base_params();
+            params[5] = edge.len() as u32;
+            params[9] = cell;
+            params[10] = plane;
+            params[11] = u32::from_le_bytes(packed);
+            self.dispatch(encoder, upload, &self.whole_byte, &params, edge.len() as u32)?;
+        }
+        Ok(())
+    }
+
     /// **Whole slices** (§4.6: a load, an install, a list past [`LIST_CAP`]): each written into
     /// its lane in order through `upload`, and the bricks it covers marked dirty. A load sends
     /// both lanes in slices over several frames (32 MiB a frame) and withholds the frames until
@@ -580,7 +616,18 @@ impl WorldFeed {
             ensure!(u64::from(first) + count as u64 <= n, "a whole slice past the world's {n} cells");
             match *slice {
                 WholeSlice::Terrain { first, words } => {
-                    upload.bytes(encoder, &self.terrain, u64::from(first) * 4, bytemuck::cast_slice(words))?;
+                    // Tools can still send all three values together. Split
+                    // them in bounded batches, reusing the same scratch space.
+                    let mut bytes = Vec::new();
+                    let mut at = first;
+                    for chunk in words.chunks(64 * 1024) {
+                        for lane in [Lane::Material, Lane::Water, Lane::Pore] {
+                            bytes.clear();
+                            bytes.extend(chunk.iter().map(|w| (w >> lane.shift()) as u8));
+                            self.upload_lane(encoder, upload, lane, at, &bytes)?;
+                        }
+                        at += chunk.len() as u32;
+                    }
                     self.raise_top(first, words.len(), |k| words[k] & 0xff != 0);
                 }
                 WholeSlice::Marks { first, words } => {
@@ -597,15 +644,7 @@ impl WorldFeed {
                     if lane == Lane::Material {
                         self.raise_top(first, bytes.len(), |k| bytes[k] != 0);
                     }
-                    let mut packed = bytes.to_vec();
-                    packed.resize(bytes.len().next_multiple_of(4), 0);
-                    self.reserve_scatter(gpu, encoder, packed.len() as u64)?;
-                    upload.bytes(encoder, &self.list, 0, &packed)?;
-                    let mut params = self.base_params();
-                    params[5] = bytes.len() as u32;
-                    params[9] = first;
-                    params[10] = lane.shift();
-                    self.dispatch(encoder, upload, &self.whole_byte, &params, bytes.len() as u32)?;
+                    self.upload_lane(encoder, upload, lane, first, bytes)?;
                 }
             }
             let (material, water) = match *slice {
@@ -658,7 +697,12 @@ impl WorldFeed {
     /// The terrain lane, read back (tests and tools; it waits on the GPU).
     #[doc(hidden)]
     pub fn read_terrain(&self, gpu: &Gpu) -> Result<Vec<u32>> {
-        self.read_u32(gpu, &self.terrain, u64::from(self.cells()))
+        let words = self.read_u32(gpu, &self.terrain, self.terrain.size() / 4)?;
+        let bytes: &[u8] = bytemuck::cast_slice(&words);
+        let stride = bytes.len() / 3;
+        Ok((0..self.cells() as usize)
+            .map(|i| terrain_word(bytes[i], bytes[stride + i], bytes[2 * stride + i]))
+            .collect())
     }
 
     /// The mark lane, read back (tests and tools; it waits on the GPU).

@@ -1057,7 +1057,7 @@ fn edgeWinner(e: vec4<u32>) -> bool {
     }
     let w = outCells[e.z].x;
     let at = ((w >> 22u) * edgeMask.h + ((w >> 12u) & 1023u)) * edgeMask.w + (w & 4095u);
-    let code = edgeLane[at] & 0xFFu;
+    let code = (edgeLane[at >> 2u] >> ((at & 3u) * 8u)) & 0xFFu;
     return ((edgeMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) == 0u;
 }
 

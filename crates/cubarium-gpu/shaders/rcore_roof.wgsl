@@ -4,7 +4,7 @@
 // The roof texture holds, for each cell, the voxels up to the nearest solid cell above it in
 // its own column, clamped to 255, and 0 where the column above is open to the sky
 // (`roof_table`'s rule, crates/cubarium/src/sink/gpu/voxel.rs). A cell is solid where its
-// terrain word's `Material` code is not 0 (`Material::is_solid`).
+// `Material` byte is not 0 (`Material::is_solid`).
 //
 // One workgroup takes one column of 8³ bricks (`bx`, `bz`), an invocation one of its 8 × 8
 // cell columns. It takes and clears the column's bits in the third dirty set (the bricks a
@@ -64,7 +64,8 @@ fn roof_columns(
             gap = min(nearest - yy, 255u);
         }
         textureStore(roof, vec3(x, yy, z), vec4(gap, 0u, 0u, 0u));
-        if ((terrain[(z * P.h + yy) * P.w + x] & 0xFFu) != 0u) {
+        let at = (z * P.h + yy) * P.w + x;
+        if (((terrain[at >> 2u] >> ((at & 3u) * 8u)) & 0xFFu) != 0u) {
             nearest = yy;
         }
     }

@@ -16,7 +16,7 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
-// `world_feed::terrain_word`s, x fastest, then y, then z.
+// Material bytes, x fastest, then y, then z.
 @group(0) @binding(1) var<storage, read> terrain: array<u32>;
 @group(0) @binding(2) var<storage, read_write> counts: array<u32>;
 
@@ -33,7 +33,8 @@ fn glow_terrain(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     for (var z = o.z; z < e.z; z += 1u) {
         for (var y = o.y; y < e.y; y += 1u) {
             for (var x = o.x; x < e.x; x += 1u) {
-                let code = terrain[(z * P.h + y) * P.w + x] & 0xFFu;
+                let at = (z * P.h + y) * P.w + x;
+                let code = (terrain[at >> 2u] >> ((at & 3u) * 8u)) & 0xFFu;
                 total += 1u;
                 if (((P.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) == 0u) {
                     air += 1u;

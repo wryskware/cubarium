@@ -801,19 +801,19 @@ fn the_front_holds_while_the_back_writes_records_ranges_and_disc_lists_in_shared
 /// the crowns of the stands rooted at y 10 there.
 fn slab(gpu: &Gpu) -> wgpu::Buffer {
     let (w, h, d) = W;
-    let mut words = vec![0u32; (w * h * d) as usize];
+    let mut codes = vec![0u8; (w * h * d).next_multiple_of(4) as usize];
     for z in 0..d {
         for x in 8..=15 {
-            words[((z * h + 12) * w + x) as usize] = 1;
+            codes[((z * h + 12) * w + x) as usize] = 1;
         }
     }
     let b = gpu.buffer(&wgpu::BufferDescriptor {
         label: Some("independent slab lane"),
-        size: (words.len() * 4) as u64,
+        size: codes.len() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    gpu.queue.write_buffer(&b, 0, bytemuck::cast_slice(&words));
+    gpu.queue.write_buffer(&b, 0, &codes);
     b
 }
 
