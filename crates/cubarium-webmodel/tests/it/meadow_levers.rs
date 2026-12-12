@@ -230,23 +230,36 @@ fn a_dry_spell_starves_woody_juveniles_and_cures_the_turf() {
     let dm = DayModel::of(&p.world, fc.upkeep_q10);
     let (tsc, lsc) = (fc.species(TURF), fc.species(LB));
     assert!(lsc.cure_after_s <= 0.0 && tsc.cure_after_s > 0.0, "fixture: woody does not cure, turf does");
-    let len = (3.0 * tsc.cure_after_s).max(3600.0);
+    // Make the spell long enough for the woody cohort as well as the turf.
+    // Without income, upkeep first spends the reserve. Then each unit of
+    // unpaid upkeep per wood removes a fraction of the remaining wood.
+    let start = minute_at(&dm, 1.0);
+    let young = juveniles(&fc, 30.0, 1.5 * lsc.alive_min, start * 60.0);
+    let cost = young.st.reserve / young.st.wood + (young.st.wood / lsc.alive_min).ln() / lsc.dieback;
+    let dt = frozen(Meadow::default()).dt;
+    let period = 10.0 * dm.day_s();
+    let mut upkeep = 0.0;
+    let steps = (1..=(period / dt) as usize).find(|&step| {
+        let clock = dm.at(young.opened_s + (step - 1) as f64 * dt, dt);
+        upkeep += lsc.maintenance * clock.upkeep * clock.night * dt;
+        upkeep > cost && step as f64 * dt > tsc.cure_after_s
+    }).expect("fixture: a dry spell can exhaust the juveniles and cure the turf within one period");
+    let len = steps as f64 * dt;
     assert!(tsc.cure_max_s <= 0.0 || len < tsc.cure_max_s, "fixture: the spell is shorter than the cure limit (0: none)");
     let run = |water: f64| {
         let f = faces(&fc, 0, 300, 0.95, 1.0, &[(TURF, 1.0, 200), (LB, 1.0, 10)]);
-        let mw = Meadow { dry_every_s: 10.0 * dm.day_s(), dry_len_s: len, dry_water: water, ..Meadow::default() };
-        let mut m = build(&fc, &p, &f, local_kernels(1), minute_at(&dm, 1.0), frozen(mw), 0.8);
-        let t = m.t_s;
-        m.z[0].cohorts[LB.index()].push(juveniles(&fc, 30.0, 1.5 * lsc.alive_min, t));
+        let mw = Meadow { dry_every_s: period, dry_len_s: len, dry_water: water, ..Meadow::default() };
+        let mut m = build(&fc, &p, &f, local_kernels(1), start, frozen(mw), 0.8);
+        m.z[0].cohorts[LB.index()].push(young);
         assert_eq!(m.dry_zone(0), water < 1.0, "the spell starts with the run");
-        for _ in 0..(len / 10.0) as usize {
+        for _ in 0..steps {
             m.step();
         }
         let cured = m.z[0].cohorts[TURF.index()].iter().filter(|c| c.st.cured).map(|c| c.n).sum::<f64>();
         (m.c.starved[LB.index()], cured, m.c.starved[TURF.index()] + m.c.drought[TURF.index()])
     };
     let (lb_dead, cured, turf_dead) = run(0.0);
-    assert!(lb_dead > 0.0, "the woody juveniles starved");
+    assert!(lb_dead >= young.n, "the woody juveniles starved ({lb_dead})");
     assert!(cured > 0.0 && turf_dead == 0.0, "the turf cured ({cured}) and none died ({turf_dead})");
     let (lb_wet, _, _) = run(1.0);
     assert_eq!(lb_wet, 0.0, "without the spell no juvenile starved");

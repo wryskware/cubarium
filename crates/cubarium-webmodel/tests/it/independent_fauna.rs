@@ -637,14 +637,19 @@ fn model_laying(cfg: &FaunaConfig, start: Body, feed: f64, ticks: u64) -> Laying
     fits.of_mut(f).motor_effort = 0.0;
     fits.of_mut(f).response[Food::Litter.index()] = Some(Response::holling(feed, 0.0));
     let mut m = model(cfg, fits, DT, &[f]);
+    // Match the controller's meals. The sim takes a whole decision period's
+    // bite at once, while digestion, upkeep and brood growth run every tick.
+    let manifest = cfg.manifest(f);
+    let cadence = manifest.cadence_ticks();
+    m.config.founders[f.index()].gut.bite_per_body_s *= manifest.controller_period_s / DT;
     let mut c = Cohort::new(1.0, start.body, start.reserve);
     c.b = start;
     c.matured = start.body >= cfg.founder(f).core.birth_body;
     m.add(f, c);
     let mut s = Supply::default();
-    s.litter = 1e9;
     let mut out = Laying { tick: None, eggs: 0, brood: Vec::new(), reserve: Vec::new() };
     for t in 1..=ticks {
+        s.litter = if t % cadence == 0 { 1e9 } else { 0.0 };
         m.step(&s);
         if SAMPLES.contains(&t) {
             let c = m.pops[f.index()].iter().find(|c| c.native == false).expect("the parent");
