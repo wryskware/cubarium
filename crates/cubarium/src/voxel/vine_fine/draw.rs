@@ -72,7 +72,7 @@ pub struct Counts {
     /// and admission, uploads included) and setting them on the core (draws, rows, table).
     pub select_ms: f32,
     pub set_ms: f32,
-    /// PIC-VINES: of the choice, the scan (bricks tested, levels moved, sorted), ms.
+    /// PIC-VINES: of the choice, the scan (bricks tested and levels moved, before sorting), ms.
     pub scan_ms: f32,
     /// All visible copies, and the subset asking for detail (including cut copies).
     pub active: u32,
@@ -305,7 +305,7 @@ struct Aim {
 
 /// A frame's inputs, for testing boxes.
 struct Ctx<'a> {
-    source: &'a Source,
+    source: &'a Arc<Source>,
     view: &'a CoreView,
     pose: Option<Pose>,
     size: (u32, u32),
@@ -313,6 +313,18 @@ struct Ctx<'a> {
     now: f64,
     top: i32,
     dims: [f32; 3],
+}
+
+/// CPU work up to the first admission. Finish this on the same presenter, or forget
+/// the presenter and core together: the watch has advanced but no draws have changed yet.
+pub(crate) struct Scanned<'a> {
+    ctx: Ctx<'a>,
+    previous: Counts,
+    pass: Pass,
+    out: Picked,
+    full: bool,
+    binding: bool,
+    visible: Vec<Visible>,
 }
 
 impl Ctx<'_> {
@@ -532,16 +544,30 @@ impl Presenter {
         look: LodLook,
         now: f64,
         limits: Option<(u32, u32)>,
-        mut upload: impl FnMut(&Faces, usize) -> (bool, usize),
+        upload: impl FnMut(&Faces, usize) -> (bool, usize),
     ) -> Picked {
-        let mut out = Picked::default();
-        let (Some(source), Some((qcap, bcap))) = (source, limits) else {
+        let (Some(source), Some(limits)) = (source, limits) else {
+            let mut out = Picked::default();
             if self.world_id.is_some() {
                 self.drop_all(&mut out);
                 *self = Self { threads: self.threads, ..Default::default() };
             }
             return out;
         };
+        let scanned = self.scan(source, view, size, look, now, limits);
+        self.finish(scanned, upload)
+    }
+
+    pub(crate) fn scan<'a>(
+        &mut self,
+        source: &'a Arc<Source>,
+        view: &'a CoreView,
+        size: (u32, u32),
+        look: LodLook,
+        now: f64,
+        (qcap, bcap): (u32, u32),
+    ) -> Scanned<'a> {
+        let mut out = Picked::default();
         if self.world_id.as_ref().is_some_and(|id| !Arc::ptr_eq(id, &source.world_id)) {
             self.drop_all(&mut out);
             *self = Self { threads: self.threads, ..Default::default() };
@@ -597,7 +623,7 @@ impl Presenter {
             dims: [c.width, c.height, c.depth].map(|v| v as f32),
         };
         let window = self.threads.max(1) * JOBS_PER_WORKER;
-        let mut pass = Pass {
+        let pass = Pass {
             quads: 0,
             bytes: 0,
             qcap: u64::from(qcap),
@@ -662,25 +688,44 @@ impl Presenter {
             }
         }
         self.sides_seen = Some(pass.sides);
-        let scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
+        self.counts.scan_ms = scan_at.elapsed().as_secs_f32() * 1e3;
         // A move can swap priorities even when no level changed. A still picture with
         // nothing in progress can keep its picks even under a binding cap.
         let binding = self.totals.demoted > 0 && (step.is_some_and(|s| s != (0., 0.))
             || !self.dirty.is_empty() || !self.gone.is_empty());
-        if !full && !binding {
-            let mut visible: Vec<_> = self.dirty.iter().filter_map(|&id| {
+        let visible = self.ranked(&ctx, full || binding);
+        Scanned { ctx, previous, pass, out, full, binding, visible }
+    }
+
+    fn ranked(&self, ctx: &Ctx, all: bool) -> Vec<Visible> {
+        let mut visible: Vec<_> = if all {
+            self.detail.iter().filter_map(|&id| self.visible_of(ctx, &self.nodes[id as usize])).collect()
+        } else {
+            self.dirty.iter().filter_map(|&id| {
                 let n = &self.nodes[id as usize];
                 if n.queued != self.stamp || !n.visible { return None; }
-                self.visible_of(&ctx, n)
-            }).collect();
-            by_priority(&mut visible);
-            self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
-        }
-        if full || binding || pass.demoted {
-            let mut visible: Vec<_> = self.detail.iter()
-                .filter_map(|&id| self.visible_of(&ctx, &self.nodes[id as usize])).collect();
-            by_priority(&mut visible);
+                self.visible_of(ctx, n)
+            }).collect()
+        };
+        by_priority(&mut visible);
+        visible
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        scanned: Scanned<'_>,
+        mut upload: impl FnMut(&Faces, usize) -> (bool, usize),
+    ) -> Picked {
+        let Scanned { ctx, previous, mut pass, mut out, full, binding, visible } = scanned;
+        let source = ctx.source;
+        if full || binding {
             self.admit_all(source, visible, !full, &mut pass, &mut upload, &mut out);
+        } else {
+            self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
+            if pass.demoted {
+                let visible = self.ranked(&ctx, true);
+                self.admit_all(source, visible, true, &mut pass, &mut upload, &mut out);
+            }
         }
         if self.worker.is_none() && !pass.requests.is_empty() {
             self.worker = Worker::new(self.threads.max(1)).ok();
@@ -696,7 +741,6 @@ impl Presenter {
         self.counts.active = self.book.len() as u32;
         self.counts.detail = self.detail.len() as u32;
         self.counts.copies_by_level[WORLD as usize] += self.counts.active - self.counts.detail;
-        self.counts.scan_ms = scan_ms;
         self.counts.peak_upload_bytes = previous.peak_upload_bytes.max(self.counts.upload_bytes);
         self.counts.peak_upload_writes = previous.peak_upload_writes.max(self.counts.upload_writes);
         self.counts.peak_total_writes = previous.peak_total_writes;
@@ -708,7 +752,8 @@ impl Presenter {
             first_ready
         };
         if !self.pending() && !self.moving && !pass.reset {
-            self.settled = Some(Settled { source: source.clone(), view: *view, size, look, limits: (qcap, bcap) });
+            self.settled = Some(Settled { source: source.clone(), view: *ctx.view, size: ctx.size,
+                look: ctx.look, limits: (pass.qcap as u32, pass.bcap as u32) });
         }
         out
     }
@@ -2078,6 +2123,33 @@ mod tests {
         let (tested, everything, fades, moves) = walk(0.1, 0.03);
         assert!(fades > 0 && moves > 5, "the slow walk changes levels ({fades}) and copies ({moves})");
         assert!(tested * 5 < everything, "tested {tested} bricks of {everything}");
+    }
+
+    /// A model failure between scan and upload drops the pending changes. After the
+    /// core and presenter forget together, even an unchanged eye needs a full new set.
+    #[test]
+    fn an_abandoned_scan_rebuilds_the_draws_after_forgetting() {
+        let (source, meshes) = field(6);
+        let size = (320, 180);
+        let view = camera(30., 0., size);
+        let look = LodLook { target_px: 0.1, ..Default::default() };
+        let limits = (1 << 20, 1 << 30);
+        let mut p = Presenter::default();
+        stock(&mut p, &meshes);
+        p.frame(Some(&source), &view, size, look, 0., Some(limits), |_, _| (true, 0));
+        let expected = picture(&p);
+        assert!(!expected.is_empty());
+        let moved = camera(60., 0., size);
+        drop(p.scan(&source, &moved, size, look, 1., limits));
+        p.forget_device();
+        assert!(p.pending() && !p.keep(Some(&source), &view, size, look, Some(limits)));
+        stock(&mut p, &meshes);
+        let scanned = p.scan(&source, &view, size, look, 2., limits);
+        assert!(p.drawn_now().is_empty());
+        let out = p.finish(scanned, |_, _| (true, 0));
+        assert_eq!(out.changes.len(), expected.len());
+        assert!(out.released.is_empty());
+        assert_eq!(picture(&p), expected);
     }
 
     /// VINE-PICK: a still camera over the same world version tests and admits nothing and
