@@ -364,7 +364,7 @@ pub(super) fn clumps(
 /// bigger"): two spurs at twice the size round a point of the face, both in its phase, each
 /// with its own shape. The sim hangs a bunch only on its bunch faces, so this is drawn only
 /// where it holds one ([`accent`] draws nothing bare or spent).
-pub(super) fn bunch(w: &Wall<'_>, input: Input, surface: &Layer, solid: &impl Fn(Cell) -> bool, out: &mut Layer) {
+pub(super) fn bunch(w: &Wall<'_>, input: Input, surface: &impl Fn(Cell) -> bool, solid: &impl Fn(Cell) -> bool, out: &mut Layer) {
     let s = seed(input);
     let h = hash(&[s, 91]);
     let centre = [(h % 8) as i32, ((h >> 12) % 8) as i32];
@@ -382,7 +382,7 @@ pub(super) fn accent(
     input: Input,
     [i, j]: UV,
     scale: i32,
-    surface: &Layer,
+    surface: &impl Fn(Cell) -> bool,
     solid: &impl Fn(Cell) -> bool,
     out: &mut Layer,
 ) {
@@ -397,7 +397,7 @@ pub(super) fn accent(
     let top = |a, b| {
         (0..8)
             .rev()
-            .find(|&k| surface.contains_key(&canonical(cell(f, 8, [a, b], k), 8, w.world)))
+            .find(|&k| surface(canonical(cell(f, 8, [a, b], k), 8, w.world)))
             .unwrap_or(-1)
     };
     let mut k = top(i, j) + 1;
