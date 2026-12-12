@@ -542,7 +542,14 @@ impl Built {
     /// a frame's upload is that much larger (a quad word a merged quad, about a third more
     /// bytes at the finest level).
     pub fn put_bytes(&self) -> usize {
-        self.bytes() - self.model.levels.iter().map(|l| l.quad_slots() * 8).sum::<usize>()
+        self.byte_costs().1
+    }
+
+    /// Full bytes and bytes charged to the frame, from the same model.
+    fn byte_costs(&self) -> (usize, usize) {
+        let bytes = self.bytes();
+        let quads = self.model.levels.iter().map(|l| l.quad_slots() * 8).sum::<usize>();
+        (bytes, bytes - quads)
     }
 }
 
@@ -951,7 +958,9 @@ impl Track {
 
 enum State {
     Pending,
-    Ready(Arc<Built>),
+    // Only cached models are immutable. Keep the full size and the frame's
+    // charge here so accounting never has to visit their levels again.
+    Ready { built: Arc<Built>, bytes: usize, charged: usize },
     Failed,
 }
 
@@ -1257,7 +1266,10 @@ impl FinePlants {
 
     fn landed(&mut self, key: Key, built: Result<Built>) {
         let state = match built {
-            Ok(b) => State::Ready(Arc::new(b)),
+            Ok(b) => {
+                let (bytes, charged) = b.byte_costs();
+                State::Ready { built: Arc::new(b), bytes, charged }
+            }
             Err(e) => {
                 if self.said.insert(key) {
                     eprintln!("cubarium: a fine plant model could not be built ({key:?}): {e:#}");
@@ -1307,13 +1319,12 @@ impl FinePlants {
             }
             Some(e) => {
                 e.used = frame;
-                let State::Ready(b) = &e.state else { return None };
+                let State::Ready { charged, .. } = e.state else { return None };
                 if let Some(s) = e.slot {
                     return Some(s);
                 }
                 // FINE-PLANTS-2: past the frame's put budget (after one), it waits a frame.
-                let bytes = b.put_bytes();
-                if !self.put_any && self.put_count > 0 && bytes > self.put_left {
+                if !self.put_any && self.put_count > 0 && charged > self.put_left {
                     return None;
                 }
             }
@@ -1354,10 +1365,11 @@ impl FinePlants {
         let e = self.models.get_mut(&key).expect("asked");
         e.slot = Some(free);
         e.used = frame;
-        let (bytes, charged) = if let State::Ready(b) = &e.state { (b.bytes(), b.put_bytes()) } else { (0, 0) };
-        self.put_left = self.put_left.saturating_sub(charged);
+        if let State::Ready { bytes, charged, .. } = e.state {
+            self.put_left = self.put_left.saturating_sub(charged);
+            self.stats.put_bytes += bytes;
+        }
         self.put_count += 1;
-        self.stats.put_bytes += bytes;
         if !self.owed.contains(&free) {
             self.owed.push(free);
         }
@@ -1368,8 +1380,8 @@ impl FinePlants {
     /// stand draws that one (within the frame's put budget). So a stand never waits on a full
     /// set of slots for its own next change (a stand gone shrinks out in the slot it held).
     fn own_slot(&mut self, t: &Track, key: Key) -> Option<usize> {
-        let State::Ready(b) = &self.models.get(&key)?.state else { return None };
-        if !self.put_any && self.put_count > 0 && b.put_bytes() > self.put_left {
+        let State::Ready { charged, .. } = self.models.get(&key)?.state else { return None };
+        if !self.put_any && self.put_count > 0 && charged > self.put_left {
             return None;
         }
         let cur = t.key()?;
@@ -1570,7 +1582,7 @@ impl FinePlants {
     fn on_its_way(&self, key: &Key) -> bool {
         match self.models.get(key).map(|e| &e.state) {
             Some(State::Pending) => true,
-            Some(State::Ready(b)) => !self.put_any && self.put_count > 0 && b.put_bytes() > self.put_left,
+            Some(State::Ready { charged, .. }) => !self.put_any && self.put_count > 0 && *charged > self.put_left,
             _ => false,
         }
     }
@@ -1579,7 +1591,7 @@ impl FinePlants {
     /// `None` being built or never asked.
     fn built(&self, key: &Key) -> Option<bool> {
         match self.models.get(key)?.state {
-            State::Ready(_) => Some(true),
+            State::Ready { .. } => Some(true),
             State::Failed => Some(false),
             State::Pending => None,
         }
@@ -1681,12 +1693,11 @@ impl FinePlants {
                 self.owed.retain(|&o| o != i);
                 self.emptied.push(i);
             }
-            match &e.state {
+            match e.state {
                 State::Pending => self.stats.pending += 1,
                 State::Failed => self.stats.failed += 1,
-                State::Ready(b) => {
+                State::Ready { bytes, .. } => {
                     self.stats.built += 1;
-                    let bytes = b.bytes();
                     self.stats.kept_bytes += bytes;
                     if e.slot.is_some() {
                         self.stats.slots += 1;
@@ -1700,8 +1711,8 @@ impl FinePlants {
         }
         // Evict only unslotted models, longest unused first.
         let mut idle: Vec<_> = self.models.iter().filter_map(|(k, e)| {
-            let State::Ready(b) = &e.state else { return None };
-            e.slot.is_none().then(|| (e.used, *k, b.bytes()))
+            let State::Ready { bytes, .. } = e.state else { return None };
+            e.slot.is_none().then(|| (e.used, *k, bytes))
         }).collect();
         idle.sort_by_key(|x| x.0);
         for (_, k, b) in idle {
@@ -1737,7 +1748,7 @@ impl FinePlants {
         out.extend(slots.into_iter().filter_map(|i| {
             let key = self.slots[i]?;
             match &self.models.get(&key)?.state {
-                State::Ready(b) => Some((i, b.model.clone())),
+                State::Ready { built, .. } => Some((i, built.model.clone())),
                 _ => None,
             }
         }));
@@ -1747,7 +1758,7 @@ impl FinePlants {
     fn prepare(&mut self, t: &Track) {
         let (key, ms) = t.key_with(None).expect("a live track draws a model");
         let e = &self.models[&key];
-        let (State::Ready(b), Some(slot)) = (&e.state, e.slot) else { unreachable!("live plant model") };
+        let (State::Ready { built: b, .. }, Some(slot)) = (&e.state, e.slot) else { unreachable!("live plant model") };
         let chain = t.chain();
         let mut d = chain.iter().find_map(|l| l.drawn).expect("a live track has a look");
         let mut states = [MorphState::default(); STATES];
@@ -2193,6 +2204,39 @@ mod tests {
             let kept: Vec<_> = list.iter().zip(flags).filter_map(|(s, yes)| yes.then_some(s.stand)).collect();
             assert_eq!(kept, [4096, 3, 2]);
         }
+    }
+
+    #[test]
+    fn cache_counts_finished_models_and_evicts_the_oldest_idle_one_first() {
+        let mut p = plants(3);
+        let key = |step| Key::One(Req::of(&draw(step)));
+        let [old, recent, live, pending, failed] = [0, 1, 2, 3, 4].map(key);
+        let mut b = (p.builder)(&recent).unwrap();
+        let charge = b.put_bytes();
+        let bytes = b.bytes();
+        // A builder may still edit its model before handing it to the cache.
+        b.model.levels[0].quads.extend([0, 0]);
+        assert_eq!((b.bytes(), b.put_bytes()), (bytes + 8, charge));
+        p.landed(recent, Ok(b));
+        p.models.insert(pending, Entry { state: State::Pending, slot: None, used: 0 });
+        p.landed(failed, Err(anyhow::anyhow!("test failure")));
+        p.want(old).unwrap();
+        p.frame += 1;
+        p.want(recent).unwrap();
+        let live_bytes = (p.builder)(&live).unwrap().bytes();
+        p.cache_bytes = live_bytes + bytes + 8;
+        let list = [slot(1, draw(2))];
+        p.step(&list, 0.0, &|_, _| true);
+        assert!(!p.models.contains_key(&old));
+        assert_eq!(p.built(&recent), Some(true));
+        assert_eq!((p.stats.built, p.stats.pending, p.stats.failed), (2, 1, 1));
+        assert_eq!(p.stats.kept_bytes, p.cache_bytes);
+        assert_eq!((p.stats.slot_bytes, p.stats.put_bytes), (live_bytes, live_bytes));
+
+        p.cache_bytes = 0;
+        p.step(&list, 1.0, &|_, _| true);
+        assert_eq!((p.stats.built, p.stats.slots), (1, 1));
+        assert_eq!((p.stats.kept_bytes, p.stats.slot_bytes, p.stats.put_bytes), (live_bytes, live_bytes, 0));
     }
 
     /// FINE-PLANTS-3: a slot no stand draws gives its room back (an empty model is put there).
