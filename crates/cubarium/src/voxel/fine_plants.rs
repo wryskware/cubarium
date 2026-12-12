@@ -31,6 +31,7 @@
 //!
 //! The coarse cells stay in the volume (shadows, the sim); only their drawing is left out.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -850,8 +851,8 @@ struct Track {
     /// and is let go once the hand-over is done.
     stuck: Option<Option<Drawn>>,
     place: crate::sink::gpu::voxel::PlantSlot,
-    /// The last picture that included this stand, even if handing back.
-    seen: u64,
+    /// Its last observed row, even if handing back.
+    row: usize,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
 }
@@ -884,7 +885,7 @@ impl Track {
     fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
         let mut all = [NO_LINK; STATES];
         all[..links.len()].copy_from_slice(links);
-        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, seen: 0, hand }
+        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, row: 0, hand }
     }
 
     fn chain(&self) -> &[Link] {
@@ -1001,6 +1002,33 @@ enum Sighting {
     Coarse,
     Born(f64),
     Tracked { fine: bool },
+    /// A single state, no work pending, still at the same row. Its hand-over
+    /// can keep playing from this time without touching the track.
+    Settled(f64),
+}
+
+impl Sighting {
+    fn recheck(self) -> Self {
+        if matches!(self, Self::Settled(_)) { Self::Tracked { fine: true } } else { self }
+    }
+}
+
+/// The part of a plant instance that survives from picture to picture.
+/// A live chain pins its slot. Rebuild this record when it changes, and
+/// evaluate clocks, lighting and the pass's current settings at draw time.
+struct Prepared {
+    slot: usize,
+    root: [f32; 3],
+    plant: u32,
+    top: f32,
+    species: Species,
+    hand: Hand,
+    starts: [f64; STATES],
+    morph: PlantMorph,
+}
+
+fn draw_order(id: u64) -> (u64, u64) {
+    ((1 << 63) | id, id)
 }
 
 /// **The fine plants**: their models (built off the frame, kept by key, each in use in one of
@@ -1017,6 +1045,7 @@ pub struct FinePlants {
     /// device by putting nothing there).
     emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
+    draws: BTreeMap<(u64, u64), Prepared>,
     list: Arc<Vec<PlantSlot>>,
     known: Vec<Sighting>,
     /// How many stands currently draw each chain, including those handing back.
@@ -1065,6 +1094,7 @@ impl FinePlants {
             owed: Vec::new(),
             emptied: Vec::new(),
             stands: FxHashMap::default(),
+            draws: BTreeMap::new(),
             list: Arc::default(),
             known: Vec::new(),
             users: FxHashMap::default(),
@@ -1149,17 +1179,23 @@ impl FinePlants {
                     continue;
                 }
                 while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
-                    moved.insert(prev.stand, *seen);
+                    moved.insert(prev.stand, seen.recheck());
                 }
                 if let Some((_, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
-                    next.push(*seen);
+                    // A moved plant needs a new row even when its draw is
+                    // identical. A reused row can also have a new tips slot.
+                    next.push(if matches!(seen, Sighting::Settled(_)) && self.list.get(row) != Some(s) {
+                        seen.recheck()
+                    } else {
+                        *seen
+                    });
                 } else {
                     unmatched.push(row);
                     next.push(Sighting::Coarse);
                 }
             }
             if !unmatched.is_empty() {
-                moved.extend(old.map(|(s, &seen)| (s.stand, seen)));
+                moved.extend(old.map(|(s, &seen)| (s.stand, seen.recheck())));
                 for row in unmatched {
                     let s = &list[row];
                     next[row] = moved.get(&s.stand).copied().unwrap_or_else(|| self.first_sighting(s, now));
@@ -1184,7 +1220,7 @@ impl FinePlants {
     /// The presenter's helpers read hysteresis in the same order as the list.
     pub(crate) fn fine_lookup(&self) -> impl Fn(usize) -> bool + Sync + '_ {
         let known = &self.known;
-        move |row| matches!(known[row], Sighting::Tracked { fine: true })
+        move |row| matches!(known[row], Sighting::Tracked { fine: true } | Sighting::Settled(_))
     }
 
     pub fn slot_count(&self) -> usize {
@@ -1397,13 +1433,17 @@ impl FinePlants {
             let near_list: Vec<_> = list.iter().zip(nears).filter(|x| *x.1).map(|x| *x.0).collect();
             self.build_first(&near_list);
         }
-        let mut waiting = 0;
-        let mut arriving = 0;
+        self.stats = Stats {
+            first_built: self.first_built,
+            first_build_ms: self.first_build_ms,
+            ..Stats::default()
+        };
+        let mut pending = Vec::new();
+        let mut present = 0;
         self.put_left = self.put_budget;
         self.put_count = 0;
         self.next_free = 0;
         self.next_idle = 0;
-        self.stats.put_bytes = 0;
         let landed = self.timing.landed();
 
         // Every live chain keeps its model until its replacement has a slot.
@@ -1416,18 +1456,25 @@ impl FinePlants {
         }
         for (row, &is_near) in nears.iter().enumerate() {
             let seen = self.known[row];
-            if !is_near && !matches!(seen, Sighting::Tracked { .. }) {
+            if let Sighting::Settled(start) = seen && is_near {
+                present += 1;
+                self.stats.arriving += usize::from(now - start < f64::from(hand_s));
+                continue;
+            }
+            if !is_near && !matches!(seen, Sighting::Tracked { .. } | Sighting::Settled(_)) {
                 continue;
             }
             let s = &list[row];
             let Some(d) = s.fine else { continue };
             if let Some(t) = stands.get_mut(&s.stand) {
-                t.seen = self.frame;
+                let hand = t.hand;
+                let moved = t.place != *s;
+                t.row = row;
                 t.place = *s;
                 if !is_near {
                     t.hand = t.hand.toward(0.0, now, hand_s);
                 }
-                self.advance(t, Some(Drawn::of(&d)), now);
+                let changed = self.advance(t, Some(Drawn::of(&d)), now);
                 if is_near {
                     // A model that failed to build hands back to the coarse cells.
                     let to = if t.stuck.is_some() { 0.0 } else { 1.0 };
@@ -1435,10 +1482,15 @@ impl FinePlants {
                 }
                 if t.handed_back(now, hand_s) {
                     self.transfer(t.key(), None);
+                    self.draws.remove(&draw_order(s.stand));
                     stands.remove(&s.stand);
                     self.known[row] = Sighting::Coarse;
                 } else {
-                    self.known[row] = Sighting::Tracked { fine: t.hand.to >= 1.0 };
+                    if moved || changed || hand != t.hand {
+                        self.prepare(t);
+                    }
+                    present += 1;
+                    self.known[row] = self.count_track(t, now, &mut pending);
                 }
             } else if is_near {
                 let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
@@ -1450,13 +1502,15 @@ impl FinePlants {
                 let key = t.key().expect("a new stand has its target");
                 if self.want(key).is_some() {
                     self.transfer(None, Some(key));
-                    t.seen = self.frame;
+                    t.row = row;
+                    self.prepare(&t);
+                    present += 1;
+                    self.known[row] = self.count_track(&t, now, &mut pending);
                     stands.insert(s.stand, t);
-                    self.known[row] = Sighting::Tracked { fine: true };
                 } else {
-                    waiting += 1;
+                    self.stats.waiting += 1;
                     if self.on_its_way(&key) {
-                        arriving += 1;
+                        self.stats.arriving += 1;
                     }
                 }
             }
@@ -1464,43 +1518,50 @@ impl FinePlants {
         self.first &= list.is_empty();
         // A stand gone shrinks out. If that model failed or lacked a slot it
         // hands back instead, so it still leaves within the fade.
-        stands.retain(|_, t| {
-            if t.seen == self.frame {
-                return true;
-            }
-            self.advance(t, None, now);
-            if t.stuck.is_some() {
-                t.hand = t.hand.toward(0.0, now, hand_s);
-            }
-            if t.spent(now, landed) || t.handed_back(now, hand_s) {
-                self.transfer(t.key(), None);
-                return false;
-            }
-            true
-        });
+        if present != stands.len() {
+            stands.retain(|&id, t| {
+                if list.get(t.row).is_some_and(|s| s.stand == id && s.fine.is_some()) {
+                    return true;
+                }
+                let hand = t.hand;
+                let changed = self.advance(t, None, now);
+                if t.stuck.is_some() {
+                    t.hand = t.hand.toward(0.0, now, hand_s);
+                }
+                if t.spent(now, landed) || t.handed_back(now, hand_s) {
+                    self.transfer(t.key(), None);
+                    self.draws.remove(&draw_order(id));
+                    return false;
+                }
+                if changed || hand != t.hand {
+                    self.prepare(t);
+                }
+                self.count_track(t, now, &mut pending);
+                true
+            });
+        }
         self.stands = stands;
-        self.let_go();
-        self.trim();
-        let ready = self.models.values().filter(|e| matches!(e.state, State::Ready(_))).count();
-        arriving += self.stands.values().filter(|t| {
-            (t.hand.from != t.hand.to && now - t.hand.t0 < f64::from(hand_s))
-                || t.pending.and_then(|p| t.key_with(Some(p))).is_some_and(|(k, _)| self.on_its_way(&k))
-        }).count();
-        self.stats = Stats {
-            drawn: self.stands.len(),
-            changing: self.stands.values().filter(|t| t.n > 1).count(),
-            waiting,
-            built: ready,
-            pending: self.models.values().filter(|e| matches!(e.state, State::Pending)).count(),
-            failed: self.models.values().filter(|e| matches!(e.state, State::Failed)).count(),
-            slots: self.slots.iter().filter(|s| s.is_some()).count(),
-            kept_bytes: self.models.values().map(|e| if let State::Ready(b) = &e.state { b.bytes() } else { 0 }).sum(),
-            slot_bytes: self.slots.iter().flatten().filter_map(|k| self.models.get(k)).map(|e| if let State::Ready(b) = &e.state { b.bytes() } else { 0 }).sum(),
-            put_bytes: self.stats.put_bytes,
-            first_built: self.first_built,
-            first_build_ms: self.first_build_ms,
-            arriving,
-        };
+        debug_assert_eq!(self.stands.len(), self.draws.len());
+        self.stats.drawn = self.stands.len();
+        self.finish_models();
+        // Pending chains depend on the final put budget and the surviving cache.
+        self.stats.arriving += pending.iter().filter(|k| self.on_its_way(k)).count();
+    }
+
+    fn count_track(&mut self, t: &Track, now: f64, pending: &mut Vec<Key>) -> Sighting {
+        self.stats.changing += usize::from(t.n > 1);
+        let start = if t.hand.from != t.hand.to { t.hand.t0 } else { f64::NEG_INFINITY };
+        if now - start < f64::from(self.timing.hand_s) {
+            self.stats.arriving += 1;
+        } else if let Some((k, _)) = t.pending.and_then(|p| t.key_with(Some(p))) {
+            pending.push(k);
+        }
+        let fine = t.hand.to >= 1.0;
+        if fine && t.n == 1 && t.pending.is_none() && t.stuck.is_none() {
+            Sighting::Settled(start)
+        } else {
+            Sighting::Tracked { fine }
+        }
     }
 
     /// **QUAD-MERGE-2: whether model `key`, just found not in a slot, is on its way**: being
@@ -1538,7 +1599,8 @@ impl FinePlants {
     /// one that lands after the stand moved on is not used, and the newest is asked for then. A
     /// state whose model cannot be built, or (a stand gone) whose built model gets no slot, is
     /// [`Track::stuck`]: the stand hands back to its coarse cells rather than show a stale step.
-    fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) {
+    /// Returns whether the chain being drawn changed.
+    fn advance(&mut self, t: &mut Track, want: Option<Drawn>, now: f64) -> bool {
         let landed = self.timing.landed();
         let unchanged = t.last() == want;
         if unchanged {
@@ -1546,7 +1608,7 @@ impl FinePlants {
             t.asked = None;
             t.stuck = None;
             if t.n == 1 || now - t.links[1].t0 < landed {
-                return;
+                return false;
             }
         }
         // Expiring a link can change the model as surely as joining one.
@@ -1560,8 +1622,9 @@ impl FinePlants {
             if key.is_none_or(|k| self.want(k).or_else(|| self.own_slot(t, k)).is_some()) {
                 self.transfer(t.key(), key);
                 *t = next;
+                return true;
             }
-            return;
+            return false;
         }
         if t.stuck != Some(want) {
             t.stuck = None;
@@ -1570,16 +1633,16 @@ impl FinePlants {
         let room = STATES - next.n;
         let gap = landed / (STATES - 1) as f64;
         if room == 0 || (room == 1 && now - next.links[next.n - 1].t0 < gap) {
-            return;
+            return false;
         }
-        let Some((newest, _)) = next.key_with(Some(want)) else { return };
+        let Some((newest, _)) = next.key_with(Some(want)) else { return false };
         if self.built(&newest).is_none()
             && let Some((k, _)) = t.asked
         {
             if self.built(&k).is_none() && self.models.contains_key(&k) {
                 // Still building: the stand waits for it.
                 let _ = self.want(k);
-                return;
+                return false;
             }
             // Landed (or let go): an older state's is not used; the newest is asked for.
             t.asked = None;
@@ -1589,7 +1652,7 @@ impl FinePlants {
             next.pending = None;
             next.join(want, now);
             *t = next;
-            return;
+            return true;
         }
         match self.built(&newest) {
             Some(false) => {
@@ -1604,41 +1667,50 @@ impl FinePlants {
             }
             None => t.asked = Some((newest, want)),
         }
+        false
     }
 
     /// FINE-PLANTS-3: every slot whose model no stand drew this frame is let go, so the
     /// device's model buffers hold only what is drawn (the model stays built in the cache, and
     /// is slotted and put again if a stand asks for it).
-    fn let_go(&mut self) {
-        for i in 0..self.slots.len() {
-            let Some(key) = self.slots[i] else { continue };
-            let idle = self.models.get(&key).is_none_or(|e| e.used < self.frame);
-            if idle {
+    /// Account for all models in the same walk, before evicting any excess.
+    fn finish_models(&mut self) {
+        for e in self.models.values_mut() {
+            if e.used < self.frame && let Some(i) = e.slot.take() {
                 self.slots[i] = None;
-                if let Some(e) = self.models.get_mut(&key) {
-                    e.slot = None;
-                }
                 self.owed.retain(|&o| o != i);
                 self.emptied.push(i);
             }
+            match &e.state {
+                State::Pending => self.stats.pending += 1,
+                State::Failed => self.stats.failed += 1,
+                State::Ready(b) => {
+                    self.stats.built += 1;
+                    let bytes = b.bytes();
+                    self.stats.kept_bytes += bytes;
+                    if e.slot.is_some() {
+                        self.stats.slots += 1;
+                        self.stats.slot_bytes += bytes;
+                    }
+                }
+            }
         }
-    }
-
-    /// Past the cache's bytes, the built models in no slot are let go, the longest unused first.
-    fn trim(&mut self) {
-        let bytes = |e: &Entry| if let State::Ready(b) = &e.state { b.bytes() } else { 0 };
-        let mut total: usize = self.models.values().map(bytes).sum();
-        if total <= self.cache_bytes {
+        if self.stats.kept_bytes <= self.cache_bytes || self.stats.built == self.stats.slots {
             return;
         }
-        let mut idle: Vec<(u64, Key, usize)> = self.models.iter().filter(|(_, e)| e.slot.is_none() && matches!(e.state, State::Ready(_))).map(|(k, e)| (e.used, *k, bytes(e))).collect();
+        // Evict only unslotted models, longest unused first.
+        let mut idle: Vec<_> = self.models.iter().filter_map(|(k, e)| {
+            let State::Ready(b) = &e.state else { return None };
+            e.slot.is_none().then(|| (e.used, *k, b.bytes()))
+        }).collect();
         idle.sort_by_key(|x| x.0);
         for (_, k, b) in idle {
-            if total <= self.cache_bytes {
+            if self.stats.kept_bytes <= self.cache_bytes {
                 break;
             }
             self.models.remove(&k);
-            total -= b;
+            self.stats.built -= 1;
+            self.stats.kept_bytes -= b;
         }
     }
 
@@ -1672,6 +1744,44 @@ impl FinePlants {
         out
     }
 
+    fn prepare(&mut self, t: &Track) {
+        let (key, ms) = t.key_with(None).expect("a live track draws a model");
+        let e = &self.models[&key];
+        let (State::Ready(b), Some(slot)) = (&e.state, e.slot) else { unreachable!("live plant model") };
+        let chain = t.chain();
+        let mut d = chain.iter().find_map(|l| l.drawn).expect("a live track has a look");
+        let mut states = [MorphState::default(); STATES];
+        for (k, l) in chain.iter().enumerate() {
+            // A state of nothing shows its neighbour's look (no voxel is in it).
+            d = l.drawn.unwrap_or(d);
+            states[k] = MorphState { look: b.look_row(d.look, d.accent), model_state: ms[k], fill: d.fill, ..MorphState::default() };
+        }
+        states[0].since = 1.0e6;
+        states[0].weight = 1.0;
+        let p = t.place;
+        self.draws.insert(draw_order(p.stand), Prepared {
+            slot,
+            root: p.root.map(|v| v as f32),
+            plant: p.plant,
+            top: p.top as f32,
+            species: p.species,
+            hand: t.hand,
+            starts: t.links.map(|l| l.t0),
+            morph: PlantMorph {
+                states,
+                count: t.n as u8,
+                stride: b.states as u8,
+                thins: b.thins,
+                id: p.stand,
+                top: b.top,
+                radius: b.reach,
+                glow: 1.0,
+                haze: 1.0,
+                handover: 1.0,
+            },
+        });
+    }
+
     /// The fine pass's instances this frame: each stand at its slot's model (`first`: the first
     /// plant slot's index in the pass), placed and swaying as its coarse plant (`turn`: turned by
     /// its quarter), with its change chain; `glow` what a stand's glow is multiplied by this
@@ -1680,59 +1790,27 @@ impl FinePlants {
     /// FINE-PLANTS-4: each state's colour share is layered as its voxels are: each change's look
     /// fades in over `[light] colour_fade_s` from its start over the mix of the ones before it.
     pub fn instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: &dyn Fn(u64, Species) -> f32) -> Vec<FineInstance> {
-        let mut out: Vec<FineInstance> = Vec::with_capacity(self.stands.len());
-        // Sort references, not whole instances with their four morph states.
-        let mut order: Vec<_> = self.stands.iter().collect();
-        order.sort_by_key(|(id, _)| (1 << 63) | **id);
-        for (&id, t) in order {
-            let Some((key, ms)) = t.key_with(None) else { continue };
-            let Some(e) = self.models.get(&key) else { continue };
-            let (State::Ready(b), Some(slot)) = (&e.state, e.slot) else { continue };
-            let chain = t.chain();
-            let Some(any) = chain.iter().find_map(|l| l.drawn) else { continue };
-            let mut states = [MorphState::default(); STATES];
-            let mut weights = [0.0f32; STATES];
-            weights[0] = 1.0;
-            for (k, l) in chain.iter().enumerate() {
-                // A state of nothing shows its neighbour's look (no voxel is in it).
-                let d = l.drawn.or_else(|| chain[..k].iter().rev().find_map(|x| x.drawn)).unwrap_or(any);
-                let since = if k == 0 { 1.0e6 } else { (now - l.t0).max(0.0) };
-                if k > 0 {
-                    let share = if self.timing.colour_fade_s > 0.0 { (since / f64::from(self.timing.colour_fade_s)).min(1.0) as f32 } else { 1.0 };
-                    for w in &mut weights[..k] {
-                        *w *= 1.0 - share;
-                    }
-                    weights[k] = share;
+        let mut out = Vec::with_capacity(self.draws.len());
+        let fade = f64::from(self.timing.colour_fade_s);
+        for (&(key, id), p) in &self.draws {
+            let mut morph = p.morph;
+            for k in 1..usize::from(morph.count) {
+                let since = (now - p.starts[k]).max(0.0);
+                let share = if fade > 0.0 { (since / fade).min(1.0) as f32 } else { 1.0 };
+                for state in &mut morph.states[..k] {
+                    state.weight *= 1.0 - share;
                 }
-                states[k] = MorphState { look: b.look_row(d.look, d.accent), weight: 0.0, model_state: ms[k], fill: d.fill, since: since as f32 };
+                morph.states[k].since = since as f32;
+                morph.states[k].weight = share;
             }
-            for (s, w) in states.iter_mut().zip(weights) {
-                s.weight = w;
-            }
+            morph.glow = glow(id, p.species);
+            morph.haze = self.haze.get(&p.species).copied().unwrap_or(1.0);
+            morph.handover = p.hand.at(now, self.timing.hand_s);
             let quarter = if turn { model::plant_quarter(id) } else { 0 };
-            let p = t.place;
             out.push(FineInstance {
-                key: (1 << 63) | id,
-                model: first + slot,
-                place: FinePlace::Grown {
-                    root: p.root.map(|v| v as f32),
-                    quarter,
-                    plant: Some(p.plant),
-                    exponent,
-                    top: p.top as f32,
-                    morph: PlantMorph {
-                        states,
-                        count: chain.len() as u8,
-                        stride: b.states as u8,
-                        thins: b.thins,
-                        id,
-                        top: b.top,
-                        radius: b.reach,
-                        glow: glow(id, p.species),
-                        haze: self.haze.get(&p.species).copied().unwrap_or(1.0),
-                        handover: t.hand.at(now, self.timing.hand_s),
-                    },
-                },
+                key,
+                model: first + p.slot,
+                place: FinePlace::Grown { root: p.root, quarter, plant: Some(p.plant), exponent, top: p.top, morph },
             });
         }
         out
