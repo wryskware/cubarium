@@ -254,9 +254,11 @@ architecture plan for bodies, clothes, hair and held things (exploration):
 - **Hair is its own piece**, worn like clothing, so a hat can swap in a flattened version and hair can be cut or
   grow. Beards too.
 - **Faces.** Wrysk chose sculpted voxel faces on 2026-12-12. Use the short, rounded button nose by default
-  and keep the higher bridge as a variant. Keep all the options in the six-look workshop as interchangeable
-  features. More hair colours and cuts are welcome and can follow later. A 3D artist is still intended to
-  make the final faces.
+  and keep the higher bridge as a variant. A 3D artist is still intended to make the final faces.
+- **Interchangeable features.** Wrysk approved all twelve workshop looks on 2026-12-12. Both builds share
+  the twelve hairstyles plus a shaved option, ten hair colours, three jaw shapes, four expressions, both
+  noses, optional freckles, glasses and beard choices. The field goggles fit over any hairstyle.
+  The presets in `art/gen/tools/colonist-study/portraits.py` are starting points for mixing these parts.
 
 ## Dead bodies
 
