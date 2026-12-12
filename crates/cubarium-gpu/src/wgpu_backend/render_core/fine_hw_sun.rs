@@ -3,8 +3,8 @@
 //! Composes `rcore_figure.wgsl`, `rcore_fine.wgsl` and `rcore_fine_live.wgsl` with the terrain's
 //! hardware sun (`mesh_rtx.wgsl` via [`super::terrain_ray_source`]), binding the mesh TLAS at
 //! group 3 binding [`super::PLANT_TLAS`] alongside the occluder (16).
-//! Compiled lazily on the first frame `CoreLook::fine_sun == FineSun::Hardware` is drawn while
-//! the hardware sun is active, so the default (`FineSun::March`) pays zero compile or draw cost.
+//! The raster hybrid always traces terrain per fragment. Other traced modes opt in with
+//! `FineSun::Hardware` and also support counted and per-cube figures. Each set builds on demand.
 
 #[cfg(feature = "rtx")]
 use anyhow::Result;
@@ -17,7 +17,7 @@ use super::{
     figure_targets, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
 };
 #[cfg(feature = "rtx")]
-use crate::wgpu_backend::render_core::{CorePipelines, SunPath};
+use crate::wgpu_backend::render_core::{CorePipelines, FineSun, SunPath};
 
 /// Which `MR_SUN` mode in `mesh_rtx.wgsl` matches `sun` and `spec`:
 /// - `2`: terrain only (`HardwareTerrain` or raster hybrid)
@@ -50,17 +50,41 @@ pub fn live_hw_source() -> Result<String> {
     terrain_ray_source(&super::super::fine_live::live_draw_source()?)
 }
 
+/// Raster hybrid and ordinary terrain-only rays both use MR_SUN 2. Only the latter
+/// needs the extra figure pipelines, so they keep separate caches.
+#[cfg(feature = "rtx")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::wgpu_backend::render_core) struct ReceiverMode {
+    pub(in crate::wgpu_backend::render_core) hybrid: bool,
+    mr_sun: u32,
+}
+
+#[cfg(feature = "rtx")]
+impl ReceiverMode {
+    pub(in crate::wgpu_backend::render_core) fn for_traced_frame(
+        spec: [bool; shader::SPEC_IDS], sun: SunPath, fine: FineSun,
+    ) -> Option<Self> {
+        let hybrid = matches!(sun, SunPath::Raster { terrain_ray: true, .. });
+        (hybrid || fine == FineSun::Hardware).then(|| Self { hybrid, mr_sun: mr_sun_for(spec, sun) })
+    }
+}
+
+#[cfg(feature = "rtx")]
+pub(super) struct FigureVariants {
+    pub(super) counted: wgpu::RenderPipeline,
+    pub(super) cubes_compute: wgpu::ComputePipeline,
+    pub(super) cubes_compute_layout: wgpu::BindGroupLayout,
+}
+
 /// Compiled hardware-ray sun pipelines for the figure, fine and live layers.
 #[cfg(feature = "rtx")]
 pub(in crate::wgpu_backend::render_core) struct FineHwSun {
     pub(super) figures: wgpu::RenderPipeline,
-    pub(super) figures_counted: wgpu::RenderPipeline,
+    pub(super) variants: Option<FigureVariants>,
     pub(super) fine: wgpu::RenderPipeline,
     pub(super) live: wgpu::RenderPipeline,
     pub(super) images: wgpu::BindGroupLayout,
-    pub(super) cubes_compute: wgpu::ComputePipeline,
-    pub(super) cubes_compute_layout: wgpu::BindGroupLayout,
-    mr_sun: u32,
+    mode: ReceiverMode,
     spec_bits: [bool; shader::SPEC_IDS],
     wrap_z: bool,
     world_layout: wgpu::BindGroupLayout,
@@ -79,24 +103,24 @@ pub(in crate::wgpu_backend::render_core) struct FineHw<'a>(std::marker::PhantomD
 
 #[cfg(feature = "rtx")]
 impl FineHwSun {
-    pub(in crate::wgpu_backend::render_core) fn fits(&self, r: &VoxelRenderer, mr_sun: u32) -> bool {
+    pub(in crate::wgpu_backend::render_core) fn fits(&self, r: &VoxelRenderer, mode: ReceiverMode) -> bool {
         let p = r.params();
-        self.mr_sun == mr_sun
+        self.mode == mode
             && self.world_layout == *r.world_layout()
             && self.spec_bits == CorePipelines::spec_of(&p)
             && self.wrap_z == p.wrap_z
     }
 
-    pub(in crate::wgpu_backend::render_core) fn new(
+    pub(in crate::wgpu_backend::render_core) fn compile_receivers(
         gpu: &Gpu,
         r: &VoxelRenderer,
         life: &Life,
-        mr_sun: u32,
+        mode: ReceiverMode,
     ) -> Result<Self> {
-        crate::pipeline_cache::ray_query_turn(|| Self::build_now(gpu, r, life, mr_sun))
+        crate::pipeline_cache::ray_query_turn(|| Self::build_receivers_now(gpu, r, life, mode))
     }
 
-    fn build_now(gpu: &Gpu, r: &VoxelRenderer, life: &Life, mr_sun: u32) -> Result<Self> {
+    fn build_receivers_now(gpu: &Gpu, r: &VoxelRenderer, life: &Life, mode: ReceiverMode) -> Result<Self> {
         use wgpu::TextureSampleType as T;
         gpu.validated("core fine hardware sun", || {
             let p = r.params();
@@ -115,35 +139,11 @@ impl FineHwSun {
                     },
                 ],
             );
-            let cube_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            };
-            let cubes_compute_layout = layout(
-                gpu,
-                "core animal hardware sun answers",
-                &[
-                    cube_storage(18, false),
-                    cube_storage(19, true),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: PLANT_TLAS,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
-                        count: None,
-                    },
-                ],
-            );
 
             let constants_for = |source: &str| -> Result<Vec<(String, f64)>> {
                 let mut cs = module_constants(source, Specialization(spec_bits), wrap_z)?;
                 cs.retain(|(k, _)| k != "MR_SUN");
-                cs.push(("MR_SUN".to_owned(), f64::from(mr_sun)));
+                cs.push(("MR_SUN".to_owned(), f64::from(mode.mr_sun)));
                 Ok(cs)
             };
 
@@ -168,15 +168,44 @@ impl FineHwSun {
                 )
             };
             let figures = fig_pipe("core animal layer (hardware sun)", "rcFigFrag");
-            let figures_counted = fig_pipe("core animal layer (hardware sun, counting)", "rcFigFragCount");
-            let cubes_compute = compute_pipeline(
-                gpu,
-                "core animal sun per cube (hardware sun)",
-                &[Some(r.world_layout()), Some(&life.data_layout), Some(&life.cam_layout), Some(&cubes_compute_layout)],
-                &fig_mod,
-                "rcFigCubeSun",
-                &fig_cs_ref,
-            );
+            let variants = if mode.hybrid {
+                None
+            } else {
+                let cube_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let cubes_compute_layout = layout(
+                    gpu,
+                    "core animal hardware sun answers",
+                    &[
+                        cube_storage(18, false),
+                        cube_storage(19, true),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: PLANT_TLAS,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
+                            count: None,
+                        },
+                    ],
+                );
+                let counted = fig_pipe("core animal layer (hardware sun, counting)", "rcFigFragCount");
+                let cubes_compute = compute_pipeline(
+                    gpu,
+                    "core animal sun per cube (hardware sun)",
+                    &[Some(r.world_layout()), Some(&life.data_layout), Some(&life.cam_layout), Some(&cubes_compute_layout)],
+                    &fig_mod,
+                    "rcFigCubeSun",
+                    &fig_cs_ref,
+                );
+                Some(FigureVariants { counted, cubes_compute, cubes_compute_layout })
+            };
 
             let fine_data = super::super::fine::fine_data_layout(gpu);
             let fine_src = fine_hw_source()?;
@@ -220,13 +249,11 @@ impl FineHwSun {
 
             Ok(Self {
                 figures,
-                figures_counted,
+                variants,
                 fine,
                 live,
                 images,
-                cubes_compute,
-                cubes_compute_layout,
-                mr_sun,
+                mode,
                 spec_bits,
                 wrap_z,
                 world_layout: r.world_layout().clone(),
@@ -255,6 +282,18 @@ mod tests {
         spec[shader::FEED_LIFE] = true;
         assert_eq!(mr_sun_for(spec, SunPath::Hardware), 3);
         assert_eq!(mr_sun_for(spec, SunPath::HardwareTerrain), 2);
+    }
+
+    #[test]
+    fn hybrid_receivers_take_precedence_and_keep_their_own_pipeline_set() {
+        let spec = [true; shader::SPEC_IDS];
+        let hybrid = SunPath::Raster { terrain_ray: true, coarse: false, small: false, draw_only: false };
+        for fine in [FineSun::March, FineSun::Hardware] {
+            assert_eq!(ReceiverMode::for_traced_frame(spec, hybrid, fine), Some(ReceiverMode { hybrid: true, mr_sun: 2 }));
+        }
+        assert_eq!(ReceiverMode::for_traced_frame(spec, SunPath::HardwareTerrain, FineSun::March), None);
+        assert_eq!(ReceiverMode::for_traced_frame(spec, SunPath::HardwareTerrain, FineSun::Hardware),
+            Some(ReceiverMode { hybrid: false, mr_sun: 2 }));
     }
 
     #[test]
