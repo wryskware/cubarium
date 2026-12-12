@@ -15,6 +15,45 @@ use cubarium_voxel::statecodec::{decode, encode};
 use cubarium_voxel::{World, fixture as world_fixture};
 use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig};
 
+#[cfg(feature = "parallel")]
+#[test]
+fn a_fungal_source_split_between_workers_is_emitted_once_in_stand_order() {
+    use cubarium_voxel_flora::{Command, Species, Trophic};
+    let split = SCAN_MIN_ENTRIES;
+    let depth = (2 * split).div_ceil(64) as u32;
+    let world = world_fixture::flat(world_fixture::ring(64, 8, depth), 1);
+    let mut flora = Flora::new(FloraConfig::default());
+    for species in [Species::Springturf, Species::Glowcap] {
+        let wood = flora.config().species(species).wood_max;
+        assert!(flora.apply(&world, Command::Seed { x: 0, z: 0, species, wood }));
+    }
+    // As in the cropped-stand test, give the plant's place a second edible saprotroph.
+    let mut config = flora.config().clone();
+    config.species_mut(Species::Springturf).trophic = Trophic::Saprotroph;
+    let mut fv = flora.view();
+    fv.config = &config;
+    let (turf, cap) = (fv.stands[0], fv.stands[1]);
+    let stands: Vec<_> = (0..2 * split).map(|i| {
+        let mut s = if i == split - 1 { turf } else { cap };
+        let column = (i - usize::from(i >= split)) as u32;
+        s.site.x = column / depth;
+        s.site.z = column % depth;
+        s
+    }).collect();
+    fv.stands = &stands;
+    let stock = |s| fv.edible_foliage(s) + fv.edible_mycelium(s);
+    assert!(stock(&turf) > 0.0 && stock(&cap) > 0.0);
+    let mut one = DetritusField { source: CueSource::Fungal, ..DetritusField::default() };
+    one.cue.emit_reference = 2.0 * (stock(&turf) + stock(&cap));
+    let mut two = one.clone();
+    one.update_in(&world.view(), &fv, 1, Some(1));
+    two.update_in(&world.view(), &fv, 2, Some(1));
+    assert_eq!(two.held.len(), stands.len() - 1);
+    assert!((two.held[split - 1].1 - 0.5 * UPDATE_S).abs() < 1e-12);
+    assert_eq!(two.held, one.held);
+    assert_eq!(two.value, one.value);
+}
+
 /// A flat ring, 32 by 16, with litter (and one carrion pile) on a few faces.
 fn ground() -> (World, Flora) {
     let world = world_fixture::flat(world_fixture::ring(32, 8, 16), 1);
