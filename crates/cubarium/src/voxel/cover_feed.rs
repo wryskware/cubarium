@@ -618,12 +618,12 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     let colours = palette_colours(&palette);
     let spec = ModelSpec { name: name.into(), finest: 1.0 / s as f32, anchor: [0.0; 3], levels: 3,
         fill: Fill::Cover(occupancy), rigged: false };
-    let mut model = Model::build(&spec, grid.clone(), colours.clone()).map_err(|e| anyhow!("{name}: {e}"))?;
+    let (mut model, half) = Model::build_with_last_grid(&spec, grid, colours.clone()).map_err(|e| anyhow!("{name}: {e}"))?;
     // Build the one-voxel level separately so `model.centre`, `model.radius`, and `model.top`
     // remain bit-for-bit identical to the three-level model when `cover_far_px = 0`.
     // Halve the volume occupancy threshold because moss sits flat on its support: doubling
     // the cell height from 0.5 to 1.0 halves the fraction of the cube height a sheet fills.
-    let far_grid = grid.downsample().downsample().downsample();
+    let far_grid = half.downsample();
     let far_spec = ModelSpec { name: name.into(), finest: 1.0, anchor: [0.0; 3], levels: 1,
         fill: Fill::Cover(occupancy * 0.5), rigged: false };
     if let Ok(far) = Model::build(&far_spec, far_grid, colours)
@@ -932,6 +932,40 @@ impl CoverBuilder {
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
+}
+
+#[test]
+fn far_moss_counts_even_the_half_voxels_below_threshold_and_keeps_the_base_bounds() {
+    let key = BrickKey { look: 1, x: 8, z: 0, band: 0 };
+    let solid = Solid(FxHashMap::default());
+    // Move one cell of a thin sheet to the opposite corner. One half voxel now
+    // misses 1/4 cover, but the whole cube still just reaches 1/8 (64 of 512).
+    let mut cells: Vec<_> = (-8..0).flat_map(|x| (0..8).map(move |z| ([x, 12, z], 0x335522, 4))).collect();
+    cells.pop();
+    let mut levels = vec![(8, cells)];
+    let sparse = moss_model("sheet", 0.25, &levels, key, &solid).unwrap();
+    assert_eq!(sparse.levels[3].voxels, 0);
+    levels[0].1.push(([-8, 13, 0], 0x335522, 5));
+    let model = moss_model("sheet", 0.25, &levels, key, &solid).unwrap();
+    assert_eq!(model.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), [64, 16, 3, 1]);
+    assert_eq!(model.levels[3].origin, [-1., 1., 0.]);
+    assert_eq!(model.levels[3].faces.len(), 6);
+    // The half level starts at y = 1.5, even though the far cube starts at 1.
+    assert_eq!(model.centre, [-0.5, 1.75, 0.5]);
+    assert_eq!(model.radius, 0.75);
+    assert_eq!(model.top, 1.75);
+}
+
+#[test]
+fn invalid_far_moss_threshold_leaves_an_empty_slot_after_the_base_levels() {
+    let key = BrickKey { look: 1, x: 0, z: 0, band: 0 };
+    let levels = vec![(8, vec![([0, 8, 0], 0x335522, 0)])];
+    // Halving the smallest positive threshold rounds to zero, invalid for the far model.
+    let model = moss_model("tuft", f32::from_bits(1), &levels, key, &Solid(FxHashMap::default())).unwrap();
+    assert_eq!(model.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), [1, 1, 1, 0]);
+    assert_eq!(model.levels[3].size, 1.0);
+    assert_eq!(model.levels[3].dims, [0; 3]);
+    assert!(model.levels[3].faces.is_empty());
 }
 
 #[test]

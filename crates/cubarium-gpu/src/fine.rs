@@ -662,6 +662,12 @@ impl Model {
     /// The chain from the finest level: `spec.levels` levels, each [`Grid::downsample`] of the
     /// last, each drawn by `spec.fill`.
     pub fn build(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<Model, String> {
+        Self::build_with_last_grid(spec, finest, palette).map(|(model, _)| model)
+    }
+
+    /// Build as in [`Self::build`], keeping the last grid's unthresholded coverage so a
+    /// caller can continue the chain with a different fill without widening the bounds.
+    pub fn build_with_last_grid(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<(Model, Grid), String> {
         let fill_ok = match spec.fill {
             Fill::Cover(t) => t > 0.0 && t <= 1.0,
             Fill::Ball => true,
@@ -673,13 +679,11 @@ impl Model {
             return Err(format!("{}: {} colours", spec.name, palette.len()));
         }
         let mut levels = Vec::with_capacity(spec.levels);
-        let mut grid = finest.clone();
+        let mut coarse = None;
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut top = 0.0f32;
         for k in 0..spec.levels {
-            if k > 0 {
-                grid = grid.downsample();
-            }
+            let grid = coarse.as_ref().unwrap_or(&finest);
             let size = spec.finest * (1u32 << k) as f32;
             let origin = [0, 1, 2].map(|a| spec.anchor[a] + grid.min[a] as f32 * size);
             let drawn = match spec.fill {
@@ -697,10 +701,14 @@ impl Model {
             let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
             level.sort_by_direction();
             levels.push(level);
+            if k + 1 < spec.levels {
+                coarse = Some(grid.downsample());
+            }
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-        Ok(Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top })
+        let model = Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top };
+        Ok((model, coarse.unwrap_or(finest)))
     }
 
     /// The device bytes of its faces, every level.
