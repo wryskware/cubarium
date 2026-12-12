@@ -285,3 +285,73 @@ fn a_parent_gone_lists_its_children() {
     assert!(missed.is_empty(), "slots {missed:?} moved and were not listed ({listed:?})");
     assert!(listed.len() * 4 < now.len(), "a dig lists its neighbourhood, not the cover ({} of {})", listed.len(), now.len());
 }
+
+/// Slots 0..3 form one runner. An unrelated vine occupies the last slot.
+fn two_runners() -> (World, Flora, [Face; 4]) {
+    let world = world();
+    let mut flora = Flora::new(FloraConfig { voxel_m: 0.25, ..FloraConfig::default() });
+    let faces = [5, 6, 7, 4].map(|z| Face::new(WALL, 3, z, FaceDir::PosX));
+    let seed = |first: Face| VineSeed {
+        root: Site { x: WALL + 1, y: 2, z: first.z }, first, reserve: 0.02, lineage: None,
+    };
+    let vine = flora.seed_vine(&world, seed(faces[0])).unwrap();
+    for face in [faces[1], faces[2]] {
+        assert!(flora.cover_face(&world, vine, face, 1.0));
+    }
+    flora.seed_vine(&world, seed(faces[3])).unwrap();
+    (world, flora, faces)
+}
+
+/// The spare predates both edits. A reader who saw dormancy needs the wake-up,
+/// while a reader who skipped it still needs the other vine's crop.
+#[test]
+fn undoing_dormancy_redraws_the_owner_even_when_the_spare_is_already_awake() {
+    let (_, mut flora, [_, _, _, other]) = two_runners();
+    let mut publication = RenderCover::default();
+    let first = publication.read(&flora);
+    let before = Arc::downgrade(&first);
+    flora.cover.vines[0].dormant = true;
+    assert!(flora.crop(other, 1e-3).is_some());
+    let asleep = publication.read(&flora);
+    drop(first);
+    flora.cover.vines[0].dormant = false;
+    let awake = publication.read(&flora);
+
+    let dormancy = |pic: &Cover| pic.face_draws().map(|d| d.dormant).collect::<Vec<_>>();
+    assert_eq!(dormancy(&asleep), [true, true, true, false]);
+    assert_eq!(dormancy(&awake), [false; 4]);
+    assert_eq!(awake.drawn_since(&Arc::downgrade(&asleep)), Some(vec![0, 1, 2]));
+    assert!(awake.drawn_since(&before).unwrap().contains(&3));
+    assert!(awake.in_slot(3).unwrap().leafiness < 1.0);
+}
+
+/// The child stays in slot 2. Digging out its parent moves the other vine into
+/// slot 1, then the parent grows back at the end of the records.
+#[test]
+fn a_regrown_parent_reconnects_its_unmoved_child_for_each_reader() {
+    let (world, mut flora, [_, parent, child, other]) = two_runners();
+    let mut publication = RenderCover::default();
+    let initial = publication.read(&flora);
+    let before = Arc::downgrade(&initial);
+    let vine = flora.cover.remove_slot(1).owner;
+    let dug = publication.read(&flora);
+    drop(initial);
+    assert!(flora.cover_face(&world, vine, parent, 1.0));
+    let regrown = publication.read(&flora);
+
+    let child_parent = |pic: &Cover| {
+        let (draw, path) = pic.runner_draws().nth(2).unwrap();
+        assert_eq!(draw.face, child);
+        path.unwrap().0
+    };
+    assert_eq!(dug.slot(parent), None);
+    assert_eq!(child_parent(&dug), None);
+    assert_eq!(dug.drawn_since(&before), Some(vec![1, 2]));
+    assert_eq!(regrown.slot(parent), Some(3));
+    assert_eq!(regrown.slot(other), Some(1));
+    assert_eq!(child_parent(&regrown), Some(parent));
+    let changed = regrown.drawn_since(&Arc::downgrade(&dug)).unwrap();
+    assert!(changed.contains(&2) && changed.contains(&3), "{changed:?}");
+    let skipped = regrown.drawn_since(&before).unwrap();
+    assert!(skipped.contains(&1) && skipped.contains(&3), "{skipped:?}");
+}
