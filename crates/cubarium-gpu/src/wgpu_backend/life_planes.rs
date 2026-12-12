@@ -23,7 +23,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{
     BIT_ALIVE, BIT_LEAVING, ColourParams, Gpu, GpuInstance, LAYERS, LifeFeed,
-    Staging, WG, bind, filled, grid, read_words, storage, uniform,
+    Staging, WG, bind, dispatch::job_slice, filled, grid, read_words, storage, uniform,
 };
 use crate::voxel::{CANOPY_STEPS, EMIT_PLANTS, EMIT_VINES, EmitCell, GLOW_CELL, emit_table};
 
@@ -98,7 +98,7 @@ struct CanopyParams {
     cells: u32,
     clock: f32,
     fade: f32,
-    _pad: u32,
+    column_jobs: u32,
 }
 
 /// `glow_build.wgsl`'s `GlowParams`.
@@ -932,7 +932,7 @@ impl LifeFeed {
             cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
             clock,
             fade,
-            _pad: 0,
+            column_jobs: jobs.len() as u32,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         let layer_buf = self.job_buffers.stage(gpu, &mut staging, "canopy disc layers", bytemuck::cast_slice(&layers));
@@ -940,8 +940,8 @@ impl LifeFeed {
         let columns = self.job_buffers.stage(gpu, &mut staging, "canopy changed columns", bytes);
         staging.record(gpu, encoder)?;
         let pipe = &pl.pipes.canopy_resolve;
-        let group = self.pass_groups.group(gpu, pipe, "local canopy", &[(0,&pl.canopy_params),(1,&self.instances),
-            (4,&pl.canopy),(5,dirty.unwrap_or(&pl.no_dirty)),(27,&columns),(28,&layer_buf)], Some((27, bytes.len() as u64)), None);
+        let group = self.pass_groups.bind(gpu, pipe, "local canopy", &[(0,&pl.canopy_params),(1,&self.instances),
+            (4,&pl.canopy),(5,dirty.unwrap_or(&pl.no_dirty)),(27,&columns),(28,&layer_buf)]);
         let mut cp = pass(encoder,"canopy changed columns");
         cp.set_pipeline(pipe);
         cp.set_bind_group(0,&group,&[]);
@@ -1019,7 +1019,7 @@ impl LifeFeed {
             // The plane's own: the bytes divide by the shade the plane counted.
             clock: pl.canopy_clock,
             fade: self.timing.fade_s.max(0.0),
-            _pad: 0,
+            column_jobs: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
@@ -1047,6 +1047,7 @@ impl LifeFeed {
         };
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
+        let slice = job_slice(25, jobs.len() as u32, 8, 1);
         let crowns = self.pass_groups.group(
             gpu,
             &p.canopy_crowns,
@@ -1060,7 +1061,7 @@ impl LifeFeed {
                 (26, &self.bins),
                 (9, &pl.crown_mask),
                 (10, lane),
-            ], Some((25, byte_jobs.len() as u64)), None,
+            ], slice, None,
         );
         let bytes = self.pass_groups.group(
             gpu,
@@ -1074,7 +1075,7 @@ impl LifeFeed {
                 (7, &self.cells),
                 (25, &job_buf),
                 (26, &self.bins),
-            ], Some((25, byte_jobs.len() as u64)), None,
+            ], slice, None,
         );
         let emissive = self.pass_groups.group(
             gpu,
@@ -1091,7 +1092,7 @@ impl LifeFeed {
                 (9, &self.bin_cells),
                 (25, &job_buf),
                 (26, &self.bins),
-            ], Some((25, byte_jobs.len() as u64)), None,
+            ], slice, None,
         );
         // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
         // emissive bit write the same bin words.
@@ -1127,7 +1128,7 @@ impl LifeFeed {
 
     fn crown_pages(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, list: &wgpu::Buffer,
         count: usize, groups: &mut super::dispatch::PlantGroups) {
-        let size = Some((9, count as u64 * 4));
+        let size = job_slice(9, count as u32, 4, 1);
         let pl = &self.planes;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let lp = &self.pipelines;

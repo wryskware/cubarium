@@ -114,7 +114,7 @@ struct Instance {
 // The changing slots `emit_plants` walks.
 @group(0) @binding(13) var<storage, read> emitJobs: array<u32>;
 // Fade captures: (slot, the old captured rows' start plus one or 0, the new start, the
-// retarget's moment as f32 bits). `capture` binds each job's new record at `upserts[job]`.
+// index of the new record in the upserts used by scatter).
 @group(0) @binding(14) var<storage, read> captureJobs: array<vec4<u32>>;
 // The emitter table (`voxel::emit_table`'s entries: key, rg, b·on, word) and its scratch
 // (per entry: left and right edge as 256 − code, the size code, the host's word ^ 1 << 31).
@@ -1186,7 +1186,7 @@ fn crown_glyphs(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
 // --- fades that never jump ----------------------------------------------------------------
 
 // **The fade capture** ("Nothing pops"), one workgroup per instance retargeted while its
-// change was running, before `scatter` replaces its record (the new one is `upserts[job]`):
+// change was running, before `scatter` replaces its record (the new one is `upserts[job.w]`):
 // - each cell of its current shape at the colour it shows at the retarget's moment
 //   (`life_rows.wgsl`'s `shownRow`, from its own captured start if it has one), into the
 //   new record's captured rows, by the cell's index in that shape (the new record's
@@ -1202,8 +1202,8 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     }
     let job = captureJobs[j];
     let inst = instances[job.x];
-    let next = upserts[j];
-    let at = bitcast<f32>(job.w);
+    let next = upserts[job.w];
+    let at = next.t0;
     let species = (inst.bits >> 8u) & 0xFFu;
     let quarter = inst.bits & 3u;
     let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));

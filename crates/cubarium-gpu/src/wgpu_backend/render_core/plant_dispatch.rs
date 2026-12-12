@@ -63,6 +63,25 @@ impl PlantGroups {
     }
 }
 
+/// These lists use arrayLength only to guard surplus invocations. Bind the
+/// whole allocation when the dispatch ends exactly at the last item, so the
+/// same group works for different list lengths. Multi-row grids can have
+/// padding even with one workgroup per job.
+pub(super) fn job_slice(binding: u32, count: u32, stride: u64, per: u32) -> Option<(u32, u64)> {
+    let (x, y) = grid(count, per);
+    let lanes = u64::from(x) * u64::from(y) * u64::from(per);
+    (lanes != u64::from(count)).then_some((binding, u64::from(count) * stride))
+}
+
+#[test]
+fn job_slice_clips_partial_workgroups_and_partial_last_rows() {
+    assert_eq!(job_slice(9, ROW, 4, 1), None);
+    assert_eq!(job_slice(9, ROW + 1, 4, 1), Some((9, 4 * u64::from(ROW + 1))));
+    assert_eq!(job_slice(9, ROW * 2, 4, 1), None);
+    assert_eq!(job_slice(24, WG * 2, 16, WG), None);
+    assert_eq!(job_slice(24, WG + 1, 16, WG), Some((24, 16 * u64::from(WG + 1))));
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct PlantUpdate {
     pub geometry_slots: u32,
@@ -94,11 +113,11 @@ impl LifeFeed {
     }
 
     pub(super) fn plan_update(&mut self, before: &[(u32, GpuInstance)],
-        captures: &[([u32;4],GpuInstance)], mark_bricks: bool) -> Work {
+        captures: &[[u32; 4]], mark_bricks: bool) -> Work {
         let mut work = Work::default();
         let mut pages = BTreeSet::new();
         let mut edges = BTreeSet::new();
-        let fresh: BTreeSet<_> = captures.iter().map(|c| c.0[0]).collect();
+        let fresh: BTreeSet<_> = captures.iter().map(|c| c[0]).collect();
         let from_changed: BTreeSet<_> = self.from_dirty.iter().map(|&(s,_)| s).collect();
         // Batches already arrive in slot order. A whole rebuild also visits unchanged
         // live slots, merging them with the explicit writes (including removals).
@@ -187,14 +206,13 @@ impl LifeFeed {
 
     pub(super) fn dispatch_update(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, work: Work) -> Result<()> {
         let p = &self.pipelines;
-        // Upload every list before the pass. Each dispatch gets its own range: shader
-        // arrayLength must stop at the last actual job even when a buffer has spare room.
+        // Upload each list before the pass. Clip any padded dispatch to its real jobs.
         let mut staging = Staging::default();
         let mut dispatches = Vec::new();
         let mut prepare = |pipe: &wgpu::ComputePipeline, name: &'static str,
                            entries: &[(u32,&wgpu::Buffer)], binding: u32, words: &[u8], stride: usize, per| -> Result<()> {
             for (index, chunk) in words.chunks(16384 * stride).enumerate() {
-                let bytes = chunk.len() as u64;
+                let count = (chunk.len() / stride) as u32;
                 let buffer = if index == 0 {
                     self.job_buffers.stage(gpu, &mut staging, name, chunk)
                 } else {
@@ -204,8 +222,9 @@ impl LifeFeed {
                 };
                 let mut bindings = entries.to_vec();
                 bindings.push((binding, &buffer));
-                let group = self.pass_groups.group(gpu, pipe, name, &bindings, Some((binding, bytes)), None);
-                dispatches.push((pipe.clone(), group, grid((chunk.len() / stride) as u32, per)));
+                let slice = job_slice(binding, count, stride as u64, per);
+                let group = self.pass_groups.group(gpu, pipe, name, &bindings, slice, None);
+                dispatches.push((pipe.clone(), group, grid(count, per)));
             }
             Ok(())
         };

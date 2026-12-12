@@ -106,13 +106,32 @@ fn box_dirs(rel: [f32; 3], origin: [f32; 4], dims: [u32; 3], size: f32) -> u8 {
 }
 
 // Grown copies always use plant_frame's exact quarter turns with no bones or scale.
-// Sway can expose either side on the local axis aligned with world x.
-fn grown_eye_dirs(e: &EntryGpu, dims: [u32; 3], eye: [f32; 3]) -> u8 {
+// fineCornerOf moves each face centre only along world x by the signed tip
+// times a clamped height share. Keep both sides anywhere inside that sweep.
+fn grown_eye_dirs(e: &EntryGpu, dims: [u32; 3], eye: [f32; 3], sway_bound: Option<(u32, f32)>) -> u8 {
     let [x, y, z] = [0, 1, 2].map(|i| eye[i] - e.pos[i]);
     let rel = [e.ax[0] * x + e.ax[2] * z, y, e.az[0] * x + e.az[2] * z];
     let mut dirs = box_dirs(rel, e.origin, dims, e.pos[3]);
     if e.sway[2] > 0.5 {
-        dirs |= if e.ax[0] != 0.0 { 0b00_00_11 } else { 0b11_00_00 };
+        // Outside ordinary f32 precision, retain the unconditional pair.
+        const LIMIT: f32 = (1 << 24) as f32;
+        let axis = if e.ax[0] != 0.0 { 0 } else { 2 };
+        if let Some((slots, travel)) = sway_bound
+            && e.sway[0] >= 0.0 && e.sway[0] < slots as f32
+            && e.sway[1] >= 1.0 / LIMIT && e.sway[1] <= LIMIT
+            && e.sway[3].abs() <= LIMIT && e.origin[1].abs() <= LIMIT && e.pos[3] > 0.0
+        {
+            let lo = e.origin[axis];
+            let extent = dims[axis] as f32 * e.pos[3];
+            // Cover rounding of local and translated centres, plus same_view's
+            // 1e-6 relative eye drift while reusing a prepared frame.
+            let scale = 1.0 + eye[0].abs() + e.pos[0].abs() + lo.abs() + extent + travel;
+            let pad = travel + 1e-5 * scale;
+            if scale <= LIMIT && (rel[axis] < lo - pad || rel[axis] > lo + extent + pad) {
+                return dirs;
+            }
+        }
+        dirs |= 3 << (2 * axis);
     }
     dirs
 }
@@ -516,13 +535,13 @@ impl CoverData {
         }
     }
 
-    pub(super) fn dirs(&self, i: usize, dims: [u32; 3], toward: Toward, entries: &[EntryGpu]) -> u8 {
+    pub(super) fn dirs(&self, i: usize, dims: [u32; 3], toward: Toward, entries: &[EntryGpu], sway_bound: Option<(u32, f32)>) -> u8 {
         let copy = self.list[HEADER + i];
         if copy.local & PLANT != 0 {
             let e = &entries[copy.at as usize];
             // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
             match toward {
-                Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(e, dims, eye),
+                Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(e, dims, eye, sway_bound),
                 _ => entry_dirs(e, dims, toward),
             }
         } else {
@@ -760,10 +779,39 @@ mod tests {
                     for y in [-1., 0., 1., 1.75, 2.] {
                         for z in [-2., -0.25, 0., 1., 2.] {
                             let eye = [0, 1, 2].map(|i| pos[i] + ax[i] * x + ay[i] * y + az[i] * z);
-                            assert_eq!(grown_eye_dirs(&e, dims, eye), entry_dirs(&e, dims, Toward::Eye(eye)));
+                            assert_eq!(grown_eye_dirs(&e, dims, eye, None), entry_dirs(&e, dims, Toward::Eye(eye)));
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn sway_bound_keeps_both_signs_through_the_sweep_at_every_turn() {
+        // The box spans [-1,1] on each axis. A three-voxel tip can bring
+        // either side to an eye four voxels away, but never five.
+        for quarter in 0..4 {
+            let (_, [ax, ay, az], sway) = super::super::plant_frame([0.; 3], quarter, Some(2), 1., 2.);
+            let axis = |[x, y, z]: [f32; 3]| [x, y, z, 0.];
+            let e = EntryGpu {
+                pos: [100., 2., -20., 1.], origin: [-1., -1., -1., 2.],
+                ax: axis(ax), ay: axis(ay), az: axis(az), sway, k: [-1, 0, 0, 0], ..Default::default()
+            };
+            let pair = if quarter % 2 == 0 { 0b00_00_11 } else { 0b11_00_00 };
+            for sign in [-1., 1.] {
+                let dirs = |x: f32, bound| grown_eye_dirs(&e, [2; 3], [100. + sign * x, 9., 8.], bound);
+                let both = dirs(5., None);
+                assert_eq!(both.count_ones(), 4);
+                assert_eq!(dirs(5., Some((2, 3.))), both, "slot 2 past the written prefix");
+                assert_eq!(dirs(f32::MAX, Some((3, 3.))), both, "unproven displacement");
+                assert_eq!(dirs(4., Some((3, 3.))), both);
+                assert_eq!(dirs(4.00001, Some((3, 3.))), both, "within reuse tolerance");
+                let far = dirs(5., Some((3, 3.)));
+                assert_eq!(far.count_ones(), 3);
+                assert_eq!(far | pair, both);
+                assert_eq!(far, entry_dirs(&EntryGpu { sway: [0.; 4], ..e }, [2; 3],
+                    Toward::Eye([100. + sign * 5., 9., 8.])));
             }
         }
     }

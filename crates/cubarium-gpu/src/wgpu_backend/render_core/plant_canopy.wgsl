@@ -6,7 +6,7 @@
 @compute @workgroup_size(64)
 fn local_canopy(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let j = index(id, groups);
-    if (j >= arrayLength(&columns)) { return; }
+    if (j >= q.column_jobs) { return; }
     let job = columns[j];
     var top = vec3<u32>(0u);
     for (var i = job.y; i < job.z; i++) {

@@ -501,9 +501,19 @@ fn a_retarget_mid_fade_starts_from_the_colour_on_screen() {
         let first = expand(&gpu, &mut f);
         let t1 = t0 + share * fade;
         let shown = f.resolve_colours(&gpu, t1).unwrap();
-        f.upsert(&[changing(&sb, &sc, t1)]);
+        // A fresh stand precedes the retarget in the batch. Using its clock for
+        // the only capture would rewind the original stand to the start of its fade.
+        let fresh = GpuInstance {
+            slot: SLOT - 1,
+            id: split_id(42),
+            anchor: pack_anchor(45, 2, 30),
+            t0,
+            ..sa
+        };
+        f.upsert(&[fresh, changing(&sb, &sc, t1)]);
         let second = expand(&gpu, &mut f);
-        assert_eq!(f.captured(), 1, "the retarget captured its starts");
+        assert!(!index_of(&second, fresh.slot).is_empty(), "the fresh stand draws too");
+        assert_eq!(f.captured(), 1, "only the retarget captured its starts");
         assert!(second.cells.iter().any(|c| c[1] & 0x80000 != 0), "the thinned layer leaves");
         let start = f.resolve_colours(&gpu, t1).unwrap();
         let what = format!("retarget at {share}");

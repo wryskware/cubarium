@@ -45,6 +45,7 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 
 use super::super::Gpu;
+use super::super::life_feed::LifeDraw;
 pub use super::super::life_feed::HiddenPlant;
 use super::super::shader::{self, Specialization};
 use super::super::voxel::VoxelRenderer;
@@ -1093,6 +1094,8 @@ struct PrepKey {
     map: Option<life::raster_sun::Frame>,
     /// The plant tips the frame binds.
     tips: wgpu::Buffer,
+    /// Prefix covered and maximum travel, even when the buffer hasn't moved.
+    sway_bound: Option<(u32, f32)>,
     /// Whether the frame marks screen tiles; the pass's switches (shadows, shadow plants,
     /// indexed, indirect, debug levels, tiles, tile, appear time, style, LIVE handed).
     marks: bool,
@@ -1104,7 +1107,7 @@ impl PartialEq for PrepKey {
         same_view(&self.view, &o.view)
             && (self.size, self.lod_size, self.world, self.inputs, self.figures, self.sun, self.marks, self.switches)
                 == (o.size, o.lod_size, o.world, o.inputs, o.figures, o.sun, o.marks, o.switches)
-            && self.tips == o.tips && self.map == o.map
+            && self.tips == o.tips && self.sway_bound == o.sway_bound && self.map == o.map
     }
 }
 
@@ -3064,7 +3067,7 @@ impl FinePass {
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
-    /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
+    /// `life_draw`: RF-LIFE's per-slot tips and travel bound when the plant
     /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
     /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
     /// `size` is the target the frame is drawn into (its screen tiles); `lod_size` the picture
@@ -3074,7 +3077,7 @@ impl FinePass {
     /// FINE-PREP: a frame is the last one again while the centred view is the same, whatever
     /// the jitter (its sub-pixel shift moves no pick; the screen tiles it marked are widened a
     /// pixel each way).
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, centred: &CoreView, size: (u32, u32), lod_size: (u32, u32), life_tips: Option<&wgpu::Buffer>, raster: Option<&super::life::raster_sun::Frame>,
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, centred: &CoreView, size: (u32, u32), lod_size: (u32, u32), life_draw: Option<&LifeDraw>, raster: Option<&super::life::raster_sun::Frame>,
         mut tiles: Option<&mut super::layer_b::FigureTiles>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         // FINE-PREP: a frame made from what the last one was made from is that frame again,
@@ -3083,6 +3086,10 @@ impl FinePass {
         // running. The cached map redraws the same casters until its projection or receiver
         // axes change. The uncached raster, LIVE jobs and a private plant list stay per-frame.
         let p = renderer.params();
+        let life_tips = life_draw.map(|draw| &draw.slots);
+        let camera_toward = Toward::camera(view);
+        let sway_bound = life_draw.filter(|_| self.dirs_cull && self.has_plants && matches!(camera_toward, Toward::Eye(_)))
+            .and_then(LifeDraw::sway_bound);
         let tips = life_tips
             .or_else(|| renderer.life_inputs().2.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
             .unwrap_or(&self.still_tips);
@@ -3098,6 +3105,7 @@ impl FinePass {
             sun: (raster.is_none() && self.shadows && self.has_casters).then(|| renderer.look().sun),
             map: raster.filter(|_| keeps).cloned(),
             tips: tips.clone(),
+            sway_bound,
             marks: tiles.is_some(),
             switches: (
                 [self.shadows, self.shadow_plants, self.indexed, self.indirect, self.debug_levels, self.tiles, self.dirs_cull],
@@ -3907,8 +3915,7 @@ impl FinePass {
         // FINE-DIRS: each draw submits only the directions its entries can show the camera.
         let faces_whole: u64 = draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
         let draws = if self.dirs_cull {
-            let toward = Toward::camera(view);
-            split_with(draws, |i, dims| self.cover_data.dirs(i, dims, toward, &entries.rows))
+            split_with(draws, |i, dims| self.cover_data.dirs(i, dims, camera_toward, &entries.rows, sway_bound))
         } else { draws };
         stage(&mut cpu, 3);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
