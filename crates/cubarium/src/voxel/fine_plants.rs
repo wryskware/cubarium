@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 
 use anyhow::{Context, Result, ensure};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1040,6 +1040,14 @@ fn draw_order(id: u64) -> (u64, u64) {
     ((1 << 63) | id, id)
 }
 
+/// The encoder owns the publication and observe keeps the rows it stepped.
+/// Remember their identities without keeping either vector alive.
+struct FilteredFeed {
+    source: Weak<Vec<PlantSlot>>,
+    loaded: [bool; Species::COUNT],
+    rows: Weak<Vec<PlantSlot>>,
+}
+
 /// **The fine plants**: their models (built off the frame, kept by key, each in use in one of
 /// the pass's plant slots) and each stand's change over time.
 pub struct FinePlants {
@@ -1055,6 +1063,7 @@ pub struct FinePlants {
     emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
     draws: BTreeMap<(u64, u64), Prepared>,
+    filtered: Option<FilteredFeed>,
     list: Arc<Vec<PlantSlot>>,
     known: Vec<Sighting>,
     /// How many stands currently draw each chain, including those handing back.
@@ -1104,6 +1113,7 @@ impl FinePlants {
             emptied: Vec::new(),
             stands: FxHashMap::default(),
             draws: BTreeMap::new(),
+            filtered: None,
             list: Arc::default(),
             known: Vec::new(),
             users: FxHashMap::default(),
@@ -1165,6 +1175,30 @@ impl FinePlants {
     /// there; not one handing back), as [`Self::step`]'s `near` is told.
     pub fn fine_now(&self, stand: u64) -> bool {
         self.stands.get(&stand).is_some_and(|t| t.hand.to >= 1.0)
+    }
+
+    /// Camera motion changes admission each picture, but which stands have
+    /// fine models depends only on the immutable feed and the loaded species.
+    pub(crate) fn filter_feed(&mut self, fed: &Arc<Vec<PlantSlot>>, species: &[Species]) -> Arc<Vec<PlantSlot>> {
+        let mut loaded = [false; Species::COUNT];
+        for sp in species {
+            loaded[sp.index()] = true;
+        }
+        let source = Arc::downgrade(fed);
+        if let Some(last) = &self.filtered
+            && last.source.ptr_eq(&source) && last.loaded == loaded
+            && let Some(rows) = last.rows.upgrade()
+        {
+            return rows;
+        }
+        let draws = |s: &PlantSlot| s.fine.is_some_and(|d| loaded[d.shape.species.index()]);
+        let rows = if fed.iter().all(draws) {
+            Arc::clone(fed)
+        } else {
+            Arc::new(fed.iter().copied().filter(draws).collect())
+        };
+        self.filtered = Some(FilteredFeed { source, loaded, rows: Arc::downgrade(&rows) });
+        rows
     }
 
     /// Match a new publication to the last picture actually stepped, even if
@@ -2154,6 +2188,52 @@ mod tests {
         assert_eq!(p.stats.drawn, 0);
         p.step_selected(&[], 65.0, &[]);
         assert_eq!(p.known.len(), 0);
+    }
+
+    #[test]
+    fn feed_filter_follows_loaded_species_and_releases_the_source() {
+        let mut p = plants(8);
+        let reed = slot(1, draw(0));
+        let mut cap = draw(0);
+        cap.shape.species = Species::Glowcap;
+        let cap = slot(2, cap);
+        let fed = Arc::new(vec![reed, cap]);
+        let both = [Species::Siphonreed, Species::Glowcap];
+        assert!(Arc::ptr_eq(&fed, &p.filter_feed(&fed, &both)));
+        let rows = p.filter_feed(&fed, &both[..1]);
+        assert_eq!(rows.as_slice(), &[reed]);
+        assert!(Arc::ptr_eq(&rows, &p.filter_feed(&fed, &both[..1])));
+        assert_eq!(p.filter_feed(&fed, &both[1..]).as_slice(), &[cap]);
+        assert!(Arc::ptr_eq(&fed, &p.filter_feed(&fed, &both)));
+        assert!(p.filter_feed(&fed, &[]).is_empty());
+        assert_eq!(Arc::strong_count(&fed), 1);
+    }
+
+    #[test]
+    fn repeated_filtered_pictures_still_step_growth_and_camera_handovers() {
+        let mut p = plants(8);
+        let coarse = PlantSlot { fine: None, ..slot(2, draw(0)) };
+        let loaded = [Species::Siphonreed];
+        let mut fed = Arc::new(vec![coarse, slot(1, draw(0))]);
+        let first = p.filter_feed(&fed, &loaded);
+        assert_eq!(first.as_slice(), &[fed[1]]);
+        p.observe(&first, 0.0);
+        p.step_observed(0.0, &[true]);
+
+        Arc::make_mut(&mut fed)[1] = slot(1, draw(1));
+        let changed = p.filter_feed(&fed, &loaded);
+        p.observe(&changed, 1.0);
+        p.step_observed(1.0, &[true]);
+        assert_eq!(since(&p, 1.5), [(1, 0.5)]);
+        drop(changed);
+        for (now, near) in [(3.5, true), (4.0, false), (4.5, false)] {
+            let rows = p.filter_feed(&fed, &loaded);
+            assert!(Arc::ptr_eq(&rows, &p.list));
+            p.observe(&rows, now);
+            p.step_observed(now, &[near]);
+            assert_eq!(p.stats.changing, 0);
+        }
+        assert_eq!(p.stats.drawn, 0);
     }
 
     #[test]
