@@ -146,3 +146,73 @@ fn plant_cap_indep_plants_keep_their_place_ahead_of_nearer_models_past_the_insta
     assert_eq!(fx.shown(&f), 0, "plant 0 drawn fine hides its coarse cell");
     fx.audit.finish();
 }
+
+/// Look straight at the middle of the quarter-voxel cube. The coarse cell's front
+/// face is closer, so it wins any overlap. A gap leaves an empty sample.
+fn handover_scene(plants: &[Plant]) -> Option<(Audit, CoreView)> {
+    let mut audit = Audit::new()?;
+    audit.publish(plants);
+    let mut cube = speck();
+    for face in &mut cube.levels[0].faces {
+        face[1] |= 1 << 28; // visible in PlantMorph::standing's state 0
+    }
+    let scene = FineScene { models: vec![cube], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    Some((audit, perspective([20.625, 8.125, 10.625], 0.0, 0.0, 3.0)))
+}
+
+/// One full Bayer period starting at the centre of the 2x sample layer.
+/// Face tags 6 and 7 are fine, 0 through 5 coarse.
+fn centre_tile(frame: &Frame) -> [String; 4] {
+    let (x, y) = (PIC.0 as usize, PIC.1 as usize);
+    std::array::from_fn(|row| {
+        (0..4).map(|col| {
+            let i = (y + row) * (2 * x) + x + col;
+            let sample = &frame.samples[8 * i..8 * i + 8];
+            if sample == &[0; 8] { '.' } else if sample[0] & 7 >= 6 { 'f' } else { 'c' }
+        }).collect()
+    })
+}
+
+#[test]
+fn plant_cap_indep_last_handover_partitions_every_sample_then_clears() {
+    // The previous list stopped after 1,365 slots. Every lower slot is also handing over.
+    const LAST: u32 = 1365;
+    let crowd = (0..LAST).map(|_| stand(wood([22, 8, 10]), 0.0));
+    let plants: Vec<_> = crowd.chain([stand(wood([20, 8, 10]), 0.0)]).collect();
+    let Some((mut audit, view)) = handover_scene(&plants) else { return };
+    let other = |slot, alpha| grown(u64::from(slot), slot, [22.0, 8.0, 10.0], alpha);
+
+    // Rank 7 (column 1, row 3) stays coarse at its centre 7.5/16.
+    for (alpha, bottom) in [(0.4687, "cccf"), (0.46875, "cccf"), (0.4688, "cfcf")] {
+        let target = grown(u64::from(LAST), LAST, [20.0, 8.0, 10.0], alpha);
+        let instances = (0..LAST).map(|slot| other(slot, 0.5)).chain([target]).collect();
+        audit.core.set_fine_instances(instances, Default::default(), Some(0));
+        let frame = audit.frame(&view);
+        assert_eq!(audit.core.fine_stats().unwrap().plants_drawn, LAST + 1);
+        assert_eq!(frame.pick_at(PIC.0 / 2, PIC.1 / 2), Some(LAST));
+        assert_eq!(centre_tile(&frame), ["fcfc", "cfcf", "fcfc", bottom], "alpha {alpha}");
+    }
+    audit.core.set_fine_instances(vec![other(0, 1.0)], Default::default(), Some(0));
+    let coarse = audit.frame(&view);
+    assert_eq!(centre_tile(&coarse), ["cccc"; 4], "stale mask after the last handover");
+    audit.finish();
+}
+
+#[test]
+fn plant_cap_indep_a_departing_tree_stays_visible_without_picking_slot_zero() {
+    let Some((mut audit, view)) = handover_scene(&[stand(wood([22, 8, 10]), 0.0)]) else { return };
+    let mut old = grown(7, 0, [20.0, 8.0, 10.0], 0.75);
+    let FinePlace::Grown { plant, .. } = &mut old.place else { unreachable!() };
+    *plant = None;
+    audit.core.set_fine_instances(vec![old], Default::default(), Some(0));
+    let frame = audit.frame(&view);
+    assert!(frame.picked(0), "the new tree in slot 0 must still be pickable");
+    assert_eq!(centre_tile(&frame), ["ffff", ".f.f", "ffff", ".f.f"]);
+    for y in PIC.1 / 2..PIC.1 / 2 + 2 {
+        for x in PIC.0 / 2..PIC.0 / 2 + 2 {
+            assert_eq!(frame.pick_at(x, y), None, "the old tree picked a live slot at {x},{y}");
+        }
+    }
+    audit.finish();
+}
