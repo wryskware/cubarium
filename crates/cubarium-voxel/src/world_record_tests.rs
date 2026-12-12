@@ -242,6 +242,53 @@ fn shared_sky_lazy_reset_does_not_mix_versions_during_detach() {
 }
 
 #[test]
+fn sky_paths_keep_every_quarter_step_cell_on_wrapped_terrain() {
+    let mut w = World::empty(crate::fixture::torus(7, 137, 5));
+    let v = w.view();
+    // Translating the floating-point height by an integer row must not move a
+    // sample into the next row. The largest translation has the coarsest spacing.
+    let mut steps = 0;
+    for (path, (dx, dy, dz, _)) in SKY_PATHS.iter().zip(RAY_FAN) {
+        let mut expected = Vec::new();
+        for k in 1u32.. {
+            let t = f64::from(k) * RAY_STEP;
+            let face = (0, SKY_PATH_ROWS - 1, 2);
+            let (x, h, z) = v.torus_sample(face, (dx, dy, dz), t);
+            let rise = h.floor() as u32 - SKY_PATH_ROWS;
+            if rise >= SKY_PATH_ROWS {
+                break;
+            }
+            expected.push((x, rise, z));
+        }
+        steps += expected.len();
+        expected.dedup();
+        let actual = path.iter().map(|&(x, rise, z)| {
+            (i64::from(x), u32::from(rise), (2 + i64::from(z)).rem_euclid(5) as u32)
+        });
+        assert!(actual.eq(expected));
+    }
+    let cells: usize = SKY_PATHS.iter().map(Vec::len).sum();
+    assert!(cells < steps);
+
+    // Compare individual rays, so a miss cannot cancel a false hit of equal weight.
+    let check = |w: &World| {
+        let v = w.view();
+        for (x, z) in [(-1, 0), (0, 4), (3, 2), (6, 0), (14, 4)] {
+            for y in [0, 1, 32, 126, 127, 135] {
+                for (path, (dx, dy, dz, _)) in SKY_PATHS.iter().zip(RAY_FAN) {
+                    assert_eq!(v.sky_path_open(x, y + 1, z, path),
+                        v.ray_escapes_torus((x, y, z), (dx, dy, dz)), "{x} {y} {z} / {dx} {dy} {dz}");
+                }
+            }
+        }
+    };
+    check(&w);
+    w.apply_batch(&[ce(0, 1, 0, Material::Rock), ce(6, 2, 4, Material::Rock),
+        ce(2, 37, 3, Material::Rock), ce(3, 128, 2, Material::Rock), ce(0, 136, 4, Material::Rock)]);
+    check(&w);
+}
+
+#[test]
 fn sky_paged_allocates_only_queried_column_segments() {
     use crate::memory::{HeapBytes, Report};
     let w = World::empty(Config { width: 8, depth: 4, height: 35, ..Config::default() });
