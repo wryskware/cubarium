@@ -339,3 +339,82 @@ fn fine_crowns_keep_their_own_light_when_the_view_turns_and_they_dim() {
     }
     audit.finish();
 }
+
+/// The front coarse cell is solid and dark. The fine crown behind it fills
+/// the same central square. At every handover the two together must fill
+/// every sample, and only the fine share of the square can emit light.
+#[test]
+fn a_reused_crown_keeps_its_light_and_coverage_through_both_handover_directions() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[
+        Plant { cells: vec![wood(ROOT), wood([20, 6, 9])], tip: 0.0 },
+        stand(wood([23, 4, 10]), 0.0),
+    ]);
+    let mut scene = FineScene { models: vec![tree()], level: Some(0), ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene.clone())).unwrap();
+    let mut control = grown(1.0);
+    control.key += 1;
+    let FinePlace::Grown { root, plant, morph, .. } = &mut control.place else { unreachable!() };
+    root[0] = 23.0;
+    *plant = Some(1);
+    morph.glow = 0.5;
+
+    for (handover, glow, yaw, reverse) in [
+        (1.0, 0.25, -8.0, false),
+        (0.25, 1.0, 8.0, true),
+        (0.0, 1.0, 8.0, true),
+        (1.0, 1.0, 8.0, true),
+        (0.75, 0.75, -8.0, false),
+    ] {
+        let mut target = grown(1.0);
+        let FinePlace::Grown { morph, .. } = &mut target.place else { unreachable!() };
+        morph.handover = handover;
+        morph.glow = glow;
+        scene.instances = vec![target, control.clone()];
+        if reverse {
+            scene.instances.reverse();
+        }
+        audit.core.set_fine_instances(scene.instances.clone(), scene.look, scene.level);
+        let view = perspective([20.5, 6.5, 10.5], yaw, 0.0, 5.5);
+        let frame = audit.frame(&view);
+
+        // Four by four pixels span whole dither periods. All 64 samples
+        // are inside both silhouettes, even at the two oblique angles.
+        let mut fine = 0;
+        for y in PIC.1 - 4..PIC.1 + 4 {
+            for x in PIC.0 - 4..PIC.0 + 4 {
+                let i = 8 * (y * 2 * PIC.0 + x) as usize;
+                let sample = &frame.samples[i..i + 8];
+                assert_ne!(sample, &[0; 8], "hole at sample {x},{y}, handover {handover}");
+                fine += usize::from(sample[0] & 7 >= 6);
+            }
+        }
+        assert_eq!(fine, (64.0 * handover) as usize, "handover {handover}");
+        let mut mean = [0.0; 3];
+        for y in PIC.1 / 2 - 2..PIC.1 / 2 + 2 {
+            for x in PIC.0 / 2 - 2..PIC.0 / 2 + 2 {
+                assert_eq!(frame.pick_at(x, y), Some(0), "handover {handover} at {x},{y}");
+                let rgb = light(frame.image.surface[(y * PIC.0 + x) as usize][3]);
+                for c in 0..3 {
+                    mean[c] += rgb[c] / 16.0;
+                }
+            }
+        }
+        let [u, v, _] = view.project([23.5, 6.5, 10.5], PIC).unwrap();
+        let other = frame.image.surface[(v as u32 * PIC.0 + u as u32) as usize];
+        assert_eq!(plant_pick_slot(other), Some(1));
+        for (slot, got, scale) in [(0, mean, handover * glow), (1, light(other[3]), 0.5)] {
+            let want = CROWN_GLOW.map(|c| c * scale);
+            // The same sRGB and shared-exponent rounding as for a full crown.
+            for c in 0..3 {
+                assert!((got[c] - want[c]).abs() < 0.006, "slot {slot}, handover {handover}: got {got:?}, want {want:?}");
+            }
+        }
+        if handover == 0.75 {
+            audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene.clone())).unwrap();
+            let fresh = audit.frame(&view);
+            assert!(frame.image.rgba == fresh.image.rgba, "the returning crown differs from a fresh draw");
+        }
+    }
+    audit.finish();
+}
