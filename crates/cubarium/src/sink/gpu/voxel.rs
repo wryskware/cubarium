@@ -1815,17 +1815,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         {
             // Only the encoder supplies FineDraw (the stamped tracker's slots are all
             // coarse). Borrow its list intact unless some draws or assets are missing.
-            let fed = by_slot.and_then(|f| f.fine_plants.clone()).unwrap_or_default();
-            let mut loaded = [false; cubarium_voxel_flora::Species::COUNT];
-            for sp in &self.fine_plant_species {
-                loaded[sp.index()] = true;
-            }
-            let draws = |s: &PlantSlot| s.fine.is_some_and(|d| loaded[d.shape.species.index()]);
-            let list = if fed.iter().all(draws) {
-                fed
-            } else {
-                Arc::new(fed.iter().copied().filter(draws).collect())
-            };
+            let list = by_slot.and_then(|f| f.fine_plants.as_ref())
+                .map(|fed| fp.filter_feed(fed, &self.fine_plant_species))
+                .unwrap_or_default();
             laps.plant_slots = list.len();
             tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
@@ -1857,11 +1849,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             tick(&mut laps.plant_puts_ms);
             // FINE-PLANTS-2: a glowcap's candle, on the clock the coarse caps' emit gains take.
-            let (candle, clock) = (self.packer.candle, self.clock_s);
-            let glow = move |stand: u64, species: cubarium_voxel_flora::Species| match candle {
-                Some(c) if species == cubarium_voxel_flora::Species::Glowcap => c.brightness(stand, clock),
-                _ => 1.0,
-            };
+            let glow = fine_glow(self.packer.candle, self.clock_s);
             Some(fp.iter_instances(first, self.fine_exponent, self.fine_turn, now, glow))
         } else {
             tick(&mut laps.plant_filter_ms);
@@ -6242,6 +6230,16 @@ fn candle_gains(candle: Option<Candle>, seconds: f64) -> [f32; candle::CLASSES a
     gains
 }
 
+/// Fine caps follow the same curve as their coarse cells. A picture can show
+/// thousands of caps, but needs each curve sampled only once at its own clock.
+fn fine_glow(candle: Option<Candle>, seconds: f64) -> impl Fn(u64, cubarium_voxel_flora::Species) -> f32 {
+    let gains = candle_gains(candle, seconds);
+    move |stand, species| match candle {
+        Some(c) if species == cubarium_voxel_flora::Species::Glowcap => gains[c.class_of(stand) as usize],
+        _ => 1.0,
+    }
+}
+
 /// An emissive colour and its whole-cell flag as a style key: the colour's bits, then 1
 /// for a whole-cell emitter (`VoxelStyle::emit_whole`); a glowcap lip's candle curve
 /// ([`candle_slot`]) rides above that bit.
@@ -6635,6 +6633,24 @@ mod tests {
     use cubarium_voxel::{Command, Config};
     use cubarium_voxel_fauna::{Command as FaunaCommand, FaunaConfig};
     use cubarium_voxel_flora::{Command as FloraCommand, FloraConfig, Species};
+
+    #[test]
+    fn fine_glow_follows_each_candle_curve_on_the_picture_clock() {
+        let c = Candle { min: 0.25, period_s: 8.25 };
+        let off = Candle { min: 1.0, ..c };
+        for seconds in [0.0, 0.016, 5.625, 14400.25] {
+            let glow = fine_glow(Some(c), seconds);
+            let mut seen = [false; candle::CLASSES as usize];
+            for id in 0..512 {
+                seen[c.class_of(id) as usize - 1] = true;
+                assert_eq!(glow(id, Species::Glowcap).to_bits(), c.brightness(id, seconds).to_bits());
+                assert_eq!(glow(id, Species::Siphonreed), 1.0);
+            }
+            assert!(seen.iter().all(|v| *v));
+            assert_eq!(fine_glow(Some(off), seconds)(3, Species::Glowcap), 1.0);
+            assert_eq!(fine_glow(None, seconds)(3, Species::Glowcap), 1.0);
+        }
+    }
 
     /// DIG-PATH-TESTS: the terrain patch against a full pack (`tests/dig_path.rs`).
     mod dig_path;

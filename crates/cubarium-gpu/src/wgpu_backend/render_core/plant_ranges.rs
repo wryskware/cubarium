@@ -65,8 +65,10 @@ pub(super) struct PlantRanges {
     pub cells: Spans,
     pub bins: Spans,
     users_of_row: HashMap<u32, BTreeSet<u32>>,
-    /// APP-STALL-2: counts the [`Self::reserve_pages`] that changed a page's reservation or
-    /// removed a page (the emitter table's edge list is made again after one).
+    /// Number of 64-cell workgroups per reserved brick. Zero for absent pages. The
+    /// emitter halos and dirty columns need only this, not the page's stands.
+    page_groups: super::cow::CowVec<u32>,
+    /// Changes only when a page gains or loses a workgroup (including removal).
     page_epoch: u64,
 }
 
@@ -292,6 +294,11 @@ impl PlantRanges {
         }
     }
 
+    /// After reservation every resident page has at least one cell.
+    pub fn page_groups(&self, b: u32) -> u32 {
+        self.page_groups.get(b as usize).copied().unwrap_or(0)
+    }
+
     pub fn page_epoch(&self) -> u64 {
         self.page_epoch
     }
@@ -360,12 +367,16 @@ impl PlantRanges {
             // Unchanged capacity is a no-op (`Range::reserve`): no copy of a shared page.
             if p.range.capacity != p.bound {
                 let p = Arc::make_mut(p);
+                let groups = p.bound.div_ceil(64);
+                if groups != p.range.capacity.div_ceil(64) {
+                    self.page_groups.set(*b as usize, groups);
+                    self.page_epoch += 1;
+                }
                 p.range.reserve(&mut self.bins, p.bound);
-                self.page_epoch += 1;
             }
+            debug_assert_eq!(p.range.capacity == 0, p.stands.is_empty());
             if p.stands.is_empty() {
                 self.pages.remove(b);
-                self.page_epoch += 1;
             }
         }
     }
@@ -471,6 +482,36 @@ mod cow_tests {
         let mut pages = BTreeSet::new();
         r.touch(slot, &mut pages);
         pages
+    }
+
+    #[test]
+    fn page_groups_follow_growth_and_removal_in_the_staged_copy() {
+        let lib = lib();
+        let mut back = PlantRanges::default();
+        // One cell per stand in brick 0. Filling the last lane changes no job list.
+        let dirty = BTreeSet::from([0]);
+        for slot in 1..64 {
+            put(&mut back, &lib, GpuInstance::default(), stand(slot, 4), 1);
+        }
+        back.reserve_pages(&dirty);
+        let epoch = back.page_epoch();
+        put(&mut back, &lib, GpuInstance::default(), stand(64, 4), 1);
+        back.reserve_pages(&dirty);
+        assert_eq!(back.page_epoch(), epoch);
+        assert_eq!(back.page_groups(0), 1);
+        let front = back.clone();
+        put(&mut back, &lib, GpuInstance::default(), stand(65, 4), 1);
+        back.reserve_pages(&dirty);
+        assert_ne!(back.page_epoch(), epoch);
+        assert_eq!((front.page_groups(0), back.page_groups(0)), (1, 2));
+        let grown = back.page_epoch();
+        for slot in 1..=65 {
+            put(&mut back, &lib, stand(slot, 4), GpuInstance { slot, ..Default::default() }, 0);
+        }
+        back.reserve_pages(&dirty);
+        assert_ne!(back.page_epoch(), grown);
+        assert!(!back.pages.contains_key(&0));
+        assert_eq!((front.page_groups(0), back.page_groups(0)), (1, 0));
     }
 
     #[test]

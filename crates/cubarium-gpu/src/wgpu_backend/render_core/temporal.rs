@@ -158,6 +158,15 @@ pub(super) struct Pipelines {
     layout: wgpu::BindGroupLayout,
 }
 
+/// All other bindings live as long as the resolve. Each history direction needs
+/// its own group, even when both read the very same scene.
+struct FrameBindings {
+    colour: wgpu::TextureView,
+    surface: wgpu::TextureView,
+    occluder: wgpu::TextureView,
+    groups: [Option<wgpu::BindGroup>; 2],
+}
+
 pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
@@ -168,6 +177,7 @@ pub(super) struct Resolve {
     colour: [Image; 2],
     meta: [Image; 2],
     output: [wgpu::BindGroup; 2],
+    frames: Option<FrameBindings>,
     read: usize,
     phase: u32,
     scene_changed: bool,
@@ -223,7 +233,7 @@ impl Resolve {
         let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
         let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        Self { size, coverage, pipes: pipes.clone(), params, colour, meta, output, counts, read: 0, phase: 0,
+        Self { size, coverage, pipes: pipes.clone(), params, colour, meta, output, frames: None, counts, read: 0, phase: 0,
             scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             previous_sun: None, rows: [[0.; 4]; PARAM_ROWS] }
     }
@@ -309,17 +319,31 @@ impl Resolve {
         let write = 1 - self.read;
         self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
-        let tv = wgpu::BindingResource::TextureView;
-        let bind = group(gpu, "temporal frame", &self.pipes.layout, &[
-            (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
-            (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
-            (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-            (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)), (9, tv(&self.coverage.view)),
-            (10, tv(plant_occluder.unwrap_or(&self.coverage.view))),
-        ]);
+        // The targets are owned by the scene, not this resolve. Replace both directions
+        // together when any target changes so old images don't stay alive across a resize.
+        let occluder = plant_occluder.unwrap_or(&self.coverage.view);
+        if self.frames.as_ref().is_none_or(|f|
+            f.colour != src.view || f.surface != surface.view || f.occluder != *occluder
+        ) {
+            self.frames = Some(FrameBindings {
+                colour: src.view.clone(), surface: surface.view.clone(), occluder: occluder.clone(),
+                groups: [None, None],
+            });
+        }
+        let groups = &mut self.frames.as_mut().unwrap().groups;
+        let bind: &wgpu::BindGroup = groups[self.read].get_or_insert_with(|| {
+            let tv = wgpu::BindingResource::TextureView;
+            group(gpu, "temporal frame", &self.pipes.layout, &[
+                (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
+                (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
+                (6, self.params.as_entire_binding()), (7, self.counts.binding()),
+                (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)), (9, tv(&self.coverage.view)),
+                (10, tv(occluder)),
+            ])
+        });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
         pass.set_pipeline(&self.pipes.pipe);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
         drop(pass);
         self.counts.finish(encoder);
@@ -331,6 +355,36 @@ impl Resolve {
 mod tests {
     use super::*;
     use crate::wgpu_backend::render_core::{CoreCamera, camera};
+
+    #[test]
+    fn temporal_frame_groups_follow_the_three_scene_views() {
+        use wgpu::{TextureDimension::D2, TextureFormat as F, TextureUsages as U};
+        let gpu = Gpu::open().expect("GPU for temporal bindings");
+        let display = layout(&gpu, "temporal display", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
+        let mut resolve = Resolve::new(&gpu, (8, 8), (8, 8), &display, &Pipelines::build(&gpu));
+        let plane = |format| image(&gpu, "scene", (8, 8, 1), D2, format, U::TEXTURE_BINDING);
+        let colours = [plane(F::Rgba16Float), plane(F::Rgba16Float)];
+        let surfaces = [plane(F::Rg32Uint), plane(F::Rg32Uint)];
+        let occluder = plane(F::R32Float);
+        // Record without submitting. These inputs carry no pixels. The integration
+        // tests separately inspect the resolved pictures and history weights.
+        let mut frame = |c: usize, s: usize, plants: bool, count: bool| {
+            let before = gpu.creation_counts();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            resolve.record(&gpu, &mut encoder, &colours[c], &surfaces[s],
+                plants.then_some(&occluder.view), (SunPath::March, false), count);
+            let _ = encoder.finish();
+            gpu.creation_counts().bind_groups - before.bind_groups
+        };
+        for (c, s, plants) in [(0, 0, false), (1, 0, false), (1, 1, false), (1, 1, true), (1, 1, false)] {
+            assert_eq!(frame(c, s, plants, false), 1);
+            assert_eq!(frame(c, s, plants, false), 1);
+            assert_eq!(frame(c, s, plants, true), 0);
+            assert_eq!(frame(c, s, plants, true), 0);
+        }
+        let errors = gpu.take_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 
     #[test]
     fn temporal_upscale_rounds_sizes_and_picks_the_nearest_jittered_sample() {

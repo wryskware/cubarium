@@ -509,11 +509,21 @@ impl LifeCull {
         // before drawing a cell which the fine pass already owns.
         let hidden_end = self.list.size() - 4;
         staging.put_at(bytemuck::bytes_of(&params.hidden_n), &self.list, hidden_end);
-        if !hidden.is_empty() {
-            staging.put_at(bytemuck::cast_slice(&hidden), &self.list, hidden_end - hidden.len() as u64 * 4);
-            staging.put(bytemuck::cast_slice(&hidden), &self.hidden);
-        }
+        // The cull and its overflow path read identical words. Give both copies the
+        // same source. Fill one pooled source, then use at most one more for the tail
+        // (a one-off as usual if the tail itself exceeds the pool's size limit).
+        let bytes = bytemuck::cast_slice(&hidden);
+        let start = hidden_end - bytes.len() as u64;
+        let room = super::STAGING_BYTES - staging.bytes.len();
+        let (first, tail) = bytes.split_at(room.min(bytes.len()));
+        staging.put_copies(first, &[(&self.list, start), (&self.hidden, 0)]);
         staging.record(gpu, encoder)?;
+        if !tail.is_empty() {
+            let offset = first.len() as u64;
+            let mut extra = Staging::default();
+            extra.put_copies(tail, &[(&self.list, start + offset), (&self.hidden, offset)]);
+            extra.record(gpu, encoder)?;
+        }
         let far_bricks = self.far.as_ref().map_or(&self.far_none, |f| &f.bricks);
         let front = [&out.cells, &draw.slots, &out.offsets, &out.keys, &out.prev_keys, &draw.params, &out.rows, &out.row_of, far_bricks];
         if self.groups.as_ref().is_none_or(|g| g.front.each_ref() != front) {
@@ -579,6 +589,54 @@ impl LifeCull {
 #[cfg(test)]
 mod hidden_tests {
     use super::HiddenPlant;
+
+    /// A full fine pass can need two pooled sources. After warm-up a change on
+    /// either side of the split must reach both the cull and the overflow list.
+    #[test]
+    fn large_hidden_uploads_reuse_sources_and_fill_both_lists() {
+        use super::{Gpu, LifeCull, hidden_words};
+        use super::super::{LifeFeed, LifeWind, read_words, stall_tests};
+
+        let gpu = match Gpu::open() {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                println!("skipped: no GPU device ({e:#})");
+                return;
+            }
+        };
+        let (lib, shape) = stall_tests::lib();
+        let mut feed = LifeFeed::new(&gpu, (64, 32, 64), true, &lib).unwrap();
+        feed.upsert(&[stall_tests::stand(0, shape, 4, 4)]);
+        let mut enc = gpu.encoder("hidden upload fixture");
+        feed.record_expand(&gpu, &mut enc, None).unwrap();
+        let wind = LifeWind { breeze: Default::default(), seconds: 0.0, rain: [0.0; 3] };
+        let draw = feed.record_draw(&gpu, &mut enc, 0.0, &wind, &[1.0; 20]).unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let mut cull = LifeCull::new(&gpu);
+        cull.set_ring(64.0, 64.0);
+        let view = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
+        for (frame, n) in [12_288u32, 10_578, 12_288, 0].into_iter().enumerate() {
+            let hidden: Vec<_> = (0..n).map(|slot| HiddenPlant {
+                slot, at: Some([slot as f32, frame as f32 - slot as f32]),
+            }).collect();
+            let mut enc = gpu.encoder("hidden upload");
+            let before = gpu.creation_counts().buffers;
+            let waits = gpu.waits();
+            cull.record(&gpu, &mut enc, &draw, view, &[[0.0; 3]], 0.0, &hidden).unwrap().unwrap();
+            assert_eq!(gpu.waits(), waits);
+            if frame > 0 {
+                assert_eq!(gpu.creation_counts().buffers, before, "warm cull with {n} hidden plants");
+            }
+            gpu.queue.submit([enc.finish()]);
+            let mut expected = hidden_words(&hidden);
+            let words = read_words(&gpu, &cull.hidden, expected.len() as u64 * 4).unwrap();
+            assert_eq!(words, expected, "cull input");
+            expected.push(n);
+            let list = read_words(&gpu, &cull.list, cull.list.size()).unwrap();
+            assert_eq!(&list[list.len() - expected.len()..], expected, "overflow suffix");
+        }
+        assert!(gpu.take_errors().is_empty());
+    }
 
     /// NEAREST-COPY: a plant drawn fine on one copy has each of its cells left out on exactly
     /// one lap, the one that draws it within half a map of the fine copy's anchor (a crown

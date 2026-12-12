@@ -28,11 +28,6 @@ pub(super) struct Counts {
 }
 
 impl Counts {
-    pub(super) fn get(&self, b: u32) -> u32 {
-        let b = b as usize;
-        self.chunks.get(b / CHUNK).map_or(0, |c| c[b % CHUNK])
-    }
-
     /// Count one more; whether the brick was not held before.
     pub(super) fn add(&mut self, b: u32) -> bool {
         let b = b as usize;
@@ -62,6 +57,8 @@ pub(super) struct EmitIndex {
     /// The sum of `jobs`' cells.
     cells: u64,
     halo: Counts,
+    /// A bit per brick with a positive halo count, in the order the GPU needs.
+    held: Vec<u64>,
     /// Slots whose part is not counted: changed since the last table.
     dirty: BTreeSet<u32>,
     /// Everything is to be counted again (made, or a new shape library).
@@ -112,10 +109,12 @@ impl LifeFeed {
         if let Some(cells) = ix.jobs.remove(&slot) {
             ix.cells -= cells;
             ix.jobs_moved = true;
-            let halo = &mut ix.halo;
-            let mut moved = false;
-            self.ranges.each_halo(slot, |b| moved |= halo.remove(b));
-            ix.halo_moved |= moved;
+            self.ranges.each_halo(slot, |b| {
+                if ix.halo.remove(b) {
+                    ix.held[b as usize / 64] &= !(1 << (b % 64));
+                    ix.halo_moved = true;
+                }
+            });
         }
     }
 
@@ -129,10 +128,14 @@ impl LifeFeed {
         ix.jobs.insert(slot, cells);
         ix.cells += cells;
         ix.jobs_moved = true;
-        let halo = &mut ix.halo;
-        let mut moved = false;
-        self.ranges.each_halo(slot, |b| moved |= halo.add(b));
-        ix.halo_moved |= moved;
+        self.ranges.each_halo(slot, |b| {
+            if ix.halo.add(b) {
+                let w = b as usize / 64;
+                if w >= ix.held.len() { ix.held.resize(w + 1, 0); }
+                ix.held[w] |= 1 << (b % 64);
+                ix.halo_moved = true;
+            }
+        });
     }
 
     /// **The changed slots counted again** (all of them once the index is made). The
@@ -173,21 +176,25 @@ impl LifeFeed {
         self.emit_settle();
         let epoch = self.ranges.page_epoch();
         let ix = &mut self.emit;
-        if std::mem::take(&mut ix.jobs_moved) {
+        if ix.jobs_moved {
             let list: Vec<u32> = ix.jobs.keys().copied().collect();
             ix.job_buf = (!list.is_empty())
                 .then(|| filled(gpu, "emit jobs", bytemuck::cast_slice(&list), wgpu::BufferUsages::STORAGE))
                 .transpose()?;
             ix.job_list = Arc::new(list);
+            // Keep the old list marked dirty if creating its replacement failed.
+            ix.jobs_moved = false;
         }
-        if std::mem::take(&mut ix.halo_moved) || ix.pages_at != epoch {
-            ix.pages_at = epoch;
-            // Ascending brick order, as the halos' sorted union gave it.
-            let mut edges = Vec::new();
-            for (&b, page) in &self.ranges.pages {
-                if ix.halo.get(b) > 0 {
-                    for k in (0..page.range.capacity).step_by(64) {
-                        edges.push([b, k, 0, 0]);
+        if ix.halo_moved || ix.pages_at != epoch {
+            // Enumerate the halo in ascending order without walking every resident page.
+            let mut edges = Vec::with_capacity(ix.edge_list.len().next_power_of_two());
+            for (word, &held) in ix.held.iter().enumerate() {
+                let mut bits = held;
+                while bits != 0 {
+                    let b = word as u32 * 64 + bits.trailing_zeros();
+                    bits &= bits - 1;
+                    for k in 0..self.ranges.page_groups(b) {
+                        edges.push([b, k * 64, 0, 0]);
                     }
                 }
             }
@@ -195,6 +202,8 @@ impl LifeFeed {
                 .then(|| filled(gpu, "changing plant edge pages", bytemuck::cast_slice(&edges), wgpu::BufferUsages::STORAGE))
                 .transpose()?;
             ix.edge_list = Arc::new(edges);
+            ix.pages_at = epoch;
+            ix.halo_moved = false;
         }
         #[cfg(debug_assertions)]
         self.emit_check_whole();
