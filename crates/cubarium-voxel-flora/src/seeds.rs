@@ -3202,6 +3202,94 @@ mod tests {
 
     #[cfg(feature = "parallel")]
     #[test]
+    fn rain_end_revisits_a_shaded_corner_after_its_cover_dies_in_the_same_draw() {
+        use crate::par_finish_bank_indep_tests::{FLOWER, FUNGUS, TURF, face, floor, knobs, land, plant, stand};
+        let world = floor(4, 5);
+        let (source, corner) = (face(0, 0), face(3, 4));
+        // Both draw on tick 1. Tick 2 has no scheduled sites to force a merge.
+        assert_eq!((check_phase(source, 2), check_phase(corner, 2)), (1, 1));
+        let mut c = knobs(&world);
+        c.light_extinction_k = 1e6;
+        let tree = Species::Umbrellafrond;
+        let cover = c.species_mut(tree);
+        cover.ground_cover = true;
+        cover.falls = false;
+        cover.crown_radius_m = [1.0; 2];
+        cover.crown_height_m = [1.0; 2];
+        let turf = c.species_mut(TURF);
+        turf.crown_radius_m = [0.0; 2];
+        turf.overtop_per_check = 1.0;
+        turf.overtop_covers = vec![tree];
+        let flower = c.species_mut(FLOWER);
+        flower.establish_light_margin = 1e-12;
+        flower.wilt_water = 0.0;
+        flower.full_water = 0.0;
+        let mut base = Flora::new(c);
+        plant(&mut base, &world, source, tree);
+        base.config.species_mut(FUNGUS).establish_substrate_min = base.stands[0].wood / 2.0;
+        land(&mut base, source, TURF, 1.0);
+        land(&mut base, corner, FLOWER, 1.0);
+        land(&mut base, corner, FUNGUS, 1.0);
+        base.tick = 2;
+        for rain_end in [false, true] {
+            let mut f = base.clone();
+            f.was_raining = rain_end;
+            crate::step::with_test_pieces(false, 1, || seed_bank(&mut f, &world, 2, &Active::all(), None, 2));
+            // The corner first sees the live tree. Only a rain-end draw sees
+            // the newly opened sky and the dead wood across both seams.
+            assert!(stand(&f, source, TURF));
+            assert_eq!(f.ledger.canopy_refused[FLOWER.index()], 1);
+            for species in [FLOWER, FUNGUS] {
+                assert_eq!(stand(&f, corner, species), rain_end);
+                assert_eq!(whole_seeds(&f, corner, species), if rain_end { 0.0 } else { 1.0 });
+            }
+            assert_conserved(&f, "rain-end draw");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn replacing_adjacent_covers_books_both_places_and_deaths_in_site_order() {
+        use crate::columns::StandColumns;
+        use crate::par_finish_bank_indep_tests::{FUNGUS, TURF, face, floor, knobs, land, plant};
+        let world = floor(4, 4);
+        let mut c = knobs(&world);
+        c.seed_check_s = DT;
+        c.species_mut(TURF).overtop_per_check = 1.0;
+        c.species_mut(TURF).overtop_covers = vec![Species::Velvetpad];
+        c.species_mut(FUNGUS).establish_substrate_min = 0.0;
+        let mut f = Flora::new(c);
+        // Reverse input order. Each place retains a second seed for the recheck.
+        for site in [face(1, 2), face(1, 1)] {
+            plant(&mut f, &world, site, Species::Velvetpad);
+            land(&mut f, site, FUNGUS, 2.0);
+            land(&mut f, site, TURF, 2.0);
+        }
+        let covers = f.stands.clone();
+        let first = f.ledger.births;
+        let mut cols = StandColumns::build(&f.stands, 4, 4).unwrap();
+        f.tick = 2;
+        seed_bank(&mut f, &world, 2, &Active::all(), Some(&mut cols), 1);
+        assert_eq!(f.death_log.len(), 2);
+        assert_eq!(f.stands.len(), 4);
+        for (i, cover) in covers.iter().enumerate() {
+            assert_eq!(f.death_log[i], DeathRecord {
+                id: cover.id, site: cover.site, species: cover.species, cause: DeathCause::Overtopped,
+            });
+            assert_eq!(f.view().ground_at(cover.site).unwrap().dead_wood, cover.wood);
+            for (j, species) in [TURF, FUNGUS].into_iter().enumerate() {
+                let k = 2 * i + j;
+                let b = &f.stands[k];
+                assert_eq!((b.site, b.species, b.id), (cover.site, species, first + k as u64));
+                assert_eq!(whole_seeds(&f, cover.site, species), 1.0);
+            }
+        }
+        assert_eq!(cols, StandColumns::build(&f.stands, 4, 4).unwrap());
+        assert_conserved(&f, "simultaneous cover replacements");
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
     fn two_slots_share_one_merge_until_a_recheck_or_rain_and_match_immediate_edits() {
         use crate::columns::StandColumns;
         use crate::par_finish_bank_indep_tests::{TURF, face, floor, knobs, land, plant};
