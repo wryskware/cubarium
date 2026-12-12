@@ -3503,29 +3503,49 @@ impl MyceliumBox {
     }
 
     /// Every ground entry in the box, `(order, ground index)` sorted in the site list's
-    /// order, found by one search per column of `x` in the site-sorted ground instead of
-    /// one per site. Not for a box that [`MyceliumBox::may_repeat`].
-    fn ground_sorted(&self, ground: &[Ground], out: &mut Vec<(u64, usize)>) {
+    /// order. Returns the number of candidates scanned, excluding search probes.
+    /// Not for a box that [`MyceliumBox::may_repeat`].
+    fn ground_sorted(&self, ground: &[Ground], out: &mut Vec<(u64, usize)>) -> usize {
         out.clear();
-        let (z_lo, z_hi) = (i64::from(self.site.z) - self.r, i64::from(self.site.z) + self.r);
-        for dx in -self.r..=self.r {
-            let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as u32;
-            let from = ground.partition_point(|g| g.site < Site { x, y: self.y_lo, z: 0 });
-            for (gi, g) in ground.iter().enumerate().skip(from) {
-                if g.site.x != x || g.site.y > self.y_hi {
-                    break;
-                }
-                let z = i64::from(g.site.z);
-                let dz = self.wrap.dz(i64::from(self.site.z), z);
-                if if self.wrap.wrap_z { dz.abs() <= self.r } else { z >= z_lo && z <= z_hi && z < i64::from(self.wrap.depth) } {
-                    out.push((self.order(dx, g.site.y, dz), gi));
+        let mut scanned = 0;
+        let z = i64::from(self.site.z);
+        let Some(span) = self.wrap.z_interval(z - self.r, z + self.r) else { return 0 };
+        // Ground is sorted by (x, y, z). Seek to the near edge of each row and
+        // skip the rest of it after the far edge. A seam gives two such intervals.
+        for zs in span.runs() {
+            if zs.is_empty() {
+                continue;
+            }
+            for dx in -self.r..=self.r {
+                let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as u32;
+                let first = Site { x, y: self.y_lo, z: zs.start };
+                let mut gi = ground.partition_point(|g| g.site < first);
+                while let Some(g) = ground.get(gi) {
+                    let Site { x: gx, y, z: gz } = g.site;
+                    if gx != x || y > self.y_hi {
+                        break;
+                    }
+                    scanned += 1;
+                    if gz < zs.start {
+                        gi = gallop(ground, gi, Site { x, y, z: zs.start });
+                    } else if gz >= zs.end {
+                        if y == self.y_hi {
+                            break;
+                        }
+                        gi = gallop(ground, gi, Site { x, y: y + 1, z: zs.start });
+                    } else {
+                        let dz = self.wrap.dz(z, i64::from(gz));
+                        out.push((self.order(dx, y, dz), gi));
+                        gi += 1;
+                    }
                 }
             }
         }
         out.sort_unstable_by_key(|e| e.0);
+        scanned
     }
 
-    /// [`MyceliumBox::ground_sorted`] through a [`GroundIndex`]: one short column per
+    /// The same entries through a [`GroundIndex`]: one short column per
     /// `(x, z)` of the box.
     fn ground_indexed(&self, index: &GroundIndex, out: &mut Vec<(u64, usize)>) {
         out.clear();
@@ -6904,6 +6924,75 @@ mod tests {
             }
         }
         assert!(boxes > 100, "too few boxes held more than one entry: {boxes}");
+    }
+
+    #[test]
+    fn mycelium_skips_distant_ground_in_long_rows() {
+        let world = World::empty(cubarium_voxel::fixture::torus(3, 5, 128));
+        let view = world.view();
+        let mut sc = FloraConfig::default().glowcap;
+        sc.rooting_radius = 1;
+        sc.substrate_reach_up_down = 1;
+        let site = Site { x: 1, y: 2, z: 64 };
+        let mut ground = Vec::new();
+        for x in 0..3 {
+            for y in 1..=3 {
+                for z in 0..128 {
+                    ground.push(Ground::new(Site { x, y, z }, 0.0));
+                }
+            }
+        }
+        // Scanning every z in these nine rows would visit all 1,152 entries.
+        let mut found = Vec::new();
+        let scanned = MyceliumBox::of(&view, site, &sc).ground_sorted(&ground, &mut found);
+        assert_eq!(found.len(), 27);
+        assert!(scanned <= 9 * 4, "{scanned} candidates for nine three-site intervals");
+    }
+
+    #[test]
+    fn mycelium_reads_live_stocks_across_seams_and_in_repeated_boxes() {
+        for (width, depth, r) in [(7, 9, 2), (5, 5, 2), (2, 3, 3)] {
+            let world = World::empty(cubarium_voxel::fixture::torus(width, 5, depth));
+            let view = world.view();
+            let mut sc = FloraConfig::default().glowcap;
+            sc.rooting_radius = r;
+            sc.substrate_reach_up_down = 1;
+            let site = Site { x: 0, y: 1, z: 0 };
+            let mut ground = Vec::new();
+            for x in 0..width {
+                for y in 0..4 {
+                    for z in 0..depth {
+                        let s = Site { x, y, z };
+                        if s != site {
+                            let mut g = Ground::new(s, 0.0);
+                            g.dead_wood = 0.1 * (1 + ground.len()) as f64;
+                            ground.push(g);
+                        }
+                    }
+                }
+            }
+            let sites = mycelium_sites(&view, site, &sc);
+            let check = |ground: &[Ground]| {
+                let want: Vec<_> = sites.iter()
+                    .filter_map(|s| ground.binary_search_by_key(s, |g| g.site).ok()).collect();
+                let b = MyceliumBox::of(&view, site, &sc);
+                if !b.may_repeat() {
+                    let mut found = Vec::new();
+                    b.ground_sorted(ground, &mut found);
+                    assert!(found.iter().map(|e| e.1).eq(want.iter().copied()));
+                }
+                let expected = want.iter().fold((0.0, 0.0), |(w, l), &i| {
+                    (w + ground[i].dead_wood, l + ground[i].litter)
+                });
+                assert_eq!(substrate_pools_in_box(&view, ground, site, &sc), expected);
+            };
+            check(&ground);
+            let gi = ground_slot(&mut ground, site);
+            ground[gi].litter = 2.0;
+            check(&ground);
+            ground[gi].litter = 0.25;
+            check(&ground);
+        }
     }
 
     #[test]
