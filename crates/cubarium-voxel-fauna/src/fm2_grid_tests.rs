@@ -118,7 +118,7 @@ fn fm2_grid_hand_built_stands_force_a_full_read() {
     stands[0].foliage = 0.0;
     stands[0].layer_stock.fill(0.0);
     let fv = FloraView {
-        stands: &stands,
+        stands: (&stands).into(),
         ..f.view()
     };
     grid.refresh(&w.view(), &fv, &fauna.view(), 1, (false, false));

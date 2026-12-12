@@ -1821,7 +1821,7 @@ pub(crate) fn fruit_source_in_reach(
     let got = match stands {
         None => fruit_among(view, fv, p, reach, stands, std::iter::empty()),
         Some(Some(site)) => fruit_among(view, fv, p, reach, stands, fv.stands_on(site).iter()),
-        Some(None) => fruit_among(view, fv, p, reach, stands, fv.stands[r0].iter().chain(fv.stands[r1].iter())),
+        Some(None) => fruit_among(view, fv, p, reach, stands, fv.stands.range(r0).chain(fv.stands.range(r1))),
     };
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {

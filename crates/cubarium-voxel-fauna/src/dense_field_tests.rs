@@ -67,7 +67,7 @@ fn one_update_refreshes_every_node_whatever_the_ranges() {
     let k = (-(std::f64::consts::LN_2 * UPDATE_S / CueConfig::default().half_life_s)).exp();
     let (world, flora, ground) = world_and_ground(|_, _| litter_for(e));
     let view = world.view();
-    let fv = FloraView { ground: &ground, stands: &[], ..flora.view() };
+    let fv = FloraView { ground: &ground, stands: (&[]).into(), ..flora.view() };
     for threads in [1, 4, 7] {
         let mut f = field();
         f.update_in(&view, &fv, threads, Some(0));
@@ -96,13 +96,13 @@ fn a_changed_source_is_smelled_from_the_next_read_period() {
     let cell = |s: Site| view.config.index(i64::from(s.x), s.y, s.z);
     let mut f = field();
     {
-        let fv = FloraView { ground: &ground, stands: &[], ..flora.view() };
+        let fv = FloraView { ground: &ground, stands: (&[]).into(), ..flora.view() };
         f.update_in(&view, &fv, 4, Some(0));
     }
     // The litter at `gone` is eaten within read period 0.
     let i = ground.iter().position(|g| g.site == gone).unwrap();
     ground[i].litter = 0.0;
-    let fv = FloraView { ground: &ground, stands: &[], ..flora.view() };
+    let fv = FloraView { ground: &ground, stands: (&[]).into(), ..flora.view() };
     // Still period 0: the held sources emit, `gone` among them, so the field stays uniform.
     f.update_in(&view, &fv, 4, Some(0));
     assert_eq!(f.value_at(cell(gone)).to_bits(), f.value_at(cell(far)).to_bits(), "held within the period");
@@ -141,7 +141,7 @@ fn a_field_thinning_from_dense_to_sparse_leaves_no_value_unlisted() {
         let (mut dense, mut sparse) = (0, 0);
         for update in 0..40u64 {
             let g = if update == 0 { &ground[..] } else { &only_hot[..] };
-            let fv = FloraView { ground: g, stands: &[], ..flora.view() };
+            let fv = FloraView { ground: g, stands: (&[]).into(), ..flora.view() };
             f.update_in(&view, &fv, threads, Some(update));
             if f.emit_dense { dense += 1 } else { sparse += 1 }
             assert_no_stray(&f, &format!("t{threads} update {update}"));

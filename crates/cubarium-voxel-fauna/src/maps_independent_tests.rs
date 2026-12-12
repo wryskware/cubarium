@@ -110,7 +110,7 @@ fn maps_edges_match_brute_force_and_preserve_distance_id_order() {
         stacked.id = 1;
         stands.push(stacked);
         stands.sort_by_key(|s| s.site);
-        let fv = FloraView { stands: &stands, ..fv };
+        let fv = FloraView { stands: (&stands).into(), ..fv };
         let glider = fauna.config.founder(SP).glider.unwrap();
         for block in [V, 1.5, 2.0] {
             fauna.config_mut().maps.forage_block_m = block;
@@ -249,9 +249,9 @@ fn maps_safety_refresh_occurs_at_the_configured_tick_without_a_key_change() {
     let mut stands = flora.view().stands.to_vec();
     stands[0].fruit = 0.0;
     let mut ix = ForageIndex::default();
-    ix.refresh(&world.view(), &FloraView { stands: &stands, ..flora.view() }, &cfg, 0.0, 0, None);
+    ix.refresh(&world.view(), &FloraView { stands: (&stands).into(), ..flora.view() }, &cfg, 0.0, 0, None);
     stands[0].fruit = 0.01;
-    let fv = FloraView { stands: &stands, ..flora.view() };
+    let fv = FloraView { stands: (&stands).into(), ..flora.view() };
     ix.refresh(&world.view(), &fv, &cfg, 0.0, every - 1, None);
     assert_eq!(ix.plant_builds, built);
     assert!(!ix.near((0.25, 0.25), 8.0, Kind::Fruit).contains(&0));

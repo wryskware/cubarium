@@ -210,7 +210,7 @@ fn the_reads_answer_as_mains_scans_at_any_job_count() {
     twin.foliage = 0.5 * stands[0].foliage + 0.1;
     stands.push(twin);
     stands[1].wood = 0.0;
-    let twins = FloraView { stands: &stands, ..fv };
+    let twins = FloraView { stands: (&stands).into(), ..fv };
     assert!(ref_fraction(&twins, LarvaHost::Stand(stands[1].id)).is_none(), "fixture: a stand with no capacity");
     assert_reads(&twins, &hosts, "two stands of one id");
 

@@ -603,7 +603,7 @@ fn fruit_crown(view: &VoxelView<'_>, fv: &FloraView<'_>, me: &Animal, sight: f64
     let ring = view.config.wrap_m();
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, me.pose.x, sight);
     let mut best: Option<(f64, Site, (f64, f64, f64))> = None;
-    for s in fv.stands[r0].iter().chain(fv.stands[r1].iter()) {
+    for s in fv.stands.range(r0).chain(fv.stands.range(r1)) {
         if !(s.fruit > 0.0) {
             continue;
         }
