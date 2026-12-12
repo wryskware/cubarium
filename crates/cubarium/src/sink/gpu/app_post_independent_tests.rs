@@ -463,7 +463,9 @@ fn the_listed_ground_copy_matches_mains_copy_at_run_boundaries_and_any_thread_co
             }
             for (pool, n) in pools.iter().zip([1, 2, 8]) {
                 let mut got = case.was.clone();
-                pool.install(|| copy_ground_sites(&mut got, view, Some(&touched)));
+                let mut keys = got.iter().map(|g| g.site).collect();
+                pool.install(|| copy_ground_sites(&mut got, view, Some(&touched), Some(&mut keys)));
+                assert!(keys.iter().copied().eq(case.live.iter().map(|g| g.site)));
                 if got != want {
                     let at = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
                     panic!("{} (ground_all {ground_all}, {n} threads): differs from main's copy at entry {at} of {} (want {}): got {:?}, want {:?}",

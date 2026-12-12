@@ -126,11 +126,48 @@ fn the_listed_ground_copy_lands_on_the_live_layer_as_the_old_copy_did() {
         };
         let view = FloraView { ground: &live, ..base };
         let mut got = sorted;
-        let GroundCopied { shifts, .. } = copy_ground_sites(&mut got, view, Some(&touched));
+        let mut keys = got.iter().map(|g| g.site).collect();
+        let GroundCopied { shifts, .. } = copy_ground_sites(&mut got, view, Some(&touched), Some(&mut keys));
+        assert!(keys.iter().copied().eq(live.iter().map(|g| g.site)));
         shifted += shifts;
         assert!(got == want, "case {case} ({span} sites, {} listed): the copy differs from the old copy's", listed.len());
     }
     assert!(shifted > 50, "fixture: arrivals and departures were copied ({shifted})");
+}
+
+#[test]
+fn listed_ground_index_tracks_the_live_layer_across_alternating_buffers() {
+    let flora = Flora::new(FloraConfig::default());
+    let site = |x| Site { x, y: 1, z: 0 };
+    let layer = |xs: &[u32], v| xs.iter().map(|&x| entry(site(x), v, 2)).collect::<Vec<_>>();
+    let mut keys = Vec::new();
+    let mut fill = |out: &mut Vec<Ground>, live: &[Ground], listed: Option<&[u32]>| {
+        let sites = listed.unwrap_or_default().iter().copied().map(site).collect::<Vec<_>>();
+        let touched = listed.map(|_| cubarium_voxel_flora::TouchedSince {
+            stands: std::borrow::Cow::Borrowed(&[]), ground: &sites, faces: &[], splices: None,
+            ground_all: false, sight_stands: std::borrow::Cow::Borrowed(&[]), sight_ground: &[], sight_splices: None,
+        });
+        let view = FloraView { ground: live, ..flora.view() };
+        let stats = copy_ground_sites(out, view, touched.as_ref(), Some(&mut keys));
+        assert_eq!(out.as_slice(), live);
+        assert!(keys.iter().copied().eq(live.iter().map(|g| g.site)));
+        stats
+    };
+    let mut old = Vec::new();
+    fill(&mut old, &layer(&[2, 4], 1.0), None);
+    let mut recent = old.clone();
+    fill(&mut recent, &layer(&[1, 2, 4], 2.0), Some(&[4, 1, 2]));
+    // The older buffer never saw 1. Its absence still has to remove the key.
+    let stats = fill(&mut old, &layer(&[2, 4], 3.0), Some(&[1, 2, 4, 1]));
+    assert_eq!(stats.shifts, 0);
+    let stats = fill(&mut recent, &layer(&[2, 4], 4.0), Some(&[1, 2, 4]));
+    assert_eq!(stats.shifts, 1);
+    assert_eq!(stats.hits, 2);
+    // An invalid cursor replaces even a same-length index. The next sparse
+    // copy should find every listed record directly despite unsorted repeats.
+    fill(&mut old, &layer(&[3, 7], 5.0), None);
+    let stats = fill(&mut old, &layer(&[3, 7], 6.0), Some(&[7, 3, 7]));
+    assert_eq!((stats.hits, stats.copied, stats.listed), (2, 2, 3));
 }
 
 /// A packet's full `Debug` text, less its timings (`laps`, `mark_laps`: measurement only),
