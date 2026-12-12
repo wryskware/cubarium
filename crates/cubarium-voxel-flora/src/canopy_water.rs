@@ -130,27 +130,28 @@ impl Flora {
                 totals.add(runs, area);
             }
         }
-        // Every field cell on a requested column — the slice's own, and those of other slices
-        // on the columns its stands' crowns reach — after the stands, each column bottom-up:
-        // every requested column receives the same additions as the whole-world pass.
-        let wanted: Vec<usize> = totals.wanted().collect();
-        let field_totals = crate::step::for_chunks(wanted.len(), threads, &mut Vec::new(), || (), |r, _| {
-            wanted[r]
-                .iter()
-                .map(|&col| {
-                    let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
-                    let mut total = totals.at(col);
-                    for cell in self.field.column_cells(x, z) {
-                        for stock in &cell.stocks {
-                            total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
+        // A crown can reach another slice's field even when field_mine is empty.
+        // Add field cover bottom-up after the stands, as in the whole-world pass.
+        if !self.field.is_empty() {
+            let wanted: Vec<usize> = totals.wanted().collect();
+            let field_totals = crate::step::for_chunks(wanted.len(), threads, &mut Vec::new(), || (), |r, _| {
+                wanted[r]
+                    .iter()
+                    .map(|&col| {
+                        let (x, z) = ((col % wrap.width as usize) as u32, (col / wrap.width as usize) as u32);
+                        let mut total = totals.at(col);
+                        for cell in self.field.column_cells(x, z) {
+                            for stock in &cell.stocks {
+                                total += stock_cover(self, cell, stock, face) / f64::from(cell.faces.max(1));
+                            }
                         }
-                    }
-                    total
-                })
-                .collect::<Vec<f64>>()
-        });
-        for (&col, total) in wanted.iter().zip(field_totals.into_iter().flatten()) {
-            *totals.at_mut(col) = total;
+                        total
+                    })
+                    .collect::<Vec<f64>>()
+            });
+            for (&col, total) in wanted.iter().zip(field_totals.into_iter().flatten()) {
+                *totals.at_mut(col) = total;
+            }
         }
         let mut stocks = Vec::new();
         for &slot in &field_mine {
@@ -592,6 +593,37 @@ mod tests {
         let total = 0.01 * DT;
         assert!((f.field.cells[0].stocks[0].water_m3 - total / 5.0).abs() < 1e-14);
         assert!((f.stands[0].water_m3 - total * 4.0 / 5.0).abs() < 1e-14);
+    }
+
+    #[test]
+    fn a_tree_shares_ground_with_turf_only_in_the_next_slice() {
+        let w = wet_plot(2);
+        let grid = w.config();
+        let act = Active::slice(SliceMap::new(2, 0, grid.wrap()), 0);
+        let mut cfg = FloraConfig {
+            groundcover_field: true, groundcover_founder_cover: 0.25,
+            ..FloraConfig::for_voxel_size(grid.voxel_m)
+        };
+        cfg.bloomcrown.crown_radius_m = [3.0; 2];
+        for sc in [&mut cfg.bloomcrown, &mut cfg.springturf] {
+            sc.transpiration_m_per_s = 0.01;
+            sc.specific_leaf_area_m2_per_kg = 10.0;
+            sc.foliage_kg_per_unit = 1.0;
+            sc.alpha = 1.0;
+            sc.wood_max = 1.0;
+        }
+        let mut f = Flora::new(cfg);
+        assert!(f.apply(&w, Command::Seed { x: 0, z: 0, species: Species::Bloomcrown, wood: 1.0 }));
+        let mine = act.stands(&f.stands);
+        let (alone, _) = f.step_ground_m2(grid, &act, &mine);
+        assert_eq!(alone, vec![4.0 * grid.cell_area()]);
+
+        assert!(f.apply(&w, Command::Seed { x: 1, z: 0, species: Species::Springturf, wood: 1.0 }));
+        assert!(f.field.members(&act).is_empty());
+        let (shared, stocks) = f.step_ground_m2(grid, &act, &mine);
+        assert!(stocks.is_empty());
+        // Three full faces and four fifths of the face shared with quarter-cover turf.
+        assert!((shared[0] - (3.0 + 4.0 / 5.0) * grid.cell_area()).abs() < 1e-14);
     }
 
     #[test]
