@@ -1797,6 +1797,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fp.set_timing(self.fine_plant_timing);
             fp.observe(&list, now);
             tick(&mut laps.plant_step_ms);
+            laps.plant_observe_ms = laps.plant_step_ms;
             // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
             // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
             let p = self.renderer.params();
@@ -2974,6 +2975,8 @@ pub struct FineLaps {
     pub plant_budget_ms: f64,
     pub plant_admitted: usize,
     pub plant_step_ms: f64,
+    /// Part of plant_step_ms spent matching a new publication to the previous picture.
+    pub plant_observe_ms: f64,
     pub plant_puts_ms: f64,
     pub plant_puts: usize,
     pub plant_put_bytes: usize,
