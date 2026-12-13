@@ -361,6 +361,16 @@ impl StreamLook {
 }
 
 impl CoreLook {
+    /// The water passes selected by this frame, including weather-driven screen water.
+    pub fn water_passes(&self) -> super::mesh_core::water::WaterPasses {
+        use super::mesh_core::water::WaterPasses;
+        if self.water_weather.is_some() || self.water_screen.is_some() {
+            WaterPasses::Screen
+        } else {
+            WaterPasses::Today
+        }
+    }
+
     /// Full-size four-sample free camera with the filtered cached sun.
     pub fn four_samples() -> Self {
         Self {
@@ -2588,7 +2598,7 @@ impl RenderCore {
         // STEP4-MEASURE: the timing-only terrain sun's modes the core adds to a set here on
         // their first frame ([`Self::hardware_sun_frame`]); with none here they are missing.
         let mode = look.hardware_sun_mode().filter(|m| m.sun != super::mesh_core::rtx::MeshSun::HardwareTerrain || self.hw.pipes.is_none())?;
-        (!self.hw.pipes.as_ref().is_some_and(|p| p.has(mode))).then_some(mode)
+        (!self.hw.pipes.as_ref().is_some_and(|p| p.has_for_water(mode, look.water_passes()))).then_some(mode)
     }
 
     /// WARM-KEY: the terrain quads a frame of the hardware sun's first build makes from the next
@@ -2675,13 +2685,13 @@ impl RenderCore {
         if let Some(m) = mode.filter(|m| m.sun == super::mesh_core::rtx::MeshSun::HardwareTerrain)
             && gpu.ray_queries()
             && self.mesh.is_some()
-            && let Some(p) = self.hw.pipes.as_ref().filter(|p| !p.has(m))
+            && let Some(p) = self.hw.pipes.as_ref().filter(|p| !p.has_for_water(m, look.water_passes()))
         {
             let grown = p.with_modes(gpu, &[m])?;
             self.set_hardware_sun(gpu, grown)?;
         }
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
+        let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has_for_water(m, look.water_passes())));
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 self.life.release_hw_images();

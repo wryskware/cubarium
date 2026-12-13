@@ -40,7 +40,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::super::Gpu;
 use super::super::render_core::CoreView;
@@ -54,9 +54,52 @@ pub(crate) const WATER: &str = concat!(
     "\n",
     include_str!("../../../shaders/rcore_water_screen.wgsl")
 );
-/// WATER-V2: the hardware-traced water passes, one sample or multisampled: today's shade and
-/// extra, and the screen water.
-pub(crate) type WaterRtx = (wgpu::ComputePipeline, wgpu::ComputePipeline, wgpu::ComputePipeline);
+
+/// Screen water draws one pass. Today's mirror draws shade and extra together.
+/// Tools warm both looks so captures can switch without another compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterPasses {
+    Screen,
+    Today,
+    Both,
+}
+
+/// Traced water for one sample count. Publish the mirror passes as a pair.
+#[derive(Clone, Default)]
+pub(crate) struct WaterRtx {
+    screen: Option<wgpu::ComputePipeline>,
+    today: Option<[wgpu::ComputePipeline; 2]>,
+}
+
+#[cfg(feature = "rtx")]
+impl WaterRtx {
+    pub(super) fn missing(ready: Option<&Self>, want: WaterPasses) -> Option<WaterPasses> {
+        let screen = want != WaterPasses::Today && ready.is_none_or(|p| p.screen.is_none());
+        let today = want != WaterPasses::Screen && ready.is_none_or(|p| p.today.is_none());
+        match (screen, today) {
+            (true, true) => Some(WaterPasses::Both),
+            (true, false) => Some(WaterPasses::Screen),
+            (false, true) => Some(WaterPasses::Today),
+            (false, false) => None,
+        }
+    }
+
+    pub(super) fn compiles(&self) -> usize {
+        usize::from(self.screen.is_some()) + 2 * usize::from(self.today.is_some())
+    }
+
+    pub(super) fn absorb(&mut self, other: &Self) -> bool {
+        let before = self.compiles();
+        if self.screen.is_none() {
+            self.screen = other.screen.clone();
+        }
+        if self.today.is_none() {
+            self.today = other.today.clone();
+        }
+        self.compiles() != before
+    }
+}
+
 pub(crate) const RASTER: &str = include_str!("../../../shaders/mesh_water.wgsl");
 /// WATER-SPEED: the mirror's rays in hardware (`rcReflectHit` over RTX-APP's structures).
 #[cfg(feature = "rtx")]
@@ -286,7 +329,7 @@ impl MeshPipelines {
     /// 3). Blocks for as long as the driver takes (RtxPipelines::build, off the frame path).
     /// WARM-KEY: one sample count a call, so a set compiles only the count it draws.
     #[cfg(feature = "rtx")]
-    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout, multisampled: bool) -> Result<WaterRtx> {
+    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout, multisampled: bool, want: WaterPasses) -> Result<WaterRtx> {
         let direct = self.water.modules.is_some();
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water rtx shade"),
@@ -323,14 +366,20 @@ impl MeshPipelines {
             })
         };
         let ms = multisampled;
-        let (a, b, c) = std::thread::scope(|s| {
-            let jobs = (s.spawn(move || make(ms, 0)), s.spawn(move || make(ms, 1)), s.spawn(move || make(ms, 2)));
+        std::thread::scope(|s| {
+            let today = (want != WaterPasses::Screen).then(|| [0, 1].map(|kind| s.spawn(move || make(ms, kind))));
+            let screen = (want != WaterPasses::Today).then(|| s.spawn(move || make(ms, 2)));
             let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
                 j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a water rtx compile panicked")))
             };
-            (join(jobs.0), join(jobs.1), join(jobs.2))
-        });
-        Ok((a?, b?, c?))
+            let today = today.map(|jobs| jobs.map(join));
+            let screen = screen.map(join).transpose()?;
+            let today = match today {
+                Some([shade, extra]) => Some([shade?, extra?]),
+                None => None,
+            };
+            Ok(WaterRtx { screen, today })
+        })
     }
 
     pub(crate) fn make_water_shade(&self, gpu: &Gpu, ms: bool, extra: bool) -> wgpu::ComputePipeline {
@@ -1442,11 +1491,11 @@ impl WaterLayer {
             let screen = f.screen.is_some();
             match (rt, screen) {
                 (Some((p, g)), false) => {
-                    pass.set_pipeline(&p.0);
+                    pass.set_pipeline(&p.today.as_ref().context("missing traced mirror water")?[0]);
                     pass.set_bind_group(3, g, &[]);
                 }
                 (Some((p, g)), true) => {
-                    pass.set_pipeline(&p.2);
+                    pass.set_pipeline(p.screen.as_ref().context("missing traced screen water")?);
                     pass.set_bind_group(3, g, &[]);
                 }
                 (None, false) => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
@@ -1467,7 +1516,7 @@ impl WaterLayer {
             });
             match rt {
                 Some((p, g)) => {
-                    pass.set_pipeline(&p.1);
+                    pass.set_pipeline(&p.today.as_ref().context("missing traced mirror water")?[1]);
                     pass.set_bind_group(3, g, &[]);
                 }
                 None => pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap()),

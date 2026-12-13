@@ -3046,7 +3046,7 @@ impl Shared {
                 return false;
             }
             core.hardware_sun_missing(&look).map_or(core.hardware_sun_ready(), |mode| {
-                warm::hardware_sun_for(&st.sink.gpu, core.mesh_pipelines(), mode).is_some()
+                warm::hardware_sun_for(&st.sink.gpu, core.mesh_pipelines(), mode, look.water_passes()).is_some()
             })
         });
         #[cfg(not(feature = "rtx"))]
@@ -3527,7 +3527,7 @@ fn presenter_main(shared: Arc<Shared>) {
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
             let (l, p) = (layout.clone(), params);
-            if !spawn_on(&shared, "cubarium-hosted-core", move |_| warm::build_core(&gpu, &l, &p)) {
+            if !spawn_on(&shared, "cubarium-hosted-core", move |s| warm::build_core_with_water(&gpu, &l, &p, s.live_cfg().water.look)) {
                 warm::release_core(&layout, &params);
             }
         }

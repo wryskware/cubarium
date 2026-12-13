@@ -38,6 +38,7 @@ use super::super::render_core::life::fine_hw_sun::FineHwSun;
 use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
 use super::mesher;
+use super::water::{WaterPasses, WaterRtx};
 use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
 
 pub(crate) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
@@ -154,7 +155,7 @@ pub(super) struct ShadeOverride {
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled (each where compiled); WATER-V2's screen
     /// water with its sun there.
-    pub(super) water: [Option<super::water::WaterRtx>; 2],
+    pub(super) water: [Option<WaterRtx>; 2],
     /// RF-SWITCH 4a: the sun these passes trace ([`MeshRtx::shade`] swaps them when it moves).
     pub(super) sun: MeshSun,
     /// WARM-KEY-FIX: the contents of the set these were taken from ([`RtxPipelines::serial`]):
@@ -361,10 +362,8 @@ pub struct RtxPipelines {
     /// The shade modules, one sample and multisampled, each made when a mode first needs it.
     modules: [Option<wgpu::ShaderModule>; 2],
     shades: HashMap<RtxMode, [wgpu::ComputePipeline; super::SHADE_KINDS]>,
-    /// WATER-SPEED: the water shade's passes over the same structures
-    /// (`super::water::WaterPipelines::compile_rtx`), and WATER-V2's screen water, one sample
-    /// and multisampled, each where a mode of that count was asked for.
-    water: [Option<super::water::WaterRtx>; 2],
+    /// The requested water passes per sample count, shared by every sun.
+    water: [Option<WaterRtx>; 2],
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
@@ -413,8 +412,8 @@ pub fn missing(have: &[RtxMode], water: [bool; 2], modes: &[RtxMode]) -> (Vec<Rt
     (shades, water)
 }
 
-/// Ray-query pipelines a set compiles for `shades` modes and `water` sample counts (one
-/// validation scope each: [`RtxPipelines::compiles`]).
+/// Ray-query pipelines for `shades` modes and `water` sample counts with both water looks.
+/// [`RtxPipelines::compiles`] counts the actual passes, including single-look warm-ups.
 pub fn pipelines_for(shades: usize, water: usize) -> usize {
     shades * super::SHADE_ENTRIES.len() + water * 3
 }
@@ -427,10 +426,13 @@ impl RtxPipelines {
         Self::build_for(gpu, mesh, &RtxMode::ALL)
     }
 
-    /// **The hardware sun's passes for `modes` alone** (WARM-KEY), with the water's for their
-    /// sample counts and the plants' beside them: what an app draws with, the rest on demand
-    /// ([`Self::with_modes`]). Blocks for as long as the driver takes.
+    /// The requested modes, with both water looks at their sample counts.
     pub fn build_for(gpu: &Gpu, mesh: &MeshPipelines, modes: &[RtxMode]) -> Result<Self> {
+        Self::build_for_water(gpu, mesh, modes, WaterPasses::Both)
+    }
+
+    /// The app warms only the water look it draws. Compile off the frame path.
+    pub fn build_for_water(gpu: &Gpu, mesh: &MeshPipelines, modes: &[RtxMode], water: WaterPasses) -> Result<Self> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         let layout = rt_layout(gpu);
         let mut out = Self {
@@ -445,7 +447,7 @@ impl RtxPipelines {
             plant_march_receivers: None,
             serial: next_set(),
         };
-        out.add(gpu, modes, true)?;
+        out.add(gpu, modes, true, water)?;
         Ok(out)
     }
 
@@ -470,8 +472,13 @@ impl RtxPipelines {
     /// the passes it lacked compiled (the same modules, layout and plants). Blocks for as long
     /// as the driver takes.
     pub fn with_modes(&self, gpu: &Gpu, modes: &[RtxMode]) -> Result<Self> {
+        self.with_modes_for_water(gpu, modes, WaterPasses::Both)
+    }
+
+    /// Add only missing modes and water passes. Changing water reuses all sun passes.
+    pub fn with_modes_for_water(&self, gpu: &Gpu, modes: &[RtxMode], water: WaterPasses) -> Result<Self> {
         let mut out = self.clone();
-        out.add(gpu, modes, false)?;
+        out.add(gpu, modes, false, water)?;
         Ok(out)
     }
 
@@ -489,9 +496,8 @@ impl RtxPipelines {
             }
         }
         for i in 0..2 {
-            if self.water[i].is_none() && other.water[i].is_some() {
-                self.water[i] = other.water[i].clone();
-                took = true;
+            if let Some(w) = &other.water[i] {
+                took |= self.water[i].get_or_insert_default().absorb(w);
             }
             if self.modules[i].is_none() {
                 self.modules[i] = other.modules[i].clone();
@@ -524,10 +530,16 @@ impl RtxPipelines {
         self.device == other.device && self.mesh.same(&other.mesh)
     }
 
-    /// Whether these draw `mode` (its shade passes and its sample count's water); the march
-    /// always.
+    /// Whether these draw `mode` with at least one water look. See [`Self::has_for_water`]
+    /// before drawing a specific look.
     pub fn has(&self, mode: RtxMode) -> bool {
         !mode.traced() || (self.shades.contains_key(&mode) && self.water[usize::from(mode.multisampled)].is_some())
+    }
+
+    /// A traced frame needs its own sample count's water as well as its mesh sun.
+    pub fn has_for_water(&self, mode: RtxMode, water: WaterPasses) -> bool {
+        !mode.traced() || (self.shades.contains_key(&mode)
+            && WaterRtx::missing(self.water[usize::from(mode.multisampled)].as_ref(), water).is_none())
     }
 
     /// The modes these draw.
@@ -540,14 +552,16 @@ impl RtxPipelines {
     /// Ray-query pipelines compiled into these (the shades' and the water's, each created in a
     /// validation scope of its own: one compile thread each; plants and receivers excluded).
     pub fn compiles(&self) -> usize {
-        pipelines_for(self.shades.len(), self.water.iter().flatten().count())
+        self.shades.len() * super::SHADE_KINDS + self.water.iter().flatten().map(WaterRtx::compiles).sum::<usize>()
     }
 
     /// Compile what these lack for `modes`, the water's and (`plants`, where not yet here) the
     /// plants' beside the shades' (a cold ray-query compile is long).
-    fn add(&mut self, gpu: &Gpu, modes: &[RtxMode], plants: bool) -> Result<()> {
+    fn add(&mut self, gpu: &Gpu, modes: &[RtxMode], plants: bool, water: WaterPasses) -> Result<()> {
+        ensure!(self.device == gpu.id(), "the hardware sun pipelines were built on another device");
         let have: Vec<RtxMode> = self.shades.keys().copied().collect();
-        let (todo, water_todo) = missing(&have, [self.water[0].is_some(), self.water[1].is_some()], modes);
+        let needs = self.water.each_ref().map(|w| WaterRtx::missing(w.as_ref(), water));
+        let (todo, water_todo) = missing(&have, needs.map(|w| w.is_none()), modes);
         for ms in [false, true] {
             if todo.iter().any(|m| m.multisampled == ms) {
                 self.module(gpu, ms)?;
@@ -562,12 +576,15 @@ impl RtxPipelines {
             crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, spec, mesh.wrap_z, terrain_only)
         };
         let (sun, water, plants, terrain) = std::thread::scope(|s| {
-            let water: Vec<_> = water_todo.iter().map(|&ms| (ms, s.spawn(move || mesh.compile_water_rtx(gpu, layout, ms)))).collect();
+            let water: Vec<_> = water_todo.iter().map(|&ms| {
+                let passes = needs[usize::from(ms)].expect("missing water passes");
+                (ms, s.spawn(move || mesh.compile_water_rtx(gpu, layout, ms, passes)))
+            }).collect();
             let plants = plants.then(|| s.spawn(|| plant_shade(false)));
             let terrain = terrain.then(|| s.spawn(|| plant_shade(true)));
             // RF-SWITCH 4a: the app's terrain-then-plant-march sun, beside any other asked for.
             let sun = compile_shades(gpu, modules, mesh, layout, &todo);
-            let water: Vec<(bool, Result<super::water::WaterRtx>)> = water
+            let water: Vec<(bool, Result<WaterRtx>)> = water
                 .into_iter()
                 .map(|(ms, j)| (ms, j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked")))))
                 .collect();
@@ -587,7 +604,8 @@ impl RtxPipelines {
             self.shades.insert(m, [a?, b?, c?, d?, e?, f?]);
         }
         for (ms, w) in water {
-            self.water[usize::from(ms)] = Some(w?);
+            let passes = w?;
+            self.water[usize::from(ms)].get_or_insert_default().absorb(&passes);
         }
         match plants {
             Some(Ok(p)) => self.plants = Some(p),
@@ -636,7 +654,7 @@ impl RtxPipelines {
     fn compile(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
         let started = Instant::now();
         let modes: Vec<RtxMode> = suns.iter().flat_map(|&sun| [false, true].map(|multisampled| RtxMode { sun, multisampled })).collect();
-        self.add(gpu, &modes, false)?;
+        self.add(gpu, &modes, false, WaterPasses::Both)?;
         Ok(started.elapsed().as_secs_f64())
     }
 }
