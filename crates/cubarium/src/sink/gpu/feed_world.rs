@@ -1027,6 +1027,10 @@ impl FeedWorld {
                 }
                 mark(&mut encoder);
                 if let Some(wind) = renderer.life_wind() {
+                    // PLANT-MV: last picture's tips beside this picture's while the core's resolve
+                    // is FSR's with object motion (from the next draw made: a held draw keeps its
+                    // serial, which the plant pass reads as "the sway did not move").
+                    self.life.set_previous_tips(core.as_ref().is_some_and(|c| c.object_motion()));
                     // FEED-PACE: the slot planes (colours at the clock, the sway in the breeze,
                     // the candle gains) are the held draw's when none of those moved.
                     let key = (now.to_bits(), wind, gains.clone());

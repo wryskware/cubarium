@@ -41,8 +41,13 @@ pub const FIG_SAMPLES: u32 = 4;
 /// body's feet stand on the ground they are level with (`figures::DEPTH_BIAS`).
 pub const BIAS: f32 = figures::DEPTH_BIAS;
 /// The block: the view's (`life_block`, 128 bytes), then RC-LOD's row (`LifeCam::lod`), then
-/// HORIZON's bend (`LifeCam::bend`).
-const LIFE_BYTES: u64 = 64 + 6 * 16;
+/// HORIZON's bend (`LifeCam::bend`), then PLANT-MV's last picture's view-projection, its bend and
+/// two rows of facts (`LifeCam::prevViewProj`, `bendPrev`, `motion`, `shift`).
+const LIFE_BYTES: u64 = 64 + 6 * 16 + 64 + 3 * 16;
+/// Where RC-LOD's row, the bend and PLANT-MV's rows start in the block.
+const LIFE_LOD_AT: u64 = 128;
+const LIFE_BEND_AT: u64 = 144;
+const LIFE_MOTION_AT: u64 = 160;
 
 // The visibility key reserves 13 low bits for the original texel word, leaving
 // room for every capped cell index + the zero sentinel, including S up to 64.
@@ -349,6 +354,17 @@ fn plant_image_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         texture_entry(17, T::Float { filterable: false }, false),
         surface_entry(18),
         crate::wgpu_backend::work_count::layout_entry(19, rw),
+        // PLANT-MV: the velocity target (`rcore_plant.wgsl`'s `plantVelocity`; a texel when off).
+        wgpu::BindGroupLayoutEntry {
+            binding: PLANT_MOTION,
+            visibility: rw,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::R32Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        },
         // FINE-PLANTS-6: each pixel's first job, an image (`rcore_plant.wgsl`'s `plantJobBase`).
         wgpu::BindGroupLayoutEntry {
             binding: 20,
@@ -506,6 +522,8 @@ pub struct PlantHwShade {
 
 /// The binding of the TLAS in the hardware plant shade's group 3.
 const PLANT_TLAS: u32 = 30;
+/// PLANT-MV: the plant shade's velocity target's binding in group 3 (`plantMotionOut`).
+const PLANT_MOTION: u32 = 29;
 
 /// The plants' WGSL with the core's `rcSun` renamed `rcSunMarch` and the hardware's sun
 /// (`mesh_rtx.wgsl` up to its probe) after it, its TLAS moved to group 3, binding 30.
@@ -610,6 +628,22 @@ struct Image {
     view: wgpu::TextureView,
     /// Logical texture bytes, from the descriptor (driver overhead excluded).
     bytes: u64,
+}
+
+/// PLANT-MV: a one-texel R32Uint storage image: the plant shade's velocity binding when the
+/// picture has no velocity target (the shade never writes it then).
+fn storage_image(gpu: &Gpu, label: &str) -> Image {
+    let texture = gpu.sized_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Uint,
+        usage: wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    Image { view: texture.create_view(&Default::default()), bytes: 4 }
 }
 
 fn image(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, samples: u32) -> Image {
@@ -774,6 +808,9 @@ pub(super) struct CoreTargets<'a> {
     /// Which allocation of the core's targets these are: the groups are rebuilt whenever it
     /// differs from the one they bind, however many frames the life passes sat out (ASTRA D2).
     pub generation: u64,
+    /// PLANT-MV: the velocity target the plant shade writes and what it writes it from (FSR
+    /// with object motion only).
+    pub motion: Option<super::temporal::ObjectMotion<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1050,6 +1087,12 @@ pub(super) struct Life {
     /// nothing, and the buffers they bind now (`None`: made again before the next shade).
     fine_none: wgpu::Buffer,
     fine_bound: Option<wgpu::Buffer>,
+    /// PLANT-MV: the plant shade's velocity binding when no target is given (one texel, never
+    /// written), the view the plant groups bind, and the last plant draw a picture drew (its
+    /// serial and clock).
+    velocity_none: Image,
+    velocity_bound: Option<wgpu::TextureView>,
+    last_draw: Option<(u64, f32)>,
     /// Targets made so far (the hardware group's key).
     serial: u64,
     /// FAR-512: the plant shade split into its plan, its jobs and itself (on by default).
@@ -1633,6 +1676,9 @@ impl Life {
             hand_listed: 0,
             fine_none,
             fine_bound: None,
+            velocity_none: storage_image(gpu, "core plant velocity (none)"),
+            velocity_bound: None,
+            last_draw: None,
             serial: 0,
             split_shade: true,
             cull_figure_laps: true,
@@ -2288,6 +2334,13 @@ impl Life {
         // buffers (bound again when they are new), and the plants handing over this frame.
         let fine_now = self.fine.as_ref().filter(|f| f.draws_any());
         let fine_bufs = fine_now.map_or_else(|| self.fine_none.clone(), |f| f.arena.clone());
+        // PLANT-MV: the velocity target where the picture has one (rebinding both shade groups
+        // when it changes).
+        let velocity = core.motion.as_ref().map_or(&self.velocity_none.view, |m| m.velocity).clone();
+        if self.velocity_bound.as_ref() != Some(&velocity) {
+            self.fine_bound = None;
+            self.hw_images = None;
+        }
         if self.fine_bound.as_ref() != Some(&fine_bufs)
             && let (Some(pl), Some(t)) = (&self.plant, self.targets.as_mut())
         {
@@ -2298,10 +2351,12 @@ impl Life {
                 (18, tv(core.surface)),
                 (19, t.plant_jobs.jobs.as_entire_binding()),
                 (20, wgpu::BindingResource::TextureView(&t.plant_jobs.base)),
+                (PLANT_MOTION, tv(&velocity)),
                 (40, fine_bufs.as_entire_binding()),
             ]));
             self.hw_images = None;
             self.fine_bound = Some(fine_bufs.clone());
+            self.velocity_bound = Some(velocity.clone());
         }
         let handing: &[(u32, [f32; 2])] = fine_now.map_or(&[], |f| &f.handing);
         let hand_end = ((super::fine_sun::HAND_AT + super::fine_sun::HAND_WORDS) * 4) as u64;
@@ -2329,18 +2384,46 @@ impl Life {
                 (18, tv(core.surface)),
                 (19, t.plant_jobs.jobs.as_entire_binding()),
                 (20, wgpu::BindingResource::TextureView(&t.plant_jobs.base)),
+                (PLANT_MOTION, tv(&velocity)),
                 (40, fine_bufs.as_entire_binding()),
                 (PLANT_TLAS, h.tlas.as_binding()),
             ]);
+            self.velocity_bound = Some(velocity.clone());
             self.hw_images = Some(((h.epoch, self.serial), h.shade.images_layout.clone(), g));
         }
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));
         let mask = if self.test_all_glyphs { 0 } else { renderer.solid_plant_glyphs };
         let lod: Vec<u8> = [self.plant_lod, (mask & 65535) as f32, (mask >> 16) as f32, u8::from(self.cover_faces) as f32].iter().flat_map(|v| v.to_le_bytes()).collect();
-        gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 32, &lod);
+        gpu.queue.write_buffer(&self.life_buffer, LIFE_LOD_AT, &lod);
         let bend: Vec<u8> = view.bend.row().iter().flat_map(|v| v.to_le_bytes()).collect();
-        gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &bend);
+        gpu.queue.write_buffer(&self.life_buffer, LIFE_BEND_AT, &bend);
+        // PLANT-MV: the plant shade writes its pixels' motion where the picture has a velocity
+        // target and the plants are the feed's with last picture's tips beside this picture's.
+        let draw = self.life_draw.as_ref().filter(|_| self.feeds_life());
+        let last_draw = self.last_draw.take();
+        if let (Some(m), Some(ld)) = (&core.motion, draw) {
+            // The sway moved since last picture when that picture drew the draw before this
+            // one (its tips are the seventh plane); not at all when it drew this very draw.
+            // Otherwise (a draw skipped, a cut, the first picture) the motion is not written.
+            let sway = match (ld.previous, last_draw) {
+                (_, Some((serial, _))) if serial == ld.serial => Some((0.0, ld.clock)),
+                (Some(clock), Some((serial, _))) if serial + 1 == ld.serial => Some((1.0, clock)),
+                _ => None,
+            };
+            if let Some((moved, clock)) = sway.filter(|_| m.history) {
+                let mut rows: Vec<f32> = m.previous.iter().flatten().copied().collect();
+                rows.extend(m.bend_prev);
+                rows.extend([1.0, moved, clock, f32::from(m.still)]);
+                rows.extend([m.jitter[0], m.jitter[1], 0.0, 0.0]);
+                gpu.queue.write_buffer(&self.life_buffer, LIFE_MOTION_AT, bytemuck::cast_slice(&rows));
+            } else {
+                gpu.queue.write_buffer(&self.life_buffer, LIFE_MOTION_AT + 80, bytemuck::cast_slice(&[0.0f32; 4]));
+            }
+        } else if core.motion.is_some() || last_draw.is_some() {
+            gpu.queue.write_buffer(&self.life_buffer, LIFE_MOTION_AT + 80, bytemuck::cast_slice(&[0.0f32; 4]));
+        }
+        self.last_draw = draw.filter(|_| core.motion.is_some()).map(|ld| (ld.serial, ld.clock));
         let (_, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.
         // RF-SWITCH: culled first on the GPU, each lap's cells that can be in view.

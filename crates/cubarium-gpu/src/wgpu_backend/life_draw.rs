@@ -169,6 +169,12 @@ pub struct LifeDraw {
     pub args: wgpu::Buffer,
     pub clock: f32,
     pub grow_s: f32,
+    /// PLANT-MV: which of the feed's draws this is (one more each [`LifeFeed::record_draw`]), so
+    /// the plant pass can tell whether the last picture drew the draw before it.
+    pub serial: u64,
+    /// PLANT-MV: the clock of the draw before this one, where `slots` holds a seventh plane,
+    /// each slot's tip in that draw's breeze ([`LifeFeed::set_previous_tips`]); else `None`.
+    pub previous: Option<f32>,
 }
 
 impl LifeDraw {
@@ -184,6 +190,15 @@ impl LifeDraw {
         self.tips.lock().unwrap().include(self.out.slots, travel);
         gpu.queue.write_buffer(&self.slots, 0, bytemuck::cast_slice(tips));
     }
+
+    /// PLANT-MV's test hook: last picture's tips, into the seventh plane (only where the draw
+    /// has one, [`Self::previous`]).
+    #[cfg(test)]
+    pub(in crate::wgpu_backend) fn write_previous_tips(&self, gpu: &Gpu, tips: &[f32]) {
+        assert!(self.previous.is_some(), "the draw has no previous tips' plane");
+        assert_eq!(tips.len(), self.out.slots as usize);
+        gpu.queue.write_buffer(&self.slots, 4 * 6 * u64::from(self.out.slot_cap), bytemuck::cast_slice(tips));
+    }
 }
 
 /// [`LifeFeed::record_draw`]'s buffers and pipeline, made on first use.
@@ -192,12 +207,19 @@ pub(super) struct DrawState {
     planes: wgpu::Buffer,
     tips: Arc<Mutex<TipRange>>,
     cap: u32,
+    /// PLANT-MV: whether `planes` holds the seventh plane (last picture's tips).
+    seven: bool,
     directory_revision: Option<u64>,
     colour: wgpu::Buffer,
     wind: wgpu::Buffer,
     params: wgpu::Buffer,
     args: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
+    /// PLANT-MV: last draw's breeze and clock, the draws so far, and the previous tips' pass
+    /// and its breeze (made on first use).
+    last: Option<(WindUniform, f32)>,
+    serial: u64,
+    previous: Option<(wgpu::ComputePipeline, wgpu::Buffer)>,
 }
 
 impl DrawState {
@@ -227,12 +249,38 @@ impl DrawState {
             planes: storage(gpu, "life slot planes", 16, wgpu::BufferUsages::empty()),
             tips: Default::default(),
             cap: 0,
+            seven: false,
             directory_revision: None,
             colour: uniform(gpu, "life draw colour params", std::mem::size_of::<ColourParams>() as u64),
             wind: uniform(gpu, "life draw wind", std::mem::size_of::<WindUniform>() as u64),
             params: uniform(gpu, "life draw params", std::mem::size_of::<DrawParams>() as u64),
             args,
             pipeline,
+            last: None,
+            serial: 0,
+            previous: None,
+        })
+    }
+
+    /// PLANT-MV: the previous tips' pipeline and its breeze uniform.
+    fn previous_pass(&mut self, gpu: &Gpu) -> &(wgpu::ComputePipeline, wgpu::Buffer) {
+        self.previous.get_or_insert_with(|| {
+            let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("life colour"),
+                source: wgpu::ShaderSource::Wgsl(super::COLOUR_WGSL.into()),
+            });
+            let pipeline = crate::pipeline_cache::compute_pipeline(
+                &gpu.device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some("slot_prev_tips"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("slot_prev_tips"),
+                    compilation_options: Default::default(),
+                    cache: gpu.disk_pipeline_cache(),
+                },
+            );
+            (pipeline, uniform(gpu, "life draw previous wind", std::mem::size_of::<WindUniform>() as u64))
         })
     }
 }
@@ -249,12 +297,20 @@ impl LifeFeed {
         let colour = self.colour_params(clock, 0.0, gains);
         let out = self.out();
         let wind = WindUniform::of(wind, self.dims.0);
+        let seven = self.previous_tips;
         let d = self.draw.as_mut().expect("made above");
-        if d.cap != out.slot_cap {
+        if d.cap != out.slot_cap || d.seven != seven {
             d.cap = out.slot_cap;
+            d.seven = seven;
             d.tips = Default::default();
-            d.planes = storage(gpu, "life slot planes", u64::from(6 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
+            d.directory_revision = None;
+            let planes = if seven { 7 } else { 6 };
+            d.planes = storage(gpu, "life slot planes", u64::from(planes * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
         }
+        // PLANT-MV: the breeze and clock of the draw before this one (this draw's for the first).
+        let (wind_prev, clock_prev) = d.last.unwrap_or((wind, clock));
+        d.last = Some((wind, clock));
+        d.serial += 1;
         let params = DrawParams {
             base: out.row_base,
             rows: colour.rows,
@@ -269,6 +325,10 @@ impl LifeFeed {
         staging.put(bytemuck::bytes_of(&colour), &d.colour);
         staging.put(bytemuck::bytes_of(&wind), &d.wind);
         staging.put(bytemuck::bytes_of(&params), &d.params);
+        if seven {
+            let (_, prev) = d.previous_pass(gpu);
+            staging.put(bytemuck::bytes_of(&wind_prev), prev);
+        }
         staging.record(gpu, encoder)?;
         encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
         if d.directory_revision != Some(out.revision) {
@@ -299,6 +359,23 @@ impl LifeFeed {
             let (x, y) = grid(out.slots, WG);
             pass.dispatch_workgroups(x, y, 1);
         }
+        if seven && out.slots > 0 {
+            let (pipeline, prev) = d.previous.as_ref().expect("made above");
+            let group = self.pass_groups.bind(
+                gpu,
+                pipeline,
+                "life previous tips",
+                &[(0, &d.colour), (4, &self.instances), (11, &d.planes), (16, prev)],
+            );
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life previous tips"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(out.slots, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
         d.tips.lock().unwrap().include(out.slots.min(out.slot_cap), wind.travel(self.max_wind.get()));
         Ok(LifeDraw {
             out,
@@ -308,7 +385,16 @@ impl LifeFeed {
             args: d.args.clone(),
             clock,
             grow_s: self.timing.grow_s.max(0.0),
+            serial: d.serial,
+            previous: seven.then_some(clock_prev),
         })
+    }
+
+    /// PLANT-MV: fill a seventh slot plane with each slot's tip in the previous draw's breeze
+    /// from the next [`Self::record_draw`] on (`on`: while the FSR resolve takes the plants'
+    /// motion); off, the planes are today's six.
+    pub fn set_previous_tips(&mut self, on: bool) {
+        self.previous_tips = on;
     }
 }
 

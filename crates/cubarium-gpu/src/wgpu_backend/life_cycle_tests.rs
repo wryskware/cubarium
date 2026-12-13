@@ -987,6 +987,57 @@ fn the_slot_planes_carry_each_slots_tip_t0_and_gain() {
     }
 }
 
+/// PLANT-MV: with previous tips asked for, a draw's seventh plane is each slot's tip in the
+/// previous draw's breeze (the first draw: its own), its `previous` that draw's clock and its
+/// serial the next; without, the planes are six and the draw names no previous clock.
+#[test]
+fn the_seventh_plane_holds_each_slots_tip_in_the_last_draws_breeze() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let mut f = feed(&gpu, &lib, timing());
+    let mut recs = Vec::new();
+    for (i, &(x, amp, lag)) in [(3.0f32, 1.5f32, 0.0f32), (21.5, -0.8, 1.25), (60.0, 2.0, 7.5)].iter().enumerate() {
+        let mut r = record(a, [1.0, 1.0], 0);
+        r.slot = i as u32 * 3;
+        r.id = split_id(0x2000 + i as u64);
+        r.wind = [x, amp, lag];
+        recs.push(r);
+    }
+    f.upsert(&recs);
+    let breeze = crate::plants::Breeze::default();
+    let draw = |f: &mut LifeFeed, seconds: f64, clock: f32| {
+        let wind = LifeWind { breeze, seconds, rain: [0.0, 0.5, 0.25] };
+        let mut encoder = gpu.encoder("previous tips test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        let d = f.record_draw(&gpu, &mut encoder, clock, &wind, &[1.0; 20]).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let cap = d.out.slot_cap as u64;
+        let planes: Vec<f32> = bytemuck::cast_slice(&read_words(&gpu, &d.slots, d.slots.size()).unwrap()).to_vec();
+        assert_eq!(d.slots.size(), 4 * cap * if d.previous.is_some() { 7 } else { 6 });
+        (d, planes)
+    };
+    let (off, _) = draw(&mut f, 1.0, 2.0);
+    assert_eq!(off.previous, None, "no previous tips unless asked");
+    f.set_previous_tips(true);
+    let (first, p1) = draw(&mut f, 3.7, 4.0);
+    // The draw before it (asked or not) is the previous breeze.
+    assert_eq!(first.previous, Some(2.0));
+    assert_eq!(first.serial, off.serial + 1);
+    let (second, p2) = draw(&mut f, 3.95, 4.25);
+    assert_eq!((second.previous, second.serial), (Some(4.0), first.serial + 1));
+    let cap = second.out.slot_cap as usize;
+    for r in &recs {
+        let s = r.slot as usize;
+        assert_eq!(p2[6 * cap + s].to_bits(), p1[s].to_bits(), "slot {s}: last draw's tip, bit for bit");
+    }
+    assert!(recs.iter().any(|r| p2[r.slot as usize] != p1[r.slot as usize]), "the breeze moved a tip");
+    f.set_previous_tips(false);
+    let (back, _) = draw(&mut f, 4.2, 4.5);
+    assert_eq!(back.previous, None);
+    assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+}
+
 #[test]
 fn a_pick_names_the_slot_only_on_a_life_plant_pixel() {
     let info = |kind: u32, slot: Option<u32>| 3 | 5 << 3 | kind << 11 | slot.map_or(0, |s| (s + 1) << PLANT_PICK_SHIFT);

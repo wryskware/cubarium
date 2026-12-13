@@ -274,20 +274,23 @@ struct Wind {
 
 // Per slot, in four planes of `slot_cap`: its tip (`plants::tips_into`'s, from its `wind`
 // fields), its `t0`, its candle curve's gain, and its captured rows' start plus one (as
-// bits). The tips plane first, so the fine pass binds the buffer as its tips.
+// bits). The tips plane first, so the fine pass binds the buffer as its tips. PLANT-MV: while
+// the FSR resolve takes the plants' motion, a seventh plane (after the range base and the
+// count tree the host copies in) holds each slot's tip in last picture's breeze (`windPrev`).
 @group(0) @binding(11) var<storage, read_write> slotPlanes: array<f32>;
 @group(0) @binding(12) var<uniform> wind: Wind;
+@group(0) @binding(16) var<uniform> windPrev: Wind;
 
 fn hermite(t: f32) -> f32 {
     let c = clamp(t, 0.0, 1.0);
     return c * c * (3.0 - 2.0 * c);
 }
 
-fn envelope(at: f32) -> f32 {
-    let u = at - wind.period * floor(at / wind.period);
-    let rise = max(wind.rise, 0.0);
-    let hold = max(wind.hold, 0.0);
-    let fall = max(wind.fall, 0.0);
+fn envelope(w: Wind, at: f32) -> f32 {
+    let u = at - w.period * floor(at / w.period);
+    let rise = max(w.rise, 0.0);
+    let hold = max(w.hold, 0.0);
+    let fall = max(w.fall, 0.0);
     if (u < rise) {
         return hermite(u / rise);
     }
@@ -304,25 +307,39 @@ fn wave(phase: f32, depth: f32) -> f32 {
     return 1.0 - depth + depth * 0.5 * (1.0 + sin(6.283185307 * fract(phase)));
 }
 
-// How hard the breeze blows at `ring` (`x / width`) for a plant `lag` seconds late.
-fn strength(ring0: f32, lag: f32) -> f32 {
-    if (wind.on == 0u) {
+// How hard the breeze `w` blows at `ring` (`x / width`) for a plant `lag` seconds late.
+fn strength(w: Wind, ring0: f32, lag: f32) -> f32 {
+    if (w.on == 0u) {
         return 0.0;
     }
     let ring = fract(ring0);
-    let env = envelope(wind.env_now - lag - wind.sweeps * wind.period * ring);
+    let env = envelope(w, w.env_now - lag - w.sweeps * w.period * ring);
     if (env <= 0.0) {
         return 0.0;
     }
     var flutter = 1.0;
-    if (wind.flutter_s > 0.0) {
-        flutter = wave(wind.flutter_now - lag / wind.flutter_s - wind.waves * ring, clamp(wind.flutter, 0.0, 1.0));
+    if (w.flutter_s > 0.0) {
+        flutter = wave(w.flutter_now - lag / w.flutter_s - w.waves * ring, clamp(w.flutter, 0.0, 1.0));
     }
     var peak = 1.0;
-    if (wind.peak_s > 0.0) {
-        peak = wave(wind.peak_now - lag / wind.peak_s, clamp(wind.peak_vary, 0.0, 1.0));
+    if (w.peak_s > 0.0) {
+        peak = wave(w.peak_now - lag / w.peak_s, clamp(w.peak_vary, 0.0, 1.0));
     }
-    return max(env * flutter * peak * max(wind.rain, 0.0), 0.0);
+    return max(env * flutter * peak * max(w.rain, 0.0), 0.0);
+}
+
+// Slot `s`'s tip in the breeze `w` (`plants::tips_into`'s, from its instance's wind fields).
+fn tipIn(w: Wind, s: u32) -> f32 {
+    let bits = instances[s * 8u + 1u].z;
+    let f = instances[s * 8u + 5u];
+    let x = bitcast<f32>(f.x);
+    let amp = bitcast<f32>(f.y);
+    let lag = bitcast<f32>(f.z);
+    var tip = 0.0;
+    if ((bits & 4u) != 0u && amp != 0.0 && w.width > 0.0) {
+        tip = amp * strength(w, x / w.width, lag);
+    }
+    return tip;
 }
 
 @compute @workgroup_size(64)
@@ -331,18 +348,23 @@ fn slot_planes(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgr
     if (s >= cp.slots || s >= cp.slot_cap) {
         return;
     }
-    let bits = instances[s * 8u + 1u].z;
     let w = instances[s * 8u + 5u];
-    let x = bitcast<f32>(w.x);
-    let amp = bitcast<f32>(w.y);
-    let lag = bitcast<f32>(w.z);
-    var tip = 0.0;
-    if ((bits & 4u) != 0u && amp != 0.0 && wind.width > 0.0) {
-        tip = amp * strength(x / wind.width, lag);
-    }
+    let tip = tipIn(wind, s);
     let cap = cp.slot_cap;
     slotPlanes[s] = tip;
     slotPlanes[cap + s] = bitcast<f32>(instances[s * 8u + 4u].z);
     slotPlanes[2u * cap + s] = gainOf(w.w & 0xFFu);
     slotPlanes[3u * cap + s] = bitcast<f32>(fromOf(s));
+}
+
+// PLANT-MV: each slot's tip in last picture's breeze, into the seventh plane: where the plant
+// was last picture (`rcore_plant.wgsl`'s velocity). A pure function of the instance and the
+// clock, so a slot reused since then gives where its plant would have been.
+@compute @workgroup_size(64)
+fn slot_prev_tips(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let s = index(id, groups);
+    if (s >= cp.slots || s >= cp.slot_cap) {
+        return;
+    }
+    slotPlanes[6u * cp.slot_cap + s] = tipIn(windPrev, s);
 }

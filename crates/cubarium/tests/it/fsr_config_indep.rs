@@ -41,7 +41,8 @@ fn smooth_resolve_is_own_unless_set_and_refuses_anything_but_own_or_fsr() {
 fn fsr_sharpness_outside_0_to_1_is_refused_or_reaches_fsr_inside_it() {
     let fsr = |cfg: &VoxelConfig, resolve| {
         let mut look = CoreLook::default();
-        cfg.light.apply_smooth_resolve(&mut look, resolve, 0.125);
+        // PLANT-MV: the config's own motion mode; these tests read the resolve and the sharpness only.
+        cfg.light.apply_smooth_resolve(&mut look, resolve, cfg.light.fsr_motion, 0.125);
         look.fsr
     };
     // Inside the range it reaches FSR as written; at "own" nothing of FSR's reaches the look.
