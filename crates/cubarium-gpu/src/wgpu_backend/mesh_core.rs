@@ -3806,11 +3806,16 @@ impl MeshCore {
     /// What the water layer reads of the last frame drawn into the core's targets: the
     /// visibility, the depth buffer and the main texels' keys (WATER-RASTER).
     pub(crate) fn water_inputs(&self) -> Option<water::MeshInputs<'_>> {
+        let a = self.attached.as_ref()?;
         #[cfg(feature = "rtx")]
-        let rt = self.rt_shade.as_ref().map(|r| (&r.water, &r.group));
+        let rt = self.rt_shade.as_ref().and_then(|r| {
+            let ms = usize::from(a.samples > 1);
+            r.pipes[ms].as_ref()?;
+            Some((r.water[ms].as_ref()?, &r.group, r.sun.mr_sun()))
+        });
         #[cfg(not(feature = "rtx"))]
         let rt = None;
-        self.attached.as_ref().map(|a| water::MeshInputs {
+        Some(water::MeshInputs {
             vis: &a.vis.view,
             depth: &a.depth.view,
             keys: &a.keys,
