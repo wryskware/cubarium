@@ -9884,6 +9884,7 @@ light.exposure_max	4.0
 light.exposure_min	0.25
 light.figure_sun_per_cube	false
 light.fine_sun	"hardware"
+light.fsr_sharpness	0.0
 light.horizon	"curve-haze"
 light.horizon_band_m	32.0
 light.horizon_curve_m	128.0
@@ -9914,6 +9915,7 @@ light.shadow_index_pages_per_frame	512
 light.shadow_swap_painted	true
 light.shadow_tile_texels	128
 light.shadow_tiles_per_frame	8
+light.smooth_resolve	"own"
 light.sun_shadows	"map"
 light.taa_change	0.029999999329447746
 light.taa_cut_angle	20.0

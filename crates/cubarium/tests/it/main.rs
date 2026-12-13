@@ -25,6 +25,7 @@ mod gpu_voxel_light;
 mod grill_model_indep;
 mod horizon_config_indep;
 mod horizon_config_ranges;
+mod fsr_config_indep;
 mod hunter_charge_capability;
 mod hunter_present;
 mod lanternjaw;

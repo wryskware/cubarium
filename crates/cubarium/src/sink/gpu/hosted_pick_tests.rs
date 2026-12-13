@@ -309,6 +309,14 @@ fn temporal_quality_crown_and_animal_pick_through_the_hosted_pointer() {
     crown_and_body_picks(Some(1.5));
 }
 
+/// FSR-PORT (the fsr-spike trial's pick test): Smooth at 50 % resolved by FSR picks the crown's
+/// stand, the animal's body and the ground under the hosted pointer as the game's resolve does.
+#[test]
+fn fsr_performance_picks_the_crown_body_and_ground_through_the_hosted_pointer() {
+    crown_and_body_picks_through(Some((cubarium_voxel::registry::Antialiasing::Smooth, 2.0)),
+        cubarium_voxel::registry::SmoothResolve::Fsr);
+}
+
 /// AA-SETTINGS (independent pass): the render scale applies under Four samples and Off too,
 /// brought up by the bilinear pass. A click on a plant or an animal at 67 % (or Off at 50 %)
 /// must land on the same thing as at 100 %. Rejects a pick read through the picture's grid
@@ -329,12 +337,18 @@ fn crown_and_body_picks(ratio: Option<f32>) {
 }
 
 fn crown_and_body_picks_under(sampling: Option<(cubarium_voxel::registry::Antialiasing, f32)>) {
+    crown_and_body_picks_through(sampling, cubarium_voxel::registry::SmoothResolve::Own);
+}
+
+fn crown_and_body_picks_through(sampling: Option<(cubarium_voxel::registry::Antialiasing, f32)>,
+    resolve: cubarium_voxel::registry::SmoothResolve) {
     let _queues = preview_queues();
     let Some(StandScene { host, stand, animal, root_y, crown }) = stand_scene("pick-stand") else { return };
     if let Some((mode, ratio)) = sampling {
         host.set_antialiasing(mode);
         host.set_render_ratio(ratio);
     }
+    host.set_smooth_resolve(resolve);
     host.free_set_focus(centre(crown));
     let px = aim(&host, centre(crown), "the crown on screen");
     host.free_set_pointer(Some(px), 0.0);

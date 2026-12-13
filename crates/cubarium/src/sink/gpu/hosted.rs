@@ -1284,6 +1284,9 @@ struct Controls {
     sun_shadows: cubarium_voxel::registry::SunShadows,
     antialiasing: cubarium_voxel::registry::Antialiasing,
     render_ratio: f32,
+    /// FSR-PORT: what resolves Smooth's frames ([`Hosted::set_smooth_resolve`]; the config's
+    /// `light.smooth_resolve` to begin with).
+    smooth_resolve: cubarium_voxel::registry::SmoothResolve,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
     /// MODELS-WORLD: the buildings' settings as the dev menu left them
@@ -2291,6 +2294,7 @@ impl Shared {
         let cfg = &live;
         let mut look = CoreLook::four_samples();
         cfg.light.apply_antialiasing(&mut look, controls.antialiasing, controls.render_ratio);
+        cfg.light.apply_smooth_resolve(&mut look, controls.smooth_resolve, self.voxel_m(cfg) as f32);
         look.sun = free_cam::sun_path(controls.sun_shadows);
         look.shadow_growth_steps = cfg.light.shadow_growth_steps;
         look.shadow_index_pages_per_frame = cfg.light.shadow_index_pages_per_frame;
@@ -3683,6 +3687,7 @@ impl Hosted {
         let sun_shadows = cfg.light.sun_shadows;
         let antialiasing = cfg.light.antialiasing;
         let render_ratio = cfg.light.taa_render_ratio;
+        let smooth_resolve = cfg.light.smooth_resolve;
         let hdr = cfg.light.hdr_output_config();
         let fine_sun = cfg.light.fine_sun;
         let fps = options.fps;
@@ -3698,7 +3703,7 @@ impl Hosted {
             clock: Mutex::new(Clock::still(0)),
             poses: Default::default(),
             pose_worker: Mutex::new(None),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun, opening: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, vine_fine, sun_shadows, antialiasing, render_ratio, smooth_resolve, fine_draw: None, buildings: None, hdr, cover_far_px: None, fine_sun, opening: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -4503,6 +4508,26 @@ impl Hosted {
         if (1.0..=2.0).contains(&ratio) {
             self.change_sampling(None, Some(ratio));
         }
+    }
+
+    /// FSR-PORT: resolve Smooth's frames by the game's own resolve or by AMD's FSR (a trial
+    /// switch, not in the settings menu). Kept while the free camera is away, as the
+    /// antialiasing choice is; a change starts history cold.
+    pub fn set_smooth_resolve(&self, resolve: cubarium_voxel::registry::SmoothResolve) {
+        let mut c = self.shared.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = resolve != c.smooth_resolve;
+        c.smooth_resolve = resolve;
+        if let Some(free) = &mut c.free {
+            let cfg = &self.shared.cfg;
+            cfg.light.apply_smooth_resolve(&mut free.look, resolve, self.shared.voxel_m(cfg) as f32);
+            if changed { free.look.camera_epoch = free.look.camera_epoch.wrapping_add(1); }
+        }
+        drop(c);
+        self.shared.bell.ring();
+    }
+
+    pub fn smooth_resolve(&self) -> cubarium_voxel::registry::SmoothResolve {
+        self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).smooth_resolve
     }
 
     // Keep preferences even while the free camera is away. Install both together so a
