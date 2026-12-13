@@ -1819,9 +1819,12 @@ impl MeshPipelines {
 
     fn warm_samples(&mut self, gpu: &Gpu, samples: u32, water: water::WaterPasses) -> Result<()> {
         let ms = samples > 1;
-        // Each kind on a thread of its own (the extra passes beside the shade).
-        let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
+        // The water shade needs only the layouts and modules. Start it beside
+        // the terrain shades, before waiting for any of this sample count's passes.
+        let (made, water_shaders) = std::thread::scope(|s| {
             let p = &*self;
+            let make_water = move || p.warm_water_shaders(gpu, ms, water);
+            let water_thread = crate::pipeline_cache::spawn_compile(s, "cubarium-water-shade", make_water);
             let threads: Vec<_> = (1..SHADE_ENTRIES.len())
                 .map(|kind| {
                     crate::pipeline_cache::spawn_compile(s, "cubarium-mesh-extra", move || {
@@ -1836,11 +1839,16 @@ impl MeshPipelines {
                     Err(_) => gpu.validated("mesh extra", || Ok(p.make_shade(gpu, ms, true, i + 1))),
                 });
             }
-            out
+            let shaders = match water_thread {
+                Ok(t) => t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water shade compile panicked"))),
+                Err(_) => make_water(),
+            };
+            (out, shaders)
         });
         for (kind, pipe) in made.into_iter().enumerate() {
             self.shades.insert((ms, true, kind), pipe?);
         }
+        water_shaders?;
         for ccw in [false, true] {
             for sliced in [false, true] {
                 let r = gpu.validated("mesh raster", || Ok(self.make_raster(gpu, samples, ccw, sliced, false, false)))?;
@@ -1851,7 +1859,7 @@ impl MeshPipelines {
                 self.vine_rasters.insert((samples, ccw, sliced), v);
             }
         }
-        self.warm_water(gpu, samples, water)
+        self.warm_shared_water(gpu, samples)
     }
 
     /// The terrain's raster, or (`glyph`) the stamped cells'.
