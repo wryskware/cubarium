@@ -1,10 +1,72 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 decision_refs: []
 ---
 
 # Cubarium simulation engine audit, 12 December 2026
+
+## Where the game stands, 13 December
+
+**On the game's own water path the tick takes 28.7 ms on the 1× and 2× plant clock and 21.8 ms on the 3× clock.** The budgets are 25 and 16.67 ms. Labd `1213-092701-sim-bench-gpu-672fa2f4-6-1528` ran main `672fa2f46` on the desktop with GPU water on the RTX 5090, ten simulation threads on the 32 MiB L3 group, the day-12 world, 120 warm and 480 measured ticks, dry. The game was running on the same machine and disturbed the second control, so read the first control and the 3× arm.
+
+| Plant period | Mean | p50 | p95 | p99 | FloraStep | FaunaStep | WaterLeg |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 40, first control | 28.72 | 28.54 | 33.90 | 36.56 | 19.82 | 11.02 | 1.63 |
+| 120 | 21.77 | 21.46 | 27.42 | 30.36 | 11.33 | 9.45 | 1.62 |
+| 40, second control (disturbed) | 35.78 | 31.31 | 68.84 | 123.77 | 25.07 | 13.33 | 2.01 |
+
+The first job of the original diagnosis used the same L3 group and measured 39.53 and 38.02 ms. FloraStep and FaunaStep overlap during the reads, so they do not add.
+
+**1× holds in play.** After both simulation merges, a moving 1440p traced Godot orbit on the day-12 forest held 19.95 ticks/s on the 5090, dry and in rain (commit `2522ea171`, job `1212-185005-rp-appweave-1f24`). The 12 ticks/s captures further down are the renderer of that morning.
+
+**The Eidolon times in the two sections below are comparisons only.** With CPU water the water leg runs beside the plants and animals, eight workers each on one six-core group, and takes 31.6 ms by itself. In the game the GPU steps the water, and the whole plant and animal leg runs alone on the schedule's thread between the submit and the readback ([`sys_water_in_place`](../../crates/cubarium-voxel-sim/src/lib.rs)). The old/new/old savings stand. The readings against a budget do not: "another 54% for 3×" and "the 52.08 ms loop exceeds 1×" describe that bench. Once the plant and animal leg drops below the water leg, that bench stops seeing further gains at all.
+
+**Eidolon can now time the leg as the game runs it.** `scripts/sim-bench/submit.py --in-place` sets `CUBARIUM_OVERLAP_INPLACE=1`: plants and animals first, then the CPU water. Read `no_water`, the mean less `WaterLeg`. On main it gave 27.57 ms at period 40 and 20.72 at 120, against 27.09 and 20.15 for the desktop's mean less its water leg. `--fine` adds the fine clocks and one record a tick.
+
+### Where a tick goes now
+
+Eidolon, main `672fa2f46`, eight threads, fine clocks on, the water held to one thread so the leg ran nearly alone (labd `1213-094150-sim-bioleg-672fa2f4-7fb1`). Wall ms a tick on the schedule's thread, in tick order.
+
+| Stage | Period 40 | Period 120 |
+|---|---:|---:|
+| Drinking fields, before the leg | 2.67 | 2.66 |
+| Plant begin | 3.74 | 2.23 |
+| Animal begin | 1.14 | 1.02 |
+| Reads side by side | 9.63 | 7.47 |
+| ↳ plant read | 8.61 | 3.67 |
+| ↳ animal read | 9.02 | 7.44 |
+| Plant finish | 10.15 | 6.87 |
+| Animal finish | 2.77 | 2.70 |
+| Leg, plant begin to animal finish | 27.66 | 20.38 |
+
+- **On the 3× clock the animals set the read.** Their read was the longer one on 471 of 480 ticks, and the plant side waited 3.8 ms for it. At period 40 the two are level.
+- **About 17 ms a tick barely moves with the plant clock**: the drinking fields 2.7, the animal read 7.4 to 9.0, the seed bank 1.5 to 2.0, propagation 2.5 to 3.8, the animal finish 2.7.
+- Inside the animal read at 40 / 120: warming the shared cues 3.0 / 1.9 (light and nectar beacons 1.74 / 1.01, maps 0.94 / 0.56, routes 0.37 / 0.33), the sight windows about 1.9 (remote senses 0.5, the sight grid 0.85 / 0.74, blooms 0.38 / 0.25), then the decisions.
+- Inside the plant finish at 40 / 120: propagation 3.77 / 2.51 (its plan 2.74 / 2.01: donors 1.42 / 0.96, spores 1.32 / 1.05 for about 220 candidate faces and 7 to 9 ms of worker time), seed bank 1.52 / 2.01, crowns 1.97 / 0.74, cover growth 1.21 / 0.85.
+- The 11 bellwings used 0.47 and 0.46 worker-ms a tick over observe, decide, motion and serial body: 3.6% and 4.1% of FaunaStep (12.93 and 11.16 ms).
+
+### First cut on the game's path
+
+**Warming the drinking fields beside the plants' start saves 2.05 ms at period 40 and 1.14 ms at 120.** The recheck of about 19,900 route faces a tick ran alone before the leg. It reads the world's water and writes only the animals' drinking fields, so it now runs beside the plant begin when the tick runs in place (`ca47eeb28`, on main with merge `a9657a2de`; the full suite passed, and seven independent tests hold the four tick paths to the same fields, animals and water). Eidolon, in place, old/new/old, mean less water leg:
+
+| Plant period | Controls | New | Saved |
+|---|---:|---:|---:|
+| 40 | 27.58 / 27.56 | 25.52 | 2.05 ms (7.4%) |
+| 120 | 20.67 / 20.77 | 19.58 | 1.14 ms (5.5%) |
+
+Labd `1213-095705-sim-bench-f1289fa5-ca47e-bfba` and `1213-095713-sim-bench-f1289fa5-ca47e-6bf3`. At 120 the plant begin is shorter than the recheck, so the recheck now sets that stage.
+
+### What is left for 2× and 3×
+
+With the water leg's 1.6 ms added back, that puts the standalone tick near 27 ms at period 40 and 21 ms at 120. 2× needs about 2 ms more and 3× about 4.5, before the app's own costs. On the morning of 12 December the step ran 1.4 to 1.75 times longer inside the app than in the probe. That was the old renderer; measure it again in the app before calling either speed reached.
+
+Next, by size on the 3× clock:
+
+1. **The animal read's warm-ups, side by side.** Beacons, maps, the sight grid and the blooms each refresh their own cache from the same frozen views, one after another. Run together they would take the longest one's time: about 1.5 ms less at 120, 0.4 at 40 where the plant read then sets the stage.
+2. **Propagation's plan.** Spore gates cost about 35 µs a face. A cached verdict per face, dropped when its ground or sky changes, is the bounded experiment from "Fungi repeatedly ask which ground is nearby" below.
+3. **The seed bank on the 3× clock**, where a quarter of the verdicts read ahead are stale.
+4. **Hunter routing and a working colony.** This world has no Veilhounds and no colonists, so the waypoint rebuild of 8 to 13 ms listed in `design/tasks/performance.md` is outside every number here.
 
 ## Plant storage on main
 
