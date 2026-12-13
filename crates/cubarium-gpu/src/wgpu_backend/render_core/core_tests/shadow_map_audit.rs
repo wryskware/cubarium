@@ -95,6 +95,86 @@ impl Depths {
     }
 }
 
+/// A wall under half a roof, all in the floor's chunk. Cutting at level 5 removes
+/// the roof (including its underside on the plane) and exposes the wall at y=6.
+/// With the sun 45 degrees up toward +x, the wall's shadow on y=2 reaches x=14,
+/// while the roof at y=9 reaches x=11. Look straight down so both are in view.
+#[test]
+fn the_filtered_sun_sees_the_cut_wall_and_no_hidden_roof() {
+    let mut params = params();
+    params.effects.ao = false;
+    let Some(mut rig) = rig_with_params(params) else { return };
+    let mut wall = Scene::empty().floor();
+    for x in 18..24 {
+        for z in 12..16 {
+            for y in 2..6 {
+                wall.solid(x, y, z, 2);
+            }
+        }
+    }
+    let mut roof = wall.clone();
+    for x in 18..24 {
+        for z in 8..16 {
+            for y in 6..9 {
+                roof.solid(x, y, z, 2);
+            }
+        }
+    }
+
+    let down = CoreCamera::orthographic([18., G, 12.], 0., 90., 16.).view(PIC);
+    let slice = sliced(&down, Some(5));
+    let look = CoreLook {
+        sun: SunPath::FILTERED_MAP, shadow_tiles_per_frame: u32::MAX, haze: false,
+        ..CoreLook::four_samples()
+    };
+    let draw = |rig: &Rig, core: &mut RenderCore, view: &CoreView| {
+        let shot = rig.shot(core, view, look);
+        assert_eq!(core.ready_look(look).sun, SunPath::FILTERED_MAP);
+        assert!(!core.shadow_work_pending());
+        shot
+    };
+    rig.load(&roof);
+    set_sun(&mut rig, [1., 1., 0.]);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &roof.cells).unwrap();
+    let uncut = draw(&rig, &mut core, &down);
+    let cut = draw(&rig, &mut core, &slice);
+    let map = &core.fine_sun.map;
+    let depths = Depths { side: map.width() as usize, bytes: read_raw(&rig.gpu, map, 2) };
+
+    rig.load(&wall);
+    set_sun(&mut rig, [1., 1., 0.]);
+    core.rebuild_bricks(&rig.gpu).unwrap();
+    core.sync_meshes(&rig.gpu, &rig.r, &wall.cells).unwrap();
+    let open = draw(&rig, &mut core, &slice);
+    rig.no_errors();
+
+    // The overhang and the high part of the wall both lose their shadows.
+    // Compare the same floor pixels with the roof physically gone, allowing
+    // two sRGB steps per channel. The remaining low wall still casts shade.
+    for (x, z, lit) in [(15.5, 9.5, true), (12.5, 14.5, true), (15.5, 14.5, false)] {
+        let p = floor_at(&down, &uncut, x, z, "uncut");
+        floor_at(&slice, &cut, x, z, "cut");
+        floor_at(&slice, &open, x, z, "roof removed");
+        let light = (lum(&uncut, p), lum(&cut, p), lum(&open, p));
+        assert!(step(&cut.rgba, &open.rgba, p) <= 2, "floor ({x}, {z}) uncut, cut, removed: {light:?}");
+        if lit {
+            assert!(light.2 - light.0 > 6, "uncut roof must shade ({x}, {z}): {light:?}");
+        } else {
+            assert!(step(&uncut.rgba, &cut.rgba, p) <= 2, "lost the wall's shadow: {light:?}");
+        }
+    }
+
+    // A wall side alone could keep the floor dark. The camera and the sun
+    // must both see the cap at (19.5, 6, 14.5), projected to x=13.5 on y=0.
+    let cap = pix(&slice, [19.5, 6., 14.5]).unwrap();
+    assert_eq!(shows(&cut, cap), Some([19, 5, 14]));
+    assert_eq!(face(cut.surface[cap]), 1);
+    depths.expect(13.5, 14.5, 6.);
+    depths.expect(13.5, 9.5, G);
+    depths.expect(10.5, 14.5, G);
+}
+
 /// A tree on the far side of the seam shades the floor in view even after
 /// its camera copy leaves the picture. The fine model owns its handover
 /// fraction of the sun rays whether the camera can pick it or not.
