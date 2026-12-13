@@ -112,6 +112,8 @@ The three cuts take 3.6 ms off the tick at period 40, which is what the separate
 
 The plants set every long stage there: begin, read and finish are 31.6 of the leg's 37.2 ms. The Eidolon column is main before the second and third cuts, after 2,400 warm ticks.
 
+**All of that machine's cores are worth about 13% to the leg.** The game keeps four logical CPUs for drawing (`WORKER_RESERVE` in [`voxel.rs`](../../crates/cubarium/src/sink/gpu/voxel.rs), split by [`HostedCpus`](../../crates/cubarium-session/src/placement.rs)), which is two of the 5600's six cores, and pins the simulation's workers to the other four. The same probe with nothing else running: 37.2 ms at 4 threads, 34.4 at 6, 32.4 at 12. The reads and the plant finish shorten; the plant begin and the animals' begin and finish do not. Wrysk, 13 December: the game should be free to use every core there. Whether a smaller reserve pays in the app is the renderer thread's to measure, ticks and pictures together.
+
 Next, by size:
 
 1. **The plant finish**: crowns publish (2.1 ms on the smaller machine, 1.7 on Eidolon), cover growth (2.0, 1.2), the feed plan (1.8, 1.0). The figures in this list predate the fourth cut, which took the runners' search and part of the seed bank out of it.
