@@ -146,6 +146,11 @@ impl Grid {
     /// level's divided by `2^level`, on the same aligned grid): by slot, whether a set finest
     /// voxel's middle lies within half this level's voxel edge of the voxel's middle.
     pub fn ball(&self, finest: &Grid, level: u32) -> Vec<bool> {
+        // COVER-CHURN: at the finest level on the finest's own box every set voxel is its own
+        // ball (its middle is the voxel's), so the rule is the set voxels themselves.
+        if level == 0 && self.min == finest.min && self.dims == finest.dims {
+            return finest.cover.iter().map(|&c| c > 0.0).collect();
+        }
         let mut out = vec![false; self.cover.len()];
         let s = 1i64 << level;
         let r2 = (s * s) as f64 / 4.0;
@@ -220,20 +225,38 @@ impl Grid {
         let mut out = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
         let mut colours = [(0, 0.0); 8];
         let mut bones = [(0, 0.0); 8];
-        let mut j = 0;
+        // COVER-CHURN: each source row's first and last voxel with any cover word (`None`:
+        // none; a span at least as wide as its covered voxels'). An output voxel whose children
+        // are all empty stays empty, so only the outputs over a span are visited; the sums and
+        // votes are made as before.
+        let spans: Vec<Option<(usize, usize)>> = self.cover.chunks_exact(size[0]).map(|row| {
+            if row.iter().fold(0, |any, w| any | w.to_bits()) == 0 {
+                return None;
+            }
+            let first = row.iter().position(|w| w.to_bits() != 0)?;
+            let last = row.iter().rposition(|w| w.to_bits() != 0)?;
+            Some((first, last))
+        }).collect();
         for z in 0..dims[2] as usize {
             for y in 0..dims[1] as usize {
                 // A whole output row shares the same four (or fewer) source rows.
                 // Visit children x fastest, then y, then z to keep the sum order.
                 let mut rows = [0; 4];
                 let mut row_count = 0;
+                let mut covered: Option<(usize, usize)> = None;
                 for cz in children(2, z) {
                     for cy in children(1, y) {
                         rows[row_count] = size[0] * (cy + size[1] * cz);
                         row_count += 1;
+                        if let Some((a, b)) = spans[cy + size[1] * cz] {
+                            covered = Some(covered.map_or((a, b), |(lo, hi)| (lo.min(a), hi.max(b))));
+                        }
                     }
                 }
-                for x in 0..dims[0] as usize {
+                let line = dims[0] as usize * (y + dims[1] as usize * z);
+                let Some((first, last)) = covered else { continue };
+                for x in (first + skip[0]) / 2..=(last + skip[0]) / 2 {
+                    let j = line + x;
                     let xs = children(0, x);
                     let mut count = 0;
                     let mut sum = 0.0;
@@ -253,7 +276,6 @@ impl Grid {
                         out.colour[j] = heaviest(&mut colours[..count]);
                         out.bone[j] = heaviest(&mut bones[..count]);
                     }
-                    j += 1;
                 }
             }
         }
@@ -277,7 +299,8 @@ impl Grid {
 
     /// [`Grid::faces`] of the voxels `drawn` names (by slot: [`Grid::mask`], [`Grid::ball`]).
     pub fn faces_of(&self, drawn: &[bool], by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
-        self.faces_with_slots(drawn, by_bone).map(|(faces, _)| faces)
+        // COVER-CHURN: the same walk, without keeping each face's slot.
+        self.faces_walk::<false>(drawn, |i, j| by_bone && self.bone[i] != self.bone[j]).map(|(faces, _)| faces)
     }
 
     /// [`Grid::faces_of`], and for each face the slot of the voxel it belongs to.
@@ -288,6 +311,11 @@ impl Grid {
     /// [`Grid::faces_with_slots`] keeping the face between drawn neighbours `i` and `j` (by
     /// slot) where `keep(i, j)` says so.
     pub fn faces_keeping(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
+        self.faces_walk::<true>(drawn, keep)
+    }
+
+    /// [`Grid::faces_keeping`], keeping each face's slot when `SLOTS`.
+    fn faces_walk<const SLOTS: bool>(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
         if self.dims.iter().any(|&d| d > MAX_DIM) {
             return Err(format!("a level box {:?} is past {MAX_DIM} voxels", self.dims));
         }
@@ -322,6 +350,10 @@ impl Grid {
         for z in 0..dz {
             for y in 0..dy {
                 let row = stride([0, y, z]);
+                // COVER-CHURN: a row with no drawn voxel has no face.
+                if !drawn[row as usize..(row + dx) as usize].contains(&true) {
+                    continue;
+                }
                 let yz = sides(y, 0, dy - 1) << 2 | sides(z, 0, dz - 1) << 4;
                 for x in 0..dx {
                     let i = (row + x) as usize;
@@ -349,7 +381,9 @@ impl Grid {
                             }
                         }
                         out.push([pack_voxel(local, f as u32), material | crease << 18]);
-                        slots.push(i as u32);
+                        if SLOTS {
+                            slots.push(i as u32);
+                        }
                     }
                 }
             }
@@ -638,9 +672,20 @@ impl Level {
             return;
         }
         self.quads.clear();
-        let rank = |f: &[u32; 2]| DIR_RANK[word_face(f[0]) as usize % 6];
-        let mut order: Vec<u32> = (0..self.faces.len() as u32).collect();
-        order.sort_by_key(|&i| rank(&self.faces[i as usize]));
+        // COVER-CHURN: the stable sort by direction as one counting pass: each face goes to
+        // the next place of its direction's span, so each direction keeps its faces' order.
+        let rank = |f: &[u32; 2]| DIR_RANK[word_face(f[0]) as usize % 6] as usize;
+        let spans = direction_spans(&self.faces);
+        let mut next = [0usize; 6];
+        for j in 0..6 {
+            next[j] = spans[j] as usize;
+        }
+        let mut order = vec![0u32; self.faces.len()];
+        for (i, f) in self.faces.iter().enumerate() {
+            let r = rank(f);
+            order[next[r]] = i as u32;
+            next[r] += 1;
+        }
         self.faces = order.iter().map(|&i| self.faces[i as usize]).collect();
         if self.skin.len() == order.len() {
             self.skin = order.iter().map(|&i| self.skin[i as usize]).collect();

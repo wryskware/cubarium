@@ -352,6 +352,22 @@ impl Cushions {
     }
 
     fn palette(&self, f: &FaceIn, patch: f32, relief: f32) -> u32 {
+        self.palette_step(f, self.step_of(patch, relief))
+    }
+
+    /// COVER-CHURN: the palette's fifteen steps for a face, `step_of`'s order.
+    fn palette_table(&self, f: &FaceIn) -> [u32; 15] {
+        std::array::from_fn(|n| self.palette_step(f, n as f32))
+    }
+
+    /// Which of the fifteen palette steps (`0..=14`, a whole number) `patch` and `relief` take.
+    fn step_of(&self, patch: f32, relief: f32) -> f32 {
+        let patch_weight = if self.species == Species::Stonecushion { 0.26 } else { 0.56 };
+        ((patch_weight * patch + (1. - patch_weight) * relief).clamp(0., 1.) * 14.).round()
+    }
+
+    /// The colour of palette step `n` ([`Cushions::step_of`]).
+    fn palette_step(&self, f: &FaceIn, n: f32) -> u32 {
         let (dark, mid, high) = if f.cured {
             (
                 shade(f.colours.straw, 51),
@@ -367,8 +383,7 @@ impl Cushions {
                 blend(f.colours.crown, f.colours.heart, 0.62),
             )
         };
-        let patch_weight = if self.species == Species::Stonecushion { 0.26 } else { 0.56 };
-        let t = ((patch_weight * patch + (1. - patch_weight) * relief).clamp(0., 1.) * 14.).round() / 14.;
+        let t = n / 14.;
         if t < 0.5 {
             blend(dark, mid, t * 2.)
         } else {
@@ -446,6 +461,7 @@ impl CoverLook for Cushions {
             Surface::Seeded | Surface::FoldedRosette => None,
         };
         let centres = if bed.is_none() { self.centres(f) } else { Vec::new() };
+        let table = self.palette_table(f);
         for z in 0..NEAR {
             for x in 0..NEAR {
                 let (u, v) = (
@@ -459,7 +475,7 @@ impl CoverLook for Cushions {
                     Some((bed, _)) => bed.crest(x, z),
                     None => 0.,
                 };
-                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &centres, out);
+                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &centres, &table, out);
             }
         }
     }
@@ -527,10 +543,11 @@ impl Cushions {
             }
             Surface::Seeded | Surface::FoldedRosette => None,
         };
+        let table = self.palette_table(f);
         for z in 0..NEAR {
             for x in 0..NEAR {
                 let [patch, crest] = noise.cells[(x + NEAR * z) as usize];
-                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &noise.centres, out);
+                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &noise.centres, &table, out);
             }
         }
     }
@@ -585,7 +602,7 @@ impl Cushions {
     /// One eighth's column `(x, z)` given the patch field and the crest there.
     #[allow(clippy::too_many_arguments)]
     fn cell_at(&self, f: &FaceIn, nb: &Neighbours, x: i32, z: i32, amount: f32, patch: f32, crest: f32,
-        bed: Option<&(HummockBed, (f32, f32))>, centres: &[Centre], out: &mut Vec<Cell>) {
+        bed: Option<&(HummockBed, (f32, f32))>, centres: &[Centre], table: &[u32; 15], out: &mut Vec<Cell>) {
         let (u, v) = (
             (x as f32 + 0.5) / NEAR as f32,
             (z as f32 + 0.5) / NEAR as f32,
@@ -620,8 +637,8 @@ impl Cushions {
         if h == 0 {
             return;
         }
-        let side = self.palette(f, patch, 0.17 + relief * 0.29);
-        let crown = self.palette(f, patch, relief);
+        let side = table[self.step_of(patch, 0.17 + relief * 0.29) as usize];
+        let crown = table[self.step_of(patch, relief) as usize];
         if self.species == Species::Stonecushion && relief > 0.94 && h >= 3 {
             // A raised, fleshy lip at the distal end. Its rootward
             // neighbour still reaches the rock.

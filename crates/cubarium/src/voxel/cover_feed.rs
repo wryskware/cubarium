@@ -348,8 +348,6 @@ pub struct BrickCache {
 struct Kept {
     input: u64,
     cells: u64,
-    /// The hash of its cells' places and tags alone (their shape, not their colours).
-    shape: u64,
     model: Option<Arc<Model>>,
     paint: Arc<[Painted]>,
     /// Its faces' noise ([`BrickNoise`]) and the hash of their places it is for.
@@ -373,8 +371,6 @@ pub struct BuildCounts {
     /// Models made, and of those equal to the model they replace.
     pub models: [usize; 3],
     pub models_equal: usize,
-    /// Models made whose cells kept their places and tags (only colours changed).
-    pub same_shape: [usize; 3],
     /// Faces whose raw inputs differ from the last build's same face.
     pub faces_changed: usize,
     /// Faces whose visible inputs (those the look reads) differ.
@@ -583,29 +579,63 @@ impl Columns {
 }
 
 /// The solid voxels a brick's faces know, by world voxel (`x` unwrapped as the brick's cells
-/// are, `z` unwrapped too): what the capture asked the world view.
-struct Solid(FxHashMap<[i32; 3], bool>);
+/// are, `z` unwrapped too): what the capture asked the world view. COVER-CHURN: held dense
+/// over the faces' box (a later face's word for a voxel wins, as it did in a map).
+struct Solid {
+    lo: [i32; 3],
+    dims: [i32; 3],
+    /// Per voxel of the box: 0 unknown (open), 1 open, 2 solid.
+    known: Vec<u8>,
+}
 
 impl Solid {
+    /// No voxel known.
+    #[cfg(test)]
+    fn open() -> Solid {
+        Solid { lo: [0; 3], dims: [0; 3], known: Vec::new() }
+    }
+
     fn of(faces: &[(CoverFace, Neighbours)]) -> Solid {
-        let mut m = FxHashMap::default();
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (f, _) in faces {
+            let s = f.face.site;
+            let p = [s.x as i32, s.y as i32, s.z as i32];
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a] + if a == 1 { 0 } else { -1 });
+                hi[a] = hi[a].max(p[a] + if a == 1 { 3 } else { 1 });
+            }
+        }
+        if faces.is_empty() {
+            return Solid { lo: [0; 3], dims: [0; 3], known: Vec::new() };
+        }
+        let dims = [0, 1, 2].map(|a| hi[a] - lo[a] + 1);
+        let mut solid = Solid { lo, dims, known: vec![0; (dims[0] * dims[1] * dims[2]) as usize] };
         for (f, _) in faces {
             let s = f.face.site;
             for dy in 0..4 {
                 for dz in -1..=1 {
                     for dx in -1..=1 {
-                        let solid = f.solid_at(dx, dy, dz).unwrap_or(false);
-                        m.insert([s.x as i32 + dx, s.y as i32 + dy, s.z as i32 + dz], solid);
+                        let at = f.solid_at(dx, dy, dz).unwrap_or(false);
+                        let i = solid.index(s.x as i32 + dx, s.y as i32 + dy, s.z as i32 + dz).expect("inside the faces' box");
+                        solid.known[i] = 1 + u8::from(at);
                     }
                 }
             }
         }
-        Solid(m)
+        solid
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let d = [x - self.lo[0], y - self.lo[1], z - self.lo[2]];
+        if (0..3).any(|a| d[a] < 0 || d[a] >= self.dims[a]) {
+            return None;
+        }
+        Some((d[0] + self.dims[0] * (d[1] + self.dims[1] * d[2])) as usize)
     }
 
     /// Whether the world voxel is solid; a voxel no face knows is open.
     fn at(&self, x: i32, y: i32, z: i32) -> bool {
-        self.0.get(&[x, y, z]).copied().unwrap_or(false)
+        self.index(x, y, z).is_some_and(|i| self.known[i] == 2)
     }
 }
 
@@ -750,25 +780,53 @@ fn moss_crown_colours(model: &mut Model) {
         { let v = cubarium_gpu::fine::word_voxel(word); std::array::from_fn(|i| origin[i] + v[i] as i32) }
     };
     let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
+    // COVER-CHURN: each sample's order key (its colour's luminance, then its palette index):
+    // the coarse top takes the middle one (`len / 2`) of its samples in this order, which
+    // depends on the samples alone, not on their order. Gathered by a counting pass over the
+    // coarse box in place of a map of lists.
+    let key = |i: u16| {
+        let [r, g, b] = model.palette[usize::from(i)].base;
+        ((0.2126 * r + 0.7152 * g + 0.0722 * b).to_bits(), i)
+    };
+    let fine_tops: Vec<([i32; 3], (u32, u16))> = fine.faces.iter()
+        .filter(|&&[word, _]| cubarium_gpu::fine::word_face(word) == 3)
+        .map(|&[word, material]| (index(word, origin), key((material & 0xfff) as u16)))
+        .collect();
+    // Each coarse voxel's samples gathered by a counting pass over the level's box.
+    let (mut starts, mut samples) = (Vec::new(), vec![(0u32, 0u16); fine_tops.len()]);
     for (k, level) in coarser.iter_mut().enumerate() {
         let scale = 1 << (k + 1);
-        let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
-        for &[word, material] in &fine.faces {
-            if cubarium_gpu::fine::word_face(word) == 3 {
-                let at: [i32; 3] = index(word, origin);
-                tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
+        let lo = level.origin.map(|v| (v / level.size).round() as i32);
+        let dims = level.dims.map(|d| d as i32);
+        let slot = |at: [i32; 3]| {
+            let d = [at[0] - lo[0], at[1] - lo[1], at[2] - lo[2]];
+            ((0..3).all(|a| d[a] >= 0 && d[a] < dims[a])).then(|| (d[0] + dims[0] * (d[1] + dims[1] * d[2])) as usize)
+        };
+        starts.clear();
+        starts.resize((dims[0] * dims[1] * dims[2]) as usize + 1, 0u32);
+        for &(at, _) in &fine_tops {
+            if let Some(s) = slot(at.map(|a| a.div_euclid(scale))) {
+                starts[s + 1] += 1;
             }
         }
-        let lo = level.origin.map(|v| (v / level.size).round() as i32);
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut next = starts.clone();
+        for &(at, key) in &fine_tops {
+            if let Some(s) = slot(at.map(|a| a.div_euclid(scale))) {
+                samples[next[s] as usize] = key;
+                next[s] += 1;
+            }
+        }
         for [word, material] in &mut level.faces {
             if cubarium_gpu::fine::word_face(*word) != 3 { continue; }
-            if let Some(samples) = tops.get_mut(&index(*word, lo)) {
-                let mid = samples.len() / 2;
-                let (_, palette_index, _) = samples.select_nth_unstable_by_key(mid, |&i| {
-                    let [r, g, b] = model.palette[usize::from(i)].base;
-                    ((0.2126 * r + 0.7152 * g + 0.0722 * b).to_bits(), i)
-                });
-                *material = (*material & !0xfff) | u32::from(*palette_index);
+            let Some(s) = slot(index(*word, lo)) else { continue };
+            let mine = &mut samples[starts[s] as usize..starts[s + 1] as usize];
+            if !mine.is_empty() {
+                let mid = mine.len() / 2;
+                let (_, &mut (_, palette_index), _) = mine.select_nth_unstable(mid);
+                *material = (*material & !0xfff) | u32::from(palette_index);
             }
         }
     }
@@ -835,19 +893,6 @@ fn cells_hash(levels: &LevelCells, faces: &[(CoverFace, Neighbours)]) -> u64 {
     }
     for (f, _) in faces {
         f.solid.hash(&mut h);
-    }
-    h.finish()
-}
-
-/// A hash of a brick's cells' places and tags, per level.
-fn shape_hash(levels: &LevelCells) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = FxHasher::default();
-    for (s, cells) in levels {
-        (s, cells.len()).hash(&mut h);
-        for (p, _, tag) in cells {
-            (p, tag).hash(&mut h);
-        }
     }
     h.finish()
 }
@@ -1013,7 +1058,6 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         made_cells: bool,
         cells_changed: bool,
         equal: bool,
-        same_shape: bool,
         faces_changed: (usize, usize),
         why: Vec<&'static str>,
         made_noise: bool,
@@ -1037,8 +1081,8 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         let t = Instant::now();
         let input = input_hash(key.look, list);
         let prev = old.get(key);
-        let mut m = Made { key: *key, kept: Kept { input, cells: 0, shape: 0, model: None, paint: Arc::new([]), sites: 0, noise: None }, fresh: true,
-            faces: list.len(), y, changed, made_cells: false, cells_changed: true, equal: false, same_shape: false, faces_changed, why,
+        let mut m = Made { key: *key, kept: Kept { input, cells: 0, model: None, paint: Arc::new([]), sites: 0, noise: None }, fresh: true,
+            faces: list.len(), y, changed, made_cells: false, cells_changed: true, equal: false, faces_changed, why,
             made_noise: false, ms: [0.0, ms(t), 0.0, 0.0, 0.0] };
         if !reference && let Some(k) = prev && k.input == input {
             m.kept = k.clone();
@@ -1074,7 +1118,6 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         m.ms[0] = ms(t);
         let t = Instant::now();
         m.kept.cells = cells_hash(&levels, list);
-        m.kept.shape = shape_hash(&levels);
         m.ms[1] += ms(t);
         if let Some(k) = prev && k.cells == m.kept.cells {
             m.kept.model = k.model.clone();
@@ -1093,7 +1136,6 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         };
         m.ms[2] = ms(t);
         m.equal = prev.and_then(|k| k.model.as_deref()).is_some_and(|o| *o == model);
-        m.same_shape = prev.is_some_and(|k| k.shape == m.kept.shape);
         m.kept.model = Some(Arc::new(model));
         Ok(m)
     }).collect::<Result<_>>()?;
@@ -1124,7 +1166,6 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         counts.cells_changed[look] += usize::from(m.cells_changed);
         counts.models[look] += usize::from(m.fresh && m.kept.model.is_some());
         counts.models_equal += usize::from(m.equal);
-        counts.same_shape[look] += usize::from(m.same_shape);
         counts.faces_changed += m.faces_changed.0;
         counts.faces_visible += m.faces_changed.1;
         counts.cells_ms_by[look] += m.ms[0];
@@ -1296,7 +1337,7 @@ fn meter(b: &Built, pack_ms: f64) {
     eprintln!("RENDER_METER {}", serde_json::json!({
         "event": "cover", "wall_s": wall_s, "tick": b.tick, "faces": b.faces,
         "bricks": sum(&c.bricks), "changed": sum(&c.changed), "cells_made": sum(&c.cells_made), "cells_changed": sum(&c.cells_changed),
-        "models": sum(&c.models), "models_equal": c.models_equal, "same_shape": c.same_shape, "faces_changed": c.faces_changed,
+        "models": sum(&c.models), "models_equal": c.models_equal, "faces_changed": c.faces_changed,
         "faces_visible": c.faces_visible,
         "by_look": {"cells_ms": c.cells_ms_by, "model_ms": c.model_ms_by, "bricks": c.bricks, "changed": c.changed, "cells_made": c.cells_made, "cells_changed": c.cells_changed, "models": c.models},
         "why": c.why, "why_cells": c.why_cells,
@@ -1385,7 +1426,7 @@ impl CoverBuilder {
 #[test]
 fn far_moss_counts_even_the_half_voxels_below_threshold_and_keeps_the_base_bounds() {
     let key = BrickKey { look: 1, x: 8, z: 0, band: 0 };
-    let solid = Solid(FxHashMap::default());
+    let solid = Solid::open();
     // Move one cell of a thin sheet to the opposite corner. One half voxel now
     // misses 1/4 cover, but the whole cube still just reaches 1/8 (64 of 512).
     let mut cells: Vec<_> = (-8..0).flat_map(|x| (0..8).map(move |z| ([x, 12, z], 0x335522, 4))).collect();
@@ -1409,7 +1450,7 @@ fn invalid_far_moss_threshold_leaves_an_empty_slot_after_the_base_levels() {
     let key = BrickKey { look: 1, x: 0, z: 0, band: 0 };
     let levels = vec![(8, vec![([0, 8, 0], 0x335522, 0)])];
     // Halving the smallest positive threshold rounds to zero, invalid for the far model.
-    let model = moss_model("tuft", f32::from_bits(1), &levels, key, &Solid(FxHashMap::default())).unwrap();
+    let model = moss_model("tuft", f32::from_bits(1), &levels, key, &Solid::open()).unwrap();
     assert_eq!(model.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), [1, 1, 1, 0]);
     assert_eq!(model.levels[3].size, 1.0);
     assert_eq!(model.levels[3].dims, [0; 3]);

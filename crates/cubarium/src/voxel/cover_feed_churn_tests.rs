@@ -53,10 +53,16 @@ fn churn_bench() {
             let fresh = build_reference(faces).expect("built afresh");
             println!("tick {}: digest {:016x}, afresh {:016x}", b.tick, digest(&b), digest(&fresh));
         }
-        println!("tick {} faces {}: wall {:.0} ms; bricks {:?} changed {:?} cells_changed {:?} models {:?} equal {} same shape {:?} cells made {:?}; \
+        println!("tick {} faces {}: wall {:.0} ms; bricks {:?} changed {:?} cells_changed {:?} models {:?} equal {} cells made {:?}; \
             faces changed {} visible {}; noise made {} {:.0} ms {:.1} MB; group {:.0} paint {:.0} cells {:.0} {:?} hash {:.0} model {:.0} {:?} ms",
-            b.tick, b.faces, wall, c.bricks, c.changed, c.cells_changed, c.models, c.models_equal, c.same_shape, c.cells_made,
+            b.tick, b.faces, wall, c.bricks, c.changed, c.cells_changed, c.models, c.models_equal, c.cells_made,
             c.faces_changed, c.faces_visible, c.noise_made, c.noise_ms, c.noise_bytes as f64 / 1e6, c.group_ms, c.paint_ms, c.cells_ms, c.cells_ms_by.map(|v| v.round()), c.hash_ms,
             c.model_ms, c.model_ms_by.map(|v| v.round()));
+        for look in 0..3 {
+            let mine: Vec<_> = b.bricks.iter().filter(|x| usize::from(x.key.look) == look).collect();
+            let per_level: Vec<(usize, usize, usize)> = (0..4).map(|k| mine.iter().filter_map(|x| x.model.levels.get(k))
+                .fold((0, 0, 0), |(bx, v, f), l| (bx + l.dims.iter().map(|&d| d as usize).product::<usize>(), v + l.voxels, f + l.faces.len()))).collect();
+            println!("  look {look}: {} bricks; per level (box voxels, drawn voxels, faces): {per_level:?}", mine.len());
+        }
     }
 }
