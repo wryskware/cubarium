@@ -1451,12 +1451,14 @@ impl LightConfig {
 
     /// FSR-PORT: which resolve Smooth's frames take (`look.fsr`): FSR's, with this config's
     /// sharpness and `meters_per_voxel` (the world's voxel size), or the game's own. Only read
-    /// while `look.temporal` is set.
+    /// while `look.temporal` is set. A sharpness outside 0..=1 is brought inside it; one that is
+    /// not a number (`nan` is valid TOML, and FSR refuses it every frame) is the default, 0.
     pub fn apply_smooth_resolve(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         resolve: cubarium_voxel::registry::SmoothResolve, meters_per_voxel: f32) {
         use cubarium_gpu::wgpu_backend::render_core::temporal::FsrSettings;
+        let sharpness = if self.fsr_sharpness.is_nan() { 0.0 } else { self.fsr_sharpness.clamp(0.0, 1.0) };
         look.fsr = (resolve == cubarium_voxel::registry::SmoothResolve::Fsr)
-            .then(|| FsrSettings { sharpness: self.fsr_sharpness.clamp(0.0, 1.0), meters_per_voxel });
+            .then(|| FsrSettings { sharpness, meters_per_voxel });
     }
 
     /// Single-sample temporal resolve using this config's history controls.
