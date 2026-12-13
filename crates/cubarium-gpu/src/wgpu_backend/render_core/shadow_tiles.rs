@@ -89,7 +89,10 @@ fn completed_rows_exclude_all_remaining_pages_including_partial_slabs() {
                 assert!(!ready.contains(&true), "low sun crosses the entire map");
             }
             if b == 0. {
-                assert!(ready[0], "the first row has no remaining casters");
+                // The last 8-wide slab extends to 64, five beyond the
+                // edge at 59. On the torus it also reaches the first row.
+                assert_eq!(ready[0], !torus);
+                assert!(ready[8 * 16], "the middle row has no remaining casters");
             }
         }
     }
