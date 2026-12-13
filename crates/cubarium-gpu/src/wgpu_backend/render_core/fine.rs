@@ -5767,3 +5767,78 @@ mod tests {
         assert!(c4_on.iter().all(|c| c.level != 2), "on drops 0.5 level for the far brick");
     }
 }
+
+#[cfg(test)]
+mod paired_quads {
+    use super::{Args, Draw, QUAD_CHUNK, Step, fine, plan_draw, quad_indices};
+
+    // Seen from -x, +y, +z. In model order the first two faces and the three
+    // starting at 'second' are visible. The intervening -z and +x faces are hidden.
+    fn plant(first_face: u32, second: u32, count: u32) -> Draw {
+        let dir = |i: usize| 1u8 << fine::DIR_ORDER[i];
+        Draw {
+            b: false, plant: true, first_face, faces: 5, skin: -1, first: 7, count,
+            spans: [0, 1, 2, 3, second, second + 3, second + 4], dims: [32; 3],
+            dirs: dir(0) | dir(1) | dir(4),
+        }
+    }
+
+    fn check_draw(indices: &[u32], offset: u32, second: u32, count: u32, records: u32) {
+        let d = plant(offset, second, count);
+        let mut args: Vec<Args> = Vec::new();
+        let mut steps = Vec::new();
+        assert!(plan_draw(&d, 9, &mut args, &mut steps));
+        assert_eq!(steps, [Step::Multi { first: 0, count: records }]);
+        assert_eq!(args.len(), records as usize);
+
+        // Interpret the indexed commands as the device would, including negative baseVertex.
+        let mut actual = Vec::new();
+        for [n, instances, start, base, first] in args {
+            let slice = &indices[start as usize..(start + n) as usize];
+            for instance in first..first + instances {
+                for &index in slice {
+                    actual.push((instance, i64::from(index) + i64::from(base as i32)));
+                }
+            }
+        }
+
+        // Originally each run drew all instances before the next run started.
+        let mut expected = Vec::new();
+        for run in [0..2, second..second + 3] {
+            for instance in 7..7 + count {
+                for face in run.clone() {
+                    let v = 4 * i64::from(offset + face);
+                    for corner in [0, 1, 2, 0, 2, 3] {
+                        expected.push((instance, v + corner));
+                    }
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{d:?}");
+    }
+
+    #[test]
+    fn a_single_plant_draws_both_runs_in_one_record_at_any_arena_offset() {
+        let indices = quad_indices();
+        for first in [0, 13, 400_000] {
+            check_draw(&indices, first, 4, 1, 1);
+        }
+    }
+
+    #[test]
+    fn multiple_instances_and_wide_gaps_keep_separate_runs_in_order() {
+        let indices = quad_indices();
+        check_draw(&indices, 13, 4, 3, 2);
+        check_draw(&indices, 0, QUAD_CHUNK + 3, 1, 2);
+    }
+
+    #[test]
+    fn a_skinned_pair_stays_direct() {
+        let d = Draw { plant: false, skin: 0, ..plant(0, 4, 1) };
+        let mut args = Vec::new();
+        let mut steps = Vec::new();
+        assert!(!plan_draw(&d, 9, &mut args, &mut steps));
+        assert_eq!(steps, [Step::Direct(9)]);
+        assert!(args.is_empty());
+    }
+}
