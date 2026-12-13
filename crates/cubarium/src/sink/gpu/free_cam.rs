@@ -2533,7 +2533,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             Some(_) => {}
         }
         let prepare_at = Instant::now();
-        let vines = self.vine_frame(view, size, look);
+        // FINE-HOLD (a timing probe, never a look): a held picture makes no fine lists and no
+        // vine frame; the core draws the last ones again.
+        let held = cubarium_gpu::wgpu_backend::render_core::fine_hold::begin_picture();
+        let vines = if held { None } else { self.vine_frame(view, size, look) };
         // VRAM-FIT-3: the fine models' buffers made in a scope of their own; a fault turns the
         // fine pass off (made again whole on the next try) and charges the fit.
         let mut models = |sink: &mut Self| {
@@ -2545,7 +2548,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // Only send a substantial watch to a helper. The previous visible count is
         // cheap, and leaves first frames and small scenes on the serial path.
         let mut planned = None;
-        let fine = if self.vine_presenter.counts.active >= 256
+        let fine = if held {
+            Ok(None)
+        } else if self.vine_presenter.counts.active >= 256
             && let Some(frame) = &vines
             && let (Some(source), Some(limits)) = (&frame.source, frame.limits)
             && let Some(pool) = self.pose_pool.clone().filter(|p| p.current_num_threads() > 1)

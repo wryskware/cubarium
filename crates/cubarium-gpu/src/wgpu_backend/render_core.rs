@@ -42,6 +42,7 @@ mod fsr_game;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
+pub mod fine_hold;
 pub mod vine;
 pub mod fine_live;
 pub mod fine_sun;

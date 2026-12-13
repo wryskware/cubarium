@@ -81,7 +81,7 @@ All are on main, each with an independent test pass and the full suite. Eidolon,
 - In a settled world the spore cut is worth 0.3 to 0.6 ms at period 40, not 0.97.
 - A colony that digs or builds empties the memo at each edit, so the cold figures are also what a busy colony pays. No number here has a colony in it.
 
-### The three cuts on the 5090
+### The cuts on the 5090
 
 **With GPU water the tick is now 23.6 ms on the 1× and 2× plant clock and 19.4 ms on the 3× clock.** Labd `1213-122552-sim-bench-gpu-672fa2f4-6-07b5`: the desktop's RTX 5090 in its exclusive timing phase, ten simulation threads, 600 warm and 480 measured ticks, dry, old main against main with all three cuts. The desktop was busy throughout (load average 11 to 15).
 
@@ -94,9 +94,37 @@ All are on main, each with an independent test pass and the full suite. Eidolon,
 
 The three cuts take 3.6 ms off the tick at period 40, which is what the separate Eidolon timings sum to. Period 120 had no control in this job; the morning's run read 21.77 ms there after a shorter warm.
 
+**With all five cuts the tick is 24.1 ms at period 40 and 18.3 ms at period 120, on a busier desktop.** Labd `1213-145739-sim-bench-gpu-68590026-8-5dc6`, the same card, threads, warm and world, the three-cut commit as the control:
+
+| Arm | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `68590026c`, period 40, first control | 26.31 | 26.00 | 32.20 | 36.55 |
+| `8a42c5718`, period 40 | 24.12 | 23.63 | 29.06 | 34.50 |
+| `8a42c5718`, period 120 | 18.26 | 17.70 | 24.32 | 29.61 |
+| `68590026c`, period 40, second control | 25.38 | 25.00 | 31.09 | 33.74 |
+
+The fourth and fifth cuts take 1.7 ms off at period 40 against this job's controls. The controls themselves read 2.2 ms slower than the same commit did three hours earlier (25.85 against 23.61), with the desktop's load a little higher, so two jobs on the desktop do not compare closer than about 2 ms: read each job against its own controls.
+
+### The world in play
+
+**Wrysk's own world is lighter than the timing world on the mean, and has three hitches the timing world hides or lacks.** A copy of "World 6 kept" (day 8, 225,000 plants, about 1,090 animals with two Veilhounds and a colony of 57) is the fixture `runs/sim-bench/fixtures/world6-day8-103347`. Main `8a42c5718` on Eidolon, in place, 600 warm ticks, fine clocks on (labd `1213-145956-sim-bench-8a42c571-8a42c-1ec3`), plant and animal leg in ms:
+
+| Plant period | Mean less water | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| 40 | 18.6 | 16.7 | 24.1 | 25.8 | 69.8 |
+| 120 | 14.1 | 12.1 | 20.1 | 21.9 | 63.7 |
+
+The day-12 timing world reads 23.1 and 16.1 on the same commit. On Wrysk's world the animals' read is the longer of the two reads at both clocks, and the long ticks are all the animals':
+
+1. **The lanternjaws' patrol, one tick in five.** About 82 lanternjaws decide where to steer on the same one or two ticks of every five, about 145 µs a decision and 12 ms in all per five ticks, on both worlds. On Wrysk's world the decisions do not spread over the workers: the observe pass is 7.9 ms on that tick against 1.0 to 2.1 on the others, and the leg 23.1 ms against 16.1 to 16.6. On the timing world they spread about 2.4 ways on 8 threads (5.4 ms). This is the sixth cut, in progress.
+2. **The colony's survey, every 200 ticks: 10 ms.** The rule `colony` reads its scene (owners 2.7 ms, reads 2.2, territories 1.0) and its budget (1.4) for 57 bodies over 178,000 faces, on one thread in the animal finish.
+3. **One tick of 53 ms** in the 480 measured, in the births step after the parents, with no rule clock on it. By the code and its cadence it is the nesting lineages' step (the bellwings' patches, counted over the whole world), every 600 or 1,200 ticks; no timer confirms that yet.
+
+The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not show in this window: the rule clocks `pack` and `serial` are near zero. The window is 54 seconds of one midday, so two Veilhounds that did not hunt in it prove nothing about a hunt; that still needs a window with one.
+
 ### What is left for 2× and 3×
 
-**2× is met on the mean with the simulation alone: 23.6 ms against 25.** Its p95 is 28.5 ms, so one tick in ten or so still runs long. **3× is 2.7 ms away**: 19.4 ms against 16.67.
+**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is about a fifth lighter on Eidolon (see "The world in play"), so it may already fit; it has not been timed on the 5090.
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
