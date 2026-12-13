@@ -289,10 +289,9 @@ struct Pass {
 }
 
 impl Pass {
-    fn fits(&self, quads: u64, bytes: u64) -> bool {
+    fn fits_quads(&self, quads: u64) -> bool {
         self.qcap != 0 && self.bcap != 0
             && self.quads + quads + self.reserve <= self.qcap
-            && self.bytes + bytes <= self.bcap
     }
 }
 
@@ -451,6 +450,9 @@ struct Visible {
     a: u8,
     b: Option<(u8, f32)>,
     dirty: bool,
+    /// This lap's facing sides and, for an ordered pass, its coarsest fine quads.
+    sides: u8,
+    floor: Option<u32>,
 }
 
 /// VINE-PREP: `CUBARIUM_VINE_ALL_SIDES=1` draws and counts every side of every copy, as before
@@ -698,11 +700,11 @@ impl Presenter {
         // nothing in progress can keep its picks even under a binding cap.
         let binding = self.totals.demoted > 0 && (step.is_some_and(|s| s != (0., 0.))
             || !self.dirty.is_empty() || !self.gone.is_empty());
-        let visible = self.ranked(&ctx, full || binding);
+        let visible = self.ranked(&ctx, pass.sides, full || binding);
         Scanned { ctx, previous, pass, out, full, binding, visible }
     }
 
-    fn ranked(&self, ctx: &Ctx, all: bool) -> Vec<Visible> {
+    fn ranked(&self, ctx: &Ctx, sides: Sides, all: bool) -> Vec<Visible> {
         let mut visible: Vec<_> = if all {
             self.detail.iter().filter_map(|&id| self.visible_of(ctx, &self.nodes[id as usize])).collect()
         } else {
@@ -713,6 +715,7 @@ impl Presenter {
             }).collect()
         };
         by_priority(&mut visible);
+        self.price_copies(&mut visible, sides, all);
         visible
     }
 
@@ -728,7 +731,7 @@ impl Presenter {
         } else {
             self.admit_some(source, visible, &mut pass, &mut upload, &mut out);
             if pass.demoted {
-                let visible = self.ranked(&ctx, true);
+                let visible = self.ranked(&ctx, pass.sides, true);
                 self.admit_all(source, visible, true, &mut pass, &mut upload, &mut out);
             }
         }
@@ -1082,7 +1085,8 @@ impl Presenter {
             let centre = origin.map(|v| v as f32 + SIDE as f32 * 0.5);
             (x.projection.at(centre), (0..3).map(|i| (centre[i] - x.view.eye[i]).powi(2)).sum())
         };
-        Some(Visible { brick, rev, lap, origin, pixels, distance2, a: n.a, b: n.b, dirty: n.queued == self.stamp })
+        Some(Visible { brick, rev, lap, origin, pixels, distance2, a: n.a, b: n.b, dirty: n.queued == self.stamp,
+            sides: 0, floor: None })
     }
 
     // --- admission --------------------------------------------------------------------------
@@ -1091,10 +1095,30 @@ impl Presenter {
         self.costs.get(k).copied().unwrap_or(0) as u64
     }
 
-    /// VINE-PREP: the quads key `k`'s mesh draws of `sides`, within `ranges` (the whole mesh
-    /// when `None`): what the copy submits and the quad cap counts.
-    fn quads(&self, k: &Key, ranges: Option<&[std::ops::Range<u32>]>, sides: u8) -> u64 {
-        side_quads(self.bounds.get(k), self.cost(k) as u32, ranges, sides)
+    /// Price each lap in the scan, after receiving bakes. Bounds and costs stay fixed
+    /// through admission until let_go. A partial pass needs no coarse reservation.
+    fn price_copies(&self, visible: &mut [Visible], sides: Sides, all: bool) {
+        for v in visible {
+            v.sides = sides.of_brick(v.origin);
+            let wanted = v.b.map_or(v.a, |b| v.a.min(b.0));
+            v.floor = (all && wanted < WORLD).then(|| {
+                let k = (v.brick, v.rev, WORLD - 1);
+                // Facing runs are disjoint subsets of one u32-length mesh.
+                side_quads(self.bounds.get(&k), self.cost(&k) as u32, None, v.sides) as u32
+            });
+        }
+    }
+
+    /// Whole meshes only. A held mesh with surviving ranges is counted separately.
+    fn quads(&self, v: &Visible, k: &Key) -> u64 {
+        if k.2 == WORLD - 1 && let Some(n) = v.floor && (k.0, k.1) == (v.brick, v.rev) {
+            return u64::from(n);
+        }
+        side_quads(self.bounds.get(k), self.cost(k) as u32, None, v.sides)
+    }
+
+    fn extra_bytes(&self, k: &Key) -> u64 {
+        if self.charged.contains_key(k) { 0 } else { self.cost(k) * 8 }
     }
 
     fn charge(&mut self, o: &mut Outcome, pass: &mut Pass, k: Key, amount: u64) {
@@ -1239,16 +1263,16 @@ impl Presenter {
         }
         let Some(o) = self.outcomes.get(&(v.brick, v.lap)) else { return false };
         debug_assert!(!o.waiting && !o.reset && !o.fading);
-        let sides = pass.sides.of_brick(v.origin);
         for &k in &o.seen {
             let winner = Some(k) == o.last;
-            let quads = if winner { o.quads } else { self.quads(&k, None, sides) };
-            let amount = self.cost(&k) * 8;
-            let bytes = if self.charged.contains_key(&k) { 0 } else { amount };
-            if pass.fits(quads, bytes) {
+            let quads = if winner { o.quads } else { self.quads(v, &k) };
+            if !pass.fits_quads(quads) { continue; }
+            let bytes = self.extra_bytes(&k);
+            if pass.bytes + bytes <= pass.bcap {
                 if !winner { return false; }
                 pass.quads += quads;
-                self.charge_key(pass, k, amount);
+                // Only the first lap adds bytes. Later laps add a reference.
+                self.charge_key(pass, k, bytes);
                 return true;
             }
         }
@@ -1290,17 +1314,12 @@ impl Presenter {
         self.charged.clear();
         pass.quads = 0;
         pass.bytes = 0;
-        let coarse = WORLD - 1;
-        let floor: Vec<u64> = visible.iter().map(|v| {
-            let wanted = v.b.map_or(v.a, |b| v.a.min(b.0));
-            if wanted >= WORLD { 0 } else { self.quads(&(v.brick, v.rev, coarse), None, pass.sides.of_brick(v.origin)) }
-        }).collect();
-        let total: u64 = floor.iter().sum();
+        let total: u64 = visible.iter().map(|v| u64::from(v.floor.unwrap_or(0))).sum();
         let hold = total <= pass.qcap;
         let mut after = if hold { total } else { 0 };
-        for (v, need) in visible.into_iter().zip(floor) {
+        for v in visible {
             if hold {
-                after -= need;
+                after -= u64::from(v.floor.unwrap_or(0));
                 pass.reserve = after;
             }
             let id = (v.brick, v.lap);
@@ -1330,8 +1349,9 @@ impl Presenter {
         self.totals.bytes = pass.bytes;
     }
 
-    /// Keys no copy holds let go: a mesh no copy keeps leaves the CPU and the device, a cost
-    /// no copy looked at is forgotten.
+    /// A mesh no copy keeps leaves the CPU and device. Keep all learned prices for a
+    /// brick revision while a copy still considers it. Forgetting its coarse floor on
+    /// promotion gives those quads to earlier copies, undoing the promotion next frame.
     fn let_go(&mut self, out: &mut Picked) {
         for k in std::mem::take(&mut self.loose) {
             if !self.kept_by.contains_key(&k) {
@@ -1344,9 +1364,11 @@ impl Presenter {
                     out.released.push(f);
                 }
             }
-            if !self.seen_by.contains_key(&k) {
-                self.costs.remove(&k);
-                self.bounds.remove(&k);
+            if !(0..WORLD).any(|l| self.seen_by.contains_key(&(k.0, k.1, l))) {
+                for l in 0..WORLD {
+                    self.costs.remove(&(k.0, k.1, l));
+                    self.bounds.remove(&(k.0, k.1, l));
+                }
             }
         }
     }
@@ -1368,7 +1390,7 @@ impl Presenter {
             return o;
         }
         let key = |l| (v.brick, v.rev, l);
-        let sides = pass.sides.of_brick(v.origin);
+        let sides = v.sides;
         let membership = source.membership.get(&v.brick).copied().unwrap_or(0);
         let held = held_key.and_then(|k| {
             let faces = self.ready.get(&k)?.clone();
@@ -1382,8 +1404,9 @@ impl Presenter {
                 None
             };
             let n = side_quads(self.bounds.get(&k), faces.len() as u32, ranges.as_deref().map(|r| &r[..]), sides);
-            let extra = if self.charged.contains_key(&k) { 0 } else { self.cost(&k) * 8 };
-            (n > 0 && pass.quads + n <= pass.qcap && pass.bytes + extra <= pass.bcap).then_some((k, ranges, n, extra))
+            if n == 0 || pass.quads + n > pass.qcap { return None; }
+            let extra = self.extra_bytes(&k);
+            (pass.bytes + extra <= pass.bcap).then_some((k, ranges, n, extra))
         });
         let mut a = v.a;
         let mut b = v.b;
@@ -1397,12 +1420,15 @@ impl Presenter {
             if keys().next().is_none() {
                 break;
             }
-            let q = keys().map(|k| self.quads(&k, None, sides)).sum::<u64>();
-            let mem = keys().filter(|k| !self.charged.contains_key(k)).map(|k| self.cost(&k) * 8).sum::<u64>();
-            // An incomplete replacement and the held mesh may both need space.
-            let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
-                if keys().any(|next| next == *k) { 0 } else { *extra });
-            if !pass.fits(q, mem + reserve) {
+            let q = keys().map(|k| self.quads(v, &k)).sum::<u64>();
+            let fits = pass.fits_quads(q) && {
+                let mem = keys().map(|k| self.extra_bytes(&k)).sum::<u64>();
+                // An incomplete replacement and the held mesh may both need space.
+                let reserve = held.as_ref().map_or(0, |(k, _, _, extra)|
+                    if keys().any(|next| next == *k) { 0 } else { *extra });
+                pass.bytes + mem + reserve <= pass.bcap
+            };
+            if !fits {
                 if a == v.a && b == v.b { o.demoted += 1; }
                 a = b.map_or_else(|| (a + 1).min(WORLD), |p| a.max(p.0));
                 b = None;
@@ -1432,7 +1458,7 @@ impl Presenter {
             }
             if !complete {
                 o.waiting = true;
-                available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.quads(&k, None, sides)));
+                available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.quads(v, &k)));
                 break;
             }
             pass.quads += q;
@@ -1466,8 +1492,14 @@ impl Presenter {
             o.levels[k.2 as usize] += 1;
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges,
                 layers: [Some(self.ready[&k].clone()), None], weight_b: 0., sides });
-            self.book.insert(id, LodState::new(f32::from(k.2), 4));
-            o.reset = true;
+            // A budget change can select a different level without the camera
+            // asking for a fade. While that bake is missing keep the camera's
+            // choice, as on a cache hit. Resetting it to the held level starts
+            // a fade to the ideal that can crowd out the very bake we asked for.
+            if v.b.is_some() || k.1 != v.rev {
+                self.book.insert(id, LodState::new(f32::from(k.2), 4));
+                o.reset = true;
+            }
         } else {
             if b.is_some() {
                 self.book.insert(id, LodState::new(f32::from(WORLD), 4));
@@ -1489,13 +1521,14 @@ mod tests {
     impl Presenter {
         /// The whole admission of `visible` (in the order given) as a frame makes it; the
         /// draws of the copies given, in that order.
-        fn admit(&mut self, source: &Arc<Source>, visible: Vec<Visible>, qcap: u64, bcap: u64,
+        fn admit(&mut self, source: &Arc<Source>, mut visible: Vec<Visible>, qcap: u64, bcap: u64,
                  mut upload: impl FnMut(&Faces, usize) -> (bool, usize)) -> Vec<CopyDraw> {
             let ids: Vec<CopyId> = visible.iter().map(|v| (v.brick, v.lap)).collect();
             let window = self.threads.max(1) * JOBS_PER_WORKER;
             let mut pass = Pass { quads: 0, bytes: 0, qcap, bcap, window, requests: Vec::new(),
                 requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0, sides: Sides::every() };
             let mut out = Picked::default();
+            self.price_copies(&mut visible, pass.sides, true);
             self.admit_all(source, visible, false, &mut pass, &mut upload, &mut out);
             self.let_go(&mut out);
             self.count_totals();
@@ -1519,6 +1552,8 @@ mod tests {
             a: 0,
             b: fade,
             dirty: true,
+            sides: 0,
+            floor: None,
         }
     }
 
@@ -1739,6 +1774,56 @@ mod tests {
         assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (1, 8));
     }
 
+    #[test]
+    fn a_cold_view_uses_bakes_for_its_budgeted_levels() {
+        let size = (320, 180);
+        let view = eye_view([128., 4., 0.], 0., 0., size);
+        let mut source = empty_source(Config { width: 256, height: 16, depth: 256, ..Default::default() });
+        for z in 3..=5 {
+            for x in 13..19 {
+                source.set_brick([x, 0, z], Some(1));
+            }
+        }
+        let source = Arc::new(source);
+        let away = eye_view([128., 4., 0.], 180., 0., size);
+        let limits = |cap| Some((cap, 1 << 20));
+        for dt in [1. / 60., 0.21] {
+            let look = LodLook { target_px: 1e-4, fade_s: 0.05, ..Default::default() };
+            let (report, done) = channel();
+            let mut p = Presenter { worker: Some(Worker { work: Arc::default(), done }), ..Default::default() };
+            // Complete every requested bake between pictures. The cap buys one
+            // quad per brick plus 16, enough to upgrade five to four quads and
+            // one to two, in priority order.
+            let picture = |p: &mut Presenter, cap, now| {
+                p.frame(Some(&source), &view, size, look, now, limits(cap), |_, _| (true, 0));
+                assert!(p.counts.submitted_quads <= u64::from(cap));
+                let mut q = p.worker.as_ref().unwrap().work.0.lock().unwrap();
+                for (key, _, generation) in q.pending.drain(..) {
+                    let n = [4, 2, 1][usize::from(key.2)];
+                    report.send((key, Arc::new(vec![[0; 2]; n]), vec![], generation)).unwrap();
+                }
+            };
+            let mut bakes = 0;
+            for frame in 0..32 {
+                picture(&mut p, 34, f64::from(frame) * dt);
+                bakes += p.counts.baked;
+                if p.settled.is_some() { break; }
+            }
+            eprintln!("cold view at dt={dt}: {bakes} bakes in {} frames", p.frames);
+            assert_eq!(p.counts.copies_by_level, [5, 1, 12, 0]);
+            assert!(p.keep(Some(&source), &view, size, look, limits(34)));
+            // One more quad buys a second middle mesh. Its old coarse mesh shows
+            // while the bake is in flight. The new mesh must win once it lands.
+            picture(&mut p, 35, 8.);
+            assert_eq!(p.counts.copies_by_level, [5, 1, 12, 0]);
+            picture(&mut p, 35, 8. + dt);
+            assert_eq!(p.counts.copies_by_level, [5, 2, 11, 0]);
+            assert!(p.keep(Some(&source), &view, size, look, limits(35)));
+            p.frame(Some(&source), &away, size, look, 9., limits(35), |_, _| unreachable!());
+            assert!(p.ready.is_empty() && p.costs.is_empty() && p.bounds.is_empty());
+        }
+    }
+
     /// VINE-GRID: a quad cap the finest levels overrun goes to the nearest copies first, but
     /// no copy further down is left as its plain mark (the whole-voxel cube at a wall's foot)
     /// while the coarsest fine level of every copy fits; when even those overrun it, the
@@ -1945,6 +2030,33 @@ mod tests {
             p.bounds.insert(k, side_bounds(&faces).expect("grouped by side"));
             p.costs.insert(k, faces.len());
             p.ready.insert(k, Arc::new(faces));
+        }
+    }
+
+    #[test]
+    fn a_cut_lap_can_fit_from_the_other_side_and_share_the_first_laps_bytes() {
+        let source = Arc::new(empty_source(Config::default()));
+        let mut p = Presenter::default();
+        stock_sided(&mut p, [0; 3], [1, 0, 3, 0, 0, 0]); // -z costs 1, +z costs 3.
+        let mesh = ([0; 3], 1, WORLD - 1);
+        // Both laps face +z at first. Moving between them brings the cut lap's
+        // single -z quad into view. Once both fit, reverse priority and reuse both.
+        for (eye_z, reuse, admitted, quads, holders) in [(48., false, 2, 3, 1), (16., true, 1, 4, 2), (16., true, 0, 4, 2)] {
+            let view = eye_view([4., 4., eye_z], 0., 0., (320, 180));
+            let mut pass = Pass { quads: 0, bytes: 0, qcap: 4, bcap: 32, window: 1, requests: Vec::new(),
+                requested: FxHashSet::default(), reset: false, demoted: false, reserve: 0, sides: Sides::of(&view) };
+            let mut visible: Vec<_> = [0, 1].map(|lap|
+                Visible { a: WORLD - 1, dirty: false, ..copy(lap, None) }).into();
+            if admitted == 0 { visible.reverse(); }
+            p.counts = Counts::default();
+            p.price_copies(&mut visible, pass.sides, true);
+            let mut out = Picked::default();
+            p.admit_all(&source, visible, reuse, &mut pass, &mut |_, _| (true, 0), &mut out);
+            p.let_go(&mut out);
+            assert_eq!((p.counts.admitted, pass.quads, pass.bytes), (admitted, quads, 32));
+            assert_eq!(p.charged[&mesh], (holders, 32));
+            assert_eq!(p.outcomes[&([0; 3], (0, 0))].quads, 3);
+            assert_eq!(p.outcomes[&([0; 3], (0, 1))].quads, quads - 3);
         }
     }
 

@@ -973,6 +973,8 @@ fn effective(f: f64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 struct Want {
     anchor: u32,
+    /// Counted by the sparse walk's pack timer.
+    reused_perch: bool,
     quarter: u8,
     species: u8,
     shape: u32,
@@ -1014,6 +1016,29 @@ struct Live {
     discs: [[u32; 2]; LAYERS],
     /// When its fade ends (frame-clock seconds).
     fade_end: Option<f64>,
+}
+
+impl Live {
+    fn same_root(&self, s: &Stand) -> bool {
+        self.stand.site == s.site && self.stand.place == s.place
+            && self.stand.species == s.species && self.stand.id == s.id
+    }
+
+    /// A model glowcap stands one cell above its root, two on a log.
+    /// Only decode an anchor when every possible neighbour and both heights fit
+    /// [`pack_anchor`]. The sparse walk has ruled out changes on those faces.
+    fn perch(&self, c: &cubarium_voxel::Config, s: &Stand) -> Option<(Site, u32)> {
+        if !self.same_root(s) || self.rec.leaving() || self.rec.stand_id() != s.id
+            || c.width > 4096 || c.depth > 1024 || s.site.y > 1021
+            || s.site.x >= c.width || s.site.z >= c.depth || s.site.y >= c.height
+        {
+            return None;
+        }
+        let a = self.rec.anchor;
+        let (x, y, z) = (a & 4095, (a >> 12) & 1023, a >> 22);
+        (x < c.width && z < c.depth && (s.site.y + 1..=s.site.y + 2).contains(&y))
+            .then_some((Site { x, y: s.site.y, z }, y))
+    }
 }
 
 /// A tick further from the last than this is a jump (a load, a seek): every change is drawn
@@ -1088,6 +1113,9 @@ pub struct Encoder {
     ease: Option<GlowEase>,
     vine_fades: VineFades,
     ease_fill: FxHashMap<u32, f32>,
+    /// Emissive stamps before animal composition, keyed by texture cell. Only the
+    /// full colour lives here. Nectar and ramps belong to the current glow packet.
+    stamp_emitters: FxHashMap<u32, [f32; 3]>,
     glow_packet: Option<Arc<MarkGlow>>,
     glow_cover: std::sync::Weak<cubarium_voxel_flora::Cover>,
     cover_empty: bool,
@@ -1176,6 +1204,7 @@ impl Encoder {
             ease: emission.then(|| GlowEase::new(Ease::of(&cfg.light))),
             vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
             ease_fill: FxHashMap::default(),
+            stamp_emitters: FxHashMap::default(),
             glow_packet: None,
             glow_cover: Default::default(),
             cover_empty: false,
@@ -1349,6 +1378,7 @@ impl Encoder {
         s.set_plant_turn(self.plants.turn);
         s.set_film_every(self.film_every);
         self.stands = s;
+        self.stamp_emitters.clear();
     }
 
     /// **Everything whole** (a load, an install, a generation reset, §4.6): material, marks,
@@ -1611,6 +1641,7 @@ impl Encoder {
             lap_at = t;
         };
         if self.animal_dims != Some((w, h, d)) {
+            self.stamp_emitters.clear();
             self.animals = Animals::empty(w, h, d);
             self.animals.set_emission(self.emission);
             self.animals.set_remains_look(self.remains_look);
@@ -1633,6 +1664,17 @@ impl Encoder {
         let mut cand: Vec<u32> = Vec::new();
         let all = !self.marks_valid || material.whole;
         self.marks_valid = true;
+        // Follow the resolved grid before animal composition. A carcass can hide
+        // a stamp, and an internal grid reset dirties both old and new cells.
+        let scan_emitters = all || !self.sparse;
+        if self.emission && scan_emitters {
+            self.stamp_emitters.clear();
+            self.stamp_emitters.extend(self.stands.stamped().filter_map(|g| {
+                let rgb = self.stands.emission(self.stands.at_index(g))?;
+                let (x, y, z) = self.stands.xyz(g);
+                Some((index(x, y, z), rgb))
+            }));
+        }
         if all {
             cand.extend(self.marks.keys().copied());
             cand.extend(self.stands.cells().map(|(x, y, z)| index(x, y, z)));
@@ -1640,10 +1682,26 @@ impl Encoder {
             // A crown cell's glyph reads its x neighbours: each dirty cell and its two.
             for &g in self.stands.dirty() {
                 let (x, y, z) = self.stands.xyz(g);
+                if self.emission && !scan_emitters {
+                    let cell = index(x, y, z);
+                    if let Some(rgb) = self.stands.emission(self.stands.at_index(g)) {
+                        self.stamp_emitters.insert(cell, rgb);
+                    } else {
+                        self.stamp_emitters.remove(&cell);
+                    }
+                }
                 for dx in [w - 1, 0, 1] {
                     cand.push(index((x + dx) % w.max(1), y, z));
                 }
             }
+        }
+        if self.emission && crate::sink::gpu::pack_timer::enabled() {
+            use crate::sink::gpu::pack_timer::tally;
+            let stamps = self.stands.stamped().size_hint().0;
+            let checked = if scan_emitters { stamps } else { self.stands.dirty().len() };
+            tally("#glow stamps", stamps as f64);
+            tally("#glow stamps checked", checked as f64);
+            tally("#glow stamp emitters", self.stamp_emitters.len() as f64);
         }
         let carcass: Vec<u32> = self.animals.cells().map(|(x, y, z)| index(x, y, z)).collect();
         cand.extend_from_slice(&self.carcass_cells);
@@ -1799,11 +1857,8 @@ impl Encoder {
                     }
                 }
                 let fill = |cell: u32| f64::from(self.ease_fill.get(&cell).copied().unwrap_or(0.0));
-                let mut targets = Vec::new();
-                for g in self.stands.stamped() {
-                    let Some(rgb) = self.stands.emission(self.stands.at_index(g)) else { continue };
-                    let (x, y, z) = self.stands.xyz(g);
-                    let cell = index(x, y, z);
+                let mut targets = Vec::with_capacity(self.stamp_emitters.len());
+                for (&cell, &rgb) in &self.stamp_emitters {
                     let seed = glow_ease::cell_seed(cell);
                     targets.push(EaseTarget { cell, rgb, level: ease.ease.flower_level(fill(cell)), kind: EaseKind::Flower, seed });
                 }
@@ -1819,11 +1874,8 @@ impl Encoder {
                 ease.update_as(now, targets, self.still);
             }
             None if self.emission => {
-                for g in self.stands.stamped() {
-                    if let Some(rgb) = self.stands.emission(self.stands.at_index(g)) {
-                        let (x, y, z) = self.stands.xyz(g);
-                        steady.push(([x, y, z], rgb));
-                    }
+                for (&cell, &rgb) in &self.stamp_emitters {
+                    steady.push(([cell % w, (cell / w) % h, cell / (w * h)], rgb));
                 }
                 for v in self.vine_cells.values() {
                     if let Some(rgb) = colours::vine_emission(v.accent) {
@@ -1955,7 +2007,7 @@ impl Encoder {
         let mut pre = std::mem::take(&mut self.pre);
         {
             let judge = self.judge(now, settle);
-            let one = |s: &Stand| judge.pre(view, flora, s);
+            let one = |s: &Stand| judge.pre(view, flora, s, false);
             match &self.pool {
                 Some(pool) => pool.install(|| {
                     (0..flora.stands.len()).into_par_iter().with_min_len(PAR_STANDS)
@@ -2029,14 +2081,19 @@ impl Encoder {
     #[allow(clippy::too_many_arguments)]
     fn apply(&mut self, flora: FloraView<'_>, stand: &Stand, want: &Want, judged: Judged, now: f64, t0: f32, settle: bool, out: &mut Encoded) {
         match judged {
-            Judged::Holds { slot, quiet, ended } => {
+            Judged::Holds { slot, quiet, ended, moved } => {
                 self.seen.insert(slot);
-                if !(quiet || ended) {
+                if !(quiet || ended || moved) {
                     return;
                 }
                 let l = self.live.get_mut(&slot).expect("held");
-                let was = l.rec;
+                // The root can change while the drawn anchor holds. Remember the
+                // new source for the next sparse walk even when nothing is sent.
                 l.stand = *stand;
+                if !(quiet || ended) {
+                    return;
+                }
+                let was = l.rec;
                 let mut bits = 0;
                 if ended {
                     // The fade window has passed: previous := current.
@@ -2156,7 +2213,7 @@ impl Encoder {
     /// [`Judge::want_of`], making the shapes it needs first.
     fn want(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Option<Want> {
         loop {
-            let need = match self.judge(0.0, false).want_of(view, flora, stand) {
+            let need = match self.judge(0.0, false).want_of(view, flora, stand, false) {
                 Ok(None) => return None,
                 Ok(Some((w, state))) => {
                     if let Some((id, s)) = state {
@@ -2447,7 +2504,8 @@ enum Pre {
 enum Judged {
     /// Its record in `slot` holds: `quiet` when its site, wind or discs moved (sent, no new
     /// `t0`); `ended` when its fade window has passed (a settled record follows).
-    Holds { slot: u32, quiet: bool, ended: bool },
+    /// A `moved` root alone updates the source without sending a record.
+    Holds { slot: u32, quiet: bool, ended: bool, moved: bool },
     /// A new record, in `slot` (`None`: a new stand, a slot to take), keeping its cells
     /// within these bands.
     Changed { slot: Option<u32>, bands: [Band; LAYERS], fruit_band: Band },
@@ -2503,8 +2561,8 @@ struct Judge<'a> {
 }
 
 impl Judge<'_> {
-    fn pre(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Pre {
-        match self.want_of(view, flora, stand) {
+    fn pre(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand, keep_perch: bool) -> Pre {
+        match self.want_of(view, flora, stand, keep_perch) {
             Err(_) => Pre::Serial,
             Ok(None) => Pre::Hidden(lib_has(self.lib, stand.species).is_none()),
             Ok(Some((w, state))) => {
@@ -2526,7 +2584,7 @@ impl Judge<'_> {
         {
             let quiet = l.rec.site != want.site || l.rec.wind != want.wind || l.rec.discs != want.discs;
             let ended = l.fade_end.is_some_and(|e| self.settle || self.now >= e);
-            return Judged::Holds { slot: s, quiet, ended };
+            return Judged::Holds { slot: s, quiet, ended, moved: !l.same_root(stand) };
         }
         let (bands, fruit_band) = bands(self.shapes, stand.id, want);
         Judged::Changed { slot, bands, fruit_band }
@@ -2536,19 +2594,24 @@ impl Judge<'_> {
     /// its foliage state to remember when that moved; `Err` when a shape it needs is not
     /// made yet.
     #[allow(clippy::type_complexity)]
-    fn want_of(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
+    fn want_of(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand, keep_perch: bool) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
         // COVER-WIRE-2: with the cover looks on, a stand of a species they draw (in a world
         // without the cover field, every springturf, velvetpad and stonecushion) is drawn once,
         // as its cover brick: no plant instance besides.
         if self.cover_looks && crate::voxel::cover_feed::drawn(stand.species) {
             return Ok(None);
         }
-        let drawn = match stand::as_drawn(view, flora, stand) {
-            stand::Drawn::Hidden => return Ok(None),
-            stand::Drawn::Same => *stand,
-            stand::Drawn::As(s) => s,
+        let Some(wood) = stand::visible_wood(flora, stand) else { return Ok(None) };
+        let model = lib_has(self.lib, stand.species);
+        let live = model.and_then(|_| self.slots.get(stand.id)).and_then(|s| self.live.get(&s));
+        let perch = if keep_perch && stand.species == Species::Glowcap && stand.place == FaceLayer::Fungus && model.is_some() {
+            live.and_then(|l| l.perch(view.config, stand))
+        } else {
+            None
         };
-        let Some(m) = lib_has(self.lib, drawn.species) else { return self.glyph_want(view, flora, stand, &drawn) };
+        let site = perch.map_or_else(|| stand::drawn_site(view, flora, stand), |(site, _)| site);
+        let drawn = Stand { site, wood, ..*stand };
+        let Some(m) = model else { return self.glyph_want(view, flora, stand, &drawn) };
         let sc = flora.config.species(drawn.species);
         let Some((step, variant)) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id) else { return Ok(None) };
         // The foliage state, switched at once (the plant pass grows the change in).
@@ -2569,7 +2632,7 @@ impl Judge<'_> {
         } else {
             None
         };
-        let inp = stand::model_inputs_of(flora, &drawn, self.emission, state);
+        let inp = stand::model_inputs_at(flora, &drawn, self.emission, state, perch.map(|(_, y)| y));
         let Some(base) = self.shapes.get(&ShapeKey::Model {
             species: drawn.species.index() as u8,
             step: step as u32,
@@ -2600,13 +2663,14 @@ impl Judge<'_> {
             Some(cd) if drawn.species == Species::Glowcap => cd.class_of(drawn.id),
             _ => 0,
         };
-        let discs = match self.slots.get(stand.id).and_then(|s| self.live.get(&s)) {
+        let discs = match live {
             Some(l) if l.stand == *stand => l.discs,
             _ => discs_of(flora, stand),
         };
         Ok(Some((
             Want {
                 anchor: pack_anchor(x, inp.anchor.y, inp.anchor.z),
+                reused_perch: perch.is_some(),
                 quarter,
                 species: drawn.species.index() as u8,
                 shape,
@@ -2648,6 +2712,7 @@ impl Judge<'_> {
         Ok(Some((
             Want {
                 anchor: pack_anchor(anchor[0], anchor[1], anchor[2]),
+                reused_perch: false,
                 quarter: 0,
                 species: drawn.species.index() as u8,
                 shape,
@@ -2931,6 +2996,49 @@ mod changes_tests;
 #[path = "tests/cover_wire_stands.rs"]
 mod cover_wire_stands;
 
+#[test]
+fn a_sparse_glowcap_keeps_its_perch_but_still_loses_caps_and_follows_a_log() {
+    use cubarium_voxel::{Command as Edit, Config, Material, World};
+    use cubarium_voxel_fauna::{Fauna, FaunaConfig};
+    use cubarium_voxel_flora::{Command, Flora, FloraConfig, Ground};
+    let mut c = Config { width: 24, height: 10, depth: 8, voxel_m: 0.25, ..Default::default() };
+    let mut world = World::empty(c.clone());
+    world.apply(Edit::SetMaterial { x: 8, y: 2, z: 3, material: Material::Soil });
+    let mut flora = Flora::new(FloraConfig { voxel_m: c.voxel_m, ..Default::default() });
+    let fauna = Fauna::new(FaunaConfig::default());
+    let species = Species::Glowcap;
+    let wood = flora.config().species(species).wood_max * 0.8;
+    assert!(flora.apply(&world, Command::Seed { x: 8, z: 3, species, wood }));
+    let lib = ModelLibrary::load(&crate::manifest_dir().join("../../assets/voxel-models"), c.voxel_m).unwrap();
+    let mut cfg = VoxelConfig::default();
+    cfg.sim.world = c.clone();
+    let mut enc = Encoder::new(&cfg, Arc::new(lib)).unwrap();
+    let cap = flora.view().stands[0];
+    let mut logs = [Ground::new(cap.site, 0.)];
+    logs[0].dead_wood = 1.;
+    let on_log = FloraView { ground: &logs, ..flora.view() };
+    enc.encode_since(&world.view(), on_log, fauna.view(), 0., None);
+    let live = &enc.live[&enc.slots.get(cap.id).unwrap()];
+    assert_eq!(live.perch(&c, &cap), Some((cap.site, 4)));
+    c.width = 4097;
+    assert_eq!(live.perch(&c, &cap), None, "an anchor could have lost x bits");
+    let judge = enc.judge(0.01, false);
+    let cropped = Stand { foliage: cap.foliage * 0.75, ..cap };
+    let Pre::Drawn(w, ..) = judge.pre(&world.view(), on_log, &cropped, true) else { panic!("still visible") };
+    assert!(w.reused_perch);
+    assert_eq!(w.anchor, pack_anchor(8, 4, 3));
+    let hidden = Stand { foliage: 0., ..cap };
+    assert!(matches!(judge.pre(&world.view(), on_log, &hidden, true), Pre::Hidden(_)));
+
+    // Both a stock change and the disappearing log list this cap.
+    let rows = [cropped];
+    let next = FloraView { stands: rows.as_slice().into(), ground: &[], ..flora.view() };
+    let edits = StandChanges { old_len: 1, new_len: 1, stands: vec![0], ground: vec![cap.site], ..Default::default() };
+    let packet = enc.encode_since(&world.view(), next, fauna.view(), 0.01, Some(&edits));
+    assert!(packet.sparse);
+    assert_eq!(packet.upserts.len(), 1);
+    assert_eq!(packet.upserts[0].anchor, pack_anchor(8, 3, 3));
+}
 
 #[test]
 fn sparse_publication_reuses_fine_rows_between_splices_and_slot_reuse() {

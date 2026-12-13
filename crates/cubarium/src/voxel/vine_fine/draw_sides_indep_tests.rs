@@ -244,3 +244,48 @@ fn a_moving_eye_under_a_binding_cap_ends_at_a_fresh_admission() {
     assert_eq!(a.counts.submitted_quads, fresh.counts.submitted_quads);
     assert_eq!(a.counts.copies_by_level, fresh.counts.copies_by_level);
 }
+
+#[test]
+fn a_cut_mesh_keeps_its_bytes_until_the_last_lap_leaves() {
+    let mut source = empty_source(Config {
+        width: 64, height: 16, depth: 128, topology: Topology::Torus, ..Default::default()
+    });
+    let brick = [0, 0, 5];
+    source.set_brick(brick, Some(1));
+    let mut source = Arc::new(source);
+    let size = (320, 180);
+    let view = |yaw| eye_view([36., 4., 0.], yaw, 0., 64., size);
+    let look = LodLook { target_px: 1e-3, fade_s: 0., ..Default::default() };
+    let mut p = Presenter::default();
+    let old = mesh(0);
+    stock(&mut p, &[((brick, 1, 0), old.clone())]);
+    // Looking between two copies, both show -z and both y sides (1+2+6).
+    // The left also shows +x (5), the right -x (4). The mesh has 21 quads.
+    p.frame(Some(&source), &view(0.), size, look, 0., Some((27, 168)), |_, _| (true, 0));
+    assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (27, 168));
+
+    // Supply the cut's surviving ranges in the old mesh. No replacement
+    // level fits. One -z, two -x and three +x quads survive.
+    let edited = Arc::make_mut(&mut source);
+    edited.set_brick(brick, Some(2));
+    edited.membership = edited.bricks.clone();
+    p.survivors.insert((brick, 1, 0), (2, Some(Arc::new(vec![0..1, 6..8, 10..13]))));
+    stock(&mut p, &[((brick, 2, 0), mesh(0)), ((brick, 2, 1), mesh(1)), ((brick, 2, 2), mesh(2))]);
+    let frame = |p: &mut Presenter, yaw, now, cap| {
+        p.frame(Some(&source), &view(yaw), size, look, now, Some((cap, 168)), |_, _| panic!("replacement over cap"))
+    };
+    let cut = frame(&mut p, 0., 1., 7);
+    assert!(cut.released.is_empty());
+    assert_eq!(drawn(&p).iter().map(|(_, d)| submitted(d)).collect::<Vec<_>>(), [4, 3]);
+    assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (7, 168));
+
+    let turn = frame(&mut p, 35., 2., 7);
+    assert!(matches!(&turn.changes[..], [CopyChange::Gone([0, 0, 40])]));
+    assert!(turn.released.is_empty());
+    assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (3, 168));
+
+    let tight = frame(&mut p, 35., 3., 2);
+    assert!(matches!(&tight.changes[..], [CopyChange::Gone([64, 0, 40])]));
+    assert!(matches!(&tight.released[..], [f] if Arc::ptr_eq(f, &old)));
+    assert_eq!((p.counts.submitted_quads, p.counts.resident_bytes), (0, 0));
+}
