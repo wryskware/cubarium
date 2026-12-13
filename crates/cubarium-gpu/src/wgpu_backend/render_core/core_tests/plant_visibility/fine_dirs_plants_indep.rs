@@ -515,3 +515,120 @@ fn fine_plant_terrain_cull_preserves_the_windblown_crown_and_reveals_cached_tree
     audit.compare("trees revealed", &open, &revealed);
     audit.finish();
 }
+
+/// A bank ending at x=22 hides both yellow patches, only the first red
+/// patch, and (in calm air) the grass. Red and blue overlap at equal depth
+/// so reordering the surviving draws can change the picture. A tree before
+/// the cover records makes layer A start at a nonzero command offset.
+#[test]
+fn fine_cover_terrain_cull_keeps_wind_and_draw_order_and_reveals_resident_patches() {
+    use crate::wgpu_backend::render_core::{Primary, meadow::GroundPaint};
+
+    let Some(mut audit) = Audit::new() else { return };
+    if !audit.rig.gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+        eprintln!("skipped: no indirect first instance");
+        audit.finish();
+        return;
+    }
+    // The coarse cells below the picture supply one cell per 8x8 depth tile.
+    audit.publish(&[
+        stand(wood([25, 8, 18]), 0.0),
+        Plant {
+            cells: (0..PIC.0.div_ceil(8)).flat_map(|x| (0..PIC.1.div_ceil(8)).map(move |z| wood([x, 0, z]))).collect(),
+            tip: 0.0,
+        },
+    ]);
+    let mut bank = Scene::empty();
+    for x in 0..22 {
+        for y in 0..H {
+            bank.solid(x, y, 3, 2);
+        }
+    }
+    // A painted support enables the gust field. The blade's right edge is
+    // flush with the bank at rest. Its four tiers lean towards +x.
+    bank.solid(21, 8, 23, 3);
+    audit.rig.load(&bank);
+    let gpu = &audit.rig.gpu;
+    audit.core.rebuild_bricks(gpu).unwrap();
+    audit.core.sync_meshes(gpu, &audit.rig.r, &bank.cells).unwrap();
+    let paint = GroundPaint { site: [21, 8, 23], rgba: 0xff338833 };
+    audit.core.set_meadow(gpu, &[paint], None, true).unwrap();
+    let tuft = |base| Model::build(
+        &ModelSpec { name: "tuft".into(), finest: 0.25, anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..4).flat_map(|y| (0..2).map(move |x| ([x, y, 0], 0, y as u8)))),
+        vec![Colour { base, emit: None }],
+    ).unwrap();
+    let patch = |key, model, x, still| FineInstance {
+        key, model, place: FinePlace::Meadow { pos: [x, 9.0, 23.0], layered: true, still },
+    };
+    let scene = FineScene {
+        models: vec![tree(), tuft([0.8, 0.8, 0.1]), tuft([0.9, 0.1, 0.1]), tuft([0.1, 0.1, 0.9]), tuft([0.1, 0.9, 0.1])],
+        instances: vec![
+            grown(0, [25.0, 8.0, 18.0], 0),
+            patch(1, 1, 15.0, true), patch(2, 1, 16.0, true),
+            patch(3, 2, 17.0, true), patch(4, 2, 23.5, true),
+            patch(5, 3, 23.5, true), patch(6, 4, 21.5, false),
+        ],
+        level: Some(0),
+        ..Default::default()
+    };
+    audit.core.set_fine(gpu, &audit.rig.r, Some(scene)).unwrap();
+    audit.core.set_fine_shadows(false);
+
+    let frame = |audit: &mut Audit, view: &CoreView, cull, wind| {
+        audit.core.reset_history();
+        audit.core.set_cull_fine_plants(cull);
+        let mut look = CoreLook {
+            primary: Primary::Mesh { samples: 4 }, indexed_plant_quads: true,
+            life: true, water: false, haze: false, ..plain()
+        };
+        look.meadow.strength = [wind; 3];
+        audit.rig.shot(&mut audit.core, view, look)
+    };
+    let commands = |audit: &Audit| {
+        let (args, offset, bytes) = audit.core.culled_cover_args().expect("expected a cover depth cull");
+        let words = read_words(&audit.rig.gpu, args, offset + bytes).unwrap();
+        assert_eq!(bytes % 20, 0);
+        words[offset as usize / 4..].chunks_exact(5).map(|a| <[u32; 5]>::try_from(a).unwrap()).collect::<Vec<_>>()
+    };
+    let same = |label, want: &Shot, got: &Shot| {
+        assert!(want.rgba == got.rgba, "{label}: colour changed");
+        assert!(want.surface == got.surface, "{label}: surface or pick changed");
+    };
+
+    // The two views differ only in depth. Advancing from z=-2 to z=6
+    // takes the camera past the bank, without moving the patches on screen.
+    let far = parallel([20.0, 10.0, 18.0], false, 0.125);
+    let near = parallel([20.0, 10.0, 26.0], false, 0.125);
+    let open = frame(&mut audit, &near, false, 4.0);
+    let calm = frame(&mut audit, &far, false, 0.0);
+    assert_eq!(audit.core.fine_cpu().unwrap().cover_walked, 6);
+    let gust = frame(&mut audit, &far, true, 4.0);
+    assert!(audit.core.fine_cpu().unwrap().reused, "wind alone must reuse the prepared frame");
+    let filtered = commands(&audit);
+    let reference = frame(&mut audit, &far, false, 4.0);
+    assert!(audit.core.culled_cover_args().is_none() && audit.core.culled_plant_args().is_none());
+    same("behind the bank", &reference, &gust);
+
+    let covered = |shot: &Shot, x| {
+        let [u, v, _] = far.project([x, 10.0, 23.0], PIC).unwrap();
+        (v as u32..v as u32 + 8).any(|y| kind(shot.surface[(y * PIC.0 + u as u32) as usize]) == 3)
+    };
+    let edge = 22.0 + 0.5 * 0.125; // centre of the first pixel past the bank
+    assert!(!covered(&calm, edge) && covered(&reference, edge), "only the gust exposes the grass");
+    assert!(covered(&reference, 23.75), "the overlapping patches must show");
+    for x in [15.25, 16.25, 17.25] {
+        assert!(!covered(&reference, x) && covered(&open, x), "bank must hide the patch at {x}");
+    }
+
+    let revealed = frame(&mut audit, &near, true, 4.0);
+    assert_eq!(audit.core.fine_cpu().unwrap().rows_made, 0, "camera move rebuilt resident rows");
+    same("past the bank", &open, &revealed);
+    let full = commands(&audit);
+    // The only fully hidden batch is the first pair. The second pair
+    // must survive whole, at its original first instance and in order.
+    assert_eq!(full.iter().map(|a| (a[4], a[1])).collect::<Vec<_>>(), [(1, 2), (3, 2), (5, 1), (6, 1)]);
+    assert!(full[0][0] > 0 && (filtered[0][0] == 0 || filtered[0][1] == 0), "hidden draw survived: {filtered:?}");
+    assert_eq!(filtered[1..], full[1..], "visible commands changed");
+    audit.finish();
+}
