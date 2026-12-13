@@ -3144,6 +3144,9 @@ impl Shared {
                 let vine_builds = st.sink.core.as_ref().map_or((0, 0), |(core, _)| core.vine_builds());
                 let fine = st.sink.core.as_ref().and_then(|(core, _)| core.fine_stats());
                 let vine_meter = st.sink.core.as_ref().map(|(core, _)| core.vine_meter()).unwrap_or_default();
+                // A refused or withheld submit can still have the last picture's counts.
+                // Divide summed same-bake counts by summed comparisons across submitted frames.
+                let bakes = if sub.submitted { st.sink.vine_presenter.counts } else { Default::default() };
                 let mut meter = serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
@@ -3170,7 +3173,10 @@ impl Shared {
                     "vine_budgeted":st.sink.vine_presenter.counts.budgeted,
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
-                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,"vine_baked":st.sink.vine_presenter.counts.baked,"vine_same_bakes":st.sink.vine_presenter.counts.same_bakes,
+                    "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,
+                    "vine_baked":bakes.baked,"vine_compared_bakes":bakes.compared_bakes,
+                    "vine_uncompared_bakes":bakes.baked - bakes.compared_bakes,
+                    "vine_same_bakes":bakes.same_bakes,"vine_same_bakes_with_owners":bakes.same_bakes_with_owners,
                     "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
                     "figure_plan_us":st.sink.core.as_ref().map(|(core, _)| core.figure_plan_us()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
