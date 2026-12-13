@@ -201,14 +201,29 @@ mod astra_tests;
 #[path = "warm_traced_receiver_tests.rs"]
 mod traced_receivers;
 
+#[cfg(feature = "rtx")]
+#[test]
+fn configured_water_matches_the_traced_frame_for_every_look() {
+    use cubarium_gpu::wgpu_backend::render_core::CoreLook;
+    for look in [WaterLook::Today, WaterLook::Weather, WaterLook::Calm, WaterLook::Lake, WaterLook::Lively] {
+        let mut frame = CoreLook::four_samples();
+        crate::voxel::WaterConfig { look, ..Default::default() }.apply(&mut frame).unwrap();
+        assert_eq!(water_passes(look), frame.water_passes(), "{look:?}");
+        if look == WaterLook::Weather {
+            frame.water_screen = None;
+            assert_eq!(frame.water_passes(), WaterPasses::Screen, "weather alone selects the screen pass");
+        }
+    }
+}
+
 // Publish the same base pipelines the worker hands off, with both sun builds
 // held between frames. The caller advances each build explicitly.
 #[cfg(feature = "rtx")]
 pub(crate) fn with_suns_pending<'a>(gpu: &'a Gpu, renderer: &VoxelRenderer) -> (CorePipelines, impl FnOnce() + use<'a>) {
     let base = CorePipelines::build_base(gpu, renderer.world_layout(), &renderer.params()).unwrap();
     let mode = app_sun_mode().unwrap();
-    assert!(claim_hardware_sun(gpu, base.mesh(), mode));
+    assert!(claim_hardware_sun(gpu, base.mesh(), mode, WaterPasses::Screen));
     CORE.lock().unwrap().ready.push(base.clone());
     let mesh = base.mesh().clone();
-    (base, move || build_hardware_sun(gpu, &mesh, mode))
+    (base, move || build_hardware_sun(gpu, &mesh, mode, WaterPasses::Screen))
 }

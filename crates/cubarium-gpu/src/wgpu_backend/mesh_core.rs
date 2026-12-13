@@ -1628,6 +1628,11 @@ impl MeshPipelines {
     /// With `warm`, compile the four- and one-sample passes now; otherwise they compile
     /// on first use.
     pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; super::shader::SPEC_IDS], wrap_z: bool, warm: bool) -> Result<Self> {
+        Self::build_with_water(gpu, world_layout, cam_layout, spec, wrap_z, warm, None)
+    }
+
+    pub(super) fn build_with_water(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; super::shader::SPEC_IDS], wrap_z: bool, warm: bool,
+        look: Option<&super::render_core::CoreLook>) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;
@@ -1776,7 +1781,7 @@ impl MeshPipelines {
             multiview_mask: None,
             cache: None,
         });
-        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source)?;
+        let water = water::WaterPipelines::new(gpu, &raster_cam_layout, &lap_layout, &ms_source, look)?;
         let mut pipes = Self {
             world_layout: world_layout.clone(),
             raster_cam_layout,
@@ -1806,13 +1811,13 @@ impl MeshPipelines {
         };
         if warm {
             for samples in [Self::WARM_SAMPLES, 1] {
-                pipes.warm_samples(gpu, samples)?;
+                pipes.warm_samples(gpu, samples, look.map_or(water::WaterPasses::Both, |l| l.water_passes()))?;
             }
         }
         Ok(pipes)
     }
 
-    fn warm_samples(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
+    fn warm_samples(&mut self, gpu: &Gpu, samples: u32, water: water::WaterPasses) -> Result<()> {
         let ms = samples > 1;
         // Each kind on a thread of its own (the extra passes beside the shade).
         let made: Vec<Result<wgpu::ComputePipeline>> = std::thread::scope(|s| {
@@ -1846,7 +1851,7 @@ impl MeshPipelines {
                 self.vine_rasters.insert((samples, ccw, sliced), v);
             }
         }
-        self.warm_water(gpu, samples)
+        self.warm_water(gpu, samples, water)
     }
 
     /// The terrain's raster, or (`glyph`) the stamped cells'.

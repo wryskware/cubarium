@@ -108,7 +108,7 @@ fn warm_key_independent_worlds_opening_during_a_torus_configs_warm_up_build_each
         if gpu.ray_queries() {
             let mode = app_sun_mode().expect("the app traces its sun");
             let builds = rtx_builds();
-            assert!(hardware_sun_for(&gpu, core.mesh(), mode).is_some(), "{what}: the app's hardware sun is not ready");
+            assert!(hardware_sun_for(&gpu, core.mesh(), mode, WaterPasses::Screen).is_some(), "{what}: the app's hardware sun is not ready");
             assert_eq!(rtx_builds(), builds, "{what}: asking started a hardware sun build");
         }
         #[cfg(not(feature = "rtx"))]
@@ -153,9 +153,9 @@ fn warm_key_independent_two_modes_asked_in_one_frame_are_both_kept_and_built_onc
     let b = RtxMode { multisampled: !a.multisampled, ..a };
     assert!(a.sun != MeshSun::March, "the fixture: the app's mode is traced");
     let builds0 = rtx_builds();
-    assert!(hardware_sun_for(&gpu, &mesh, a).is_none(), "pipelines before any build");
-    assert!(hardware_sun_for(&gpu, &mesh, b).is_none(), "the second mode's pipelines before its build");
-    let _ = hardware_sun_for(&gpu, &mesh, a);
+    assert!(hardware_sun_for(&gpu, &mesh, a, WaterPasses::Screen).is_none(), "pipelines before any build");
+    assert!(hardware_sun_for(&gpu, &mesh, b, WaterPasses::Screen).is_none(), "the second mode's pipelines before its build");
+    let _ = hardware_sun_for(&gpu, &mesh, a, WaterPasses::Screen);
     let threads = std::mem::take(&mut *FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()));
     assert_eq!(threads.len(), 2, "fallback builds started for two modes");
     for t in threads {
@@ -163,11 +163,31 @@ fn warm_key_independent_two_modes_asked_in_one_frame_are_both_kept_and_built_onc
     }
     assert_eq!(rtx_builds() - builds0, 2, "builds for two modes");
     for asked in [a, b] {
-        let p = hardware_sun_for(&gpu, &mesh, asked).unwrap_or_else(|| panic!("{asked:?}: no pipelines once both builds are done"));
+        let p = hardware_sun_for(&gpu, &mesh, asked, WaterPasses::Screen).unwrap_or_else(|| panic!("{asked:?}: no pipelines once both builds are done"));
         assert!(p.has(a) && p.has(b), "{asked:?}: the set handed out holds {:?}, not both modes", p.modes());
     }
     assert_eq!(rtx_builds() - builds0, 2, "asking once both were done started a build");
     assert!(FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).is_empty(), "asking once both were done started a fallback");
+    // A live switch to Today adds just that sample count's two passes.
+    let screen = hardware_sun_for(&gpu, &mesh, a, WaterPasses::Screen).unwrap();
+    assert!(hardware_sun_for(&gpu, &mesh, a, WaterPasses::Today).is_none());
+    assert!(hardware_sun_for(&gpu, &mesh, a, WaterPasses::Screen).is_some(), "screen still ready during a switch");
+    let threads = std::mem::take(&mut *FALLBACKS.lock().unwrap_or_else(|e| e.into_inner()));
+    assert_eq!(threads.len(), 1, "one background build for the new look");
+    for t in threads {
+        join_bounded(t, Duration::from_secs(200), "a water fallback");
+    }
+    let both = hardware_sun_for(&gpu, &mesh, a, WaterPasses::Today).unwrap();
+    assert_ne!(screen.serial(), both.serial());
+    assert_eq!(both.compiles(), screen.compiles() + 2);
+    assert!(both.has_for_water(a, WaterPasses::Both));
+    assert!(both.has_for_water(b, WaterPasses::Screen));
+    assert!(!both.has_for_water(b, WaterPasses::Today));
+    assert_eq!(rtx_builds() - builds0, 3);
     drop(sink);
     quiesce();
 }
+
+#[cfg(feature = "rtx")]
+#[path = "warm_water_independent_tests.rs"]
+mod water;

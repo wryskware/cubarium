@@ -1,5 +1,6 @@
 //! Exercise the production WGSL sampling functions, not a CPU copy of their equations.
 use super::*;
+use wgpu::BufferUsages as Usage;
 
 fn function(source: &str, name: &str) -> String {
     let start = source.find(&format!("fn {name}(")).expect(name);
@@ -91,29 +92,33 @@ fn weather_probe_shader_validates_with_both_topologies() {
     crate::wgpu_backend::shader::assert_wrap_specialises(&source());
 }
 
-#[test]
-fn torus_weather_samples_repeat_and_roll_across_both_seams() {
-    let Ok(gpu) = Gpu::open() else { return };
+fn periodic_samples<T: bytemuck::Pod>(
+    gpu: &Gpu,
+    source: String,
+    constants: &[(&str, f64)],
+    [x, y, z]: [u32; 3],
+    samples: &mut [T],
+) {
     let module = gpu
         .device
         .create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("periodic weather samples"),
-            source: wgpu::ShaderSource::Wgsl(source().into()),
+            label: Some("periodic samples"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
     let pipeline = gpu
         .device
         .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("periodic weather samples"),
+            label: Some("periodic samples"),
             layout: None,
             module: &module,
             entry_point: Some("main"),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("WRAP_Z", 1.0)],
+                constants,
                 ..Default::default()
             },
             cache: None,
         });
-    let bytes = 64 * 48 * 4 * 16;
+    let bytes = std::mem::size_of_val(samples) as u64;
     let buffer = |usage| {
         gpu.buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -122,8 +127,10 @@ fn torus_weather_samples_repeat_and_roll_across_both_seams() {
             mapped_at_creation: false,
         })
     };
-    let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
-    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let out = buffer(Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST);
+    gpu.queue
+        .write_buffer(&out, 0, bytemuck::cast_slice(samples));
+    let read = buffer(Usage::COPY_DST | Usage::MAP_READ);
     let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
@@ -132,19 +139,61 @@ fn torus_weather_samples_repeat_and_roll_across_both_seams() {
             resource: out.as_entire_binding(),
         }],
     });
-    let mut encoder = gpu.encoder("periodic weather samples");
+    let mut encoder = gpu.encoder("periodic samples");
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(8, 6, 4);
+        pass.dispatch_workgroups(x, y, z);
     }
     encoder.copy_buffer_to_buffer(&out, 0, &read, 0, bytes);
-    let values: Vec<[f32; 4]> = map_read(&gpu, encoder, &read, |b| {
-        b.chunks_exact(16)
-            .map(bytemuck::pod_read_unaligned)
-            .collect()
+    map_read(gpu, encoder, &read, |b| {
+        bytemuck::cast_slice_mut(samples).copy_from_slice(b)
     });
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn wrap_mod_matches_euclidean_remainder() {
+    let Ok(gpu) = Gpu::open() else {
+        eprintln!("Skipping wrapMod probe without a GPU");
+        return;
+    };
+    // Keep both operands dynamic. A driver once mapped -1 to 255 on a 640-cell ring.
+    let mut shader = function(include_str!("../../../../shaders/world.wgsl"), "wrapMod");
+    shader.push_str(
+        r#"
+        struct Case { cell: i32, width: i32, result: i32 }
+        @group(0) @binding(0) var<storage, read_write> cases: array<Case>;
+        @compute @workgroup_size(1)
+        fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+            let row = cases[g.x];
+            cases[g.x].result = wrapMod(row.cell, row.width);
+        }
+        "#,
+    );
+    let mut cases = Vec::new();
+    for width in [1, 32, 40, 97, 512, 640] {
+        for lap in [-7, -1, 0, 1, 7] {
+            for offset in -1..=1 {
+                cases.push([lap * width + offset, width, -1]);
+            }
+        }
+        cases.push([i32::MIN, width, -1]);
+        cases.push([i32::MAX, width, -1]);
+    }
+    let mut results = cases.clone();
+    periodic_samples(&gpu, shader, &[], [cases.len() as u32, 1, 1], &mut results);
+    for ([cell, width, _], [_, _, result]) in cases.into_iter().zip(results) {
+        assert_eq!(result, cell.rem_euclid(width), "wrapMod({cell}, {width})");
+    }
+}
+
+#[test]
+fn torus_weather_samples_repeat_and_roll_across_both_seams() {
+    let Ok(gpu) = Gpu::open() else { return };
+    let mut values = vec![[0.0_f32; 4]; 64 * 48 * 4];
+    periodic_samples(&gpu, source(), &[("WRAP_Z", 1.0)], [8, 6, 4], &mut values);
     for z in 0..48usize {
         for x in 0..64usize {
             let a = values[z * 64 + x];
@@ -174,5 +223,4 @@ fn torus_weather_samples_repeat_and_roll_across_both_seams() {
             c - 1
         );
     }
-    assert!(gpu.take_errors().is_empty());
 }

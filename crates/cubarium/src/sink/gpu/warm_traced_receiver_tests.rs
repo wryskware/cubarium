@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::lit;
-use super::super::{hardware_sun_for, warm_sampling_modes};
+use super::super::{WaterLook, WaterPasses, build_hardware_sun, claim_hardware_sun, hardware_sun_for, warm_sampling_modes};
 use cubarium_gpu::Gpu;
 use cubarium_gpu::figures::{CLASS_NONE, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
 use cubarium_gpu::fine::{FineStyle, LodLook};
@@ -103,8 +103,10 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
     let size = (96, 64);
     let view = CoreCamera::orthographic([15., 1., 6.], 0., 90., 10.).view(size);
 
-    warm_sampling_modes(&gpu, base.mesh());
-    let pipelines = hardware_sun_for(&gpu, base.mesh(), one.hardware_sun_mode().unwrap()).expect("warmed 1x sun");
+    warm_sampling_modes(&gpu, base.mesh(), WaterLook::Today);
+    let mode = one.hardware_sun_mode().unwrap();
+    let pipelines = hardware_sun_for(&gpu, base.mesh(), mode, one.water_passes()).expect("warmed 1x sun");
+    assert_eq!(pipelines.compiles(), cubarium_gpu::wgpu_backend::mesh_core::rtx::pipelines_for(2, 0) + 4);
     assert!(pipelines.has(four.hardware_sun_mode().unwrap()), "warm worker lost the 4x sun");
     let counts = || {
         let c = gpu.device.get_internal_counters().hal;
@@ -135,4 +137,28 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
     core.sync_meshes(&gpu, &replacement, &floor).unwrap();
     frame(&mut core, &replacement, CoreLook { figure_sun: FigureSun::PerCube, ..one }, "rebind");
     assert!(core.work_counts(&gpu).unwrap().figure_cube_suns > 0, "the animal must query per cube");
+
+    // Hold the screen-water build across one frame. The whole frame marches,
+    // then the new passes land without rebuilding the receivers or losing Today.
+    let mut screen = one;
+    crate::voxel::WaterConfig { look: WaterLook::Weather, ..Default::default() }.apply(&mut screen).unwrap();
+    assert_eq!(core.hardware_sun_missing(&screen), Some(mode));
+    assert!(claim_hardware_sun(&gpu, base.mesh(), mode, WaterPasses::Screen));
+    assert!(hardware_sun_for(&gpu, base.mesh(), mode, screen.water_passes()).is_none());
+    core.render(&gpu, &replacement, &view, screen, size).unwrap();
+    assert!(!core.hardware_sun_drawn());
+    assert_eq!(counts(), warm, "pipeline built on the waiting frame");
+    build_hardware_sun(&gpu, base.mesh(), mode, WaterPasses::Screen);
+    let grown = hardware_sun_for(&gpu, base.mesh(), mode, screen.water_passes()).unwrap();
+    assert!(grown.has_for_water(mode, WaterPasses::Both));
+    let after = counts();
+    assert_eq!((after.0, after.1), (warm.0, warm.1 + 1), "only one new screen pass");
+    core.set_hardware_sun(&gpu, grown).unwrap();
+    for look in [screen, one, four] {
+        assert_eq!(core.hardware_sun_missing(&look), None);
+        core.render(&gpu, &replacement, &view, look, size).unwrap();
+        assert!(core.hardware_sun_drawn());
+        assert_eq!(counts(), after);
+    }
+    assert!(gpu.take_errors().is_empty());
 }

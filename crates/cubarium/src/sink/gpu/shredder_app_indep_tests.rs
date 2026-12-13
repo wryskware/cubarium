@@ -361,6 +361,36 @@ fn bodies_of_both_species_coming_and_going_stay_with_their_own_driver() {
     }
 }
 
+/// The first body loads, but a late switch to folded wings rules it out. Its skeleton
+/// must not reject the second body, which has its own landing clip and keeps slot 1.
+#[test]
+fn a_late_perch_failure_leaves_the_other_body_in_its_own_slot() {
+    use crate::voxel::{BellwingPerch, fine};
+    let s = Scratch::new("late-perch");
+    let (a, b) = (s.0.join("a"), s.0.join("b"));
+    frig::write(&a, &rig_a()).unwrap();
+    let mut second = rig_a();
+    second.bones[1].name = "wing".into();
+    second.clips.push(Clip { name: "perch".into(), ..second.clips[1].clone() });
+    frig::write(&b, &second).unwrap();
+    let mut cfg = FineConfig {
+        enabled: true,
+        bellwing_perch: BellwingPerch::Hover,
+        rigs: BTreeMap::from([("bellwing".into(), FineRig { bodies: vec![b], ..entry_a(&a) })]),
+        ..Default::default()
+    };
+    let prepared = fine::read_rigs(&cfg, f64::from(UNIT));
+    cfg.bellwing_perch = BellwingPerch::Folded;
+    cfg.bellwing_perch_fold_s = 0.75;
+    let loaded = fine::finish_rigs(prepared, &cfg);
+    assert_eq!(loaded.len(), 2);
+    let error = loaded[0].1.as_ref().err().expect("first body lacks a landing clip");
+    assert!(format!("{error:#}").contains("\"perch\" clip"), "{error:#}");
+    let body = loaded[1].1.as_ref().expect("second body can fold");
+    assert_eq!(body.body, Some((1, 2)));
+    assert_eq!(body.clips.perch.as_ref().unwrap().land_s, 0.75);
+}
+
 // --- 6. GPU: the presenter ----------------------------------------------------------------------
 
 /// The scene's sink, locked.
@@ -405,6 +435,46 @@ fn frames(scene: &Scene, n: usize) {
         scene.wait(0.25);
     }
     assert!(try_picture(scene), "a frame delivered");
+}
+
+/// A viewer enabled fine models before opening the world. The config's old override gives
+/// the grazer two levels. Replacing the table before any picture must give it three at once.
+#[test]
+fn the_first_picture_uses_the_replacement_rig_table() {
+    let s = Scratch::new("first-picture");
+    let dir = s.0.join("grazer");
+    frig::write(&dir, &rig_a()).unwrap();
+    let rigs = BTreeMap::from([("frondgrazer".to_string(), entry_a(&dir))]);
+    let before = |host: &mut Hosted| {
+        let cfg = &mut Arc::get_mut(&mut host.shared).unwrap().cfg;
+        cfg.render.buildings.enabled = false;
+        cfg.figures.animals = crate::voxel::figure::AnimalDraw::Models;
+        cfg.models_dir = crate::manifest_dir().join("../../assets/voxel-models");
+        cfg.render.fine = FineConfig {
+            enabled: false, rigs: rigs.clone(), rig_per_world: Some(2),
+            drone_dir: s.0.join("no-drone"), plants: vec![], ..Default::default()
+        };
+        host.set_fine_enabled(true);
+    };
+    let cam = CoreCamera::orthographic([8.0, 2.0, 6.0], 0.0, 90.0, 11.0);
+    let Some(mut scene) = Scene::with(s.0.join("no-buildings"), |_| {}, cam, before, false) else { return };
+    let spot = Spot::Face(cubarium_voxel_flora::Site { x: 5, y: 0, z: 6 });
+    let placed = scene.fauna.place_body(&scene.world, &scene.flora, Founder::Browser, spot, BodySpec::default());
+    assert!(matches!(placed, Ok(Placed::Body { .. })), "grazer on the floor: {placed:?}");
+    let clock = HookClock { tick: scene.world.tick(), stepped: 0, speed: 1.0, paused: true };
+    scene.hook.installed(&scene.world, &scene.flora, &scene.fauna, clock);
+    scene.hook.period(&scene.world, &scene.flora, &scene.fauna, false, clock);
+    scene.host.shared.controls.lock().unwrap().free.as_mut().unwrap().rig = Some(FreeRig::new(cam));
+    with_sink(&scene, |sink| {
+        assert!(sink.fine_assets.is_some(), "the viewer's switch starts the live read");
+        sink.set_fine_rigs(rigs).unwrap();
+    });
+    let mut deadline = Deadline::after(Duration::from_secs(120));
+    while !try_picture(&scene) {
+        assert!(!deadline.passed(), "no first picture of the installed world");
+    }
+    let ((instances, bones, _), chains) = drawn(&scene);
+    assert_eq!((instances, bones, chains), (1, 2, vec![(Founder::Browser, 3)]));
 }
 
 /// **Through the presenter, each species is drawn by its own rig; a broken entry stays local;

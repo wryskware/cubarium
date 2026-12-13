@@ -150,7 +150,13 @@ fn warm_key_a_fed_world_after_the_warm_up_builds_nothing() {
         #[cfg(feature = "rtx")]
         if gpu.ray_queries() {
             let mode = app_sun_mode().expect("the app traces its sun");
-            assert!(hardware_sun_for(&gpu, core.mesh(), mode).is_some(), "{what}: the app's hardware sun is not the warm-up's");
+            let p = hardware_sun_for(&gpu, core.mesh(), mode, WaterPasses::Screen).unwrap_or_else(|| panic!("{what}: the app's hardware sun is not the warm-up's"));
+            for multisampled in [false, true] {
+                let m = RtxMode { multisampled, ..mode };
+                assert!(p.has_for_water(m, WaterPasses::Screen));
+                assert!(!p.has_for_water(m, WaterPasses::Today), "{what}: compiled unused mirror water");
+            }
+            assert_eq!(p.compiles(), cubarium_gpu::wgpu_backend::mesh_core::rtx::pipelines_for(2, 0) + 2);
             assert_eq!(rtx_builds(), suns, "{what}: asking started a hardware sun build");
         }
         #[cfg(not(feature = "rtx"))]

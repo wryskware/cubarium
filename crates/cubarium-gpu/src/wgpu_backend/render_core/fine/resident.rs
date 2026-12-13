@@ -600,17 +600,23 @@ impl CoverData {
         }
     }
 
-    pub(super) fn dirs(&self, i: usize, dims: [u32; 3], toward: Toward, entries: &EntryRows, sway_bound: Option<(u32, f32)>) -> u8 {
-        let copy = self.list[HEADER + i];
-        if copy.local & PLANT != 0 {
-            let at = copy.at as usize;
-            // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
-            match toward {
-                Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(&entries.plant_boxes[at], dims, eye, sway_bound),
-                _ => entry_dirs(&entries.rows[at], dims, toward),
+    // Helpers read only the completed CPU lists. Leave the device buffer on its owner.
+    pub(super) fn directions<'a>(&'a self, toward: Toward, entries: &'a EntryRows, sway_bound: Option<(u32, f32)>)
+        -> impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a
+    {
+        let (copies, boxes) = (&self.list[HEADER..], &self.boxes);
+        move |i: usize, dims: [u32; 3]| {
+            let copy = copies[i];
+            if copy.local & PLANT != 0 {
+                let at = copy.at as usize;
+                // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
+                match toward {
+                    Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(&entries.plant_boxes[at], dims, eye, sway_bound),
+                    _ => entry_dirs(&entries.rows[at], dims, toward),
+                }
+            } else {
+                copy.dirs(boxes, toward)
             }
-        } else {
-            copy.dirs(&self.boxes, toward)
         }
     }
 
