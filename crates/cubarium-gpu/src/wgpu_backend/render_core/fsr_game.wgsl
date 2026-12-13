@@ -50,7 +50,7 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u) {
     let reactiveSurface = u.flags.y != 0. && (kind == 2u || kind == 3u || (s.w >> 24u) != 0u);
     textureStore(depth, p, vec4f(deviceZ));
     textureStore(motion, p, vec4f(mv, 0., 0.));
-    textureStore(reactive, p, vec4f(select(0., 0.9, reactiveSurface)));
+    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface)));
 }
 
 // `rcore.wgsl`'s `rcBendDrop`: how far the bend `b` draws point `w` lower.
@@ -94,7 +94,7 @@ fn prepareObjects(@builtin(global_invocation_id) gid: vec3u) {
     let reactiveSurface = u.flags.y != 0. && !plantMoves && (kind == 2u || kind == 3u || (s.w >> 24u) != 0u);
     textureStore(depth, p, vec4f(deviceZ));
     textureStore(motion, p, vec4f(mv, 0., 0.));
-    textureStore(reactive, p, vec4f(select(0., 0.9, reactiveSurface)));
+    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface)));
 }
 
 @compute @workgroup_size(8,8)
