@@ -343,9 +343,28 @@ pub struct FinePick {
 }
 
 pub(super) const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
-/// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
-/// chunks, each from its first vertex.
+/// Contiguous quads at the start of the shared index buffer. Longer runs draw in chunks.
 const QUAD_CHUNK: u32 = 1 << 16;
+/// Up to this many faces on either side of a gap can share an indirect record.
+const PAIR_RUN: u32 = 256;
+const PAIR_GAP: u32 = 256;
+
+/// After the contiguous prefix, skip one face, write a block of quads, skip two faces,
+/// write another block, and so on. Each block also serves as the left side of the next
+/// gap. The last PAIR_RUN quads of the prefix serve as the left side of gap one.
+fn quad_indices() -> Vec<u32> {
+    let quad = |f: u32| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k);
+    let mut indices = Vec::with_capacity(((QUAD_CHUNK + PAIR_RUN * PAIR_GAP) * 6) as usize);
+    indices.extend((0..QUAD_CHUNK).flat_map(quad));
+    let mut end = QUAD_CHUNK;
+    for gap in 1..=PAIR_GAP {
+        let start = end + gap;
+        end = start + PAIR_RUN;
+        indices.extend((start..end).flat_map(quad));
+    }
+    indices
+}
+
 /// The entries (instance x lap x level) one frame draws by default; past them the nearest are
 /// kept and the farthest left out ([`Cands::order`]).
 pub(super) const DEFAULT_MAX_ENTRIES: usize = 65536;
@@ -872,10 +891,9 @@ enum Step {
 type Args = [u32; 5];
 
 /// PIC-FINE: the steps of `draws` that `keep` takes, in their order, their indirect records
-/// pushed onto `args`. An unskinned draw's faces start at its base vertex (four a face, the
-/// shader's face from the vertex index) instead of its immediates' first face, and its entries
-/// at its first instance, so consecutive ones share one multi-draw; each is cut into chunks of
-/// [`QUAD_CHUNK`] faces as a direct draw is.
+/// pushed onto `args`. For unskinned draws, indices plus base vertex locate the faces (four
+/// vertices per face), and first instance locates the entries. Consecutive draws can then share
+/// one multi-draw. Long runs draw in chunks of [`QUAD_CHUNK`] faces as a direct draw does.
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
         plan_draw(d, i as u32, args, steps);
@@ -889,8 +907,23 @@ fn plan_draw(d: &Draw, i: u32, args: &mut Vec<Args>, steps: &mut Vec<Step>) -> b
         return false;
     }
     let start = args.len() as u32;
-    // FINE-DIRS: a record a chunk of each run of the directions it shows.
-    for run in d.runs() {
+    let mut runs = d.runs().peekable();
+    while let Some(run) = runs.next() {
+        // Pair only a single instance. Across several, combining runs would draw
+        // the second run of instance one before the first run of instance two.
+        let len = run.end - run.start;
+        if d.count == 1 && len <= PAIR_RUN
+            && let Some(next) = runs.next_if(|r| r.start - run.end <= PAIR_GAP && r.end - r.start <= PAIR_RUN)
+        {
+            // Start len quads before the matching jump in quad_indices. Only the
+            // vertex numbers include the skipped faces of the preceding gaps.
+            let gap = next.start - run.end;
+            let first = QUAD_CHUNK + (gap - 1) * PAIR_RUN - len;
+            let face = first + gap * (gap - 1) / 2;
+            let base = 4 * ((d.first_face + run.start) as i32 - face as i32);
+            args.push([(len + (next.end - next.start)) * 6, 1, first * 6, base as u32, d.first]);
+            continue;
+        }
         let mut at = run.start;
         while at < run.end {
             let n = (run.end - at).min(QUAD_CHUNK);
@@ -2874,7 +2907,7 @@ impl FinePass {
         let arena_bytes = arena.size() - u64::from(entry_slots()) * 8;
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
-        let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
+        let quad_indices = quad_indices();
         let quads = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine quads"),
             size: (quad_indices.len() * 4) as u64,
@@ -3289,7 +3322,7 @@ impl FinePass {
     /// The device bytes of the pass's models, full entries, resident patches,
     /// camera copies, bone rows, quad indices and source draw records.
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+        self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + self.quads.size()
             + self.cover_data.buffer.size() + self.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
@@ -5648,6 +5681,53 @@ mod tests {
         }
     }
 
+    /// Compare the ordered (instance, vertex) inputs of the GPU commands with direct draws.
+    fn assert_same_vertices(draws: &[Draw], args: &[Args], indices: &[u32]) {
+        let mut direct = Vec::new();
+        for d in draws {
+            for run in d.runs() {
+                for chunk in (run.start..run.end).step_by(QUAD_CHUNK as usize) {
+                    for entry in d.first..d.first + d.count {
+                        for face in chunk..run.end.min(chunk + QUAD_CHUNK) {
+                            direct.extend([0, 1, 2, 0, 2, 3].map(|k| (entry, 4 * (d.first_face + face) + k)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut indirect = Vec::new();
+        for &[n, count, index, base, first] in args {
+            assert!(n > 0 && count > 0);
+            for entry in first..first + count {
+                for &i in &indices[index as usize..(index + n) as usize] {
+                    indirect.push((entry, i.checked_add_signed(base as i32).unwrap()));
+                }
+            }
+        }
+        assert_eq!(indirect, direct);
+    }
+
+    #[test]
+    fn two_short_face_runs_share_a_record_only_for_one_instance() {
+        let indices = quad_indices();
+        let dirs = (1 << fine::DIR_ORDER[1]) | (1 << fine::DIR_ORDER[3]);
+        for (left, gap, right, count, records) in [
+            (2, 1, 3, 1, 1),
+            (PAIR_RUN, PAIR_GAP, PAIR_RUN, 1, 1),
+            (2, 1, 3, 2, 2),
+            (PAIR_RUN + 1, 1, 3, 1, 2),
+            (2, PAIR_GAP + 1, 3, 1, 2),
+            (2, 1, PAIR_RUN + 1, 1, 2),
+        ] {
+            let level = level_of([5, left, gap, right, 1, 0], 7, -1);
+            let draw = Draw { dirs, faces: left + right, ..Draw::of(&level, false, false, 8, count) };
+            let mut args = Vec::new();
+            assert!(plan_draw(&draw, 0, &mut args, &mut Vec::new()));
+            assert_eq!(args.len(), records);
+            assert_same_vertices(&[draw], &args, &indices);
+        }
+    }
+
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
     /// part naming its own entries' directions, every entry drawn once; parts of two draws
     /// never join; the records a multi-draw takes are exactly each part's runs of faces, and a
@@ -5674,16 +5754,8 @@ mod tests {
         let mut args = Vec::new();
         let mut steps = Vec::new();
         plan_steps(&cut, |_| true, &mut args, &mut steps);
-        let mut at = 0;
-        for d in &cut {
-            for run in d.runs() {
-                let a = args[at];
-                assert_eq!(a, [(run.end - run.start) * 6, d.count, 0, 4 * (level.first + run.start), d.first], "a record a run");
-                at += 1;
-            }
-        }
-        assert_eq!(at, args.len(), "no other records");
-        assert_eq!(steps, [Step::Multi { first: 0, count: at as u32 }]);
+        assert_same_vertices(&cut, &args, &quad_indices());
+        assert_eq!(steps, [Step::Multi { first: 0, count: args.len() as u32 }]);
         let skinned = [Draw { dirs: 0b1000, ..Draw::of(&level_of([1; 6], 0, 0), false, false, 0, 1) }];
         let mut steps = Vec::new();
         plan_steps(&skinned, |_| true, &mut Vec::new(), &mut steps);
