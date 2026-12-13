@@ -287,6 +287,51 @@ fn a_birth_behind_the_index_cursor_casts_at_the_swap_under_page_pressure() {
 }
 
 #[test]
+fn a_delayed_birth_in_an_occupied_tile_casts_at_the_swap() {
+    let mut f = Field::new(false, &[[0; 3]]);
+    let look = CoreLook { shadow_tile_texels: MAP / 2, ..look(2, 2) };
+    let anchors = [(3, 9, 3), (5, 17, 3), (19, 17, 3)];
+    let birth = (11, 9, 3);
+    wide(&mut f);
+    set_sun(&mut f.rig, [-0.5, 1., 0.]);
+    publish(&mut f, look, &anchors, 0);
+    warm(&mut f, look);
+
+    // Overhead, the final page spans x=16..24, touching both occupied tiles.
+    // The scan has passed the empty page between the two left plants in page order.
+    set_sun(&mut f.rig, [0., 1., 0.]);
+    let start = counted_frame(&mut f, look);
+    within_budget(&start, look);
+    assert!(start.rebuild.started && !start.rebuild.swapped && !start.back_indexed);
+    assert_eq!(f.core.shadow_cache.as_ref().unwrap().building_indexed_pages(), 2);
+
+    // The birth's page casts into x=12..24 in the shown map, keeping a draw
+    // busy for two frames. The replacement spends its page on the end of the
+    // scan and can paint the left tile before it learns of the new caster.
+    publish(&mut f, look, &[birth], anchors.len() as u32);
+    let queued = counted_frame(&mut f, look);
+    within_budget(&queued, look);
+    assert!(queued.back_indexed && !queued.rebuild.swapped);
+    assert_eq!((queued.front_owed, queued.back_edits), (1, 1));
+
+    // One delayed edit, then at most one frame per tile. Check the very first
+    // displayed depths, before any repaint carried over from the replacement.
+    for _ in 0..1 + tile_count(look) {
+        let c = counted_frame(&mut f, look);
+        within_budget(&c, look);
+        if c.rebuild.swapped {
+            let d = f.depths(true);
+            for pos in anchors.into_iter().chain([birth]) {
+                expect_caster(&d, pos, 0.);
+            }
+            f.rig.no_errors();
+            return;
+        }
+    }
+    panic!("the replacement stalled after a single birth");
+}
+
+#[test]
 fn panning_behind_the_cursor_finishes_first_paints_before_repeating_a_tile() {
     let mut f = Field::new(false, &[[0; 3]]);
     let look = CoreLook { shadow_tile_texels: MAP / 2, ..look(16, 2) };
