@@ -1039,26 +1039,53 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
     /// plane did.
     pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
-        self.feed_frame_after(carried, &mut None)
+        self.feed_frame_after(carried, &mut None, None).map(drop)
     }
 
-    pub(super) fn feed_frame_after(&mut self, carried: bool, uploads: &mut Option<wgpu::CommandBuffer>) -> Result<()> {
-        let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
+    fn feed_frame_after(
+        &mut self, carried: bool, uploads: &mut Option<wgpu::CommandBuffer>,
+        picture: Option<(&cubarium_gpu::wgpu_backend::render_core::CoreView, (u32, u32))>,
+    ) -> Result<Option<PlantScan>> {
+        let Some(feed) = self.feed_world.as_mut() else { return Ok(None) };
         let core = self.core.as_mut().map(|(c, _)| c);
         if carried || (feed.fine_next.is_none() && feed.fine_plants.is_none() && feed.withholds()) {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
-        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads)?;
-        // PRESENT-PACE: the frame is submitted: a revision forked in it, and this frame's steps,
-        // go to the revision thread (a split feed's). A skipped frame ran no steps, nor does it.
-        if !f.skipped {
-            feed.hand_revision(&self.gpu);
-        }
+        // Keep the GPU calls and the feed's own budget clock on this thread.
+        // The helper may fill the immutable list cache, never advance a handover.
+        let mut scan = None;
+        let f = if let Some((view, size)) = picture
+            && self.fine_config.enabled && self.fine_models.is_some()
+            && let Some(fp) = self.fine_plants.as_mut()
+            && let Some(pool) = self.pose_pool.as_deref().filter(|p| p.current_num_threads() > 1)
+            && core.as_ref().is_some_and(|c| c.culls_life(view))
+        {
+            let p = self.renderer.params();
+            let world = (p.width as f32, p.depth as f32, p.wrap_z);
+            let target = self.fine_config.target_px(size.1);
+            let per = self.fine_plant_per;
+            let species = &self.fine_plant_species;
+            let result = &mut scan;
+            pool.in_place_scope(|scope| {
+                feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, |rows| {
+                    if rows.len() < PARALLEL_PLANTS { return; }
+                    let rows = Arc::clone(rows);
+                    scope.spawn(move |_| {
+                        let list = fp.filter_feed(&rows, species);
+                        let proximity = plant_near::plant_proximity(view, size, target, per, world);
+                        let dist2 = plant_distance(view, world);
+                        *result = Some(PlantScan::new(list, &proximity, &dist2, pool));
+                    });
+                })
+            })?
+        } else {
+            feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, |_| {})?
+        };
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
             self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
         }
-        Ok(())
+        Ok(scan)
     }
 
     /// Resident compiled-pipeline reuse counters for this sink's device.
@@ -1552,6 +1579,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {
+        self.prepare_fine_with_scan(size, view, None)
+    }
+
+    fn prepare_fine_with_scan(
+        &mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView, scan: Option<PlantScan>,
+    ) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let animals_on = self.fine_config.enabled;
@@ -1840,15 +1873,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fp.observe(&list, now);
             tick(&mut laps.plant_step_ms);
             laps.plant_observe_ms = laps.plant_step_ms;
-            // FINE-PLANTS-2: only a stand near enough to show a level finer than the world's
-            // voxel is drawn fine (the rest stay coarse, with no model, slot or instance).
-            let p = self.renderer.params();
-            let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, (p.width as f32, p.depth as f32, p.wrap_z));
-            // PLANT-CAP: of those, the nearest that fit the plant layer's entries; the rest stay
-            // coarse (one drawn fine hands back, eased). NEAREST-COPY: a stand drawn fine takes
-            // one entry, its nearest copy's (its other copies are drawn by their coarse cells).
-            let dist2 = plant_distance(view, (p.width as f32, p.depth as f32, p.wrap_z));
-            let (selected, count) = plant_selection(&list, &near, &fp.fine_lookup(), &dist2, PLANT_FINE_ENTRIES, self.pose_pool.as_deref());
+            // Only the newly observed list knows which rows already draw fine.
+            // A scan belongs to this picture and to one exact filtered publication.
+            let early = scan.and_then(|s| s.finish(&list, &fp.fine_lookup(), PLANT_FINE_ENTRIES));
+            let (selected, count) = early.unwrap_or_else(|| {
+                let p = self.renderer.params();
+                let world = (p.width as f32, p.depth as f32, p.wrap_z);
+                let near = plant_near_rule(view, size, self.fine_config.target_px(size.1), self.fine_plant_per, world);
+                let dist2 = plant_distance(view, world);
+                plant_selection(&list, &near, &fp.fine_lookup(), &dist2, PLANT_FINE_ENTRIES, self.pose_pool.as_deref())
+            });
             laps.plant_admitted = count;
             tick(&mut laps.plant_budget_ms);
             fp.step_observed(now, &selected);
@@ -3082,11 +3116,56 @@ pub(crate) fn plant_distance(view: &cubarium_gpu::wgpu_backend::render_core::Cor
     }
 }
 
+const PARALLEL_PLANTS: usize = 4096;
+
 struct PlantRank {
     distance: f32,
     stand: u64,
-    copies: u32,
+    held_only: bool,
     row: usize,
+}
+
+/// Camera-dependent work for one picture, independent of plant history.
+/// Retain the exact list so a filter cache miss or replacement can't
+/// reinterpret a row index. The candidate vector becomes the ranked list.
+struct PlantScan {
+    list: Arc<Vec<PlantSlot>>,
+    ranked: Vec<PlantRank>,
+}
+
+impl PlantScan {
+    fn new(
+        list: Arc<Vec<PlantSlot>>,
+        proximity: &(impl Fn(&PlantSlot) -> plant_near::Proximity + Sync),
+        dist2: &(impl Fn(&PlantSlot) -> f32 + Sync),
+        pool: &rayon::ThreadPool,
+    ) -> Self {
+        use plant_near::Proximity;
+        let ranked = collect_plant_ranks(&list, Some(pool), |(row, s)| {
+            s.fine?;
+            let held_only = match proximity(s) {
+                Proximity::Far => return None,
+                Proximity::HeldOnly => true,
+                Proximity::Near => false,
+            };
+            Some(PlantRank { row, stand: s.stand, distance: dist2(s), held_only })
+        });
+        Self { list, ranked }
+    }
+
+    fn finish(mut self, list: &Arc<Vec<PlantSlot>>, held: &impl Fn(usize) -> bool, budget: u32) -> Option<(Vec<bool>, usize)> {
+        if !Arc::ptr_eq(list, &self.list) { return None; }
+        self.ranked.retain_mut(|r| {
+            let fine = held(r.row);
+            r.distance = plant_rank_distance(r.distance, fine);
+            fine || !r.held_only
+        });
+        Some(plant_flags(self.ranked, budget, list.len()))
+    }
+}
+
+fn plant_rank_distance(d2: f32, fine: bool) -> f32 {
+    if fine { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 }
 }
 
 fn rank_plant(
@@ -3094,13 +3173,10 @@ fn rank_plant(
     near: impl Fn(&PlantSlot, bool) -> bool,
     now: bool,
     dist2: impl Fn(&PlantSlot) -> f32,
-    copies: impl Fn(&PlantSlot) -> u32,
 ) -> Option<PlantRank> {
     s.fine?;
-    near(s, now).then(|| {
-        let d2 = dist2(s);
-        let distance = if now { d2 * PLANT_BUDGET_HOLD * PLANT_BUDGET_HOLD } else { d2 };
-        PlantRank { distance, stand: s.stand, copies: copies(s).max(1), row }
+    near(s, now).then(|| PlantRank {
+        row, stand: s.stand, distance: plant_rank_distance(dist2(s), now), held_only: false,
     })
 }
 
@@ -3114,8 +3190,8 @@ pub(crate) fn plant_fine_budget(
     copies: &dyn Fn(&PlantSlot) -> u32,
     budget: u32,
 ) -> rustc_hash::FxHashSet<u64> {
-    let mut ranked: Vec<_> = list.iter().enumerate().filter_map(|row| rank_plant(row, near, fine_now(row.1.stand), dist2, copies)).collect();
-    keep_nearest(&mut ranked, budget);
+    let mut ranked: Vec<_> = list.iter().enumerate().filter_map(|row| rank_plant(row, near, fine_now(row.1.stand), dist2)).collect();
+    keep_nearest(&mut ranked, budget, |row| copies(&list[row]).max(1));
     ranked.into_iter().map(|r| r.stand).collect()
 }
 
@@ -3129,15 +3205,25 @@ pub(crate) fn plant_selection(
     budget: u32,
     pool: Option<&rayon::ThreadPool>,
 ) -> (Vec<bool>, usize) {
-    let rank = |(row, s)| rank_plant((row, s), near, fine_now(row), dist2, |_| 1);
-    let mut ranked = if let Some(pool) = pool.filter(|_| list.len() >= 4096) {
+    let ranked = collect_plant_ranks(list, pool, |(row, s)| rank_plant((row, s), near, fine_now(row), dist2));
+    plant_flags(ranked, budget, list.len())
+}
+
+fn collect_plant_ranks(
+    list: &[PlantSlot], pool: Option<&rayon::ThreadPool>,
+    rank: impl Fn((usize, &PlantSlot)) -> Option<PlantRank> + Send + Sync,
+) -> Vec<PlantRank> {
+    if let Some(pool) = pool.filter(|_| list.len() >= PARALLEL_PLANTS) {
         use rayon::prelude::*;
         pool.install(|| list.par_iter().enumerate().with_min_len(1024).filter_map(rank).collect())
     } else {
         list.iter().enumerate().filter_map(rank).collect()
-    };
-    keep_nearest(&mut ranked, budget);
-    let mut selected = vec![false; list.len()];
+    }
+}
+
+fn plant_flags(mut ranked: Vec<PlantRank>, budget: u32, len: usize) -> (Vec<bool>, usize) {
+    keep_nearest(&mut ranked, budget, |_| 1);
+    let mut selected = vec![false; len];
     for r in &ranked {
         selected[r.row] = true;
     }
@@ -3146,25 +3232,25 @@ pub(crate) fn plant_selection(
 
 /// The nearest stands that fit the budget. An existing fine stand ranks at
 /// PLANT_BUDGET_HOLD of its distance to keep the edge stable.
-fn keep_nearest(ranked: &mut Vec<PlantRank>, budget: u32) {
+fn keep_nearest(ranked: &mut Vec<PlantRank>, budget: u32, copies: impl Fn(usize) -> u32) {
     let order = |a: &PlantRank, b: &PlantRank| a.distance.total_cmp(&b.distance).then(a.stand.cmp(&b.stand));
-    // One copy per stand in the presenter. Membership alone matters, so partition
-    // at the cutoff only if the near stands overflow. Unequal costs need rank order.
-    if ranked.iter().all(|r| r.copies == 1) {
-        let keep = budget as usize;
-        if ranked.len() > keep {
-            ranked.select_nth_unstable_by(keep, order);
-            ranked.truncate(keep);
-        }
-    } else {
+    // Unequal costs need rank order.
+    if ranked.iter().any(|r| copies(r.row) != 1) {
         ranked.sort_unstable_by(order);
         let mut left = budget;
         let n = ranked.iter().take_while(|r| {
-            let Some(rem) = left.checked_sub(r.copies) else { return false };
+            let Some(rem) = left.checked_sub(copies(r.row)) else { return false };
             left = rem;
             true
         }).count();
         ranked.truncate(n);
+        return;
+    }
+    // One entry per stand in the presenter. Partition only on overflow.
+    let keep = budget as usize;
+    if ranked.len() > keep {
+        ranked.select_nth_unstable_by(keep, order);
+        ranked.truncate(keep);
     }
 }
 

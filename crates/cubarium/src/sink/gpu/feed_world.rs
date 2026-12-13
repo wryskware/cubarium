@@ -122,8 +122,6 @@ pub(super) struct FeedFrame {
     pub loaded: bool,
     /// A whole sky bake landed this frame.
     pub sky_swapped: bool,
-    /// The frame was skipped: the feed's upload ring had no slot free.
-    pub skipped: bool,
 }
 
 /// Holding the immutable inputs keeps their addresses unique. With the same frame
@@ -692,7 +690,12 @@ impl FeedWorld {
     /// **One frame of the GPU world**, submitted at once (module header). `carried`: this
     /// frame's upload carried the renderer's waiting pack (the flip). `core`: the free camera's
     /// render core, when there is one. `now`: the frame clock, seconds.
-    pub(super) fn frame(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>, carried: bool, now: f64, uploads: &mut Option<wgpu::CommandBuffer>) -> Result<FeedFrame> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn frame(
+        &mut self, gpu: &Arc<Gpu>, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>,
+        carried: bool, now: f64, uploads: &mut Option<wgpu::CommandBuffer>,
+        plants_ready: impl FnOnce(&Arc<Vec<super::PlantSlot>>),
+    ) -> Result<FeedFrame> {
         let mut out = FeedFrame::default();
         // APP-STALL: this frame's CPU time, metered (`feed_cpu`) under CUBARIUM_FRAME_LOG.
         let metered = cpu_meter_on();
@@ -732,7 +735,6 @@ impl FeedWorld {
         }
         let Some(slot) = ring.available() else {
             self.ring = Some(ring);
-            out.skipped = true;
             return Ok(out);
         };
         let planes = renderer.feed_planes();
@@ -809,6 +811,11 @@ impl FeedWorld {
                 // landing mid-load would otherwise never reach its pages).
                 self.occupancy.carry(&self.life);
                 return Ok(());
+            }
+            // Only now do we know which revision's slots the picture will see.
+            // While the rest of the feed records, a helper may test those roots.
+            if !self.withholds() && let Some(rows) = &self.fine_plants {
+                plants_ready(rows);
             }
             // Publish the front revision’s canopy and cell bytes before its light pages.
             if planes.life && lit {
@@ -961,6 +968,9 @@ impl FeedWorld {
         recorded?;
         away_failed?;
         self.applied += out.applied as u64;
+        // Give the revision thread its steps immediately after a successful
+        // submission, before joining any visibility work. Skips returned above.
+        self.hand_revision(gpu);
         Ok(out)
     }
 
