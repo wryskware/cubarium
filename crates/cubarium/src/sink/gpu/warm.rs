@@ -943,7 +943,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
 // --- the hardware sun's pipelines (RTX-APP) ------------------------------------------------
 
 #[cfg(feature = "rtx")]
-use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{RtxMode, RtxPipelines}};
+use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{MeshSun, RtxMode, RtxPipelines}};
 
 /// The four-sample traced variant, also used by the historical warm-up fixtures.
 #[cfg(feature = "rtx")]
@@ -977,11 +977,27 @@ type RtxKey = (u64, MeshPipelines, RtxMode);
 struct RtxStore {
     ready: Vec<RtxPipelines>,
     building: Vec<RtxKey>,
+    /// Which sampling mode is compiling the receivers shared by both.
+    receivers: Vec<RtxKey>,
     failed: Vec<RtxKey>,
 }
 
 #[cfg(feature = "rtx")]
-static RTX: Mutex<RtxStore> = Mutex::new(RtxStore { ready: Vec::new(), building: Vec::new(), failed: Vec::new() });
+static RTX: Mutex<RtxStore> = Mutex::new(RtxStore {
+    ready: Vec::new(), building: Vec::new(), receivers: Vec::new(), failed: Vec::new(),
+});
+
+#[cfg(feature = "rtx")]
+static RECEIVERS_DONE: Condvar = Condvar::new();
+
+#[cfg(feature = "rtx")]
+impl RtxStore {
+    fn finish(&mut self, id: u64, mesh: &MeshPipelines, mode: RtxMode) {
+        self.building.retain(|k| !same_key(k, id, mesh, mode));
+        self.receivers.retain(|k| !same_key(k, id, mesh, mode));
+        RECEIVERS_DONE.notify_all();
+    }
+}
 
 #[cfg(feature = "rtx")]
 fn same_key(k: &RtxKey, gpu: u64, mesh: &MeshPipelines, mode: RtxMode) -> bool {
@@ -1059,7 +1075,7 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines, mode: RtxMode) {
         fn drop(&mut self) {
             if let Some((id, mesh, mode)) = self.0.take() {
                 let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-                store.building.retain(|k| !same_key(k, id, mesh, mode));
+                store.finish(id, mesh, mode);
                 store.failed.push((id, mesh.clone(), mode));
             }
         }
@@ -1071,11 +1087,31 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines, mode: RtxMode) {
     let made = match &base {
         Some(b) => b.with_modes(gpu, &[mode]),
         None => RtxPipelines::build_for(gpu, mesh, &[mode]),
-    };
+    }.and_then(|mut p| {
+        if mode.sun == MeshSun::HardwarePlantMarch {
+            // A fallback can race the other sample count. Only the warm workers
+            // wait here, after the independent mesh and water compiles. Reuse
+            // the winner's receivers or take over if it failed or unwound.
+            let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+            let mut store = RECEIVERS_DONE.wait_while(store, |s| {
+                s.receivers.iter().any(|(id, m, _)| *id == gpu.id() && m.same(mesh))
+            }).unwrap_or_else(|e| e.into_inner());
+            if let Some(ready) = store.ready.iter().find(|q| q.fits(gpu, mesh)) {
+                p.absorb(ready);
+            }
+            store.receivers.push((gpu.id(), mesh.clone(), mode));
+            drop(store);
+            if STOPPING.load(Ordering::SeqCst) {
+                anyhow::bail!("shutting down before the hardware sun receivers compiled");
+            }
+            p.warm_plant_march_receivers(gpu)?;
+        }
+        Ok(p)
+    });
     let ms = at.elapsed().as_secs_f64() * 1e3;
     unwound.0 = None;
     let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-    store.building.retain(|k| !same_key(k, gpu.id(), mesh, mode));
+    store.finish(gpu.id(), mesh, mode);
     match made {
         Ok(p) => {
             eprintln!("cubarium free camera: the hardware sun's pipelines ({mode:?}) compiled in {ms:.0} ms");

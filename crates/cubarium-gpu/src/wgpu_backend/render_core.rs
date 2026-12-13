@@ -4053,7 +4053,17 @@ impl RenderCore {
             {
                 let cache = if mode.hybrid { &mut self.raster_receivers } else { &mut self.fine_hw_sun };
                 if cache.as_ref().is_none_or(|p| !p.fits(renderer, mode)) {
-                    *cache = Some(life::fine_hw_sun::FineHwSun::compile_receivers(gpu, renderer, &self.life, mode)?);
+                    // The app hands in the receivers with the mesh passes. They survive
+                    // rebind in that set. Tools and other sun variants build on demand.
+                    let warm = self.hw.pipes.as_ref().and_then(|p| p.plant_march_receivers());
+                    *cache = Some(if let Some(p) = warm.filter(|p| p.fits(renderer, mode)) {
+                        p.clone()
+                    } else {
+                        let params = renderer.params();
+                        life::fine_hw_sun::FineHwSun::compile_receivers(
+                            gpu, renderer.world_layout(), CorePipelines::spec_of(&params), params.wrap_z, mode,
+                        )?
+                    });
                 }
                 cache.as_ref().map(|pipes| life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch })
             } else { None };

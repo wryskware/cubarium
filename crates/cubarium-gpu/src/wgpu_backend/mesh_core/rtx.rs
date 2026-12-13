@@ -34,6 +34,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 
 use super::super::Gpu;
+use super::super::render_core::life::fine_hw_sun::FineHwSun;
 use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
 use super::mesher;
@@ -358,6 +359,8 @@ pub struct RtxPipelines {
     /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] (timing only),
     /// compiled with that sun's mesh passes.
     plants_terrain: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    /// Fine, figure and live receivers use the same sample count for both mesh modes.
+    plant_march_receivers: Option<FineHwSun>,
     /// WARM-KEY-FIX: which contents these are, renewed whenever a pass is added (a copy keeps
     /// it): what draws with a set ([`ShadeOverride::set`]) knows when to take it again.
     serial: u64,
@@ -427,10 +430,28 @@ impl RtxPipelines {
             water: [None, None],
             plants: None,
             plants_terrain: None,
+            plant_march_receivers: None,
             serial: next_set(),
         };
         out.add(gpu, modes, true)?;
         Ok(out)
+    }
+
+    /// Compile the app's traced sun for fine models, animals and live rigs before
+    /// handing this set to a frame. Tools may leave the receivers to first use.
+    pub fn warm_plant_march_receivers(&mut self, gpu: &Gpu) -> Result<()> {
+        ensure!(self.device == gpu.id(), "the hardware sun pipelines were built on another device");
+        if self.plant_march_receivers.is_none() {
+            let mesh = &self.mesh;
+            let receivers = FineHwSun::compile_plant_march(gpu, &mesh.world_layout, mesh.spec, mesh.wrap_z)?;
+            self.plant_march_receivers = Some(receivers);
+            self.serial = next_set();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plant_march_receivers(&self) -> Option<&FineHwSun> {
+        self.plant_march_receivers.as_ref()
     }
 
     /// **These and `modes` too** (WARM-KEY, compiled on demand off the frame path): a copy with
@@ -472,6 +493,10 @@ impl RtxPipelines {
             self.plants_terrain = other.plants_terrain.clone();
             took = true;
         }
+        if self.plant_march_receivers.is_none() && other.plant_march_receivers.is_some() {
+            self.plant_march_receivers = other.plant_march_receivers.clone();
+            took = true;
+        }
         if took {
             self.serial = next_set();
         }
@@ -501,7 +526,7 @@ impl RtxPipelines {
     }
 
     /// Ray-query pipelines compiled into these (the shades' and the water's, each created in a
-    /// validation scope of its own: one compile thread each; the plants' not counted).
+    /// validation scope of its own: one compile thread each; plants and receivers excluded).
     pub fn compiles(&self) -> usize {
         pipelines_for(self.shades.len(), self.water.iter().flatten().count())
     }
