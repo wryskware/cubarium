@@ -76,6 +76,37 @@ fn depth(word: u32) -> f32 {
     f32::from_bits(word & !127)
 }
 
+/// At noon, looking straight down, each non-emitting top texel asks for sun once.
+/// A coarse cell above part of the crown tests that counting preserves IDs and depth.
+#[test]
+fn counted_grown_plants_keep_the_layer_and_count_sun_in_jobs_and_direct_shade() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([20, 4, 10]), 0.0), stand(wood([21, 9, 10]), 0.0)]);
+    let scene = FineScene {
+        models: vec![tree(true)],
+        instances: vec![grown([20.0, 4.0, 10.0], 0)],
+        level: Some(0),
+        ..Default::default()
+    };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    let view = CoreCamera::orthographic([20.5, 6.5, 10.5], 0.0, 90.0, 8.0).view(PIC);
+    for split in [true, false] {
+        audit.core.set_split_plants(split);
+        let plain = audit.frame(&view);
+        assert!(plain.picked(0) && plain.picked(1));
+        assert!(plain.samples.chunks_exact(8).any(|s| s[0] & 7 >= 6), "fine face in view");
+        audit.core.set_counting(&audit.rig.gpu, true);
+        let counted = audit.frame(&view);
+        let n = audit.core.work_counts(&audit.rig.gpu).unwrap();
+        audit.core.set_counting(&audit.rig.gpu, false);
+        audit.compare("counted grown plant", &plain, &counted);
+        assert!(n.plant_texels > 0);
+        assert_eq!(n.plant_suns, n.plant_texels);
+        assert_eq!(n.plant_job_suns, if split { n.plant_suns } else { 0 });
+    }
+    audit.finish();
+}
+
 #[test]
 fn a_grown_plant_from_merged_quads_draws_the_same_samples_as_its_faces_alone() {
     let Some(mut audit) = Audit::new() else { return };
