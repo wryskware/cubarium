@@ -73,7 +73,7 @@ mod cells {
     }
 
     /// `quads` cover exactly the reference's unit faces, each once, each with its sign.
-    fn same_faces(g: &CloudGrid, quads: &[Quad], what: &str) {
+    pub(super) fn same_faces(g: &CloudGrid, quads: &[Quad], what: &str) {
         let want = reference(g);
         let mut got: HashMap<Unit, i8> = HashMap::new();
         for (u, s) in units(quads) {
@@ -574,6 +574,72 @@ mod frames {
         }
         let (a, b) = (found[0], found[1]);
         assert!((a.0 - b.0).hypot(a.1 - b.1) <= 2.0, "smooth and cells put the cloud in different places: {found:?}");
+        rig.no_errors();
+    }
+
+    /// Clouds over a downward-looking eye still shade the floor. Change the cover,
+    /// then move the sun while hidden, so only turning the camera can trigger the reveal.
+    #[test]
+    fn offscreen_weather_updates_shade_then_reveals_current_clouds() {
+        let Some(mut rig) = torus_rig() else { return };
+        rig.load(&scene(Some(3)));
+        let mut core = sky_core(&rig);
+        let clouds = Clouds {
+            look: CloudLook::Blocky, view: CloudView::Solid, far: false,
+            base: 8.0, thickness: 24.0, size: 32.0, cell: 4.0, opacity: 0.6,
+            shadow_from: ShadowFrom::Cells, shadow: 0.8, ..Clouds::SKY
+        };
+        // Flat horizon. Eye at y=20 below the layer at y=24, all rays point down.
+        let floor = CoreCamera::perspective([32.0, GROUND, 32.0], 0.0, 90.0, 75.0, 18.0);
+        let sky = CoreCamera { pitch_deg: -30.0, ..CoreCamera::perspective([32.0, 12.0, 32.0], 0.0, 10.0, 45.0, 10.0) };
+        let high = Look { sun: [0.0, 1.0, 0.0], ..noon(&rig.r.params(), 0.6) };
+        let el = 16f32.to_radians();
+        let low = Look { sun: [0.0, el.sin(), el.cos()], ..high };
+
+        // The same cloudy sky drawn directly under the final sun, without a hidden interval.
+        let direct = shot(&mut rig, &mut core, &sky, low, clouds);
+        let expected = core.cloud_cells().0.grid().unwrap().clone();
+        shot(&mut rig, &mut core, &sky, Look { cloud_cover: 0.25, ..high }, clouds);
+        let (cells, before) = core.cloud_cells();
+        let sparse = cells.grid().unwrap().clone();
+        assert!(before.drawn_faces > 0 && sparse.filled() < expected.filled(), "start with fewer clouds");
+
+        let shaded = shot(&mut rig, &mut core, &floor, high, clouds);
+        let (cells, hidden) = core.cloud_cells();
+        let grid = cells.grid().unwrap();
+        assert_eq!(grid.columns(), expected.columns(), "new columns while hidden");
+        assert_eq!((hidden.draws, hidden.drawn_faces), (0, 0));
+        assert_eq!((hidden.walks, hidden.meshes), (before.walks, before.meshes), "{hidden:?}");
+        assert!(hidden.upload_bytes <= std::mem::size_of_val(grid.columns()) as u64, "only columns: {hidden:?}");
+
+        // With a vertical sun, pixels well inside newly covered columns should darken.
+        let lit = shot(&mut rig, &mut core, &floor, high, Clouds { shadow: 0.0, ..clouds });
+        let mut covered = 0;
+        let mut darker = 0;
+        for (i, x, z) in ground(&floor) {
+            if matches!(column(&sparse, x, z, 0.5), Some((.., 0)))
+                && matches!(column(&expected, x, z, 0.5), Some((.., n)) if n > 0)
+            {
+                covered += 1;
+                if luma(&shaded[4 * i..4 * i + 4]) + 1.0 < luma(&lit[4 * i..4 * i + 4]) {
+                    darker += 1;
+                }
+            }
+        }
+        assert!(darker * 2 > covered, "new shadows darkened {darker} of {covered} newly covered pixels");
+
+        shot(&mut rig, &mut core, &floor, low, clouds);
+        let (_, moved) = core.cloud_cells();
+        assert_eq!((moved.walks, moved.meshes), (before.walks, before.meshes), "{moved:?}");
+        assert_eq!((moved.draws, moved.upload_bytes), (0, 0), "sun moved out of view");
+
+        let revealed = shot(&mut rig, &mut core, &sky, low, clouds);
+        let (cells, shown) = core.cloud_cells();
+        assert!(shown.drawn_faces > 0 && shown.upload_bytes > 0, "first frame back: {shown:?}");
+        super::cells::same_faces(&expected, cells.quads(), "first frame back");
+        // As for drift, allow a level of rounding and a few pixels along face boundaries.
+        let changed = differ(&direct, &revealed);
+        assert!(changed * 200 <= direct.len() / 4, "{changed} pixels differ from the directly lit sky");
         rig.no_errors();
     }
 
