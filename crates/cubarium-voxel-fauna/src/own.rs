@@ -658,6 +658,11 @@ pub(crate) trait Rules: Layer {
     fn ambush_memo(&self, id: u64) -> Option<&crate::hunt::AmbushMemo>;
     /// Write it (`None`: drop it); on a decision only its own body's.
     fn set_ambush_memo(&mut self, id: u64, memo: Option<crate::hunt::AmbushMemo>);
+    /// Hunter `id`'s memory of its route searches from where it stands (PATROL-SPREAD,
+    /// `side.route_memo`): its own side entry; on a decision only its own body's.
+    fn route_memo(&self, id: u64) -> Option<&crate::hunt::RouteMemo>;
+    /// Write it (`None`: drop it); on a decision only its own body's.
+    fn set_route_memo(&mut self, id: u64, memo: Option<crate::hunt::RouteMemo>);
 }
 
 impl Rules for Cx<'_> {
@@ -705,6 +710,19 @@ impl Rules for Cx<'_> {
             }
             None => {
                 self.side.ambush_memo.remove(&id);
+            }
+        }
+    }
+    fn route_memo(&self, id: u64) -> Option<&crate::hunt::RouteMemo> {
+        self.side.route_memo.get(&id)
+    }
+    fn set_route_memo(&mut self, id: u64, memo: Option<crate::hunt::RouteMemo>) {
+        match memo {
+            Some(m) => {
+                self.side.route_memo.insert(id, m);
+            }
+            None => {
+                self.side.route_memo.remove(&id);
             }
         }
     }
@@ -803,6 +821,18 @@ impl Rules for Own<'_> {
         match memo {
             Some(m) => side!(self, ambush_memo).insert(m),
             None => side!(self, ambush_memo).delete(),
+        }
+    }
+    /// PATROL-SPREAD: the body's own side entry, read as it now stands.
+    fn route_memo(&self, id: u64) -> Option<&crate::hunt::RouteMemo> {
+        assert_eq!(id, self.id, "a decision reads only its own route memory");
+        side_get!(self, route_memo)
+    }
+    fn set_route_memo(&mut self, id: u64, memo: Option<crate::hunt::RouteMemo>) {
+        assert_eq!(id, self.id, "a decision writes only its own route memory");
+        match memo {
+            Some(m) => side!(self, route_memo).insert(m),
+            None => side!(self, route_memo).delete(),
         }
     }
 }
