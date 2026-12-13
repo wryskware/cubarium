@@ -174,37 +174,83 @@ impl Fill {
     /// How much cloud stands over frame point `q` (x, z), 0..1: the share of the slab its
     /// cloud fills. About `cover` of the columns carry some.
     pub fn field(&self, q: [f32; 2]) -> f32 {
+        self.weather().map_or(0.0, |weather| weather.field(self.noise(q)))
+    }
+
+    /// The cover quantile and the storm are the same for every column. Use the actual
+    /// weather here, as before: quantisation only decides *when* to refill.
+    fn weather(&self) -> Option<Weather> {
         let cover = self.cover.clamp(0.0, 1.0);
         if cover <= 0.0 {
-            return 0.0;
+            return None;
         }
         let storm = self.storm.clamp(0.0, 1.0);
-        let n = self.noise(q);
         let p = (1.0 - cover).clamp(0.002, 0.998);
         let z = 4.91 * (p.powf(0.14) - (1.0 - p).powf(0.14));
-        let thr = 0.51 + 0.122 * z - 0.03 - 0.1 * storm;
-        let mut t = smoothstep(thr, thr + 0.18, n) * smoothstep(0.0, 0.1, cover);
-        // The cover's relief (high cover's gaps and thin stretches). A storm no longer deepens
-        // it: that lowered the field, so a storm thinned high cover (CLOUD-VOXELS-TESTS'
-        // finding); a storm only adds cloud (the lower threshold above, the lumps under the
-        // floor in `span`).
-        let relief = smoothstep(0.5, 1.0, cover) * 0.6;
-        t *= mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), relief);
-        t
+        Some(Weather {
+            threshold: 0.51 + 0.122 * z - 0.03 - 0.1 * storm,
+            strength: smoothstep(0.0, 0.1, cover),
+            relief: smoothstep(0.5, 1.0, cover) * 0.6,
+            storm,
+        })
+    }
+}
+
+struct Weather {
+    threshold: f32,
+    strength: f32,
+    relief: f32,
+    storm: f32,
+}
+
+impl Weather {
+    fn field(&self, n: f32) -> f32 {
+        let t = smoothstep(self.threshold, self.threshold + 0.18, n) * self.strength;
+        // High cover's gaps and thin stretches. A storm must only add cloud, so it lowers
+        // the threshold and hangs lumps under the floor without deepening the relief.
+        t * mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), self.relief)
     }
 
     /// A column's cloud floor and roof (world y) for field `f`, over a slab from `floor`
     /// `h` thick: a nearly flat floor and a domed roof, meeting at a fifth of the slab as the
     /// field thins; a storm's floor hangs in lumps below it (down to the slab's floor), so a
     /// storm only adds cloud cells (it lifted the floor, which thinned high cover).
-    fn span(&self, q: [f32; 2], f: f32, floor: f32, h: f32) -> (f32, f32) {
+    fn span(&self, bump: f32, f: f32, floor: f32, h: f32) -> (f32, f32) {
         let mut lo = floor + h * 0.2 * (1.0 - f);
-        let storm = self.storm.clamp(0.0, 1.0);
-        if storm > 0.0 {
-            let bump = vnoise(q, 3.0 / self.size.max(1.0), 5, SALT + 2, self.map, self.wrap_z);
-            lo = (lo - h * 0.3 * storm * smoothstep(0.35, 0.75, bump) * f).max(floor);
+        if self.storm > 0.0 {
+            lo = (lo - h * 0.3 * self.storm * bump * f).max(floor);
         }
         (lo, floor + h * (0.2 + 0.8 * f))
+    }
+}
+
+/// The noise and storm-floor bump at each column centre in the drifting frame.
+/// Neither depends on the weather or the choice of blocky clouds versus decks.
+#[derive(Debug)]
+struct CloudField {
+    frame: Frame,
+    map: [u32; 3],
+    wrap_z: bool,
+    size_bits: u32,
+    samples: Vec<[f32; 2]>,
+}
+
+impl CloudField {
+    fn matches(&self, fill: &Fill, frame: Frame) -> bool {
+        self.frame == frame && self.map == fill.map && self.wrap_z == fill.wrap_z && self.size_bits == fill.size.to_bits()
+    }
+
+    fn new(fill: &Fill, frame: Frame) -> Self {
+        let [nx, _, nz] = frame.n;
+        let mut samples = Vec::with_capacity((nx * nz) as usize);
+        for j in 0..nz {
+            for i in 0..nx {
+                let q = [(i as f32 + 0.5) * frame.cs[0], (j as f32 + 0.5) * frame.cs[2]];
+                let bump = vnoise(q, 3.0 / fill.size.max(1.0), 5, SALT + 2, fill.map, fill.wrap_z);
+                samples.push([fill.noise(q), smoothstep(0.35, 0.75, bump)]);
+            }
+        }
+        Self { frame, map: fill.map, wrap_z: fill.wrap_z, size_bits: fill.size.to_bits(), samples }
     }
 }
 
@@ -213,40 +259,47 @@ impl CloudGrid {
     /// cloud is (`decks`: two layers, at three and eight tenths of the slab; the upper only
     /// where the field passes a half).
     pub fn fill(fill: &Fill) -> CloudGrid {
+        Self::fill_cached(fill, &mut None)
+    }
+
+    fn fill_cached(fill: &Fill, cache: &mut Option<CloudField>) -> CloudGrid {
         let frame = Frame::of(fill.map, fill.base, fill.thickness, fill.cell);
-        let [nx, layers, nz] = frame.n;
+        if cache.as_ref().is_some_and(|field| !field.matches(fill, frame)) {
+            *cache = None;
+        }
+        let mut grid = Self::empty(frame, fill.wrap_z);
+        let Some(weather) = fill.weather() else {
+            return grid;
+        };
+        let field = cache.get_or_insert_with(|| CloudField::new(fill, frame));
+        let layers = frame.n[1];
+        let stride = grid.columns.len();
         let h = frame.top() - frame.floor;
-        let mut cells = vec![0u8; (nx * layers * nz) as usize];
-        let mut columns = vec![[0.0f32; 2]; (nx * nz) as usize];
         let row = |share: f32| ((share * layers as f32).floor() as u32).min(layers - 1);
         let decks = [row(0.3), row(0.8)];
-        for j in 0..nz {
-            for i in 0..nx {
-                let q = [(i as f32 + 0.5) * frame.cs[0], (j as f32 + 0.5) * frame.cs[2]];
-                let f = fill.field(q);
-                let col = (j * nx + i) as usize;
-                columns[col][0] = f;
-                if f <= 0.002 {
-                    continue;
-                }
-                let density = ((f * 255.0).round() as u8).max(1);
-                let (lo, hi) = fill.span(q, f, frame.floor, h);
-                let mut filled = 0.0;
-                for k in 0..layers {
-                    let y = frame.floor + (k as f32 + 0.5) * frame.cs[1];
-                    let on = match fill.look {
-                        CloudLook::Decks => (k == decks[0] && f > 0.04) || (k == decks[1] && f > 0.5),
-                        _ => y >= lo && y <= hi,
-                    };
-                    if on {
-                        cells[((k * nz + j) * nx + i) as usize] = density;
-                        filled += 1.0;
-                    }
-                }
-                columns[col][1] = filled;
+        for (col, &[noise, bump]) in field.samples.iter().enumerate() {
+            let f = weather.field(noise);
+            grid.columns[col][0] = f;
+            if f <= 0.002 {
+                continue;
             }
+            let density = ((f * 255.0).round() as u8).max(1);
+            let (lo, hi) = weather.span(bump, f, frame.floor, h);
+            let mut filled = 0.0;
+            for k in 0..layers {
+                let y = frame.floor + (k as f32 + 0.5) * frame.cs[1];
+                let on = match fill.look {
+                    CloudLook::Decks => (k == decks[0] && f > 0.04) || (k == decks[1] && f > 0.5),
+                    _ => y >= lo && y <= hi,
+                };
+                if on {
+                    grid.cells[k as usize * stride + col] = density;
+                    filled += 1.0;
+                }
+            }
+            grid.columns[col][1] = filled;
         }
-        CloudGrid { frame, wrap_z: fill.wrap_z, cells, columns }
+        grid
     }
 
     /// An empty grid in `frame` (for a sim or a test to fill with [`Self::set`]).
@@ -631,6 +684,7 @@ impl SunStep {
 pub struct CloudCells {
     key: Option<Key>,
     grid: Option<CloudGrid>,
+    field: Option<CloudField>,
     /// The sun's steps the depths were taken at (from, to), and the depths.
     steps: Option<(SunStep, SunStep)>,
     depth_from: Vec<u8>,
@@ -660,7 +714,7 @@ impl CloudCells {
         let mut columns_only = false;
         if self.key != Some(key) {
             self.key = Some(key);
-            let grid = CloudGrid::fill(fill);
+            let grid = CloudGrid::fill_cached(fill, &mut self.field);
             self.fills += 1;
             let same = self.grid.as_ref().is_some_and(|g| g.same_cells(&grid));
             self.grid = Some(grid);
