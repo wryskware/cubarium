@@ -50,7 +50,7 @@ fn counted_frame(f: &mut Field, look: CoreLook) -> Counts {
     let gpu = &f.rig.gpu;
     let renderer = &f.rig.r;
     let dims = (W, H, D);
-    let requested = raster_sun::Frame::new(look.sun, dims, false, renderer.world_sun()).unwrap();
+    let requested = raster_sun::Frame::new(look.sun, dims, core.wrap_z(), renderer.world_sun()).unwrap();
     let pipes = &core.map_pipelines.get().unwrap().as_ref().unwrap().tiles;
     let (_, world) = renderer.world_inputs().unwrap();
     let mut enc = gpu.encoder("counted shadow frame");
@@ -284,6 +284,96 @@ fn a_birth_behind_the_index_cursor_casts_at_the_swap_under_page_pressure() {
     assert!(settled.bytes == f.rebuild_depths(look).bytes, "the inherited page was lost");
     f.rig.no_errors();
     expect_caster(&at_swap, birth, -0.5);
+}
+
+#[test]
+fn a_delayed_birth_in_an_occupied_tile_casts_at_the_swap() {
+    let mut f = Field::new(false, &[[0; 3]]);
+    let look = CoreLook { shadow_tile_texels: MAP / 2, ..look(2, 2) };
+    let anchors = [(3, 9, 3), (5, 17, 3), (19, 17, 3)];
+    let birth = (11, 9, 3);
+    wide(&mut f);
+    set_sun(&mut f.rig, [-0.5, 1., 0.]);
+    publish(&mut f, look, &anchors, 0);
+    warm(&mut f, look);
+
+    // Overhead, the final page spans x=16..24, touching both occupied tiles.
+    // The scan has passed the empty page between the two left plants in page order.
+    set_sun(&mut f.rig, [0., 1., 0.]);
+    let start = counted_frame(&mut f, look);
+    within_budget(&start, look);
+    assert!(start.rebuild.started && !start.rebuild.swapped && !start.back_indexed);
+    assert_eq!(f.core.shadow_cache.as_ref().unwrap().building_indexed_pages(), 2);
+
+    // The birth's page casts into x=12..24 in the shown map, keeping a draw
+    // busy for two frames. The replacement spends its page on the end of the
+    // scan and can paint the left tile before it learns of the new caster.
+    publish(&mut f, look, &[birth], anchors.len() as u32);
+    let queued = counted_frame(&mut f, look);
+    within_budget(&queued, look);
+    assert!(queued.back_indexed && !queued.rebuild.swapped);
+    assert_eq!((queued.front_owed, queued.back_edits), (1, 1));
+
+    // One delayed edit, then at most one frame per tile. Check the very first
+    // displayed depths, before any repaint carried over from the replacement.
+    for _ in 0..1 + tile_count(look) {
+        let c = counted_frame(&mut f, look);
+        within_budget(&c, look);
+        if c.rebuild.swapped {
+            let d = f.depths(true);
+            for pos in anchors.into_iter().chain([birth]) {
+                expect_caster(&d, pos, 0.);
+            }
+            f.rig.no_errors();
+            return;
+        }
+    }
+    panic!("the replacement stalled after a single birth");
+}
+
+#[test]
+fn complete_rows_paint_while_later_pages_still_cast_across_both_seams() {
+    let mut f = Field::new(true, &[[0; 3]]);
+    let look = look(1, 4);
+    let anchors = [
+        (1, 3, 1), (39, 9, 6),
+        (11, 9, 19), (19, 9, 19), (27, 9, 19), (39, 9, 23),
+    ];
+    wide(&mut f);
+    set_sun(&mut f.rig, [0., 1., 0.]);
+    publish(&mut f, look, &anchors, 0);
+    warm(&mut f, look);
+
+    // After the first two pages all remaining pages start at z=16. Even
+    // the highest point shifts by only 24/8 = 3, so z=6..9 is complete.
+    // The last plant wraps into the first plant's tile across both seams.
+    set_sun(&mut f.rig, [-0.25, 1., -0.125]);
+    let mut pages = 0;
+    let mut early_draw = false;
+    let bound = anchors.len() + tile_count(look).div_ceil(look.shadow_tiles_per_frame as usize);
+    for _ in 0..bound {
+        let c = counted_frame(&mut f, look);
+        within_budget(&c, look);
+        pages += c.indexed;
+        if !c.rebuild.swapped {
+            assert_eq!(c.shown_slopes, [0., 0.], "partial projection shown");
+            // No edits or camera movement. Only the replacement has work.
+            early_draw |= pages < anchors.len() && !c.back_indexed && c.tiles > 0 && c.blocks > 0;
+            continue;
+        }
+        assert_eq!(pages, anchors.len(), "swapped before every page was indexed");
+        let d = f.depths(true);
+        for (x, y, z) in anchors {
+            let height = (y + 1) as f32;
+            d.expect(x as f32 + 0.5 + height / 4., z as f32 + 0.5 + height / 8., height);
+        }
+        assert!(!f.core.shadow_work_pending(), "static scene still owes work");
+        assert!(d.bytes == f.rebuild_depths(look).bytes, "partial scan missed a caster");
+        f.rig.no_errors();
+        assert!(early_draw, "the replacement waited for all pages before drawing any casters");
+        return;
+    }
+    panic!("the replacement never landed after {pages} pages");
 }
 
 #[test]
