@@ -161,14 +161,6 @@ ARMS = {
     "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
     "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
-# Paired frozen frames on the app's cached sun. Keep every other config field and
-# command-line flag of each parent arm, including the quality arm's indexed quads.
-for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
-                     ("quality", "taa_quality_map_indexed")):
-    tables, flags, settle = ARMS[parent]
-    for label, value in (("plain", "false"), ("fine", "true")):
-        ARMS[f"vine_{path}_{label}"] = (
-            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
 # PLANT-WHY: each probe uses the lit arm with one change named by `CUBARIUM_PLANT_WHY`.
 # pw_no_fine skips only the grown plant draw and keeps handovers. The separate no_fine
 # arm disables models globally. pw_no_coarse skips cells and far blocks. pw_no_draw skips both.
@@ -206,6 +198,15 @@ for arm, (tables, flags, settle) in ARMS.copy().items():
     if arm == "no_fine":
         flags = (*flags, "--no-fine")
     ARMS[arm] = (tables, flags, settle)
+# Paired frozen frames on the app's cached sun. Keep every other config field and
+# command-line flag of each parent arm, including the quality arm's indexed quads.
+for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
+                     ("quality", "taa_quality_map_indexed")):
+    tables, flags, settle = ARMS[parent]
+    for label, value in (("plain", "false"), ("fine", "true")):
+        ARMS[f"vine_{path}_{label}"] = (
+            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
+
 ARMS["app_default"] = ({}, (), 90)
 # RESOLVE-LEVELS: the app's look with the fine levels picked by the render target's pixels, as
 # before they followed the output picture (fewer, coarser fine faces under Smooth below 100 %).
