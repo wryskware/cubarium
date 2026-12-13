@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod cover;
+mod radix;
 mod resident;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,6 +159,14 @@ pub struct PlantMorph {
     /// The fine model's share of the plant layer's dither, 0..1. Its coarse cells
     /// take the remaining samples. This share travels with the draw.
     pub handover: f32,
+    /// FINE-ROWS: a revision of what a settled draw's row is made from, 0 for none. A maker
+    /// that sets one promises that two instances with the same key and the same revision have
+    /// bit-equal `root`, `plant`, `top` and morph (bar `glow`, `haze`, `handover` and the later
+    /// states' clocks), and never gives the same revision to other values in the process. The
+    /// pass then keeps a settled row whose revision, model, lap, level, quarter, exponent and
+    /// haze match, without comparing the rest (`EntryRows::plants`); with 0 it
+    /// compares everything, as before.
+    pub rev: u64,
 }
 
 impl PlantMorph {
@@ -165,7 +174,7 @@ impl PlantMorph {
     pub fn standing(look: u32, fill: [u32; 4]) -> PlantMorph {
         let mut states = [MorphState::default(); MORPH_STATES];
         states[0] = MorphState { look, weight: 1.0, model_state: 0, fill, since: 1.0e6 };
-        PlantMorph { states, count: 1, stride: 1, thins: false, id: 0, top: 1.0, radius: 1.0, glow: 1.0, haze: 1.0, handover: 1.0 }
+        PlantMorph { states, count: 1, stride: 1, thins: false, id: 0, top: 1.0, radius: 1.0, glow: 1.0, haze: 1.0, handover: 1.0, rev: 0 }
     }
 
     /// Its newest state.
@@ -288,6 +297,13 @@ pub struct FineCpu {
     pub plant_growth: u32,
     pub plant_glow: u32,
     pub plant_handover: u32,
+    /// FINE-ROWS: settled plant rows whose inputs were compared or built in full this frame
+    /// (new, their model put again, a revision changed or none), and growth rows (always
+    /// built): the rest kept their rows by revision. With the check on
+    /// (`CUBARIUM_FINE_ROWS_CHECK`, and in tests), the rows kept by revision that were also
+    /// compared in full and found unchanged.
+    pub plant_rows_checked: u32,
+    pub plant_rows_verified: u32,
 }
 
 /// What the last frame drew.
@@ -1793,6 +1809,8 @@ pub(super) struct FinePass {
     /// an entry, entries).
     plant_draws: Vec<(usize, u8, u32, u32)>,
     order_buf: Vec<(u64, u32)>,
+    /// FINE-ROWS: the order's radix sort's room.
+    sort_buf: Vec<(u64, u32)>,
     /// The arena's physical rows, with a dense prefix of resident plants.
     entry_buf: resident::EntryRows,
     /// FINE-PREP: counts every change the setters make to the models, instances, poses and
@@ -2317,7 +2335,7 @@ impl Cands {
     /// [`Self::order_plants_first`] with the plants' room the whole room.
     #[cfg_attr(not(test), allow(dead_code))]
     fn order(&self, max: usize, near: &mut Vec<(f32, u32)>, out: &mut Vec<(u64, u32)>) {
-        self.order_plants_first(max, max, near, &mut Vec::new(), out);
+        self.order_plants_first(max, max, near, &mut Vec::new(), out, &mut Vec::new());
     }
 
     /// The candidates a frame draws, in draw order, into `out` as (key, candidate), sorted by
@@ -2329,8 +2347,8 @@ impl Cands {
     /// and one that does not fit is left out whole (its coarse cells draw it). Then the rest
     /// (animals, buildings, cover bricks) in the room left: past it the nearest
     /// (COVER-FAULTS: what is left out is the farthest, never whatever the list holds last;
-    /// equal distances taken in candidate order).
-    fn order_plants_first(&self, max: usize, plant_room: usize, near: &mut Vec<(f32, u32)>, plants: &mut Vec<(f32, u32, u32)>, out: &mut Vec<(u64, u32)>) {
+    /// equal distances taken in candidate order). `sorting` is scratch too.
+    fn order_plants_first(&self, max: usize, plant_room: usize, near: &mut Vec<(f32, u32)>, plants: &mut Vec<(f32, u32, u32)>, out: &mut Vec<(u64, u32)>, sorting: &mut Vec<(u64, u32)>) {
         out.clear();
         let plant_n = self.plant.iter().filter(|&&p| p != Self::NO_PLANT).count();
         let plant_room = plant_room.min(max);
@@ -2373,7 +2391,8 @@ impl Cands {
         } else {
             out.extend(self.plant.iter().enumerate().filter(|x| *x.1 == Self::NO_PLANT).map(|(i, _)| (self.key[i as usize], i as u32)));
         }
-        out.sort_unstable();
+        // FINE-ROWS: `out.sort_unstable()`'s order, by radix.
+        radix::sort_pairs(out, sorting);
     }
 }
 
@@ -3030,6 +3049,7 @@ impl FinePass {
             plant_copies: PlantCopies::default(),
             plant_draws: Vec::new(),
             order_buf: Vec::new(),
+            sort_buf: Vec::new(),
             entry_buf: resident::EntryRows::default(),
             inputs: 0,
             has_figures,
@@ -4249,7 +4269,7 @@ impl FinePass {
         let mut order = std::mem::take(&mut self.order_buf);
         stats.candidates = keyed.key.len() as u32;
         let mut plant_buf = Vec::new();
-        keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
+        keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order, &mut self.sort_buf);
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
         // Admission and draw order stay logical. A plant sample names the
@@ -4987,7 +5007,7 @@ mod tests {
             c.push((0, 0, false), EntryGpu { pos: [d; 4], ..EntryGpu::default() }, d);
         }
         let (mut near, mut plants, mut out) = (Vec::new(), Vec::new(), Vec::new());
-        c.order_plants_first(5, 3, &mut near, &mut plants, &mut out);
+        c.order_plants_first(5, 3, &mut near, &mut plants, &mut out, &mut Vec::new());
         let came: Vec<u32> = out.iter().map(|&(_, i)| i).collect();
         // Plant 7 (2 entries) and plant 3 (1) fill the plants' room of 3; plant 9 does not fit
         // whole, so none of it is kept. The two nearest cover bricks take the room left.
@@ -5026,7 +5046,7 @@ mod tests {
         for d in [1.0, 2.0, 3.0] {
             c.push((0, 0, false), EntryGpu { pos: [d; 4], ..EntryGpu::default() }, d);
         }
-        c.order_plants_first(3, 3, &mut near, &mut plants, &mut out);
+        c.order_plants_first(3, 3, &mut near, &mut plants, &mut out, &mut Vec::new());
         assert_eq!(out.iter().map(|&(_, i)| i).collect::<Vec<_>>(), [0, 1, 2], "the plant whole, then the nearest brick");
     }
 
