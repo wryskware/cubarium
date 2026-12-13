@@ -2245,7 +2245,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         upload: bool,
         meta: M,
     ) -> Result<FreeSubmit> {
-        self.free_submit_with_delivery(flight, view, look, size, upload, meta, |_, _| Ok(()))
+        self.free_submit_with_delivery(flight, view, look, size, upload, meta, None, |_, _| Ok(()))
     }
 
     /// Let the hosted presenter retire a previous GPU handoff between model preparation
@@ -2259,6 +2259,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         size: (u32, u32),
         upload: bool,
         meta: M,
+        submit_cpu_us: Option<&mut [u32; 8]>,
         deliver: impl FnOnce(&mut Self, &mut FreeFlight<M>) -> Result<()>,
     ) -> Result<FreeSubmit> {
         let at = Instant::now();
@@ -2661,6 +2662,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
         let submit_at = Instant::now();
+        let mut stamps = submit_cpu_us.as_ref().map(|_| [submit_at; 7]);
         // Its timing slot is taken once recorded whole (given back if it is not submitted).
         let timed = recorded.is_ok();
         let tag = flight.next;
@@ -2687,7 +2689,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     }
                     _ => false,
                 };
-                flight.ring.as_mut().unwrap().0.submit_checked(&self.gpu, encoder, texture, tag, || {
+                flight.ring.as_mut().unwrap().0.submit_checked_timed(&self.gpu, encoder, texture, tag, stamps.as_mut(), || {
                     fault = scope.take().and_then(|s| s.end());
                     match &fault {
                         Some(f) => Err(anyhow::anyhow!("{f}")),
@@ -2711,7 +2713,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if !sent? {
             anyhow::bail!("the free camera's read-back ring refused a frame it had room for");
         }
-        out.cpu.submit_ms = submit_at.elapsed().as_secs_f64() * 1e3;
+        let submit_end = Instant::now();
+        out.cpu.submit_ms = submit_end.duration_since(submit_at).as_secs_f64() * 1e3;
+        if let (Some(us), Some(stamps)) = (submit_cpu_us, stamps) {
+            // Difference the elapsed microseconds so the parts sum to submit_ms
+            // with only one rounding, even for sub-microsecond steps.
+            let mut prev = 0;
+            for (part, end) in us.iter_mut().zip(stamps.into_iter().chain([submit_end])) {
+                let elapsed = end.duration_since(submit_at).as_micros() as u32;
+                *part = elapsed.saturating_sub(prev);
+                prev = elapsed;
+            }
+        }
         #[cfg(feature = "rtx")]
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
