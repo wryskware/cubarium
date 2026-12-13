@@ -713,6 +713,76 @@ fn fine_plants_indep_a_refused_replacement_stays_coarse_until_its_shared_model_u
     panic!("the unchanged model never retried");
 }
 
+/// The same shrink model serves both stands. While its upload is refused,
+/// one comes back and inherits the other's tip. Neither clock should restart.
+#[test]
+fn fine_plants_indep_a_refused_fade_retries_with_the_returning_stands_current_tip_and_age() {
+    let mut p = FinePlants::with_builder(column_builder(), 2, 0, 1, timing());
+    let a = slot(1, draw(2));
+    let b = slot(2, draw(2));
+    p.step_selected(&[a, b], 0., &[true; 2]);
+    let original = p.puts(false)[0].0;
+    p.step_selected(&[], 1., &[]);
+    let puts = p.puts(false);
+    let shrink = puts.iter().find(|(_, m)| m.name == "2,-").unwrap().0;
+    p.put_failed(shrink);
+    assert!(p.instances(7, 2., false, 1., &|_, _| 1.).is_empty());
+
+    let back = PlantSlot { plant: b.plant, ..a };
+    p.step_selected(&[back], 1.25, &[true]);
+    // Releasing the old model makes room for an immediate retry.
+    let retry = p.puts(false);
+    assert!(retry.iter().any(|(s, m)| *s == original && m.levels.is_empty()));
+    assert!(retry.iter().any(|(s, m)| *s == shrink && m.name == "2,-"));
+    let drawn = p.instances(7, 2., false, 1.5, &|_, _| 1.);
+    assert_eq!(drawn.len(), 2);
+    for (id, tip, age) in [(a.stand, Some(b.plant), 0.25), (b.stand, None, 0.5)] {
+        let i = drawn.iter().find(|i| stand_of(i) == id).unwrap();
+        let FinePlace::Grown { plant, morph, .. } = i.place else { unreachable!() };
+        assert_eq!((i.model, plant, morph.newest().since), (7 + shrink, tip, age));
+    }
+
+    p.step_observed(3., &[true]);
+    let drawn = p.instances(7, 2., false, 3., &|_, _| 1.);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!((stand_of(&drawn[0]), morph_of(&drawn[0]).newest().since), (a.stand, 1.75));
+}
+
+/// A row without a fine draw can return unchanged before its disappearance
+/// model arrives. The pending build must neither steal the tip nor start a fade.
+#[test]
+fn fine_plants_indep_a_late_shrink_cannot_unbind_a_restored_row() {
+    let mut p = FinePlants::with_builder(column_builder(), 1, 0, 1, timing());
+    let a = slot(1, draw(2));
+    p.step_selected(&[a], 0., &[true]);
+    let original = p.puts(false)[0].0;
+
+    // Drive the builder's channels directly so completion falls on a known picture.
+    let (jobs, requests) = mpsc::channel();
+    let (results, done) = mpsc::channel();
+    p.threads = 1;
+    p.jobs = Some(jobs);
+    p.done = Some(done);
+    p.step_selected(&[PlantSlot { fine: None, ..a }], 1., &[false]);
+    let shrink = requests.try_recv().unwrap();
+    assert_eq!(steps_of(&shrink), [Some(2), None]);
+    let shown = |p: &FinePlants, now| {
+        let drawn = p.instances(0, 2., false, now, &|_, _| 1.);
+        assert_eq!(drawn.len(), 1);
+        let FinePlace::Grown { plant, morph, .. } = drawn[0].place else { unreachable!() };
+        (drawn[0].model, plant, morph.count, morph.handover)
+    };
+    assert_eq!(shown(&p, 1.), (original, None, 1, 1.));
+    p.step_selected(&[a], 1.25, &[true]);
+    assert_eq!(shown(&p, 1.25), (original, Some(a.plant), 1, 1.));
+    results.send((shrink, column_builder()(&shrink))).unwrap();
+    for now in [1.5, 4.] {
+        p.step_observed(now, &[true]);
+        assert_eq!(shown(&p, now), (original, Some(a.plant), 1, 1.));
+        assert!(p.puts(false).is_empty());
+    }
+}
+
 /// The old stand is still shrinking when its tips index goes to another plant.
 /// If it comes back, it must take the new index from the live row.
 #[test]
