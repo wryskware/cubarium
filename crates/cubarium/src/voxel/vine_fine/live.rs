@@ -929,48 +929,6 @@ mod tests {
     use cubarium_voxel_flora::{FaceDir, FaceDraw, SpurPhase};
 
     #[test]
-    fn cropping_leaves_keeps_the_outer_brick_until_the_owner_changes() {
-        use cubarium_voxel::{CellEdit, Material, World};
-        use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
-        let mut world = World::empty(Config { width: 32, height: 24, depth: 32, ..Default::default() });
-        let mut flora = Flora::new(FloraConfig::default());
-        let root = |x| Site { x, y: 9, z: 9 };
-        let seed = |x| VineSeed {
-            root: root(x), first: Face::new(x, 10, 10, FaceDir::NegZ), reserve: 1., lineage: None,
-        };
-        for x in [19, 10] {
-            world.apply_batch(&[
-                CellEdit { x: x.into(), y: 9, z: 9, material: Material::Soil },
-                CellEdit { x: x.into(), y: 10, z: 10, material: Material::Rock },
-            ]);
-            flora.seed_vine(&world, seed(x)).unwrap();
-        }
-        let mut publisher = Publisher::default();
-        publisher.update(&world.view(), flora.view(), false, true, &[]);
-        let old = publisher.source.clone().unwrap();
-        // The second brick starts at x=16, six cells from the bite.
-        let (near, outer) = ([1, 1, 1], [2, 1, 1]);
-        assert!(!old.bake(outer, 0).is_empty());
-        flora.crop(seed(10).first, flora.config().latticevine.leaf_mass).unwrap();
-        publisher.update(&world.view(), flora.view(), false, false, &[]);
-        let cropped = publisher.source.clone().unwrap();
-        assert_ne!(cropped.bricks[&near], old.bricks[&near]);
-        assert_eq!(cropped.bricks[&outer], old.bricks[&outer]);
-        assert!(!cropped.changes.back().unwrap().1.contains(&outer));
-        for level in 0..3 {
-            assert_eq!(cropped.bake(outer, level), old.bake(outer, level));
-        }
-        // Replacing the owner in the same slot must still update the full halo.
-        assert_eq!(flora.clear_vines_at(root(10)), 1);
-        flora.seed_vine(&world, seed(10)).unwrap();
-        publisher.update(&world.view(), flora.view(), false, false, &[]);
-        let replaced = publisher.source.unwrap();
-        assert_ne!(replaced.bricks[&outer], cropped.bricks[&outer]);
-        assert_eq!(replaced.membership[&outer], replaced.revision);
-        assert!(replaced.changes.back().unwrap().1.contains(&outer));
-    }
-
-    #[test]
     fn sparse_publication_keeps_distant_pages_and_the_readers_picture() {
         use cubarium_voxel::{CellEdit, Material, World};
         use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};

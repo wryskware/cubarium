@@ -69,6 +69,7 @@ fn crop_refreshes_both_sides_of_the_seam_and_keeps_unrelated_work() {
         }
     }
     assert_eq!(before.membership, after.membership);
+    assert!(!after.changes.back().unwrap().1.contains(&OTHER));
     assert_eq!(before.bricks[&OTHER], after.bricks[&OTHER], "unrelated mesh discarded");
 }
 
@@ -84,5 +85,6 @@ fn replacing_a_cropped_vine_still_revises_the_wider_ownership_area() {
     publisher.update(&world.view(), flora.view(), false, false, &[]);
     let replaced = publisher.source.unwrap();
     assert_ne!(cropped.bricks[&OTHER], replaced.bricks[&OTHER]);
+    assert!(replaced.changes.back().unwrap().1.contains(&OTHER));
     assert_ne!(cropped.membership.get(&OTHER), replaced.membership.get(&OTHER));
 }
