@@ -424,3 +424,90 @@ fn fine_camera_batches_keep_both_fading_layers_beside_plants_and_cover() {
     assert!(fine.image.rgba != direct.image.rgba && coarse.image.rgba != direct.image.rgba, "both levels must contribute");
     audit.finish();
 }
+
+/// Looking along +z, a wall ends at x=25. The last crown reaches only x=24.25
+/// at rest. Its top row sways another 1.5 * 2.375 / 3, enough to peek out.
+/// The other tree in its draw is hidden, as is the first model's entire draw.
+#[test]
+fn fine_plant_terrain_cull_preserves_the_windblown_crown_and_reveals_cached_trees() {
+    let Some(mut audit) = Audit::new() else { return };
+    if !audit.rig.gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
+        eprintln!("skipped: no indirect first instance");
+        audit.finish();
+        return;
+    }
+
+    // The low patch below the picture gives the feed at least one cell per
+    // 8x8 terrain depth tile (12 x 8 tiles). Only the fine trees reach y=10.
+    let xs = [15, 20, 23];
+    let mut stands = Vec::from(xs.map(|x| stand(wood([x, 8, 18]), 0.0)));
+    stands[2].tip = 1.5;
+    stands.push(Plant {
+        cells: (0..10).flat_map(|x| (0..10).map(move |z| wood([x, 0, z]))).collect(),
+        tip: 0.0,
+    });
+    let draw = audit.publish(&stands);
+    assert!(draw.out.cells.size() / 16 >= u64::from(PIC.0.div_ceil(8) * PIC.1.div_ceil(8)));
+    let scene = FineScene {
+        models: vec![tree(), tree()],
+        instances: xs.into_iter().enumerate().map(|(slot, x)| FineInstance {
+            model: usize::from(slot != 0),
+            ..grown(slot as u32, [x as f32, 8.0, 18.0], 0)
+        }).collect(),
+        level: Some(0),
+        ..Default::default()
+    };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    audit.core.set_fine_shadows(false);
+    let view = parallel([20.0, 10.0, 18.5], false, 0.25);
+    assert!(audit.core.culls_life(&view));
+    let frame = |audit: &mut Audit| audit.frame_with_indices(&view, true);
+    let indices = |audit: &Audit| {
+        let (args, bytes) = audit.core.culled_plant_args().expect("fine plant depth cull must run");
+        let words = read_words(&audit.rig.gpu, args, bytes).unwrap();
+        words.chunks_exact(5).map(|a| u64::from(a[0]) * u64::from(a[1])).sum::<u64>()
+    };
+
+    audit.core.set_cull_fine_plants(false);
+    audit.rig.load(&Scene::empty());
+    let open = frame(&mut audit);
+    for (slot, x) in xs.into_iter().enumerate() {
+        let [u, v, _] = view.project([x as f32 + 0.5, 8.375, 18.5], PIC).unwrap();
+        assert_eq!(open.pick_at(u as u32, v as u32), Some(slot as u32), "trunk at x={x}");
+    }
+    let mut wall = Scene::empty();
+    for x in 0..25 {
+        for y in 0..H {
+            wall.solid(x, y, 3, 2);
+        }
+    }
+    audit.rig.load(&wall);
+    let reference = frame(&mut audit);
+    assert!(!reference.picked(0) && !reference.picked(1));
+    assert!(reference.picked(2), "the wind must expose the last crown");
+    assert!(audit.core.culled_plant_args().is_none());
+
+    audit.core.set_cull_fine_plants(true);
+    let hidden = frame(&mut audit);
+    let behind_wall = indices(&audit);
+    assert!(hidden.image.rgba == reference.image.rgba, "colour changed at the wall");
+    assert!(hidden.image.surface == reference.image.surface, "surface or pick changed at the wall");
+    // Hidden fragments can disappear from the intermediate plant layer.
+    // Every sample beyond the wall must retain its original owner and face.
+    let edge = view.project([25.0, 10.0, 3.0], PIC).unwrap()[0].round() as usize;
+    let row = PIC.0 as usize * 2 * 8;
+    for (a, b) in reference.samples.chunks_exact(row).zip(hidden.samples.chunks_exact(row)) {
+        assert!(a[edge * 2 * 8..] == b[edge * 2 * 8..], "visible crown samples changed");
+    }
+    assert!(hidden.samples != reference.samples, "the hidden draw was still rasterized");
+
+    // Only terrain changes. The already filtered arguments must not become
+    // the next frame's input, even though the CPU reuses the prepared draws.
+    audit.rig.load(&Scene::empty());
+    let revealed = frame(&mut audit);
+    assert!(audit.core.fine_cpu().unwrap().reused, "fixture lost cached fine draws");
+    let unobstructed = indices(&audit);
+    assert!(behind_wall > 0 && behind_wall < unobstructed, "indices with wall {behind_wall}, without {unobstructed}");
+    audit.compare("trees revealed", &open, &revealed);
+    audit.finish();
+}
