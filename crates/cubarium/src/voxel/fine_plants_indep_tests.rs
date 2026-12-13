@@ -783,6 +783,44 @@ fn fine_plants_indep_a_late_shrink_cannot_unbind_a_restored_row() {
     }
 }
 
+/// One of two neighbours moves and the other disappears. Only the picture
+/// we step can give their tips to new owners, even after a different match.
+#[test]
+fn fine_plants_indep_only_the_stepped_picture_reassigns_tips_at_a_shared_root() {
+    let mut p = FinePlants::with_builder(column_builder(), 4, 0, 1, timing());
+    let row = |id, x, plant| PlantSlot { root: [x, 1, 0], plant, ..slot(id, draw(1)) };
+    let a = row(1, 3, 0);
+    let b = row(2, 3, 1);
+    p.step_selected(&[a, b], 0., &[true; 2]);
+
+    // The skipped picture would lose 2. The actual picture loses 1 and
+    // moves 2 onto its tip. Both new rows precede the old shared root.
+    let skipped = Arc::new(vec![a, row(3, 3, 1)]);
+    drop(p.match_rows(&skipped));
+    let rows = Arc::new(vec![row(3, 1, 1), row(2, 2, 0)]);
+    let matched = Box::new(p.match_rows(&rows));
+    p.observe_matched(&rows, 1., Some(matched));
+    let held = [0, 1].map(p.fine_lookup());
+    assert_eq!(held, [false, true]);
+    p.step_observed(1., &held);
+    let shown = |p: &FinePlants, now| {
+        p.instances(0, 2., false, now, &|_, _| 1.).iter().map(|i| {
+            let FinePlace::Grown { root, plant, morph, .. } = i.place else { unreachable!() };
+            (morph.id, root[0], plant, morph.count)
+        }).collect::<Vec<_>>()
+    };
+    let gone = (1, 3., None, 2);
+    let moved = (2, 2., Some(0), 1);
+    assert_eq!(shown(&p, 1.), [gone, moved]);
+
+    // The camera comes closer. Stand 3 has already been growing offscreen
+    // for the same quarter second that 1 has been shrinking.
+    p.step_observed(1.25, &[true; 2]);
+    assert_eq!(shown(&p, 1.25), [gone, moved, (3, 1., Some(1), 2)]);
+    let drawn = p.instances(0, 2., false, 1.25, &|_, _| 1.);
+    assert_eq!([0, 2].map(|i| morph_of(&drawn[i]).newest().since), [0.25; 2]);
+}
+
 /// The old stand is still shrinking when its tips index goes to another plant.
 /// If it comes back, it must take the new index from the live row.
 #[test]

@@ -18,6 +18,58 @@ fn morphs(p: &FinePlants, now: f64) -> Vec<PlantMorph> {
 }
 
 #[test]
+fn tentative_matches_wait_for_the_picture_before_reclaiming_tracks_and_starting_clocks() {
+    let mut p = presenter();
+    let row = |id| slot(id, draw(0));
+    p.step(&[row(10), row(20)], 0., &|_, _| true);
+    let current = Arc::new(vec![row(20)]);
+    p.observe(&current, 1.);
+    p.step_observed(1., &[true]);
+
+    // The upload proposes bringing 10 back, losing 20 and adding 30.
+    // Withhold that picture and keep drawing the current publication.
+    let next = Arc::new(vec![row(10), row(30)]);
+    assert!(p.needs_match(&next));
+    drop(p.match_rows(&next));
+    assert!(!p.needs_match(&current));
+    p.step_observed(1.25, &[true]);
+    assert_eq!(since(&p, 1.25), [(10, 0.25), (20, 1.0e6)]);
+
+    let matched = Box::new(p.match_rows(&next));
+    p.observe_matched(&next, 1.5, Some(matched));
+    assert_eq!([0, 1].map(p.fine_lookup()), [true, false]);
+    p.step_observed(1.5, &[true; 2]);
+    let shown = morphs(&p, 1.75);
+    assert_eq!(shown[0].count, 3);
+    assert_eq!(shown[0].states[1].since, 0.75);
+    assert_eq!(since(&p, 1.75), [(10, 0.25), (20, 0.25), (30, 0.25)]);
+}
+
+#[test]
+fn a_changed_filter_or_camera_step_invalidates_tentative_holds() {
+    let mut p = presenter();
+    let reed = slot(10, draw(0));
+    let mut cap = draw(0);
+    cap.shape.species = Species::Glowcap;
+    let feed = Arc::new(vec![reed, slot(20, cap)]);
+    p.step(&[reed], 0., &|_, _| true);
+    let caps = p.filter_feed(&feed, &[Species::Glowcap]);
+    let matched = Box::new(p.match_rows(&caps));
+    let reeds = p.filter_feed(&feed, &[Species::Siphonreed]);
+    p.observe_matched(&reeds, 1., Some(matched));
+    assert!(p.fine_lookup()(0));
+    p.step_observed(1., &[true]);
+
+    // An intervening turn of the camera hands back the same stand.
+    // The two list identities alone cannot validate its hold.
+    let repacked = Arc::new(vec![reed]);
+    let matched = Box::new(p.match_rows(&repacked));
+    p.step_observed(1.25, &[false]);
+    p.observe_matched(&repacked, 1.5, Some(matched));
+    assert!(!p.fine_lookup()(0));
+}
+
+#[test]
 fn shared_roots_keep_distinct_birth_times_and_a_missing_offscreen_stand_starts_over() {
     let mut p = presenter();
     // All share a root and a reusable plant slot. Only 30 is present throughout.

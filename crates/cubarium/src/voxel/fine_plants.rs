@@ -1046,6 +1046,17 @@ struct FilteredFeed {
     rows: Weak<Vec<PlantSlot>>,
 }
 
+/// A tentative match, valid for one pair of filtered lists. Camera-only
+/// steps can change the old rows' hold flags even with the same list.
+pub(crate) struct PlantMatches {
+    previous: Arc<Vec<PlantSlot>>,
+    frame: u64,
+    list: Arc<Vec<PlantSlot>>,
+    next: Vec<Sighting>,
+    unmatched: Vec<usize>,
+    departed: Vec<u64>,
+}
+
 /// **The fine plants**: their models (built off the frame, kept by key, each in use in one of
 /// the pass's plant slots) and each stand's change over time.
 pub struct FinePlants {
@@ -1212,14 +1223,73 @@ impl FinePlants {
         rows
     }
 
+    pub(crate) fn needs_match(&self, list: &Arc<Vec<PlantSlot>>) -> bool {
+        !self.list.is_empty() && !Arc::ptr_eq(list, &self.list)
+    }
+
     /// Match a new publication to the last picture actually stepped, even if
     /// intermediate packets were skipped. The encoder normally lists plants
     /// in site order. Compare roots only to find matching runs. Stand IDs
     /// alone carry history across moves, shared roots and recycled slots.
+    pub(crate) fn match_rows(&self, list: &Arc<Vec<PlantSlot>>) -> PlantMatches {
+        let mut next = Vec::with_capacity(list.len());
+        let mut moved = FxHashMap::default();
+        let mut unmatched = Vec::new();
+        let mut old = self.list.iter().zip(&self.known).filter(|(s, _)| s.fine.is_some()).peekable();
+        for (row, s) in list.iter().enumerate() {
+            if s.fine.is_none() {
+                next.push(Sighting::Coarse);
+                continue;
+            }
+            while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
+                moved.insert(prev.stand, seen.recheck());
+            }
+            if let Some((prev, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
+                // A deletion can shift the entire tail without changing
+                // a draw. Compare the actual stand, including its tip slot.
+                next.push(if matches!(seen, Sighting::Settled(_)) && prev != s {
+                    seen.recheck()
+                } else {
+                    *seen
+                });
+            } else {
+                unmatched.push(row);
+                next.push(Sighting::Coarse);
+            }
+        }
+        if !unmatched.is_empty() {
+            moved.extend(old.by_ref().map(|(s, &seen)| (s.stand, seen.recheck())));
+            unmatched.retain(|&row| {
+                let Some(seen) = moved.remove(&list[row].stand) else { return true };
+                next[row] = seen;
+                false
+            });
+        }
+        // Only unmatched tracks disappear. Include any trailing rows,
+        // even when there were no new rows to reconcile (or none at all).
+        let mut departed = Vec::new();
+        for (id, seen) in moved.into_iter().chain(old.map(|(s, &seen)| (s.stand, seen))) {
+            if matches!(seen, Sighting::Tracked { .. } | Sighting::Settled(_)) {
+                departed.push(id);
+            }
+        }
+        PlantMatches { previous: self.list.clone(), frame: self.frame, list: list.clone(), next, unmatched, departed }
+    }
+
     pub(crate) fn observe(&mut self, list: &Arc<Vec<PlantSlot>>, now: f64) {
+        self.observe_matched(list, now, None);
+    }
+
+    /// Only the actual plant picture can start a birth clock, reclaim a
+    /// disappearing track or mark a departure. A discarded scan does none.
+    pub(crate) fn observe_matched(&mut self, list: &Arc<Vec<PlantSlot>>, now: f64, matched: Option<Box<PlantMatches>>) {
         if Arc::ptr_eq(list, &self.list) {
             return;
         }
+        let matched = (!self.list.is_empty()).then(|| {
+            matched.filter(|m| m.frame == self.frame && Arc::ptr_eq(&m.previous, &self.list) && Arc::ptr_eq(&m.list, list))
+                .map_or_else(|| self.match_rows(list), |m| *m)
+        });
         let mut first_sighting = |s: &PlantSlot| {
             if self.first || s.fine.is_none() {
                 Sighting::Coarse
@@ -1230,49 +1300,14 @@ impl FinePlants {
                 Sighting::Born(now)
             }
         };
-        if self.list.is_empty() {
-            self.known = list.iter().map(first_sighting).collect();
+        if let Some(mut matched) = matched {
+            for row in matched.unmatched {
+                matched.next[row] = first_sighting(&list[row]);
+            }
+            self.departed.extend(matched.departed);
+            self.known = matched.next;
         } else {
-            let mut next = Vec::with_capacity(list.len());
-            let mut moved = FxHashMap::default();
-            let mut unmatched = Vec::new();
-            let mut old = self.list.iter().zip(&self.known).filter(|(s, _)| s.fine.is_some()).peekable();
-            for (row, s) in list.iter().enumerate() {
-                if s.fine.is_none() {
-                    next.push(Sighting::Coarse);
-                    continue;
-                }
-                while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
-                    moved.insert(prev.stand, seen.recheck());
-                }
-                if let Some((prev, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
-                    // A deletion can shift the entire tail without changing
-                    // a draw. Compare the actual stand, including its tip slot.
-                    next.push(if matches!(seen, Sighting::Settled(_)) && prev != s {
-                        seen.recheck()
-                    } else {
-                        *seen
-                    });
-                } else {
-                    unmatched.push(row);
-                    next.push(Sighting::Coarse);
-                }
-            }
-            if !unmatched.is_empty() {
-                moved.extend(old.by_ref().map(|(s, &seen)| (s.stand, seen.recheck())));
-                for row in unmatched {
-                    let s = &list[row];
-                    next[row] = moved.remove(&s.stand).unwrap_or_else(|| first_sighting(s));
-                }
-            }
-            // Only unmatched tracks disappear. Include any trailing rows,
-            // even when there were no new rows to reconcile (or none at all).
-            for (id, seen) in moved.into_iter().chain(old.map(|(s, &seen)| (s.stand, seen))) {
-                if matches!(seen, Sighting::Tracked { .. } | Sighting::Settled(_)) {
-                    self.departed.insert(id);
-                }
-            }
-            self.known = next;
+            self.known = list.iter().map(first_sighting).collect();
         }
         self.list = Arc::clone(list);
     }
