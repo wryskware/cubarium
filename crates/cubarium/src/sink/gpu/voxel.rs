@@ -1807,8 +1807,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // plants hold as they are: nothing of theirs is drawn, and nothing has gone.
         let plants_on = animals_on && self.fine_models.is_some() && !(by_slot.is_some() && !culls);
         // QUAD-MERGE-2: plants not stepped this frame owe nothing (their last count is stale).
-        if !plants_on && let Some(fp) = self.fine_plants.as_mut() {
-            fp.stats.arriving = 0;
+        if let Some(fp) = self.fine_plants.as_mut() {
+            if whole_set { fp.reset_uploads(); }
+            if !plants_on { fp.stats.arriving = 0; }
         }
         let grown = if let (Some(fp), Some(first)) = (self.fine_plants.as_mut(), self.fine_plant_model)
             && plants_on
@@ -1839,18 +1840,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             tick(&mut laps.plant_step_ms);
             if let Some((core, _)) = &mut self.core {
                 core.set_fine_plant_timing(self.fine_plant_timing.pass());
-                for (slot, model) in fp.puts(whole_set) {
+                let waiting = fp.waiting_for_room();
+                for (slot, model) in fp.puts(false) {
                     laps.plant_puts += 1;
                     laps.plant_put_bytes += model.levels.iter().map(cubarium_gpu::fine::Level::bytes).sum::<usize>();
                     if !core.put_fine_model(&self.gpu, first + slot, model)? {
-                        eprintln!("cubarium: a fine plant model found no room on the device");
+                        fp.put_failed(slot);
                     }
+                }
+                if !waiting && fp.waiting_for_room() {
+                    eprintln!("cubarium: some fine plant models found no room on the device, drawing them coarse until they fit");
                 }
             }
             tick(&mut laps.plant_puts_ms);
             // FINE-PLANTS-2: a glowcap's candle, on the clock the coarse caps' emit gains take.
             let glow = fine_glow(self.packer.candle, self.clock_s);
-            Some(fp.iter_instances(first, self.fine_exponent, self.fine_turn, now, glow))
+            Some((fp, first, glow))
         } else {
             tick(&mut laps.plant_filter_ms);
             None
@@ -1863,11 +1868,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let cover = self.cover_scene.iter_instances(head);
         let buildings = if buildings_on && self.buildings.lib.is_some() { self.buildings.standing.len() } else { 0 };
         let drone = usize::from(animals_on && self.drone.is_some() && self.drone_draw.is_some());
-        laps.plant_instances = grown.as_ref().map_or(0, ExactSizeIterator::len);
-        instances.reserve(laps.plant_instances + drone + buildings + cover.len());
-        if let Some(grown) = grown {
+        let stands = grown.as_ref().map_or(0, |(fp, _, _)| fp.draw_count());
+        instances.reserve(stands + drone + buildings + cover.len());
+        if let Some((fp, first, glow)) = grown {
             tick(&mut laps.instances_ms);
-            instances.extend(grown);
+            let start = instances.len();
+            fp.append_instances(&mut instances, first, self.fine_exponent, self.fine_turn, now, glow);
+            laps.plant_instances = instances.len() - start;
             tick(&mut laps.plant_instances_ms);
         }
         laps.plants_ms = laps.plant_filter_ms + laps.plant_budget_ms + laps.plant_step_ms

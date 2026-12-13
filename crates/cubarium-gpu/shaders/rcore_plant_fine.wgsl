@@ -101,7 +101,9 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
         out.cell = pos.xyz + ax * vm.x + ay * vm.y + az * vm.z;
         let n = PF_N[k];
         out.n = normalize(ax * n.x + ay * n.y + az * n.z);
-        out.slot = u32(sway.x);
+        // A departing stand without tips has no pick. The surface
+        // stores slot + 1, so the detached value writes zero.
+        out.slot = select(0xffffffffu, u32(sway.x), sway.z > 0.5);
         out.entry = e;
         out.tuple = i32(w.y & 4095u);
         out.crease = (w.y >> 18u) & 255u;

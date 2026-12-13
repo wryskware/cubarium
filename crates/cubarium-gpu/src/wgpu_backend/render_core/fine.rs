@@ -1887,7 +1887,7 @@ pub(super) struct Cands {
     src: Vec<Src>,
     /// The walk's own entries ([`Src::Entry`]).
     entry: Vec<EntryGpu>,
-    /// PLANT-CAP: each candidate's grown plant (its slot), [`Cands::NO_PLANT`] for any other.
+    /// The feed slot or a departing plant's local group, [`Cands::NO_PLANT`] for other draws.
     plant: Vec<u32>,
 }
 
@@ -1926,6 +1926,9 @@ impl Cands {
 
     /// PLANT-CAP: what [`Self::plant`] holds for a candidate that is no grown plant's.
     const NO_PLANT: u32 = u32::MAX;
+    // Feed slots fit in the pick's 19 bits. Local groups only participate in
+    // the entry cap. They cannot hide, pick or move with a live plant.
+    const DETACHED: u32 = 1 << 31;
 
     /// FINE-MOVE: a cover candidate ([`Src::Cover`]).
     fn push_cover(&mut self, key: u64, dist: f32, src: Src) {
@@ -1937,7 +1940,7 @@ impl Cands {
 
     /// PLANT-CAP: candidate `c`'s grown plant (its slot), if it is one's.
     fn plant_of(&self, c: u32) -> Option<u32> {
-        self.plant.get(c as usize).copied().filter(|&p| p != Self::NO_PLANT)
+        self.plant.get(c as usize).copied().filter(|&p| p < Self::DETACHED)
     }
 
     /// Candidate `c`'s full entry, for models and copies without a resident slot.
@@ -2018,7 +2021,11 @@ impl Cands {
         self.key.push(key);
         self.src.push(src);
         self.dist.push(dist);
-        self.plant.push(plant.unwrap_or(Self::NO_PLANT));
+        self.plant.push(plant.unwrap_or_else(|| {
+            // Group both levels of a departing stand, even without a feed slot.
+            let Src::Grown { inst, .. } = src else { unreachable!("a plant draw") };
+            Self::DETACHED | inst
+        }));
     }
 
     /// [`Self::order_plants_first`] with the plants' room the whole room.
@@ -3362,6 +3369,9 @@ impl FinePass {
             let inst = &self.scene.instances[index];
             let candidate = plant_copies.visit(&inst.place);
             let Some(current) = self.scene.models.get(inst.model) else { continue };
+            // An unfilled slot is a placeholder. No camera or shadow draw
+            // may index its level table or hide the corresponding coarse cells.
+            if current.levels.is_empty() { continue; }
             // Past the cap a plant has no appearance or pose clock to advance.
             if full && matches!(inst.place, FinePlace::Grown { .. } | FinePlace::Plant { .. }) {
                 stats.dropped += 1;
