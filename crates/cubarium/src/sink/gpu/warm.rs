@@ -14,8 +14,8 @@
 //! compiling a second copy beside the warm-up. Nothing here runs on, or locks anything the
 //! presenter or the app's main thread takes.
 //!
-//! The render core's pipelines (the free camera, RCG-WARM) compile beside All from the first
-//! renderer's world layout on, into a store of their own ([`core_for`]); no world waits on
+//! The render core's pipelines (the free camera, RCG-WARM) compile beside Still if a live
+//! world is already opening, otherwise beside All, in their own store ([`core_for`]). No world waits on
 //! them, and a hosted renderer whose world no warm-up covered compiles its own in the
 //! background ([`claim_core`], [`build_core_with_water`]). Until they are ready the free camera keeps
 //! today's view. WARM-KEY: the warm-up builds the keys a live world of the app opens with
@@ -552,9 +552,19 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, warm: Option<&Warm>
     let params = params_of(&cfg, proj, true);
     let gpu = shared_gpu()?;
     let textures = load_textures(&cfg, None, &params);
-    // The render core's (the free camera's) beside the rest, from the first renderer's world
-    // layout on: on a cold driver cache they are the slowest of all (~45 s against All's
-    // ~40 s on the desktop, 2026-10-20), and no world waits on them.
+    // An opening save normally tells us the first live topology before
+    // construction. Start its camera as soon as the world layout is available.
+    // With no live request, leave Still alone and look for a hint again after it.
+    let build = |layout: &wgpu::BindGroupLayout, first| {
+        if STOPPING.load(Ordering::SeqCst) {
+            return;
+        }
+        let cores: Vec<_> = live_core_params(&params, fed, first).into_iter().filter(|p| claim_core(layout, p)).collect();
+        if !cores.is_empty() {
+            warm_cores(&gpu, layout, &cores, &cfg.water);
+        }
+    };
+    let live = || warm.and_then(|w| w.first_live_wrap_z.get().copied());
     std::thread::scope(|scope| {
         let mut core_started = false;
         for &kind in kinds {
@@ -562,7 +572,21 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, warm: Option<&Warm>
                 break;
             }
             let mut layout = None;
-            let made = VoxelRenderer::with_pipelines(&gpu, params, &textures, kind).map(|mut r| {
+            let made = VoxelRenderer::with_pipeline_warmup(&gpu, params, &textures, kind, |layout| {
+                if kind != Pipelines::Still || core_started || STOPPING.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(first) = live() else { return };
+                let layout = layout.clone();
+                let spawned = std::thread::Builder::new().name("cubarium-core-warm".into()).spawn_scoped(scope, move || {
+                    lower_priority();
+                    build(&layout, Some(first));
+                });
+                match spawned {
+                    Ok(_) => core_started = true,
+                    Err(e) => eprintln!("cubarium: deferring render core warm-up: {e}"),
+                }
+            }).map(|mut r| {
                 layout = Some(r.world_layout().clone());
                 r.destroy(&gpu)
             });
@@ -572,24 +596,15 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, warm: Option<&Warm>
                 && !STOPPING.load(Ordering::SeqCst)
             {
                 core_started = true;
-                // WARM-KEY: the keys live worlds open with, each claimed now (a world opening
-                // meanwhile waits on the warm-up's build rather than starting its own).
-                let first = warm.and_then(|w| w.first_live_wrap_z.get().copied());
-                let cores: Vec<VoxelParams> = live_core_params(&params, fed, first).into_iter().filter(|p| claim_core(&layout, p)).collect();
-                if !cores.is_empty() {
-                    let (gpu, theirs) = (&gpu, layout.clone());
-                    let water = &cfg.water;
-                    // Inherits the warm-up's lowered priority (`done` lowered it).
-                    let spawned = std::thread::Builder::new()
-                        .name("cubarium-core-warm".into())
-                        .spawn_scoped(scope, {
-                            let cores = cores.clone();
-                            move || warm_cores(gpu, &theirs, &cores, water)
-                        });
-                    if let Err(e) = spawned {
-                        eprintln!("cubarium: no render core warm-up thread: {e}");
-                        warm_cores(gpu, &layout, &cores, water);
-                    }
+                // Tools, previews, serial mode and a failed early spawn all use
+                // this path. A later world open still gets the first build.
+                let first = live();
+                let theirs = layout.clone();
+                let spawned = std::thread::Builder::new().name("cubarium-core-warm".into())
+                    .spawn_scoped(scope, move || build(&theirs, first));
+                if let Err(e) = spawned {
+                    eprintln!("cubarium: no render core warm-up thread: {e}");
+                    build(&layout, first);
                 }
             }
         }
