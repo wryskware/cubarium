@@ -698,7 +698,8 @@ mod tests {
                 // The physical box must follow this copy through slot reuse,
                 // including either level of a fade and the changing tail.
                 let b = &rows.plant_boxes[copy.at as usize];
-                let dims = gpu_model.levels[draws[n].1 as usize].dims;
+                let (inst, level, ..) = draws[n];
+                let dims = gpu_models[list[inst as usize].model].levels[level as usize].dims;
                 let eye = [full.pos[0], full.pos[1], full.pos[2]];
                 assert_eq!(grown_eye_dirs(b, dims, eye, None), entry_dirs(&full, dims, Toward::Eye(eye)));
                 let eye = [20., 1., 5.];
