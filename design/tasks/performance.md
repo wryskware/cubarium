@@ -7,6 +7,10 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   the picture thread's CPU (32.5 ms a picture; ~19 ms rebuilds the plant, cover and vine lists every picture);
   the card takes 26.6 ms at 100 % scale, 19.6 at 67 %. Both must about halve: lists off the picture thread, and a
   render scale below 100 % that does not flicker. [Measurements](../handoffs/renderer-performance-2026-12-13.md).
+  Tried with the lists simply not rebuilt (`CUBARIUM_FINE_HOLD`, a timing probe): 24 -> 36.5 pictures/s at 100 %
+  (the card's limit), 25 -> 49 at 67 %, and 12 -> 15-16 ticks/s. Being built: a lister thread that makes those
+  lists beside the picture thread (FINE-ASIDE). After it, 60 at 67 % still needs the card under ~15 ms a picture
+  (17.9 now) and the world feed's upload (4-5 ms of every picture) cut.
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
   reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after five cuts (a9657a2de, c0ed9a338,
   68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
