@@ -57,7 +57,7 @@ Eidolon, main `672fa2f46`, eight threads, fine clocks on, the water held to one 
 
 Labd `1213-095705-sim-bench-f1289fa5-ca47e-bfba` and `1213-095713-sim-bench-f1289fa5-ca47e-6bf3`. At 120 the plant begin is shorter than the recheck, so the recheck now sets that stage.
 
-### Second, third and fourth cuts
+### Second to fifth cuts
 
 All are on main, each with an independent test pass and the full suite. Eidolon, in place, old/new/old, mean less water leg, 120 warm ticks:
 
@@ -66,10 +66,12 @@ All are on main, each with an independent test pass and the full suite. Eidolon,
 | Spore landing checks skip the sky ray for a face shut at any sky | `c0ed9a338` | 26.08 → 25.10, 0.97 ms | 20.15 → 19.58, 0.58 ms |
 | The animals' shared caches refresh side by side | `68590026c` | 25.44 → 24.76, 0.68 ms | 19.46 → 18.67, 0.79 ms |
 | A newcomer's canopy is read only from the stands that can reach it | `01869620e` | 24.51 → 23.47, 1.04 ms | 18.69 → 17.48, 1.21 ms |
+| The drinking recheck reads its faces on the pool | `8a42c5718` | 23.47 → 23.10, 0.37 ms | 17.48 → 16.14, 1.33 ms |
 
 - **Spores.** A cold sky ray was about 40 of a glowcap face's 46 µs, and nine faces in ten fail on their substrate whatever the sky. Darkness only opens gates, so the face is read at its darkest first and the ray is cast only if it passes there. Verdicts and landings are unchanged: an independent sweep held 27,840 species and face pairs to the full gates. The first version saved nothing. The serial sweep reads about one planned landing in five again, after litter falls near it, and it cast the rays the plan had skipped. It now reads them the plan's way.
 - **Animal caches.** Beacons, the flowers' heads, the sight grid, and the route graphs followed by the ripple-snail's water map are four jobs on the pool, before the animals observe. `FaunaStep` fell 1.46 and 0.91 ms. The tick gained less than that: at period 40 the plant read is the longer side, and at 120 the plant read's drink rose 0.4 ms beside the new jobs. Per-tick digests of the old and the new order match, and one thread agrees with several every tick.
 - **Canopy.** A runner's search spent 16 of its 22 µs asking whether a daughter would have light under the canopy. Each ask walked about 1,280 stands in a window as wide as the widest crown; about 48 were near enough by their own species' crown. Stands beyond their own species' reach are now skipped, and whole columns through species bits kept in the column index: 42 → 6 µs an ask, the light the same to the bit against an oracle with no window. The seed bank's germinations ask the same question and gained more than the runners did. In a settled world the cut is 0.60 ms at period 40. It landed after the 5090 run below.
+- **Drinking.** Each tick about 19,900 faces near changed water are rechecked for a drinkable source, and about 550 change. The time was the reads themselves (55%) and a hash set of faces already seen (13%); a finer change record would not have helped, because most rechecked faces are real banks where the water moves. The pass now lists the unseen faces with a bitset, reads them from the frozen world on the pool, and applies the answers in the listed order: 3.13 → 1.46 ms a tick dry and 2.7 → 1.76 in steady rain, the same faces and the same field at any thread count. The gain shows where the plant begin beside it is short: 1.33 ms at period 120 dry and 0.79 in rain, 0.37 at period 40 dry and nothing in rain.
 
 ### The timing starts cold
 
@@ -118,7 +120,7 @@ Next, by size:
 
 1. **The plant finish**: crowns publish (2.1 ms on the smaller machine, 1.7 on Eidolon), cover growth (2.0, 1.2), the feed plan (1.8, 1.0). The figures in this list predate the fourth cut, which took the runners' search and part of the seed bank out of it.
 2. **The plant read**, which sets the read stage at period 40 on both machines: the drink's reads are 4.0 and 2.4 ms of it.
-3. **The drinking recheck itself**, 4.1 and 2.7 ms on one thread. It now runs beside the plant begin, so it only shows where the plant begin is shorter (period 120) and on the copied path without a card.
+3. **The plant begin's one-thread chain**, 1.5 ms at period 120 and 3.0 at period 40 on Eidolon, 4.9 on the smaller machine. Since the fifth cut it is longer than the drinking recheck beside it (1.3 to 1.8 ms), so it sets that stage again. The recheck still copies each lineage's whole distance field when a pass ends; copying only what the repair changed is worth 0.1 to 0.3 ms and shows only on the copied path without a card.
 4. **The cold sky memo.** A runner's first visit to a face after a load or a terrain change costs another 25 to 37 µs in sky rays. Keeping the memo across terrain edits that a face's rays never touch would spare a digging colony most of it.
 5. **Hunter routing and a working colony.** This world has no Veilhounds and no colonists, so the waypoint rebuild of 8 to 13 ms listed in `design/tasks/performance.md` is outside every number here.
 
