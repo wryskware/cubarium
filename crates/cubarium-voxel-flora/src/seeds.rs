@@ -3175,6 +3175,10 @@ mod seed_propagate_independent_tests;
 mod seed_propagate_tests;
 
 #[cfg(test)]
+#[path = "spore_gate_indep_tests.rs"]
+mod spore_gate_indep_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::step::{DOMAIN_WIND, Rng, establishment_gates};
