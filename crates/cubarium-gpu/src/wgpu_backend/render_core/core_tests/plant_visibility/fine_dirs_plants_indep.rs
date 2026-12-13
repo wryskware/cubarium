@@ -481,7 +481,10 @@ fn fine_plant_terrain_cull_preserves_the_windblown_crown_and_reveals_cached_tree
             wall.solid(x, y, 3, 2);
         }
     }
+    // Rig::load uploads voxels to the renderer. The existing core still
+    // needs the terrain update, just as it does for a live terrain edit.
     audit.rig.load(&wall);
+    audit.core.rebuild_bricks(&audit.rig.gpu).unwrap();
     let reference = frame(&mut audit);
     assert!(!reference.picked(0) && !reference.picked(1));
     assert!(reference.picked(2), "the wind must expose the last crown");
@@ -504,6 +507,7 @@ fn fine_plant_terrain_cull_preserves_the_windblown_crown_and_reveals_cached_tree
     // Only terrain changes. The already filtered arguments must not become
     // the next frame's input, even though the CPU reuses the prepared draws.
     audit.rig.load(&Scene::empty());
+    audit.core.rebuild_bricks(&audit.rig.gpu).unwrap();
     let revealed = frame(&mut audit);
     assert!(audit.core.fine_cpu().unwrap().reused, "fixture lost cached fine draws");
     let unobstructed = indices(&audit);
