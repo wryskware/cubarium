@@ -21,6 +21,8 @@ pub mod live;
 pub mod draw;
 mod watch;
 #[cfg(test)]
+mod crop_tests;
+#[cfg(test)]
 mod tests;
 
 pub type Cell = [i32; 3];
