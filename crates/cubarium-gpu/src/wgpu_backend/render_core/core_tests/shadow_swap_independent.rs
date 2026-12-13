@@ -287,6 +287,42 @@ fn a_birth_behind_the_index_cursor_casts_at_the_swap_under_page_pressure() {
 }
 
 #[test]
+fn panning_behind_the_cursor_finishes_first_paints_before_repeating_a_tile() {
+    let mut f = Field::new(false, &[[0; 3]]);
+    let look = CoreLook { shadow_tile_texels: MAP / 2, ..look(16, 2) };
+    let anchors = [(3, 9, 3), (27, 9, 3), (3, 9, 19), (27, 9, 19)];
+    wide(&mut f);
+    set_sun(&mut f.rig, [-0.25, 1., 0.]);
+    publish(&mut f, look, &anchors, 0);
+    warm(&mut f, look);
+    set_sun(&mut f.rig, [0., 1., 0.]);
+
+    // The four overhead tiles are 0 1 / 2 3. See the left column, then the
+    // second row, then all four. New growth keeps one shown tile busy per frame.
+    // The replacement paints 0, 2, 3. Its cursor now wraps to dirty tile 0,
+    // but tile 1 still needs its first draw to complete the new projection.
+    for (frame, (x, z, height)) in [
+        (10., 12., 8.), (20., 18., 8.), (20., 12., 40.), (20., 12., 40.),
+    ].into_iter().enumerate() {
+        f.view = CoreCamera::orthographic([x, G, z], 0., PITCH_MAX, height).view(PIC);
+        let slot = 4 + frame as u32;
+        publish(&mut f, look, &[(slot, 9, if frame == 1 { 19 } else { 3 })], slot);
+        let c = counted_frame(&mut f, look);
+        within_budget(&c, look);
+        assert_eq!(c.tiles, 2);
+        assert_eq!(c.rebuild.swapped, frame == 3, "frame {frame}");
+    }
+    let swapped = f.depths(true);
+    for anchor in anchors {
+        expect_caster(&swapped, anchor, 0.);
+    }
+    let next = counted_frame(&mut f, look);
+    assert_eq!(next.tiles, 1, "the deferred growth repaint carries over");
+    expect_caster(&f.depths(true), (7, 9, 3), 0.);
+    f.rig.no_errors();
+}
+
+#[test]
 fn panning_mid_build_paints_the_new_view_and_ignores_empty_tiles() {
     let mut f = Field::new(false, &[[0; 3]]);
     let look = look(1, 1);

@@ -507,7 +507,7 @@ impl Cache {
         if let Some(e) = self.front.as_mut().filter(|e| indexed(e)) {
             let before = counts.tiles;
             p.paint(gpu, enc, e, &mut self.front_jobs, &self.pages, life, self.records.as_ref(), world,
-                &front_visible, &returning, cap - back_owed.min(cap / 2), hold, stamp, self.excluded, top, filtered, &mut counts)?;
+                &front_visible, Some(&returning), cap - back_owed.min(cap / 2), hold, stamp, self.excluded, top, filtered, &mut counts)?;
             budget = budget.saturating_sub(counts.tiles - before);
         }
         let mut swap = false;
@@ -518,7 +518,7 @@ impl Cache {
             // depths, as the shown map's do, instead of being cleared while it waits.
             let hold_back = look.shadow_swap_painted && hold;
             p.paint(gpu, enc, e, &mut self.back_jobs, &self.pages, life, self.records.as_ref(), world,
-                visible, &[], budget, hold_back, stamp, self.excluded, top, filtered, &mut counts)?;
+                visible, None, budget, hold_back, stamp, self.excluded, top, filtered, &mut counts)?;
             // SUNMAP-STALE: plants growing in view re-dirty tiles and queue page edits faster than
             // the shared budget repays them, so "owes nothing" may never come. Painted once, a
             // tile is as current as the shown map's tiles are; what it still owes carries over,
@@ -731,7 +731,7 @@ impl Pipes {
         records: Option<&wgpu::Buffer>,
         world: &wgpu::BindGroup,
         visible: &[bool],
-        returning: &[bool],
+        returning: Option<&[bool]>,
         budget: usize,
         hold: bool,
         stamp: u64,
@@ -744,11 +744,23 @@ impl Pipes {
         let mut draws = Vec::new();
         let mut blocks = Vec::<[i32; 4]>::new();
         let mut next = e.cursor;
+        // Only the shown map has returning tiles. On a held replacement, panning can
+        // expose unpainted tiles behind the cursor. Visit them before spending another
+        // draw on a tile that already has depths, then use spare draws for repaints.
+        let first_paints = hold && returning.is_none();
+        let returning = returning.unwrap_or_default();
         let urgent = returning.iter().enumerate().filter_map(|(i, &returning)| returning.then_some(i));
         let regular = (0..e.tiles.len()).map(|offset| (e.cursor + offset) % e.tiles.len())
             .filter(|&i| !returning.get(i).copied().unwrap_or(false));
-        for (i, urgent) in urgent.map(|i| (i, true)).chain(regular.map(|i| (i, false))) {
-            if !visible[i] || !e.dirty[i] {
+        let first = regular.clone().take(if first_paints { e.tiles.len() } else { 0 });
+        let order = urgent.map(|i| (i, true, false))
+            .chain(first.map(|i| (i, false, true)))
+            .chain(regular.map(|i| (i, false, false)));
+        for (i, urgent, first_only) in order {
+            if hold && !urgent && draws.len() >= budget {
+                break;
+            }
+            if !visible[i] || !e.dirty[i] || (first_only && e.painted[i].is_some()) {
                 continue;
             }
             // Past the budget a held tile keeps its last depths (a removed caster lingers
