@@ -21,8 +21,9 @@ mod hardware {
     /// `(building, failed, ready)` entries the store holds for `mesh` on `gpu`.
     fn rtx_stage(gpu: &Gpu, mesh: &MeshPipelines) -> (usize, usize, usize) {
         let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-        let n = |l: &[RtxKey]| l.iter().filter(|(i, m, _)| *i == gpu.id() && m.same(mesh)).count();
-        (n(&store.building), n(&store.failed), store.ready.iter().filter(|p| p.fits(gpu, mesh)).count())
+        let fits = |k: &RtxKey| k.0 == gpu.id() && k.1.same(mesh);
+        (store.building.iter().filter(|k| fits(k)).count(), store.failed.iter().filter(|(k, _)| fits(k)).count(),
+            store.ready.iter().filter(|p| p.fits(gpu, mesh)).count())
     }
 
     /// A device with ray queries and the mesh pipelines of a render core on it, made by a
@@ -85,11 +86,11 @@ mod hardware {
         let Some((gpu, mesh, _keep)) = rig() else { return };
         assert_eq!(rtx_stage(&gpu, &mesh), (0, 0, 0), "the fixture: a key nobody has built");
         FAIL_FALLBACK_SPAWN.store(true, Ordering::SeqCst);
-        assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap()).is_none(), "no thread, yet pipelines");
+        assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap(), WaterPasses::Screen).is_none(), "no thread, yet pipelines");
         FAIL_FALLBACK_SPAWN.store(false, Ordering::SeqCst);
         assert_eq!(rtx_stage(&gpu, &mesh), (0, 1, 0), "after a failed start: (building, failed, ready)");
         for frame in 0..3 {
-            assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap()).is_none(), "frame {frame}: pipelines after a failed start");
+            assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap(), WaterPasses::Screen).is_none(), "frame {frame}: pipelines after a failed start");
             assert!(FALLBACKS.lock().unwrap().is_empty(), "frame {frame}: a failed start was tried again");
         }
         assert_eq!(rtx_stage(&gpu, &mesh), (0, 1, 0), "the failed key changed when asked again");
@@ -104,7 +105,7 @@ mod hardware {
         stop();
         assert_eq!(rtx_stage(&gpu, &mesh), (0, 0, 0), "the fixture: the stores cleared");
         for frame in 0..3 {
-            assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap()).is_none(), "frame {frame}: pipelines after stop");
+            assert!(hardware_sun_for(&gpu, &mesh, app_sun_mode().unwrap(), WaterPasses::Screen).is_none(), "frame {frame}: pipelines after stop");
             assert!(FALLBACKS.lock().unwrap().is_empty(), "frame {frame}: a fallback admitted after stop");
             assert_eq!(rtx_stage(&gpu, &mesh), (0, 1, 0), "frame {frame}: after stop the key is failed once, never building");
         }

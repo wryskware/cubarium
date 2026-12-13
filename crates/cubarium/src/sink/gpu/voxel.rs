@@ -6724,7 +6724,7 @@ pub(crate) fn mesh_frame_inputs(
     // mode's compiled off the frame path when first asked).
     #[cfg(feature = "rtx")]
     if let Some(mode) = core.hardware_sun_missing(&look)
-        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines(), mode)
+        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines(), mode, look.water_passes())
     {
         core.set_hardware_sun(gpu, p)?;
         eprintln!("cubarium free camera: the sun is traced in hardware from now on ({mode:?}, once its structures are made)");
