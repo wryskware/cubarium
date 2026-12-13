@@ -218,7 +218,7 @@ struct MwCam {
     vp: mat4x4<f32>,     // the core's view-projection: where a mirrored point lands
     k: vec4<f32>,        // x: the terrain's samples are the mesh's (`visTex`, `msKeys`; 0: the
                          // ray primary's picture); y: the sky passes draw (their sky in the
-                         // mirror); z: the life layer was drawn
+                         // mirror); z: the life layer was drawn. w: this frame's MR_SUN
     rows: vec4<u32>,     // x,y: row strides. z: shade all tiles. w: write the diagnostic centre.
     // WATER-V2: the screen water's numbers (`rcore_water_screen.wgsl`, `render_core/screen_water.rs`'s
     // `ROWS`); unread by today's shade.

@@ -166,7 +166,7 @@ fn mrRun(o: vec3<f32>, L: vec3<f32>, c0: vec3<i32>, t0: f32, tCap: f32) -> f32 {
 // ray query function's argument; RTX-TRIAL's `rtHitT`).
 fn mrCandidateT(t: f32) -> f32 { return t; }
 
-fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
+fn mrSun(p: vec3<f32>, cell: vec3<i32>, traceStops: bool, terrainOnly: bool) -> f32 {
     if (!SHADOWS) { return 1.0; }
     let mode = rcExtra[24];
     if (mode == 3u) { return 1.0; }
@@ -184,9 +184,9 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (L.y > 1e-6) { tEnd = min(tEnd, (f32(TOP) - p.y) / L.y - 1e-4); }
     // Keep each reader’s chosen ray. Only the terrain-plus-plants path
     // marches resolved plant texels after the terrain query.
-    if (MR_SUN != 1u) {
+    if (!traceStops) {
         if (mrBlocked(p, L, 1e-3, tEnd)) { return 0.0; }
-        if (MR_SUN == 2u || mode == 1u) { return fine; }
+        if (terrainOnly || mode == 1u) { return fine; }
         return fine * mrPlantSun(p, cell, L, tCap);
     }
     // The open cell the ray leaves from may lie in a run of stop cells (a trunk's foot on its
@@ -216,6 +216,11 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     }
     if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE) { return 0.0; }
     return through;
+}
+
+// Mesh and life pipelines specialise this call. Water supplies its own per-frame call.
+fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
+    return mrSun(p, cell, MR_SUN == 1u, MR_SUN == 2u);
 }
 
 // --- the probe (timing only) ----------------------------------------------------------------

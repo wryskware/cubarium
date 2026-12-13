@@ -105,6 +105,18 @@ pub enum MeshSun {
     HardwareTerrain,
 }
 
+impl MeshSun {
+    /// The mesh's `MR_SUN` override and water's per-frame `MwCam.k.w` use the same codes.
+    pub(super) fn mr_sun(self) -> u32 {
+        match self {
+            Self::March => 0,
+            Self::Hardware => 1,
+            Self::HardwareTerrain => 2,
+            Self::HardwarePlantMarch => 3,
+        }
+    }
+}
+
 /// **One way the hardware sun's shade passes draw** (WARM-KEY): the sun they trace and
 /// whether the mesh is multisampled (its 4x and 8x share one module; one sample has its own).
 /// [`RtxPipelines`] compile the modes asked for, and others when first asked
@@ -627,11 +639,7 @@ fn compile_shades(
             immediate_size: super::CAP_IMMEDIATES,
         });
         let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        c.push(("MR_SUN", match mode.sun {
-            MeshSun::HardwareTerrain => 2.0,
-            MeshSun::HardwarePlantMarch => 3.0,
-            _ => 1.0,
-        }));
+        c.push(("MR_SUN", f64::from(mode.sun.mr_sun())));
         // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
         crate::pipeline_cache::ray_query_turn(|| {
             gpu.validated("mesh rtx shade", || {
@@ -1542,6 +1550,14 @@ mod tests {
         assert_eq!(first_share(&[0, 1, 2, 3, 4], q, 0), 5, "no budget: all at once");
         assert_eq!(first_share(&[], q, 150), 0);
         assert_eq!(first_share(&[2, 0], q, 1), 1, "a chunk over the budget alone");
+    }
+
+    #[test]
+    fn mesh_and_water_share_the_shader_sun_codes() {
+        use super::MeshSun;
+        assert_eq!(MeshSun::Hardware.mr_sun(), 1, "trace stop faces");
+        assert_eq!(MeshSun::HardwareTerrain.mr_sun(), 2, "skip plant casters");
+        assert_eq!(MeshSun::HardwarePlantMarch.mr_sun(), 3, "march plant bricks");
     }
 
     /// WARM-KEY: **a set compiles only the modes asked for and their sample counts' water**:
