@@ -94,6 +94,23 @@ All are on main, each with an independent test pass and the full suite. Eidolon,
 
 The three cuts take 3.6 ms off the tick at period 40, which is what the separate Eidolon timings sum to. Period 120 had no control in this job; the morning's run read 21.77 ms there after a shorter warm.
 
+### The world in play
+
+**Wrysk's own world is lighter than the timing world on the mean, and has three hitches the timing world hides or lacks.** A copy of "World 6 kept" (day 8, 225,000 plants, about 1,090 animals with two Veilhounds and a colony of 57) is the fixture `runs/sim-bench/fixtures/world6-day8-103347`. Main `8a42c5718` on Eidolon, in place, 600 warm ticks, fine clocks on (labd `1213-145956-sim-bench-8a42c571-8a42c-1ec3`), plant and animal leg in ms:
+
+| Plant period | Mean less water | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| 40 | 18.6 | 16.7 | 24.1 | 25.8 | 69.8 |
+| 120 | 14.1 | 12.1 | 20.1 | 21.9 | 63.7 |
+
+The day-12 timing world reads 23.1 and 16.1 on the same commit. On Wrysk's world the animals' read is the longer of the two reads at both clocks, and the long ticks are all the animals':
+
+1. **The lanternjaws' patrol, one tick in five.** About 82 lanternjaws decide where to steer on the same one or two ticks of every five, about 145 µs a decision and 12 ms in all per five ticks, on both worlds. On Wrysk's world the decisions do not spread over the workers: the observe pass is 7.9 ms on that tick against 1.0 to 2.1 on the others, and the leg 23.1 ms against 16.1 to 16.6. On the timing world they spread about 2.4 ways on 8 threads (5.4 ms). This is the sixth cut, in progress.
+2. **The colony's survey, every 200 ticks: 10 ms.** The rule `colony` reads its scene (owners 2.7 ms, reads 2.2, territories 1.0) and its budget (1.4) for 57 bodies over 178,000 faces, on one thread in the animal finish.
+3. **One tick of 53 ms** in the 480 measured, in the births step after the parents, with no rule clock on it. By the code and its cadence it is the nesting lineages' step (the bellwings' patches, counted over the whole world), every 600 or 1,200 ticks; no timer confirms that yet.
+
+The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not show in this window: the rule clocks `pack` and `serial` are near zero. The window is 54 seconds of one midday, so two Veilhounds that did not hunt in it prove nothing about a hunt; that still needs a window with one.
+
 ### What is left for 2× and 3×
 
 **2× is met on the mean with the simulation alone: 23.6 ms against 25.** Its p95 is 28.5 ms, so one tick in ten or so still runs long. **3× is 2.7 ms away**: 19.4 ms against 16.67.
