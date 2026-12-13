@@ -229,6 +229,11 @@ fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::
     for (i, name) in PLANT_PASS_NAMES.iter().enumerate() {
         passes.insert(name.to_string(), serde_json::json!(round(per(b.plant_passes[i] - a.plant_passes[i], timed))));
     }
+    // The GPU world's stages, ms a timed feed submission (`feed_samples` of them in the window).
+    let fed = b.feed_pass_n - a.feed_pass_n;
+    for (i, name) in cubarium::sink::gpu::voxel::hosted::FEED_PASS_NAMES.iter().enumerate() {
+        passes.insert(name.to_string(), serde_json::json!(round(per(b.feed_passes[i] - a.feed_passes[i], fed))));
+    }
     serde_json::json!({
         "post_laps": post_laps,
         "passes": passes,
