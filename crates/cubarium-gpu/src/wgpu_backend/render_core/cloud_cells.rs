@@ -664,6 +664,36 @@ impl Quad {
     }
 }
 
+fn chunk_size(frame: &Frame) -> (u32, u32) {
+    let side = |cs: f32, n: u32| ((CHUNK_VOXELS / cs.max(1e-3)).round() as u32).clamp(1, n.max(1));
+    (side(frame.cs[0], frame.n[0]), side(frame.cs[2], frame.n[2]))
+}
+
+/// One placeholder per possible chunk, for culling before the mesh exists. A face starts
+/// in its chunk but can extend up to MERGE cells from that corner. Bound the end in the
+/// same order as Quad::bounds, including a ring's final z plane and stretched cells.
+pub(super) fn possible_chunks(frame: &Frame) -> Vec<Chunk> {
+    let (cx, cz) = chunk_size(frame);
+    let [nx, ny, nz] = frame.n;
+    let [sx, sy, sz] = frame.cs;
+    let end = |n: u32, last: u32, base: f32, size: f32| {
+        (0..=u32::from(MERGE).min(n)).map(|span| {
+            base + last.min(n - span) as f32 * size + span as f32 * size
+        }).fold(base, f32::max)
+    };
+    let top = end(ny, ny, frame.floor, sy);
+    let mut chunks = Vec::with_capacity((nx.div_ceil(cx) * nz.div_ceil(cz)) as usize);
+    for z in (0..nz).step_by(cz as usize) {
+        for x in (0..nx).step_by(cx as usize) {
+            let lo = [x as f32 * sx, frame.floor, z as f32 * sz];
+            let last_z = if z + cz >= nz { nz } else { z + cz - 1 };
+            let hi = [end(nx, x + cx - 1, 0.0, sx), top, end(nz, last_z, 0.0, sz)];
+            chunks.push(Chunk { first: chunks.len() as u32, count: 1, lo, hi });
+        }
+    }
+    chunks
+}
+
 /// `quads` ordered by the chunk their corner `at` lies in (chunks of [`CHUNK_VOXELS`] over
 /// the ground, rows of z, x fastest; the order within a chunk kept), and the chunks that hold
 /// any, each with its faces' box.
@@ -671,8 +701,7 @@ pub fn chunked(frame: &Frame, quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
     if quads.is_empty() {
         return (quads, Vec::new());
     }
-    let side = |cs: f32, n: u32| ((CHUNK_VOXELS / cs.max(1e-3)).round() as u32).clamp(1, n.max(1));
-    let (cx, cz) = (side(frame.cs[0], frame.n[0]), side(frame.cs[2], frame.n[2]));
+    let (cx, cz) = chunk_size(frame);
     let (wide, deep) = (frame.n[0].div_ceil(cx), frame.n[2].div_ceil(cz));
     // A ring's strip has a plane at its far end (z = n): the last row's.
     let of = |q: &Quad| {
@@ -723,7 +752,7 @@ pub fn chunked(frame: &Frame, quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
 pub enum Synced {
     /// Nothing changed: nothing to upload.
     Same,
-    /// The grid was filled again and only its columns' values changed (the shadows).
+    /// The grid was filled again and only its columns need uploading (the shadows).
     Columns,
     /// The cells, or their depths toward the sun, changed: new faces.
     Faces,
@@ -755,17 +784,17 @@ impl SunStep {
     }
 }
 
-/// The renderer's cloud cells for now (the sim owns them later): the grid, its cells' depth
-/// toward the sun at the sun's last two steps, its faces, and what they were filled from.
+/// The renderer's cloud cells for now (the sim owns them later), and their cached faces.
 #[derive(Debug, Default)]
 pub struct CloudCells {
     key: Option<Key>,
     grid: Option<CloudGrid>,
     field: Option<CloudField>,
-    /// The sun's steps the depths were taken at (from, to), and the depths.
+    /// Follow both sun steps even while the faces are out of view.
     steps: Option<(SunStep, SunStep)>,
-    depth_from: Vec<u8>,
-    depth_to: Vec<u8>,
+    /// Reuse the previous mesh's second depth as the next one's first on the same grid.
+    depth_to: Option<(SunStep, Vec<u8>)>,
+    pending_faces: bool,
     quads: Vec<Quad>,
     /// The faces' chunks ([`chunked`]).
     chunks: Vec<Chunk>,
@@ -781,6 +810,12 @@ impl CloudCells {
     /// only when what it is filled from changed; the depths only when the grid did or the sun
     /// moved to a new step; the faces only when the cells or the depths changed.
     pub fn sync(&mut self, fill: Option<&Fill>, sun: Option<[f32; 3]>) -> Synced {
+        let grid = self.sync_grid(fill, sun);
+        if self.sync_faces(|_| true) { Synced::Faces } else { grid }
+    }
+
+    /// The atmosphere needs the columns for land shadows regardless of the camera.
+    pub(super) fn sync_grid(&mut self, fill: Option<&Fill>, sun: Option<[f32; 3]>) -> Synced {
         let Some(fill) = fill else {
             let had = self.grid.is_some();
             *self = CloudCells { fills: self.fills, walks: self.walks, meshes: self.meshes, ..Default::default() };
@@ -788,50 +823,61 @@ impl CloudCells {
         };
         let key = fill.key();
         let mut refilled = false;
-        let mut columns_only = false;
-        if self.key != Some(key) {
+        let filled = self.key != Some(key);
+        if filled {
             self.key = Some(key);
             let grid = CloudGrid::fill_cached(fill, &mut self.field);
             self.fills += 1;
             let same = self.grid.as_ref().is_some_and(|g| g.same_cells(&grid));
             self.grid = Some(grid);
             refilled = !same;
-            columns_only = same;
+            if refilled {
+                self.depth_to = None;
+            }
         }
-        let step = sun.map(SunStep::of);
-        let grid = self.grid.as_ref().unwrap();
-        let mut walked = false;
-        match (step, self.steps) {
-            (Some(s), Some((_, to))) if s != to && !refilled => {
-                // A new step: the old one's depths become the ones blended from.
-                self.depth_from = std::mem::take(&mut self.depth_to);
-                self.depth_to = sun_depth(grid, s.toward());
-                self.steps = Some((to, s));
-                walked = true;
-            }
-            (Some(s), _) if refilled || self.steps.is_none() => {
-                self.depth_to = sun_depth(grid, s.toward());
-                self.depth_from = self.depth_to.clone();
-                self.steps = Some((s, s));
-                walked = true;
-            }
-            (None, Some((from, to))) if refilled => {
-                self.depth_from = sun_depth(grid, from.toward());
-                self.depth_to = sun_depth(grid, to.toward());
-                walked = true;
-            }
-            _ => {}
+        let previous = self.steps;
+        if let Some(s) = sun.map(SunStep::of) {
+            self.steps = match previous {
+                Some((_, to)) if !refilled && s == to => previous,
+                Some((_, to)) if !refilled => Some((to, s)),
+                _ => Some((s, s)),
+            };
         }
-        if walked {
+        if refilled || self.steps != previous {
+            self.pending_faces = true;
+            self.quads.clear();
+            self.chunks.clear();
+        }
+        if filled { Synced::Columns } else { Synced::Same }
+    }
+
+    /// A dirty layer can wait until a face may show. On return both depths must be for
+    /// today's grid and the last two sun steps, including steps taken while out of view.
+    pub(super) fn sync_faces(&mut self, may_draw: impl FnOnce(&Frame) -> bool) -> bool {
+        if !self.pending_faces {
+            return false;
+        }
+        let grid = self.grid.as_ref().expect("pending faces have a grid");
+        if !may_draw(&grid.frame) {
+            return false;
+        }
+        let faces = if let Some((from, to)) = self.steps {
+            let next = sun_depth(grid, to.toward());
+            let old = (from != to).then(|| match self.depth_to.take() {
+                Some((step, depth)) if step == from => depth,
+                _ => sun_depth(grid, from.toward()),
+            });
+            let faces = mesh_with(grid, Some((old.as_ref().unwrap_or(&next), &next)));
+            self.depth_to = Some((to, next));
             self.walks += 1;
-        }
-        if !(refilled || walked) {
-            return if columns_only { Synced::Columns } else { Synced::Same };
-        }
-        let depths = self.steps.map(|_| (self.depth_from.as_slice(), self.depth_to.as_slice()));
-        (self.quads, self.chunks) = chunked(&grid.frame, mesh_with(grid, depths));
+            faces
+        } else {
+            mesh(grid)
+        };
+        (self.quads, self.chunks) = chunked(&grid.frame, faces);
         self.meshes += 1;
-        Synced::Faces
+        self.pending_faces = false;
+        true
     }
 
     /// How far the sun toward `sun` has moved from the boundary it crossed into the depths'
@@ -858,7 +904,7 @@ impl CloudCells {
         self.grid.as_ref()
     }
 
-    /// The faces, in chunk order ([`chunked`]).
+    /// The faces, in chunk order ([`chunked`]). Empty while an off-screen rebuild is pending.
     pub fn quads(&self) -> &[Quad] {
         &self.quads
     }
@@ -1074,6 +1120,55 @@ mod tests {
         let d = |i: u32| low[((rz + 3) * rx + i) as usize];
         assert_eq!(d(5), 0);
         assert!(d(0) > d(3) && d(3) > d(5), "{} {} {}", d(0), d(3), d(5));
+    }
+
+    #[test]
+    fn hidden_weather_and_sun_steps_catch_up_in_one_mesh() {
+        let fair = Fill { map: [68, 32, 48], ..fill(0.4, 0.0) };
+        let rain = Fill { cover: 0.9, storm: 1.0, ..fair };
+        let sun = |step: f32| {
+            let el = (step * SUN_STEP_DEG).to_radians();
+            [0.0, el.sin(), el.cos()]
+        };
+        let mut live = CloudCells::default();
+        let mut eager = CloudCells::default();
+        for c in [&mut live, &mut eager] {
+            c.sync(Some(&fair), Some(sun(6.0)));
+        }
+        // Looking away alone keeps valid faces. Weather invalidates them immediately.
+        assert_eq!(live.sync_grid(Some(&fair), Some(sun(6.0))), Synced::Same);
+        assert!(!live.sync_faces(|_| false));
+        assert_eq!(live.quads(), eager.quads());
+        for step in [5.0, 4.0, 3.25] {
+            let light = Some(sun(step));
+            eager.sync(Some(&rain), light);
+            live.sync_grid(Some(&rain), light);
+            assert!(!live.sync_faces(|_| false));
+            assert_eq!(live.grid(), eager.grid(), "shadows follow the weather");
+            assert!(live.quads().is_empty() && live.chunks().is_empty());
+            assert_eq!((live.walks, live.meshes), (1, 1));
+        }
+        let light = sun(3.25);
+        assert_eq!(live.sync(Some(&rain), Some(light)), Synced::Faces);
+        assert_eq!((live.walks, live.meshes), (2, 2));
+        assert_eq!(live.quads(), eager.quads());
+        assert_eq!(live.blend(light), eager.blend(light));
+        assert!(live.blend(light) > 0.0 && live.blend(light) < 1.0);
+        assert_eq!(live.sync(Some(&rain), Some(light)), Synced::Same);
+
+        // At night a new grid still needs the last daylight steps. Detaching it forgets both.
+        let finer = Fill { cell: 4.0, ..rain };
+        eager.sync(Some(&finer), None);
+        assert_eq!(live.sync_grid(Some(&finer), None), Synced::Columns);
+        assert!(!live.sync_faces(|_| false));
+        assert_eq!(live.sync(Some(&finer), None), Synced::Faces);
+        assert_eq!(live.quads(), eager.quads());
+        live.sync_grid(Some(&fair), Some(light));
+        assert_eq!(live.sync(None, None), Synced::None);
+        assert_eq!(live.sync(Some(&fair), None), Synced::Faces);
+        let grid = live.grid().unwrap();
+        let (unlit, _) = chunked(&grid.frame, mesh(grid));
+        assert_eq!(live.quads(), unlit.as_slice());
     }
 
     #[test]
