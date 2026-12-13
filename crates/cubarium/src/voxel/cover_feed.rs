@@ -349,7 +349,7 @@ struct Kept {
     input: u64,
     cells: u64,
     model: Option<Arc<Model>>,
-    paint: Arc<[Painted]>,
+    paint: Arc<BrickPaint>,
     /// Its faces' noise ([`BrickNoise`]) and the hash of their places it is for.
     sites: u64,
     noise: Option<Arc<BrickNoise>>,
@@ -368,7 +368,7 @@ pub struct BuildCounts {
     pub cells_made: [usize; 3],
     /// Bricks whose cells were made and differed from the last build's (or are new).
     pub cells_changed: [usize; 3],
-    /// Models made, and of those equal to the model they replace.
+    /// Models made, and of those equal to the model they replace (meter on only).
     pub models: [usize; 3],
     pub models_equal: usize,
     /// Faces whose raw inputs differ from the last build's same face.
@@ -394,6 +394,8 @@ pub struct BuildCounts {
     pub noise_made: usize,
     pub noise_ms: f64,
     pub noise_bytes: usize,
+    /// The bytes of paint kept.
+    pub paint_bytes: usize,
     /// The whole build's wall time.
     pub wall_ms: f64,
 }
@@ -953,12 +955,21 @@ fn input_hash(look: u8, faces: &[(CoverFace, Neighbours)]) -> u64 {
     h.finish()
 }
 
-/// One face's ground paint: the meadow's flat paint or a moss's quarters.
-#[derive(Clone, Copy)]
-enum Painted {
-    Flat(GroundPaint),
-    Quarters(GroundQuarters),
-    None,
+/// A brick's faces' ground paint, in their order: the meadow's flat paint, or a moss's
+/// quarters (`None`: the face paints none).
+enum BrickPaint {
+    Flat(Vec<u32>),
+    Quarters(Vec<Option<[u32; 16]>>),
+}
+
+impl BrickPaint {
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            BrickPaint::Flat(v) => v.capacity() * 4,
+            BrickPaint::Quarters(v) => v.capacity() * std::mem::size_of::<Option<[u32; 16]>>(),
+        }
+    }
 }
 
 /// What a brick's faces' drawings read of their places alone, in their order (made again
@@ -1001,36 +1012,29 @@ fn sites_hash(faces: &[(CoverFace, Neighbours)]) -> u64 {
 /// The paint of a brick's faces, in their order. With `noise` it reads it (a moss always
 /// paints its quarters: [`Cushions`]' ground colour is never `None`); without, the looks'
 /// own rules paint (the reference).
-fn paint(looks: &Looks, look: usize, faces: &[(CoverFace, Neighbours)], noise: Option<&BrickNoise>) -> Vec<Painted> {
+fn paint(looks: &Looks, look: usize, faces: &[(CoverFace, Neighbours)], noise: Option<&BrickNoise>) -> BrickPaint {
     match noise {
-        Some(BrickNoise::Meadow(noise)) => return faces.iter().zip(noise).map(|((cf, _), n)| {
-            let f = &cf.face;
-            Painted::Flat(GroundPaint { site: [f.site.x, f.site.y, f.site.z], rgba: looks.meadow.ground_with(f, n) })
-        }).collect(),
+        Some(BrickNoise::Meadow(noise)) => {
+            return BrickPaint::Flat(faces.iter().zip(noise).map(|((cf, _), n)| looks.meadow.ground_with(&cf.face, n)).collect());
+        }
         Some(BrickNoise::Moss(noise)) => {
             let l = looks.moss(look);
-            return faces.iter().zip(noise).map(|((cf, _), n)| {
-                let f = &cf.face;
-                Painted::Quarters(GroundQuarters { site: [f.site.x, f.site.y, f.site.z], rgba: l.ground_with(f, n) })
-            }).collect();
+            return BrickPaint::Quarters(faces.iter().zip(noise).map(|((cf, _), n)| Some(l.ground_with(&cf.face, n))).collect());
         }
         None => {}
     }
-    faces.iter().map(|(cf, _)| {
+    if look == 0 {
+        return BrickPaint::Flat(faces.iter().map(|(cf, _)| looks.meadow.ground(&cf.face)).collect());
+    }
+    let l = looks.look(look);
+    BrickPaint::Quarters(faces.iter().map(|(cf, _)| {
         let f = &cf.face;
-        let site = [f.site.x, f.site.y, f.site.z];
-        if look == 0 {
-            return Painted::Flat(GroundPaint { site, rgba: looks.meadow.ground(f) });
-        }
-        let l = looks.look(look);
-        if l.ground_colour(f, [0.5; 2]).is_none() {
-            return Painted::None;
-        }
-        Painted::Quarters(GroundQuarters { site, rgba: std::array::from_fn(|k| {
+        l.ground_colour(f, [0.5; 2])?;
+        Some(std::array::from_fn(|k| {
             let uv = [k % 4, k / 4].map(|n| (n as f32 + 0.5) / 4.);
             l.ground_colour(f, uv).unwrap_or(0)
-        }) })
-    }).collect()
+        }))
+    }).collect())
 }
 
 /// A brick's faces (with their neighbours) and their places in the build's face list.
@@ -1116,7 +1120,7 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         let t = Instant::now();
         let input = input_hash(key.look, list);
         let prev = old.get(key);
-        let mut m = Made { key: *key, kept: Kept { input, cells: 0, model: None, paint: Arc::new([]), sites: 0, noise: None }, fresh: true,
+        let mut m = Made { key: *key, kept: Kept { input, cells: 0, model: None, paint: Arc::new(BrickPaint::Flat(Vec::new())), sites: 0, noise: None }, fresh: true,
             faces: list.len(), y, changed, made_cells: false, cells_changed: true, equal: false, faces_changed, why,
             made_noise: false, ms: [0.0, ms(t), 0.0, 0.0, 0.0] };
         if !reference && let Some(k) = prev && k.input == input {
@@ -1170,24 +1174,28 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
             moss_model(look.name(), occupancy, &levels, *key, &solid)?
         };
         m.ms[2] = ms(t);
-        m.equal = prev.and_then(|k| k.model.as_deref()).is_some_and(|o| *o == model);
+        m.equal = meter_on() && prev.and_then(|k| k.model.as_deref()).is_some_and(|o| *o == model);
         m.kept.model = Some(Arc::new(model));
         Ok(m)
     }).collect::<Result<_>>()?;
     let t = Instant::now();
-    // The paint in the faces' order, as one walk of the faces laid it before.
-    let mut painted: Vec<Option<&Painted>> = vec![None; faces.faces.len()];
-    for (m, group) in made.iter().zip(groups.values()) {
-        for (&n, p) in group.at.iter().zip(m.kept.paint.iter()) {
-            painted[n as usize] = Some(p);
+    // The paint in the faces' order, as one walk of the faces laid it before: each face's
+    // brick and its place there.
+    let mut owner: Vec<(u32, u32)> = vec![(u32::MAX, 0); faces.faces.len()];
+    for (b, group) in groups.values().enumerate() {
+        for (i, &n) in group.at.iter().enumerate() {
+            owner[n as usize] = (b as u32, i as u32);
         }
     }
     let (mut flat, mut quarters) = (Vec::new(), Vec::new());
-    for p in painted.into_iter().flatten() {
-        match p {
-            Painted::Flat(g) => flat.push(*g),
-            Painted::Quarters(q) => quarters.push(*q),
-            Painted::None => {}
+    for (cf, &(b, i)) in faces.faces.iter().zip(&owner) {
+        let Some(m) = made.get(b as usize) else { continue };
+        let site = [cf.face.site.x, cf.face.site.y, cf.face.site.z];
+        match &*m.kept.paint {
+            BrickPaint::Flat(v) => flat.push(GroundPaint { site, rgba: v[i as usize] }),
+            BrickPaint::Quarters(v) => if let Some(rgba) = v[i as usize] {
+                quarters.push(GroundQuarters { site, rgba });
+            },
         }
     }
     counts.paint_ms = ms(t);
@@ -1218,6 +1226,7 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
         counts.noise_ms += m.ms[4];
         counts.noise_made += usize::from(m.made_noise);
         counts.noise_bytes += m.kept.noise.as_ref().map_or(0, |n| n.bytes());
+        counts.paint_bytes += m.kept.paint.bytes();
         if m.fresh { built.rebuilt += 1 } else { built.reused += 1 }
         if let Some(model) = &m.kept.model {
             built.bricks.push(Brick { key: m.key, pos: [m.key.x as f32, 0.0, m.key.z as f32], model: model.clone(), faces: m.faces, y: m.y });
@@ -1378,7 +1387,7 @@ fn meter(b: &Built, pack_ms: f64) {
         "why": c.why, "why_cells": c.why_cells,
         "ms": c.wall_ms, "group_ms": c.group_ms, "paint_ms": c.paint_ms, "cells_ms": c.cells_ms, "hash_ms": c.hash_ms,
         "model_ms": c.model_ms, "pack_ms": pack_ms,
-        "noise_made": c.noise_made, "noise_ms": c.noise_ms, "noise_bytes": c.noise_bytes,
+        "noise_made": c.noise_made, "noise_ms": c.noise_ms, "noise_bytes": c.noise_bytes, "paint_bytes": c.paint_bytes,
     }));
 }
 

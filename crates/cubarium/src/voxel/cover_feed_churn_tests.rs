@@ -59,9 +59,9 @@ fn churn_bench() {
             println!("tick {}: digest {:016x}, afresh {:016x}", b.tick, digest(&b), digest(&fresh));
         }
         println!("tick {} faces {}: wall {:.0} ms; bricks {:?} changed {:?} cells_changed {:?} models {:?} equal {} cells made {:?}; \
-            faces changed {} visible {}; noise made {} {:.0} ms {:.1} MB; group {:.0} paint {:.0} cells {:.0} {:?} hash {:.0} model {:.0} {:?} ms",
+            faces changed {} visible {}; noise made {} {:.0} ms {:.1} MB, paint kept {:.1} MB; group {:.0} paint {:.0} cells {:.0} {:?} hash {:.0} model {:.0} {:?} ms",
             b.tick, b.faces, wall, c.bricks, c.changed, c.cells_changed, c.models, c.models_equal, c.cells_made,
-            c.faces_changed, c.faces_visible, c.noise_made, c.noise_ms, c.noise_bytes as f64 / 1e6, c.group_ms, c.paint_ms, c.cells_ms, c.cells_ms_by.map(|v| v.round()), c.hash_ms,
+            c.faces_changed, c.faces_visible, c.noise_made, c.noise_ms, c.noise_bytes as f64 / 1e6, c.paint_bytes as f64 / 1e6, c.group_ms, c.paint_ms, c.cells_ms, c.cells_ms_by.map(|v| v.round()), c.hash_ms,
             c.model_ms, c.model_ms_by.map(|v| v.round()));
         for look in 0..3 {
             let mine: Vec<_> = b.bricks.iter().filter(|x| usize::from(x.key.look) == look).collect();
