@@ -1782,14 +1782,14 @@ impl Shared {
     fn open(&self, world: &cubarium_voxel::Config, still: Option<StillLighting>, ticket: Ticket) -> Result<(VoxelGpuSink<Offscreen>, Projection)> {
         let started = Instant::now();
         let key = warm::key_of(&self.options.config, &self.options.root);
+        // Resolve once so the warm-up and the open see the same dev-panel edits.
+        let mut cfg = self.live_cfg();
         // A load already queued at startup installs here before we load models. Give the
         // worker the topology before it can claim either core. A preview has no preference.
         if self.warm_on_open.swap(false, Ordering::Relaxed) {
             let first = still.is_none().then_some(world.wrap().wrap_z);
-            warm::start_with_hint(key.clone(), &self.cfg, self.options.screen, first);
+            warm::start_with_hint(key.clone(), &cfg, self.options.screen, first);
         }
-        // DEV-ROWS: with the dev panel's options of this run.
-        let mut cfg = self.live_cfg();
         cfg.sim.world = world.clone();
         if let Ok(mut v) = self.shown_voxel_m.lock() {
             *v = Some(world.voxel_m);
@@ -2952,13 +2952,17 @@ impl Shared {
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
             frame
         };
+        // Keep the requested look in the controls. The draw and the paused
+        // camera's key both use this frame's available sun and water.
+        let previous = st.free_drawn.as_ref().map(|key| &key.2).or(st.last_free_look.as_ref());
         if let Some((core, _)) = &st.sink.core {
             fs.look = core.ready_look(fs.look);
-        } else if matches!(fs.look.sun, cubarium_gpu::wgpu_backend::render_core::SunPath::Cached { .. })
-            && let CoreWarm::Ready(p) = warm::core_for(&st.sink.renderer)
-            && !p.map_warm_finished()
-        {
-            fs.look.sun = free_cam::sun_path(cubarium_voxel::registry::SunShadows::Traced);
+            warm::ready_water(&st.sink.gpu, core.mesh_pipelines(), &mut fs.look, previous);
+        } else if let CoreWarm::Ready(p) = warm::core_for(&st.sink.renderer) {
+            if matches!(fs.look.sun, cubarium_gpu::wgpu_backend::render_core::SunPath::Cached { .. }) && !p.map_warm_finished() {
+                fs.look.sun = free_cam::sun_path(cubarium_voxel::registry::SunShadows::Traced);
+            }
+            warm::ready_water(&st.sink.gpu, p.mesh(), &mut fs.look, previous);
         }
         let cam = fs.rig.unwrap().camera();
         // DRONE-THIRD: the drone where the first-person eye is, seen from the chase camera; its
@@ -3527,7 +3531,7 @@ fn presenter_main(shared: Arc<Shared>) {
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
             let (l, p) = (layout.clone(), params);
-            if !spawn_on(&shared, "cubarium-hosted-core", move |s| warm::build_core_with_water(&gpu, &l, &p, s.live_cfg().water.look)) {
+            if !spawn_on(&shared, "cubarium-hosted-core", move |s| warm::build_core_with_water(&gpu, &l, &p, &s.live_cfg().water)) {
                 warm::release_core(&layout, &params);
             }
         }
@@ -3817,7 +3821,7 @@ impl Hosted {
     /// opened before they are done waits for the ones it needs instead of compiling them too.
     pub fn warm_pipelines(&self) -> bool {
         let key = super::warm::key_of(&self.shared.options.config, &self.shared.options.root);
-        super::warm::start(key, &self.shared.cfg, self.shared.options.screen)
+        super::warm::start(key, &self.shared.live_cfg(), self.shared.options.screen)
     }
 
     /// First-frame work for the current world. One atomic read; no renderer locks.

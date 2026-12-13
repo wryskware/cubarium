@@ -39,11 +39,13 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 
 use super::super::Gpu;
-use super::super::render_core::CoreView;
+use super::super::render_core::{CoreLook, CoreView, screen_water::{ScreenWater, WeatherWater}};
 use super::super::render_core::core_modules::CoreShader;
 use super::{DEPTH, Image, LAP_STRIDE, LAPS, MeshPipelines, TORUS_LAPS, VIS, entry, group, image, layout, storage, texture, uniform};
 
@@ -62,6 +64,19 @@ pub enum WaterPasses {
     Screen,
     Today,
     Both,
+}
+
+/// All copies of one mesh (including future worlds on the same core) see the
+/// same ordinary water shaders. A hosted core starts with one complete look,
+/// so there's at most one more build to claim. Frames only read published slots.
+#[derive(Default)]
+struct WaterShaders {
+    device: u64,
+    screen: [OnceLock<wgpu::ComputePipeline>; 2],
+    today: [OnceLock<[wgpu::ComputePipeline; 2]>; 2],
+    claimed: AtomicBool,
+    // A new world may have requested another look before its first picture.
+    initial: (Option<ScreenWater>, Option<WeatherWater>),
 }
 
 /// Traced water for one sample count. Publish the mirror passes as a pair.
@@ -186,13 +201,9 @@ pub(crate) struct WaterPipelines {
     raster_module: wgpu::ShaderModule,
     /// The build's four kernels: `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit`.
     build: Option<[wgpu::ComputePipeline; 4]>,
-    /// The tile-listed shade (`waterShade`), one sample and multisampled; W-TILES' tile pass
-    /// before the shade (`waterTiles`).
-    shades: [Option<wgpu::ComputePipeline>; 2],
+    shaders: Arc<WaterShaders>,
+    /// The tile pass before either shade (`waterTiles`).
     tiles: [Option<wgpu::ComputePipeline>; 2],
-    extras: [Option<wgpu::ComputePipeline>; 2],
-    /// WATER-V2: the screen water (`waterScreen`), compiled on first use.
-    screens: [Option<wgpu::ComputePipeline>; 2],
     rasters: HashMap<(u32, bool), wgpu::RenderPipeline>,
     /// The shade's own modules (one sample, multisampled) where it reads the core's images
     /// directly; the mesh shade's otherwise.
@@ -200,7 +211,7 @@ pub(crate) struct WaterPipelines {
 }
 
 impl WaterPipelines {
-    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout, ms_source: &str) -> Result<Self> {
+    pub(crate) fn new(gpu: &Gpu, raster_cam_layout: &wgpu::BindGroupLayout, lap_layout: &wgpu::BindGroupLayout, ms_source: &str, look: Option<&CoreLook>) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;
@@ -287,10 +298,12 @@ impl WaterPipelines {
             raster_pl,
             raster_module,
             build: None,
-            shades: [None, None],
+            shaders: Arc::new(WaterShaders {
+                device: gpu.id(),
+                initial: look.map_or((None, None), |l| (l.water_screen, l.water_weather)),
+                ..Default::default()
+            }),
             tiles: [None, None],
-            extras: [None, None],
-            screens: [None, None],
             rasters: HashMap::new(),
             modules,
         })
@@ -456,24 +469,58 @@ impl MeshPipelines {
         })
     }
 
-    /// The water pipelines a frame at `samples` on the mesh (`ray` false) or ray primary uses
-    /// (with WATER-V2's screen water when `screen`), compiled now if they were not.
-    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool, screen: bool) {
+    /// Both sample counts must be ready before a live switch, including an AA edit
+    /// on the next frame. The mirror shade always travels with its extra pass.
+    pub fn has_water(&self, want: WaterPasses) -> bool {
+        let shaders = &self.water.shaders;
+        (want == WaterPasses::Today || shaders.screen.iter().all(|s| s.get().is_some()))
+            && (want == WaterPasses::Screen || shaders.today.iter().all(|s| s.get().is_some()))
+    }
+
+    /// Select the water to draw in this hosted frame and its idle key. A missing
+    /// look stays requested in the controls. Only the first caller gets a build
+    /// to run on a warm worker, even on a failed build or thread launch.
+    pub fn select_water(&self, look: &mut CoreLook, previous: Option<&CoreLook>) -> Option<WaterPasses> {
+        let want = look.water_passes();
+        if !look.water || self.has_water(want) {
+            return None;
+        }
+        let shaders = &self.water.shaders;
+        (look.water_screen, look.water_weather) = previous
+            .filter(|p| p.water_passes() != want)
+            .map_or(shaders.initial, |p| (p.water_screen, p.water_weather));
+        shaders.claimed.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_ok().then_some(want)
+    }
+
+    /// Add the other ordinary water look off the frame path. The shared build,
+    /// raster and tile passes were already compiled by the core.
+    pub fn warm_water_look(&self, gpu: &Gpu, want: WaterPasses) -> Result<()> {
+        anyhow::ensure!(self.water.shaders.device == gpu.id(), "the water pipelines were built on another device");
+        crate::pipeline_cache::compile_turn(|| {
+            for ms in [true, false] {
+                self.warm_water_shaders(gpu, ms, want)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The common passes and just the requested shade. Only direct callers
+    /// using cold mesh pipelines need to compile here.
+    fn water_ready(&mut self, gpu: &Gpu, samples: u32, ray: bool, screen: bool, traced: bool) {
         if self.water.build.is_none() {
             self.water.build = Some(self.make_water_build(gpu));
         }
         let ms = samples > 1;
-        if self.water.shades[usize::from(ms)].is_none() {
-            self.water.shades[usize::from(ms)] = Some(self.make_water_shade(gpu, ms, false));
+        let i = usize::from(ms);
+        let shaders = &self.water.shaders;
+        if !traced && !screen && shaders.today[i].get().is_none() {
+            let _ = shaders.today[i].set([false, true].map(|extra| self.make_water_shade(gpu, ms, extra)));
         }
-        if self.water.extras[usize::from(ms)].is_none() {
-            self.water.extras[usize::from(ms)] = Some(self.make_water_shade(gpu, ms, true));
+        if !traced && screen && shaders.screen[i].get().is_none() {
+            let _ = shaders.screen[i].set(self.make_water_screen(gpu, ms));
         }
-        if self.water.tiles[usize::from(ms)].is_none() {
-            self.water.tiles[usize::from(ms)] = Some(self.make_water_tiles(gpu, ms));
-        }
-        if screen && self.water.screens[usize::from(ms)].is_none() {
-            self.water.screens[usize::from(ms)] = Some(self.make_water_screen(gpu, ms));
+        if self.water.tiles[i].is_none() {
+            self.water.tiles[i] = Some(self.make_water_tiles(gpu, ms));
         }
         if !self.water.rasters.contains_key(&(samples, ray)) {
             let r = self.make_water_raster(gpu, samples, ray);
@@ -481,37 +528,52 @@ impl MeshPipelines {
         }
     }
 
-    /// Warm the water pipelines the app draws with (the mesh at `samples`, and the ray primary
-    /// at 4), including screen water. The regular shade and extra compile beside the build.
-    pub(crate) fn warm_water(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
+    fn warm_water_shaders(&self, gpu: &Gpu, ms: bool, want: WaterPasses) -> Result<()> {
+        let shaders = &self.water.shaders;
+        let i = usize::from(ms);
+        if want != WaterPasses::Screen && shaders.today[i].get().is_none() {
+            let make = |extra| gpu.validated("water shade", || Ok(self.make_water_shade(gpu, ms, extra)));
+            let (shade, extra) = std::thread::scope(|s| {
+                let thread = crate::pipeline_cache::spawn_compile(s, "cubarium-water-extra", || make(true));
+                let shade = make(false);
+                let extra = match thread {
+                    Ok(t) => t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water extra compile panicked"))),
+                    Err(_) => make(true),
+                };
+                (shade, extra)
+            });
+            let _ = shaders.today[i].set([shade?, extra?]);
+        }
+        if want != WaterPasses::Today && shaders.screen[i].get().is_none() {
+            let _ = shaders.screen[i].set(gpu.validated("water screen", || Ok(self.make_water_screen(gpu, ms)))?);
+        }
+        Ok(())
+    }
+
+    /// The selected shaders compile beside the shared build and tile passes.
+    pub(crate) fn warm_water(&mut self, gpu: &Gpu, samples: u32, want: WaterPasses) -> Result<()> {
         let ms = samples > 1;
-        let (shade, extra, build, tiles) = std::thread::scope(|s| {
+        let (shaders, build, tiles) = std::thread::scope(|s| {
             let p = &*self;
-            let spawn = |name: &str, extra: bool| {
-                crate::pipeline_cache::spawn_compile(s, name, move || {
-                    gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra)))
-                })
-            };
-            let (shade, extra) = (spawn("cubarium-water-shade", false), spawn("cubarium-water-extra", true));
+            let make = move || p.warm_water_shaders(gpu, ms, want);
+            let thread = crate::pipeline_cache::spawn_compile(s, "cubarium-water-shade", make);
             let build = if p.water.build.is_none() {
                 Some(gpu.validated("water build", || Ok(p.make_water_build(gpu))))
             } else {
                 None
             };
             let tiles = gpu.validated("water tiles", || Ok(p.make_water_tiles(gpu, ms)));
-            let join = |t: std::io::Result<std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>>, extra: bool| match t {
-                Ok(t) => t.join().map_err(|_| anyhow::anyhow!("the water shade compile panicked")).and_then(|r| r),
-                Err(_) => gpu.validated("water shade", || Ok(p.make_water_shade(gpu, ms, extra))),
+            let shaders = match thread {
+                Ok(t) => t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water shade compile panicked"))),
+                Err(_) => make(),
             };
-            (join(shade, false), join(extra, true), build, tiles)
+            (shaders, build, tiles)
         });
         if let Some(build) = build {
             self.water.build = Some(build?);
         }
         self.water.tiles[usize::from(ms)] = Some(tiles?);
-        self.water.shades[usize::from(ms)] = Some(shade?);
-        self.water.extras[usize::from(ms)] = Some(extra?);
-        self.water.screens[usize::from(ms)] = Some(gpu.validated("water screen", || Ok(self.make_water_screen(gpu, ms)))?);
+        shaders?;
         for (n, ray) in [(samples, false), (4, true)] {
             if !self.water.rasters.contains_key(&(n, ray)) {
                 let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
@@ -1265,7 +1327,7 @@ impl WaterLayer {
             Some((p, g, sun)) => (Some((p, g)), sun),
             None => (None, 0),
         };
-        pipes.water_ready(gpu, f.samples, ray, f.screen.is_some());
+        pipes.water_ready(gpu, f.samples, ray, f.screen.is_some(), rt.is_some());
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
         self.ensure_targets(gpu, pipes, &f, &io, mesh.as_ref());
@@ -1498,8 +1560,8 @@ impl WaterLayer {
                     pass.set_pipeline(p.screen.as_ref().context("missing traced screen water")?);
                     pass.set_bind_group(3, g, &[]);
                 }
-                (None, false) => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
-                (None, true) => pass.set_pipeline(pipes.water.screens[ms].as_ref().unwrap()),
+                (None, false) => pass.set_pipeline(&pipes.water.shaders.today[ms].get().unwrap()[0]),
+                (None, true) => pass.set_pipeline(pipes.water.shaders.screen[ms].get().unwrap()),
             }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
@@ -1519,7 +1581,7 @@ impl WaterLayer {
                     pass.set_pipeline(&p.today.as_ref().context("missing traced mirror water")?[1]);
                     pass.set_bind_group(3, g, &[]);
                 }
-                None => pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap()),
+                None => pass.set_pipeline(&pipes.water.shaders.today[ms].get().unwrap()[1]),
             }
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);

@@ -40,11 +40,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
 use cubarium_gpu::voxel::{Pipelines, VoxelParams, VoxelRenderer};
-use cubarium_gpu::wgpu_backend::render_core::CorePipelines;
+use cubarium_gpu::wgpu_backend::mesh_core::MeshPipelines;
+use cubarium_gpu::wgpu_backend::render_core::{CoreLook, CorePipelines};
 
 use super::{load_textures, params_of};
 use crate::voxel::project::Projection;
-use crate::voxel::{PX_AUTO, VoxelConfig, WaterLook, cover_px_per_voxel};
+use crate::voxel::{PX_AUTO, VoxelConfig, WaterConfig, WaterLook, cover_px_per_voxel};
 
 /// The world the warm-up compiles for. Pipelines do not depend on the world's size (their
 /// specialisation is the lighting tier and effect switches, their attachments the raster
@@ -576,7 +577,7 @@ fn compile(cfg: &VoxelConfig, screen: (u32, u32), fed: bool, warm: Option<&Warm>
                 let cores: Vec<VoxelParams> = live_core_params(&params, fed, first).into_iter().filter(|p| claim_core(&layout, p)).collect();
                 if !cores.is_empty() {
                     let (gpu, theirs) = (&gpu, layout.clone());
-                    let water = cfg.water.look;
+                    let water = &cfg.water;
                     // Inherits the warm-up's lowered priority (`done` lowered it).
                     let spawned = std::thread::Builder::new()
                         .name("cubarium-core-warm".into())
@@ -734,10 +735,19 @@ impl Deadline {
     }
 }
 
+/// Resolve the same presets and invalid-config fallback as the hosted camera.
+/// The initial water numbers are kept for a switch before the first picture.
+fn initial_water(water: &WaterConfig) -> (CoreLook, WaterLook) {
+    let mut look = CoreLook::four_samples();
+    let preset = if water.apply(&mut look).is_ok() { water.look } else { WaterLook::Today };
+    (look, preset)
+}
+
 /// The warm-up's cores ([`live_core_params`], each claimed by the caller) in turn, then their
 /// hardware sun's for the app's mode: the cores first, so a world of the second topology
 /// does not wait behind the first's hardware sun (which only replaces a marched sun).
-fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams], water: WaterLook) {
+fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams], water: &WaterConfig) {
+    let (look, water) = initial_water(water);
     let mut built = Vec::new();
     for (i, params) in cores.iter().enumerate() {
         if STOPPING.load(Ordering::SeqCst) {
@@ -747,7 +757,7 @@ fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams], 
             }
             break;
         }
-        built.extend(build_core_only(gpu, layout, params));
+        built.extend(build_core_only(gpu, layout, params, Some(&look)));
     }
     #[cfg(feature = "rtx")]
     for p in built {
@@ -877,13 +887,19 @@ fn core_key_of(p: &CorePipelines) -> CoreKey {
 
 #[cfg(test)]
 pub(crate) fn build_core(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
-    build_core_with_water(gpu, layout, params, WaterLook::default());
+    // Direct fixtures may draw either look without going through the presenter.
+    let made = build_core_only(gpu, layout, params, None);
+    #[cfg(feature = "rtx")]
+    if let Some(p) = made { warm_sampling_modes(gpu, p.mesh(), WaterLook::default()); }
+    #[cfg(not(feature = "rtx"))]
+    let _ = made;
 }
 
 /// Compile the core pipelines a [`claim_core`] took on, and publish them (or the failure).
 /// Blocks for as long as the driver takes: call it off the frame path.
-pub(crate) fn build_core_with_water(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, water: WaterLook) {
-    let made = build_core_only(gpu, layout, params);
+pub(crate) fn build_core_with_water(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, water: &WaterConfig) {
+    let (look, water) = initial_water(water);
+    let made = build_core_only(gpu, layout, params, Some(&look));
     // RTX-APP: the hardware sun's after them, on this thread (the free camera marches its sun
     // meanwhile), for the app's mode (WARM-KEY).
     #[cfg(feature = "rtx")]
@@ -893,7 +909,7 @@ pub(crate) fn build_core_with_water(gpu: &Gpu, layout: &wgpu::BindGroupLayout, p
 }
 
 /// [`build_core_with_water`]'s render core alone: the pipelines published (or the failure), and returned.
-fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams) -> Option<CorePipelines> {
+fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelParams, water: Option<&CoreLook>) -> Option<CorePipelines> {
     /// A build that unwinds is published as failed, so no free camera waits on it.
     struct Unwound(Option<(CoreKey, String)>);
     impl Drop for Unwound {
@@ -921,7 +937,7 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     #[cfg(not(target_os = "linux"))]
     let nice = "?";
     note(format!("render core build for {label} started on {thread} (nice {nice})"));
-    let made = CorePipelines::build_base(gpu, layout, params);
+    let made = CorePipelines::build_base_with_water(gpu, layout, params, water);
     #[cfg(test)]
     compiled_for(at);
     let ms = at.elapsed().as_secs_f64() * 1e3;
@@ -946,10 +962,28 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     made
 }
 
+/// Draw with the previous water until the requested ordinary shaders are ready.
+/// The mesh owns the claim and publication across all clones of the core.
+pub(super) fn ready_water(gpu: &Arc<Gpu>, mesh: &MeshPipelines, look: &mut CoreLook, previous: Option<&CoreLook>) {
+    let Some(want) = mesh.select_water(look, previous) else { return };
+    let (gpu, mesh) = (gpu.clone(), mesh.clone());
+    spawn_fallback(
+        "cubarium-water-warm",
+        move || {
+            lower_priority();
+            match mesh.warm_water_look(&gpu, want) {
+                Ok(()) => save_now(&gpu, "water look"),
+                Err(e) => eprintln!("cubarium: compiling {want:?} water failed, keeping the previous water: {e:#}"),
+            }
+        },
+        |e| eprintln!("cubarium: no water warm-up thread, keeping the previous water: {e}"),
+    );
+}
+
 // --- the hardware sun's pipelines (RTX-APP) ------------------------------------------------
 
 #[cfg(feature = "rtx")]
-use cubarium_gpu::wgpu_backend::mesh_core::{MeshPipelines, rtx::{MeshSun, RtxMode, RtxPipelines}, water::WaterPasses};
+use cubarium_gpu::wgpu_backend::mesh_core::{rtx::{MeshSun, RtxMode, RtxPipelines}, water::WaterPasses};
 
 /// The four-sample traced variant, also used by the historical warm-up fixtures.
 #[cfg(feature = "rtx")]
@@ -1311,6 +1345,110 @@ pub(crate) fn take_live_arm(slot: &LiveArmSlot) -> Option<LiveArm> {
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 pub(crate) mod warm_tests;
+
+#[cfg(test)]
+mod ordinary_water_tests {
+    use super::*;
+    use cubarium_gpu::wgpu_backend::mesh_core::water::WaterPasses::{Both, Screen, Today};
+
+    #[test]
+    fn ordinary_water_warms_the_camera_choice_including_invalid_tuning() {
+        for preset in [WaterLook::Calm, WaterLook::Lake, WaterLook::Lively, WaterLook::Weather, WaterLook::Today] {
+            let config = WaterConfig { look: preset, ..Default::default() };
+            let (look, selected) = initial_water(&config);
+            assert_eq!(selected, preset);
+            assert_eq!(look.water_passes(), if preset == WaterLook::Today { Today } else { Screen });
+        }
+        let mut invalid = WaterConfig { look: WaterLook::Lake, ..Default::default() };
+        invalid.tune.insert("unknown".into(), toml::Value::Float(1.0));
+        let (look, selected) = initial_water(&invalid);
+        assert_eq!((look.water_passes(), selected), (Today, WaterLook::Today));
+    }
+
+    #[test]
+    fn ordinary_water_switch_keeps_drawing_and_publishes_to_existing_and_rebound_cores() {
+        use cubarium_gpu::target::Headless;
+        use cubarium_gpu::voxel::{SLOW_PLANES, VoxelStaging, VoxelTexel, VoxelTextures, write_upload};
+        use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, Primary, RenderCore, SunPath};
+        let gpu = match Gpu::open_with_cache_dir(None) {
+            Ok(g) => g,
+            Err(e) => { eprintln!("skipped: no GPU device ({e:#})"); return; }
+        };
+        let mut cfg = VoxelConfig { lighting: crate::voxel::Lighting::Lit, px_per_voxel: 4, ..Default::default() };
+        let (w, h, d) = (32, 16, 12);
+        (cfg.sim.world.width, cfg.sim.world.height, cfg.sim.world.depth) = (w, h, d);
+        let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world).unwrap();
+        let mut p = params_of(&cfg, proj, true);
+        p.plants = None;
+        let mut cells = vec![VoxelTexel::default(); (w * h * d) as usize];
+        for z in 0..d {
+            for x in 0..w {
+                cells[VoxelStaging::index(w, h, x, 0, z)] = VoxelTexel::pack(1, 0, 0., true, 0., 0);
+                cells[VoxelStaging::index(w, h, x, 1, z)] = VoxelTexel::pack(0, 0, 0.8, false, 0., 0);
+            }
+        }
+        let staged = || {
+            let mut r = VoxelRenderer::new(&gpu, p, &VoxelTextures::empty(p.s, p.rise)).unwrap();
+            assert!(r.stage([1; SLOW_PLANES], |st| {
+                st.owed.mark_full();
+                write_upload(&cells, w, h, d, st.owed, st.voxels, st.carried);
+                st.sky.fill(255);
+            }));
+            Headless::new(&gpu, &r).unwrap().draw(&gpu, &mut r, ()).unwrap();
+            r
+        };
+        let (world, replacement) = (staged(), staged());
+        let size = (48, 32);
+        let view = CoreCamera::orthographic([16., 1., 6.], 0., 80., 10.).view(size);
+        let water = |preset| initial_water(&WaterConfig { look: preset, ..Default::default() }).0;
+        let (screen, today) = (water(WaterLook::Weather), water(WaterLook::Today));
+        for (first, next) in [(screen, today), (today, screen)] {
+            let pipes = CorePipelines::build_base_with_water(&gpu, world.world_layout(), &p, Some(&first)).unwrap();
+            assert!(pipes.fits(&replacement));
+            let mut core = RenderCore::with_pipelines(&gpu, &world, &pipes).unwrap();
+            pipes.warm_map(&gpu);
+            core.sync_meshes(&gpu, &world, &cells).unwrap();
+            let worker = pipes.mesh().clone();
+            let want = next.water_passes();
+            assert!(worker.has_water(first.water_passes()) && !worker.has_water(want));
+            #[cfg(feature = "gpu-counters")]
+            let count = || gpu.device.get_internal_counters().hal.compute_pipelines.read();
+            #[cfg(feature = "gpu-counters")]
+            let before = count();
+
+            // Hold the worker between its claim and publication. Another world can
+            // request the same switch and both sample counts must still draw.
+            let mut pending = next;
+            assert_eq!(worker.select_water(&mut pending, None), Some(want));
+            assert_eq!(pending, first);
+            let previous = if want == Today { water(WaterLook::Lake) } else { first };
+            for samples in [1, 4] {
+                let edit = CoreLook { primary: Primary::Mesh { samples }, sun: SunPath::March, camera_epoch: 9, ..next };
+                let mut frame = edit;
+                assert_eq!(core.mesh_pipelines().select_water(&mut frame, Some(&previous)), None);
+                assert_eq!(frame, CoreLook { water_screen: previous.water_screen, water_weather: previous.water_weather, ..edit });
+                core.render(&gpu, &world, &view, frame, size).unwrap();
+            }
+            assert!(!worker.has_water(want));
+            #[cfg(feature = "gpu-counters")]
+            assert_eq!(count(), before, "the frame built a pipeline");
+            worker.warm_water_look(&gpu, want).unwrap();
+            assert!(pipes.mesh().has_water(Both) && core.mesh_pipelines().has_water(Both));
+            core.rebind(&gpu, &replacement);
+            core.rebuild_bricks(&gpu).unwrap();
+            core.sync_meshes(&gpu, &replacement, &cells).unwrap();
+            for look in [next, first] {
+                let mut frame = look;
+                assert_eq!(core.mesh_pipelines().select_water(&mut frame, None), None);
+                assert_eq!(frame, look);
+                core.render(&gpu, &replacement, &view, frame, size).unwrap();
+            }
+            #[cfg(feature = "gpu-counters")]
+            assert_eq!(count(), before + if want == Today { 4 } else { 2 }, "only the missing water passes");
+            assert!(gpu.take_errors().is_empty());
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "warm_key_tests.rs"]

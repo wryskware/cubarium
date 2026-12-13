@@ -1467,10 +1467,15 @@ impl CorePipelines {
 
     /// Publish the march first so the hosted frame can draw during the map build.
     pub fn build_base(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams) -> Result<Self> {
+        Self::build_base_with_water(gpu, world_layout, p, None)
+    }
+
+    /// The app warms the water it will draw. Tools without an initial look warm both.
+    pub fn build_base_with_water(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, p: &VoxelParams, water: Option<&CoreLook>) -> Result<Self> {
         ensure!(p.lit, "the render core draws the lit tier");
         let spec_bits = Self::spec_of(p);
         let made = gpu.validated("the render core's pipelines", || {
-            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits, p.wrap_z, Self::plant_models_of(p)))
+            crate::pipeline_cache::compile_turn(|| Self::compile(gpu, world_layout, spec_bits, p.wrap_z, Self::plant_models_of(p), water))
         })?;
         gpu.check_alive()?;
         Ok(made)
@@ -1505,7 +1510,7 @@ impl CorePipelines {
         });
     }
 
-    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool, plant_models: bool) -> Result<Self> {
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool, plant_models: bool, water: Option<&CoreLook>) -> Result<Self> {
         let shared = Shared::new(gpu, spec_bits, wrap_z)?;
         let constants = shared.constants();
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
@@ -1518,7 +1523,7 @@ impl CorePipelines {
             use crate::pipeline_cache::spawn_compile;
             let life_build = || shared.life(gpu, world_layout, plant_models);
             let life = spawn_compile(s, "cubarium-core-life", life_build);
-            let mesh_build = || shared.mesh(gpu, world_layout);
+            let mesh_build = || shared.mesh(gpu, world_layout, water);
             let mesh = spawn_compile(s, "cubarium-core-mesh", mesh_build);
             let refine = spawn_compile(s, "cubarium-core-refine", || shared.refine(gpu, world_layout));
             let pick = spawn_compile(s, "cubarium-core-pick", || shared.pick(gpu, world_layout));
@@ -1602,7 +1607,7 @@ impl CorePipelines {
                 "refine" => drop(turn(|| shared.refine(gpu, world_layout))?),
                 "pick" => drop(turn(|| shared.pick(gpu, world_layout))?),
                 "life" => drop(turn(|| shared.life(gpu, world_layout, plant_models))?),
-                "mesh" => drop(turn(|| shared.mesh(gpu, world_layout))?),
+                "mesh" => drop(turn(|| shared.mesh(gpu, world_layout, None))?),
                 "rest" => drop(turn(|| gpu.validated("core rest", || shared.rest(gpu, world_layout, &constants)))?),
                 other => anyhow::bail!("no core part {other:?} (primary, refine, pick, life, mesh, rest, full)"),
             }
@@ -1782,8 +1787,8 @@ impl Shared {
         life::LifePipelines::build(gpu, world_layout, Specialization(self.spec_bits), self.wrap_z, plant_models)
     }
 
-    fn mesh(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout) -> Result<super::mesh_core::MeshPipelines> {
-        super::mesh_core::MeshPipelines::build(gpu, world_layout, &self.cam_layout, self.spec_bits, self.wrap_z, true)
+    fn mesh(&self, gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, water: Option<&CoreLook>) -> Result<super::mesh_core::MeshPipelines> {
+        super::mesh_core::MeshPipelines::build_with_water(gpu, world_layout, &self.cam_layout, self.spec_bits, self.wrap_z, true, water)
     }
 
     /// The small ones, after the big ones (validated by the caller's scope, as before).
