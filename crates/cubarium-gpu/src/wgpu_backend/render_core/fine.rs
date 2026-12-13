@@ -242,8 +242,9 @@ pub struct FineCpu {
     /// keep-nearest and sort, draws and entries, the sun's casts, uploads and bind group,
     /// the plants without fine replacements, final indirect upload and sun plan.
     pub stage_us: [u32; 8],
-    /// Parts of the instance walk in µs. Helper projections, ordered
-    /// resolution before the cover run, then the cover run itself.
+    /// Parts of the instance walk in µs. Helper projections and any wait
+    /// for cover, ordered resolution before the meadow, then the meadow.
+    /// Time shared with helpers counts only toward ordered resolution.
     pub walk_us: [u32; 3],
     /// Parts of draws and entries in µs. Resident patch refresh, plant
     /// rows, other copy references, then facing tests and camera commands.
@@ -1649,6 +1650,8 @@ pub(super) struct FinePass {
     grid_dirty: GridDirty,
     /// FINE-MOVE: the cover walk's runs' lists, kept for their room.
     cover_chunks: Vec<cover::CoverChunk>,
+    /// One flag per instance from the first patch, refreshed before overlapping the walks.
+    cover_settled: Vec<bool>,
     /// The camera work before the meadow, in draw order. Only the serial
     /// walk changes a plant's history or emits a candidate.
     plant_projections: Vec<Option<PlantProjection>>,
@@ -2873,6 +2876,7 @@ impl FinePass {
             meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
             grid_dirty: GridDirty { all: true, ..GridDirty::default() },
             cover_chunks: Vec::new(),
+            cover_settled: Vec::new(),
             plant_projections: Vec::new(),
             helpers: None,
             cover_walk: true,
@@ -3411,9 +3415,8 @@ impl FinePass {
         let tile_seen = grid.seen(&planes, &lap_shifts);
         let walk_at = stage(&mut cpu, 0);
         let side = view_side(view);
-        // FINE-MOVE: the settled cover bricks walked first, in runs on the helpers: each one's
-        // laps in view, levels and candidates, into its run's lists; the walk below takes them
-        // in the draw order, and every other instance as before.
+        // Each run of settled patches writes its own lists of laps, levels and
+        // candidates. Only the ordered walk consumes them and changes histories.
         let (focal, depth_scale) = meadow_projection_of(view, lod_size);
         let mut chunks = std::mem::take(&mut self.cover_chunks);
         // Skip the no-op cover records for every instance before the meadow.
@@ -3429,44 +3432,55 @@ impl FinePass {
             plant_batch_len(start, room, &self.history)
         } else { 0 };
         chunks.resize_with(cover_order.len().div_ceil(cover::CHUNK), Default::default);
+        let walk = cover::CoverWalk {
+            instances: &self.scene.instances,
+            models: &self.scene.models,
+            grid: &grid,
+            tile_seen: &tile_seen,
+            tiles: self.tiles,
+            planes: &planes,
+            size,
+            lod_size,
+            shifts: &lap_shifts,
+            target_px: look.target_px,
+            eye,
+            focal,
+            depth_scale,
+            side,
+            needs: tiles.is_some(),
+            on: self.cover_walk,
+            cover_far_px: self.cover_far_px,
+        };
+        // With unique keys (batch > 0) and no distance sort, the suffix
+        // is in scene order. Snapshot just its settled flags alongside tree
+        // projections so the caller can advance histories while helpers walk it.
+        let overlap = self.helpers.as_deref().filter(|_| {
+            batch > 0 && order.len() <= room && chunks.len() > 1 && walk.on
+        });
+        let flags = &mut self.cover_settled;
         {
-            let walk = cover::CoverWalk {
-                instances: &self.scene.instances,
-                models: &self.scene.models,
-                grid: &grid,
-                history: &self.history,
-                tile_seen: &tile_seen,
-                tiles: self.tiles,
-                planes: &planes,
-                size,
-                lod_size,
-                shifts: &lap_shifts,
-                target_px: look.target_px,
-                eye,
-                focal,
-                depth_scale,
-                side,
-                needs: tiles.is_some(),
-                on: self.cover_walk,
-                cover_far_px: self.cover_far_px,
-            };
+            let settled = |i| walk.settled(&self.history, i);
             match &self.helpers {
                 Some(pool) if chunks.len() > 1 || batch > 0 => pool.install(|| {
                     use rayon::prelude::*;
-                    let mut cover = || cover_order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                    let mut cover = || {
+                        if overlap.is_some() {
+                            walk.snapshot(&self.history, flags);
+                        } else {
+                            walk.parallel(cover_order, &mut chunks, settled);
+                        }
+                    };
                     if batch == 0 {
                         cover();
                     } else {
-                        // Share the cover walk's dispatch. Indexed collection
-                        // keeps every projection at its draw-order position.
                         rayon::join(cover, || {
                             order[..batch].par_iter().with_min_len(cover::CHUNK).map(|&i| {
-                                plant_camera.measure_grown(&walk.instances[i], walk.models, walk.history.at(i))
+                                plant_camera.measure_grown(&walk.instances[i], walk.models, self.history.at(i))
                             }).collect_into_vec(projections);
                         });
                     }
                 }),
-                _ => cover_order.chunks(cover::CHUNK).zip(chunks.iter_mut()).for_each(|(o, c)| walk.run(o, c)),
+                _ => cover_order.chunks(cover::CHUNK).zip(&mut chunks).for_each(|(o, c)| walk.run(o, c, settled)),
             }
         }
         // Does a caster outside the picture reach it on any lap? The raster
@@ -3484,10 +3498,9 @@ impl FinePass {
             })
         };
         let projected_at = std::time::Instant::now();
-        let mut cover_at = None;
         let mut cursor = (0usize, 0usize);
-        for (at, &index) in order.iter().enumerate() {
-            if at == start { cover_at = Some(std::time::Instant::now()); }
+        let mut resolve = |range: std::ops::Range<usize>, chunks: &[cover::CoverChunk]| for at in range {
+            let index = order[at];
             // The instance cap includes grown plants, even though they use no figure row.
             let full = self.picks.len() >= room;
             let out = if let Some(offset) = at.checked_sub(start) {
@@ -4028,13 +4041,26 @@ impl FinePass {
                     keyed.push_key(Cands::pack((m, level, layer_b)), entry, dist);
                 }
             }
-        }
+        };
+        let (resolved_at, cover_at) = if let Some(pool) = overlap {
+            let end = pool.in_place_scope(|scope| {
+                scope.spawn(|_| walk.parallel(cover_order, &mut chunks, |i| flags[i - grid.first]));
+                resolve(0..start, &[]);
+                std::time::Instant::now()
+            });
+            (end, std::time::Instant::now())
+        } else {
+            resolve(0..start, &[]);
+            let end = std::time::Instant::now();
+            (end, end)
+        };
+        resolve(start..order.len(), &chunks);
         stats.instances = self.picks.len() as u32;
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
         let walked_at = stage(&mut cpu, 1);
-        let cover_at = cover_at.unwrap_or(walked_at);
-        cpu.walk_us = [projected_at - walk_at, cover_at - projected_at, walked_at - cover_at]
+        let helper_time = (projected_at - walk_at) + (cover_at - resolved_at);
+        cpu.walk_us = [helper_time, resolved_at - projected_at, walked_at - cover_at]
             .map(|d| d.as_micros() as u32);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
         // entries are not expanded until we know which copies survive.
@@ -5103,13 +5129,13 @@ mod tests {
         // Visit the farther copy first. The middle copy would also be
         // visible, but its tile was omitted from this test's mask.
         let walk = cover::CoverWalk {
-            instances: &instances, models: &models, grid: &grid, history: &history,
+            instances: &instances, models: &models, grid: &grid,
             tile_seen: &[0b101], tiles: true, planes: &ViewPlanes::new(&view), size, lod_size: size,
             shifts: &[(0., 32.), (0., 16.), (0., 0.)], target_px: 2., eye: view.eye,
             focal, depth_scale, side: view_side(&view), needs: true, on: true, cover_far_px: 0.,
         };
         let mut chunk = cover::CoverChunk::default();
-        walk.run(&[0], &mut chunk);
+        walk.run(&[0], &mut chunk, |i| walk.settled(&history, i));
         let cover::CoverOut::Drawn { spheres: 2, pick, .. } = chunk.out[0] else { panic!("two copies in view") };
         assert_eq!(pick.px, px_per_voxel(&view, size, pos));
         assert_eq!(chunk.cands.first().unwrap().lap, 0);
@@ -5119,6 +5145,45 @@ mod tests {
             assert_eq!(chunk.spheres[i].0[2], z + m.centre[2]);
             assert_eq!(chunk.spheres[i].1, m.radius + 1.5 * m.levels[0].size);
         }
+    }
+
+    #[test]
+    fn cover_snapshot_leaves_a_changing_patch_to_the_ordered_walk() {
+        let pos = [8., 3., 2.];
+        let size = (640, 360);
+        let view = CoreCamera::perspective(pos, 0., 0., 60., 40.).view(size);
+        let models = [brick_model(6, 0.25), brick_model(4, 0.25)];
+        let patch = |key| FineInstance {
+            key, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false },
+        };
+        let instances = [instance(1), patch(2), patch(3)];
+        let mut grid = MeadowGrid { first: 1, ..MeadowGrid::default() };
+        grid.refresh(&instances, &models, (16., 16.), 8., &mut GridDirty::default());
+        let walk = cover::CoverWalk {
+            instances: &instances, models: &models, grid: &grid, tile_seen: &[0], tiles: true,
+            planes: &ViewPlanes::new(&view), size, lod_size: size, shifts: &[(0., 0.)],
+            target_px: 2., eye: view.eye, focal: 1., depth_scale: 1., side: view_side(&view),
+            needs: false, on: true, cover_far_px: 0.,
+        };
+        let mut history = Histories::default();
+        history.refresh(&instances, |_| unreachable!());
+        let mut fading = ModelSwap::new(1);
+        fading.update(0, false, 1., &LodLook { fade_s: 2., ..Default::default() });
+        history.at_mut(1).swap = Some(fading);
+        history.at_mut(2).swap = Some(ModelSwap::new(0));
+        let mut flags = Vec::new();
+        let mut chunks = [cover::CoverChunk::default()];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        pool.install(|| {
+            walk.snapshot(&history, &mut flags);
+            walk.parallel(&[1, 2], &mut chunks, |i| flags[i - grid.first]);
+            assert!(matches!(chunks[0].out[..], [cover::CoverOut::General, cover::CoverOut::Passed]));
+            history.at_mut(1).swap = Some(ModelSwap::new(0));
+            history.at_mut(2).forget_model_and_level();
+            walk.snapshot(&history, &mut flags);
+            walk.parallel(&[1, 2], &mut chunks, |i| flags[i - grid.first]);
+            assert!(matches!(chunks[0].out[..], [cover::CoverOut::Passed, cover::CoverOut::General]));
+        });
     }
 
     #[test]
@@ -5557,7 +5622,6 @@ mod tests {
                 instances: &instances,
                 models,
                 grid: &grid,
-                history: &history,
                 tile_seen: &tile_seen,
                 tiles: false,
                 planes: &ViewPlanes::new(&view),
@@ -5574,7 +5638,7 @@ mod tests {
                 cover_far_px: far_px,
             };
             let mut chunk = cover::CoverChunk::default();
-            walk.run(&[0, 1], &mut chunk);
+            walk.run(&[0, 1], &mut chunk, |i| walk.settled(&history, i));
             let entries: Vec<EntryGpu> = chunk.cands.iter().enumerate().map(|(i, c)| {
                 let inst = if i == 0 { 0 } else { 1 };
                 let FinePlace::Meadow { pos, still, .. } = instances[inst].place else { unreachable!() };
