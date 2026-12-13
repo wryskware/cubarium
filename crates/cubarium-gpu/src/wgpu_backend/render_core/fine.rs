@@ -1330,11 +1330,8 @@ struct SunFrame {
     draws: Vec<Draw>,
     /// PIC-FINE: the draws as steps over the frame's indirect records (`None`: direct).
     steps: Option<Vec<Step>>,
-    /// Instances casting, and the faces drawn (FINE-DIRS: those facing the sun; `whole`, every
-    /// face of the casts' levels).
-    casters: u32,
+    /// The faces drawn (FINE-DIRS: those facing the sun).
     faces: u64,
-    whole: u64,
 }
 
 /// **FINE-PREP: what a frame is made from**, beside the clock and the books: frames made from
@@ -1728,22 +1725,19 @@ impl Histories {
     }
 }
 
+/// **FINE-BOOKS: the fine pass's device side.** Every device handle of the pass, the switches
+/// its setters set, and what the last picture made (its frame, stats and picks). The books
+/// ([`FineBooks`]) hold every other thing a frame is made from; a frame is the books' lists
+/// ([`FineBooks::build`]) finished here ([`Self::prepare`]).
 pub(super) struct FinePass {
     pipeline: wgpu::RenderPipeline,
     /// FINE-PLANTS-3: the grown plants into the plant pass's layer.
     plant_pipeline: wgpu::RenderPipeline,
-    /// MODELS-SHADOW: the sun map's pipeline and its frame's uniform ([`super::fine_sun`]).
+    /// MODELS-SHADOW: the sun map's pipeline ([`super::fine_sun`]).
     sun_pipeline: wgpu::RenderPipeline,
-    sun_uniform: wgpu::Buffer,
-    /// Whether fine plants cast into the sun map too (off: their cells in the volume cast,
-    /// as before).
-    shadow_plants: bool,
-    /// Whether the fine models cast at all (a capture's A/B).
-    shadows: bool,
     data_layout: wgpu::BindGroupLayout,
-    /// FINE-PLANTS-6: the entries, faces and palette rows ([`entry_slots`]).
-    arena: wgpu::Buffer,
-    bones: wgpu::Buffer,
+    /// The buffers the books write into ([`FineSink`]).
+    dev: FineDevice,
     still_tips: wgpu::Buffer,
     skin: wgpu::Buffer,
     /// PRESENTER-QUIET: "core fine data" with the eight buffers it binds, kept while they are
@@ -1752,21 +1746,163 @@ pub(super) struct FinePass {
     /// (RF-LIFE's slots, the plant pass's, or `still_tips`); `bones`, `still_tips` and
     /// `sun_uniform` are made once, keyed all the same.
     data_group: Option<([wgpu::Buffer; 8], wgpu::BindGroup)>,
-    /// The frame's copy list and settled cover levels, bound at 7.
-    cover_data: resident::CoverData,
     quads: wgpu::Buffer,
-    indexed: bool,
-    /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks), and whether
-    /// the device takes a first instance from them (else every draw is direct).
-    args: wgpu::Buffer,
-    arg_buf: Vec<Args>,
-    /// Helper's camera records for layers A and B, reused across frames.
-    layer_args: Vec<Args>,
+    /// PIC-FINE: whether the device takes a first instance from indirect records (else every
+    /// draw is direct).
     pub(super) indirect: bool,
+    /// Whether fine plants cast into the sun map too (off: their cells in the volume cast,
+    /// as before).
+    shadow_plants: bool,
+    /// Whether the fine models cast at all (a capture's A/B).
+    shadows: bool,
+    indexed: bool,
+    debug_levels: bool,
+    /// The frame clock the next frame's picks and fades run on ([`Self::set_clock`]).
+    now: f64,
+    pub(super) stats: FineStats,
+    pub(super) cpu: FineCpu,
+    /// RESOLVE-LEVELS: each in-view instance's pick on the last frame.
+    pub(super) picks: Vec<FinePick>,
+    /// FINE-RIG Arm LIVE, built the first frame a LIVE instance draws and kept while the pass
+    /// lives; the style asked for.
+    live: Option<super::fine_live::LivePass>,
+    style: FineStyle,
+    /// LIVE-WARM-2: whether the pass waits for its LIVE arm to be handed
+    /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
+    /// the first frame asking for LIVE builds it itself, as before).
+    live_handed: bool,
+    /// FINE-PREP: the last frame made, what it was made from and the screen tiles it asked
+    /// for: a frame made from the same is that frame again ([`Self::prepare`]).
+    last: Option<(PrepKey, FineFrame, Vec<super::layer_b::Need>)>,
+    /// FINE-PREP: frames made and frames reused (tests and diagnostics).
+    pub(super) frames: [u64; 2],
+    /// FINE-MOVE: whether settled cover bricks take the cover walk (on; off walks each one
+    /// by the general walk, a test's A/B).
+    pub(super) cover_walk: bool,
+    pub(super) tiles: bool,
+    /// FINE-DIRS: whether each draw submits only the directions its entries can show (on;
+    /// `CUBARIUM_FINE_DIRS=off` draws every face, for comparing pictures and timings).
+    pub(super) dirs_cull: bool,
+    /// Columns a tile spans ([`MeadowGrid::TILE`]; a test's smaller world, smaller).
+    pub(super) tile: f32,
+    appear_s: f32,
+    /// FAR-LOOKS: output pixels per world voxel below which far cover bricks use coarser 1-voxel blocks (`0` off).
+    pub(super) cover_far_px: f32,
+    /// FINE-BOOKS: whether a frame's writes are recorded and installed whole
+    /// (`CUBARIUM_FINE_BOOKS=record`, an A/B of the same pictures) or made as the books go
+    /// (the default).
+    pub(super) record: bool,
+    pub(super) books: FineBooks,
+}
+
+/// **FINE-BOOKS: the device buffers the books write** ([`FineSink`]'s targets).
+pub(super) struct FineDevice {
+    /// FINE-PLANTS-6: the entries, faces and palette rows ([`entry_slots`]).
+    arena: wgpu::Buffer,
+    bones: wgpu::Buffer,
+    /// MODELS-SHADOW: the sun map's frame uniform ([`super::fine_sun`]).
+    sun_uniform: wgpu::Buffer,
+    /// The frame's copy list and settled cover levels, bound at 7.
+    cover: wgpu::Buffer,
+    /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks).
+    args: wgpu::Buffer,
+}
+
+/// FINE-BOOKS: a buffer the books write ([`FineSink`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Dev {
+    Arena,
+    Cover,
+    Bones,
+    Sun,
+    Args,
+}
+
+/// **FINE-BOOKS: where the books' device work goes.** [`WriteNow`] does it as the books go,
+/// as the pass always did; [`Record`] keeps it, in order, for [`FinePass::install`]. The books
+/// never hold a device handle: they keep their own mirror of each buffer's size.
+pub(super) trait FineSink {
+    /// `bytes` into `to` from `offset` (a queue write).
+    fn write(&mut self, to: Dev, offset: u64, bytes: &[u8]);
+    /// `to` made afresh, `size` bytes, its old contents dropped (the copies and the indirect
+    /// records growing; `to` is never the arena).
+    fn remake(&mut self, to: Dev, size: u64);
+    /// The arena made `size` bytes, its old bytes copied to the same places on the device
+    /// ([`grow_arena`]'s ordering).
+    fn grow_arena(&mut self, size: u64);
+    /// The arena made `size` bytes afresh, each `(from, to, bytes)` of the old one copied in
+    /// ([`FineBooks::shrink`]).
+    fn repack_arena(&mut self, size: u64, moves: &[(u64, u64, u64)]);
+}
+
+/// FINE-BOOKS: the sink that makes each write on the device at once (today's frame).
+pub(super) struct WriteNow<'a> {
+    pub(super) gpu: &'a Gpu,
+    pub(super) dev: &'a mut FineDevice,
+}
+
+impl FineDevice {
+    fn buffer(&self, to: Dev) -> &wgpu::Buffer {
+        match to {
+            Dev::Arena => &self.arena,
+            Dev::Cover => &self.cover,
+            Dev::Bones => &self.bones,
+            Dev::Sun => &self.sun_uniform,
+            Dev::Args => &self.args,
+        }
+    }
+}
+
+impl FineSink for WriteNow<'_> {
+    fn write(&mut self, to: Dev, offset: u64, bytes: &[u8]) {
+        self.gpu.queue.write_buffer(self.dev.buffer(to), offset, bytes);
+    }
+
+    fn remake(&mut self, to: Dev, size: u64) {
+        match to {
+            Dev::Cover => self.dev.cover = storage(self.gpu, "core fine copies", size),
+            Dev::Args => self.dev.args = indirect_args(self.gpu, size / std::mem::size_of::<Args>() as u64),
+            _ => unreachable!("only the copies and the records are made afresh"),
+        }
+    }
+
+    fn grow_arena(&mut self, size: u64) {
+        let grown = storage(self.gpu, "core fine arena", size);
+        let mut encoder = self.gpu.encoder("core fine arena grows");
+        encoder.copy_buffer_to_buffer(&self.dev.arena, 0, &grown, 0, self.dev.arena.size().min(grown.size()));
+        self.gpu.queue.submit([encoder.finish()]);
+        self.dev.arena = grown;
+    }
+
+    fn repack_arena(&mut self, size: u64, moves: &[(u64, u64, u64)]) {
+        let fresh = storage(self.gpu, "core fine arena", size);
+        let mut encoder = self.gpu.encoder("core fine arena shrink");
+        for &(from, to, bytes) in moves {
+            encoder.copy_buffer_to_buffer(&self.dev.arena, from, &fresh, to, bytes);
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.dev.arena = fresh;
+    }
+}
+
+/// **FINE-BOOKS: every non-device thing a fine frame is made from**: the scene, the models'
+/// places in the arena and its slots, each key's level, style and history, the cover grid and
+/// the rows the device holds (their mirror), with the room kept between frames. `Send`: no
+/// device handle, no `Rc`, no borrow, so a list can be built on another thread
+/// ([`Self::build`]).
+pub(super) struct FineBooks {
     models: Vec<ModelGpu>,
     /// COVER-WIRE: the arena's slots, taken and free (PIC-FINE: a model put in place of one it
     /// outgrows gives the old ones back, [`Slots`]; FINE-PLANTS-6: the entries' always taken).
     slots: Slots,
+    /// The arena's bytes on the device (its mirror), and the most the device's limits let it
+    /// grow to, in slots.
+    arena_size: u64,
+    arena_most: u64,
+    /// The indirect records' room on the device, in records.
+    args_room: u64,
+    /// The bytes the models take in the arena.
+    model_bytes: u64,
     /// PIC-FINE: how often the arenas grew (diagnostics and tests).
     pub(super) arena_grows: u32,
     /// FINE-PLANTS-3: how often they shrank.
@@ -1774,24 +1910,11 @@ pub(super) struct FinePass {
     scene: FineScene,
     /// The posed instances' skinning rows this frame ([`FinePlace::Posed`]).
     poses: Vec<[[f32; 4]; 3]>,
-    /// RESOLVE-DEFAULT: the rows changed since [`Self::take_moved`] last asked.
+    /// RESOLVE-DEFAULT: the rows changed since [`FinePass::take_moved`] last asked.
     poses_moved: bool,
     history: Histories,
-    now: f64,
-    debug_levels: bool,
-    pub(super) stats: FineStats,
-    pub(super) cpu: FineCpu,
-    /// RESOLVE-LEVELS: each in-view instance's pick on the last frame.
-    pub(super) picks: Vec<FinePick>,
-    /// FINE-RIG Arm LIVE, built the first frame a LIVE instance draws and kept while the pass
-    /// lives; the style asked for, and each instance's style over time.
-    live: Option<super::fine_live::LivePass>,
-    style: FineStyle,
+    /// Each instance's style over time (FINE-RIG Arm LIVE).
     styles: FxHashMap<u64, StyleFade>,
-    /// LIVE-WARM-2: whether the pass waits for its LIVE arm to be handed
-    /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
-    /// the first frame asking for LIVE builds it itself, as before).
-    live_handed: bool,
     /// MODELS-WORLD: when a building was first seen (it eases in from then).
     appeared: FxHashMap<u64, f64>,
     /// PIC-FINE: the scene's keys changed since the books last dropped the keys gone (a
@@ -1813,6 +1936,15 @@ pub(super) struct FinePass {
     sort_buf: Vec<(u64, u32)>,
     /// The arena's physical rows, with a dense prefix of resident plants.
     entry_buf: resident::EntryRows,
+    /// The frame's copy list and settled cover levels (the books of [`FineDevice::cover`]).
+    cover_data: resident::CoverData,
+    /// PIC-FINE: the indirect records a frame writes and the helper's camera records for
+    /// layers A and B, kept for their room.
+    arg_buf: Vec<Args>,
+    layer_args: Vec<Args>,
+    /// The frame's picks while it is built, and the room of the last ones handed back.
+    picks: Vec<FinePick>,
+    spare_picks: Vec<FinePick>,
     /// FINE-PREP: counts every change the setters make to the models, instances, poses and
     /// books a frame is made from ([`PrepKey`]); whether the instances hold figures or plants
     /// (whose frames read the renderer's figures and plant cells).
@@ -1822,11 +1954,6 @@ pub(super) struct FinePass {
     /// Whether any instance can cast into the sun map (a meadow instance never does), whose
     /// frames read the sun.
     has_casters: bool,
-    /// FINE-PREP: the last frame made, what it was made from and the screen tiles it asked
-    /// for: a frame made from the same is that frame again ([`Self::prepare`]).
-    last: Option<(PrepKey, FineFrame, Vec<super::layer_b::Need>)>,
-    /// FINE-PREP: frames made and frames reused (tests and diagnostics).
-    pub(super) frames: [u64; 2],
     /// PIC-FINE: the cover bricks by tile.
     meadow_grid: MeadowGrid,
     /// FINE-MOVE: what changed since the grid was brought up to date.
@@ -1840,22 +1967,439 @@ pub(super) struct FinePass {
     plant_projections: Vec<Option<PlantProjection>>,
     /// The presenter's helpers for both walks. None runs on the calling thread.
     helpers: Option<Arc<rayon::ThreadPool>>,
-    /// FINE-MOVE: whether settled cover bricks take the cover walk (on; off walks each one
-    /// by the general walk, a test's A/B).
-    pub(super) cover_walk: bool,
-    pub(super) tiles: bool,
-    /// FINE-DIRS: whether each draw submits only the directions its entries can show (on;
-    /// `CUBARIUM_FINE_DIRS=off` draws every face, for comparing pictures and timings).
-    pub(super) dirs_cull: bool,
-    /// Columns a tile spans ([`MeadowGrid::TILE`]; a test's smaller world, smaller).
-    pub(super) tile: f32,
-    appear_s: f32,
     /// The levels were forgotten: keys first seen on the next frame appear whole.
     forgot: bool,
-    /// FINE-PLANTS: how a grown plant's voxels change ([`Self::set_plant_timing`]).
+    /// FINE-PLANTS: how a grown plant's voxels change ([`FinePass::set_plant_timing`]).
     plant_timing: PlantTiming,
-    /// FAR-LOOKS: output pixels per world voxel below which far cover bricks use coarser 1-voxel blocks (`0` off).
+}
+
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<FineBooks>();
+};
+
+/// FINE-BOOKS: the pass's switches a frame is made with (its setters' and the caller's).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Switches {
+    pub(super) shadows: bool,
+    pub(super) shadow_plants: bool,
+    pub(super) indexed: bool,
+    pub(super) indirect: bool,
+    pub(super) debug_levels: bool,
+    pub(super) tiles: bool,
+    pub(super) dirs_cull: bool,
+    pub(super) cover_walk: bool,
+    pub(super) tile: f32,
+    pub(super) appear_s: f32,
     pub(super) cover_far_px: f32,
+    pub(super) style: FineStyle,
+    pub(super) live_handed: bool,
+}
+
+/// FINE-BOOKS: the world's size a frame is made in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct World {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) depth: u32,
+    pub(super) wrap_z: bool,
+}
+
+/// **FINE-BOOKS: what one picture lends a build**, read on the picture thread: the figures it
+/// draws with their bones, the animals it left out, and LIVE's arm. A list built without them
+/// ([`Picture::none`]) owns all it reads.
+#[derive(Clone, Copy)]
+pub(super) struct Picture<'a> {
+    pub(super) figures: &'a crate::figures::FigureFrame,
+    /// PIC-COST: where each animal left out of the figures stands, by id, ascending.
+    pub(super) unposed: &'a [(u64, [f32; 3])],
+    pub(super) live: Option<&'a super::fine_live::LivePass>,
+}
+
+impl Picture<'_> {
+    fn unposed_figure(&self, id: u64) -> Option<[f32; 3]> {
+        self.unposed.binary_search_by_key(&id, |u| u.0).ok().map(|i| self.unposed[i].1)
+    }
+}
+
+/// **FINE-BOOKS: what a list is built for**: the camera, the pictures' sizes, the world, the
+/// clock, the sun, the switches, and what the picture lends ([`Picture`]).
+pub(super) struct Job<'a> {
+    pub(super) view: CoreView,
+    /// The target the frame is drawn into (its screen tiles) and the picture the levels are
+    /// picked for ([`FinePass::prepare`]).
+    pub(super) size: (u32, u32),
+    pub(super) lod_size: (u32, u32),
+    pub(super) world: World,
+    pub(super) now: f64,
+    /// The sun the casters cast along (the map's world sun, or the look's).
+    pub(super) sun: [f32; 3],
+    /// The sun map's frame, when the map is rasterised.
+    pub(super) raster: Option<super::life::raster_sun::Frame>,
+    /// Whether the frame marks screen tiles ([`FineLists::needs`]).
+    pub(super) marks: bool,
+    /// RF-LIFE: whether the plant pass draws the feed's tips (a plant is then its stand's
+    /// slot), and the sway's bound for the facing tests.
+    pub(super) life_tips: bool,
+    pub(super) sway_bound: Option<(u32, f32)>,
+    pub(super) switches: Switches,
+    /// When the picture began asking (its stages' clock).
+    pub(super) began: Instant,
+    pub(super) picture: Picture<'a>,
+}
+
+/// FINE-BOOKS: one device step a build recorded ([`Record`]).
+#[derive(Clone, Debug, PartialEq)]
+enum Op {
+    /// The recorded bytes `at..at + len` into `to` from `offset`.
+    Write { to: Dev, offset: u64, at: usize, len: usize },
+    Remake { to: Dev, size: u64 },
+    Grow { size: u64 },
+    Repack { size: u64, moves: Vec<(u64, u64, u64)> },
+}
+
+/// **FINE-BOOKS: the sink that keeps a build's device work**, in order, its bytes in one
+/// pool, for [`FinePass::install`] to make on the device in the same order.
+#[derive(Default)]
+pub(super) struct Record {
+    ops: Vec<Op>,
+    bytes: Vec<u8>,
+}
+
+impl FineSink for Record {
+    fn write(&mut self, to: Dev, offset: u64, bytes: &[u8]) {
+        self.ops.push(Op::Write { to, offset, at: self.bytes.len(), len: bytes.len() });
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn remake(&mut self, to: Dev, size: u64) {
+        self.ops.push(Op::Remake { to, size });
+    }
+
+    fn grow_arena(&mut self, size: u64) {
+        self.ops.push(Op::Grow { size });
+    }
+
+    fn repack_arena(&mut self, size: u64, moves: &[(u64, u64, u64)]) {
+        self.ops.push(Op::Repack { size, moves: moves.to_vec() });
+    }
+}
+
+impl Record {
+    /// Every recorded step into `sink`, in the order recorded.
+    pub(super) fn apply(&self, sink: &mut impl FineSink) {
+        for op in &self.ops {
+            match *op {
+                Op::Write { to, offset, at, len } => sink.write(to, offset, &self.bytes[at..at + len]),
+                Op::Remake { to, size } => sink.remake(to, size),
+                Op::Grow { size } => sink.grow_arena(size),
+                Op::Repack { size, ref moves } => sink.repack_arena(size, moves),
+            }
+        }
+    }
+}
+
+/// **FINE-BOOKS: one whole update**: a list with the device writes it was built against
+/// ([`FineBooks::record`], [`FinePass::install`]).
+pub(super) struct FineUpdate {
+    writes: Record,
+    lists: FineLists,
+}
+
+/// MODELS-SHADOW: the sun map's part of a list ([`SunFrame`] without its pipeline).
+pub(super) struct SunList {
+    window: super::fine_sun::SunWindow,
+    draws: Vec<Draw>,
+    steps: Option<Vec<Step>>,
+    casters: u32,
+    faces: u64,
+    whole: u64,
+}
+
+/// **FINE-BOOKS: one built list**: everything a frame draws that is not a device handle, with
+/// the frame's stats and picks. The device writes it names went to the build's sink.
+pub(super) struct FineLists {
+    draws: Vec<Draw>,
+    /// PIC-FINE: each layer's steps over the indirect records (`None`: every draw direct).
+    steps: Option<[Vec<Step>; 3]>,
+    layers: [bool; 3],
+    has_cover: bool,
+    figs: Vec<[u32; 12]>,
+    hidden: Vec<bool>,
+    b_spheres: Vec<([f32; 3], f32)>,
+    a_spheres: Vec<([f32; 3], f32)>,
+    a_sphere_ends: Vec<usize>,
+    handing: Vec<(u32, [f32; 2])>,
+    casting_plants: Vec<u32>,
+    hidden_plants: Vec<HiddenPlant>,
+    sun: Option<SunList>,
+    /// The screen tiles the frame asks for, when it marks them.
+    needs: Vec<super::layer_b::Need>,
+    /// LIVE's jobs, finished on the device, over the laps' shifts.
+    live: Option<super::fine_live::LiveBatch>,
+    lap_shifts: Vec<(f32, f32)>,
+    /// Whether an instance took a model for the first time (the frame is not kept).
+    new_swap: bool,
+    stats: FineStats,
+    cpu: FineCpu,
+    picks: Vec<FinePick>,
+}
+
+/// PIC-FINE: the most slots of `unit` bytes a model arena may hold on this device.
+fn arena_most(gpu: &Gpu, unit: u64) -> u64 {
+    let limits = gpu.device.limits();
+    (limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / unit).min(u64::from(u32::MAX >> 2))
+}
+
+impl FineBooks {
+    #[allow(clippy::too_many_arguments)]
+    fn new(scene: FineScene, models: Vec<ModelGpu>, slots: Slots, arena_size: u64, arena_most: u64, args_room: u64, model_bytes: u64,
+        cover_data: resident::CoverData) -> FineBooks {
+        let has_figures = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Figure { .. }));
+        let has_plants = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
+        let has_casters = scene.instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
+        let first = MeadowGrid::start(&scene.instances);
+        FineBooks {
+            models,
+            slots,
+            arena_size,
+            arena_most,
+            args_room,
+            model_bytes,
+            arena_grows: 0,
+            arena_shrinks: 0,
+            scene,
+            poses: Vec::new(),
+            poses_moved: false,
+            history: Histories::default(),
+            styles: FxHashMap::default(),
+            appeared: FxHashMap::default(),
+            keys_changed: true,
+            lap_buf: Vec::new(),
+            cands: Cands::default(),
+            near_buf: Vec::new(),
+            plant_copies: PlantCopies::default(),
+            plant_draws: Vec::new(),
+            order_buf: Vec::new(),
+            sort_buf: Vec::new(),
+            entry_buf: resident::EntryRows::default(),
+            cover_data,
+            arg_buf: Vec::new(),
+            layer_args: Vec::new(),
+            picks: Vec::new(),
+            spare_picks: Vec::new(),
+            inputs: 0,
+            has_figures,
+            has_plants,
+            has_casters,
+            meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
+            grid_dirty: GridDirty { all: true, ..GridDirty::default() },
+            cover_chunks: Vec::new(),
+            cover_settled: Vec::new(),
+            plant_projections: Vec::new(),
+            helpers: None,
+            forgot: false,
+            plant_timing: PlantTiming::default(),
+        }
+    }
+
+    /// MODELS-WORLD: a whole new list of models, uploaded afresh into an arena of
+    /// `arena_size` bytes (their places `gpu`, its slots `slots`).
+    fn set_models(&mut self, models: Vec<Model>, gpu: Vec<ModelGpu>, slots: Slots, arena_size: u64, model_bytes: u64) {
+        self.models = gpu;
+        self.slots = slots;
+        self.arena_size = arena_size;
+        self.model_bytes = model_bytes;
+        // FINE-PLANTS-6: a fresh arena holds no entries yet (FINE-MOVE: the next frame writes all).
+        self.entry_buf.clear();
+        self.scene.models = models;
+        self.grid_dirty.all = true;
+        self.inputs += 1;
+    }
+
+    /// A new list of instances (and look), keeping each key's level and fade.
+    pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
+        self.keys_changed |= !instances.iter().map(|i| i.key).eq(self.scene.instances.iter().map(|i| i.key));
+        // PIC-FINE: the tiles hold the layered meadow instances alone (by index); the
+        // animals moving every frame leave them be.
+        let meadow = |i: &FineInstance| match i.place {
+            FinePlace::Meadow { pos, layered: true, still } => Some((i.model, pos, still)),
+            _ => None,
+        };
+        // Compare in grid order. A changing prefix of figures and grown
+        // plants changes the draw indices, but moves no cover in the world.
+        let first = MeadowGrid::start(&instances);
+        let after = &instances[first..];
+        let before = &self.scene.instances[self.meadow_grid.first..];
+        self.meadow_grid.first = first;
+        if after.len() != before.len() {
+            self.grid_dirty.all = true;
+        } else if !self.grid_dirty.all {
+            let changed = after.iter().zip(before).enumerate().filter(|(_, (a, b))| meadow(a) != meadow(b)).map(|(n, _)| n);
+            self.grid_dirty.instances.extend(changed);
+        }
+        if instances != self.scene.instances || look != self.scene.look || level != self.scene.level {
+            self.inputs += 1;
+            self.has_figures = instances.iter().any(|i| matches!(i.place, FinePlace::Figure { .. }));
+            self.has_plants = instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
+            self.has_casters = instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
+        }
+        self.scene.instances = instances;
+        self.scene.look = look;
+        self.scene.level = level;
+    }
+
+    /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
+    pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
+        if self.poses != rows {
+            self.poses_moved = true;
+            self.inputs += 1;
+        }
+        self.poses = rows;
+    }
+
+    /// Forget every instance's level and style (the next frame picks afresh, with no fades).
+    pub(super) fn forget_levels(&mut self) {
+        self.history.rows.iter_mut().for_each(InstanceHistory::forget_model_and_level);
+        self.styles.clear();
+        self.appeared.clear();
+        self.forgot = true;
+        self.inputs += 1;
+    }
+
+    /// LIVE-WARM-2: whether a frame asks for LIVE's arm, which the pass builds itself when no
+    /// arm was promised: the style asks it, or an instance's style still shows or fades from it.
+    fn asks_live(&self, style: FineStyle, now: f64) -> bool {
+        let look = self.scene.look;
+        style == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look))
+    }
+
+    /// **DRONE-THIRD: palette rows `first..` of model `index` set to `colours`** in place
+    /// ([`FinePass::put_colours`]).
+    fn put_colours(&mut self, sink: &mut impl FineSink, index: usize, first: usize, colours: &[fine::Colour]) -> bool {
+        let (Some(at), Some(model)) = (self.models.get(index), self.scene.models.get_mut(index)) else { return false };
+        let end = first + colours.len();
+        if colours.is_empty() || end > model.palette.len() || end > at.palette_room as usize {
+            return false;
+        }
+        model.palette[first..end].copy_from_slice(colours);
+        let rows = colour_rows(colours);
+        sink.write(Dev::Arena, (u64::from(at.palette) + first as u64) * 32, bytemuck::cast_slice(&rows));
+        true
+    }
+
+    /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
+    /// the count), written into the pass's buffers in place: into the slots the old model held
+    /// when it fits them, else (PIC-FINE) into the best-fitting free slots, the old model's
+    /// given back first; when none fit, the buffers grow on the device ([`grow_arena`]). Only
+    /// its own bytes go up; the instances and every key's level and fade are kept (a grown
+    /// buffer is bound afresh). `false` (nothing changed): the model is skinned, or the
+    /// device's limits leave no room (the caller sets the whole list again).
+    pub(super) fn put_model(&mut self, sink: &mut impl FineSink, index: usize, mut model: Model) -> Result<bool> {
+        ensure!(index <= self.models.len(), "model {index} past the {} models", self.models.len());
+        model.sort_by_direction();
+        if model.levels.iter().any(|l| !l.skin.is_empty()) {
+            return Ok(false);
+        }
+        let faces: u32 = model.levels.iter().map(level_slots).sum();
+        let colours = model.palette.len() as u32;
+        // A failed placement restores the old ranges before growth or refusal.
+        let old = self.models.get(index).map(|o| (o.face_at, o.face_room, o.palette, o.palette_room));
+        let placed = match place(&mut self.slots, old, faces, colours) {
+            Some(p) => p,
+            None => {
+                let Some(size) = grow_arena(&mut self.slots, faces + PAL_ALIGN * (colours + 1), 8, self.arena_most) else {
+                    return Ok(false);
+                };
+                sink.grow_arena(size);
+                self.arena_size = size.max(16);
+                self.arena_grows += 1;
+                let Some(p) = place(&mut self.slots, old, faces, colours) else { return Ok(false) };
+                p
+            }
+        };
+        let (first, _, palette, _) = placed;
+        // Each level straight from the model into the queue's staging (no packed copy first).
+        let mut at = u64::from(first);
+        for l in &model.levels {
+            if !l.faces.is_empty() {
+                sink.write(Dev::Arena, at * 8, bytemuck::cast_slice(&l.faces));
+            }
+            at += l.faces.len() as u64;
+            // QUAD-MERGE: its quads after its faces.
+            if !l.quads.is_empty() {
+                let words: Vec<[u32; 2]> = level_words(l).skip(l.faces.len()).collect();
+                sink.write(Dev::Arena, at * 8, bytemuck::cast_slice(&words));
+            }
+            at += l.quad_slots() as u64;
+        }
+        let rows = palette_rows(&model);
+        if !rows.is_empty() {
+            sink.write(Dev::Arena, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
+        }
+        let entry = ModelGpu::new(level_table(&model, first), placed);
+        // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
+        self.grid_dirty.models.push(index);
+        // Even a replacement at the same address can change a plant's level.
+        self.entry_buf.invalidate_model(index);
+        if index == self.models.len() {
+            self.models.push(entry);
+            self.scene.models.push(model);
+        } else {
+            self.models[index] = entry;
+            self.scene.models[index] = model;
+        }
+        self.shrink(sink);
+        self.model_bytes = (u64::from(self.slots.cap()) - self.slots.free()) * 8 - u64::from(entry_slots()) * 8;
+        self.inputs += 1;
+        Ok(true)
+    }
+
+    /// **FINE-PLANTS-3: the arena gives room back.** An arena whose models take less than
+    /// [`SHRINK_BELOW`] of it (and that is past [`SHRINK_FROM`] bytes) is made again with
+    /// [`SHRINK_TO`] times its models' room past the entries', each model's ranges copied on the
+    /// device to their places packed from the entries' end (faces, then palette rows), in the
+    /// models' order; the models' tables move with them. Growing is half as large again, so an
+    /// arena just shrunk is far from both edges. Ordering as [`grow_arena`]'s: the writes staged
+    /// before are on the device ahead of the copy, and draws name the new buffer from the next
+    /// prepare on.
+    fn shrink(&mut self, sink: &mut impl FineSink) {
+        let cap = u64::from(self.slots.cap());
+        let used = cap - self.slots.free();
+        if cap * 8 <= SHRINK_FROM || (used as f64) >= SHRINK_BELOW * cap as f64 {
+            return;
+        }
+        let models: u64 = self.models.iter().map(|m| u64::from(m.face_room) + u64::from(PAL_ALIGN * m.palette_room)).sum();
+        let cap = u64::from(entry_slots() + PAL_ALIGN) + ((models as f64 * SHRINK_TO) as u64).max(16);
+        let mut moves = vec![(0, 0, u64::from(entry_slots()) * 8)];
+        let mut at = entry_slots();
+        for m in &mut self.models {
+            if m.face_room > 0 {
+                moves.push((u64::from(m.face_at) * 8, u64::from(at) * 8, u64::from(m.face_room) * 8));
+            }
+            let shift = i64::from(at) - i64::from(m.face_at);
+            for l in &mut m.levels {
+                l.first = (i64::from(l.first) + shift).max(0) as u32;
+                l.quad_first = (i64::from(l.quad_first) + 2 * shift).max(0) as u32;
+            }
+            m.face_at = at;
+            at += m.face_room;
+        }
+        at = at.next_multiple_of(PAL_ALIGN);
+        for m in &mut self.models {
+            if m.palette_room > 0 {
+                moves.push((u64::from(m.palette) * 32, u64::from(at) * 8, u64::from(m.palette_room) * 32));
+            }
+            m.palette = at / PAL_ALIGN;
+            at += PAL_ALIGN * m.palette_room;
+        }
+        sink.repack_arena(cap * 8, &moves);
+        self.arena_size = (cap * 8).max(16);
+        self.slots = Slots::new(at, cap as u32);
+        self.grid_dirty.all = true;
+        self.entry_buf.models_repacked();
+        self.arena_shrinks += 1;
+    }
 }
 
 /// The device buffers of a list of models: faces, palette, skin, each model's table and the
@@ -2842,10 +3386,11 @@ fn place(slots: &mut Slots, old: Option<(u32, u32, u32, u32)>, faces: u32, colou
     Some((first, faces, palette, colours))
 }
 
-/// PIC-FINE: `buffer` (of `slots`, `unit` bytes each) made to hold at least `need` free slots in
-/// a row: a new buffer half as large again (or larger, as `need` asks), the old one's bytes
-/// copied into it on the device and the new slots free. `false`: the device's limits leave no
-/// room for it (nothing changed).
+/// PIC-FINE: an arena of `slots` (`unit` bytes each) made to hold at least `need` free slots in
+/// a row: its new size in bytes, half as large again (or larger, as `need` asks), the new slots
+/// free; the caller's sink makes it on the device with the old one's bytes copied in
+/// ([`FineSink::grow_arena`]). `None`: the device's limits (`most` slots) leave no room for it
+/// (nothing changed).
 ///
 /// Ordering: the copy is submitted at once, on the queue every write goes through. Writes made
 /// into the old buffer before it (`Queue::write_buffer`, staged until a submission) go to the
@@ -2853,22 +3398,15 @@ fn place(slots: &mut Slots, old: Option<(u32, u32, u32, u32)>, faces: u32, colou
 /// copy; writes after it name the new buffer and reach the device after the copy's submission.
 /// The old buffer lives until the device has finished the work naming it. Draws name the new
 /// buffer from the next prepare on (the data group is keyed by the buffers it binds).
-fn grow_arena(gpu: &Gpu, buffer: &mut wgpu::Buffer, slots: &mut Slots, need: u32, unit: u64, label: &str) -> bool {
-    let limits = gpu.device.limits();
-    let most = (limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) / unit).min(u64::from(u32::MAX >> 2));
+fn grow_arena(slots: &mut Slots, need: u32, unit: u64, most: u64) -> Option<u64> {
     let cap = u64::from(slots.cap());
     let want = (cap + cap / 2).max(cap + u64::from(need)).max(16);
     let cap_new = want.min(most);
     if cap_new < cap + u64::from(need) {
-        return false;
+        return None;
     }
-    let grown = storage(gpu, label, cap_new * unit);
-    let mut encoder = gpu.encoder("core fine arena grows");
-    encoder.copy_buffer_to_buffer(buffer, 0, &grown, 0, buffer.size().min(grown.size()));
-    gpu.queue.submit([encoder.finish()]);
-    *buffer = grown;
     slots.grow(cap_new as u32);
-    true
+    Some(cap_new * unit)
 }
 
 /// PIC-FINE: a buffer of `n` indirect records.
@@ -2968,13 +3506,13 @@ impl FinePass {
     /// PLANT-CAP: the last prepared frame's copies in view of grown plant `slot` (its layer A
     /// candidate entries, before any cap); `None` where it had none.
     pub(super) fn plant_copies(&self, slot: u32) -> Option<u32> {
-        self.plant_copies.copies(slot)
+        self.books.plant_copies.copies(slot)
     }
 
     /// PLANT-CAP-2, diagnostics: the last prepared frame's plant draws, (model, level, faces an
     /// entry, entries).
     pub(super) fn plant_draws(&self) -> &[(usize, u8, u32, u32)] {
-        &self.plant_draws
+        &self.books.plant_draws
     }
 
     /// Upload the scene using the core's warmed pipelines.
@@ -3001,77 +3539,50 @@ impl FinePass {
         gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
         let args = indirect_args(gpu, 1024);
         let indirect = gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+        let cover_data = resident::CoverData::new();
+        let cover = storage(gpu, "core fine copies", cover_data.size());
         gpu.check_alive()?;
-        let has_figures = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Figure { .. }));
-        let has_plants = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
-        let has_casters = scene.instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
-        let first = MeadowGrid::start(&scene.instances);
+        let books = FineBooks::new(scene, models, slots, arena.size(), arena_most(gpu, 8), args.size() / std::mem::size_of::<Args>() as u64,
+            model_bytes, cover_data);
         Ok(FinePass {
             pipeline: pipes.pipeline.clone(),
             plant_pipeline: pipes.plant_pipeline.clone(),
             sun_pipeline: pipes.sun_pipeline.clone(),
-            sun_uniform,
-            shadow_plants: false,
-            shadows: true,
             data_layout: pipes.data_layout.clone(),
-            arena,
-            bones,
+            dev: FineDevice { arena, bones, sun_uniform, cover, args },
             still_tips,
             skin: skin_buf,
             data_group: None,
-            cover_data: resident::CoverData::new(gpu),
             quads,
-            indexed: true,
-            args, arg_buf: Vec::new(), layer_args: Vec::new(),
             indirect,
-            models,
-            slots,
-            arena_grows: 0,
-            arena_shrinks: 0,
-            scene,
-            poses: Vec::new(),
-            poses_moved: false,
-            history: Histories::default(),
-            now: 0.0,
+            shadow_plants: false,
+            shadows: true,
+            indexed: true,
             debug_levels: false,
+            now: 0.0,
             stats: FineStats { model_bytes, arena_bytes, ..FineStats::default() },
             cpu: FineCpu::default(),
             picks: Vec::new(),
             live: None,
             style: FineStyle::Skin,
-            styles: FxHashMap::default(),
             live_handed: false,
-            appeared: FxHashMap::default(),
-            keys_changed: true,
-            lap_buf: Vec::new(),
-            cands: Cands::default(),
-            near_buf: Vec::new(),
-            plant_copies: PlantCopies::default(),
-            plant_draws: Vec::new(),
-            order_buf: Vec::new(),
-            sort_buf: Vec::new(),
-            entry_buf: resident::EntryRows::default(),
-            inputs: 0,
-            has_figures,
-            has_plants,
-            has_casters,
             last: None,
             frames: [0; 2],
-            meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
-            grid_dirty: GridDirty { all: true, ..GridDirty::default() },
-            cover_chunks: Vec::new(),
-            cover_settled: Vec::new(),
-            plant_projections: Vec::new(),
-            helpers: None,
             cover_walk: true,
             tiles: true,
             dirs_cull: std::env::var_os("CUBARIUM_FINE_DIRS").is_none_or(|v| v != "off"),
             tile: MeadowGrid::TILE,
             appear_s: 0.0,
-            forgot: false,
-            plant_timing: PlantTiming::default(),
             cover_far_px: 0.0,
+            record: std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "record"),
+            books,
         })
+    }
+
+    /// The model bytes and arena bytes of the books, into the stats.
+    fn arena_stats(&mut self) {
+        self.stats.model_bytes = self.books.model_bytes;
+        self.stats.arena_bytes = self.books.arena_size - u64::from(entry_slots()) * 8;
     }
 
     /// **MODELS-WORLD: a new list of models** in place of the scene's, uploaded afresh, keeping
@@ -3085,24 +3596,18 @@ impl FinePass {
     pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, mut models: Vec<Model>, room: u64) -> Result<()> {
         models.iter_mut().for_each(Model::sort_by_direction);
         let up = upload_with_room(gpu, &models, room)?;
-        self.arena = up.arena;
+        self.dev.arena = up.arena;
         self.skin = up.skin;
-        self.models = up.models;
-        self.slots = up.slots;
-        self.stats.model_bytes = up.bytes;
-        self.stats.arena_bytes = self.arena.size() - u64::from(entry_slots()) * 8;
-        // FINE-PLANTS-6: a fresh arena holds no entries yet (FINE-MOVE: the next frame writes all).
-        self.entry_buf.clear();
-        self.scene.models = models;
-        self.grid_dirty.all = true;
-        self.inputs += 1;
+        self.books.set_models(models, up.models, up.slots, self.dev.arena.size(), up.bytes);
+        self.arena_stats();
         Ok(())
     }
 
     /// The entries in draw order, expanded for comparisons with the general walk.
     #[cfg(test)]
     pub(super) fn entry_bytes(&self) -> Vec<u8> {
-        if self.stats.entries == 0 { Vec::new() } else { self.cover_data.logical(&self.entry_buf.rows, &self.entry_buf.candles) }
+        let b = &self.books;
+        if self.stats.entries == 0 { Vec::new() } else { b.cover_data.logical(&b.entry_buf.rows, &b.entry_buf.candles) }
     }
 
     /// FINE-PLANTS-6 (tests): `bytes` (whole entries) with the words that name arena slots
@@ -3123,16 +3628,24 @@ impl FinePass {
     /// MOVE-TESTS: each device range and its expected bytes, including the resident levels.
     #[cfg(test)]
     pub(super) fn entries_on_device(&self) -> [(&wgpu::Buffer, u64, &[u8]); 4] {
-        let [(a, copies), (b, patches)] = self.cover_data.uploads();
-        [(&self.arena, CANDLE_BYTES, bytemuck::cast_slice(&self.entry_buf.rows)),
-            (&self.arena, 0, bytemuck::cast_slice(&self.entry_buf.candles)),
-            (&self.cover_data.buffer, a, copies), (&self.cover_data.buffer, b, patches)]
+        let b = &self.books;
+        let [(a, copies), (c, patches)] = b.cover_data.uploads();
+        [(&self.dev.arena, CANDLE_BYTES, bytemuck::cast_slice(&b.entry_buf.rows)),
+            (&self.dev.arena, 0, bytemuck::cast_slice(&b.entry_buf.candles)),
+            (&self.dev.cover, a, copies), (&self.dev.cover, c, patches)]
+    }
+
+    /// FINE-BOOKS (tests): the buffers the books write that can be read back (arena, copies,
+    /// bones; the sun uniform and the indirect records cannot be copied from).
+    #[cfg(test)]
+    pub(super) fn written_buffers(&self) -> [&wgpu::Buffer; 3] {
+        [&self.dev.arena, &self.dev.cover, &self.dev.bones]
     }
 
     /// FINE-MOVE: the presenter's helpers a frame's cover walk runs on (`None`: the calling
     /// thread alone). The frame is the same either way.
     pub(super) fn set_helpers(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
-        self.helpers = pool;
+        self.books.helpers = pool;
     }
 
     /// **DRONE-THIRD: palette rows `first..` of model `index` set to `colours`** in place (the
@@ -3140,146 +3653,42 @@ impl FinePass {
     /// model kept by the pass takes them too, so a whole list set again keeps them. `false`
     /// (nothing changed): no such model, or the rows pass its palette.
     pub(super) fn put_colours(&mut self, gpu: &Gpu, index: usize, first: usize, colours: &[fine::Colour]) -> bool {
-        let (Some(at), Some(model)) = (self.models.get(index), self.scene.models.get_mut(index)) else { return false };
-        let end = first + colours.len();
-        if colours.is_empty() || end > model.palette.len() || end > at.palette_room as usize {
-            return false;
-        }
-        model.palette[first..end].copy_from_slice(colours);
-        let rows = colour_rows(colours);
-        gpu.queue.write_buffer(&self.arena, (u64::from(at.palette) + first as u64) * 32, bytemuck::cast_slice(&rows));
-        true
+        let mut sink = WriteNow { gpu, dev: &mut self.dev };
+        self.books.put_colours(&mut sink, index, first, colours)
     }
 
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
-    /// the count), written into the pass's buffers in place: into the slots the old model held
-    /// when it fits them, else (PIC-FINE) into the best-fitting free slots, the old model's
-    /// given back first; when none fit, the buffers grow on the device ([`grow_arena`]). Only
-    /// its own bytes go up; the instances and every key's level and fade are kept (a grown
-    /// buffer is bound afresh). `false` (nothing changed): the model is skinned, or the
-    /// device's limits leave no room (the caller sets the whole list again).
-    pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, mut model: Model) -> Result<bool> {
-        ensure!(index <= self.models.len(), "model {index} past the {} models", self.models.len());
-        model.sort_by_direction();
-        if model.levels.iter().any(|l| !l.skin.is_empty()) {
-            return Ok(false);
-        }
-        let faces: u32 = model.levels.iter().map(level_slots).sum();
-        let colours = model.palette.len() as u32;
-        // A failed placement restores the old ranges before growth or refusal.
-        let old = self.models.get(index).map(|o| (o.face_at, o.face_room, o.palette, o.palette_room));
-        let placed = match place(&mut self.slots, old, faces, colours) {
-            Some(p) => p,
-            None => {
-                if !grow_arena(gpu, &mut self.arena, &mut self.slots, faces + PAL_ALIGN * (colours + 1), 8, "core fine arena") {
-                    return Ok(false);
-                }
-                self.arena_grows += 1;
-                let Some(p) = place(&mut self.slots, old, faces, colours) else { return Ok(false) };
-                p
-            }
-        };
-        let (first, _, palette, _) = placed;
-        // Each level straight from the model into the queue's staging (no packed copy first).
-        let mut at = u64::from(first);
-        for l in &model.levels {
-            if !l.faces.is_empty() {
-                gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&l.faces));
-            }
-            at += l.faces.len() as u64;
-            // QUAD-MERGE: its quads after its faces.
-            if !l.quads.is_empty() {
-                let words: Vec<[u32; 2]> = level_words(l).skip(l.faces.len()).collect();
-                gpu.queue.write_buffer(&self.arena, at * 8, bytemuck::cast_slice(&words));
-            }
-            at += l.quad_slots() as u64;
-        }
-        let rows = palette_rows(&model);
-        if !rows.is_empty() {
-            gpu.queue.write_buffer(&self.arena, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
-        }
-        let entry = ModelGpu::new(level_table(&model, first), placed);
-        // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
-        self.grid_dirty.models.push(index);
-        // Even a replacement at the same address can change a plant's level.
-        self.entry_buf.invalidate_model(index);
-        if index == self.models.len() {
-            self.models.push(entry);
-            self.scene.models.push(model);
+    /// the count), written into the pass's buffers in place ([`FineBooks::put_model`]).
+    pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, model: Model) -> Result<bool> {
+        let put = if self.record {
+            let mut rec = Record::default();
+            let put = self.books.put_model(&mut rec, index, model)?;
+            rec.apply(&mut WriteNow { gpu, dev: &mut self.dev });
+            put
         } else {
-            self.models[index] = entry;
-            self.scene.models[index] = model;
+            self.books.put_model(&mut WriteNow { gpu, dev: &mut self.dev }, index, model)?
+        };
+        if put {
+            self.arena_stats();
         }
-        self.shrink(gpu);
-        self.stats.model_bytes = (u64::from(self.slots.cap()) - self.slots.free()) * 8 - u64::from(entry_slots()) * 8;
-        self.stats.arena_bytes = self.arena.size() - u64::from(entry_slots()) * 8;
-        self.inputs += 1;
-        Ok(true)
-    }
-
-    /// **FINE-PLANTS-3: the arena gives room back.** An arena whose models take less than
-    /// [`SHRINK_BELOW`] of it (and that is past [`SHRINK_FROM`] bytes) is made again with
-    /// [`SHRINK_TO`] times its models' room past the entries', each model's ranges copied on the
-    /// device to their places packed from the entries' end (faces, then palette rows), in the
-    /// models' order; the models' tables move with them. Growing is half as large again, so an
-    /// arena just shrunk is far from both edges. Ordering as [`grow_arena`]'s: the writes staged
-    /// before are on the device ahead of the copy, and draws name the new buffer from the next
-    /// prepare on.
-    fn shrink(&mut self, gpu: &Gpu) {
-        let cap = u64::from(self.slots.cap());
-        let used = cap - self.slots.free();
-        if cap * 8 <= SHRINK_FROM || (used as f64) >= SHRINK_BELOW * cap as f64 {
-            return;
-        }
-        let models: u64 = self.models.iter().map(|m| u64::from(m.face_room) + u64::from(PAL_ALIGN * m.palette_room)).sum();
-        let cap = u64::from(entry_slots() + PAL_ALIGN) + ((models as f64 * SHRINK_TO) as u64).max(16);
-        let fresh = storage(gpu, "core fine arena", cap * 8);
-        let mut encoder = gpu.encoder("core fine arena shrink");
-        encoder.copy_buffer_to_buffer(&self.arena, 0, &fresh, 0, u64::from(entry_slots()) * 8);
-        let mut at = entry_slots();
-        for m in &mut self.models {
-            if m.face_room > 0 {
-                encoder.copy_buffer_to_buffer(&self.arena, u64::from(m.face_at) * 8, &fresh, u64::from(at) * 8, u64::from(m.face_room) * 8);
-            }
-            let shift = i64::from(at) - i64::from(m.face_at);
-            for l in &mut m.levels {
-                l.first = (i64::from(l.first) + shift).max(0) as u32;
-                l.quad_first = (i64::from(l.quad_first) + 2 * shift).max(0) as u32;
-            }
-            m.face_at = at;
-            at += m.face_room;
-        }
-        at = at.next_multiple_of(PAL_ALIGN);
-        for m in &mut self.models {
-            if m.palette_room > 0 {
-                encoder.copy_buffer_to_buffer(&self.arena, u64::from(m.palette) * 32, &fresh, u64::from(at) * 8, u64::from(m.palette_room) * 32);
-            }
-            m.palette = at / PAL_ALIGN;
-            at += PAL_ALIGN * m.palette_room;
-        }
-        gpu.queue.submit([encoder.finish()]);
-        self.arena = fresh;
-        self.slots = Slots::new(at, cap as u32);
-        self.grid_dirty.all = true;
-        self.entry_buf.models_repacked();
-        self.arena_shrinks += 1;
+        Ok(put)
     }
 
     /// The models drawn.
     pub(super) fn models(&self) -> &[Model] {
-        &self.scene.models
+        &self.books.scene.models
     }
 
     /// The instances and look drawn.
     pub(super) fn instances(&self) -> (&[FineInstance], LodLook) {
-        (&self.scene.instances, self.scene.look)
+        (&self.books.scene.instances, self.books.scene.look)
     }
 
     /// FINE-PLANTS: how a grown plant's voxels change ([`FinePlace::Grown`]).
     pub(super) fn set_plant_timing(&mut self, timing: PlantTiming) {
-        if self.plant_timing != timing {
-            self.plant_timing = timing;
-            self.inputs += 1;
+        if self.books.plant_timing != timing {
+            self.books.plant_timing = timing;
+            self.books.inputs += 1;
         }
     }
 
@@ -3315,43 +3724,12 @@ impl FinePass {
 
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
-        self.keys_changed |= !instances.iter().map(|i| i.key).eq(self.scene.instances.iter().map(|i| i.key));
-        // PIC-FINE: the tiles hold the layered meadow instances alone (by index); the
-        // animals moving every frame leave them be.
-        let meadow = |i: &FineInstance| match i.place {
-            FinePlace::Meadow { pos, layered: true, still } => Some((i.model, pos, still)),
-            _ => None,
-        };
-        // Compare in grid order. A changing prefix of figures and grown
-        // plants changes the draw indices, but moves no cover in the world.
-        let first = MeadowGrid::start(&instances);
-        let after = &instances[first..];
-        let before = &self.scene.instances[self.meadow_grid.first..];
-        self.meadow_grid.first = first;
-        if after.len() != before.len() {
-            self.grid_dirty.all = true;
-        } else if !self.grid_dirty.all {
-            let changed = after.iter().zip(before).enumerate().filter(|(_, (a, b))| meadow(a) != meadow(b)).map(|(n, _)| n);
-            self.grid_dirty.instances.extend(changed);
-        }
-        if instances != self.scene.instances || look != self.scene.look || level != self.scene.level {
-            self.inputs += 1;
-            self.has_figures = instances.iter().any(|i| matches!(i.place, FinePlace::Figure { .. }));
-            self.has_plants = instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
-            self.has_casters = instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
-        }
-        self.scene.instances = instances;
-        self.scene.look = look;
-        self.scene.level = level;
+        self.books.set_instances(instances, look, level);
     }
 
     /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
     pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
-        if self.poses != rows {
-            self.poses_moved = true;
-            self.inputs += 1;
-        }
-        self.poses = rows;
+        self.books.set_poses(rows);
     }
 
     /// RESOLVE-DEFAULT: whether anything this pass draws moves with its clock: a pose changed
@@ -3359,7 +3737,7 @@ impl FinePass {
     /// a building appearing, a style). A pass with nothing of the kind draws the same
     /// picture at any clock, so its clock running is no life moving.
     pub(super) fn take_moved(&mut self) -> bool {
-        std::mem::take(&mut self.poses_moved) || self.stats.fading > 0 || self.stats.style_fading > 0
+        std::mem::take(&mut self.books.poses_moved) || self.stats.fading > 0 || self.stats.style_fading > 0
     }
 
     /// How the rig's instances draw ([`FineScene::live`]; without a rig, nothing changes):
@@ -3374,7 +3752,7 @@ impl FinePass {
     /// switch to LIVE keeps drawing SKIN (no fade starts, [`crate::fine::style_to_show`]), and
     /// no frame builds any of it.
     pub(super) fn set_live_arm(&mut self, arm: Option<super::fine_live::LiveArm>) {
-        self.inputs += u64::from(!self.live_handed || arm.is_some());
+        self.books.inputs += u64::from(!self.live_handed || arm.is_some());
         self.live_handed = true;
         if self.live.is_none()
             && let Some(arm) = arm
@@ -3386,7 +3764,7 @@ impl FinePass {
     /// LIVE-WARM-2: whether the pass has a rig to draw LIVE and no arm yet (the caller then
     /// hands one, or `None` while it is made: [`Self::set_live_arm`]).
     pub(super) fn wants_live_arm(&self) -> bool {
-        self.scene.live.is_some() && self.live.is_none()
+        self.books.scene.live.is_some() && self.live.is_none()
     }
 
     /// The style asked of the rig's instances ([`Self::set_style`]).
@@ -3408,16 +3786,31 @@ impl FinePass {
     /// camera copies, bone rows, quad indices and source draw records.
     pub(super) fn buffer_bytes(&self) -> u64 {
         self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + self.quads.size()
-            + self.cover_data.buffer.size() + self.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
+            + self.dev.cover.size() + self.dev.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
     /// Forget every instance's level and style (the next frame picks afresh, with no fades).
     pub(super) fn forget_levels(&mut self) {
-        self.history.rows.iter_mut().for_each(InstanceHistory::forget_model_and_level);
-        self.styles.clear();
-        self.appeared.clear();
-        self.forgot = true;
-        self.inputs += 1;
+        self.books.forget_levels();
+    }
+
+    /// The switches a frame is made with.
+    fn switches(&self) -> Switches {
+        Switches {
+            shadows: self.shadows,
+            shadow_plants: self.shadow_plants,
+            indexed: self.indexed,
+            indirect: self.indirect,
+            debug_levels: self.debug_levels,
+            tiles: self.tiles,
+            dirs_cull: self.dirs_cull,
+            cover_walk: self.cover_walk,
+            tile: self.tile,
+            appear_s: self.appear_s,
+            cover_far_px: self.cover_far_px,
+            style: self.style,
+            live_handed: self.live_handed,
+        }
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
@@ -3442,21 +3835,21 @@ impl FinePass {
         let p = renderer.params();
         let life_tips = life_draw.map(|draw| &draw.slots);
         let camera_toward = Toward::camera(view);
-        let sway_bound = life_draw.filter(|_| self.dirs_cull && self.has_plants && matches!(camera_toward, Toward::Eye(_)))
+        let sway_bound = life_draw.filter(|_| self.dirs_cull && self.books.has_plants && matches!(camera_toward, Toward::Eye(_)))
             .and_then(LifeDraw::sway_bound);
         let tips = life_tips
             .or_else(|| renderer.life_inputs().2.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
-            .unwrap_or(&self.still_tips);
-        let own_plant_cells = self.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
+            .unwrap_or(&self.still_tips).clone();
+        let own_plant_cells = self.books.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
         let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells;
         let key = PrepKey {
             view: *centred,
             size,
             lod_size,
             world: (p.width, p.height, p.depth, p.wrap_z),
-            inputs: self.inputs,
-            figures: self.has_figures.then(|| (renderer.figures_version(), renderer.unposed_version())),
-            sun: (raster.is_none() && self.shadows && self.has_casters).then(|| renderer.look().sun),
+            inputs: self.books.inputs,
+            figures: self.books.has_figures.then(|| (renderer.figures_version(), renderer.unposed_version())),
+            sun: (raster.is_none() && self.shadows && self.books.has_casters).then(|| renderer.look().sun),
             map: raster.filter(|_| keeps).cloned(),
             tips: tips.clone(),
             sway_bound,
@@ -3491,6 +3884,189 @@ impl FinePass {
             self.cpu = FineCpu { reused: true, prepare_ms: prepare_at.elapsed().as_secs_f64() * 1e3, ..FineCpu::default() };
             return Ok(frame);
         }
+        // FINE-RIG Arm LIVE: kept while the pass lives once it is made. LIVE-WARM-2: with the arm
+        // promised (`set_live_arm`: its pipelines compiled, its buffers made and the rig
+        // uploaded on a warm-up thread), LIVE is asked only once it is here; until then the
+        // rig's instances keep to SKIN. Without a promise (core tests) it is built the first
+        // frame it is asked for (the style, or a switch still fading from it), as before.
+        let mut live_build_ms = 0.0;
+        let asked = crate::fine::style_to_show(self.style, true);
+        if self.live.is_none()
+            && !self.live_handed
+            && let Some(src) = &self.books.scene.live
+            && self.books.asks_live(asked, self.now)
+        {
+            let began = std::time::Instant::now();
+            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
+            live_build_ms = began.elapsed().as_secs_f64() * 1e3;
+        }
+        let lists = {
+            let job = Job {
+                view: *view,
+                size,
+                lod_size,
+                world: World { width: p.width, height: p.height, depth: p.depth, wrap_z: p.wrap_z },
+                now: self.now,
+                sun: if raster.is_some() { renderer.world_sun() } else { renderer.look().sun },
+                raster: raster.cloned(),
+                marks: tiles.is_some(),
+                life_tips: life_tips.is_some(),
+                sway_bound,
+                switches: self.switches(),
+                began: prepare_at,
+                picture: Picture { figures: renderer.life_inputs().0, unposed: renderer.unposed_figures(), live: self.live.as_ref() },
+            };
+            if self.record {
+                let update = self.books.record(&job);
+                self.install(gpu, update)
+            } else {
+                self.books.build(&job, &mut WriteNow { gpu, dev: &mut self.dev })
+            }
+        };
+        if let Some(mask) = tiles.as_deref_mut() {
+            lists.needs.iter().for_each(|&n| mask.add(n));
+        }
+        self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms)
+    }
+
+    /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order
+    /// they were recorded; its lists, for the frame.
+    pub(super) fn install(&mut self, gpu: &Gpu, update: FineUpdate) -> FineLists {
+        update.writes.apply(&mut WriteNow { gpu, dev: &mut self.dev });
+        update.lists
+    }
+
+    /// **FINE-BOOKS: a built list made a frame** on the device: its data group, LIVE's voxels,
+    /// the core's plant cells without the plants drawn fine, and the frame kept for the next
+    /// picture made from the same ([`PrepKey`]).
+    #[allow(clippy::too_many_arguments)]
+    fn finish(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, mut lists: FineLists, tips: wgpu::Buffer, life_tips: bool, key: PrepKey, keeps: bool,
+        prepare_at: Instant, live_build_ms: f64) -> Result<FineFrame> {
+        let finish_at = Instant::now();
+        let mut cpu = lists.cpu;
+        cpu.live_build_ms = live_build_ms;
+        // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
+        let bound = [&self.dev.arena, &self.dev.arena, &self.dev.arena, &self.dev.bones, &tips, &self.skin, &self.dev.sun_uniform, &self.dev.cover];
+        let group = match &self.data_group {
+            Some((k, group)) if k.each_ref() == bound => group.clone(),
+            _ => {
+                let entries_range = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.dev.arena,
+                    offset: CANDLE_BYTES,
+                    size: std::num::NonZeroU64::new(max_entries() as u64 * ENTRY_BYTES),
+                });
+                let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, if i == 1 { entries_range.clone() } else { b.as_entire_binding() })).collect();
+                let group = life::group(gpu, "core fine data", &self.data_layout, &resources);
+                self.data_group = Some((bound.map(Clone::clone), group.clone()));
+                group
+            }
+        };
+        let live_at = Instant::now();
+        cpu.stage_us[5] += (live_at - finish_at).as_micros() as u32;
+        let live = match (self.live.as_mut(), lists.live.take()) {
+            (Some(lp), Some(batch)) => Some(lp.finish(gpu, batch, std::mem::take(&mut lists.lap_shifts))?),
+            _ => None,
+        };
+        cpu.live_finish_ms = live_at.elapsed().as_secs_f64() * 1e3;
+        self.stats = lists.stats;
+        let p = renderer.params();
+        let (w, d) = (p.width, p.depth);
+        let wf = w as f32;
+        let hidden_plants = lists.hidden_plants;
+        let mut plant_cell_bytes = 0;
+        // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
+        // without the plants drawn fine on every copy, and leaves out of each lap's draws the
+        // cells of the plants drawn fine on that lap's copy (`plant_cuts`).
+        let mut plant_cuts: Vec<((i32, i32), Vec<std::ops::Range<u32>>)> = Vec::new();
+        let plant_cells = match renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && !life_tips) {
+            Some((list, _)) => {
+                // The GPU feed takes the ordered list directly. Only the CPU cell path needs lookups.
+                let everywhere: FxHashSet<u32> = hidden_plants.iter().filter(|h| h.at.is_none()).map(|h| h.slot).collect();
+                let per_copy: FxHashMap<u32, HiddenPlant> = hidden_plants.iter().filter(|h| h.at.is_some()).map(|h| (h.slot, *h)).collect();
+                let filtered: Option<Vec<[u32; 4]>> = (!everywhere.is_empty()).then(|| list.cells.iter().copied()
+                    // Keep the same cell budget as the normal plant draw. This path has
+                    // its own buffer; it must also respect the visibility key's bound.
+                    .filter(|c| !everywhere.contains(&crate::plants::unpack_cell(*c).1))
+                    .take(crate::plants::MAX_PLANT_CELLS).collect());
+                if !per_copy.is_empty() {
+                    let ring = [wf, if p.wrap_z { d as f32 } else { 0.0 }];
+                    let drawn_cells = filtered.as_deref().unwrap_or(&list.cells);
+                    let mut cuts: BTreeMap<(i32, i32), Vec<std::ops::Range<u32>>> = BTreeMap::new();
+                    for (i, c) in drawn_cells.iter().enumerate() {
+                        let (cell, slot, ..) = crate::plants::unpack_cell(*c);
+                        if let Some(lap) = per_copy.get(&slot).and_then(|h| h.lap_of([cell[0], cell[2]], ring)) {
+                            let i = i as u32;
+                            let runs = cuts.entry(lap).or_default();
+                            match runs.last_mut() {
+                                Some(r) if r.end == i => r.end = i + 1,
+                                _ => runs.push(i..i + 1),
+                            }
+                        }
+                    }
+                    plant_cuts = cuts.into_iter().collect();
+                }
+                filtered.map(|cells| {
+                    let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
+                    if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
+                    plant_cell_bytes = std::mem::size_of_val(cells.as_slice()) as u64;
+                    (buffer, cells.len() as u32)
+                })
+            }
+            None => None,
+        };
+        let quads = self.indexed.then(|| self.quads.clone());
+        let stage_at = Instant::now();
+        cpu.stage_us[6] += (stage_at - live_at).as_micros() as u32;
+        let indirect = lists.steps.map(|steps| (self.dev.args.clone(), steps));
+        let sun = lists.sun.map(|s| Arc::new(SunFrame {
+            pipeline: self.sun_pipeline.clone(), window: s.window, draws: s.draws, steps: s.steps, faces: s.faces,
+        }));
+        self.stats.upload_bytes += plant_cell_bytes;
+        // The picks shown, the last ones' room handed back to the books.
+        std::mem::swap(&mut self.picks, &mut lists.picks);
+        self.books.spare_picks = lists.picks;
+        let frame = FineFrame {
+            copies: self.dev.cover.clone(),
+            has_cover: lists.has_cover,
+            casting_plants: lists.casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.dev.arena.clone(),
+            handing: lists.handing, group, draws: Arc::new(lists.draws), quads, indirect, figs: Arc::new(lists.figs),
+            hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
+            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
+        };
+        cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
+        cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
+        self.cpu = cpu;
+        self.frames[0] += 1;
+        let settled = self.stats.fading == 0 && self.stats.style_fading == 0 && !lists.new_swap;
+        self.last = ((keeps && settled) || super::fine_hold::on()).then(|| (key, frame.again(), lists.needs));
+        Ok(frame)
+    }
+}
+
+impl FineBooks {
+    /// **FINE-BOOKS: one list for `job` with its device writes recorded** ([`Record`]): what
+    /// [`FinePass::install`] makes the same device state from as [`Self::build`] into
+    /// [`WriteNow`] does.
+    pub(super) fn record(&mut self, job: &Job<'_>) -> FineUpdate {
+        let mut writes = Record::default();
+        let lists = self.build(job, &mut writes);
+        FineUpdate { writes, lists }
+    }
+
+    /// **FINE-BOOKS: one list for `job`**: pick, cull and order this frame's entries, their
+    /// device writes made through `sink` (the entries, copies, bones, sun uniform and indirect
+    /// records), the books brought up to the job's clock.
+    pub(super) fn build(&mut self, job: &Job<'_>, sink: &mut impl FineSink) -> FineLists {
+        let prepare_at = job.began;
+        let view = &job.view;
+        let (size, lod_size) = (job.size, job.lod_size);
+        let p = job.world;
+        let sw = job.switches;
+        let raster = job.raster.as_ref();
+        let camera_toward = Toward::camera(view);
+        let sway_bound = job.sway_bound;
+        let live = job.picture.live;
+        self.picks = std::mem::take(&mut self.spare_picks);
         let mut needs = Vec::new();
         let mut cpu = FineCpu::default();
         let mut stage_at = prepare_at;
@@ -3500,11 +4076,11 @@ impl FinePass {
             stage_at = t;
             t
         };
-        let (frame, _, _) = renderer.life_inputs();
+        let frame = job.picture.figures;
         let (w, h, d) = (p.width, p.height, p.depth);
         let wf = w as f32;
         let look = self.scene.look;
-        let now = self.now;
+        let now = job.now;
         let by_id: FxHashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut hidden = vec![false; frame.figures.len()];
         let room = fine_figs();
@@ -3520,26 +4096,14 @@ impl FinePass {
         let eye = [view.eye[0], view.eye[1], view.eye[2]];
         let mut bones: Vec<[[f32; 4]; 3]> = Vec::new();
         let mut figs: Vec<[u32; 12]> = Vec::new();
-        let mut stats = FineStats { model_bytes: self.stats.model_bytes, arena_bytes: self.stats.arena_bytes, ..FineStats::default() };
+        let mut stats = FineStats { model_bytes: self.model_bytes, arena_bytes: self.arena_size - u64::from(entry_slots()) * 8, ..FineStats::default() };
         self.picks.clear();
-        // FINE-RIG Arm LIVE: kept while the pass lives once it is made. LIVE-WARM-2: with the arm
-        // promised (`set_live_arm`: its pipelines compiled, its buffers made and the rig
-        // uploaded on a warm-up thread), LIVE is asked only once it is here; until then the
-        // rig's instances keep to SKIN. Without a promise (core tests) it is built the first
-        // frame it is asked for (the style, or a switch still fading from it), as before.
+        // FINE-RIG Arm LIVE: the arm the picture lends, made by the pass before the build
+        // (LIVE-WARM-2: once it is handed, or the first frame asking for it without a promise).
         let live_model = self.scene.live.as_ref().map(|l| l.model);
-        let live_ready = self.live.is_some() || !self.live_handed;
-        let asked = crate::fine::style_to_show(self.style, live_ready);
-        if self.live.is_none()
-            && !self.live_handed
-            && let Some(src) = &self.scene.live
-            && (asked == FineStyle::Live || self.styles.values().any(|s| s.shown() == FineStyle::Live || s.fading(now, &look)))
-        {
-            let began = std::time::Instant::now();
-            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
-            cpu.live_build_ms = began.elapsed().as_secs_f64() * 1e3;
-        }
-        let mut live_batch = self.live.as_ref().map(|l| l.batch());
+        let live_ready = live.is_some() || !sw.live_handed;
+        let asked = crate::fine::style_to_show(sw.style, live_ready);
+        let mut live_batch = live.map(|l| l.batch());
         let lap_shifts: Vec<(f32, f32)> = laps.iter().map(|&(x, z)| (x as f32 * wf, z as f32 * d as f32)).collect();
         let mut live_rows_only = 0u32;
         // Instances gone from the scene (an animal that died) leave the level and style books
@@ -3563,8 +4127,8 @@ impl FinePass {
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
-        let toward = if raster.is_some() { renderer.world_sun() } else { renderer.look().sun };
-        let sun_up = self.shadows && toward[1] > 0.0;
+        let toward = job.sun;
+        let sun_up = sw.shadows && toward[1] > 0.0;
         let (sa, sb) = if sun_up { (toward[0] / toward[1], toward[2] / toward[1]) } else { (0.0, 0.0) };
         let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();
         let mut casters = 0u32;
@@ -3595,7 +4159,7 @@ impl FinePass {
         let order = draw_order(self.scene.instances.len(), &anchors, &plants, eye, period, room);
         let mut grid = std::mem::take(&mut self.meadow_grid);
         let made_before = grid.made;
-        grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
+        grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), sw.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
         let planes = ViewPlanes::new(view);
         let tile_seen = grid.seen(&planes, &lap_shifts);
@@ -3623,7 +4187,7 @@ impl FinePass {
             models: &self.scene.models,
             grid: &grid,
             tile_seen: &tile_seen,
-            tiles: self.tiles,
+            tiles: sw.tiles,
             planes: &planes,
             size,
             lod_size,
@@ -3633,9 +4197,9 @@ impl FinePass {
             focal,
             depth_scale,
             side,
-            needs: tiles.is_some(),
-            on: self.cover_walk,
-            cover_far_px: self.cover_far_px,
+            needs: job.marks,
+            on: sw.cover_walk,
+            cover_far_px: sw.cover_far_px,
         };
         // With unique keys (batch > 0) and no distance sort, the suffix
         // is in scene order. Snapshot just its settled flags alongside tree
@@ -3735,9 +4299,8 @@ impl FinePass {
                         a_spheres.push(s);
                         if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
                     }
-                    if let Some(mask) = tiles.as_deref_mut() {
+                    if job.marks {
                         for &n in &chunk.needs[s0..spheres as usize] {
-                            mask.add(n);
                             needs.push(n);
                         }
                     }
@@ -3798,7 +4361,7 @@ impl FinePass {
                     if alpha > split { emit(first, [split, alpha]); }
                     if split > 0.0 { emit(pick.level, [0.0, split]); }
                 }
-                if sun_up && self.shadow_plants && alpha > 0.0 {
+                if sun_up && sw.shadow_plants && alpha > 0.0 {
                     let device = &self.models[inst.model];
                     let radius = current.radius + if plant.is_some() { CULL_MARGIN } else { 1.0 };
                     let mut cast = |level: u8, span: [f32; 2]| {
@@ -3830,7 +4393,7 @@ impl FinePass {
             // (its swap already snapped to its model, so nothing of it changes).
             // FINE-PREP: on a tile in view, its model its own, it is tested on the tile's laps.
             let mut tile_laps = u64::MAX;
-            if self.tiles && let Some(tile) = grid.tile_of(index)
+            if sw.tiles && let Some(tile) = grid.tile_of(index)
                 && history.swap == Some(ModelSwap::new(inst.model))
             {
                 tile_laps = tile_seen[tile as usize];
@@ -3864,7 +4427,7 @@ impl FinePass {
                         // PIC-COST: out of the picture (the presenter left it unposed), its level
                         // goes on from its place as an instance out of sight's does, so it comes
                         // back at the level it would have had.
-                        if let Some(at) = renderer.unposed_figure(id)
+                        if let Some(at) = job.picture.unposed_figure(id)
                             && self.scene.level.is_none()
                             && !swap.fading(now, &look)
                         {
@@ -3911,7 +4474,7 @@ impl FinePass {
             // MODELS-WORLD: a building eases in from the frame its key is first seen.
             let appear_w = if building {
                 let since = *self.appeared.entry(inst.key).or_insert(if forgot { f64::NEG_INFINITY } else { now });
-                appear(since, now, self.appear_s)
+                appear(since, now, sw.appear_s)
             } else {
                 1.0
             };
@@ -3975,7 +4538,7 @@ impl FinePass {
                 None => history.step_level(ideal, levels, now, &look).draw(now, &look),
             };
 
-            let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
+            let casts_kind = sun_up && !matches!(inst.place, FinePlace::Meadow { .. }) && (sw.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
             // A dropped or unposed figure reached no model. Only assigning a
             // model for the first time keeps this frame out of the cache.
             new_swap |= history.swap.is_none();
@@ -4094,7 +4657,7 @@ impl FinePass {
             };
             // LIVE: the pose's rows (its rest without), one job a LIVE layer over the laps in view.
             if drawn_live
-                && let (Some(batch), Some(lp)) = (live_batch.as_mut(), self.live.as_ref())
+                && let (Some(batch), Some(lp)) = (live_batch.as_mut(), live)
             {
                 let pose = posed.and_then(|(first, n)| self.poses.get(first as usize..(first + n) as usize));
                 if let Some(first) = batch.rows(pose.unwrap_or(&[]), lp.rig.bones.len()) {
@@ -4109,18 +4672,17 @@ impl FinePass {
                             if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) {
                                 // The lattice bounds every face LIVE can emit, after posing
                                 // and rounding. Its origin already includes the base lap.
-                                let job = batch.jobs.last().unwrap();
-                                let half = [0, 1, 2].map(|k| job.dims[k] as f32 * job.origin[3] * 0.5);
-                                let c = [0, 1, 2].map(|k| job.origin[k] + half[k]);
+                                let made = batch.jobs.last().unwrap();
+                                let half = [0, 1, 2].map(|k| made.dims[k] as f32 * made.origin[3] * 0.5);
+                                let c = [0, 1, 2].map(|k| made.origin[k] + half[k]);
                                 let r = half.iter().map(|v| v * v).sum::<f32>().sqrt();
                                 for &(i, _, _) in in_laps.iter().filter(|l| l.0 < 31) {
                                     let (dx, dz) = lap_shifts[i];
                                     let centre = [c[0] + dx, c[1], c[2] + dz];
-                                    if let Some(mask) = tiles.as_deref_mut() {
+                                    if job.marks {
                                         let mut cover = super::layer_b::Cover::new(size);
                                         cover.box_bounds(view, [0,1,2].map(|k| centre[k] - half[k]),
                                             [0,1,2].map(|k| centre[k] + half[k]));
-                                        mask.add(cover.need());
                                         needs.push(cover.need());
                                     }
                                     if !layer_b {
@@ -4180,9 +4742,8 @@ impl FinePass {
                 }
                 casters += u32::from(cast_any);
             }
-            if let Some(mask) = tiles.as_deref_mut() {
+            if job.marks {
                 if sway[2] > 0.5 {
-                    mask.add(super::layer_b::Need::Full);
                     needs.push(super::layer_b::Need::Full);
                 } else if layered {
                     // The layered draw below takes the current patch, including
@@ -4190,7 +4751,6 @@ impl FinePass {
                     let shape = cover::project_patch(view, current);
                     for &(_, dx, dz) in in_laps.iter() {
                         let need = shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]);
-                        mask.add(need);
                         needs.push(need);
                     }
                 } else {
@@ -4199,7 +4759,6 @@ impl FinePass {
                         let shape = bounds[level as usize].project(view, axes, bones.get(bone_base as usize..), 0.0);
                         for &(_, dx, dz) in in_laps.iter() {
                             let need = shape.screen(view, size, [pos[0] + dx, pos[1], pos[2] + dz]);
-                            mask.add(need);
                             needs.push(need);
                         }
                     }
@@ -4216,7 +4775,7 @@ impl FinePass {
                     let model = &self.scene.models[inst.model];
                     // FINE-MOVE: its entries made once the cap has kept them ([`Cands::entry_at`]).
                     for (level, lv) in model.levels.iter().enumerate() {
-                        if !super::meadow::visible_with_far(lv.size, min_px, max_px, self.cover_far_px) { continue; }
+                        if !super::meadow::visible_with_far(lv.size, min_px, max_px, sw.cover_far_px) { continue; }
                         stats.per_level[band(lv.size)] += 1;
                         keyed.push_cover(Cands::pack((inst.model, level as u8, false)), eye_dist2(eye, p),
                             Src::Cover { inst: index as u32, local: local as u32, lap: lap as u16, level: level as u8, settled: false });
@@ -4230,7 +4789,7 @@ impl FinePass {
                     let at = [pos[0] + dx, pos[1], pos[2] + dz];
                     let dist = eye_dist2(eye, at);
                     let (pal, words, face) = metadata(lm, &self.models[m], level);
-                    let debug = if self.debug_levels { i32::from(level) + 1 } else { 0 };
+                    let debug = if sw.debug_levels { i32::from(level) + 1 } else { 0 };
                     let entry = entry_of(lm, level, at, axes, sway, bone_base, local, pal, debug, [0.0; 4], words, face);
                     keyed.push_key(Cands::pack((m, level, layer_b)), entry, dist);
                 }
@@ -4284,12 +4843,12 @@ impl FinePass {
             period: (wf, d as f32),
             wrap_z: p.wrap_z,
             focal,
-            debug: self.debug_levels,
-            cover_far_px: self.cover_far_px,
+            debug: sw.debug_levels,
+            cover_far_px: sw.cover_far_px,
             timing,
         };
         if super::figure_why::FigureWhy::get() != super::figure_why::FigureWhy::StillUploads {
-            stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
+            stats.upload_bytes += self.cover_data.refresh(sink, &grid, &look);
         }
         let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
         self.cover_data.begin(&look, entries, plants);
@@ -4334,7 +4893,7 @@ impl FinePass {
             let start = Instant::now();
             entries.plants(&order[..plants], &keyed, &look, plant_rows, plant_refs, &mut cpu);
             plant_time = start.elapsed();
-            let dirs = self.dirs_cull.then(|| |i: usize, dims| {
+            let dirs = sw.dirs_cull.then(|| |i: usize, dims| {
                 entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
             });
             let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES, |i| {
@@ -4342,8 +4901,8 @@ impl FinePass {
             }).inspect(selected);
             plan.record(groups, dirs.as_ref(), args, visible);
         };
-        let (plan, camera_us) = CameraPlan::new(self.indexed && self.indirect, probe)
-            .camera(&order, plants, &self.models, self.dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
+        let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe)
+            .camera(&order, plants, &self.models, sw.dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
         entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
@@ -4383,7 +4942,7 @@ impl FinePass {
                         break 'casts;
                     }
                     let mut e = *e;
-                    if faces > 0 && life_tips.is_some() && e.sway[2] > 0.5 {
+                    if faces > 0 && job.life_tips && e.sway[2] > 0.5 {
                         casting_plants.push(e.sway[0] as u32);
                     }
                     e.cast[0] = sx;
@@ -4399,104 +4958,41 @@ impl FinePass {
             // FINE-DIRS: each cast names only the directions that face the sun
             // (`rcFineSunVert`'s test: the sun's x and z over its y).
             let sun_whole: u64 = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            let sun_draws = if self.dirs_cull { split_by_dirs(sun_draws, &entries.rows, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
+            let sun_draws = if sw.dirs_cull { split_by_dirs(sun_draws, &entries.rows, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
             let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
             let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
-            gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
+            sink.write(Dev::Sun, 0, bytemuck::cast_slice(&u));
             stats.upload_bytes += std::mem::size_of_val(&u) as u64;
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, steps: None, casters, faces, whole: sun_whole }
+            SunList { window: win, draws: sun_draws, steps: None, casters, faces, whole: sun_whole }
         });
         stage(&mut cpu, 4);
         // FIGURE-WHY: a probe may keep the first frame's entries and bones.
         stats.entries = (entries.len() + cover_count) as u32;
         if (stats.entries > 0 || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
-            stats.upload_bytes += self.cover_data.upload(gpu);
-            stats.upload_bytes += entries.upload(gpu, &self.arena, &mut cpu);
+            stats.upload_bytes += self.cover_data.upload(sink);
+            stats.upload_bytes += entries.upload(sink, &mut cpu);
             if !bones.is_empty() {
-                gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
+                sink.write(Dev::Bones, 0, bytemuck::cast_slice(&bones));
                 stats.upload_bytes += std::mem::size_of_val(bones.as_slice()) as u64;
             }
         } else {
             entries.clear();
         }
-        // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
-        let bound = [&self.arena, &self.arena, &self.arena, &self.bones, tips, &self.skin, &self.sun_uniform, &self.cover_data.buffer];
-        let group = match &self.data_group {
-            Some((k, group)) if k.each_ref() == bound => group.clone(),
-            _ => {
-                let entries_range = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.arena,
-                    offset: CANDLE_BYTES,
-                    size: std::num::NonZeroU64::new(max_entries() as u64 * ENTRY_BYTES),
-                });
-                let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, if i == 1 { entries_range.clone() } else { b.as_entire_binding() })).collect();
-                let group = life::group(gpu, "core fine data", &self.data_layout, &resources);
-                self.data_group = Some((bound.map(Clone::clone), group.clone()));
-                group
-            }
-        };
         stats.bones = bones.len() as u32 + live_rows_only;
-        stage(&mut cpu, 5);
-        let finish_at = std::time::Instant::now();
-        let live = match (self.live.as_mut(), live_batch) {
-            (Some(lp), Some(batch)) => Some(lp.finish(gpu, batch, lap_shifts)?),
-            _ => None,
-        };
-        cpu.live_finish_ms = finish_at.elapsed().as_secs_f64() * 1e3;
-        self.stats = stats;
+        stats.casters = sun.as_ref().map_or(0, |s| s.casters);
+        stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
+        stats.cast_faces_whole = sun.as_ref().map_or(0, |s| s.whole);
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
         // their normal cells. The original tips retain their stable plant indices.
         let hidden_plants = self.plant_copies.coarse_hidden(stats.plants_drawn);
-        let mut plant_cell_bytes = 0;
-        // NEAREST-COPY: the core's plant pass (no feed) draws a filtered copy of its cells
-        // without the plants drawn fine on every copy, and leaves out of each lap's draws the
-        // cells of the plants drawn fine on that lap's copy (`plant_cuts`).
-        let mut plant_cuts: Vec<((i32, i32), Vec<std::ops::Range<u32>>)> = Vec::new();
-        let plant_cells = match renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()) {
-            Some((list, _)) => {
-                // The GPU feed takes the ordered list directly. Only the CPU cell path needs lookups.
-                let everywhere: FxHashSet<u32> = hidden_plants.iter().filter(|h| h.at.is_none()).map(|h| h.slot).collect();
-                let per_copy: FxHashMap<u32, HiddenPlant> = hidden_plants.iter().filter(|h| h.at.is_some()).map(|h| (h.slot, *h)).collect();
-                let filtered: Option<Vec<[u32; 4]>> = (!everywhere.is_empty()).then(|| list.cells.iter().copied()
-                    // Keep the same cell budget as the normal plant draw. This path has
-                    // its own buffer; it must also respect the visibility key's bound.
-                    .filter(|c| !everywhere.contains(&crate::plants::unpack_cell(*c).1))
-                    .take(crate::plants::MAX_PLANT_CELLS).collect());
-                if !per_copy.is_empty() {
-                    let ring = [wf, if p.wrap_z { d as f32 } else { 0.0 }];
-                    let drawn_cells = filtered.as_deref().unwrap_or(&list.cells);
-                    let mut cuts: BTreeMap<(i32, i32), Vec<std::ops::Range<u32>>> = BTreeMap::new();
-                    for (i, c) in drawn_cells.iter().enumerate() {
-                        let (cell, slot, ..) = crate::plants::unpack_cell(*c);
-                        if let Some(lap) = per_copy.get(&slot).and_then(|h| h.lap_of([cell[0], cell[2]], ring)) {
-                            let i = i as u32;
-                            let runs = cuts.entry(lap).or_default();
-                            match runs.last_mut() {
-                                Some(r) if r.end == i => r.end = i + 1,
-                                _ => runs.push(i..i + 1),
-                            }
-                        }
-                    }
-                    plant_cuts = cuts.into_iter().collect();
-                }
-                filtered.map(|cells| {
-                    let buffer = storage(gpu, "core plants without fine replacements", (cells.len() * 16) as u64);
-                    if !cells.is_empty() { gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&cells)); }
-                    plant_cell_bytes = std::mem::size_of_val(cells.as_slice()) as u64;
-                    (buffer, cells.len() as u32)
-                })
-            }
-            None => None,
-        };
-        let quads = self.indexed.then(|| self.quads.clone());
-        stage(&mut cpu, 6);
         // PIC-FINE: the draws as steps over one buffer of indirect records, written with the
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
         let mut records = 0;
-        let indirect = steps.map(|steps| {
+        let args = &mut self.arg_buf;
+        let steps = steps.map(|steps| {
             if let Some(s) = &mut sun {
                 let mut list = Vec::new();
                 plan_steps(&s.draws, |_| true, args, &mut list);
@@ -4504,49 +5000,36 @@ impl FinePass {
             }
             records = args.len() as u32;
             let bytes = std::mem::size_of_val(args.as_slice()) as u64;
-            if bytes > self.args.size() {
-                self.args = indirect_args(gpu, (args.len() as u64).next_power_of_two());
+            if args.len() as u64 > self.args_room {
+                self.args_room = (args.len() as u64).next_power_of_two();
+                sink.remake(Dev::Args, self.args_room * std::mem::size_of::<Args>() as u64);
             }
             if !args.is_empty() {
-                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(args));
-                self.stats.upload_bytes += bytes;
+                sink.write(Dev::Args, 0, bytemuck::cast_slice(args));
+                stats.upload_bytes += bytes;
             }
-            (self.args.clone(), steps)
+            steps
         });
         let chunks = |d: &Draw| d.chunks();
         let calls = |list: &[Step], draws: &[Draw]| list.iter().map(|s| match *s {
             Step::Multi { .. } => 1,
             Step::Direct(i) => chunks(&draws[i as usize]),
         }).sum::<u32>();
-        self.stats.calls = match &indirect {
-            Some((_, steps)) => calls(&steps[0], &draws) + calls(&steps[1], &draws) + calls(&steps[2], &draws)
+        stats.calls = match &steps {
+            Some(steps) => calls(&steps[0], &draws) + calls(&steps[1], &draws) + calls(&steps[2], &draws)
                 + sun.as_ref().map_or(0, |s| calls(s.steps.as_deref().unwrap_or(&[]), &s.draws)),
-            None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if self.indexed { chunks(d) } else { d.runs().count() as u32 }).sum(),
+            None => draws.iter().chain(sun.iter().flat_map(|s| &s.draws)).map(|d| if sw.indexed { chunks(d) } else { d.runs().count() as u32 }).sum(),
         };
-        self.stats.records = records;
-        stage(&mut cpu, 7);
-        cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
-        self.cpu = cpu;
-        self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
-        self.stats.upload_bytes += plant_cell_bytes;
-        self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
-        self.stats.cast_faces_whole = sun.as_ref().map_or(0, |s| s.whole);
+        stats.records = records;
+        stage(&mut cpu, 5);
         casting_plants.sort_unstable();
         casting_plants.dedup();
         handing.sort_unstable_by_key(|w| w.0);
         handing.dedup_by_key(|w| w.0 >> 8);
-        let frame = FineFrame {
-            copies: self.cover_data.buffer.clone(),
-            has_cover: cover_count != 0,
-            casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
-            group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
-            hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
-            a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun: sun.map(Arc::new),
-        };
-        self.frames[0] += 1;
-        let settled = self.stats.fading == 0 && self.stats.style_fading == 0 && !new_swap;
-        self.last = ((keeps && settled) || super::fine_hold::on()).then(|| (key, frame.again(), needs));
-        Ok(frame)
+        FineLists {
+            draws, steps, layers, has_cover: cover_count != 0, figs, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
+            hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks),
+        }
     }
 }
 

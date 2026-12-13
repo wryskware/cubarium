@@ -6,9 +6,9 @@
 //! the entry cap), then the levels. Addresses are in 16-byte words, as read by
 //! `fineCameraEntry`. Changing the camera never moves or rewrites a level.
 
-use super::{CANDLE_BYTES, Cands, CoverLook, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FxHashMap,
-    Gpu, MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
-    glow_bits, max_entries, storage};
+use super::{CANDLE_BYTES, Cands, CoverLook, Dev, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FineSink, FxHashMap,
+    MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
+    glow_bits, max_entries};
 
 const LEVELS: usize = 4;
 const HEADER: usize = 2;
@@ -583,15 +583,15 @@ impl EntryRows {
         }
     }
 
-    pub(super) fn upload(&mut self, gpu: &Gpu, arena: &wgpu::Buffer, cpu: &mut FineCpu) -> u64 {
+    pub(super) fn upload(&mut self, sink: &mut impl FineSink, cpu: &mut FineCpu) -> u64 {
         let mut bytes = 0;
         if self.candles_changed {
             bytes = self.candles.len() as u64 * 4;
             debug_assert!(bytes <= CANDLE_BYTES);
-            gpu.queue.write_buffer(arena, 0, bytemuck::cast_slice(&self.candles));
+            sink.write(Dev::Arena, 0, bytemuck::cast_slice(&self.candles));
         }
         bytes + self.writes(cpu, |first, rows| {
-            gpu.queue.write_buffer(arena, CANDLE_BYTES + first as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
+            sink.write(Dev::Arena, CANDLE_BYTES + first as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
         })
     }
 
@@ -652,8 +652,10 @@ fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a 
     }
 }
 
+/// The books of the copies' buffer ([`super::FineDevice::cover`]): the copy list, the
+/// resident patches, and the buffer's size on the device.
 pub(super) struct CoverData {
-    pub(super) buffer: wgpu::Buffer,
+    size: u64,
     patches: Vec<Patch>,
     boxes: Vec<PatchBox>,
     list: Vec<CopyRef>,
@@ -661,9 +663,9 @@ pub(super) struct CoverData {
 }
 
 impl CoverData {
-    pub(super) fn new(gpu: &Gpu) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            buffer: storage(gpu, "core fine copies", u64::from(first_level()) * WORD),
+            size: (u64::from(first_level()) * WORD).max(16),
             patches: Vec::new(),
             boxes: Vec::new(),
             list: Vec::new(),
@@ -674,7 +676,12 @@ impl CoverData {
     /// The first four levels of up to the frame cap of patches have resident
     /// slots. Extra levels or higher grid indices use the full entry path,
     /// so neither the draw cap nor which copies can be kept changes.
-    pub(super) fn refresh(&mut self, gpu: &Gpu, grid: &MeadowGrid, look: &CoverLook<'_>) -> u64 {
+    /// The copies' buffer's size, its first making's too.
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub(super) fn refresh(&mut self, sink: &mut impl FineSink, grid: &MeadowGrid, look: &CoverLook<'_>) -> u64 {
         let limit = max_entries();
         let changed = &grid.updated[..grid.updated.partition_point(|&i| i < limit)];
         let Some(&last_index) = changed.last() else { return 0 };
@@ -689,17 +696,18 @@ impl CoverData {
         }
         let start = u64::from(first_level()) * WORD;
         let stride = size_of::<Patch>() as u64;
-        let grow = start + stride * last as u64 > self.buffer.size();
+        let grow = start + stride * last as u64 > self.size;
         if grow {
             let room = last.next_power_of_two().min(max_entries());
-            self.buffer = storage(gpu, "core fine copies", start + stride * room as u64);
+            self.size = (start + stride * room as u64).max(16);
+            sink.remake(Dev::Cover, self.size);
             self.held.clear();
         }
         let mut bytes = 0;
         let mut write = |range: std::ops::Range<usize>| {
             let offset = start + stride * range.start as u64;
             let data = bytemuck::cast_slice(&self.patches[range]);
-            gpu.queue.write_buffer(&self.buffer, offset, data);
+            sink.write(Dev::Cover, offset, data);
             bytes += data.len() as u64;
         };
         if grow {
@@ -740,10 +748,10 @@ impl CoverData {
         (prefix, other_directions(copies, rows, &self.boxes, plants, toward))
     }
 
-    pub(super) fn upload(&mut self, gpu: &Gpu) -> u64 {
+    pub(super) fn upload(&mut self, sink: &mut impl FineSink) -> u64 {
         let (from, to) = changed_span(&self.list, &self.held);
         if from < to {
-            gpu.queue.write_buffer(&self.buffer, from as u64 * WORD, bytemuck::cast_slice(&self.list[from..to]));
+            sink.write(Dev::Cover, from as u64 * WORD, bytemuck::cast_slice(&self.list[from..to]));
         }
         std::mem::swap(&mut self.held, &mut self.list);
         ((to - from) as u64) * WORD

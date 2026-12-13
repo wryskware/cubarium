@@ -900,6 +900,11 @@ impl VoxelRenderer {
         self.unposed_figures.binary_search_by_key(&id, |u| u.0).ok().map(|i| self.unposed_figures[i].1)
     }
 
+    /// FINE-BOOKS: every animal left out, by id ascending ([`Self::unposed_figure`]).
+    pub(crate) fn unposed_figures(&self) -> &[(u64, [f32; 3])] {
+        &self.unposed_figures
+    }
+
     /// RESOLVE-DEFAULT: a count that moves with every change of the figures drawn (a body
     /// moved, posed, highlighted, come or gone), and only then: the temporal resolve's test
     /// of whether the animals moved on a paused world.
