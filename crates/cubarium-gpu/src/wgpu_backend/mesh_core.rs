@@ -53,6 +53,7 @@ use super::render_core::core_modules::CoreShader;
 use super::voxel::VoxelRenderer;
 use mesher::{CHUNK, ChunkMesh, Solid};
 use super::render_core::skycut::SkyCut;
+use super::render_core::life::raster_sun::Frame as SunFrame;
 
 /// Quads a draw can hold: the shared index pattern is u16.
 const MAX_QUADS: u32 = 16384;
@@ -3248,8 +3249,13 @@ impl MeshCore {
         self.cap.as_ref().map_or((0, 0), |c| (c.quads, c.glyphs))
     }
 
-    /// All live terrain quads, including ones outside the eye frustum.
-    pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32, reaches: impl Fn([f32;3],[f32;3]) -> bool) -> u64 {
+    /// Draw the map's terrain from the live slots. A change in the pool
+    /// never makes a cached base vertex, count or cut cap stale.
+    pub(crate) fn draw_sun(
+        &mut self, pass: &mut wgpu::RenderPass<'_>, vp: &Mat4, frame: &SunFrame, top: u32,
+        set_lap: impl Fn(&mut wgpu::RenderPass<'_>, [f32; 2]),
+    ) -> u64 {
+        self.cull.sun.select(self.world, self.solid.chunk_dims(), &self.slots, frame, top, vp);
         let mut count = 0;
         let mut draw = |pass: &mut wgpu::RenderPass<'_>, base: u32, quads: u32| {
             count += u64::from(quads);
@@ -3257,28 +3263,26 @@ impl MeshCore {
                 pass.draw_indexed(0..6 * (quads - at).min(MAX_QUADS), (base + 4 * at) as i32, 0..1);
             }
         };
-        pass.set_vertex_buffer(0, self.positions.slice(..));
         pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
-        let [nx,ny,_] = self.solid.chunk_dims();
-        for (i,slot) in self.slots.iter().enumerate().filter(|(_,s)| s.quads > 0) {
-            let i = i as u32;
-            let cell = [(i/ny)%nx, i%ny, i/(ny*nx)].map(|c| (c*CHUNK) as f32);
-            let lo = [cell[0] + lap[0],cell[1],cell[2] + lap[1]];
-            let hi = lo.map(|v| v + CHUNK as f32);
-            // Most wrapped copies miss the cached map's receiver tiles. Reject those
-            // on the two map axes before projecting up to eight corners per chunk.
-            if cell[1] >= top as f32 || !reaches(lo,hi) || !in_view(vp,lo,hi) { continue; }
-            draw(pass, slot.base, slot.quads);
-        }
-        // The cap spans the whole layer. Only its terrain prefix casts here.
-        if let Some(Cap { top: cut, positions: Some(p), quads, .. }) = &self.cap
-            && *cut == top && *quads > 0
-        {
-            let lo = [lap[0], top as f32, lap[1]];
-            let hi = [lap[0] + self.world[0] as f32, top as f32, lap[1] + self.world[2] as f32];
-            if reaches(lo, hi) && in_view(vp, lo, hi) {
-                pass.set_vertex_buffer(0, p.slice(..));
-                draw(pass, 0, *quads);
+        let [w, _, d] = self.world.map(|n| n as f32);
+        for (i, &(x, z)) in frame.laps.iter().enumerate() {
+            let lap = [x as f32 * w, z as f32 * d];
+            set_lap(pass, lap);
+            pass.set_vertex_buffer(0, self.positions.slice(..));
+            for &index in self.cull.sun.lap(i) {
+                let slot = &self.slots[index as usize];
+                draw(pass, slot.base, slot.quads);
+            }
+            // The cap spans the whole layer. Only its terrain prefix casts here.
+            if let Some(Cap { top: cut, positions: Some(p), quads, .. }) = &self.cap
+                && *cut == top && *quads > 0
+            {
+                let lo = [lap[0], top as f32, lap[1]];
+                let hi = [lap[0] + w, top as f32, lap[1] + d];
+                if frame.reaches(lo, hi) && in_view(vp, lo, hi) {
+                    pass.set_vertex_buffer(0, p.slice(..));
+                    draw(pass, 0, *quads);
+                }
             }
         }
         count

@@ -354,29 +354,14 @@ impl Pipelines {
                     pass.set_pipeline(&self.terrain);
                     inv_h
                 };
-                for &(x, z) in &r.laps {
+                terrain_quads = mesh.draw_sun(&mut pass, &vp, r, top, |pass, [dx, dz]| {
                     let u = [
-                        win.a,
-                        win.b,
-                        win.x0,
-                        win.z0,
-                        sx,
-                        sz,
-                        x as f32 * w as f32,
-                        z as f32 * d as f32,
-                        inv_top,
-                        0.,
-                        0.,
-                        0.,
+                        win.a, win.b, win.x0, win.z0,
+                        sx, sz, dx, dz,
+                        inv_top, 0., 0., 0.,
                     ];
                     pass.set_immediates(0, bytemuck::cast_slice(&u));
-                    terrain_quads += mesh.draw_sun(
-                        &mut pass,
-                        &vp,
-                        [x as f32 * w as f32, z as f32 * d as f32],
-                        top, |lo, hi| r.reaches(lo, hi),
-                    );
-                }
+                });
             }
         }
         mark(enc, 23);
