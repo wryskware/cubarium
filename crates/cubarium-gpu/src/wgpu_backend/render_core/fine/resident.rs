@@ -7,7 +7,7 @@
 //! `fineCameraEntry`. Changing the camera never moves or rewrites a level.
 
 use super::{CANDLE_BYTES, Cands, CoverLook, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FxHashMap,
-    Gpu, GridDirty, MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
+    Gpu, MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
     glow_bits, max_entries, storage};
 
 const LEVELS: usize = 4;
@@ -231,15 +231,16 @@ impl EntryRows {
         self.len = 0;
     }
 
-    pub(super) fn invalidate_models(&mut self, dirty: &GridDirty) {
-        if dirty.all {
-            self.slots.clear();
-        } else if !self.slots.is_empty() {
-            for &model in &dirty.models {
-                if model >= self.changed_models.len() { self.changed_models.resize(model + 1, false); }
-                self.changed_models[model] = true;
-            }
-        }
+    // Accumulate puts until the next plant pass, even across a whole meadow rebuild.
+    pub(super) fn invalidate_model(&mut self, model: usize) {
+        if self.slots.is_empty() { return; }
+        if model >= self.changed_models.len() { self.changed_models.resize(model + 1, false); }
+        self.changed_models[model] = true;
+    }
+
+    // The arena copy preserves entries, but every face and palette address can move.
+    pub(super) fn models_repacked(&mut self) {
+        self.slots.clear();
     }
 
     fn plants(&mut self, order: &[(u64, u32)], keyed: &Cands, look: &CoverLook<'_>, list: &mut Vec<CopyRef>, cpu: &mut FineCpu) {
@@ -611,9 +612,10 @@ mod tests {
             Grid::from_cells((0..8).map(|i| ([i & 1, i >> 1 & 1, i >> 2], 0, 0))),
             vec![Colour { base: [0.1, 0.3, 0.9], emit: None }],
         ).unwrap();
-        let gpu_model = ModelGpu {
-            levels: level_table(&model, 100), bounds: None, palette: 11, face_at: 100, face_room: 100, palette_room: 1,
-        };
+        let gpu_models = [(100, 11), (200, 21)].map(|(face_at, palette)| ModelGpu {
+            levels: level_table(&model, face_at), bounds: None, palette, face_at, face_room: 100, palette_room: 1,
+        });
+        let models = [model.clone(), model];
         let mut instances = [3, 7, 9].map(|key| FineInstance {
             key, model: 0, place: FinePlace::Grown {
                 root: [key as f32, 1., 2.], quarter: 1, plant: Some(key as u32), exponent: 1., top: 2.,
@@ -625,7 +627,7 @@ mod tests {
         let mut candles = [0; 6];
         let mut frame = |rows: &mut EntryRows, list: &[FineInstance], draws: &[(u32, u8, u16, [f32; 2])]| {
             let look = CoverLook {
-                instances: list, models: std::slice::from_ref(&model), gpu_models: std::slice::from_ref(&gpu_model),
+                instances: list, models: &models, gpu_models: &gpu_models,
                 laps: &[(0, 0), (1, 0)], period: (32., 32.), wrap_z: false,
                 focal: 1., debug: false, cover_far_px: 0., timing: PlantTiming::default(),
             };
@@ -699,8 +701,18 @@ mod tests {
         let across = (2, 0, 1, [0., 1.]);
         assert_eq!(frame(&mut entries, &instances, &[across, b]), (1, 1, vec![0, 1]));
         assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 1, "actual lap changed");
-        entries.invalidate_models(&GridDirty { models: vec![0], ..Default::default() });
-        assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 2);
+        // A brick arrives and leaves. Only a put of the plant model itself
+        // should touch those two rows, even with more puts before the draw.
+        let mut meadow = instances.to_vec();
+        meadow.push(FineInstance {
+            key: 12, model: 1, place: FinePlace::Meadow { pos: [0.; 3], layered: true, still: false },
+        });
+        entries.invalidate_model(1);
+        assert_eq!(frame(&mut entries, &meadow, &[c, b]), (0, 0, vec![0, 1]));
+        entries.invalidate_model(0);
+        entries.invalidate_model(1);
+        assert_eq!(frame(&mut entries, &instances, &[c, b]), (2, 2, vec![0, 1]));
+        assert_eq!(frame(&mut entries, &instances, &[c, b]).0, 0);
         // A real growth chain still updates during and across the handover.
         for (value, alpha) in [(0.25, 0.5), (0.5, 0.5), (0.75, 1.)] {
             if let FinePlace::Grown { ref mut morph, .. } = instances[1].place {
@@ -730,8 +742,8 @@ mod tests {
         let FinePlace::Grown { ref mut morph, .. } = instances[2].place else { unreachable!() };
         morph.states[0].fill[3] = 9;
         assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
-        entries.invalidate_models(&GridDirty { all: true, ..Default::default() });
-        assert_eq!(frame(&mut entries, &instances, &[c]).0, 1);
+        entries.models_repacked();
+        assert_eq!(frame(&mut entries, &instances, &[c]), (1, 1, vec![0]));
 
         // A and C share a key but have distinct roots. Lose one while B
         // starts growing mid-fade. The surviving level must move into a
