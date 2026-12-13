@@ -96,7 +96,11 @@ def run(args):
                    APP_VERIFY_PICTURE=args.picture, APP_VERIFY_SETTLE=str(args.settle),
                    APP_VERIFY_SECONDS=str(args.seconds), APP_VERIFY_ORBIT_DPS=str(args.orbit),
                    APP_VERIFY_RESULT=str(out / 'meter.json'))
+        # Godot's card: the host's own (index 0, or its profile's) unless the job names one. On the desktop
+        # index 0 is the display card, which cannot present on Xvfb: a run there passes --godot-gpu 1.
         env.pop('CUBARIUM_GODOT_GPU', None)
+        if args.godot_gpu is not None:
+            env['CUBARIUM_GODOT_GPU'] = str(args.godot_gpu)
         # Install the staged release extension into this job's own tree (never a checkout's game/bin),
         # register it and import the project with this host's Godot, headless (no window) and bounded.
         wrapper = out / 'godot-bounded'
@@ -206,6 +210,7 @@ def main():
     r.add_argument('--seconds', type=float, default=30.0)
     r.add_argument('--orbit', type=float, default=12.0)
     r.add_argument('--timeout', type=int, default=480, help='bound on the whole app run, seconds')
+    r.add_argument('--godot-gpu', type=int, help="Godot's --gpu-index (default: the host's own)")
     q = sub.add_parser('read')
     q.add_argument('out', type=Path)
     a = p.parse_args()
