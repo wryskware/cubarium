@@ -455,8 +455,12 @@ fn main() -> Result<()> {
     let size = (args.width, args.height);
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
     let reserve = args.reserve.unwrap_or(cubarium::sink::gpu::voxel::WORKER_RESERVE);
-    // As `WorldRenderer::start` and `CubariumSession::init` make them.
-    let host = Hosted::new(HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
+    // As `WorldRenderer::start` and `CubariumSession::init` make them. The picture thread and
+    // the helpers that move off it take the same split as the session, as in the app.
+    let host = Hosted::with_placement(
+        HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 },
+        cubarium_session::HostedCpus::current(reserve),
+    )?;
     host.warm_pipelines();
     host.set_core_only(true);
     host.free_set_size(size);
