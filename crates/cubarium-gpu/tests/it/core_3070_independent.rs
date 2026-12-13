@@ -119,7 +119,7 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("rcUnit", shader!("rcore"), None),
     ("rcBedNoise", shader!("rcore"), None),
     ("rcBedFloor", shader!("rcore"), None),
-    ("cellHash", shader!("world"), None),
+    ("cellHash", shader!("cell_hash"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.

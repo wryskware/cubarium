@@ -246,7 +246,8 @@ impl Twin {
             levels: [4, 16].map(|size| gpu.texture("probed light hierarchy",
                 wgpu::Extent3d { width: w.div_ceil(size), height: DIMS.1.div_ceil(size),
                     depth_or_array_layers: d.div_ceil(size) }, wgpu::TextureDimension::D3,
-                wgpu::TextureFormat::R32Uint, VOLUME_USAGE).create_view(&Default::default())),
+                if size == 4 { crate::wgpu_backend::render_core::BRICK1_FORMAT } else { wgpu::TextureFormat::R32Uint },
+                VOLUME_USAGE | wgpu::TextureUsages::COPY_SRC).create_view(&Default::default())),
             wrap_z,
             clock: 0.0,
             scrub_fixed: 0,
@@ -537,6 +538,43 @@ fn record(shapes: &[(u32, i32)], slot: u32, s: Stand, canopy: bool) -> GpuInstan
         r.discs[0] = pack_disc((s.at.1 as i32 + top - 1) as u16, 300 + 40 * (slot % 10) as u16, 2, 4);
     }
     r
+}
+
+/// The last cell of the torus is bit 63 of its 4³ block. Its 16³ parent is half height.
+/// No terrain brick is composed after installation. Both levels keep the same
+/// class flags, even when the crown lets all the light through.
+#[test]
+fn plant_only_edits_refresh_sun_masks_without_changing_occupancy() {
+    let Ok(gpu) = Gpu::open() else {
+        eprintln!("skipped: no GPU device");
+        return;
+    };
+    let (w, h, d) = DIMS;
+    let air = vec![0; (w * h * d) as usize];
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let shapes = shapes(&mut lib);
+    let mut twin = Twin::new(&gpu, true, &lib, &air, &air);
+    let at = (w - 1, h - 1, d - 1);
+    let high = 1u32 << 31;
+    // One crown in its column. Transmission 0 and 1023/1024 quantize to
+    // 0/15 and 15/15, so the hash cannot change either answer.
+    for (kind, transmission, expected, label) in [
+        (1, 0,    [6, 0, high, high], "opaque crown"),
+        (1, 1023, [6, 0, 0, 0],       "open crown"),
+        (1, 0,    [6, 0, high, high], "opaque again"),
+        (2, 0,    [6, 0, high, 0],    "trunk changes only the detail mask"),
+    ] {
+        let mut stand = record(&shapes, 0, Stand { kind, at }, true);
+        stand.discs[0] = pack_disc(at.1 as u16, transmission, 0, 0);
+        twin.life.upsert(&[stand]);
+        let seen = twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
+        if twin.frames > 1 {
+            assert_eq!(seen.composed, 0, "{label} should update via plant pages alone");
+        }
+        let bytes = super::read_raw(&gpu, twin.levels[0].texture(), 16);
+        let last = bytemuck::pod_read_unaligned::<[u32; 4]>(&bytes[bytes.len() - 16..]);
+        assert_eq!(last, expected, "{label}");
+    }
 }
 
 /// **Plant light pages read like the stamped volume after any plant edit sequence.**

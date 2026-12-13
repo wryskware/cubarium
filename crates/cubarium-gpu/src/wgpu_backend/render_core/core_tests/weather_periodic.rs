@@ -44,7 +44,8 @@ fn source() -> String {
             ..voxel.find("// Against a sky brighter").unwrap()],
     );
     for (text, names) in [
-        (world, vec!["wrapMod", "cellHash"]),
+        (world, vec!["wrapMod"]),
+        (include_str!("../../../../shaders/cell_hash.wgsl"), vec!["cellHash"]),
         (
             voxel,
             vec![

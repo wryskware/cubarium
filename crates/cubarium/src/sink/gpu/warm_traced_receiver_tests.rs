@@ -104,8 +104,21 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
     let size = (96, 64);
     let view = CoreCamera::orthographic([15., 1., 6.], 0., 90., 10.).view(size);
 
-    warm_sampling_modes(&gpu, base.mesh(), WaterLook::Today);
     let mode = one.hardware_sun_mode().unwrap();
+    // A racing 4x request cannot take the 1x worker's receivers. Only
+    // finishing the owner releases them for takeover after a failed build.
+    {
+        let mut store = super::super::RTX.lock().unwrap();
+        let other = four.hardware_sun_mode().unwrap();
+        assert!(store.claim_receivers(gpu.id(), base.mesh(), mode));
+        assert!(!store.claim_receivers(gpu.id(), base.mesh(), other));
+        store.finish(gpu.id(), base.mesh(), other);
+        assert!(!store.claim_receivers(gpu.id(), base.mesh(), other));
+        store.finish(gpu.id(), base.mesh(), mode);
+        assert!(store.claim_receivers(gpu.id(), base.mesh(), other));
+        store.finish(gpu.id(), base.mesh(), other);
+    }
+    warm_sampling_modes(&gpu, base.mesh(), WaterLook::Today);
     let pipelines = hardware_sun_for(&gpu, base.mesh(), mode, one.water_passes()).expect("warmed 1x sun");
     assert_eq!(pipelines.compiles(), cubarium_gpu::wgpu_backend::mesh_core::rtx::pipelines_for(2, 0) + 4);
     assert!(pipelines.has(four.hardware_sun_mode().unwrap()), "warm worker lost the 4x sun");

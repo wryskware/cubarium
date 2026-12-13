@@ -101,6 +101,7 @@ const FILES: &[(&str, &str)] = {
         // The shared modules.
         "scene.wgsl",
         "world.wgsl",
+        "cell_hash.wgsl",
         "drape_cord.wgsl",
         "voxel.wgsl",
         "voxel_main.wgsl",
