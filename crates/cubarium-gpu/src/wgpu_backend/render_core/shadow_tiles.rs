@@ -43,6 +43,67 @@ impl CasterRange {
     }
 }
 
+// At one height the Sun projects each x interval independently of z, and
+// vice versa. Cache these short rows for the edit scans instead of projecting
+// every queued page once per lap on every frame. A low sun can cross many
+// more laps; keep the direct walk there so storage stays bounded.
+#[derive(Default)]
+struct PageSpans {
+    laps: u16,
+    tiles: [[u8; 2]; 16],
+}
+
+struct PageGrid {
+    x: Vec<PageSpans>,
+    z: Vec<PageSpans>,
+}
+
+fn page_axis(v: f32, y: f32, [lo, hi]: [f32; 2], period: u32, lap: i32, origin: f32,
+    scale: f32, side: u32, row: u32) -> std::ops::Range<i32> {
+    let base = v + lap as f32 * period as f32;
+    // Both ends of the projected page move back as the slope grows.
+    let a = tile_range(
+        base - hi * y - (8. * hi).max(0.),
+        base - lo * y + 8. - (8. * lo).min(0.),
+        origin, scale, side,
+    );
+    a.start.max(0)..a.end.min(row as i32)
+}
+
+impl PageGrid {
+    fn build(frame: &Frame, range: CasterRange, side: u32, (w, h, d): Dims) -> Option<Arc<Self>> {
+        let win = frame.window.unwrap();
+        let row = MAP / side;
+        let heights = h.div_ceil(8);
+        let entries = u64::from(heights) * (u64::from(w.div_ceil(8)) + u64::from(d.div_ceil(8)));
+        if entries > 32_768 || frame.laps.len() > 16 || row > u8::MAX as u32 {
+            return None;
+        }
+        let build = |period: u32, slopes, origin, scale, x| {
+            let mut spans = Vec::with_capacity((period.div_ceil(8) * heights) as usize);
+            for v in (0..period).step_by(8) {
+                for y in (0..h).step_by(8) {
+                    let mut span = PageSpans::default();
+                    for (i, &(lx, lz)) in frame.laps.iter().enumerate() {
+                        let r = page_axis(v as f32, y as f32, slopes, period,
+                            if x { lx } else { lz }, origin, scale, side, row);
+                        if !r.is_empty() {
+                            span.laps |= 1 << i;
+                            span.tiles[i] = [r.start as u8, r.end as u8];
+                        }
+                    }
+                    spans.push(span);
+                }
+            }
+            spans
+        };
+        Some(Arc::new(Self {
+            x: build(w, range.a, win.x0, win.kx, true),
+            z: build(d, range.b, win.z0, win.kz, false),
+        }))
+    }
+}
+
 struct Epoch {
     side: u32,
     row: u32,
@@ -50,6 +111,7 @@ struct Epoch {
     map: wgpu::Texture,
     view: wgpu::TextureView,
     range: CasterRange,
+    grid: Option<Arc<PageGrid>>,
     tiles: Vec<Arc<BTreeSet<Member>>>,
     dirty: Vec<bool>,
     blank: Vec<bool>,
@@ -106,7 +168,7 @@ fn completed_rows_exclude_all_remaining_pages_including_partial_slabs() {
                 ready.fill(true);
                 mask_unindexed_rows(&frame, range.b, side, dims, next, &mut ready);
                 for brick in next..pages {
-                    for (i, _) in Epoch::page_tiles(&frame, range, side, 16, brick, dims) {
+                    for (i, _) in Epoch::page_tiles(&frame, range, side, 16, brick, dims, None) {
                         assert!(!ready[i], "tile {i} misses {brick} from {next}, wrap={torus}, b={b}");
                     }
                 }
@@ -133,15 +195,18 @@ fn caster_range_includes_the_swept_tiles_across_both_seams() {
         let frame = Frame::new(SunPath::FILTERED_MAP, dims, true, slopes).unwrap();
         let win = frame.window.unwrap();
         let band = CasterRange::new(win, h, side as f32 / 8.);
+        let grid = PageGrid::build(&frame, band, side, dims).unwrap();
         assert!(!band.contains(fine_sun::SunWindow { a: band.a[1] + 0.01, ..win }));
         for brick in 0..w.div_ceil(8) * h.div_ceil(8) * d.div_ceil(8) {
-            let covered: BTreeSet<_> = Epoch::page_tiles(&frame, band, side, 16, brick, dims).collect();
+            let covered: BTreeSet<_> = Epoch::page_tiles(&frame, band, side, 16, brick, dims, None).collect();
+            let cached: BTreeSet<_> = Epoch::page_tiles(&frame, band, side, 16, brick, dims, Some(&grid)).collect();
+            assert_eq!(cached, covered, "different casters for page {brick}");
             for a in [band.a[0], win.a, band.a[1]] {
                 for b in [band.b[0], win.b, band.b[1]] {
                     let actual = fine_sun::SunWindow { a, b, ..win };
                     assert!(band.contains(actual));
                     let exact = CasterRange::new(actual, h, 0.);
-                    for page in Epoch::page_tiles(&frame, exact, side, 16, brick, dims) {
+                    for page in Epoch::page_tiles(&frame, exact, side, 16, brick, dims, None) {
                         assert!(covered.contains(&page), "missed {page:?} at {a},{b}");
                     }
                 }
@@ -151,7 +216,7 @@ fn caster_range_includes_the_swept_tiles_across_both_seams() {
 }
 
 impl Epoch {
-    fn new(gpu: &Gpu, frame: Frame, side: u32, height: u32, share: bool, previous: Option<&Self>) -> Result<Self> {
+    fn new(gpu: &Gpu, frame: Frame, side: u32, dims: Dims, share: bool, previous: Option<&Self>) -> Result<Self> {
         let scope = gpu.fault_scope();
         let map = gpu.texture(
             "retained plant depths",
@@ -182,8 +247,12 @@ impl Epoch {
             (e.range, e.tiles.clone(), e.edits.clone(), None)
         } else {
             let pad = if share { side as f32 / 8. } else { 0. };
-            let range = CasterRange::new(win, height, pad);
+            let range = CasterRange::new(win, dims.1, pad);
             (range, vec![Arc::new(BTreeSet::new()); count], BTreeMap::new(), Some(0))
+        };
+        let grid = match reuse {
+            Some(e) => e.grid.clone(),
+            None => PageGrid::build(&frame, range, side, dims),
         };
         let dirty = tiles.iter().map(|t| !t.is_empty()).collect();
         Ok(Self {
@@ -193,6 +262,7 @@ impl Epoch {
             view,
             map,
             range,
+            grid,
             tiles,
             dirty,
             blank: vec![true; count],
@@ -239,7 +309,7 @@ impl Epoch {
     /// after a tile's first paint does not block; it carries over as the shown map's do.
     fn blocking(&self, dims: Dims, visible: &[bool]) -> impl Iterator<Item = u32> {
         self.edits.iter().filter(move |&(&brick, &queued)| {
-            Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims)
+            Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims, self.grid.as_deref())
                 .any(|(i, _)| visible[i] && self.painted[i].is_none_or(|first| queued < first))
         }).map(|(&brick, _)| brick)
     }
@@ -277,34 +347,38 @@ impl Epoch {
         n
     }
 
-    fn page_tiles(frame: &Frame, range: CasterRange, side: u32, row: u32, brick: u32, (w, h, d): Dims) -> impl Iterator<Item = (usize, Member)> + '_ {
+    fn page_tiles<'a>(frame: &'a Frame, range: CasterRange, side: u32, row: u32, brick: u32,
+        (w, h, d): Dims, grid: Option<&'a PageGrid>) -> impl Iterator<Item = (usize, Member)> + 'a {
         let win = frame.window.unwrap();
         let bw = w.div_ceil(8);
         let bh = h.div_ceil(8);
-        let x = (brick % bw * 8) as f32;
-        let y = (brick / bw % bh * 8) as f32;
-        let z = (brick / bw / bh * 8) as f32;
-        let axis = move |v: f32, [lo, hi]: [f32; 2], period: u32, lap: i32, origin, scale| {
-            let base = v + lap as f32 * period as f32;
-            // Both ends of the projected page move back as the slope grows.
-            let a = tile_range(
-                base - hi * y - (8. * hi).max(0.),
-                base - lo * y + 8. - (8. * lo).min(0.),
-                origin,
-                scale,
-                side,
-            );
-            a.start.max(0)..a.end.min(row as i32)
-        };
-        frame.laps.iter().flat_map(move |&(lx, lz)| {
-            let xs = axis(x, range.a, w, lx, win.x0, win.kx);
-            let zs = axis(z, range.b, d, lz, win.z0, win.kz);
+        let x = brick % bw;
+        let y = brick / bw % bh;
+        let z = brick / bw / bh;
+        let spans = grid.map(|g| (&g.x[(x * bh + y) as usize], &g.z[(z * bh + y) as usize]));
+        let mut mask = spans.map_or(0, |(xs, zs)| xs.laps & zs.laps);
+        let mut direct = frame.laps.iter();
+        std::iter::from_fn(move || {
+            if let Some((xs, zs)) = spans {
+                if mask == 0 { return None; }
+                let i = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let tiles = |[lo, hi]: [u8; 2]| i32::from(lo)..i32::from(hi);
+                Some((frame.laps[i], tiles(xs.tiles[i]), tiles(zs.tiles[i])))
+            } else {
+                let &(lx, lz) = direct.next()?;
+                let y = (y * 8) as f32;
+                let xs = page_axis((x * 8) as f32, y, range.a, w, lx, win.x0, win.kx, side, row);
+                let zs = page_axis((z * 8) as f32, y, range.b, d, lz, win.z0, win.kz, side, row);
+                Some(((lx, lz), xs, zs))
+            }
+        }).flat_map(move |((lx, lz), xs, zs)| {
             zs.flat_map(move |tz| xs.clone().map(move |tx| ((tz * row as i32 + tx) as usize, (brick, lx, lz))))
         })
     }
 
     fn touch(&mut self, brick: u32, present: bool, dims: Dims, queued: Option<u64>) {
-        for (i, key) in Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims) {
+        for (i, key) in Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims, self.grid.as_deref()) {
             let set = &mut self.tiles[i];
             self.dirty[i] = true;
             // Most growth edits keep a page in its old tiles. Share their
@@ -330,7 +404,7 @@ impl Epoch {
 
     fn apply_returning(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, returning: &[bool]) -> usize {
         let edits: Vec<_> = self.edits.keys().copied().filter(|&brick| {
-            Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims).any(|(i, _)| returning[i])
+            Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims, self.grid.as_deref()).any(|(i, _)| returning[i])
         }).collect();
         self.apply_these(dims, pages, &edits)
     }
@@ -565,7 +639,7 @@ impl Cache {
         let desired = requested.window.unwrap();
         let share = life.wrap_z && look.shadow_swap_painted && look.shadow_hold_tiles;
         if self.front.is_none() {
-            self.front = Some(Epoch::new(gpu, requested.clone(), side, dims.1, share, None)?);
+            self.front = Some(Epoch::new(gpu, requested.clone(), side, dims, share, None)?);
         }
         let front = self.front.as_mut().unwrap();
         // A projection under way is kept only while it is nearer the present sun than the
@@ -576,7 +650,7 @@ impl Cache {
         }
         let started = self.back.is_none() && shown > look.shadow_drift_texels.max(0.);
         if started {
-            self.back = Some(Epoch::new(gpu, requested.clone(), side, dims.1, share, Some(front))?);
+            self.back = Some(Epoch::new(gpu, requested.clone(), side, dims, share, Some(front))?);
         }
         let in_progress = self.back.is_some();
         let mut counts = Counts::default();
