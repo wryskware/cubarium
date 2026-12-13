@@ -187,3 +187,7 @@ fn warm_key_independent_two_modes_asked_in_one_frame_are_both_kept_and_built_onc
     drop(sink);
     quiesce();
 }
+
+#[cfg(feature = "rtx")]
+#[path = "warm_water_independent_tests.rs"]
+mod water;
