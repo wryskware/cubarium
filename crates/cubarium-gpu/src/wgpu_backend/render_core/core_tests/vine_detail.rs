@@ -333,3 +333,85 @@ fn the_same_vine_copies_again_keep_their_draws_and_a_change_builds_afresh() {
     assert!(off.rgba == plain_shot.rgba && off.surface == plain_shot.surface, "no copies: the plain picture");
     rig.no_errors();
 }
+
+#[test]
+fn planned_vine_uploads_match_split_writes_and_last_copy_release() {
+    use crate::wgpu_backend::render_core::vine::{ALL_SIDES, CopyChange, Faces};
+    let Some(mut rig) = rig_with_params(VoxelParams { plants: None, ..params() }) else { return };
+    let mut scene = Scene::empty();
+    for x in [11, 13] {
+        scene.solid(x, 5, 7, 2);
+        scene.part(x, 5, 6, PART_CROWN_HEART);
+    }
+    let blue = [0.1, 0.2, 0.7];
+    rig.load_style(&scene, VoxelStyle::new(blue, blue, blue).with_role(ROLE_VINE_MARK));
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let front = 42 << 6 | 52 << 12 | 2 << 21 | 2 << 23;
+    let pair = Arc::new(vec![[26 | front, 0], [42 | front, 0]]);
+    let other = Arc::new(vec![[26 | front, 0]]);
+    let copy = |origin| CopyChange::Set(CopyDraw {
+        origin, lap: (0, 0), ranges: None, weight_b: 0., sides: ALL_SIDES,
+        layers: [Some(pair.clone()), None],
+    });
+    let view = CoreCamera::orthographic([12.5, 5.5, 6.5], 0., 0., 4.).view(PIC);
+    let look = CoreLook { primary: Primary::Mesh { samples: 1 }, stamped: true,
+        water: false, haze: false, ..plain() };
+
+    let mut visible = Vec::new();
+    for planned in [false, true] {
+        let frame = |core: &mut RenderCore, requests: &[(&Faces, usize)]| -> Vec<_> {
+            if planned {
+                let mut plan = core.plan_vine_uploads(16).unwrap();
+                let sent = requests.iter().map(|&(f, b)| plan.upload(f, b)).collect();
+                assert!(core.apply_vine_uploads(&rig.gpu, plan));
+                sent
+            } else {
+                core.begin_vine_uploads(16);
+                requests.iter().map(|&(f, b)| core.upload_vine(&rig.gpu, f, b)).collect()
+            }
+        };
+        // No budget reserves nothing. The first eight bytes reserve the whole pair.
+        assert_eq!(frame(&mut core, &[(&other, 0), (&pair, 8), (&other, 8)]),
+            [(false, 0), (false, 8), (false, 0)]);
+        core.set_vine_draws(&rig.gpu, vec![]).unwrap();
+        assert_eq!(frame(&mut core, &[(&other, 8), (&pair, 16), (&pair, 8)]),
+            [(false, 0), (true, 8), (true, 0)]);
+        core.change_vine_draws(&rig.gpu, vec![copy([0; 3]), copy([8, 0, 0])], vec![]).unwrap();
+        core.change_vine_draws(&rig.gpu, vec![CopyChange::Gone([0; 3])], vec![pair.clone()]).unwrap();
+        assert_eq!(frame(&mut core, &[(&other, 8)]), [(false, 0)]);
+        rig.shot(&mut core, &view, look);
+        visible.push(core.visible_vine_pixels(&rig.gpu, &rig.r, &view, look, PIC).unwrap());
+
+        core.change_vine_draws(&rig.gpu, vec![CopyChange::Gone([8, 0, 0])], vec![]).unwrap();
+        assert_eq!(frame(&mut core, &[(&other, 8)]), [(true, 8)]);
+        core.change_vine_draws(&rig.gpu, vec![], vec![other.clone()]).unwrap();
+        assert_eq!(frame(&mut core, &[(&pair, 16)]), [(true, 16)]);
+        core.forget_vines();
+    }
+    assert!(visible[0] > 0, "the surviving copy must show fine geometry");
+    assert_eq!(visible[1], visible[0], "split writes changed the visible geometry");
+    rig.no_errors();
+}
+
+#[test]
+fn planned_vine_uploads_after_forget_cannot_restore_old_meshes() {
+    let Some(mut rig) = rig_with_params(params()) else { return };
+    let scene = Scene::empty();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let faces = Arc::new(vec![[0, 0], [1, 0]]);
+    let mut stale = core.plan_vine_uploads(16).unwrap();
+    assert_eq!(stale.upload(&faces, 8), (false, 8));
+    core.forget_vines();
+    assert!(!core.apply_vine_uploads(&rig.gpu, stale));
+    assert_eq!(rig.gpu.bytes_asked("vine packed quads"), None);
+
+    let mut fresh = core.plan_vine_uploads(16).unwrap();
+    assert_eq!(fresh.upload(&faces, 16), (true, 16), "the old half must be sent again");
+    assert!(core.apply_vine_uploads(&rig.gpu, fresh));
+    core.begin_vine_uploads(16);
+    assert_eq!(core.upload_vine(&rig.gpu, &faces, 0), (true, 0));
+    rig.no_errors();
+}
