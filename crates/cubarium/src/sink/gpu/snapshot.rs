@@ -517,6 +517,9 @@ pub struct SnapshotCopier {
     cover: Option<crate::voxel::cover_feed::CoverReader>,
     /// The tufts kept beside the cover looks (a buffer reused between fills).
     cover_tufts: Vec<Stand>,
+    /// HOOK-MEASURE ([`crate::sink::gpu::pack_timer::hook_serial`]): the live scene's parts
+    /// run one after another, each alone on the pool. The snapshot is the same either way.
+    pub(crate) serial: bool,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -549,6 +552,7 @@ impl SnapshotCopier {
             render_cover: Default::default(),
             cover: None,
             cover_tufts: Vec::new(),
+            serial: crate::sink::gpu::pack_timer::hook_serial(),
         }
     }
 
@@ -893,9 +897,13 @@ impl SnapshotCopier {
         let live_records = live.is_some() && flora.field.is_empty();
         let cursor_at = snap.scene_cursor;
         let fresh = snap.flora.ground.is_empty() && snap.flora.stands.is_empty() && snap.flora.stand_pages.is_none();
+        let mut touched_asked = 0u8;
         let touched = snap.scene_cursor
             .filter(|_| live_records && world_id == snap.world_id && flora.tick >= snap.flora.tick && snap.flora.config == *flora.config)
-            .and_then(|cursor| flora.touched_since(cursor));
+            .and_then(|cursor| {
+                touched_asked = 1;
+                flora.touched_since(cursor)
+            });
         snap.scene_cursor = live_records.then(|| flora.touch_cursor());
         snap.world_id = world_id;
         let w = &mut snap.world;
@@ -912,99 +920,120 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
+        let serial = self.serial;
         let SnapshotCopier { tufts, material_feed, flora_track, ground_keys, render_cover, cover: cover_reader, cover_tufts, .. } = self;
+        let cover_before = render_cover.counts();
+        let reader_before = cover_reader.as_ref().map_or(0, |c| c.reads);
         let PackSnapshot { flora: f, fauna: a, scene_shares, fields, feed_material, flora_changes: changes, cover: cover_faces, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
         let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
         let FloraPart { config, tick, stand_head, stands, stand_pages, ground, ledger, cover, burrs } = f;
         let (mut stands_copied, mut ground_copied) = (StandCopied::default(), GroundCopied::default());
-        let pool_at = std::time::Instant::now();
-        pool.install(|| {
-            rayon::scope(|s| {
-                s.spawn(|_| {
-                    let t = std::time::Instant::now();
-                    if kept {
-                        let (mut m, mut d) = (Lane::default(), FieldDelta::default());
-                        material_feed.fill(view, &mut m);
-                        feed.fill(view, &mut d);
-                        feed_material.merge(m);
-                        fields.merge(d);
-                    } else {
-                        material_feed.fill(view, feed_material);
-                        feed.fill(view, fields);
-                    }
-                    fields_ms = ms(t);
-                });
-                s.spawn(|_| {
-                    let t = std::time::Instant::now();
-                    if config != flora.config { config.clone_from(flora.config); }
-                    *tick = flora.tick;
-                    if flora.field.is_empty() {
-                        if let Some(flat) = flora.stands.as_slice() {
-                            let reuse = stand_pages.take().is_none();
-                            stands_copied = copy_stands(stands, stand_head, flat, touched.as_ref().filter(|_| reuse));
-                        } else {
-                            let reuse = stand_pages.is_some();
-                            if !reuse {
-                                *stand_head = 0;
-                                *stands = Vec::new();
-                            }
-                            let pages = stand_pages.get_or_insert_with(Default::default);
-                            stands_copied.copied = pages.update(flora.stands, touched.as_ref().filter(|_| reuse));
-                        }
-                    } else {
-                        *stand_pages = None;
-                        tufts.update(flora, view.config.width, view.config.depth);
-                        let drawn = kept_tufts(tufts.drawn(), cover_reader.is_some(), cover_tufts);
+        let mut part_fields = || {
+            let t = std::time::Instant::now();
+            if kept {
+                let (mut m, mut d) = (Lane::default(), FieldDelta::default());
+                material_feed.fill(view, &mut m);
+                feed.fill(view, &mut d);
+                feed_material.merge(m);
+                fields.merge(d);
+            } else {
+                material_feed.fill(view, feed_material);
+                feed.fill(view, fields);
+            }
+            fields_ms = ms(t);
+        };
+        let mut part_stands = || {
+            let t = std::time::Instant::now();
+            if config != flora.config { config.clone_from(flora.config); }
+            *tick = flora.tick;
+            if flora.field.is_empty() {
+                if let Some(flat) = flora.stands.as_slice() {
+                    let reuse = stand_pages.take().is_none();
+                    stands_copied = copy_stands(stands, stand_head, flat, touched.as_ref().filter(|_| reuse));
+                } else {
+                    let reuse = stand_pages.is_some();
+                    if !reuse {
                         *stand_head = 0;
-                        crate::voxel::tufts::merge_into(flora.stands, drawn, stands);
-                        stands_copied.copied = stands.len();
+                        *stands = Vec::new();
                     }
-                    *cover_faces = cover_reader.as_mut().map(|c| c.read(view, flora, world_id));
-                    stands_ms = ms(t);
-                });
-                // STEP3-FLORA: the changes, read off the live view's change list (beside the
-                // copies: it reads the live view only).
-                s.spawn(|_| {
-                    let t = std::time::Instant::now();
-                    *changes = Some(flora_track.fill(flora, world_id, changes.as_ref(), kept));
-                    changes_ms = ms(t);
-                });
-                s.spawn(|_| {
-                    let t = std::time::Instant::now();
-                    ground_copied = copy_ground_sites(ground, flora, touched.as_ref(), live_records.then_some(ground_keys));
-                    ground_ms = ms(t);
-                });
-                s.spawn(|_| {
-                    let t = std::time::Instant::now();
-                    ledger.clone_from(flora.ledger);
-                    *scene_shares = live.map(|(plants, fauna)| SceneShares {
-                        cover: render_cover.read(plants), burrs: plants.shared_burrs(), fauna,
-                    });
-                    if scene_shares.is_none() {
-                        cover.clone_from(flora.cover);
-                        a.animals.clear();
-                        a.animals.extend_from_slice(fauna.animals);
-                        a.larvae.clone_from(fauna.larvae);
-                        burrs.clear();
-                        burrs.extend_from_slice(flora.burrs);
-                        a.config.clone_from(fauna.config);
-                        a.clutches.clear();
-                        a.clutches.extend_from_slice(fauna.clutches);
-                        a.colony_events.clear();
-                        a.colony_events.extend_from_slice(fauna.colony_events);
-                    }
-                    a.tick = fauna.tick;
-                    a.ledger = *fauna.ledger;
-                    a.remains.clear();
-                    a.remains.extend_from_slice(fauna.remains);
-                    a.pods.clone_from(fauna.pods);
-                    fauna.displaying_ids(&mut a.displaying);
-                    rest_ms = ms(t);
+                    let pages = stand_pages.get_or_insert_with(Default::default);
+                    stands_copied.copied = pages.update(flora.stands, touched.as_ref().filter(|_| reuse));
+                }
+            } else {
+                *stand_pages = None;
+                tufts.update(flora, view.config.width, view.config.depth);
+                let drawn = kept_tufts(tufts.drawn(), cover_reader.is_some(), cover_tufts);
+                *stand_head = 0;
+                crate::voxel::tufts::merge_into(flora.stands, drawn, stands);
+                stands_copied.copied = stands.len();
+            }
+            *cover_faces = cover_reader.as_mut().map(|c| c.read(view, flora, world_id));
+            stands_ms = ms(t);
+        };
+        // STEP3-FLORA: the changes, read off the live view's change list (beside the
+        // copies: it reads the live view only).
+        let mut part_changes = || {
+            let t = std::time::Instant::now();
+            *changes = Some(flora_track.fill(flora, world_id, changes.as_ref(), kept));
+            changes_ms = ms(t);
+        };
+        let mut part_ground = || {
+            let t = std::time::Instant::now();
+            ground_copied = copy_ground_sites(ground, flora, touched.as_ref(), live_records.then_some(ground_keys));
+            ground_ms = ms(t);
+        };
+        let part_rest = || {
+            let t = std::time::Instant::now();
+            ledger.clone_from(flora.ledger);
+            *scene_shares = live.map(|(plants, fauna)| SceneShares {
+                cover: render_cover.read(plants), burrs: plants.shared_burrs(), fauna,
+            });
+            if scene_shares.is_none() {
+                cover.clone_from(flora.cover);
+                a.animals.clear();
+                a.animals.extend_from_slice(fauna.animals);
+                a.larvae.clone_from(fauna.larvae);
+                burrs.clear();
+                burrs.extend_from_slice(flora.burrs);
+                a.config.clone_from(fauna.config);
+                a.clutches.clear();
+                a.clutches.extend_from_slice(fauna.clutches);
+                a.colony_events.clear();
+                a.colony_events.extend_from_slice(fauna.colony_events);
+            }
+            a.tick = fauna.tick;
+            a.ledger = *fauna.ledger;
+            a.remains.clear();
+            a.remains.extend_from_slice(fauna.remains);
+            a.pods.clone_from(fauna.pods);
+            fauna.displaying_ids(&mut a.displaying);
+            rest_ms = ms(t);
+        };
+        let pool_at = std::time::Instant::now();
+        // HOOK-MEASURE: serially, each part alone on the pool (its own wall, CPU and wait).
+        let mut serial_times = [crate::sink::gpu::pack_timer::PartTime::default(); 5];
+        if serial {
+            use crate::sink::gpu::pack_timer::pool_part;
+            serial_times = [
+                pool_part(&pool, timed, part_fields).1,
+                pool_part(&pool, timed, part_stands).1,
+                pool_part(&pool, timed, part_changes).1,
+                pool_part(&pool, timed, part_ground).1,
+                pool_part(&pool, timed, part_rest).1,
+            ];
+        } else {
+            pool.install(|| {
+                rayon::scope(|s| {
+                    s.spawn(move |_| part_fields());
+                    s.spawn(move |_| part_stands());
+                    s.spawn(move |_| part_changes());
+                    s.spawn(move |_| part_ground());
+                    s.spawn(move |_| part_rest());
                 });
             });
-        });
+        }
         if timed {
             parts.extend([
                 ("scene pool wall", ms(pool_at)),
@@ -1034,6 +1063,33 @@ impl SnapshotCopier {
                 ("#feed water cells", feed.laps[3]),
                 ("copy cover+animals", rest_ms),
             ]);
+            // HOOK-MEASURE: what each part walked and emitted.
+            parts.extend(feed.counts.laps(feed.serial));
+            let cover_now = render_cover.counts();
+            let reader_now = cover_reader.as_ref().map_or(0, |c| c.reads);
+            parts.extend([
+                ("#feed pool threads", pool.current_num_threads() as f64),
+                ("#hook serial", f64::from(u8::from(serial))),
+                ("#cover publishes", (cover_now.publishes - cover_before.publishes) as f64),
+                ("#cover whole pictures", (cover_now.wholes - cover_before.wholes) as f64),
+                ("#cover picture copies", (cover_now.copies - cover_before.copies) as f64),
+                ("#cover spares reused", (cover_now.spares_reused - cover_before.spares_reused) as f64),
+                ("#cover records compared", (cover_now.compared - cover_before.compared) as f64),
+                ("#cover records listed", (cover_now.listed - cover_before.listed) as f64),
+                ("#cover reader reads", (reader_now - reader_before) as f64),
+                ("#touched_since a fill", f64::from(touched_asked + flora_track.touched_runs)),
+            ]);
+            if serial {
+                for (k, (cpu, wait)) in [
+                    ("serial feed fields cpu", "serial feed fields wait"),
+                    ("serial copy stands cpu", "serial copy stands wait"),
+                    ("serial flora changes cpu", "serial flora changes wait"),
+                    ("serial copy ground cpu", "serial copy ground wait"),
+                    ("serial copy cover+animals cpu", "serial copy cover+animals wait"),
+                ].into_iter().enumerate() {
+                    parts.extend([(cpu, serial_times[k].cpu), (wait, serial_times[k].wait)]);
+                }
+            }
         }
         snap.copy_parts = parts;
         snap.applied = false;

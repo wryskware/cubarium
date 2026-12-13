@@ -1075,7 +1075,7 @@ impl Default for PackLaps {
 }
 
 impl PackLaps {
-    const ROOM: usize = 64;
+    const ROOM: usize = 128;
 
     /// Add one pack's phases.
     pub fn add(&mut self, phases: &[(&'static str, f64)]) {
