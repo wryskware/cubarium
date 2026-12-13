@@ -540,6 +540,9 @@ pub(crate) const SHADE_KINDS: usize = 6;
 const SHADE_ONE: usize = 4;
 /// `shadeMix`'s kind: a shade-group pass after `shadeOne`.
 const SHADE_MIX: usize = 5;
+/// The passes replaced together for hardware lighting. Kind 2 (`extraPlan`)
+/// only lists texels, so it always uses the ordinary pipeline without a TLAS.
+const LIGHTING_KINDS: [usize; SHADE_KINDS - 1] = [0, 1, 3, SHADE_ONE, SHADE_MIX];
 
 /// Whether shade kind `kind` is one of the extra pass's (its group, not the shade outputs').
 pub(super) fn extra_kind(kind: usize) -> bool {
@@ -3441,13 +3444,15 @@ impl MeshCore {
     ) {
         let raster = &self.pipes.rasters[&(samples, prep.ccw, prep.sliced)];
         let kinds = |kind: usize| &self.pipes.shades[&(samples > 1, shadows, kind)];
-        let (shade, extra, plan, job, one, mix) = (kinds(0), kinds(1), kinds(2), kinds(3), kinds(SHADE_ONE), kinds(SHADE_MIX));
+        let plan = kinds(2);
+        let lighting = LIGHTING_KINDS.map(kinds);
         // RTX-MESH: the trial's shade passes in place of these, its TLAS in group 3.
         // WARM-KEY: only where they were compiled for this frame's sample count.
         #[cfg(feature = "rtx")]
         let rt = self.rt_shade.as_ref().filter(|_| shadows).and_then(|o| o.pipes[usize::from(samples > 1)].as_ref().map(|p| (p, &o.group)));
         #[cfg(feature = "rtx")]
-        let (shade, extra, plan, job, one, mix) = rt.map_or((shade, extra, plan, job, one, mix), |([s, e, p, j, o, m], _)| (s, e, p, j, o, m));
+        let lighting = rt.map_or(lighting, |(p, _)| p.each_ref());
+        let [shade, extra, job, one, mix] = lighting;
         self.counts.begin(gpu);
         stamp(encoder, 0);
         {
@@ -3578,10 +3583,13 @@ impl MeshCore {
             stamp(encoder, 7);
         } else if self.split_extra {
             gpu.queue.write_buffer(&g.jobs.jobs, 0, bytemuck::cast_slice(&[0u32, 0, 1, 0]));
-            for (label, pipe, args) in [("mesh extra plan", plan, g.list), ("mesh extra jobs", job, &g.jobs.args)] {
-                if label == "mesh extra jobs" {
+            for is_job in [false, true] {
+                let (label, pipe, args) = if is_job {
                     encoder.copy_buffer_to_buffer(&g.jobs.jobs, 0, &g.jobs.args, 0, 16);
-                }
+                    ("mesh extra jobs", job, &g.jobs.args)
+                } else {
+                    ("mesh extra plan", plan, g.list)
+                };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(label),
                     timestamp_writes: None,
@@ -3592,13 +3600,13 @@ impl MeshCore {
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
                 #[cfg(feature = "rtx")]
-                if let Some((_, group)) = rt {
+                if is_job && let Some((_, group)) = rt {
                     pass.set_bind_group(3, group, &[]);
                 }
                 pass.dispatch_workgroups_indirect(args, 0);
                 drop(pass);
                 // The core's stamps 16 and 17: after the plan, after the jobs.
-                stamp(encoder, if label == "mesh extra plan" { 6 } else { 7 });
+                stamp(encoder, if is_job { 7 } else { 6 });
             }
         }
         // WATER-FAR: the floors' entries afresh (the extra pass lends them with the water on).

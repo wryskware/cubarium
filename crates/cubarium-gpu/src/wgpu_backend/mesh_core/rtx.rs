@@ -39,7 +39,7 @@ use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
 use super::mesher;
 use super::water::{WaterPasses, WaterRtx};
-use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
+use super::{LIGHTING_KINDS, MeshCore, MeshPipelines, entry, group, layout, uniform};
 
 pub(crate) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// The longest ray the TLAS's laps must hold, voxels: the sun's SUN_MARCH cell crossings
@@ -148,9 +148,9 @@ impl RtxMode {
 
 /// The shade passes the mesh path draws with instead of its own (one-sample, multisampled).
 pub(super) struct ShadeOverride {
-    /// Each kind of [`super::SHADE_ENTRIES`], one sample and multisampled; `None` for a
+    /// Each of [`LIGHTING_KINDS`], one sample and multisampled; `None` for a
     /// sample count whose passes were not compiled (WARM-KEY: that count marches).
-    pub(super) pipes: [Option<[wgpu::ComputePipeline; super::SHADE_KINDS]>; 2],
+    pub(super) pipes: [Option<[wgpu::ComputePipeline; LIGHTING_KINDS.len()]>; 2],
     pub(super) group: wgpu::BindGroup,
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled (each where compiled); WATER-V2's screen
@@ -361,7 +361,7 @@ pub struct RtxPipelines {
     layout: wgpu::BindGroupLayout,
     /// The shade modules, one sample and multisampled, each made when a mode first needs it.
     modules: [Option<wgpu::ShaderModule>; 2],
-    shades: HashMap<RtxMode, [wgpu::ComputePipeline; super::SHADE_KINDS]>,
+    shades: HashMap<RtxMode, [wgpu::ComputePipeline; LIGHTING_KINDS.len()]>,
     /// The requested water passes per sample count, shared by every sun.
     water: [Option<WaterRtx>; 2],
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
@@ -399,8 +399,8 @@ fn rt_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
 }
 
 /// WARM-KEY: what a set of hardware sun pipelines lacks for `modes`: the shade modes not
-/// compiled (each four pipelines, [`super::SHADE_ENTRIES`]), and the sample counts (false one
-/// sample, true multisampled) whose water passes are not (each three). The march needs none.
+/// compiled (one pipeline per lighting kind), and the sample counts (false one
+/// sample, true multisampled) missing water passes. The march needs none.
 pub fn missing(have: &[RtxMode], water: [bool; 2], modes: &[RtxMode]) -> (Vec<RtxMode>, Vec<bool>) {
     let mut shades: Vec<RtxMode> = Vec::new();
     for &m in modes {
@@ -415,7 +415,7 @@ pub fn missing(have: &[RtxMode], water: [bool; 2], modes: &[RtxMode]) -> (Vec<Rt
 /// Ray-query pipelines for `shades` modes and `water` sample counts with both water looks.
 /// [`RtxPipelines::compiles`] counts the actual passes, including single-look warm-ups.
 pub fn pipelines_for(shades: usize, water: usize) -> usize {
-    shades * super::SHADE_ENTRIES.len() + water * 3
+    shades * LIGHTING_KINDS.len() + water * 3
 }
 
 impl RtxPipelines {
@@ -552,7 +552,7 @@ impl RtxPipelines {
     /// Ray-query pipelines compiled into these (the shades' and the water's, each created in a
     /// validation scope of its own: one compile thread each; plants and receivers excluded).
     pub fn compiles(&self) -> usize {
-        self.shades.len() * super::SHADE_KINDS + self.water.iter().flatten().map(WaterRtx::compiles).sum::<usize>()
+        self.shades.len() * LIGHTING_KINDS.len() + self.water.iter().flatten().map(WaterRtx::compiles).sum::<usize>()
     }
 
     /// Compile what these lack for `modes`, the water's and (`plants`, where not yet here) the
@@ -600,8 +600,8 @@ impl RtxPipelines {
             self.plants_terrain = Some(t?);
         }
         for (m, p) in sun {
-            let [a, b, c, d, e, f] = p;
-            self.shades.insert(m, [a?, b?, c?, d?, e?, f?]);
+            let [shade, extra, job, one, mix] = p;
+            self.shades.insert(m, [shade?, extra?, job?, one?, mix?]);
         }
         for (ms, w) in water {
             let passes = w?;
@@ -659,7 +659,7 @@ impl RtxPipelines {
     }
 }
 
-/// Each of `todo`'s four shade passes, every one on a compile thread of its own (a cold
+/// Each of `todo`'s lighting passes, every one on a compile thread of its own (a cold
 /// ray-query compile is long; [`crate::pipeline_cache::ray_query_turn`] bounds how many run
 /// at once). Error scopes are per thread, so each compile has its own: one scope serves one
 /// thread's one pipeline.
@@ -669,7 +669,7 @@ fn compile_shades(
     mesh: &MeshPipelines,
     rt: &wgpu::BindGroupLayout,
     todo: &[RtxMode],
-) -> Vec<(RtxMode, [Result<wgpu::ComputePipeline>; super::SHADE_KINDS])> {
+) -> Vec<(RtxMode, [Result<wgpu::ComputePipeline>; LIGHTING_KINDS.len()])> {
     let make = |mode: RtxMode, kind: usize| -> Result<wgpu::ComputePipeline> {
         let ms = mode.multisampled;
         let module = modules[usize::from(ms)].as_ref().context("the hardware sun's shade module was not made")?;
@@ -702,7 +702,7 @@ fn compile_shades(
     };
     std::thread::scope(|scope| {
         let make = &make;
-        let jobs: Vec<_> = todo.iter().map(|&m| (m, std::array::from_fn::<_, { super::SHADE_KINDS }, _>(|kind| scope.spawn(move || make(m, kind))))).collect();
+        let jobs: Vec<_> = todo.iter().map(|&m| (m, LIGHTING_KINDS.map(|kind| scope.spawn(move || make(m, kind))))).collect();
         jobs.into_iter()
             .map(|(m, p)| {
                 let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
@@ -1604,18 +1604,17 @@ mod tests {
     }
 
     /// WARM-KEY: **a set compiles only the modes asked for and their sample counts' water**:
-    /// the app's one mode (the plant-march sun, multisampled) is one mode's shade passes (one a
-    /// shade kind, [`super::super::SHADE_KINDS`]) and 3 water passes, against four modes' and 6
-    /// for every mode; a mode already here, or the march, costs nothing; a second mode at the
-    /// same sample count needs no more water. (TESTS-RENDER: the shade kinds were 4 when this
-    /// was written; ONE-LIGHT-3/4 added shadeOne and shadeMix, so the count is the kinds'.)
+    /// The mesh plan is shared. Each new traced mode adds lighting passes and
+    /// only the first mode at each sample count needs water passes.
     #[test]
     fn missing_counts_only_the_asked_modes_and_their_waters() {
         use super::{MeshSun, RtxMode, missing, pipelines_for};
         let app = RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled: true };
         let (shades, water) = missing(&[], [false, false], &[app]);
         assert_eq!((shades.clone(), water.clone()), (vec![app], vec![true]));
-        let kinds = super::super::SHADE_KINDS;
+        let entries = super::LIGHTING_KINDS.map(|kind| super::super::SHADE_ENTRIES[kind]);
+        assert_eq!(entries, ["shade", "extra", "extraJob", "shadeOne", "shadeMix"]);
+        let kinds = entries.len();
         assert_eq!(pipelines_for(shades.len(), water.len()), kinds + 3);
         let (all, all_water) = missing(&[], [false, false], &RtxMode::ALL);
         assert_eq!(pipelines_for(all.len(), all_water.len()), 4 * kinds + 2 * 3, "every mode: both suns, both sample counts");
