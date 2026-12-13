@@ -23,7 +23,7 @@
 //! this runs and the tufts are drawn as before.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::{Result, anyhow};
 use cubarium_gpu::fine::{Colour, Fill, Grid, Level as FineLevel, Model, ModelSpec};
@@ -753,8 +753,9 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
 pub struct CoverScene {
     /// The newest build's bricks, in key order.
     latest: Vec<Brick>,
-    /// Drawn bricks in key order, so each picture can walk the slots without sorting.
-    slots: BTreeMap<BrickKey, (usize, Arc<Model>)>,
+    /// Drawn bricks in key order. The pass holds the active geometry until
+    /// replacement. Keep only identity here so the old cache record can expire.
+    slots: BTreeMap<BrickKey, (usize, Weak<Model>)>,
     /// Slots of bricks gone, to be used again.
     free: Vec<usize>,
     /// Slots in the pass (its models past the scene's others).
@@ -793,7 +794,7 @@ impl CoverScene {
             }
         }
         for b in &built.bricks {
-            if !self.slots.get(&b.key).is_some_and(|(_, m)| Arc::ptr_eq(m, &b.model)) {
+            if !self.slots.get(&b.key).is_some_and(|(_, m)| m.ptr_eq(&Arc::downgrade(&b.model))) {
                 self.pending.insert(b.key, b.model.clone());
             }
         }
@@ -814,7 +815,7 @@ impl CoverScene {
         self.free.clear();
         self.pending.clear();
         for (i, b) in self.latest.iter().enumerate() {
-            self.slots.insert(b.key, (i, b.model.clone()));
+            self.slots.insert(b.key, (i, Arc::downgrade(&b.model)));
         }
         self.count = self.latest.len();
         self.base = Some(base);
@@ -839,7 +840,7 @@ impl CoverScene {
             let b = model.levels.iter().map(FineLevel::bytes).sum::<usize>();
             bytes += b;
             self.put_bytes += b as u64;
-            self.slots.insert(key, (slot, model.clone()));
+            self.slots.insert(key, (slot, Arc::downgrade(&model)));
             out.push((slot, model));
         }
         out
@@ -966,6 +967,32 @@ fn invalid_far_moss_threshold_leaves_an_empty_slot_after_the_base_levels() {
     assert_eq!(model.levels[3].size, 1.0);
     assert_eq!(model.levels[3].dims, [0; 3]);
     assert!(model.levels[3].faces.is_empty());
+}
+
+#[test]
+fn replaced_cover_meshes_drop_while_their_slots_still_draw() {
+    let build = |colour| {
+        let model = meadow_model("grass", &vec![(8, vec![([0; 3], colour, 0)])]).unwrap();
+        let brick = Brick {
+            key: BrickKey { look: 0, x: 0, z: 0, band: 0 }, pos: [0.0; 3],
+            model: Arc::new(model), faces: 1, y: 0.0,
+        };
+        Built { bricks: vec![brick], ..Built::default() }
+    };
+    let mut scene = CoverScene::default();
+    scene.take(build(0x123456));
+    let first = Arc::downgrade(&scene.whole(3)[0]);
+    let second = build(0x654321);
+    scene.take(second.clone());
+    assert!(first.upgrade().is_none());
+    assert_eq!(scene.owed(), 1);
+    assert_eq!(scene.iter_instances(3).next().unwrap().model, 3);
+    let put = Arc::downgrade(&scene.puts(1)[0].1);
+    scene.take(second);
+    assert_eq!(scene.owed(), 0, "a reused mesh needs no upload");
+    scene.take(build(0xabcdef));
+    assert!(put.upgrade().is_none());
+    assert_eq!(scene.puts(1)[0].0, 0, "reuse the same slot");
 }
 
 #[test]

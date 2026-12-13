@@ -1561,9 +1561,12 @@ pub(super) struct FinePass {
     meadow_grid: MeadowGrid,
     /// FINE-MOVE: what changed since the grid was brought up to date.
     grid_dirty: GridDirty,
-    /// FINE-MOVE: the cover walk's runs' lists, kept for their room, and the presenter's
-    /// helpers the runs go to (`None`: the calling thread walks them all).
+    /// FINE-MOVE: the cover walk's runs' lists, kept for their room.
     cover_chunks: Vec<cover::CoverChunk>,
+    /// The camera work before the meadow, in draw order. Only the serial
+    /// walk changes a plant's history or emits a candidate.
+    plant_projections: Vec<Option<PlantProjection>>,
+    /// The presenter's helpers for both walks. None runs on the calling thread.
     helpers: Option<Arc<rayon::ThreadPool>>,
     /// FINE-MOVE: whether settled cover bricks take the cover walk (on; off walks each one
     /// by the general walk, a test's A/B).
@@ -2289,6 +2292,13 @@ fn cover_start(order: &[usize], first: usize, room: usize) -> usize {
     }
 }
 
+/// Only the first `room` positions are sure to fit. A repeated key may
+/// take its held lap from an earlier instance in this very walk.
+fn plant_batch_len(start: usize, room: usize, history: &Histories) -> usize {
+    let n = start.min(room);
+    if n >= 8 * cover::CHUNK && history.by_key.len() == history.order.len() { n } else { 0 }
+}
+
 fn model_centre(pos: [f32; 3], axes: [[f32; 3]; 3], m: &Model) -> [f32; 3] {
     [0, 1, 2].map(|k| pos[k] + axes[0][k] * m.centre[0] + axes[1][k] * m.centre[1] + axes[2][k] * m.centre[2])
 }
@@ -2318,6 +2328,16 @@ struct PlantCamera<'a> {
     now: f64,
 }
 
+#[derive(Clone, Copy)]
+struct PlantProjection {
+    chosen: (i32, i32),
+    lap: Option<u16>,
+    at: [f32; 3],
+    px: f32,
+    ideal: f32,
+    ndc: [f32; 2],
+}
+
 struct PlantView {
     lap: Option<u16>,
     at: [f32; 3],
@@ -2327,19 +2347,38 @@ struct PlantView {
 }
 
 impl PlantCamera<'_> {
-    fn project(&self, inst: &FineInstance, model: &Model, pos: [f32; 3], centre: [f32; 3], history: &mut InstanceHistory) -> PlantView {
+    fn measure_grown(&self, inst: &FineInstance, models: &[Model], history: &InstanceHistory) -> Option<PlantProjection> {
+        let FinePlace::Grown { root, quarter, plant, exponent, top, .. } = inst.place else { return None };
+        let model = models.get(inst.model)?;
+        if model.levels.is_empty() { return None; }
+        let (pos, axes, _) = plant_frame(root, quarter, plant, exponent, top);
+        Some(self.measure(model, pos, model_centre(pos, axes, model), history.plant_lap))
+    }
+
+    fn measure(&self, model: &Model, pos: [f32; 3], centre: [f32; 3], held: Option<(i32, i32)>) -> PlantProjection {
         let [x0, z0] = base_shift(pos, self.period, self.wrap_z);
         let base = [pos[0] + x0, pos[1], pos[2] + z0];
-        let lap = plant_lap(base, self.eye, self.period, self.wrap_z, history.plant_lap, self.hold);
-        history.plant_lap = Some(lap);
-        let dx = x0 + lap.0 as f32 * self.period.0;
-        let dz = z0 + lap.1 as f32 * self.period.1;
+        let chosen = plant_lap(base, self.eye, self.period, self.wrap_z, held, self.hold);
+        let dx = x0 + chosen.0 as f32 * self.period.0;
+        let dz = z0 + chosen.1 as f32 * self.period.1;
         let at = [pos[0] + dx, pos[1], pos[2] + dz];
         // Project the anchor once for both the level and the pick. A hidden
         // copy still advances its level clock and keeps its lap.
         let clip = transform(&self.view.view_proj, at, 1.0);
         let px = px_from_clip(self.view, self.size, at, self.side, clip);
         let ideal = ideal_level(px, model.finest, self.look.target_px);
+        let ndc = if clip[3] > 1e-6 { [clip[0] / clip[3], clip[1] / clip[3]] } else { [f32::NAN; 2] };
+        let lap = self.laps.iter().position(|&l| l == chosen).filter(|_| {
+            let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
+            let r = model.radius + CULL_MARGIN;
+            super::super::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r])
+        }).map(|i| i as u16);
+        PlantProjection { chosen, lap, at, px, ideal, ndc }
+    }
+
+    fn advance(&self, inst: &FineInstance, model: &Model, history: &mut InstanceHistory, projection: PlantProjection) -> PlantView {
+        let PlantProjection { chosen, lap, at, px, ideal, ndc } = projection;
+        history.plant_lap = Some(chosen);
         let levels = model.levels.len().min(255) as u8;
         let (a, b) = match self.level {
             Some(l) => (l, None),
@@ -2350,15 +2389,14 @@ impl PlantCamera<'_> {
         let first = a.min(last);
         let second = b.map(|(l, w)| (l.min(last), w));
         let pick = FinePick {
-            key: inst.key, model: inst.model, level: second.map_or(first, |(l, _)| l), ideal, px,
-            ndc: if clip[3] > 1e-6 { [clip[0] / clip[3], clip[1] / clip[3]] } else { [f32::NAN; 2] },
+            key: inst.key, model: inst.model, level: second.map_or(first, |(l, _)| l), ideal, px, ndc,
         };
-        let lap = self.laps.iter().position(|&l| l == lap).filter(|_| {
-            let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
-            let r = model.radius + CULL_MARGIN;
-            super::super::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r])
-        }).map(|i| i as u16);
         PlantView { lap, at, pick, first, second }
+    }
+
+    fn project(&self, inst: &FineInstance, model: &Model, pos: [f32; 3], centre: [f32; 3], history: &mut InstanceHistory) -> PlantView {
+        let projection = self.measure(model, pos, centre, history.plant_lap);
+        self.advance(inst, model, history, projection)
     }
 }
 
@@ -2744,6 +2782,7 @@ impl FinePass {
             meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
             grid_dirty: GridDirty { all: true, ..GridDirty::default() },
             cover_chunks: Vec::new(),
+            plant_projections: Vec::new(),
             helpers: None,
             cover_walk: true,
             tiles: true,
@@ -3287,6 +3326,15 @@ impl FinePass {
         // Skip the no-op cover records for every instance before the meadow.
         let start = cover_start(&order, grid.first, room);
         let cover_order = &order[start..];
+        let plant_camera = PlantCamera {
+            view, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
+            hold: copy_hold, look, level: self.scene.level, now,
+        };
+        let projections = &mut self.plant_projections;
+        projections.clear();
+        let batch = if self.has_plants && self.helpers.as_ref().is_some_and(|p| p.current_num_threads() > 1) {
+            plant_batch_len(start, room, &self.history)
+        } else { 0 };
         chunks.resize_with(cover_order.len().div_ceil(cover::CHUNK), Default::default);
         {
             let walk = cover::CoverWalk {
@@ -3310,17 +3358,24 @@ impl FinePass {
                 cover_far_px: self.cover_far_px,
             };
             match &self.helpers {
-                Some(pool) if chunks.len() > 1 => pool.install(|| {
+                Some(pool) if chunks.len() > 1 || batch > 0 => pool.install(|| {
                     use rayon::prelude::*;
-                    cover_order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                    let mut cover = || cover_order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                    if batch == 0 {
+                        cover();
+                    } else {
+                        // Share the cover walk's dispatch. Indexed collection
+                        // keeps every projection at its draw-order position.
+                        rayon::join(cover, || {
+                            order[..batch].par_iter().with_min_len(cover::CHUNK).map(|&i| {
+                                plant_camera.measure_grown(&walk.instances[i], walk.models, walk.history.at(i))
+                            }).collect_into_vec(projections);
+                        });
+                    }
                 }),
                 _ => cover_order.chunks(cover::CHUNK).zip(chunks.iter_mut()).for_each(|(o, c)| walk.run(o, c)),
             }
         }
-        let plant_camera = PlantCamera {
-            view, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
-            hold: copy_hold, look, level: self.scene.level, now,
-        };
         // Does a caster outside the picture reach it on any lap? The raster
         // map does its own cull against the shadow window later.
         let shadow_visible = |pos: [f32; 3], centre: [f32; 3], r: f32| {
@@ -3409,7 +3464,10 @@ impl FinePass {
                 history.swap = Some(ModelSwap::new(inst.model));
                 let (pos, axes, sway) = plant_frame(root, quarter, plant, exponent, top);
                 let centre = model_centre(pos, axes, current);
-                let PlantView { lap, at, pick, first, second } = plant_camera.project(inst, current, pos, centre, history);
+                let PlantView { lap, at, pick, first, second } = match projections.get(at) {
+                    Some(Some(projection)) => plant_camera.advance(inst, current, history, *projection),
+                    _ => plant_camera.project(inst, current, pos, centre, history),
+                };
                 let alpha = morph.handover.clamp(0.0, 1.0);
                 let weight_b = second.map_or(0.0, |(_, w)| w);
                 let mut local = 0;
@@ -4198,6 +4256,53 @@ mod tests {
 
     fn instance(key: u64) -> FineInstance {
         FineInstance { key, model: 0, place: FinePlace::Free { pos: [0.; 3], heading: 0. } }
+    }
+
+    #[test]
+    fn plant_batches_stop_at_the_cap_or_meadow_and_skip_shared_histories() {
+        let mut history = Histories::default();
+        let n = 16 * cover::CHUNK;
+        let mut trees: Vec<_> = (0..n).map(|i| FineInstance {
+            key: i as u64, model: 0, place: grown(i as u32, 1.),
+        }).collect();
+        history.refresh(&trees, |_| unreachable!());
+        assert_eq!(plant_batch_len(n, n - 1, &history), n - 1);
+        assert_eq!(plant_batch_len(n - 2, n, &history), n - 2);
+        assert_eq!(plant_batch_len(1, n, &history), 0);
+        // A second occurrence can see a different lap on the very same frame.
+        trees[n - 1].key = trees[0].key;
+        history.refresh(&trees, |_| {});
+        assert_eq!(plant_batch_len(n, n, &history), 0);
+        history.refresh(&trees[..n - 1], |_| {});
+        assert_eq!(plant_batch_len(n - 1, n, &history), n - 1);
+    }
+
+    #[test]
+    fn plant_measurements_read_the_held_copy_and_leave_fades_to_draw_order() {
+        let size = (800, 600);
+        let view = CoreCamera::perspective([18., 0., 0.5], 0., 15., 60., 32.).view(size);
+        let camera = PlantCamera {
+            view: &view, size, side: view_side(&view), eye: view.eye,
+            period: (32., 32.), wrap_z: false, laps: &[(1, 0)], hold: 2f32.powf(0.25),
+            look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now: 1.,
+        };
+        let mut models = [brick_model(6, 0.25)];
+        let tree = FineInstance { key: 7, model: 0, place: grown(3, 1.) };
+        let mut held = InstanceHistory { plant_lap: Some((0, 0)), ..InstanceHistory::default() };
+        let mut fresh = InstanceHistory::default();
+        let hidden = camera.measure_grown(&tree, &models, &held).unwrap();
+        let visible = camera.measure_grown(&tree, &models, &fresh).unwrap();
+        assert_eq!((hidden.lap, hidden.at), (None, [0.5, 0., 0.5]));
+        assert_eq!((visible.lap, visible.at), (Some(0), [32.5, 0., 0.5]));
+        assert_eq!((fresh.plant_lap, fresh.level, held.level), (None, None, None));
+        let pick = camera.advance(&tree, &models[0], &mut fresh, visible).pick;
+        assert_eq!((pick.key, fresh.plant_lap), (7, Some((1, 0))));
+        camera.advance(&tree, &models[0], &mut held, hidden);
+        assert!(held.level.is_some());
+        assert!(camera.measure_grown(&instance(2), &models, &held).is_none());
+        assert!(camera.measure_grown(&tree, &[], &held).is_none());
+        models[0].levels.clear();
+        assert!(camera.measure_grown(&tree, &models, &held).is_none());
     }
 
     #[test]

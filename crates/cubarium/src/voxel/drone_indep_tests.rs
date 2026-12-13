@@ -32,7 +32,7 @@ fn glass_model(voxels: &[[u32; 3]]) -> Model {
             faces: voxels.iter().map(|&c| [pack_voxel(c, 1), GLASS_ROW as u32]).collect(),
             skin: Vec::new(),
             quads: Vec::new(),
-        }],
+        }].into(),
         palette: vec![Colour { base: [0.8; 3], emit: None }, Colour { base: srgb_linear(GLASS), emit: None }],
         centre: [0.0; 3],
         radius: 1.0,
