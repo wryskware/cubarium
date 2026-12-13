@@ -16,7 +16,7 @@ use super::super::super::{Gpu, shader::{self, Specialization}, voxel::VoxelRende
 use super::{
     FIG_SAMPLES, PLANT_TLAS, FigureLayer, FigurePath, FigureShader,
     cam_layout, compute_pipeline, figure_data_layout, figure_source, layout, module_constants,
-    figure_targets, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
+    figure_targets, group, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
 };
 #[cfg(feature = "rtx")]
 use crate::wgpu_backend::render_core::{CorePipelines, FineSun, SunPath};
@@ -86,7 +86,8 @@ pub(crate) struct FineHwSun {
     pub(super) variants: Option<FigureVariants>,
     pub(super) fine: wgpu::RenderPipeline,
     pub(super) live: wgpu::RenderPipeline,
-    pub(super) images: wgpu::BindGroupLayout,
+    images: wgpu::BindGroupLayout,
+    roots: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     mode: ReceiverMode,
     spec_bits: [bool; shader::SPEC_IDS],
     wrap_z: bool,
@@ -99,10 +100,75 @@ pub(in crate::wgpu_backend::render_core) struct FineHw<'a> {
     pub(in crate::wgpu_backend::render_core) pipes: &'a FineHwSun,
     pub(in crate::wgpu_backend::render_core) tlas: &'a wgpu::Tlas,
     pub(in crate::wgpu_backend::render_core) epoch: u64,
+    pub(in crate::wgpu_backend::render_core) meadow: bool,
 }
 
 #[cfg(not(feature = "rtx"))]
 pub(in crate::wgpu_backend::render_core) struct FineHw<'a>(std::marker::PhantomData<&'a ()>);
+
+/// The two groups share one answer buffer. Only bindings survive a frame.
+#[cfg(feature = "rtx")]
+pub(super) struct ReceiverImages {
+    key: (u64, u64, bool, u32),
+    layout: wgpu::BindGroupLayout,
+    pub(super) read: wgpu::BindGroup,
+    write: Option<wgpu::BindGroup>,
+}
+
+/// At most 2 MiB and 4096 workgroups. One element denotes an inactive binding.
+#[cfg(feature = "rtx")]
+fn root_columns(w: u32, d: u32) -> u32 {
+    w.checked_mul(d).filter(|n| (2..=512 * 512).contains(n)).unwrap_or(1)
+}
+
+#[cfg(feature = "rtx")]
+impl FineHw<'_> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_roots(
+        &self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, world: &wgpu::BindGroup,
+        camera: &wgpu::BindGroup, depth: &wgpu::TextureView, serial: u64, occluded: bool,
+        size: (u32, u32), cached: &mut Option<ReceiverImages>,
+    ) {
+        let roots = self.pipes.roots.as_ref();
+        let cols = if self.meadow && roots.is_some() { root_columns(size.0, size.1) } else { 1 };
+        let key = (self.epoch, serial, occluded, cols);
+        if cached.as_ref().is_none_or(|g| g.key != key || g.layout != self.pipes.images) {
+            let answers;
+            let mut bindings = vec![
+                (16, wgpu::BindingResource::TextureView(depth)),
+                (PLANT_TLAS, self.tlas.as_binding()),
+            ];
+            let mut write = None;
+            if let Some((_, layout)) = roots {
+                answers = gpu.buffer(&wgpu::BufferDescriptor {
+                    label: Some("core meadow sun by column"),
+                    size: u64::from(cols) * 8,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                });
+                bindings.push((17, answers.as_entire_binding()));
+                if cols > 1 {
+                    write = Some(group(gpu, "core meadow sun writes", layout, &[
+                        (18, answers.as_entire_binding()), (PLANT_TLAS, self.tlas.as_binding()),
+                    ]));
+                }
+            }
+            let read = group(gpu, "core fine hardware sun images", &self.pipes.images, &bindings);
+            *cached = Some(ReceiverImages { key, layout: self.pipes.images.clone(), read, write });
+        }
+        let images = cached.as_ref().unwrap();
+        if let (Some((pipeline, _)), Some(write)) = (roots, &images.write) {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("core meadow sun by column"), timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(2, camera, &[]);
+            pass.set_bind_group(3, write, &[]);
+            pass.dispatch_workgroups(cols.div_ceil(64), 1, 1);
+        }
+    }
+}
 
 #[cfg(feature = "rtx")]
 impl FineHwSun {
@@ -147,19 +213,34 @@ impl FineHwSun {
         gpu.validated("core fine hardware sun", || {
             let cam = cam_layout(gpu);
             let data = figure_data_layout(gpu);
-            let images = layout(
-                gpu,
-                "core fine hardware sun images",
-                &[
-                    texture_entry(16, T::Float { filterable: false }, false),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: PLANT_TLAS,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
-                        count: None,
-                    },
-                ],
-            );
+            // Specialization 1 is SHADOWS. Keep the hybrid and diagnostic
+            // fragment paths on their original shader and bindings.
+            let share_roots = !mode.hybrid && spec_bits[1]
+                && super::super::figure_why::FigureWhy::get() == super::super::figure_why::FigureWhy::Off;
+            let tlas = |visibility| wgpu::BindGroupLayoutEntry {
+                binding: PLANT_TLAS,
+                visibility,
+                ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
+                count: None,
+            };
+            let mut entries = vec![
+                texture_entry(16, T::Float { filterable: false }, false),
+                tlas(wgpu::ShaderStages::FRAGMENT),
+            ];
+            if share_roots {
+                entries.push(wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT, ..storage_entry(17) });
+            }
+            let images = layout(gpu, "core fine hardware sun images", &entries);
+            let compute_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
 
             let constants_for = |source: &str| -> Result<Vec<(String, f64)>> {
                 let mut cs = module_constants(source, Specialization(spec_bits), wrap_z)?;
@@ -184,28 +265,13 @@ impl FineHwSun {
             let variants = if mode.hybrid {
                 None
             } else {
-                let cube_storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                };
                 let cubes_compute_layout = layout(
                     gpu,
                     "core animal hardware sun answers",
                     &[
-                        cube_storage(18, false),
-                        cube_storage(19, true),
-                        wgpu::BindGroupLayoutEntry {
-                            binding: PLANT_TLAS,
-                            visibility: wgpu::ShaderStages::COMPUTE,
-                            ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
-                            count: None,
-                        },
+                        compute_storage(18, false),
+                        compute_storage(19, true),
+                        tlas(wgpu::ShaderStages::COMPUTE),
                     ],
                 );
                 let cubes_compute = compute_pipeline(
@@ -227,13 +293,25 @@ impl FineHwSun {
                 label: Some("core fine (hardware sun)"),
                 source: wgpu::ShaderSource::Wgsl(fine_src.into()),
             });
+            let roots = share_roots.then(|| {
+                let writes = layout(gpu, "core meadow sun answers", &[
+                    compute_storage(18, false), tlas(wgpu::ShaderStages::COMPUTE),
+                ]);
+                let pipeline = compute_pipeline(
+                    gpu, "core meadow sun by column",
+                    &[Some(world_layout), None, Some(&cam), Some(&writes)],
+                    &fine_mod, "rcFineRootSun", &fine_cs_ref,
+                );
+                (pipeline, writes)
+            });
+            let fragment = if share_roots { "rcFineRootFrag" } else { "rcFineFrag" };
             let fine = render_pipeline(
                 gpu,
                 "core fine layer (hardware sun)",
                 &[Some(world_layout), Some(&fine_data), Some(&cam), Some(&images)],
                 32,
                 (&fine_mod, "rcFineVert", &fine_cs_ref),
-                (&fine_mod, "rcFineFrag", &fine_cs_ref),
+                (&fine_mod, fragment, &fine_cs_ref),
                 &figure_targets(),
                 true,
                 FIG_SAMPLES,
@@ -265,6 +343,7 @@ impl FineHwSun {
                 fine,
                 live,
                 images,
+                roots,
                 mode,
                 spec_bits,
                 wrap_z,
@@ -283,6 +362,15 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn meadow_sun_never_dispatches_an_oversized_or_overflowed_table() {
+        assert_eq!(root_columns(31, 17), 527);
+        assert_eq!(root_columns(512, 512), 512 * 512);
+        assert_eq!(root_columns(512, 513), 1);
+        assert_eq!(root_columns(65537, 65536), 1);
+        assert_eq!(root_columns(0, 10), 1);
     }
 
     #[test]

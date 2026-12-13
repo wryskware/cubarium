@@ -4111,7 +4111,11 @@ impl RenderCore {
                         )?
                     });
                 }
-                cache.as_ref().map(|pipes| life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch })
+                cache.as_ref().map(|pipes| life::fine_hw_sun::FineHw {
+                    pipes, tlas: rtx.tlas(), epoch: self.hw.epoch,
+                    meadow: raster.is_none() && self.fine_sun.layered_meadow()
+                        && self.life.fine.is_some() && renderer.world_sun()[1] > 0.0,
+                })
             } else { None };
             #[cfg(not(feature = "rtx"))]
             let fine_hw = None;
