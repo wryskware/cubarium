@@ -322,6 +322,57 @@ fn models_put_added_and_set_again_draw_what_a_fresh_pass_draws() {
     rig.no_errors();
 }
 
+/// The grass can grow or shrink without changing either tree. A new voxel size
+/// fits the same face and palette slots but must still reach the affected tree.
+#[test]
+fn resizing_the_meadow_uploads_only_plants_whose_model_changed() {
+    use crate::wgpu_backend::render_core::fine::PlantMorph;
+
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty().floor());
+    let mut core = rig.core();
+    let tree = |size| model(2, size, 1, [0.2, 0.7, 0.3]);
+    let models = vec![tree(0.25), tree(0.25), model(1, 0.5, 1, [0.3, 0.6, 0.2])];
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models, ..Default::default() })).unwrap();
+    let plants = [0u32, 1].map(|slot| FineInstance {
+        key: 100 + u64::from(slot),
+        model: slot as usize,
+        place: FinePlace::Grown {
+            root: [17.0 + 2.0 * slot as f32, G, 11.0], quarter: 0, plant: Some(slot),
+            exponent: 1.0, top: 1.0, morph: PlantMorph::standing(0, [0; 4]),
+        },
+    });
+    let grass = [brick(200, 2, 16.0, 9.0, true), brick(201, 2, 20.0, 9.0, true)];
+    let view = perspective([18.0, G, 11.0], 0.0, 36.0);
+    let frame = |core: &mut RenderCore, count: usize, uploads: u32, what: &str| {
+        let mut list = plants.to_vec();
+        list.extend_from_slice(&grass[..count]);
+        let pass = core.fine.as_mut().unwrap();
+        pass.set_instances(list, look(), Some(0));
+        pass.prepare(&rig.gpu, &rig.r, &view, &view, PIC, PIC, None, None, None).unwrap();
+        assert_eq!(pass.stats.plant_entries, 2, "{what}: both trees visible");
+        assert_eq!(pass.cpu.rows_made, count as u32, "{what}: meadow rebuilt");
+        assert_eq!(pass.cpu.plant_rows_made, uploads, "{what}: plant rows rebuilt");
+        assert_eq!(pass.cpu.plant_rows_sent, uploads, "{what}: plant rows uploaded");
+    };
+    frame(&mut core, 1, 2, "initial upload");
+    frame(&mut core, 2, 0, "add grass");
+    frame(&mut core, 1, 0, "remove grass");
+    assert!(core.put_fine_model(&rig.gpu, 1, tree(0.5)).unwrap());
+    frame(&mut core, 2, 1, "replace the right tree and add grass");
+    // The first two logical entries are the trees. Check pos.x and pos.w
+    // (voxel size) together so uploading just the wrong tree cannot pass.
+    let entries = core.fine.as_ref().unwrap().entry_bytes();
+    let trees: Vec<_> = entries.chunks_exact(ENTRY).take(2).map(|row| {
+        let pos: [f32; 4] = bytemuck::pod_read_unaligned(&row[..16]);
+        (pos[0], pos[3])
+    }).collect();
+    assert!(trees.contains(&(17.5, 0.25)) && trees.contains(&(19.5, 0.5)), "{trees:?}");
+    check_device_entries(&rig, &core, "in-place tree replacement");
+    frame(&mut core, 1, 0, "remove grass after the replacement");
+    rig.no_errors();
+}
+
 /// The list of `n` instances for the run-boundary test: bricks spread over the ring (three
 /// models, still and swaying), and, when `seam`, the two instances either side of the first
 /// run's end (127 and 128) a free model and an unlayered brick (the general walk's).
