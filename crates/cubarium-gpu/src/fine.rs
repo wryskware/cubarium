@@ -139,7 +139,8 @@ impl Grid {
 
     /// Which voxels are drawn at `threshold`, by slot.
     pub fn mask(&self, threshold: f32) -> Vec<bool> {
-        self.cover.iter().map(|&c| c > 0.0 && c >= threshold).collect()
+        // COVER-CHURN: both tests always made (no branch), so the walk vectorises.
+        self.cover.iter().map(|&c| (c > 0.0) & (c >= threshold)).collect()
     }
 
     /// **The ball rule** for this level, `level` levels over `finest` (whose voxels are this
@@ -833,7 +834,7 @@ impl Model {
             if k == 0 {
                 top = origin[1] + grid.dims[1] as f32 * size;
             }
-            let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
+            let mut level = Level { size, origin, dims: grid.dims, voxels: drawn.iter().map(|&d| usize::from(d)).sum(), faces, skin: Vec::new(), quads: Vec::new() };
             level.sort_by_direction();
             levels.push(level);
             if k + 1 < spec.levels {

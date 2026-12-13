@@ -759,11 +759,17 @@ fn moss_cells(look: &Cushions, faces: &[(CoverFace, Neighbours)], noise: Option<
 
 /// The palette index of each cell's colour, the palette grown as new colours come.
 fn grid_of(cells: &[([i32; 3], u32, u8)], palette: &mut Vec<u32>, index: &mut FxHashMap<u32, u16>) -> Grid {
+    // COVER-CHURN: a column's cells mostly share a colour; the last one's index is kept.
+    let mut last: Option<(u32, u16)> = None;
     Grid::from_cells(cells.iter().map(|&(p, rgb, height)| {
-        let i = *index.entry(rgb).or_insert_with(|| {
-            palette.push(rgb);
-            (palette.len() - 1) as u16
-        });
+        let i = match last {
+            Some((c, i)) if c == rgb => i,
+            _ => *index.entry(rgb).or_insert_with(|| {
+                palette.push(rgb);
+                (palette.len() - 1) as u16
+            }),
+        };
+        last = Some((rgb, i));
         (p, i, height)
     }))
 }
