@@ -3921,7 +3921,7 @@ impl RenderCore {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
             let (quads, pose) = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
-                self.mesh.as_ref(), renderer, world, top, &stamp)?;
+                self.mesh.as_mut(), renderer, world, shown_top, &stamp)?;
             sun_pose = Some(pose);
             self.sun_counts = (r.laps.len() as u32, quads);
         } else {
@@ -4066,7 +4066,17 @@ impl RenderCore {
             {
                 let cache = if mode.hybrid { &mut self.raster_receivers } else { &mut self.fine_hw_sun };
                 if cache.as_ref().is_none_or(|p| !p.fits(renderer, mode)) {
-                    *cache = Some(life::fine_hw_sun::FineHwSun::compile_receivers(gpu, renderer, &self.life, mode)?);
+                    // The app hands in the receivers with the mesh passes. They survive
+                    // rebind in that set. Tools and other sun variants build on demand.
+                    let warm = self.hw.pipes.as_ref().and_then(|p| p.plant_march_receivers());
+                    *cache = Some(if let Some(p) = warm.filter(|p| p.fits(renderer, mode)) {
+                        p.clone()
+                    } else {
+                        let params = renderer.params();
+                        life::fine_hw_sun::FineHwSun::compile_receivers(
+                            gpu, renderer.world_layout(), CorePipelines::spec_of(&params), params.wrap_z, mode,
+                        )?
+                    });
                 }
                 cache.as_ref().map(|pipes| life::fine_hw_sun::FineHw { pipes, tlas: rtx.tlas(), epoch: self.hw.epoch })
             } else { None };

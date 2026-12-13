@@ -136,6 +136,12 @@ pub(crate) fn sun_laps(a: f32, b: f32, w: f32, h: f32, d: f32, torus: bool) -> V
     laps
 }
 
+/// Vertex depth scale and viewport maximum. Clip at the cut and store y / h in
+/// the same depth range as the plants, figures and shadow receivers.
+fn cut_depth(top: u32, h: u32) -> (f32, f32) {
+    (1. / top as f32, top as f32 / h as f32)
+}
+
 pub(crate) fn depth_pass<'a>(
     e: &'a mut wgpu::CommandEncoder,
     v: &wgpu::TextureView,
@@ -164,6 +170,7 @@ pub(crate) fn depth_pass<'a>(
 #[derive(Clone)]
 pub(crate) struct Pipelines {
     terrain: wgpu::RenderPipeline,
+    cut_terrain: wgpu::RenderPipeline,
     plants: [wgpu::RenderPipeline; 2],
     figures: wgpu::RenderPipeline,
     plant_cull: Option<super::CullPipelines>,
@@ -206,7 +213,8 @@ impl Pipelines {
                      frag: Option<&str>,
                      data: Option<&wgpu::BindGroupLayout>,
                      bytes,
-                     mode: u32|
+                     mode: u32,
+                     cull_mode: Option<wgpu::Face>|
          -> Result<_> {
             let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(vertex),
@@ -255,7 +263,7 @@ impl Pipelines {
                         compilation_options: opts,
                         targets: &[],
                     }),
-                    primitive: Default::default(),
+                    primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: MAP_FORMAT,
                         depth_write_enabled: Some(true),
@@ -272,7 +280,10 @@ impl Pipelines {
         };
         let p = plant_source_for(fed)?;
         Ok(Self {
-            terrain: build(TERRAIN, "terrainSunVertex", None, None, 48, 0)?,
+            terrain: build(TERRAIN, "terrainSunVertex", None, None, 48, 0, None)?,
+            // At exactly the cut, a hidden roof's underside survives clipping.
+            // The +y tops wind CCW under (x, -z), the undersides clockwise.
+            cut_terrain: build(TERRAIN, "terrainSunVertex", None, None, 48, 0, Some(wgpu::Face::Back))?,
             plants: [
                 build(
                     &p,
@@ -281,8 +292,9 @@ impl Pipelines {
                     Some(&plant_layout),
                     64,
                     1,
+                    None,
                 )?,
-                build(&p, "rcPlantVert", None, Some(&plant_layout), 64, 2)?,
+                build(&p, "rcPlantVert", None, Some(&plant_layout), 64, 2, None)?,
             ],
             plant_cull: life.feed.as_ref().map(|p| p.cull.clone()),
             figures: build(
@@ -292,6 +304,7 @@ impl Pipelines {
                 Some(&life.data_layout),
                 32,
                 1,
+                None,
             )?,
         })
     }
@@ -305,10 +318,10 @@ impl Pipelines {
         target: &wgpu::TextureView,
         cached: bool,
         life: &mut Life,
-        mesh: Option<&MeshCore>,
+        mesh: Option<&mut MeshCore>,
         renderer: &VoxelRenderer,
         world: &wgpu::BindGroup,
-        _top: i32,
+        top: u32,
         mark: &impl Fn(&mut wgpu::CommandEncoder, u32),
     ) -> Result<(u64, figures::Packed)> {
         let win = r.window.unwrap();
@@ -317,9 +330,10 @@ impl Pipelines {
         let (w, h, d) = life.world_size;
         let sx = 2. * win.kx / r.side as f32;
         let sz = -2. * win.kz / r.side as f32;
+        let inv_h = 1. / h as f32;
         let vp = [
             [sx, 0., 0., 0.],
-            [-sx * win.a, -sz * win.b, 1. / h as f32, 0.],
+            [-sx * win.a, -sz * win.b, inv_h, 0.],
             [0., sz, 0., 0.],
             [-1. - sx * win.x0, 1. - sz * win.z0, 0., 1.],
         ];
@@ -328,18 +342,29 @@ impl Pipelines {
             if r.mode >= 2
                 && let Some(mesh) = mesh
             {
-                pass.set_pipeline(&self.terrain);
+                let inv_top = if top < h {
+                    // The sun runs before the camera. Build the same cut tops once for both.
+                    mesh.ensure_cap(gpu, top);
+                    pass.set_pipeline(&self.cut_terrain);
+                    let side = r.side as f32;
+                    let (scale, max_depth) = cut_depth(top, h);
+                    pass.set_viewport(0., 0., side, side, 0., max_depth);
+                    scale
+                } else {
+                    pass.set_pipeline(&self.terrain);
+                    inv_h
+                };
                 for &(x, z) in &r.laps {
                     let u = [
                         win.a,
                         win.b,
                         win.x0,
                         win.z0,
-                        2. * win.kx / r.side as f32,
-                        -2. * win.kz / r.side as f32,
+                        sx,
+                        sz,
                         x as f32 * w as f32,
                         z as f32 * d as f32,
-                        1. / h as f32,
+                        inv_top,
                         0.,
                         0.,
                         0.,
@@ -349,7 +374,7 @@ impl Pipelines {
                         &mut pass,
                         &vp,
                         [x as f32 * w as f32, z as f32 * d as f32],
-                        _top as u32, |lo, hi| r.reaches(lo, hi),
+                        top, |lo, hi| r.reaches(lo, hi),
                     );
                 }
             }
@@ -451,6 +476,21 @@ impl Pipelines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_clips_above_the_cap_and_preserves_world_depth() {
+        let h = 64;
+        for top in 1..h {
+            let (scale, max_depth) = cut_depth(top, h);
+            let cut = top as f32;
+            assert!(cut * scale <= 1.);
+            assert!((cut + 1.) * scale > 1.);
+            for y in [0.5, cut * 0.75, cut] {
+                let stored = y * scale * max_depth;
+                assert!((stored - y / h as f32).abs() < 0.5 / u16::MAX as f32);
+            }
+        }
+    }
 
     #[test]
     fn changed_receivers_can_disqualify_a_cached_caster_under_the_same_sun() {

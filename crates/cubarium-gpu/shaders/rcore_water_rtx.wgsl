@@ -9,6 +9,13 @@
 // surface's own, at most the reflection's cap of cell crossings, under the slicer's cut. A
 // face the hardware reports on no terrain cell (rounding at an edge) takes the march.
 
+// All three water passes share pipelines across sun modes. Fed plants live in the
+// resolved bricks, so the feed pipelines can omit the stop-face query entirely.
+fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
+    let sun = u32(mwc.k.w);
+    return mrSun(p, cell, !FEED_LIFE && sun == 1u, sun == 2u);
+}
+
 fn rcReflectHit(p: vec3<f32>, r: vec3<f32>) -> Probe {
     let st = vec3<i32>(select(-1, 1, r.x >= 0.0), select(-1, 1, r.y >= 0.0), select(-1, 1, r.z >= 0.0));
     let rcp = rcRcp(r);

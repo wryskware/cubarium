@@ -105,7 +105,10 @@ pub(crate) fn rtx_source(multisampled: bool, direct: bool) -> Result<String> {
     anyhow::ensure!(core.matches("fn rcSun(").count() == 1, "rcore.wgsl: expected one `fn rcSun(`");
     anyhow::ensure!(core.matches("fn rcReflectHit(").count() == 1, "rcore_water.wgsl: expected one `fn rcReflectHit(`");
     let core = core.replace("fn rcSun(", "fn rcSunMarch(").replace("fn rcReflectHit(", "fn rcReflectHitMarch(");
-    let mut s = format!("enable wgpu_ray_query;\n{core}\n{}\n{}\n{WATER_RTX}\n{WATER}", super::SHADE, super::rtx::RTX);
+    // Water shares one set of pipelines across suns. Keep the mesh's trace, replacing
+    // its fixed-mode entry and the unused probe with the water's per-frame entry.
+    let (trace, _) = super::rtx::RTX.split_once("fn rcSun(").ok_or_else(|| anyhow::anyhow!("mesh_rtx.wgsl: missing rcSun"))?;
+    let mut s = format!("enable wgpu_ray_query;\n{core}\n{}\n{trace}\n{WATER_RTX}\n{WATER}", super::SHADE);
     if direct {
         s = direct_source(&s)?;
     }
@@ -503,10 +506,9 @@ pub(crate) struct MeshInputs<'a> {
     /// entry (`mesh_shade.wgsl`'s `msFloors`, `msFloorAt`).
     pub floors: &'a wgpu::Buffer,
     pub floor_at: &'a wgpu::Buffer,
-    /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
-    /// structures (one sample, multisampled: shade, extra, screen; WARM-KEY: `None` for a
-    /// sample count not compiled, which then marches) and their group 3.
-    pub rt: Option<(&'a [Option<WaterRtx>; 2], &'a wgpu::BindGroup)>,
+    /// This sample count's water passes, group 3 and the mesh's current sun mode.
+    /// Both receivers march until the traced mode is ready.
+    pub rt: Option<(&'a WaterRtx, &'a wgpu::BindGroup, u32)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.
     pub epoch: u64,
@@ -1210,7 +1212,10 @@ impl WaterLayer {
         let [w, h, d] = self.world;
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
-        let rt = mesh.as_ref().and_then(|m| m.rt).and_then(|(p, g)| p[usize::from(f.samples > 1)].as_ref().map(|p| (p, g)));
+        let (rt, sun) = match mesh.as_ref().and_then(|m| m.rt) {
+            Some((p, g, sun)) => (Some((p, g)), sun),
+            None => (None, 0),
+        };
         pipes.water_ready(gpu, f.samples, ray, f.screen.is_some());
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
@@ -1374,7 +1379,7 @@ impl WaterLayer {
             .iter()
             .flatten()
             .copied()
-            .chain([if ray { 0.0 } else { 1.0 }, if f.sky_on { 1.0 } else { 0.0 }, if io.life_drawn { 1.0 } else { 0.0 }, 0.0])
+            .chain([if ray { 0.0 } else { 1.0 }, if f.sky_on { 1.0 } else { 0.0 }, if io.life_drawn { 1.0 } else { 0.0 }, sun as f32])
             .flat_map(|x| x.to_le_bytes())
             .collect();
         for x in [t.rows.0, t.rows.1, u32::from(!self.tiles), u32::from(io.write_centre)] {
@@ -1610,7 +1615,7 @@ mod tests {
         }
     }
 
-    /// The hardware mirror's shade validates in all four forms, and its march stays beside it.
+    /// All four forms keep the mirror's march and read the sun mode from this frame.
     #[cfg(feature = "rtx")]
     #[test]
     fn the_ray_traced_water_shade_validates() {
@@ -1618,9 +1623,12 @@ mod tests {
             let source = super::rtx_source(ms, direct).unwrap();
             assert!(source.contains("fn rcReflectHitMarch(") && source.contains("fn rcReflectHit("));
             let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let (sun, _) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("rcSun")).unwrap();
+            let (cam, _) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("mwc")).unwrap();
+            assert!(info[sun][cam].contains(naga::valid::GlobalUse::READ), "water sun ignores frame mode (ms={ms}, direct={direct})");
             crate::wgpu_backend::shader::assert_wrap_specialises(&source);
         }
     }

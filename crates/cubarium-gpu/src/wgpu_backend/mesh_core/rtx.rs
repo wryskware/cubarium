@@ -34,6 +34,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 
 use super::super::Gpu;
+use super::super::render_core::life::fine_hw_sun::FineHwSun;
 use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
 use super::mesher;
@@ -103,6 +104,18 @@ pub enum MeshSun {
     HardwarePlantMarch,
     /// The hardware's terrain query alone (timing only: plants cast no shade).
     HardwareTerrain,
+}
+
+impl MeshSun {
+    /// The mesh's `MR_SUN` override and water's per-frame `MwCam.k.w` use the same codes.
+    pub(super) fn mr_sun(self) -> u32 {
+        match self {
+            Self::March => 0,
+            Self::Hardware => 1,
+            Self::HardwareTerrain => 2,
+            Self::HardwarePlantMarch => 3,
+        }
+    }
 }
 
 /// **One way the hardware sun's shade passes draw** (WARM-KEY): the sun they trace and
@@ -358,6 +371,8 @@ pub struct RtxPipelines {
     /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] (timing only),
     /// compiled with that sun's mesh passes.
     plants_terrain: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    /// Fine, figure and live receivers use the same sample count for both mesh modes.
+    plant_march_receivers: Option<FineHwSun>,
     /// WARM-KEY-FIX: which contents these are, renewed whenever a pass is added (a copy keeps
     /// it): what draws with a set ([`ShadeOverride::set`]) knows when to take it again.
     serial: u64,
@@ -427,10 +442,28 @@ impl RtxPipelines {
             water: [None, None],
             plants: None,
             plants_terrain: None,
+            plant_march_receivers: None,
             serial: next_set(),
         };
         out.add(gpu, modes, true)?;
         Ok(out)
+    }
+
+    /// Compile the app's traced sun for fine models, animals and live rigs before
+    /// handing this set to a frame. Tools may leave the receivers to first use.
+    pub fn warm_plant_march_receivers(&mut self, gpu: &Gpu) -> Result<()> {
+        ensure!(self.device == gpu.id(), "the hardware sun pipelines were built on another device");
+        if self.plant_march_receivers.is_none() {
+            let mesh = &self.mesh;
+            let receivers = FineHwSun::compile_plant_march(gpu, &mesh.world_layout, mesh.spec, mesh.wrap_z)?;
+            self.plant_march_receivers = Some(receivers);
+            self.serial = next_set();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plant_march_receivers(&self) -> Option<&FineHwSun> {
+        self.plant_march_receivers.as_ref()
     }
 
     /// **These and `modes` too** (WARM-KEY, compiled on demand off the frame path): a copy with
@@ -472,6 +505,10 @@ impl RtxPipelines {
             self.plants_terrain = other.plants_terrain.clone();
             took = true;
         }
+        if self.plant_march_receivers.is_none() && other.plant_march_receivers.is_some() {
+            self.plant_march_receivers = other.plant_march_receivers.clone();
+            took = true;
+        }
         if took {
             self.serial = next_set();
         }
@@ -501,7 +538,7 @@ impl RtxPipelines {
     }
 
     /// Ray-query pipelines compiled into these (the shades' and the water's, each created in a
-    /// validation scope of its own: one compile thread each; the plants' not counted).
+    /// validation scope of its own: one compile thread each; plants and receivers excluded).
     pub fn compiles(&self) -> usize {
         pipelines_for(self.shades.len(), self.water.iter().flatten().count())
     }
@@ -627,11 +664,7 @@ fn compile_shades(
             immediate_size: super::CAP_IMMEDIATES,
         });
         let mut c: Vec<(&str, f64)> = mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        c.push(("MR_SUN", match mode.sun {
-            MeshSun::HardwareTerrain => 2.0,
-            MeshSun::HardwarePlantMarch => 3.0,
-            _ => 1.0,
-        }));
+        c.push(("MR_SUN", f64::from(mode.sun.mr_sun())));
         // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
         crate::pipeline_cache::ray_query_turn(|| {
             gpu.validated("mesh rtx shade", || {
@@ -1542,6 +1575,14 @@ mod tests {
         assert_eq!(first_share(&[0, 1, 2, 3, 4], q, 0), 5, "no budget: all at once");
         assert_eq!(first_share(&[], q, 150), 0);
         assert_eq!(first_share(&[2, 0], q, 1), 1, "a chunk over the budget alone");
+    }
+
+    #[test]
+    fn mesh_and_water_share_the_shader_sun_codes() {
+        use super::MeshSun;
+        assert_eq!(MeshSun::Hardware.mr_sun(), 1, "trace stop faces");
+        assert_eq!(MeshSun::HardwareTerrain.mr_sun(), 2, "skip plant casters");
+        assert_eq!(MeshSun::HardwarePlantMarch.mr_sun(), 3, "march plant bricks");
     }
 
     /// WARM-KEY: **a set compiles only the modes asked for and their sample counts' water**:

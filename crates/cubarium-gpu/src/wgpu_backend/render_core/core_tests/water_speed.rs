@@ -481,6 +481,63 @@ mod traced {
     use crate::wgpu_backend::allow_ray_queries;
     use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
 
+    /// A fed trunk is present in the resolved volume alone. From the centre of the pool
+    /// (20.5, 6, 12.5) the ray rises four cells and advances three in x into the trunk.
+    /// From the lakebed at y=2 it advances six and misses. Four cells to the right both
+    /// rays miss. Reflections and glints are off, so only the surface light should change.
+    #[test]
+    fn a_fed_trunk_shades_both_water_looks_under_the_traced_sun() {
+        use crate::plants::PlantMotion;
+        use crate::wgpu_backend::render_core::screen_water::ScreenWater;
+
+        let mut p = wparams(false);
+        p.plants = Some(PlantMotion { feed_life: true, ..Default::default() });
+        p.sun = [0.6, 0.8, 0.0];
+        p.bedrock = [0.0; 3];
+        allow_ray_queries(true);
+        let opened = wrig(p);
+        allow_ray_queries(false);
+        let Some(mut rig) = opened else { return };
+        if !rig.gpu.ray_queries() {
+            eprintln!("skipped: the device has no ray queries");
+            return;
+        }
+
+        let mut pool = ground(DARK);
+        for z in 10..15 {
+            for x in 18..27 {
+                for y in 2..6 {
+                    water(&mut pool, x, y, z, 255);
+                }
+            }
+        }
+        let terrain = pool.cells.clone();
+        pool.part(23, 10, 12, PART_TRUNK);
+        rig.stage_wet(&pool, &[grey()]);
+        let mut core = rig.core();
+        assert!(core.feeds_life());
+        core.rebuild_bricks(&rig.gpu).unwrap();
+        core.sync_meshes(&rig.gpu, &rig.r, &terrain).unwrap();
+        let app = CoreLook { primary: MESH_4X, sun: SunPath::HardwarePlantMarch, ..wlook(true) };
+        let pipes = RtxPipelines::build_for(&rig.gpu, core.mesh_pipelines(), &[app.hardware_sun_mode().unwrap()]).unwrap();
+        core.set_hardware_sun(&rig.gpu, pipes).unwrap();
+
+        let view = CoreCamera::orthographic([20.5, 6.0, 12.5], 0.0, 90.0, 8.0).view(PIC);
+        let shade = (PIC.0 * (PIC.1 / 2) + PIC.0 / 2) as usize;
+        let open = shade + PIC.1 as usize / 2;
+        for sun in [SunPath::March, app.sun] {
+            for water_screen in [Some(ScreenWater::calm()), None] {
+                let wet = frame(&rig, &mut core, &view, CoreLook { sun, water_screen, ..app }, PIC);
+                assert_eq!(core.hardware_sun_drawn(), sun == app.sun);
+                assert!(wet.depth[shade] < NONE && wet.depth[open] < NONE, "both probes must see water");
+                let (dark, light) = (wet.wet[shade][1], wet.wet[open][1]);
+                // A one percent contrast clears half-float rounding by an order of magnitude.
+                assert!(dark > 0.0 && dark < 0.99 * light, "{sun:?} screen={}: shaded {dark}, open {light}", water_screen.is_some());
+            }
+        }
+        rig.no_errors();
+    }
+
     /// The pillared lake with stamped cells for the mirror to meet: a trunk standing in the
     /// water to y 7 and a log on a pillar's top (the march's stamped bricks before a terrain
     /// face, and a stamped face with no terrain behind it in the mirror's line).

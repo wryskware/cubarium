@@ -4,7 +4,8 @@
 //! hardware sun (`mesh_rtx.wgsl` via [`super::terrain_ray_source`]), binding the mesh TLAS at
 //! group 3 binding [`super::PLANT_TLAS`] alongside the occluder (16).
 //! The raster hybrid always traces terrain per fragment. Other traced modes opt in with
-//! `FineSun::Hardware` and also support counted and per-cube figures. Each set builds on demand.
+//! `FineSun::Hardware` and also support counted and per-cube figures. The app warms its
+//! plant-march set alongside the mesh pipelines. Other sets build on demand.
 
 #[cfg(feature = "rtx")]
 use anyhow::Result;
@@ -13,7 +14,7 @@ use anyhow::Result;
 use super::super::super::{Gpu, shader::{self, Specialization}, voxel::VoxelRenderer};
 #[cfg(feature = "rtx")]
 use super::{
-    FIG_SAMPLES, Life, PLANT_TLAS, compute_pipeline, figure_source, layout, module_constants,
+    FIG_SAMPLES, PLANT_TLAS, cam_layout, compute_pipeline, figure_data_layout, figure_source, layout, module_constants,
     figure_targets, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
 };
 #[cfg(feature = "rtx")]
@@ -70,6 +71,7 @@ impl ReceiverMode {
 }
 
 #[cfg(feature = "rtx")]
+#[derive(Clone)]
 pub(super) struct FigureVariants {
     pub(super) counted: wgpu::RenderPipeline,
     pub(super) cubes_compute: wgpu::ComputePipeline,
@@ -78,7 +80,8 @@ pub(super) struct FigureVariants {
 
 /// Compiled hardware-ray sun pipelines for the figure, fine and live layers.
 #[cfg(feature = "rtx")]
-pub(in crate::wgpu_backend::render_core) struct FineHwSun {
+#[derive(Clone)]
+pub(crate) struct FineHwSun {
     pub(super) figures: wgpu::RenderPipeline,
     pub(super) variants: Option<FigureVariants>,
     pub(super) fine: wgpu::RenderPipeline,
@@ -90,7 +93,7 @@ pub(in crate::wgpu_backend::render_core) struct FineHwSun {
     world_layout: wgpu::BindGroupLayout,
 }
 
-/// Per-frame hardware-ray sun inputs for [`Life::record`].
+/// Per-frame hardware-ray sun inputs for [`super::Life::record`].
 #[cfg(feature = "rtx")]
 pub(in crate::wgpu_backend::render_core) struct FineHw<'a> {
     pub(in crate::wgpu_backend::render_core) pipes: &'a FineHwSun,
@@ -111,21 +114,39 @@ impl FineHwSun {
             && self.wrap_z == p.wrap_z
     }
 
-    pub(in crate::wgpu_backend::render_core) fn compile_receivers(
+    /// No world buffers or acceleration structures enter a pipeline. A matching
+    /// mesh key suffices, even before a renderer or life pass exists.
+    pub(crate) fn compile_plant_march(
         gpu: &Gpu,
-        r: &VoxelRenderer,
-        life: &Life,
-        mode: ReceiverMode,
+        world_layout: &wgpu::BindGroupLayout,
+        spec: [bool; shader::SPEC_IDS],
+        wrap_z: bool,
     ) -> Result<Self> {
-        crate::pipeline_cache::ray_query_turn(|| Self::build_receivers_now(gpu, r, life, mode))
+        let mode = ReceiverMode { hybrid: false, mr_sun: mr_sun_for(spec, SunPath::HardwarePlantMarch) };
+        Self::compile_receivers(gpu, world_layout, spec, wrap_z, mode)
     }
 
-    fn build_receivers_now(gpu: &Gpu, r: &VoxelRenderer, life: &Life, mode: ReceiverMode) -> Result<Self> {
+    pub(in crate::wgpu_backend::render_core) fn compile_receivers(
+        gpu: &Gpu,
+        world_layout: &wgpu::BindGroupLayout,
+        spec: [bool; shader::SPEC_IDS],
+        wrap_z: bool,
+        mode: ReceiverMode,
+    ) -> Result<Self> {
+        crate::pipeline_cache::ray_query_turn(|| Self::build_receivers_now(gpu, world_layout, spec, wrap_z, mode))
+    }
+
+    fn build_receivers_now(
+        gpu: &Gpu,
+        world_layout: &wgpu::BindGroupLayout,
+        spec_bits: [bool; shader::SPEC_IDS],
+        wrap_z: bool,
+        mode: ReceiverMode,
+    ) -> Result<Self> {
         use wgpu::TextureSampleType as T;
         gpu.validated("core fine hardware sun", || {
-            let p = r.params();
-            let spec_bits = CorePipelines::spec_of(&p);
-            let wrap_z = p.wrap_z;
+            let cam = cam_layout(gpu);
+            let data = figure_data_layout(gpu);
             let images = layout(
                 gpu,
                 "core fine hardware sun images",
@@ -158,7 +179,7 @@ impl FineHwSun {
                 render_pipeline(
                     gpu,
                     label,
-                    &[Some(r.world_layout()), Some(&life.data_layout), Some(&life.cam_layout), Some(&images)],
+                    &[Some(world_layout), Some(&data), Some(&cam), Some(&images)],
                     32,
                     (&fig_mod, "rcFigVert", &fig_cs_ref),
                     (&fig_mod, fs, &fig_cs_ref),
@@ -199,7 +220,7 @@ impl FineHwSun {
                 let cubes_compute = compute_pipeline(
                     gpu,
                     "core animal sun per cube (hardware sun)",
-                    &[Some(r.world_layout()), Some(&life.data_layout), Some(&life.cam_layout), Some(&cubes_compute_layout)],
+                    &[Some(world_layout), Some(&data), Some(&cam), Some(&cubes_compute_layout)],
                     &fig_mod,
                     "rcFigCubeSun",
                     &fig_cs_ref,
@@ -218,7 +239,7 @@ impl FineHwSun {
             let fine = render_pipeline(
                 gpu,
                 "core fine layer (hardware sun)",
-                &[Some(r.world_layout()), Some(&fine_data), Some(&life.cam_layout), Some(&images)],
+                &[Some(world_layout), Some(&fine_data), Some(&cam), Some(&images)],
                 32,
                 (&fine_mod, "rcFineVert", &fine_cs_ref),
                 (&fine_mod, "rcFineFrag", &fine_cs_ref),
@@ -238,7 +259,7 @@ impl FineHwSun {
             let live = render_pipeline(
                 gpu,
                 "core live layer (hardware sun)",
-                &[Some(r.world_layout()), Some(&live_data), Some(&life.cam_layout), Some(&images)],
+                &[Some(world_layout), Some(&live_data), Some(&cam), Some(&images)],
                 32,
                 (&live_mod, "rcLiveVert", &live_cs_ref),
                 (&live_mod, "rcLiveFrag", &live_cs_ref),
@@ -256,7 +277,7 @@ impl FineHwSun {
                 mode,
                 spec_bits,
                 wrap_z,
-                world_layout: r.world_layout().clone(),
+                world_layout: world_layout.clone(),
             })
         })
     }
