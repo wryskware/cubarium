@@ -3206,6 +3206,7 @@ impl Shared {
                     "fine_plant_rows_made":c.fine.map(|f| f.plant_rows_made),"fine_plant_rows_sent":c.fine.map(|f| f.plant_rows_sent),
                     "fine_plant_writes":c.fine.map(|f| f.plant_writes),
                     "fine_walk_us":c.fine.map(|f| f.walk_us),"fine_draws_us":c.fine.map(|f| f.draws_us),
+                    "fine_helper_us":c.fine.map(|f| f.fine_helper_us),
                     "fine_plant_faces":fine.map(|f| f.plant_faces),"fine_plant_entries":fine.map(|f| f.plant_entries),
                     "fine_plant_growth":c.fine.map(|f| f.plant_growth),"fine_plant_glow":c.fine.map(|f| f.plant_glow),
                     "fine_plant_handover":c.fine.map(|f| f.plant_handover),

@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
@@ -228,8 +229,8 @@ pub struct FineLive {
     pub unit_m: f32,
 }
 
-/// **LIVE-WARM-2: the fine pass's CPU wall of its last frame**, ms (`Instant` timers on the
-/// calling thread).
+/// **LIVE-WARM-2: the fine pass's CPU wall of its last frame**, measured with `Instant` on
+/// the calling thread and its helpers.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FineCpu {
     /// The whole prepare: picks, culls, uploads, LIVE's jobs and its finish.
@@ -248,7 +249,17 @@ pub struct FineCpu {
     pub walk_us: [u32; 3],
     /// Parts of draws and entries in µs. Resident patch refresh, plant
     /// rows, other copy references, then facing tests and camera commands.
+    /// The copy references are prepared before the plant rows. Helper time
+    /// overlapping those rows counts only toward plant rows.
     pub draws_us: [u32; 4],
+    /// Overlapping wall times in µs, already included in walk_us and draws_us.
+    /// `[0..4]` Projection phase (includes setup and cover snapshot or walk),
+    /// exposed cover wait, cover start from ordered resolution's start, cover work.
+    /// `[4..8]` Camera A/B start from scope entry, A/B work, tree work
+    /// (both filling plant rows and recording commands), exposed wait.
+    /// Each wait runs from caller work ending to scope exit. Skipped scopes
+    /// leave their slots zero (the projection phase is always measured on a new frame).
+    pub fine_helper_us: [u32; 8],
     /// FINE-PREP: the frame was the last one again (nothing it is made from changed).
     pub reused: bool,
     /// FINE-MOVE: cover bricks' rows made again this frame (their place or model changed),
@@ -343,9 +354,28 @@ pub struct FinePick {
 }
 
 pub(super) const ENTRY_BYTES: u64 = (9 + GROWN_WORDS as u64) * 16;
-/// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
-/// chunks, each from its first vertex.
+/// Contiguous quads at the start of the shared index buffer. Longer runs draw in chunks.
 const QUAD_CHUNK: u32 = 1 << 16;
+/// Up to this many faces on either side of a gap can share an indirect record.
+const PAIR_RUN: u32 = 256;
+const PAIR_GAP: u32 = 256;
+
+/// After the contiguous prefix, skip one face, write a block of quads, skip two faces,
+/// write another block, and so on. Each block also serves as the left side of the next
+/// gap. The last PAIR_RUN quads of the prefix serve as the left side of gap one.
+fn quad_indices() -> Vec<u32> {
+    let quad = |f: u32| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k);
+    let mut indices = Vec::with_capacity(((QUAD_CHUNK + PAIR_RUN * PAIR_GAP) * 6) as usize);
+    indices.extend((0..QUAD_CHUNK).flat_map(quad));
+    let mut end = QUAD_CHUNK;
+    for gap in 1..=PAIR_GAP {
+        let start = end + gap;
+        end = start + PAIR_RUN;
+        indices.extend((start..end).flat_map(quad));
+    }
+    indices
+}
+
 /// The entries (instance x lap x level) one frame draws by default; past them the nearest are
 /// kept and the farthest left out ([`Cands::order`]).
 pub(super) const DEFAULT_MAX_ENTRIES: usize = 65536;
@@ -872,10 +902,9 @@ enum Step {
 type Args = [u32; 5];
 
 /// PIC-FINE: the steps of `draws` that `keep` takes, in their order, their indirect records
-/// pushed onto `args`. An unskinned draw's faces start at its base vertex (four a face, the
-/// shader's face from the vertex index) instead of its immediates' first face, and its entries
-/// at its first instance, so consecutive ones share one multi-draw; each is cut into chunks of
-/// [`QUAD_CHUNK`] faces as a direct draw is.
+/// pushed onto `args`. For unskinned draws, indices plus base vertex locate the faces (four
+/// vertices per face), and first instance locates the entries. Consecutive draws can then share
+/// one multi-draw. Long runs draw in chunks of [`QUAD_CHUNK`] faces as a direct draw does.
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
         plan_draw(d, i as u32, args, steps);
@@ -889,8 +918,23 @@ fn plan_draw(d: &Draw, i: u32, args: &mut Vec<Args>, steps: &mut Vec<Step>) -> b
         return false;
     }
     let start = args.len() as u32;
-    // FINE-DIRS: a record a chunk of each run of the directions it shows.
-    for run in d.runs() {
+    let mut runs = d.runs().peekable();
+    while let Some(run) = runs.next() {
+        // Pair only a single instance. Across several, combining runs would draw
+        // the second run of instance one before the first run of instance two.
+        let len = run.end - run.start;
+        if d.count == 1 && len <= PAIR_RUN
+            && let Some(next) = runs.next_if(|r| r.start - run.end <= PAIR_GAP && r.end - r.start <= PAIR_RUN)
+        {
+            // Start len quads before the matching jump in quad_indices. Only the
+            // vertex numbers include the skipped faces of the preceding gaps.
+            let gap = next.start - run.end;
+            let first = QUAD_CHUNK + (gap - 1) * PAIR_RUN - len;
+            let face = first + gap * (gap - 1) / 2;
+            let base = 4 * ((d.first_face + run.start) as i32 - face as i32);
+            args.push([(len + (next.end - next.start)) * 6, 1, first * 6, base as u32, d.first]);
+            continue;
+        }
         let mut at = run.start;
         while at < run.end {
             let n = (run.end - at).min(QUAD_CHUNK);
@@ -966,23 +1010,30 @@ impl CameraPlan {
     fn camera(mut self, order: &[(u64, u32)], plants: usize, models: &[ModelGpu],
         directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
         scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
-        selected: impl FnMut(&Draw), visible: impl FnMut(&Draw)) -> Self {
-        let (prefix, rest) = order.split_at(plants);
-        let trees = camera_draws(prefix, models, PLANT_ENTRIES).inspect(selected);
-        let others = camera_draws(rest, models, 0)
+        trees: impl FnOnce(&mut Self, &mut Vec<Args>)) -> (Self, [u32; 4]) {
+        let others = camera_draws(&order[plants..], models, 0)
             .map(|d| Draw { first: d.first + plants as u32, ..d });
         let dirs = directions.as_ref();
         let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
-            self.record(trees, dirs, args, visible);
+            trees(&mut self, args);
             self.record(others, dirs, args, |_| {});
-            return self.finish(args);
+            return (self.finish(args), [0; 4]);
         };
         let mut tail = Self::new(true, false);
         scratch.clear();
-        pool.in_place_scope(|scope| {
-            scope.spawn(|_| tail.record(others, dirs, scratch, |_| {}));
-            self.record(trees, dirs, args, visible);
+        let launch = Instant::now();
+        let mut ab = [launch; 2];
+        let (tree_start, tree_end) = pool.in_place_scope(|scope| {
+            scope.spawn(|_| {
+                let start = Instant::now();
+                tail.record(others, dirs, scratch, |_| {});
+                ab = [start, Instant::now()];
+            });
+            let start = Instant::now();
+            trees(&mut self, args);
+            (start, Instant::now())
         });
+        let wait = tree_end.elapsed();
         let tail = tail.finish(scratch);
         let [mut a, mut b, _] = tail.steps.expect("indirect layers");
         for step in a.iter_mut().chain(&mut b) {
@@ -1000,7 +1051,8 @@ impl CameraPlan {
         self.draws += tail.draws;
         self.faces += tail.faces;
         self.whole += tail.whole;
-        self
+        let times = [ab[0] - launch, ab[1] - ab[0], tree_end - tree_start, wait];
+        (self, times.map(|d| d.as_micros() as u32))
     }
 
     fn finish(mut self, args: &mut Vec<Args>) -> Self {
@@ -2874,7 +2926,7 @@ impl FinePass {
         let arena_bytes = arena.size() - u64::from(entry_slots()) * 8;
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
-        let quad_indices: Vec<u32> = (0..QUAD_CHUNK).flat_map(|f| [0, 1, 2, 0, 2, 3].map(|k| 4 * f + k)).collect();
+        let quad_indices = quad_indices();
         let quads = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine quads"),
             size: (quad_indices.len() * 4) as u64,
@@ -3289,7 +3341,7 @@ impl FinePass {
     /// The device bytes of the pass's models, full entries, resident patches,
     /// camera copies, bone rows, quad indices and source draw records.
     pub(super) fn buffer_bytes(&self) -> u64 {
-        self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
+        self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + self.quads.size()
             + self.cover_data.buffer.size() + self.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
@@ -4108,9 +4160,14 @@ impl FinePass {
                 }
             }
         };
+        let mut cover_times = [projected_at; 2];
         let (resolved_at, cover_at) = if let Some(pool) = overlap {
             let end = pool.in_place_scope(|scope| {
-                scope.spawn(|_| walk.parallel(cover_order, &mut chunks, |i| flags[i - grid.first]));
+                scope.spawn(|_| {
+                    let start = Instant::now();
+                    walk.parallel(cover_order, &mut chunks, |i| flags[i - grid.first]);
+                    cover_times = [start, Instant::now()];
+                });
                 resolve(0..start, &[]);
                 std::time::Instant::now()
             });
@@ -4125,7 +4182,12 @@ impl FinePass {
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
         let walked_at = stage(&mut cpu, 1);
-        let helper_time = (projected_at - walk_at) + (cover_at - resolved_at);
+        let projection = projected_at - walk_at;
+        let wait = cover_at - resolved_at;
+        let [start, end] = cover_times;
+        cpu.fine_helper_us[..4].copy_from_slice(&[projection, wait, start - projected_at, end - start]
+            .map(|d| d.as_micros() as u32));
+        let helper_time = projection + wait;
         cpu.walk_us = [helper_time, resolved_at - projected_at, walked_at - cover_at]
             .map(|d| d.as_micros() as u32);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
@@ -4136,34 +4198,29 @@ impl FinePass {
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
-        let (patches_at, plants_at, plants) = {
-            // Admission and draw order stay logical. A plant sample names the
-            // physical row, always inside the same 14-bit prefix.
-            let look = CoverLook {
-                instances: &self.scene.instances,
-                models: &self.scene.models,
-                gpu_models: &self.models,
-                laps: &laps,
-                period: (wf, d as f32),
-                wrap_z: p.wrap_z,
-                focal,
-                debug: self.debug_levels,
-                cover_far_px: self.cover_far_px,
-                timing,
-            };
-            if super::figure_why::FigureWhy::get() != super::figure_why::FigureWhy::StillUploads {
-                stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
-            }
-            self.cover_data.begin(&look);
-            let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
-            let patches_at = std::time::Instant::now();
-            self.cover_data.plants(&order[..plants], &keyed, &look, entries, &mut cpu);
-            let plants_at = std::time::Instant::now();
-            for &(_, c) in &order[plants..] {
-                self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
-            }
-            (patches_at, plants_at, plants)
+        // Admission and draw order stay logical. A plant sample names the
+        // physical row, always inside the same 14-bit prefix.
+        let look = CoverLook {
+            instances: &self.scene.instances,
+            models: &self.scene.models,
+            gpu_models: &self.models,
+            laps: &laps,
+            period: (wf, d as f32),
+            wrap_z: p.wrap_z,
+            focal,
+            debug: self.debug_levels,
+            cover_far_px: self.cover_far_px,
+            timing,
         };
+        if super::figure_why::FigureWhy::get() != super::figure_why::FigureWhy::StillUploads {
+            stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
+        }
+        let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+        self.cover_data.begin(&look, entries, plants);
+        let patches_at = Instant::now();
+        for &(_, c) in &order[plants..] {
+            self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
+        }
         let copies_at = std::time::Instant::now();
         let cover_count = order.len() - entries.len();
         // Count and mark the selected plants before splitting runs by facing.
@@ -4191,9 +4248,26 @@ impl FinePass {
         let helper = self.helpers.as_deref().filter(|p| {
             plants.min(order.len() - plants) >= 4096 && p.current_num_threads() > 1
         });
-        let dirs = self.dirs_cull.then(|| self.cover_data.directions(camera_toward, entries, sway_bound));
-        let plan = CameraPlan::new(self.indexed && self.indirect, probe)
-            .camera(&order, plants, &self.models, dirs, args, &mut self.layer_args, helper, selected, visible);
+        // Lend only the completed suffix to the helper while the caller
+        // fills and records the trees. Neither list grows until the sun pass.
+        let mut rows = std::mem::take(&mut entries.rows);
+        let (plant_rows, other_rows) = rows.split_at_mut(plants);
+        let (plant_refs, other_dirs) = self.cover_data.split(plants, camera_toward, other_rows);
+        let mut plant_time = std::time::Duration::ZERO;
+        let trees = |plan: &mut CameraPlan, args: &mut Vec<Args>| {
+            let start = Instant::now();
+            entries.plants(&order[..plants], &keyed, &look, plant_rows, plant_refs, &mut cpu);
+            plant_time = start.elapsed();
+            let dirs = self.dirs_cull.then(|| |i: usize, dims| {
+                entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
+            });
+            let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES).inspect(selected);
+            plan.record(groups, dirs.as_ref(), args, visible);
+        };
+        let (plan, camera_us) = CameraPlan::new(self.indexed && self.indirect, probe)
+            .camera(&order, plants, &self.models, self.dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
+        entries.rows = rows;
+        cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
         stats.faces = plan.faces;
         stats.faces_whole = plan.whole;
@@ -4206,7 +4280,8 @@ impl FinePass {
         self.cands = keyed;
         self.plant_copies = plant_copies;
         let draws_at = stage(&mut cpu, 3);
-        cpu.draws_us = [patches_at - rows_at, plants_at - patches_at, copies_at - plants_at, draws_at - copies_at]
+        let commands = (draws_at - copies_at).saturating_sub(plant_time);
+        cpu.draws_us = [patches_at - rows_at, plant_time, copies_at - patches_at, commands]
             .map(|d| d.as_micros() as u32);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
@@ -5554,9 +5629,12 @@ mod tests {
         let mut scratch = vec![[99; 5]];
         for helper in [None, Some(&pool)] {
             let (mut args, mut selected, mut visible) = (Vec::new(), Vec::new(), Vec::new());
-            let plan = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
-                &mut scratch, helper, |d| selected.push((d.first, d.count)),
-                |d| visible.push((d.first, d.count, d.faces)));
+            let (plan, _) = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
+                &mut scratch, helper, |plan, args| {
+                    let trees = camera_draws(&order[..5], &models, PLANT_ENTRIES)
+                        .inspect(|d| selected.push((d.first, d.count)));
+                    plan.record(trees, Some(&dirs), args, |d| visible.push((d.first, d.count, d.faces)));
+                });
             assert_eq!(selected, [(1, 3), (4, 1)]);
             assert_eq!(visible, [(1, 2, 1), (4, 1, 6)]);
             assert_eq!(plan.layers, [true; 3]);
@@ -5648,6 +5726,53 @@ mod tests {
         }
     }
 
+    /// Compare the ordered (instance, vertex) inputs of the GPU commands with direct draws.
+    fn assert_same_vertices(draws: &[Draw], args: &[Args], indices: &[u32]) {
+        let mut direct = Vec::new();
+        for d in draws {
+            for run in d.runs() {
+                for chunk in (run.start..run.end).step_by(QUAD_CHUNK as usize) {
+                    for entry in d.first..d.first + d.count {
+                        for face in chunk..run.end.min(chunk + QUAD_CHUNK) {
+                            direct.extend([0, 1, 2, 0, 2, 3].map(|k| (entry, 4 * (d.first_face + face) + k)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut indirect = Vec::new();
+        for &[n, count, index, base, first] in args {
+            assert!(n > 0 && count > 0);
+            for entry in first..first + count {
+                for &i in &indices[index as usize..(index + n) as usize] {
+                    indirect.push((entry, i.checked_add_signed(base as i32).unwrap()));
+                }
+            }
+        }
+        assert_eq!(indirect, direct);
+    }
+
+    #[test]
+    fn two_short_face_runs_share_a_record_only_for_one_instance() {
+        let indices = quad_indices();
+        let dirs = (1 << fine::DIR_ORDER[1]) | (1 << fine::DIR_ORDER[3]);
+        for (left, gap, right, count, records) in [
+            (2, 1, 3, 1, 1),
+            (PAIR_RUN, PAIR_GAP, PAIR_RUN, 1, 1),
+            (2, 1, 3, 2, 2),
+            (PAIR_RUN + 1, 1, 3, 1, 2),
+            (2, PAIR_GAP + 1, 3, 1, 2),
+            (2, 1, PAIR_RUN + 1, 1, 2),
+        ] {
+            let level = level_of([5, left, gap, right, 1, 0], 7, -1);
+            let draw = Draw { dirs, faces: left + right, ..Draw::of(&level, false, false, 8, count) };
+            let mut args = Vec::new();
+            assert!(plan_draw(&draw, 0, &mut args, &mut Vec::new()));
+            assert_eq!(args.len(), records);
+            assert_same_vertices(&[draw], &args, &indices);
+        }
+    }
+
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
     /// part naming its own entries' directions, every entry drawn once; parts of two draws
     /// never join; the records a multi-draw takes are exactly each part's runs of faces, and a
@@ -5674,16 +5799,8 @@ mod tests {
         let mut args = Vec::new();
         let mut steps = Vec::new();
         plan_steps(&cut, |_| true, &mut args, &mut steps);
-        let mut at = 0;
-        for d in &cut {
-            for run in d.runs() {
-                let a = args[at];
-                assert_eq!(a, [(run.end - run.start) * 6, d.count, 0, 4 * (level.first + run.start), d.first], "a record a run");
-                at += 1;
-            }
-        }
-        assert_eq!(at, args.len(), "no other records");
-        assert_eq!(steps, [Step::Multi { first: 0, count: at as u32 }]);
+        assert_same_vertices(&cut, &args, &quad_indices());
+        assert_eq!(steps, [Step::Multi { first: 0, count: args.len() as u32 }]);
         let skinned = [Draw { dirs: 0b1000, ..Draw::of(&level_of([1; 6], 0, 0), false, false, 0, 1) }];
         let mut steps = Vec::new();
         plan_steps(&skinned, |_| true, &mut Vec::new(), &mut steps);
@@ -5765,5 +5882,80 @@ mod tests {
         assert!(c4_off.iter().any(|c| c.level == 2) && c4_off.iter().all(|c| c.level != 3), "off uses 0.5, never 1.0");
         assert!(c4_on.iter().any(|c| c.level == 3), "on uses 1.0 level for the far brick");
         assert!(c4_on.iter().all(|c| c.level != 2), "on drops 0.5 level for the far brick");
+    }
+}
+
+#[cfg(test)]
+mod paired_quads {
+    use super::{Args, Draw, QUAD_CHUNK, Step, fine, plan_draw, quad_indices};
+
+    // Seen from -x, +y, +z. In model order the first two faces and the three
+    // starting at 'second' are visible. The intervening -z and +x faces are hidden.
+    fn plant(first_face: u32, second: u32, count: u32) -> Draw {
+        let dir = |i: usize| 1u8 << fine::DIR_ORDER[i];
+        Draw {
+            b: false, plant: true, first_face, faces: 5, skin: -1, first: 7, count,
+            spans: [0, 1, 2, 3, second, second + 3, second + 4], dims: [32; 3],
+            dirs: dir(0) | dir(1) | dir(4),
+        }
+    }
+
+    fn check_draw(indices: &[u32], offset: u32, second: u32, count: u32, records: u32) {
+        let d = plant(offset, second, count);
+        let mut args: Vec<Args> = Vec::new();
+        let mut steps = Vec::new();
+        assert!(plan_draw(&d, 9, &mut args, &mut steps));
+        assert_eq!(steps, [Step::Multi { first: 0, count: records }]);
+        assert_eq!(args.len(), records as usize);
+
+        // Interpret the indexed commands as the device would, including negative baseVertex.
+        let mut actual = Vec::new();
+        for [n, instances, start, base, first] in args {
+            let slice = &indices[start as usize..(start + n) as usize];
+            for instance in first..first + instances {
+                for &index in slice {
+                    actual.push((instance, i64::from(index) + i64::from(base as i32)));
+                }
+            }
+        }
+
+        // Originally each run drew all instances before the next run started.
+        let mut expected = Vec::new();
+        for run in [0..2, second..second + 3] {
+            for instance in 7..7 + count {
+                for face in run.clone() {
+                    let v = 4 * i64::from(offset + face);
+                    for corner in [0, 1, 2, 0, 2, 3] {
+                        expected.push((instance, v + corner));
+                    }
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{d:?}");
+    }
+
+    #[test]
+    fn a_single_plant_draws_both_runs_in_one_record_at_any_arena_offset() {
+        let indices = quad_indices();
+        for first in [0, 13, 400_000] {
+            check_draw(&indices, first, 4, 1, 1);
+        }
+    }
+
+    #[test]
+    fn multiple_instances_and_wide_gaps_keep_separate_runs_in_order() {
+        let indices = quad_indices();
+        check_draw(&indices, 13, 4, 3, 2);
+        check_draw(&indices, 0, QUAD_CHUNK + 3, 1, 2);
+    }
+
+    #[test]
+    fn a_skinned_pair_stays_direct() {
+        let d = Draw { plant: false, skin: 0, ..plant(0, 4, 1) };
+        let mut args = Vec::new();
+        let mut steps = Vec::new();
+        assert!(!plan_draw(&d, 9, &mut args, &mut steps));
+        assert_eq!(steps, [Step::Direct(9)]);
+        assert!(args.is_empty());
     }
 }
