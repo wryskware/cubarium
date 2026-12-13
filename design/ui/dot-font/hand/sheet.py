@@ -54,7 +54,7 @@ def show(glyphs, text):
     for i in range(ROWS):
         print("".join("#" if (x, i) in cells else "." for x in range(w)))
 
-SAMPLES = [" CUBARIUM ", "COLONY 0123456789", "SAVE  LOAD  SETTINGS  QUIT", "The quick brown fox jumps", "over the lazy dog. 12:45", "+-=/*<>()[]{}!?&@#$%^~_|\\", "O0 I1l| S5 B8 Z2 G6 rn m"]
+SAMPLES = [" CUBARIUM ", " Cubarium ", "Lanternjaw  Littershredder", "COLONY 0123456789", "SAVE  LOAD  SETTINGS  QUIT", "The quick brown fox jumps", "over the lazy dog. 12:45", "+-=/*<>()[]{}!?&@#$%^~_|\\", "O0 I1l| S5 B8 Z2 G6 rn m"]
 
 def sheet(glyphs):
     from PIL import Image, ImageDraw, ImageFont
@@ -78,10 +78,10 @@ def sheet(glyphs):
         return im
     big = [line(s, 8, 6, 6) for s in SAMPLES]
     # the chrome size in the game: 2 px between dots, a lit dot about 1.5 x 1.7 px, drawn here 8x and shrunk
-    small = [line(s.upper(), 16, 12, 14, field=False).resize((len(s) * COLS * 2, ROWS * 2), Image.BOX) for s in SAMPLES[:3] + SAMPLES[5:6]]
+    small = [line(s.upper(), 16, 12, 14, field=False).resize((len(s) * COLS * 2, ROWS * 2), Image.BOX) for s in (SAMPLES[0], SAMPLES[3], SAMPLES[4], SAMPLES[7])]
     P, PER = 12, 16
     TW, TH = COLS * P + 20, ROWS * P + 34
-    chars = [c for c in WANT if c != 0x20]
+    chars = [c for c in sorted(glyphs) if c != 0x20]
     rows = (len(chars) + PER - 1) // PER
     W = max(PER * TW + 56, max(b.width for b in big) + 56)
     H = 70 + sum(b.height + 10 for b in big) + 50 + sum(s.height * 2 + 8 for s in small) + 60 + rows * TH + 30

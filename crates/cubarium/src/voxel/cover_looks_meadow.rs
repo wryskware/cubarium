@@ -31,8 +31,16 @@ impl Meadow {
         self.field.field(x, z)
     }
 
-    fn paint(&self, f: &FaceIn) -> (f32, u32) {
-        let field = self.field(f.site.x as f32 + 0.5, f.site.z as f32 + 0.5);
+    /// COVER-CHURN: **what a face's drawing reads of its place alone**: the patch field at
+    /// the face's middle, the fine octave there and the habit octave. Made once for a face
+    /// that stays; the `_with` drawings draw from it what the plain ones draw.
+    pub fn noise(&self, site: cubarium_voxel_flora::Site) -> [f32; 3] {
+        let p = [site.x as f32 + 0.5, site.z as f32 + 0.5];
+        [self.field(p[0], p[1]), self.octave(p, self.field.scales[2], 2), self.octave(p, 5.5, 1)]
+    }
+
+    fn paint(&self, f: &FaceIn, noise: &[f32; 3]) -> (f32, u32) {
+        let field = noise[0];
         let rgb = if f.cured {
             step(f.colours.straw, -0.54 + 0.60 * field)
         } else {
@@ -40,7 +48,7 @@ impl Meadow {
         };
         let rgb = if self.layered && !f.cured {
             // The fine patches pull toward the species' greener heart or bluer wood.
-            let fine = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], self.field.scales[2], 2) - 0.5;
+            let fine = noise[1] - 0.5;
             let amplitude = self.field.weights[2] / self.field.weights.iter().sum::<f32>().max(1e-6);
             blend(rgb, if fine > 0.0 { f.colours.heart } else { f.colours.wood },
                 (fine.abs() * amplitude * 2.2).min(0.4))
@@ -58,14 +66,19 @@ impl Meadow {
     /// in the denser patches at far, or a one-voxel block at very far range (`scale == 1`).
     /// All grow from the same root as the sickles.
     pub fn clump(&self, f: &FaceIn, scale: i32, out: &mut Vec<Cell>) {
+        self.clump_with(f, scale, &self.noise(f.site), out);
+    }
+
+    /// [`Meadow::clump`] from the face's [`Meadow::noise`].
+    pub fn clump_with(&self, f: &FaceIn, scale: i32, noise: &[f32; 3], out: &mut Vec<Cell>) {
         debug_assert!(matches!(scale, 1 | 2 | 4));
         if f.cover <= 0.0 || f.size <= 0.0 { return; }
         let seed = face_hash(f.site, 709);
         let rank = unit(mix(seed ^ 0x652c));
         let stock = Self::stock(f);
         let density = f.cover * stock;
-        let (field, paint) = self.paint(f);
-        let habit = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], 5.5, 1);
+        let (field, paint) = self.paint(f, noise);
+        let habit = noise[2];
         let root = [2 + (seed % 4) as i32, 2 + ((seed >> 8) % 4) as i32];
         let tip = if f.cured { f.colours.straw } else { f.colours.heart };
         let height = stock * f.cover.sqrt() * (0.65 + 0.36 * habit + 0.15 * unit(mix(seed)));
@@ -100,8 +113,13 @@ impl Meadow {
 
     /// sRGB in the low bytes and the terrain mix in the high byte. Zero leaves the support alone.
     pub fn ground(&self, f: &FaceIn) -> u32 {
+        self.ground_with(f, &self.noise(f.site))
+    }
+
+    /// [`Meadow::ground`] from the face's [`Meadow::noise`].
+    pub fn ground_with(&self, f: &FaceIn, noise: &[f32; 3]) -> u32 {
         if f.cover <= 0.0 || f.size <= 0.0 { return 0; }
-        let (field, rgb) = self.paint(f);
+        let (field, rgb) = self.paint(f, noise);
         let stock = Self::stock(f);
         let amount = f.cover.clamp(0.0, 1.0) * stock * (0.55 + 0.43 * field);
         let alpha = (amount * 255.0).round() as u32;
@@ -116,8 +134,16 @@ impl CoverLook for Meadow {
     fn meadow(&self) -> Option<&Meadow> { Some(self) }
 
     fn cells(&self, f: &FaceIn, _: &Neighbours, level: Level, _: &Env<'_>, out: &mut Vec<Cell>) {
-        if level == Level::Mid || f.cover <= 0.0 || f.size <= 0.0 { return; }
-        let (field, paint) = self.paint(f);
+        if level == Level::Mid { return; }
+        self.cells_with(f, &self.noise(f.site), out);
+    }
+}
+
+impl Meadow {
+    /// [`CoverLook::cells`] at [`Level::Near`] from the face's [`Meadow::noise`].
+    pub fn cells_with(&self, f: &FaceIn, noise: &[f32; 3], out: &mut Vec<Cell>) {
+        if f.cover <= 0.0 || f.size <= 0.0 { return; }
+        let (field, paint) = self.paint(f, noise);
         let stock = Self::stock(f);
         let density = f.cover * stock.sqrt();
         let seed = face_hash(f.site, 709);
@@ -130,7 +156,7 @@ impl CoverLook for Meadow {
             blend(paint, if f.cured { f.colours.straw } else { f.colours.crown }, 0.35),
             blend(paint, tip, 0.26 + 0.16 * field),
         ];
-        let habit = self.octave([f.site.x as f32 + 0.5, f.site.z as f32 + 0.5], 5.5, 1);
+        let habit = noise[2];
         // Neighbouring roots in one crown retreat together. Some grazed faces open
         // completely while a few retain a clutch of short leaves.
         let clump_rank = unit(mix(seed ^ 0x652c));
