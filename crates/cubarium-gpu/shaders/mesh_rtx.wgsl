@@ -73,64 +73,59 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
     cur.c = cell;
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
-    var known2 = vec3(-1);
+    var known = vec3(-1);
+    var cached = vec4(0u);
     var through = 1.0;
-    var i = 0;
-    while (i < MAX_STEPS) {
+    for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
         if (c.y < 0) { through = 0.0; break; }
+        // Wrap before indexing both the brick and its mask, including at a
+        // partial last brick. The cached brick also identifies a nonempty L2.
         let wrapped = vec3(wrapX(c.x), c.y, wrapZ(c.z));
         let b1 = wrapped >> vec3(2u);
-        let b2 = b1 >> vec3(2u);
-        if (any(b2 != known2)) {
-            if ((rcPlantBits(c, true) & BIT_SUN) == 0u) {
+        if (any(b1 != known)) {
+            if (any((b1 >> vec3(2u)) != (known >> vec3(2u))) && (rcPlantBits(c, true) & BIT_SUN) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 16);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
-                i++;
                 continue;
             }
-            known2 = b2;
+            cached = textureLoad(brick1, b1, 0);
+            known = b1;
         }
-        let brick = textureLoad(brick1, b1, 0);
-        if ((brick.r & BIT_SUN) == 0u) {
+        if ((cached.r & BIT_SUN) == 0u) {
             cur = rcSkip(p, L, rcp, st, c, 4);
             tMax = rcBounds(p, L, rcp, st, cur.c);
-            i++;
             continue;
         }
 
-        // Walk this brick entirely in local coordinates. Bounds include partial
-        // bricks at the seams and the cut. Preserve the original DDA even in a
-        // brick whose crowns all let light through (ties step z, then y, then x).
-        let lo = b1 * 4;
-        let extent = vec3<u32>(min(vec3(4), vec3(W, TOP, D) - lo));
-        let origin = c - (wrapped - lo);
-        var local = wrapped - lo;
-        loop {
-            let k = u32(local.x + 4 * local.y + 16 * local.z);
-            let bit = 1u << (k & 31u);
-            if ((select(brick.g, brick.b, k >= 32u) & bit) != 0u) {
-                let hit = origin + local;
-                if ((brick.a & bit) == 0u) {
-                    through *= 1.0 - rcPlantSize(hit);
-                } else {
-                    let v = at(hit.x, hit.y, hit.z);
-                    if (mrStops(v, hit)) { through *= mrLets(v, hit); }
+        let local = wrapped & vec3(3);
+        let k = u32(local.x + 4 * local.y + 16 * local.z);
+        let bit = 1u << (k & 31u);
+        if ((select(cached.g, cached.b, k >= 32u) & bit) != 0u) {
+            // Alpha folds the two halves together. Even a plain trunk can
+            // land here if its paired cell is a cord, log or animal.
+            var plant = true;
+            if ((cached.a & bit) != 0u) {
+                let v = at(c.x, c.y, c.z);
+                plant = mrStops(v, c);
+                if (plant && (partOf(v) == LOG || partOf(v) == ANIMAL_INTERIM)) {
+                    through = 0.0;
+                    break;
                 }
+            }
+            if (plant) {
+                through *= 1.0 - rcPlantSize(c);
                 if (through <= 0.0) { through = 0.0; break; }
             }
-            let x = tMax.x < tMax.y && tMax.x < tMax.z;
-            let y = !x && tMax.y < tMax.z;
-            let advance = vec3(x, y, !(x || y));
-            cur.t = min(tMax.x, min(tMax.y, tMax.z));
-            local += select(vec3(0), st, advance);
-            tMax = select(tMax, tMax + tDelta, advance);
-            i++;
-            if (any(vec3<u32>(local) >= extent) || cur.t > tCap || i >= MAX_STEPS) { break; }
         }
-        if (through <= 0.0) { break; }
-        cur.c = origin + local;
+        // Take one axis even on ties, in z, y, x order.
+        let x = tMax.x < tMax.y && tMax.x < tMax.z;
+        let y = !x && tMax.y < tMax.z;
+        let advance = vec3(x, y, !(x || y));
+        cur.t = min(tMax.x, min(tMax.y, tMax.z));
+        cur.c += select(vec3(0), st, advance);
+        tMax = select(tMax, tMax + tDelta, advance);
     }
     return through;
 }
