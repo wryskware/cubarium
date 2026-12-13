@@ -533,9 +533,14 @@ impl Built {
     }
 }
 
-/// Each species' faces by column (support `y`, cover), for their neighbours.
+/// Each species' faces by column (support `y`, cover), for their neighbours. COVER-CHURN:
+/// held dense over the world's columns (each column's faces in the faces' order, as a map of
+/// lists held them); a face off the world's columns is never asked for and is left out.
 struct Columns {
-    by: [FxHashMap<(u32, u32), Vec<(u32, f32)>>; 3],
+    /// Per look: per column `x + width z` its first entry, and one past its last.
+    start: [Vec<u32>; 3],
+    /// Per look: the columns' faces, column after column.
+    entries: [Vec<(u32, f32)>; 3],
     width: u32,
     depth: u32,
     wrap_z: bool,
@@ -543,13 +548,46 @@ struct Columns {
 
 impl Columns {
     fn of(faces: &CoverFaces) -> Columns {
-        let mut by: [FxHashMap<(u32, u32), Vec<(u32, f32)>>; 3] = Default::default();
+        let n = faces.width as usize * faces.depth as usize;
+        let column = |f: &CoverFace| (f.face.site.x < faces.width && f.face.site.z < faces.depth)
+            .then(|| f.face.site.x as usize + faces.width as usize * f.face.site.z as usize);
+        let mut start: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0u32; n + 1]);
+        let mut used = [false; 3];
         for f in &faces.faces {
-            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) {
-                by[i].entry((f.face.site.x, f.face.site.z)).or_default().push((f.face.site.y, f.face.cover));
+            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) && let Some(c) = column(f) {
+                start[i][c + 1] += 1;
+                used[i] = true;
             }
         }
-        Columns { by, width: faces.width, depth: faces.depth, wrap_z: faces.wrap_z }
+        let mut entries: [Vec<(u32, f32)>; 3] = Default::default();
+        for i in 0..3 {
+            if !used[i] {
+                start[i] = Vec::new();
+                continue;
+            }
+            for c in 0..n {
+                start[i][c + 1] += start[i][c];
+            }
+            entries[i] = vec![(0, 0.0); start[i][n] as usize];
+        }
+        let mut next = start.clone();
+        for f in &faces.faces {
+            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) && let Some(c) = column(f) {
+                entries[i][next[i][c] as usize] = (f.face.site.y, f.face.cover);
+                next[i][c] += 1;
+            }
+        }
+        Columns { start, entries, width: faces.width, depth: faces.depth, wrap_z: faces.wrap_z }
+    }
+
+    /// The faces of `look` on column `(x, z)`, in the faces' order.
+    fn column(&self, look: usize, x: u32, z: u32) -> &[(u32, f32)] {
+        let start = &self.start[look];
+        if start.is_empty() {
+            return &[];
+        }
+        let c = x as usize + self.width as usize * z as usize;
+        &self.entries[look][start[c] as usize..start[c + 1] as usize]
     }
 
     /// The same species' cover and rise on the eight columns around `f` (the capture's
@@ -566,8 +604,7 @@ impl Columns {
                 if z < 0 || z >= self.depth as i32 {
                     continue;
                 }
-                if let Some(col) = self.by[look].get(&(x, z as u32))
-                    && let Some(&(y, c)) = col.iter().min_by_key(|(y, _)| y.abs_diff(f.site.y))
+                if let Some(&(y, c)) = self.column(look, x, z as u32).iter().min_by_key(|(y, _)| y.abs_diff(f.site.y))
                 {
                     n.cover[(dz + 1) as usize][(dx + 1) as usize] = c;
                     n.rise[(dz + 1) as usize][(dx + 1) as usize] = (y as i64 - f.site.y as i64).clamp(-127, 127) as i8;
@@ -845,7 +882,18 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     let colours = palette_colours(&palette);
     let spec = ModelSpec { name: name.into(), finest: 1.0 / s as f32, anchor: [0.0; 3], levels: 3,
         fill: Fill::Cover(occupancy), rigged: false };
-    let (mut model, half) = Model::build_with_last_grid(&spec, grid, colours.clone()).map_err(|e| anyhow!("{name}: {e}"))?;
+    // The contact face of a cube sitting directly on its support is buried (LOOK-MOSS): its
+    // finest level is made without them (COVER-CHURN: made and then dropped before).
+    let buried = |level: usize, min: [i32; 3], v: [u32; 3], face: u32| {
+        if level != 0 || face != 2 { return false; }
+        let y = min[1] + v[1] as i32;
+        if y % 8 != 0 || y < 8 { return false; }
+        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
+        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
+        solid.at(x, y / 8 - 1, z)
+    };
+    let (mut model, half) = Model::build_with_last_grid_where(&spec, grid, colours.clone(), |k, min, v, f| !buried(k, min, v, f))
+        .map_err(|e| anyhow!("{name}: {e}"))?;
     // Build the one-voxel level separately so `model.centre`, `model.radius`, and `model.top`
     // remain bit-for-bit identical to the three-level model when `cover_far_px = 0`.
     // Halve the volume occupancy threshold because moss sits flat on its support: doubling
@@ -867,19 +915,6 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
             face[1] = (face[1] & !(63 << 12)) | (bone << 12);
         }
     }
-    // The contact face of a cube sitting directly on its support is buried (LOOK-MOSS).
-    let fine = &mut model.levels[0];
-    let min = fine.origin.map(|v| (v * 8.).round() as i32);
-    fine.faces.retain(|face| {
-        let p = face[0];
-        if cubarium_gpu::fine::word_face(p) != 2 { return true; }
-        let v = cubarium_gpu::fine::word_voxel(p);
-        let y = min[1] + v[1] as i32;
-        if y % 8 != 0 || y < 8 { return true; }
-        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
-        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
-        !solid.at(x, y / 8 - 1, z)
-    });
     Ok(model)
 }
 
@@ -976,7 +1011,7 @@ fn paint(looks: &Looks, look: usize, faces: &[(CoverFace, Neighbours)], noise: O
             let l = looks.moss(look);
             return faces.iter().zip(noise).map(|((cf, _), n)| {
                 let f = &cf.face;
-                Painted::Quarters(GroundQuarters { site: [f.site.x, f.site.y, f.site.z], rgba: std::array::from_fn(|k| l.ground_with(f, k, n)) })
+                Painted::Quarters(GroundQuarters { site: [f.site.x, f.site.y, f.site.z], rgba: l.ground_with(f, n) })
             }).collect();
         }
         None => {}

@@ -300,7 +300,7 @@ impl Grid {
     /// [`Grid::faces`] of the voxels `drawn` names (by slot: [`Grid::mask`], [`Grid::ball`]).
     pub fn faces_of(&self, drawn: &[bool], by_bone: bool) -> Result<Vec<[u32; 2]>, String> {
         // COVER-CHURN: the same walk, without keeping each face's slot.
-        self.faces_walk::<false>(drawn, |i, j| by_bone && self.bone[i] != self.bone[j]).map(|(faces, _)| faces)
+        self.faces_walk::<false>(drawn, |i, j| by_bone && self.bone[i] != self.bone[j], |_, _| true).map(|(faces, _)| faces)
     }
 
     /// [`Grid::faces_of`], and for each face the slot of the voxel it belongs to.
@@ -311,11 +311,18 @@ impl Grid {
     /// [`Grid::faces_with_slots`] keeping the face between drawn neighbours `i` and `j` (by
     /// slot) where `keep(i, j)` says so.
     pub fn faces_keeping(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
-        self.faces_walk::<true>(drawn, keep)
+        self.faces_walk::<true>(drawn, keep, |_, _| true)
+    }
+
+    /// COVER-CHURN: [`Grid::faces_of`] without the faces `face(local voxel, face)` refuses
+    /// (made, then dropped, they come out the same).
+    pub fn faces_of_where(&self, drawn: &[bool], by_bone: bool, face: impl Fn([u32; 3], u32) -> bool) -> Result<Vec<[u32; 2]>, String> {
+        self.faces_walk::<false>(drawn, |i, j| by_bone && self.bone[i] != self.bone[j], face).map(|(faces, _)| faces)
     }
 
     /// [`Grid::faces_keeping`], keeping each face's slot when `SLOTS`.
-    fn faces_walk<const SLOTS: bool>(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool) -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
+    fn faces_walk<const SLOTS: bool>(&self, drawn: &[bool], keep: impl Fn(usize, usize) -> bool, face: impl Fn([u32; 3], u32) -> bool)
+        -> Result<(Vec<[u32; 2]>, Vec<u32>), String> {
         if self.dims.iter().any(|&d| d > MAX_DIM) {
             return Err(format!("a level box {:?} is past {MAX_DIM} voxels", self.dims));
         }
@@ -375,10 +382,15 @@ impl Grid {
                             if drawn[j as usize] && !keep(i, j as usize) {
                                 continue;
                             }
+                            if !face(local, f as u32) {
+                                continue;
+                            }
                             for (bit, &(offset, crosses)) in rim.iter().enumerate() {
                                 let set = walls & crosses == 0 && drawn[(j + offset) as usize];
                                 crease |= u32::from(set) << bit;
                             }
+                        } else if !face(local, f as u32) {
+                            continue;
                         }
                         out.push([pack_voxel(local, f as u32), material | crease << 18]);
                         if SLOTS {
@@ -781,6 +793,15 @@ impl Model {
     /// Build as in [`Self::build`], keeping the last grid's unthresholded coverage so a
     /// caller can continue the chain with a different fill without widening the bounds.
     pub fn build_with_last_grid(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>) -> Result<(Model, Grid), String> {
+        Self::build_with_last_grid_where(spec, finest, palette, |_, _, _, _| true)
+    }
+
+    /// COVER-CHURN: [`Self::build_with_last_grid`] without the faces `face(level, the level
+    /// box's first voxel, local voxel, face)` refuses: the model it makes is the full one with
+    /// those faces dropped from its levels (their order and every other face as they were),
+    /// made without working out the dropped faces' creases.
+    pub fn build_with_last_grid_where(spec: &ModelSpec, finest: Grid, palette: Vec<Colour>,
+        face: impl Fn(usize, [i32; 3], [u32; 3], u32) -> bool) -> Result<(Model, Grid), String> {
         let fill_ok = match spec.fill {
             Fill::Cover(t) => t > 0.0 && t <= 1.0,
             Fill::Ball => true,
@@ -803,7 +824,8 @@ impl Model {
                 Fill::Cover(t) => grid.mask(t),
                 Fill::Ball => grid.ball(&finest, k as u32),
             };
-            let faces = grid.faces_of(&drawn, spec.rigged).map_err(|e| format!("{} level {k}: {e}", spec.name))?;
+            let faces = grid.faces_of_where(&drawn, spec.rigged, |local, f| face(k, grid.min, local, f))
+                .map_err(|e| format!("{} level {k}: {e}", spec.name))?;
             for a in 0..3 {
                 lo[a] = lo[a].min(origin[a]);
                 hi[a] = hi[a].max(origin[a] + grid.dims[a] as f32 * size);
@@ -2001,5 +2023,159 @@ mod coarse_tests {
         // +Y sees one diagonal, +Z sees -U and -U+V. Negative faces look out.
         corner.sort_unstable();
         assert_eq!(corner, [(0, 0), (1, 0x82), (2, 0), (3, 0x80), (4, 0), (5, 0x41)]);
+    }
+}
+
+/// COVER-CHURN: the faster walks equal the plain ones they replace, on sparse random grids
+/// (thin sheets over uneven ground in a tall box, as the ground cover's bricks are).
+#[cfg(test)]
+mod churn_tests {
+    use super::*;
+
+    /// Cells of a rumpled sheet: columns over `n x n`, each 0..=3 high on a ground that
+    /// wanders up and down, from seed `seed`; colours and bones varied.
+    fn sheet(seed: u64, n: i32, at: [i32; 3]) -> Vec<([i32; 3], u16, u8)> {
+        let mut s = seed | 1;
+        let mut next = move || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+        let mut cells = Vec::new();
+        for z in 0..n {
+            for x in 0..n {
+                let r = next();
+                let ground = ((x / 3 + z / 5) % 7) * 3 + (r % 3) as i32;
+                for y in 0..(r >> 8) as i32 % 4 {
+                    cells.push(([at[0] + x, at[1] + ground + y, at[2] + z], (next() % 9) as u16, (next() % 5) as u8));
+                }
+            }
+        }
+        cells
+    }
+
+    /// The downsample as it was: every output voxel visited.
+    fn plain_downsample(g: &Grid) -> Grid {
+        if g.cover.is_empty() {
+            return g.clone();
+        }
+        let lo = g.min.map(|v| v.div_euclid(2));
+        let skip = g.min.map(|v| v.rem_euclid(2) as usize);
+        let size = g.dims.map(|d| d as usize);
+        let dims = [0, 1, 2].map(|a| (size[a] + skip[a]).div_ceil(2) as u32);
+        let children = |a: usize, parent: usize| {
+            let first = parent * 2;
+            first.saturating_sub(skip[a])..(first + 2 - skip[a]).min(size[a])
+        };
+        let n = dims.iter().map(|&d| d as usize).product();
+        let mut out = Grid { min: lo, dims, cover: vec![0.0; n], colour: vec![0; n], bone: vec![0; n] };
+        let mut colours = [(0, 0.0); 8];
+        let mut bones = [(0, 0.0); 8];
+        let mut j = 0;
+        for z in 0..dims[2] as usize {
+            for y in 0..dims[1] as usize {
+                let mut rows = [0; 4];
+                let mut row_count = 0;
+                for cz in children(2, z) {
+                    for cy in children(1, y) {
+                        rows[row_count] = size[0] * (cy + size[1] * cz);
+                        row_count += 1;
+                    }
+                }
+                for x in 0..dims[0] as usize {
+                    let xs = children(0, x);
+                    let mut count = 0;
+                    let mut sum = 0.0;
+                    for &row in &rows[..row_count] {
+                        for i in row + xs.start..row + xs.end {
+                            let w = g.cover[i];
+                            if w > 0.0 {
+                                sum += w;
+                                colours[count] = (g.colour[i], w);
+                                bones[count] = (g.bone[i], w);
+                                count += 1;
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        out.cover[j] = sum / 8.0;
+                        out.colour[j] = heaviest(&mut colours[..count]);
+                        out.bone[j] = heaviest(&mut bones[..count]);
+                    }
+                    j += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// The ball rule as it is for any level, at the finest.
+    fn plain_ball0(g: &Grid) -> Vec<bool> {
+        let mut out = vec![false; g.cover.len()];
+        for i in 0..g.cover.len() {
+            if g.cover[i] > 0.0 && let Some(j) = g.index(g.at(i)) {
+                out[j] = true;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_skipping_downsample_and_the_finest_ball_equal_the_plain_ones() {
+        for seed in 1..40u64 {
+            // Odd and even, negative and positive corners.
+            let at = [(seed as i32 % 5) - 3, (seed as i32 % 3) * 7 - 4, -(seed as i32 % 4)];
+            let mut g = Grid::from_cells(sheet(seed, 9 + seed as i32 % 9, at));
+            assert_eq!(g.ball(&g, 0), plain_ball0(&g), "seed {seed}");
+            for level in 0..4 {
+                let fast = g.downsample();
+                assert_eq!(fast, plain_downsample(&g), "seed {seed} level {level}");
+                g = fast;
+            }
+        }
+    }
+
+    #[test]
+    fn the_counting_direction_order_is_the_stable_sort() {
+        for seed in 1..20u64 {
+            let g = Grid::from_cells(sheet(seed, 12, [0, 0, 0]));
+            let mut faces = g.faces(0.5, true).expect("faces");
+            // Shuffle the directions' runs into one another, keeping a voxel's faces in order.
+            let third = faces.len() / 3;
+            faces.rotate_left(third);
+            let level = |faces: Vec<[u32; 2]>| Level { size: 1.0, origin: [0.0; 3], dims: g.dims, voxels: 0,
+                skin: faces.iter().enumerate().map(|(i, _)| [i as u32; 4]).collect(), faces, quads: vec![1] };
+            let mut fast = level(faces.clone());
+            fast.sort_by_direction();
+            let mut order: Vec<usize> = (0..faces.len()).collect();
+            order.sort_by_key(|&i| DIR_RANK[word_face(faces[i][0]) as usize % 6]);
+            assert_eq!(fast.faces, order.iter().map(|&i| faces[i]).collect::<Vec<_>>(), "seed {seed}");
+            assert_eq!(fast.skin, order.iter().map(|&i| [i as u32; 4]).collect::<Vec<_>>(), "seed {seed}: skin follows");
+            assert!(fast.quads.is_empty(), "moved faces drop the quads");
+        }
+    }
+
+    #[test]
+    fn faces_made_without_refused_ones_are_the_faces_with_those_dropped() {
+        // Refuse every -y face on an even row, and a +x face here and there, at level 0 only.
+        let refuse = |k: usize, min: [i32; 3], v: [u32; 3], f: u32| {
+            k == 0 && ((f == 2 && (min[1] + v[1] as i32) % 2 == 0) || (f == 1 && v[0] % 3 == 0))
+        };
+        for seed in 1..20u64 {
+            let g = Grid::from_cells(sheet(seed, 10, [-3, 5, 2]));
+            let drawn = g.mask(0.3);
+            let all = g.faces_of(&drawn, true).expect("faces");
+            let some = g.faces_of_where(&drawn, true, |v, f| !refuse(0, g.min, v, f)).expect("faces");
+            let want: Vec<_> = all.iter().copied().filter(|w| !refuse(0, g.min, word_voxel(w[0]), word_face(w[0]))).collect();
+            assert_eq!(some, want, "seed {seed}");
+            let spec = ModelSpec { name: "sheet".into(), finest: 0.125, anchor: [0.0; 3], levels: 3, fill: Fill::Cover(0.23), rigged: false };
+            let palette = vec![Colour::default(); 9];
+            let (full, last) = Model::build_with_last_grid(&spec, g.clone(), palette.clone()).expect("model");
+            let (mut cut, cut_last) = Model::build_with_last_grid_where(&spec, g.clone(), palette, |k, min, v, f| !refuse(k, min, v, f)).expect("model");
+            assert_eq!(last, cut_last);
+            let mut want = full.clone();
+            let min = g.min;
+            want.levels[0].faces.retain(|w| !refuse(0, min, word_voxel(w[0]), word_face(w[0])));
+            assert_eq!(cut.levels[1..], want.levels[1..], "seed {seed}: coarser levels untouched");
+            assert_eq!(cut.levels[0], want.levels[0], "seed {seed}");
+            cut.levels = want.levels.clone();
+            assert_eq!(cut, want, "seed {seed}: bounds and palette");
+        }
     }
 }

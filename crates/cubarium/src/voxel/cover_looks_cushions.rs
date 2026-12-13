@@ -447,7 +447,7 @@ impl CoverLook for Cushions {
         } else {
             self.centres(f)
         };
-        Some(self.ground_at(f, uv, amount, p, crest, &centres))
+        Some(self.ground_at(f, uv, amount, p, crest, &centres, |p, tone| self.palette(f, p, tone)))
     }
     fn cells(&self, f: &FaceIn, nb: &Neighbours, level: Level, _: &Env<'_>, out: &mut Vec<Cell>) {
         let amount = stock(f);
@@ -552,19 +552,25 @@ impl Cushions {
         }
     }
 
-    /// [`CoverLook::ground_colour`] at quarter centre `k` ([`quarter`]) from the face's [`Noise`].
-    pub fn ground_with(&self, f: &FaceIn, k: usize, noise: &Noise) -> u32 {
+    /// [`CoverLook::ground_colour`] at the sixteen quarter centres ([`quarter`]) from the
+    /// face's [`Noise`].
+    pub fn ground_with(&self, f: &FaceIn, noise: &Noise) -> [u32; 16] {
         let amount = stock(f);
         if amount <= 0. || f.species != self.species {
-            return 0;
+            return [0; 16];
         }
-        let [p, crest] = noise.ground[k];
-        self.ground_at(f, quarter(k), amount, p, crest, &noise.centres)
+        let table = self.palette_table(f);
+        std::array::from_fn(|k| {
+            let [p, crest] = noise.ground[k];
+            self.ground_at(f, quarter(k), amount, p, crest, &noise.centres, |p, tone| table[self.step_of(p, tone) as usize])
+        })
     }
 
     /// The ground paint at `uv` given the patch field `p` there, the crest (hummocks) and the
     /// centres (the stonecushion's surfaces).
-    fn ground_at(&self, f: &FaceIn, uv: [f32; 2], amount: f32, p: f32, crest: f32, centres: &[Centre]) -> u32 {
+    #[allow(clippy::too_many_arguments)]
+    fn ground_at(&self, f: &FaceIn, uv: [f32; 2], amount: f32, p: f32, crest: f32, centres: &[Centre],
+        palette: impl Fn(f32, f32) -> u32) -> u32 {
         if let Surface::Hummocks { full_breadth } = self.surface {
             let (breadth, original) = Self::hummock_growth(f, full_breadth);
             let (height, crown) = Self::hummock_top(crest + breadth - 1., original);
@@ -573,7 +579,7 @@ impl Cushions {
             let (strength, tone) = if height > 0 { (0.78 + 0.18 * p, crown) }
                 else { (0.08 + 0.64 * p, (1.65 * p - 0.43).clamp(0., 1.)) };
             let alpha = (255. * strength * amount.sqrt()).round() as u32;
-            return (alpha << 24) | self.palette(f, p, tone);
+            return (alpha << 24) | palette(p, tone);
         }
         if self.surface == Surface::FoldedRosette {
             let (h, leaf) = self.folded_colony(centres, uv[0], uv[1], amount);
@@ -585,7 +591,7 @@ impl Cushions {
             } else {
                 (0.93 * amount.powf(0.85), leaf)
             };
-            return (((255. * opacity).round() as u32) << 24) | self.palette(f, p, tone);
+            return (((255. * opacity).round() as u32) << 24) | palette(p, tone);
         }
         let (strength, ground_tone) = if self.species == Species::Stonecushion {
             let (h, tone) = self.succulent(centres, uv[0], uv[1], amount);
@@ -596,7 +602,7 @@ impl Cushions {
             (0.88, 0.32)
         };
         let alpha = (255. * strength * amount.powf(1.6) * (0.67 + 0.33 * p)).round() as u32;
-        (alpha << 24) | self.palette(f, p, ground_tone)
+        (alpha << 24) | palette(p, ground_tone)
     }
 
     /// One eighth's column `(x, z)` given the patch field and the crest there.
