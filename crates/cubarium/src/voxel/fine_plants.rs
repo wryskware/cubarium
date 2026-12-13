@@ -1032,6 +1032,27 @@ struct Prepared {
     morph: PlantMorph,
 }
 
+/// FINE-ROWS: the next row revision ([`PlantMorph::rev`]), shared by every plant list in the
+/// process so a revision never names two contents, even across a world loaded again.
+static NEXT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// FINE-ROWS: whether two prepared draws give the same settled row (`PlantMorph::rev`'s
+/// promise), bit for bit. Every field is named, so a new one must be placed here.
+fn same_row(a: &Prepared, b: &Prepared) -> bool {
+    let Prepared { slot, root, plant, top, species: _, hand: _, starts: _, morph } = a;
+    let PlantMorph { states, count, stride, thins, id, top: morph_top, radius, glow, haze, handover, rev: _ } = morph;
+    let bits = |x: &[f32], y: &[f32]| x.iter().map(|v| v.to_bits()).eq(y.iter().map(|v| v.to_bits()));
+    let state = |x: &MorphState, y: &MorphState| {
+        let MorphState { look, weight, model_state, fill, since } = x;
+        *look == y.look && bits(&[*weight, *since], &[y.weight, y.since]) && *model_state == y.model_state && *fill == y.fill
+    };
+    let m = &b.morph;
+    *slot == b.slot && bits(root, &b.root) && *plant == b.plant && bits(&[*top], &[b.top])
+        && states.iter().zip(&m.states).all(|(x, y)| state(x, y))
+        && (*count, *stride, *thins, *id) == (m.count, m.stride, m.thins, m.id)
+        && bits(&[*morph_top, *radius, *glow, *haze, *handover], &[m.top, m.radius, m.glow, m.haze, m.handover])
+}
+
 fn draw_order(id: u64) -> (u64, u64) {
     ((1 << 63) | id, id)
 }
@@ -1887,7 +1908,7 @@ impl FinePlants {
         states[0].since = 1.0e6;
         states[0].weight = 1.0;
         let p = t.place;
-        self.draws.insert(draw_order(p.stand), Prepared {
+        let mut next = Prepared {
             slot,
             root: p.root.map(|v| v as f32),
             plant: p.fine.map(|_| p.plant),
@@ -1906,8 +1927,17 @@ impl FinePlants {
                 glow: 1.0,
                 haze: 1.0,
                 handover: 1.0,
+                rev: 0,
             },
-        });
+        };
+        // FINE-ROWS: a new revision only where the row's inputs changed (not for a hand-over
+        // or a later state's clock alone), so the pass checks only those rows in full.
+        let order = draw_order(p.stand);
+        next.morph.rev = match self.draws.get(&order) {
+            Some(old) if same_row(old, &next) => old.morph.rev,
+            _ => NEXT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        };
+        self.draws.insert(order, next);
     }
 
     /// The fine pass's instances this frame: each stand at its slot's model (`first`: the first
@@ -2220,6 +2250,78 @@ mod tests {
             FinePlace::Grown { morph, .. } => (i.key & !(1 << 63), morph.newest().since),
             _ => unreachable!(),
         }).collect()
+    }
+
+    /// FINE-ROWS: what a stand's row revision vouches for (`PlantMorph::rev`): its place and
+    /// morph, bar the glow, haze, hand-over and the later states' clocks.
+    fn row_inputs(i: &FineInstance) -> Vec<u64> {
+        let FinePlace::Grown { root, plant, top, morph, .. } = i.place else { unreachable!() };
+        let f = |x: f32| u64::from(x.to_bits());
+        let mut v = vec![i.key, plant.map_or(u64::MAX, u64::from), f(top), u64::from(morph.count), u64::from(morph.stride),
+            u64::from(morph.thins), morph.id, f(morph.top), f(morph.radius), f(morph.states[0].since)];
+        v.extend(root.map(f));
+        if morph.count == 1 {
+            v.push(f(morph.states[0].weight));
+        }
+        for s in &morph.states {
+            v.extend([u64::from(s.look), u64::from(s.model_state)]);
+            v.extend(s.fill.map(u64::from));
+        }
+        v
+    }
+
+    fn rev_of(p: &FinePlants, stand: u64, now: f64) -> u64 {
+        let list = p.instances(0, 2.0, true, now, &|_, _| 1.0);
+        let i = list.iter().find(|i| i.key == (1 << 63) | stand).expect("the stand draws");
+        let FinePlace::Grown { morph, .. } = i.place else { unreachable!() };
+        morph.rev
+    }
+
+    /// FINE-ROWS: through growth, a landing, a move, a hand-back and return, a departure and a
+    /// newcomer, a revision always names one set of row inputs, and a hand-over alone keeps it.
+    #[test]
+    fn a_row_revision_names_one_set_of_row_inputs_through_every_change() {
+        let mut p = plants(4);
+        let mut seen: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        let mut check = |p: &FinePlants, now: f64| {
+            for i in p.instances(0, 2.0, true, now, &|_, _| 1.0) {
+                let FinePlace::Grown { morph, .. } = i.place else { unreachable!() };
+                assert_ne!(morph.rev, 0, "every stand carries a revision");
+                let inputs = row_inputs(&i);
+                assert_eq!(seen.entry(morph.rev).or_insert_with(|| inputs.clone()), &inputs, "revision {} at {now}", morph.rev);
+            }
+        };
+        let moved = |stand, d| crate::sink::gpu::voxel::PlantSlot { root: [3, 1, 0], ..slot(stand, d) };
+        let steps: [(f64, Vec<_>, Vec<bool>); 8] = [
+            (0.0, vec![slot(1, draw(0)), slot(2, draw(0))], vec![true, true]),
+            (1.0, vec![slot(1, draw(1)), slot(2, draw(0))], vec![true, true]),
+            (4.0, vec![slot(1, draw(1)), slot(2, draw(0))], vec![true, true]),
+            (5.0, vec![slot(1, draw(1)), moved(2, draw(0))], vec![true, true]),
+            (6.0, vec![slot(1, draw(1)), moved(2, draw(0))], vec![true, false]),
+            (6.2, vec![slot(1, draw(1)), moved(2, draw(0))], vec![true, true]),
+            (8.0, vec![moved(2, draw(0))], vec![true]),
+            (9.0, vec![moved(2, draw(0)), slot(3, draw(1))], vec![true, true]),
+        ];
+        for (now, list, near) in steps {
+            let before = (now == 6.0).then(|| rev_of(&p, 2, now));
+            p.step_selected(&list, now, &near);
+            for dt in [0.0, 0.1, 0.5, 1.5] {
+                check(&p, now + dt);
+            }
+            if let Some(before) = before {
+                assert_eq!(rev_of(&p, 2, now), before, "a hand-back alone keeps the revision");
+            }
+        }
+        let landed = rev_of(&p, 3, 9.0);
+        p.step_selected(&[moved(2, draw(0)), slot(3, draw(1))], 12.0, &[true, true]);
+        assert_ne!(rev_of(&p, 3, 12.0), landed, "a newcomer's growth lands under a new revision");
+        check(&p, 12.0);
+        // Another plant list in the process (a world loaded again) never reuses a revision.
+        let mut q = plants(4);
+        q.step_selected(&[slot(1, draw(0)), slot(2, draw(0))], 0.0, &[true, true]);
+        for stand in [1, 2] {
+            assert!(!seen.contains_key(&rev_of(&q, stand, 0.0)));
+        }
     }
 
     #[test]

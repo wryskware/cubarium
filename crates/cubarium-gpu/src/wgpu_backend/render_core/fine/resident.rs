@@ -246,7 +246,7 @@ fn spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>)) {
 /// already checks instance key and level. Compare floats by their bits,
 /// including signed zero. Local figure, span and candle live outside the
 /// row, and grown_words forces this state's weight to one.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 struct PlantRowKey {
     model: usize,
     lap: (i32, i32),
@@ -265,6 +265,53 @@ struct PlantRowKey {
     look: u32,
     model_state: u8,
     fill: [u32; 4],
+}
+
+impl PlantRowKey {
+    fn of(i: &FineInstance, lap: (i32, i32)) -> Self {
+        let FinePlace::Grown { root, quarter, plant, exponent, top, ref morph } = i.place else { unreachable!("a grown instance") };
+        let state = &morph.states[0];
+        PlantRowKey {
+            model: i.model, lap, root: root.map(f32::to_bits),
+            quarter, plant, exponent: exponent.to_bits(), top: top.to_bits(),
+            id: morph.id, stride: morph.stride, thins: morph.thins,
+            morph_top: morph.top.to_bits(), radius: morph.radius.to_bits(), haze: morph.haze.to_bits(),
+            since: state.since.to_bits(), look: state.look, model_state: state.model_state, fill: state.fill,
+        }
+    }
+}
+
+/// FINE-ROWS: what a settled row is checked by while its maker vouches for the rest
+/// ([`super::PlantMorph::rev`]): the revision, and the inputs the maker does not hold.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct RowRev {
+    rev: u64,
+    model: usize,
+    lap: (i32, i32),
+    quarter: u8,
+    exponent: u32,
+    haze: u32,
+}
+
+impl RowRev {
+    fn of(i: &FineInstance, lap: (i32, i32)) -> Self {
+        let FinePlace::Grown { quarter, exponent, ref morph, .. } = i.place else { unreachable!("a grown instance") };
+        RowRev { rev: morph.rev, model: i.model, lap, quarter, exponent: exponent.to_bits(), haze: morph.haze.to_bits() }
+    }
+}
+
+/// FINE-ROWS: whether a row kept by its revision is also compared in full, and a stale one
+/// stops the program: always in tests, and while `CUBARIUM_FINE_ROWS_CHECK` is set (read
+/// once a process).
+fn rows_checked_both_ways() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(test) || *ON.get_or_init(|| {
+        let on = std::env::var_os("CUBARIUM_FINE_ROWS_CHECK").is_some_and(|v| !v.is_empty() && v != "0");
+        if on {
+            eprintln!("cubarium render core: fine plant rows kept by revision are also compared in full (CUBARIUM_FINE_ROWS_CHECK)");
+        }
+        on
+    })
 }
 
 /// One settled draw in the previous frame, in camera order.
@@ -296,6 +343,8 @@ pub(super) struct EntryRows {
     #[cfg(test)]
     slot_lookups: usize,
     owners: Vec<PlantRowKey>,
+    // FINE-ROWS: beside each owner, what it was last found equal under.
+    revs: Vec<RowRev>,
     // Cover models change on most frames. Check only a reused plant's own
     // model instead of searching all the owners on each of those updates.
     changed_models: Vec<bool>,
@@ -314,6 +363,7 @@ impl EntryRows {
         self.previous.clear();
         self.previous_index.clear();
         self.owners.clear();
+        self.revs.clear();
         self.candles.clear();
         self.changed_models.clear();
         self.len = 0;
@@ -421,7 +471,9 @@ impl EntryRows {
             self.previous_index.resize(settled, 0);
         }
         self.owners.truncate(settled);
+        self.revs.truncate(settled);
         self.dirty.clear();
+        let check = rows_checked_both_ways();
         let mut growing = settled;
         self.plant_boxes.resize(self.plants, PlantBox::default());
         self.candles_changed = self.plants > self.candles.len();
@@ -435,6 +487,7 @@ impl EntryRows {
                 let entry = keyed.entry_at(c, look);
                 self.plant_boxes[at] = PlantBox::of(&entry);
                 self.candle(at, entry.grown[0][3] >> 16);
+                cpu.plant_rows_checked += 1;
                 if bytemuck::bytes_of(&rows[at]) != bytemuck::bytes_of(&entry) {
                     rows[at] = entry;
                     self.changed(at);
@@ -443,15 +496,9 @@ impl EntryRows {
             }
             let Src::Grown { inst, level, lap, .. } = keyed.src[c as usize] else { unreachable!() };
             let i = &look.instances[inst as usize];
-            let FinePlace::Grown { root, quarter, plant, exponent, top, ref morph } = i.place else { unreachable!() };
-            let state = &morph.states[0];
-            let owner = PlantRowKey {
-                model: i.model, lap: look.laps[lap as usize], root: root.map(f32::to_bits),
-                quarter, plant, exponent: exponent.to_bits(), top: top.to_bits(),
-                id: morph.id, stride: morph.stride, thins: morph.thins,
-                morph_top: morph.top.to_bits(), radius: morph.radius.to_bits(), haze: morph.haze.to_bits(),
-                since: state.since.to_bits(), look: state.look, model_state: state.model_state, fill: state.fill,
-            };
+            let FinePlace::Grown { ref morph, .. } = i.place else { unreachable!() };
+            let lap = look.laps[lap as usize];
+            let short = RowRev::of(i, lap);
             // NEW and surviving slots now beyond the prefix need a hole.
             let new = copy.at as usize >= settled;
             let at = if new {
@@ -467,16 +514,31 @@ impl EntryRows {
                 self.previous.push(PlantSlot { key: i.key, level, at: at as u32 });
             }
             self.candle(at, glow_bits(morph.glow));
-            if !new && !self.changed_models.get(owner.model).copied().unwrap_or(false)
-                && self.owners[at] == owner
-            {
+            let kept = !new && !self.changed_models.get(i.model).copied().unwrap_or(false);
+            // FINE-ROWS: the maker's revision vouches for the rest of the row's inputs.
+            if kept && short.rev != 0 && self.revs[at] == short {
+                if check {
+                    let owner = PlantRowKey::of(i, lap);
+                    assert!(self.owners[at] == owner,
+                        "FINE-ROWS: plant {:#x} level {level} kept its row by revision {} but its inputs changed \
+                         (a stale row): kept {:?}, now {owner:?}", i.key, short.rev, self.owners[at]);
+                    cpu.plant_rows_verified += 1;
+                }
+                continue;
+            }
+            cpu.plant_rows_checked += 1;
+            let owner = PlantRowKey::of(i, lap);
+            if kept && self.owners[at] == owner {
+                self.revs[at] = short;
                 continue;
             }
             copy.at = at as u32;
             if at == self.owners.len() {
                 self.owners.push(owner);
+                self.revs.push(short);
             } else {
                 self.owners[at] = owner;
+                self.revs[at] = short;
             }
             rows[at] = keyed.entry_at(c, look);
             self.plant_boxes[at] = PlantBox::of(&rows[at]);
@@ -939,6 +1001,167 @@ mod tests {
             frame(&mut entries, &instances, &[b0, right, b1]);
             frame(&mut entries, &settled, &[right, bb]);
         }
+    }
+
+    /// FINE-ROWS: two plant models (the second for a put), and a frame of grown draws
+    /// (instance, level, lap index) through the rows into a device copy, every draw's device
+    /// record checked against its full entry. Returns (rows made, rows checked in full, rows
+    /// kept by revision and verified).
+    struct RevRig {
+        models: Vec<Model>,
+        gpu_models: Vec<ModelGpu>,
+        device: Vec<EntryGpu>,
+        candles: Vec<u32>,
+    }
+
+    impl RevRig {
+        fn new() -> Self {
+            use super::super::level_table;
+            use crate::fine::{Colour, Fill, Grid, ModelSpec};
+            let model = Model::build(
+                &ModelSpec { name: "plant".into(), finest: 0.25, anchor: [0.; 3], levels: 2, fill: Fill::Ball, rigged: false },
+                Grid::from_cells((0..8).map(|i| ([i & 1, i >> 1 & 1, i >> 2], 0, 0))),
+                vec![Colour { base: [0.1, 0.3, 0.9], emit: None }],
+            ).unwrap();
+            let gpu_models = [(100, 11), (200, 21)].map(|(face_at, palette)| {
+                ModelGpu::new(level_table(&model, face_at), (face_at, 100, palette, 1))
+            }).into();
+            RevRig { models: vec![model.clone(), model], gpu_models, device: vec![EntryGpu::default(); 16], candles: vec![0; 16] }
+        }
+
+        fn frame(&mut self, rows: &mut EntryRows, list: &[FineInstance], draws: &[(u32, u8, u16)], timing: PlantTiming) -> (u32, u32, u32) {
+            let look = CoverLook {
+                instances: list, models: &self.models, gpu_models: &self.gpu_models,
+                laps: &[(0, 0), (1, 0)], period: (32., 32.), wrap_z: false,
+                focal: 1., debug: false, cover_far_px: 0., timing,
+            };
+            let mut keyed = Cands::default();
+            let mut order = Vec::new();
+            for (n, &(inst, level, lap)) in draws.iter().enumerate() {
+                let key = Cands::pack_plant(0, level);
+                keyed.push_plant(key, Src::Grown { inst, local: n as i32, level, lap, span: [0., 1.] }, 0., Some(inst));
+                order.push((key, n as u32));
+            }
+            let mut cpu = FineCpu::default();
+            let mut refs = vec![CopyRef::default(); order.len()];
+            rows.begin(order.len());
+            let mut physical = std::mem::take(&mut rows.rows);
+            rows.plants(&order, &keyed, &look, &mut physical[..order.len()], &mut refs, &mut cpu);
+            rows.rows = physical;
+            if rows.candles_changed {
+                self.candles[..rows.candles.len()].copy_from_slice(&rows.candles);
+            }
+            let device = &mut self.device;
+            rows.writes(&mut cpu, |at, data| device[at..at + data.len()].copy_from_slice(data));
+            for (n, copy) in refs.iter().enumerate() {
+                let full = keyed.entry_at(n as u32, &look);
+                assert_eq!(bytemuck::bytes_of(&copy.full(&self.device, &self.candles)), bytemuck::bytes_of(&full),
+                    "draw {n} reads its whole entry from the device");
+            }
+            (cpu.plant_rows_made, cpu.plant_rows_checked, cpu.plant_rows_verified)
+        }
+    }
+
+    fn revised(key: u64, rev: u64) -> FineInstance {
+        FineInstance {
+            key, model: 0, place: FinePlace::Grown {
+                root: [key as f32, 1., 2.], quarter: 1, plant: Some(key as u32), exponent: 1., top: 2.,
+                morph: super::super::PlantMorph { id: key, rev, ..super::super::PlantMorph::standing(0, [0; 4]) },
+            },
+        }
+    }
+
+    fn morph_of(i: &mut FineInstance) -> &mut super::super::PlantMorph {
+        let FinePlace::Grown { morph, .. } = &mut i.place else { unreachable!() };
+        morph
+    }
+
+    /// FINE-ROWS: a settled row is kept by its revision without the full comparison, and every
+    /// change of its inputs, with or without a new revision from the maker, makes it again in the
+    /// same frame. The test build compares every kept row in full too (`plant_rows_verified`).
+    #[test]
+    fn revised_rows_are_kept_without_the_full_check_and_every_change_is_made_at_once() {
+        let mut rig = RevRig::new();
+        let mut rows = EntryRows::default();
+        let t = PlantTiming::default();
+        let mut inst: Vec<_> = [3, 7, 9].into_iter().map(|k| revised(k, 100 + k)).collect();
+        let all = [(0, 0, 0), (1, 0, 0), (2, 0, 0)];
+        assert_eq!(rig.frame(&mut rows, &inst, &all, t), (3, 3, 0), "three new rows");
+        assert_eq!(rig.frame(&mut rows, &inst, &all, t), (0, 0, 3), "all kept by revision");
+        // The maker moves one and gives it a new revision.
+        let FinePlace::Grown { ref mut root, .. } = inst[0].place else { unreachable!() };
+        root[0] += 1.;
+        morph_of(&mut inst[0]).rev = 200;
+        assert_eq!(rig.frame(&mut rows, &inst, &all, t), (1, 1, 2), "moved");
+        // A new revision over the same inputs: checked in full, kept.
+        morph_of(&mut inst[1]).rev = 201;
+        assert_eq!(rig.frame(&mut rows, &inst, &all, t), (0, 1, 2), "same inputs, new revision");
+        assert_eq!(rig.frame(&mut rows, &inst, &all, t), (0, 0, 3));
+        // Inputs the pass holds, under an unchanged revision: lap, quarter, exponent, haze, model.
+        let lap = [(0, 0, 0), (1, 0, 0), (2, 0, 1)];
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "a lap change");
+        let FinePlace::Grown { ref mut quarter, .. } = inst[1].place else { unreachable!() };
+        *quarter = 2;
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "a turn change");
+        let FinePlace::Grown { ref mut exponent, .. } = inst[1].place else { unreachable!() };
+        *exponent = 2.;
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "an exponent change");
+        morph_of(&mut inst[0]).haze = 3.;
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "a haze change");
+        inst[2].model = 1;
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "another model slot");
+        // Its model put again: the slot's row is made again, revision or not.
+        rows.invalidate_model(1);
+        assert_eq!(rig.frame(&mut rows, &inst, &lap, t), (1, 1, 2), "its model put again");
+        // A level change, then a hand-over between the two levels.
+        let level = [(0, 0, 0), (1, 0, 0), (2, 1, 1)];
+        assert_eq!(rig.frame(&mut rows, &inst, &level, t), (1, 1, 2), "a level change");
+        let fade = [(0, 0, 0), (1, 0, 0), (2, 0, 1), (2, 1, 1)];
+        assert_eq!(rig.frame(&mut rows, &inst, &fade, t), (1, 1, 3), "fading in the other level");
+        assert_eq!(rig.frame(&mut rows, &inst, &fade, t), (0, 0, 4));
+        // Growth: a chain's row is always built; settled again it is made under its new revision.
+        let m = morph_of(&mut inst[1]);
+        m.count = 2;
+        m.states[1] = super::super::MorphState { look: 0, weight: 0.5, model_state: 0, fill: [5; 4], since: 0.25 };
+        m.rev = 300;
+        // The settled prefix shrinks to three, so the level-0 row in slot 3 moves into the
+        // grower's old slot 1 (made again), beside the growth row.
+        assert_eq!(rig.frame(&mut rows, &inst, &fade, t), (2, 2, 2), "growing");
+        let m = morph_of(&mut inst[1]);
+        m.count = 1;
+        m.states[0].fill = [5; 4];
+        m.rev = 301;
+        assert_eq!(rig.frame(&mut rows, &inst, &fade, t), (1, 1, 3), "grown");
+        // One leaves and another takes its slot.
+        inst.push(revised(11, 111));
+        let swap = [(3, 0, 0), (1, 0, 0), (2, 0, 1), (2, 1, 1)];
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, t), (1, 1, 3), "a newcomer in the slot");
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, t), (0, 0, 4));
+        // A settings change and a cleared device make every row again.
+        let slower = PlantTiming { grow_s: 0.5, ..t };
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, slower), (4, 4, 0), "a settings change");
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, slower), (0, 0, 4));
+        rows.clear();
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, slower), (4, 4, 0), "a cleared device");
+        // Without a revision every row is compared in full, as before.
+        for i in &mut inst {
+            morph_of(i).rev = 0;
+        }
+        assert_eq!(rig.frame(&mut rows, &inst, &swap, slower), (0, 4, 0), "no revision");
+    }
+
+    /// FINE-ROWS: the check catches a maker that changes a row's inputs under the old revision.
+    #[test]
+    #[should_panic(expected = "a stale row")]
+    fn a_changed_row_under_an_old_revision_fails_loudly() {
+        let mut rig = RevRig::new();
+        let mut rows = EntryRows::default();
+        let t = PlantTiming::default();
+        let mut inst = vec![revised(3, 5), revised(7, 6)];
+        let draws = [(0, 0, 0), (1, 0, 0)];
+        rig.frame(&mut rows, &inst, &draws, t);
+        morph_of(&mut inst[1]).states[0].fill = [9; 4];
+        rig.frame(&mut rows, &inst, &draws, t);
     }
 
     #[test]
