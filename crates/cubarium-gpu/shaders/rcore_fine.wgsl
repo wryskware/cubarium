@@ -112,8 +112,9 @@ fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
         e.ay = vec4(0.0, 1.0, 0.0, 0.0);
         e.az = vec4(0.0, 0.0, 1.0, 0.0);
         e.origin = bitcast<vec4<f32>>(fineCopies[at + 1u]);
-        e.sway = vec4(bitcast<f32>(params.x), f32(info.z), -2.0, bitcast<f32>(params.y));
-        e.k = vec4(-1, i32(copyRef.y), i32(info.x), i32(info.w * params.z));
+        // The high bits describe the level to life_fine_cull.wgsl.
+        e.sway = vec4(bitcast<f32>(params.x), f32(info.z & 1u), -2.0, bitcast<f32>(params.y));
+        e.k = vec4(-1, i32(copyRef.y), i32(info.x), i32((info.w & 255u) * params.z));
         e.sunCast = bitcast<vec4<f32>>(fineCopies[0]);
         e.face.x = info.y;
     }
@@ -143,6 +144,7 @@ struct FineV {
     @location(3) @interpolate(flat) vN: vec3<f32>,
     @location(4) @interpolate(flat) vLevel: i32,
     @location(5) @interpolate(flat) vMeadowRoot: vec3<f32>,
+    @location(6) @interpolate(perspective, centroid) vCoverDepth: f32,
 }
 
 // Number of states in this grown plant's change chain.
@@ -526,6 +528,12 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
     let ab = fc.ab;
     var out: FineV;
     out.position = lifeCamClip(q);
+    // A sliver covering one MSAA sample can miss the pixel centre. At
+    // that centre vWorld extrapolates, even in front of a distant bank.
+    // For layered cover test the actual bent triangle at a covered point.
+    // Use the same depth on the resident and ordinary entry paths.
+    let z = select(out.position.z * life.ndc.w, out.position.w, life.ndc.x > 0.5);
+    out.vCoverDepth = select(-1.0, z, e.sway.z < -1.5);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
     out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
@@ -705,7 +713,8 @@ fn rcFineShade(f: FineV) -> FigOut {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     let occluder = textureLoad(fineOccluder, px, 0).rg;
-    if (lifeFigureHidden(occluder, px, lifeDepth(f.vWorld))) { discard; }
+    let depth = select(lifeDepth(f.vWorld), f.vCoverDepth, f.vCoverDepth >= 0.0);
+    if (lifeFigureHidden(occluder, px, depth)) { discard; }
     var colour: vec3<f32>;
     var emit = vec4(0.0);
     if (f.vLevel > 0) {

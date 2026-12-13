@@ -72,8 +72,7 @@ struct CullParams {
     far_height: f32,
     /// HORIZON: the bend's focus x and z, k, flat radius ([`LifeCull::set_bend`]).
     bend: [f32; 4],
-    /// NEAREST-COPY: the ring's width and depth (0 where z does not wrap), 0, 0
-    /// ([`LifeCull::set_ring`]).
+    /// Ring dimensions, then fine plant command count and cover wind strength.
     ring: [f32; 4],
     depth: [f32; 4],
 }
@@ -297,6 +296,13 @@ impl LifeCull {
         self.ring = [width, depth, 0.0, 0.0];
     }
 
+    /// Alongside the ring in this camera's CullParams. The plant prefix fits
+    /// exactly in a float (one workgroup per record, at most 65535 records).
+    pub(crate) fn set_fine_prefix(&mut self, plants: u32, wind: f32) {
+        self.ring[2] = plants as f32;
+        self.ring[3] = wind;
+    }
+
     pub fn new(gpu: &Gpu) -> Self {
         Self::with_pipelines(gpu, &CullPipelines::build(gpu))
     }
@@ -366,12 +372,12 @@ impl LifeCull {
     }
 
     /// Only after a successful camera cull in this encoder. The CPU's indirect
-    /// buffer can survive a camera frame and also carries the other layers and
-    /// sun draws. Write a fresh copy of just its plant prefix every picture.
+    /// buffer survives camera frames and also carries B and sun draws.
+    /// Write a fresh copy of just the requested camera prefix every picture.
     pub(crate) fn record_fine(
         &mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, draw: &LifeDraw,
         (records, [source, arena, copies]): (u32, [&wgpu::Buffer; 3]),
-    ) -> Option<(&wgpu::Buffer, u64)> {
+    ) -> Option<&wgpu::Buffer> {
         let depth = &self.depth.as_ref()?.buffer;
         // One group per record, up to the portable dispatch limit.
         if records == 0 || records > 65535 { return None; }
@@ -381,10 +387,10 @@ impl LifeCull {
             if source.size() > u64::from(gpu.device.limits().max_storage_buffer_binding_size) { return None; }
             let args = match self.fine.take() {
                 Some(f) if bytes <= f.args.size() => f.args,
-                _ => storage(gpu, "visible fine plant draws", 20 * u64::from(records.next_power_of_two()),
+                _ => storage(gpu, "visible fine camera draws", 20 * u64::from(records.next_power_of_two()),
                     wgpu::BufferUsages::INDIRECT),
             };
-            let group = bind(gpu, &self.pipes.fine, "fine plant depth cull", &[
+            let group = bind(gpu, &self.pipes.fine, "fine camera depth cull", &[
                 (0, &self.params), (2, &draw.slots), (15, depth), (18, source),
                 (19, arena), (20, copies), (21, &args),
             ]);
@@ -392,12 +398,12 @@ impl LifeCull {
         }
         let f = self.fine.as_ref()?;
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("fine plant depth cull"), timestamp_writes: None,
+            label: Some("fine camera depth cull"), timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipes.fine);
         pass.set_bind_group(0, &f.group, &[]);
         pass.dispatch_workgroups(records, 1, 1);
-        Some((&f.args, bytes))
+        Some(&f.args)
     }
 
     /// Use the same resolved view depth and bias as the shade's plantGroups.

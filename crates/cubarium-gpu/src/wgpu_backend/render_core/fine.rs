@@ -540,6 +540,9 @@ struct LevelGpu {
 
 struct ModelGpu {
     levels: Vec<LevelGpu>,
+    /// Packed dimensions and column support for resident ground cover. Replacing
+    /// a model drops these even when the new faces fit the same arena slots.
+    cover_bounds: std::sync::OnceLock<resident::CoverBounds>,
     /// Joint and face bounds, made only when the tile mask needs them. Layered
     /// ground cover projects its grids directly, even on the first frame.
     bounds: Option<Vec<super::vine_bounds::ModelBounds>>,
@@ -550,6 +553,12 @@ struct ModelGpu {
     face_at: u32,
     face_room: u32,
     palette_room: u32,
+}
+
+impl ModelGpu {
+    fn new(levels: Vec<LevelGpu>, (face_at, face_room, palette, palette_room): (u32, u32, u32, u32)) -> Self {
+        Self { levels, cover_bounds: Default::default(), bounds: None, palette, face_at, face_room, palette_room }
+    }
 }
 
 /// **PIC-FINE: the slots of a buffer the fine pass holds models in** (faces, or palette rows),
@@ -1226,8 +1235,9 @@ pub(super) struct FineFrame {
     /// x and z, the lap whose coarse cells take the share).
     plant_pipeline: wgpu::RenderPipeline,
     pub(super) arena: wgpu::Buffer,
-    /// Logical camera instance to resident entry, also used by the plant depth test.
+    /// Logical camera instance to resident entry, also used by the camera depth test.
     copies: wgpu::Buffer,
+    has_cover: bool,
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
@@ -1348,6 +1358,7 @@ impl FineFrame {
             plant_pipeline: self.plant_pipeline.clone(),
             arena: self.arena.clone(),
             copies: self.copies.clone(),
+            has_cover: self.has_cover,
             handing: self.handing.clone(),
             group: self.group.clone(),
             draws: self.draws.clone(),
@@ -1431,18 +1442,25 @@ impl FineFrame {
         }
     }
 
-    /// CameraPlan puts all plant records first. Direct steps consume no
-    /// records. If the order ever changes, leave the original commands alone.
-    pub(super) fn plant_args(&self) -> Option<(u32, [&wgpu::Buffer; 3])> {
-        let (args, steps) = self.indirect.as_ref()?;
-        let mut records = 0;
-        for &step in &steps[2] {
-            if let Step::Multi { first, count } = step {
-                if first != records { return None; }
-                records += count;
-            }
-        }
-        (records > 0).then_some((records, [args, &self.arena, &self.copies]))
+    /// CameraPlan puts plants first, followed by A, B and sun. Count the
+    /// contiguous prefixes only. Direct steps consume no indirect records.
+    /// Keep the plant cull even when adding A would exceed one dispatch.
+    pub(super) fn cull_prefix(&self, cover: bool) -> Option<[u32; 2]> {
+        let (_, steps) = self.indirect.as_ref()?;
+        let end = |layer: usize, start: u32| {
+            steps[layer].iter().try_fold(start, |at, step| match *step {
+                Step::Direct(_) => Some(at),
+                Step::Multi { first, count } if first == at => at.checked_add(count).filter(|&n| n <= 65535),
+                _ => None,
+            })
+        };
+        let plants = end(2, 0)?;
+        let records = if cover && self.has_cover { end(0, plants).unwrap_or(plants) } else { plants };
+        (records != 0).then_some([plants, records])
+    }
+
+    pub(super) fn cull_sources(&self) -> Option<[&wgpu::Buffer; 3]> {
+        Some([&self.indirect.as_ref()?.0, &self.arena, &self.copies])
     }
 
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
@@ -1508,6 +1526,7 @@ impl FineFrame {
         images: &wgpu::BindGroup,
         before: u32,
         origin: (u32, u32),
+        visible_a: Option<&wgpu::Buffer>,
     ) {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
@@ -1529,6 +1548,7 @@ impl FineFrame {
         if let Some((args, steps)) = &self.indirect
             && why.fine_faces(2) == [Some(0..2), None]
         {
+            let args = if b { args } else { visible_a.unwrap_or(args) };
             for step in &steps[usize::from(b)] {
                 let d = match *step {
                     Step::Multi { first, count } => {
@@ -1878,10 +1898,9 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
             faces.extend(level_words(l));
             skin.extend_from_slice(&l.skin);
         }
-        let bounds = None;
         let face_room = m.levels.iter().map(level_slots).sum();
         let face_at = (entry_slots() + faces.len() as u32).saturating_sub(face_room);
-        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
+        models.push(ModelGpu::new(levels, (face_at, face_room, palette.len() as u32, m.palette.len() as u32)));
         palette.extend(palette_rows(m));
     }
     let face_bytes = (faces.len() * 8) as u64;
@@ -3113,7 +3132,7 @@ impl FinePass {
                 p
             }
         };
-        let (first, face_room, palette, palette_room) = placed;
+        let (first, _, palette, _) = placed;
         // Each level straight from the model into the queue's staging (no packed copy first).
         let mut at = u64::from(first);
         for l in &model.levels {
@@ -3132,7 +3151,7 @@ impl FinePass {
         if !rows.is_empty() {
             gpu.queue.write_buffer(&self.arena, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
-        let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
+        let entry = ModelGpu::new(level_table(&model, first), placed);
         // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
         self.grid_dirty.models.push(index);
         // Even a replacement at the same address can change a plant's level.
@@ -4467,6 +4486,7 @@ impl FinePass {
         handing.dedup_by_key(|w| w.0 >> 8);
         let frame = FineFrame {
             copies: self.cover_data.buffer.clone(),
+            has_cover: cover_count != 0,
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
             hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
@@ -5589,9 +5609,7 @@ mod tests {
         leaf.quad_first = 32;
         leaf.quads = 2;
         leaf.quad_spans = [0, 1, 2, 2, 2, 2, 2];
-        let models = [ModelGpu {
-            levels: vec![empty, leaf], bounds: None, palette: 0, face_at: 10, face_room: 8, palette_room: 0,
-        }];
+        let models = [ModelGpu::new(vec![empty, leaf], (10, 8, 0, 0))];
         let plant = Cands::pack_plant(0, 1);
         let a = Cands::pack((0, 1, false));
         let b = Cands::pack((0, 1, true));
@@ -5615,11 +5633,8 @@ mod tests {
         leaf.quad_first = 32;
         leaf.quads = 4;
         leaf.quad_spans = [0, 1, 4, 4, 4, 4, 4];
-        let models = [ModelGpu {
-            levels: vec![level_of([0; 6], 10, -1), leaf, level_of([1; 6], 20, 5),
-                level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 40, -1)],
-            bounds: None, palette: 0, face_at: 10, face_room: 0, palette_room: 0,
-        }];
+        let models = [ModelGpu::new(vec![level_of([0; 6], 10, -1), leaf, level_of([1; 6], 20, 5),
+            level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 40, -1)], (10, 0, 0, 0))];
         let tree = |l| Cands::pack_plant(0, l);
         let a = |l| Cands::pack((0, l, false));
         let b = |l| Cands::pack((0, l, true));

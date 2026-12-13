@@ -3358,6 +3358,12 @@ impl RenderCore {
         self.life.culled_plant_args.as_ref().map(|(args, n)| (args, *n))
     }
 
+    /// Filtered layer A's indirect buffer, byte offset and byte count.
+    #[cfg(test)]
+    pub(crate) fn culled_cover_args(&self) -> Option<(&wgpu::Buffer, u64, u64)> {
+        self.life.culled_cover_args.as_ref().map(|(args, off, n)| (args, *off, *n))
+    }
+
     /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
     /// sample, up to four). The free camera uses two on allocation failure: overflow texels
     /// shade in the full-screen pass, keeping the same picture. A change drops the plant targets.
@@ -3711,7 +3717,10 @@ impl RenderCore {
     ) -> Result<()> {
         self.scene_draws += 1;
         #[cfg(test)]
-        { self.life.culled_plant_args = None; }
+        {
+            self.life.culled_plant_args = None;
+            self.life.culled_cover_args = None;
+        }
         // The atmosphere's framing is the centred camera's.
         let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
         let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
@@ -4050,6 +4059,12 @@ impl RenderCore {
         }
         if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
+                // Only the four-sample mesh. In particular a one-sample
+                // figure fragment can also request next frame's vine tiles.
+                cover_wind: self.fine_sun.cover_wind().filter(|_| mesh_samples == Some(4)
+                    && self.vine_depth_reference.is_none() && view.rays.reach > 0.0 && view.rays.reach.is_finite()
+                    && view.view_proj.iter().flatten().all(|v| v.is_finite())
+                    && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0)),
                 figure_coverage: temporal.as_ref().map(|(r, _)| &r.coverage.view),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
