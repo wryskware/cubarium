@@ -80,6 +80,7 @@ mod summon_ready_indep;
 mod summon_ready_born_indep;
 mod summon_ready_odds_indep;
 mod decay_glowcap_founding;
+mod drinking_warm_paths_indep;
 mod eco_c1_units;
 mod eco_dials_indep;
 mod dry_air_sim_indep;

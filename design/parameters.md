@@ -11021,7 +11021,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
 | `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
-| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
+| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis, under every antialiasing choice (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |
@@ -11063,7 +11063,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `render.meadow.cover_far_px` | 0.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
+| `render.meadow.cover_far_px` | 8.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
 | `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
 | `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
 | `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |

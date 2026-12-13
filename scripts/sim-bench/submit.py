@@ -120,10 +120,19 @@ def main():
     ap.add_argument("--vram-gb", type=float, default=GPU_VRAM_GB,
                     help=f"the GPU job's declared VRAM peak on a host's labd lane (default {GPU_VRAM_GB}; labd "
                          "admits it while this plus 3 GiB is free)")
+    ap.add_argument("--in-place", action="store_true",
+                    help="with --water cpu: run the plants and animals first and the CPU water after them "
+                         "(CUBARIUM_OVERLAP_INPLACE=1), the order GPU water gives the game; the table adds "
+                         "no_water = mean - WaterLeg, the tick as the game runs it less the water")
+    ap.add_argument("--fine", action="store_true",
+                    help="a profile run: fine clocks on and one record a tick in arms/<arm>.jsonl "
+                         "(the probe's fine=1 per_tick=1); fine clocks add overhead")
     ap.add_argument("--out", help="default <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>")
     ap.add_argument("--no-submit", action="store_true", help="prepare, write spec.json and print planned arms")
     a = ap.parse_args()
     gpu = a.water == "gpu"
+    if a.in_place and gpu:
+        ap.error("--in-place is for --water cpu (GPU water already runs in place)")
     if a.remote_gpu and (not gpu or ":" not in a.remote_gpu):
         ap.error("--remote-gpu takes CARD:DEVICE and needs --water gpu")
     import tomllib
@@ -195,7 +204,9 @@ def main():
     plan = dict(label=label, commits=commits, base=base, tips=tips, arms=arms, save_label=save.name,
                 tip_save_label=tip_save.name if tip_save else None,
                 bench_tree_head=git("rev-parse", "HEAD"), water=a.water, pin=not mac,
-                probe=dict(threads=a.threads, warm_ticks=a.warm, ticks=a.ticks, window=a.window, max_wall_s=3600))
+                in_place=a.in_place,
+                probe=dict(threads=a.threads, warm_ticks=a.warm, ticks=a.ticks, window=a.window, max_wall_s=3600,
+                           **(dict(fine=1, per_tick=1) if a.fine else {})))
     if a.remote_gpu:
         card, _, device = a.remote_gpu.partition(":")
         plan["remote_gpu"] = dict(card=card, device=device)
@@ -222,6 +233,8 @@ def main():
         "done_marker": "SIM_BENCH_DONE",
         "fail_marker": "SIM_BENCH_FAILED",
     }
+    if a.in_place:
+        spec["env"]["CUBARIUM_OVERLAP_INPLACE"] = "1"
     if local_gpu:
         # Local command jobs can share paths across the CPU prebuild, shared GPU smoke and
         # exclusive timing phases. Their default output directories differ.
@@ -244,7 +257,9 @@ def main():
                            str(save): "{job}/inputs/save", **({str(tip_save): "{job}/inputs/save-tip"} if tip_save else {})},
                     argv=["python3", "{job}/inputs/bench/run.py", "{job}/inputs", "{out}"])
         spec["env"]["CARGO_BUILD_JOBS"] = str(plan["build_jobs"])
-        if mac:   # a laptop: 24 GB never fits; ask what the host allows (hosts.toml max_mem_gb)
+        # A laptop, or a small machine named with --host (wardian, 14 GB): 24 GB never fits, and
+        # labd would refuse the job as one no host can run; ask what the host allows (hosts.toml max_mem_gb).
+        if mac or hosts[a.host].get("max_mem_gb", spec["mem_gb"]) < spec["mem_gb"]:
             spec["mem_gb"] = min(spec["mem_gb"], hosts[a.host]["max_mem_gb"])
     (out / "spec.json").write_text(json.dumps(spec, indent=1) + "\n")
     print(f"prepared {out}  (est {est_h} h; arms: {', '.join(x['name'] for x in arms)})")

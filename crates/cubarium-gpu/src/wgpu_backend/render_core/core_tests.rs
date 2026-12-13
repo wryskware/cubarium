@@ -21,6 +21,10 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod temporal;
+/// AA-SETTINGS: the render scale without the temporal resolve (GPU).
+mod upscale;
+/// AA-SETTINGS, the independent pass: run-time changes, odd sizes, the plan view (GPU).
+mod upscale_indep;
 mod vine_detail;
 /// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
 mod vine_sides_indep;

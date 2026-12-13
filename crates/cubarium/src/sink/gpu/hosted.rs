@@ -2995,7 +2995,7 @@ impl Shared {
             st.free_drawn = None;
         }
         let gpu = st.sink.gpu.clone();
-        let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
+        let plant_samples = if fs.look.one_sample() { 1 } else { st.sink.free_plant_supersample() };
         let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));
         self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
@@ -3197,6 +3197,13 @@ impl Shared {
                     "figure_plan_us":st.sink.core.as_ref().map(|(core, _)| core.figure_plan_us()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
+                    m.extend(v);
+                }
+                // VINE-CHURN: bakes of a mesh let go before and of a changed brick, meshes taken
+                // back from the spares, and the spares held.
+                let churn = serde_json::json!({"vine_rebakes":bakes.rebakes,"vine_revised_bakes":bakes.revised_bakes,
+                    "vine_reused":bakes.reused,"vine_spare_meshes":st.sink.vine_presenter.counts.spare_meshes,"vine_spare_bytes":st.sink.vine_presenter.counts.spare_bytes});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), churn) {
                     m.extend(v);
                 }
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,

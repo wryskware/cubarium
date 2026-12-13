@@ -12,7 +12,7 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--fine on|off|config] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa smooth|four_samples] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
+//!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
 //!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
 //! ```
 //!
@@ -77,7 +77,8 @@ struct Args {
     shadows: Option<String>,
     #[arg(long)]
     aa: Option<String>,
-    /// VEG-3070: the app's render scale, percent (100, 67 or 50, as its Settings page offers).
+    /// VEG-3070: the app's render scale, percent (100, 67 or 50, as its Settings page offers),
+    /// under every `--aa` choice (AA-SETTINGS).
     #[arg(long)]
     scale: Option<u32>,
     /// FAR-LOOKS: output pixels per world voxel below which ground cover uses coarser 1-voxel blocks (0 off).

@@ -35,6 +35,7 @@
 pub mod camera;
 pub mod hdr;
 pub mod temporal;
+mod upscale;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
@@ -233,6 +234,12 @@ pub struct CoreLook {
     pub capture_light: Option<crate::weather::LightModel>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
+    /// AA-SETTINGS: the render scale without the temporal resolve, output pixels per scene
+    /// pixel along either axis (1..=2): above 1 the scene is drawn smaller and a bilinear pass
+    /// brings it to the output size before the atmosphere ([`upscale`]). 1 (the default)
+    /// draws at the output size with no extra pass. Ignored while `temporal` is set (its own
+    /// `render_ratio` decides) and in the plan view.
+    pub upscale: f32,
     /// IMAGE-AA: a single-frame edge filter over the displayed picture (off by default).
     pub image_aa: image_aa::ImageAa,
     /// Incremented for explicit cuts, even a small set_focus.
@@ -371,6 +378,12 @@ impl CoreLook {
         }
     }
 
+    /// AA-SETTINGS: one sample a pixel (the temporal resolve's jittered one, or the one-sample
+    /// mesh without it: the Settings page's Off). The plants are then drawn at one sample too.
+    pub fn one_sample(&self) -> bool {
+        self.temporal.is_some() || self.primary == (Primary::Mesh { samples: 1 })
+    }
+
     /// Full-size four-sample free camera with the filtered cached sun.
     pub fn four_samples() -> Self {
         Self {
@@ -428,6 +441,7 @@ impl CoreLook {
             capture_light: None,
             shadow_ground_mask: 20,
             temporal: None,
+            upscale: 1.0,
             image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
             shadow_hold_tiles: true,
@@ -847,6 +861,39 @@ pub struct CoreOutputs<'a> {
     pub shown: Option<&'a wgpu::TextureView>,
 }
 
+/// What brings the scene, drawn at its own size, to the picture's size before the atmosphere:
+/// the temporal resolve (TAA-2, Smooth) or the plain bilinear upscale (AA-SETTINGS, the render
+/// scale under Off and Four samples).
+enum Bring<'a> {
+    Temporal(&'a mut temporal::Resolve),
+    Upscale(&'a mut upscale::Upscale),
+}
+
+impl Bring<'_> {
+    /// The picture's size.
+    fn size(&self) -> (u32, u32) {
+        match self { Self::Temporal(t) => t.size, Self::Upscale(u) => u.size }
+    }
+
+    /// This frame's sample offset, scene pixels (none for the upscale).
+    fn jitter(&self) -> [f32; 2] {
+        match self { Self::Temporal(t) => t.jitter, Self::Upscale(_) => [0.; 2] }
+    }
+
+    fn coverage(&self) -> Option<&wgpu::TextureView> {
+        match self { Self::Temporal(t) => Some(&t.coverage.view), Self::Upscale(_) => None }
+    }
+
+    /// The picture-sized colour the atmosphere reads.
+    fn resolved(&self) -> &Image {
+        match self { Self::Temporal(t) => t.resolved(), Self::Upscale(u) => u.resolved() }
+    }
+
+    fn display(&self) -> &wgpu::BindGroup {
+        match self { Self::Temporal(t) => t.display(), Self::Upscale(u) => u.display() }
+    }
+}
+
 struct Image {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -1002,6 +1049,10 @@ pub struct RenderCore {
     temporal_pipes: temporal::Pipelines,
     fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
+    /// AA-SETTINGS: the bilinear upscale's pipeline and its picture-sized colour, while a
+    /// frame without the temporal resolve draws scaled.
+    upscale_pipes: upscale::Pipelines,
+    upscale: Option<upscale::Upscale>,
     /// IMAGE-AA: the filter's targets at the output size, while one is on.
     image_aa_pipes: image_aa::Pipelines,
     image_aa: Option<image_aa::Filter>,
@@ -1404,6 +1455,7 @@ pub struct CorePipelines {
     mesh: super::mesh_core::MeshPipelines,
     sky_cut: skycut::SkyCutPipelines,
     temporal: temporal::Pipelines,
+    upscale: upscale::Pipelines,
     image_aa: image_aa::Pipelines,
 }
 
@@ -1552,7 +1604,7 @@ impl CorePipelines {
             (primary, refine, pick, life, mesh)
         });
         let (primary, refine, pick, life, mesh) = (primary?, refine?, pick?, life?, mesh?);
-        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa } = shared.rest(gpu, world_layout, &constants)?;
+        let Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, upscale, image_aa } = shared.rest(gpu, world_layout, &constants)?;
         let Shared { cam_layout, primary_layout, refine_layout, flag_layout, resolve_layout, tone_layout, build1_layout, build2_layout, region_layout, pick_layout, .. } = shared;
         Ok(Self {
             map_pipelines: Default::default(),
@@ -1584,6 +1636,7 @@ impl CorePipelines {
             life,
             fine,
             temporal,
+            upscale,
             image_aa,
             mesh,
             sky_cut,
@@ -1672,6 +1725,7 @@ struct Rest {
     resolve_hdr: wgpu::RenderPipeline,
     fine: fine::FinePipelines,
     temporal: temporal::Pipelines,
+    upscale: upscale::Pipelines,
     image_aa: image_aa::Pipelines,
 }
 
@@ -1868,8 +1922,9 @@ impl Shared {
         });
         let fine = fine::FinePipelines::build(gpu, world_layout, self.spec_bits, self.wrap_z)?;
         let temporal = temporal::Pipelines::build(gpu);
+        let upscale = upscale::Pipelines::build(gpu);
         let image_aa = image_aa::Pipelines::build(gpu);
-        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, image_aa })
+        Ok(Rest { flag, sky, particles, clouds, sky_cut, level1, level2, resolve, resolve_hdr, fine, temporal, upscale, image_aa })
     }
 }
 
@@ -1988,6 +2043,7 @@ impl RenderCore {
             mesh: mesh_pipes,
             fine: fine_pipes,
             temporal: temporal_pipes,
+            upscale: upscale_pipes,
             image_aa: image_aa_pipes,
             sky_cut: sky_cut_pipes,
             ..
@@ -2108,6 +2164,8 @@ impl RenderCore {
             temporal_pipes,
             fit_plant_cap: None,
             temporal: None,
+            upscale_pipes,
+            upscale: None,
             image_aa_pipes,
             image_aa: None,
             cam_centred: gpu.buffer(&wgpu::BufferDescriptor {
@@ -3467,6 +3525,7 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.temporal = None;
+        self.upscale = None;
         self.image_aa = None;
         self.targets = None;
         self.plan_marks.release_target();
@@ -3669,13 +3728,15 @@ impl RenderCore {
         let look = self.ready_look(look);
         self.meadow_frame(renderer, view, &look);
         self.fine_sun.set_rock_look(look.rock);
-        self.life.cap_plant_aa(if look.temporal.is_some() { Some(1) } else { self.fit_plant_cap });
+        // AA-SETTINGS: one sample a pixel (Smooth, Off) draws the plants at one sample too.
+        self.life.cap_plant_aa(if look.one_sample() { Some(1) } else { self.fit_plant_cap });
         self.scene_draws = 0;
         // TAA-2: the plan view keeps today's single centred draw (its passes read the surface).
         let Some(settings) = look.temporal.filter(|_| look.plan.amount <= 0.0) else {
             self.drop_temporal();
-            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
+            return self.record_scaled(gpu, encoder, renderer, view, look, size, timing);
         };
+        self.drop_upscale();
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
         let scene = temporal::scene_size(size, settings.render_ratio);
         let mut taa = self.temporal.take().filter(|t| t.size == size &&
@@ -3701,13 +3762,54 @@ impl RenderCore {
         let laps = [self.world_size.0 as f32, if self.wrap_z { self.world_size.2 as f32 } else { 0.0 }];
         let facts = temporal::FrameFacts { size, settings, epoch: look.camera_epoch, sun: look.sun, laps, life_moves, meadow_moves, life_drawn: look.life };
         let jittered = taa.begin(*view, facts);
-        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((&mut taa, view)));
+        let drawn = self.record_world(gpu, encoder, renderer, &jittered, look, scene, timing, Some((Bring::Temporal(&mut taa), view)));
         if drawn.is_ok() {
             self.temporal = Some(taa);
         } else {
             self.sky.clear_atmos();
         }
         drawn
+    }
+
+    /// AA-SETTINGS: a frame without the temporal resolve. At [`CoreLook::upscale`] 1 (or in the
+    /// plan view) the world is drawn at `size`, as before; above 1 at the scaled size, brought
+    /// up bilinearly ([`upscale`]) where the temporal resolve sits.
+    fn record_scaled(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &VoxelRenderer,
+        view: &CoreView,
+        look: CoreLook,
+        size: (u32, u32),
+        timing: Option<&super::timing::Frame>,
+    ) -> Result<()> {
+        let scene = temporal::scene_size(size, look.upscale);
+        if scene == size || look.plan.amount > 0.0 {
+            self.drop_upscale();
+            return self.record_world(gpu, encoder, renderer, view, look, size, timing, None);
+        }
+        let mut up = match self.upscale.take().filter(|u| u.size == size && u.scene == scene) {
+            Some(up) => up,
+            None => {
+                self.sky.clear_atmos();
+                upscale::Upscale::new(gpu, size, scene, &self.resolve_layout, &self.upscale_pipes)
+            }
+        };
+        let low = upscale::scene_view(view, size, scene);
+        let drawn = self.record_world(gpu, encoder, renderer, &low, look, scene, timing, Some((Bring::Upscale(&mut up), view)));
+        if drawn.is_ok() {
+            self.upscale = Some(up);
+        } else {
+            self.sky.clear_atmos();
+        }
+        drawn
+    }
+
+    fn drop_upscale(&mut self) {
+        if self.upscale.take().is_some() {
+            self.sky.clear_atmos();
+        }
     }
 
     fn record_world(
@@ -3719,7 +3821,7 @@ impl RenderCore {
         mut look: CoreLook,
         size: (u32, u32),
         timing: Option<&super::timing::Frame>,
-        mut temporal: Option<(&mut temporal::Resolve, &CoreView)>,
+        mut temporal: Option<(Bring<'_>, &CoreView)>,
     ) -> Result<()> {
         self.scene_draws += 1;
         #[cfg(test)]
@@ -3728,7 +3830,7 @@ impl RenderCore {
             self.life.culled_cover_args = None;
         }
         // The atmosphere's framing is the centred camera's.
-        let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
+        let output_size = temporal.as_ref().map_or(size, |t| t.0.size());
         let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
         let plan_on = look.plan.amount > 0.0;
         let plan_only = look.plan.amount >= 1.0;
@@ -4071,7 +4173,7 @@ impl RenderCore {
                     && self.vine_depth_reference.is_none() && view.rays.reach > 0.0 && view.rays.reach.is_finite()
                     && view.view_proj.iter().flatten().all(|v| v.is_finite())
                     && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0)),
-                figure_coverage: temporal.as_ref().map(|(r, _)| &r.coverage.view),
+                figure_coverage: temporal.as_ref().and_then(|(r, _)| r.coverage()),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
                 surface: &t.surface.view,
@@ -4221,26 +4323,32 @@ impl RenderCore {
         stamp(encoder, 7);
         self.drew_water = look.water;
         self.pick_walks = true;
-        self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter);
+        self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter());
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here
         // on the camera is the centred one (the block copied over the camera's), so the sky,
         // weather, particles and bloom are drawn unjittered and never enter history.
         let centred;
+        // AA-SETTINGS: the bilinear upscale takes the same slot, unjittered.
         let (view, resolved) = match temporal.as_mut() {
-            Some((taa, c)) => {
-                let occluder = if look.life { self.life.plant_occluder() } else { None };
-                taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
-                    occluder, (look.sun, self.hardware_sun_drawn()), self.counting);
+            Some((bring, c)) => {
+                match bring {
+                    Bring::Temporal(taa) => {
+                        let occluder = if look.life { self.life.plant_occluder() } else { None };
+                        taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
+                            occluder, (look.sun, self.hardware_sun_drawn()), self.counting);
+                    }
+                    Bring::Upscale(up) => up.record(gpu, encoder, t.final_colour(look.water)),
+                }
                 encoder.copy_buffer_to_buffer(&self.cam_centred, 0, &self.cam_buffer, 0, CAM_BYTES);
                 centred = CoreView { rays: c.rays, view_proj: c.view_proj, ..*view };
-                (&centred, Some(&**taa))
+                (&centred, Some(&*bring))
             }
             None => (view, None),
         };
         let size = output_size;
-        let jitter = resolved.map_or([0.; 2], |r| r.jitter);
+        let jitter = resolved.map_or([0.; 2], |r| r.jitter());
         stamp(encoder, 28);
         let normal_resolve = if normal_sky {
             let params = renderer.params();
@@ -4254,7 +4362,7 @@ impl RenderCore {
                 [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
                 self.wrap_z, colour, surface, &self.sky.sky_buffer);
             self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach,
-                cloud_inputs, (colour, surface), &params, jitter, resolved.is_some());
+                cloud_inputs, (colour, surface), &params, jitter, resolved.is_some_and(|r| matches!(r, Bring::Temporal(_))));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();

@@ -309,11 +309,30 @@ fn temporal_quality_crown_and_animal_pick_through_the_hosted_pointer() {
     crown_and_body_picks(Some(1.5));
 }
 
+/// AA-SETTINGS (independent pass): the render scale applies under Four samples and Off too,
+/// brought up by the bilinear pass. A click on a plant or an animal at 67 % (or Off at 50 %)
+/// must land on the same thing as at 100 %. Rejects a pick read through the picture's grid
+/// on the smaller scene (a texel off by the ratio: sky or floor instead of the crown), or a
+/// pick that keeps the 100 % mapping while the scene is drawn scaled.
+#[test]
+fn four_samples_two_thirds_crown_and_animal_pick_through_the_hosted_pointer() {
+    crown_and_body_picks_under(Some((cubarium_voxel::registry::Antialiasing::FourSamples, 1.5)));
+}
+
+#[test]
+fn off_half_crown_and_animal_pick_through_the_hosted_pointer() {
+    crown_and_body_picks_under(Some((cubarium_voxel::registry::Antialiasing::Off, 2.0)));
+}
+
 fn crown_and_body_picks(ratio: Option<f32>) {
+    crown_and_body_picks_under(ratio.map(|r| (cubarium_voxel::registry::Antialiasing::Smooth, r)));
+}
+
+fn crown_and_body_picks_under(sampling: Option<(cubarium_voxel::registry::Antialiasing, f32)>) {
     let _queues = preview_queues();
     let Some(StandScene { host, stand, animal, root_y, crown }) = stand_scene("pick-stand") else { return };
-    if let Some(ratio) = ratio {
-        host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
+    if let Some((mode, ratio)) = sampling {
+        host.set_antialiasing(mode);
         host.set_render_ratio(ratio);
     }
     host.free_set_focus(centre(crown));
@@ -324,6 +343,14 @@ fn crown_and_body_picks(ratio: Option<f32>) {
     assert_eq!(hit.kind, 2, "the crown pick is a stamped plant cell: {p:?}");
     assert!(hit.cell[1] > root_y + 1, "the pick named the stand above its root: {p:?}");
     assert_eq!(p.animal, None, "{p:?}");
+    if let Some((mode, ratio)) = sampling.filter(|s| s.1 > 1.0) {
+        // The fixture: the pick was read from a scene drawn smaller than the picture.
+        let guard = host.shared.sink.lock().unwrap();
+        let st = guard.as_ref().expect("a world staged");
+        let (surface, _) = st.sink.core.as_ref().expect("the render core drew").0.surface_texel((0, 0)).unwrap();
+        assert!(surface.width() < SIZE.0 && surface.height() < SIZE.1,
+            "{mode:?} at ratio {ratio}: the scene was drawn at {} x {}, not scaled", surface.width(), surface.height());
+    }
 
     // The browser, where `free_animal_screen` puts it (the world is paused: it stays).
     host.free_set_focus([34.5, 2.5, 8.5]);

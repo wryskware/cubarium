@@ -1699,19 +1699,17 @@ pub struct FreeFit {
     drew_at: Option<usize>,
 }
 
-/// RESOLVE-FIT: the viewer's sampling choice the fit learns under: the antialiasing and,
-/// under "Smooth", the render scale (four samples ignore the scale, so a scale changed
-/// meanwhile is no change of what is drawn).
+/// RESOLVE-FIT: the viewer's sampling choice the fit learns under: the antialiasing and the
+/// render scale, which applies under every antialiasing choice (AA-SETTINGS).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FitSampling {
     antialiasing: cubarium_voxel::registry::Antialiasing,
-    ratio: Option<f32>,
+    ratio: f32,
 }
 
 impl FitSampling {
     pub fn new(antialiasing: cubarium_voxel::registry::Antialiasing, render_ratio: f32) -> Self {
-        let smooth = antialiasing == cubarium_voxel::registry::Antialiasing::Smooth;
-        Self { antialiasing, ratio: smooth.then_some(render_ratio) }
+        Self { antialiasing, ratio: render_ratio }
     }
 }
 

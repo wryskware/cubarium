@@ -632,7 +632,9 @@ impl Sim {
             )
                 .chain(),
         );
-        overlap.add_systems((sys_begin, sys_warm_wild_drinkers, sys_read_copy.run_if(copied_overlap)).chain().in_set(TickPhase::Begin));
+        // The drinkers' fields: before the lend on the copied path (its journal gets a fresh
+        // identity at every lend); in place they warm beside the plants' start (`in_place_bio`).
+        overlap.add_systems((sys_begin, sys_warm_wild_drinkers.run_if(copied_overlap), sys_read_copy.run_if(copied_overlap)).chain().in_set(TickPhase::Begin));
         overlap.add_systems((
             sys_water_leg.run_if(copied_overlap),
             sys_water_in_place.run_if(bevy_ecs::schedule::common_conditions::not(copied_overlap)),
@@ -854,7 +856,7 @@ impl Sim {
                     && world.config().water_backend == cubarium_voxel::WaterBackend::Gpu
                     && !ecs.resource::<WaterBackendState>().is_off()
                     && water::gpu::unsupported(world).is_none();
-                let needs_copy = !gpu && !serial_overlap(ecs.resource::<SimConfig>());
+                let needs_copy = !gpu && !serial_overlap(ecs.resource::<SimConfig>()) && !in_place_override();
                 if needs_copy && !ecs.contains_resource::<LaggedWorld>() {
                     let copy = world.clone_for_read();
                     ecs.insert_resource(LaggedWorld(copy));
@@ -1454,6 +1456,27 @@ fn copied_overlap(lagged: Option<Res<LaggedWorld>>) -> bool {
     lagged.is_some()
 }
 
+/// **Measurement only**: `CUBARIUM_OVERLAP_INPLACE=1` runs the overlapped tick in place with
+/// the water on the CPU at any thread count: the plants and animals first, against the live
+/// world, then the whole water leg, one after the other. That is the plant and animal leg as
+/// the GPU water gives it to the game (nothing beside it but the device), so a host with no
+/// card for the water times that leg as the game runs it. The tick's wall time then holds
+/// the CPU water too: read it less `WaterLeg`.
+fn in_place_override() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    IN_PLACE.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("CUBARIUM_OVERLAP_INPLACE").is_ok_and(|v| v == "1"))
+}
+
+/// Set by [`set_overlap_in_place`].
+static IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **Measurement and tests only**: what `CUBARIUM_OVERLAP_INPLACE=1` does, for the whole
+/// process from the next tick on (as [`set_overlap_split`] pins the split).
+pub fn set_overlap_in_place(on: bool) {
+    IN_PLACE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Finish every biological read against the tick-start mirror. This is the
 /// same pre-water world the read copy supplied. Keep the drink planned until water
 /// finishes, so withdrawals and shortfalls still settle at the original barrier.
@@ -1467,7 +1490,8 @@ fn in_place_bio(
     threads: usize,
 ) {
     let mut stage = BioStage::default();
-    stage.begin(world, flora, fauna, threads);
+    let protected = colony.cistern_cells(&world.view(), &fauna.core().config().settlement);
+    stage.begin(world, flora, fauna, threads, Some(&protected));
     stage.read(world, flora, fauna, pending, senses.as_deref_mut().map(|s| &mut s.0), threads);
     cubarium_voxel::voxel_spot!("tl.6 colony", { colony_boundary(colony, fauna, world, &flora.0) });
     stage.finish(world, flora, fauna, threads);
@@ -1716,7 +1740,7 @@ fn sys_bio_begin(
     mut stage: ResMut<BioStage>,
     config: Res<SimConfig>,
 ) {
-    stage.begin(&lagged.0, &mut flora, &mut fauna, config.overlap_split().1);
+    stage.begin(&lagged.0, &mut flora, &mut fauna, config.overlap_split().1, None);
 }
 
 /// The bio leg's reads. On a plant tick the plants' (light, the drink's plan) and the
@@ -1753,8 +1777,29 @@ fn sys_bio_finish(
 }
 
 impl BioStage {
-    fn begin(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize) {
-        self.plant = cubarium_voxel::voxel_spot!("tl.1 plant_begin", { flora.0.begin_planned_clocked(world, threads) });
+    /// `drinkers`: in place, the colony's protected cistern cells, and the wild drinkers'
+    /// fields warm here **beside the plants' start** rather than before the leg. Both read
+    /// this world's water as the controllers will; the plants' start writes the plant layer
+    /// and the warm-up only the animals' drinking fields, which nothing reads before the
+    /// animals' own start. `None` on the copied path, which warmed them before the lend.
+    fn begin(&mut self, world: &cubarium_voxel::World, flora: &mut FloraLayer, fauna: &mut FaunaParam, threads: usize,
+        drinkers: Option<&rustc_hash::FxHashSet<[u32; 3]>>) {
+        self.plant = cubarium_voxel::voxel_spot!("tl.1 plant_begin", {
+            match drinkers {
+                Some(protected) => {
+                    let fl = &mut flora.0;
+                    let warm = &mut *fauna;
+                    let mut plant = None;
+                    let started = &mut plant;
+                    side_by_side(threads,
+                        || *started = cubarium_voxel::voxel_spot!("tl.1a plant_begin (beside)", { fl.begin_planned_clocked(world, threads) }),
+                        || cubarium_voxel::voxel_spot!("tl.1b drinkers (beside)", { warm.warm_wild_drinkers(&world.view(), protected) }),
+                    );
+                    plant
+                }
+                None => flora.0.begin_planned_clocked(world, threads),
+            }
+        });
         self.animal = Some(cubarium_voxel::voxel_spot!("tl.2 animal_begin", { fauna.begin_tick(world, &mut flora.0, threads) }));
     }
 

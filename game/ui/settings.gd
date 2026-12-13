@@ -41,7 +41,9 @@ signal fixed_camera_changed(on: bool)
 
 ## The slider's stops, left to right.
 const RENDER_SCALES := [100, 67, 50]
-const ANTIALIASING := ["smooth", "four_samples"]
+## Antialiasing and Render scale are two settings (AA-SETTINGS): either is set without regard to
+## the other, and the scale applies under every antialiasing choice.
+const ANTIALIASING := ["off", "smooth", "four_samples"]
 const SUN_SHADOWS := ["map", "traced"]
 const MOVEMENTS := ["smooth", "stepped"]
 ## The particle slider's stops, left to right (`WorldRenderer.set_particle_level`'s names).
@@ -87,9 +89,7 @@ func _ready() -> void:
 	_fine.toggled.connect(func(on: bool): fine_changed.emit(on))
 	_fine_detail.changed.connect(_on_fine_detail)
 	_render_scale.changed.connect(func(i: int): render_scale_changed.emit(RENDER_SCALES[i]))
-	_antialiasing.changed.connect(func(i: int):
-		_sync_scale()
-		antialiasing_changed.emit(ANTIALIASING[i]))
+	_antialiasing.changed.connect(func(i: int): antialiasing_changed.emit(ANTIALIASING[i]))
 	_vine_fine.changed.connect(func(i: int): vine_fine_changed.emit(i == 1))
 	_sun_shadows.changed.connect(func(i: int): sun_shadows_changed.emit(SUN_SHADOWS[i]))
 	_fine_draw.changed.connect(_on_fine_draw)
@@ -264,18 +264,6 @@ func subpixel_enabled() -> bool:
 	return not _subpixel.disabled
 
 
-func _sync_scale() -> void:
-	var disabled := _antialiasing.index == 1
-	_render_scale.disabled = disabled
-	var row := _render_scale.get_parent()
-	row.get_node("Label").modulate.a = _render_scale.modulate.a
-	row.get_parent().get_node("Note").modulate.a = _render_scale.modulate.a
-	var after: Control = _vine_fine if disabled else _render_scale
-	_antialiasing.focus_neighbor_bottom = _antialiasing.get_path_to(after)
-	var before: Control = _antialiasing if disabled else _render_scale
-	_vine_fine.focus_neighbor_top = _vine_fine.get_path_to(before)
-
-
 func _sync() -> void:
 	if shell != null and shell.has_method("current_antialiasing"):
 		_antialiasing.index = ANTIALIASING.find(shell.current_antialiasing())
@@ -285,7 +273,6 @@ func _sync() -> void:
 			if absi(RENDER_SCALES[i] - percent) < absi(RENDER_SCALES[nearest] - percent):
 				nearest = i
 		_render_scale.index = nearest
-	_sync_scale()
 	if shell != null and shell.has_method("current_vine_fine"):
 		_vine_fine.index = int(shell.current_vine_fine())
 	if shell != null and shell.has_method("current_sun_shadows"):

@@ -538,6 +538,9 @@ mod predation_fixture;
 #[cfg(test)]
 #[path = "../predation_tests.rs"]
 mod predation_tests;
+// ANIMAL-WARM: the independent pass over the stage's side-by-side cache refreshes.
+#[cfg(test)]
+mod animal_warm_indep_tests;
 #[cfg(test)]
 #[path = "../predation_senses_tests.rs"]
 mod predation_senses_tests;

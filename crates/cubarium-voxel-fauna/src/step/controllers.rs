@@ -242,7 +242,7 @@ pub(super) fn observe_and_decide<'s>(
     // stands now (`crate::own`), its writes applied in body order; a body whose decision
     // reached a rule or a cache that needs the live layer is decided again after, serially,
     // in body order.
-    timed!(Warm, warm(fauna, bodies.roster(), view, &fv, &due));
+    timed!(Warm, warm_rest(fauna, bodies.roster(), view, &fv, &due));
     let stage = Stage {
         view,
         fv: &fv,
@@ -330,20 +330,29 @@ pub(super) struct Stage<'s, 'v> {
 /// (a flyer's rules read none; one that does bails to the serial lane), the beacons, a vine
 /// nester's open air, a glider's roost ledges. Each is what the first reader would have
 /// brought up this tick.
+///
+/// ANIMAL-WARM: the stage brings the route graphs, the beacons and the ripple-snail's water
+/// map up earlier, before the observation pass and side by side with its other shared
+/// refreshes ([`warm_beside`]), and the rest after the pass ([`warm_rest`]); this whole warm,
+/// in the order the stage once ran it, is the tests'.
+#[cfg(test)]
 pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
-    let mut seen = [false; Founder::COUNT];
-    for &i in due {
-        if let Some(f) = animals[i].founder {
-            seen[f.index()] = true;
-        }
-    }
-    // PATH-EXPORT: in one batch, so the lineages a terrain change carries carry side by side.
+    let seen = founders_seen(animals, due);
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
-    cubarium_voxel::voxel_seq!(spots, "warm.routes");
     fauna.warm_routes(view, &walking);
-    cubarium_voxel::voxel_seq_next!(spots, "warm.beacons");
     crate::light::warm_beacons(fauna, view, fv, &seen);
-    cubarium_voxel::voxel_seq_next!(spots, "warm.body_lights");
+    if seen[Founder::RippleSnail.index()] {
+        crate::maps::water::warm(fauna, view, fv);
+    }
+    warm_rest(fauna, animals, view, fv, due);
+}
+
+/// [`warm`] after the observation pass: what reads the roster as the pass left it (the body
+/// lights) or another of these (the forage index reads the ledges). The route graphs, beacons
+/// and water map are [`warm_beside`]'s, before the pass.
+pub(super) fn warm_rest(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, due: &[usize]) {
+    let seen = founders_seen(animals, due);
+    cubarium_voxel::voxel_seq!(spots, "warm.body_lights");
     // FAUNA-MAPS M2: a frozen nectar smell reads this stage's lures too (`light::smell_nectar_own`).
     if Founder::ALL.iter().any(|&f| {
         let t = fauna.config.founder(f).senses;
@@ -373,7 +382,111 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }
     // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
     cubarium_voxel::voxel_seq_next!(spots, "warm.maps");
-    crate::maps::warm(fauna, view, fv, &seen);
+    crate::maps::warm_forage(fauna, view, fv, &seen);
+}
+
+/// Which lineages have a body among `due` (indices into `animals`), by founder index.
+pub(super) fn founders_seen(animals: &[Animal], due: &[usize]) -> [bool; Founder::COUNT] {
+    let mut seen = [false; Founder::COUNT];
+    for &i in due {
+        if let Some(f) = animals[i].founder {
+            seen[f.index()] = true;
+        }
+    }
+    seen
+}
+
+/// Which of the stage's shared caches [`warm_beside`] brings up.
+pub(super) struct Beside {
+    /// The beacons `(for the observation, for the write side)`: a due tail reader's light or
+    /// nectar smell, and a lineage with a due body whose write side reads them
+    /// ([`crate::light::beacons_read`]).
+    pub(super) beacons: (bool, bool),
+    /// The flowers' heads every flyer's fan reads.
+    pub(super) blooms: bool,
+    /// The sight grid, with the body flavours `(flat, volume)` laid.
+    pub(super) live: Option<(bool, bool)>,
+    /// The walking lineages whose route graphs are warmed, in founder order.
+    pub(super) walking: Vec<Founder>,
+    /// The ripple-snail's water map (one is due).
+    pub(super) water: bool,
+}
+
+/// **ANIMAL-WARM: the controller stage's shared caches brought up side by side** on the
+/// compute pool, before the observation pass: the beacons, the flowers' heads, the sight
+/// grid, and the walking lineages' route graphs followed by the ripple-snail's water map
+/// (which reads the snail's graph, so the two are one job, in that order). Each job writes
+/// only its own cache and reads only the frozen world and plant views, the layer's shared
+/// config and the frozen roster; the beacons, blooms and grid are held apart from the layer
+/// (`beacons`, `blooms`, `live`), and the route job alone holds the layer, whose route caches
+/// and water map no other job touches. With one thread (or without the pool) they run one
+/// after another in this order, the order the stage brought them up in before.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn warm_beside(
+    fauna: &mut FaunaCore,
+    animals: &[Animal],
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    threads: usize,
+    want: &Beside,
+    beacons: &mut crate::light::Beacons,
+    blooms: &mut crate::flight::BloomCache,
+    live: &mut crate::senses::LiveGrid,
+) {
+    let config = std::sync::Arc::clone(&fauna.config);
+    let config: &crate::FaunaConfig = &config;
+    let mut jobs: Vec<crate::par::Job<'_, ()>> = Vec::with_capacity(4);
+    let (tail, read) = want.beacons;
+    if tail || read {
+        jobs.push(Box::new(move || {
+            cubarium_voxel::voxel_spot!("warm.beacons (beside)", {
+                // The second is a no-op after the first (the beacons are keyed by the plants'
+                // tick and the world's), as it was when it came after the observation pass.
+                if tail {
+                    beacons.refresh_clocked(view, fv, config.scent.nectar_full, config.maps.plant_clock);
+                }
+                if read {
+                    crate::light::warm_beacons_in(beacons, config, view, fv);
+                }
+            })
+        }));
+    }
+    if want.blooms {
+        // Tests: the asking thread's switch for the kept list, carried onto the worker.
+        #[cfg(test)]
+        let patch_off = crate::flight::bloom_patch_off();
+        jobs.push(Box::new(move || {
+            cubarium_voxel::voxel_spot!("windows.blooms (beside)", {
+                #[cfg(test)]
+                crate::flight::with_bloom_patch_off(patch_off, || {
+                    let _ = blooms.refresh(view, fv, config.maps.bloom_block_m);
+                });
+                #[cfg(not(test))]
+                let _ = blooms.refresh(view, fv, config.maps.bloom_block_m);
+            })
+        }));
+    }
+    if let Some(laid) = want.live {
+        jobs.push(Box::new(move || {
+            cubarium_voxel::voxel_spot!("windows.live_refresh (beside)", {
+                live.refresh_on(view, fv, config, animals, threads, laid);
+            })
+        }));
+    }
+    {
+        // Run with no walking lineage too: it is what marks the layer past its startup
+        // (`FaunaCore::warm_routes`), as the stage always did.
+        let walking = &want.walking;
+        let water = want.water;
+        jobs.push(Box::new(move || {
+            // PATH-EXPORT: in one batch, so the lineages a terrain change carries carry side by side.
+            cubarium_voxel::voxel_spot!("warm.routes (beside)", { fauna.warm_routes(view, walking) });
+            if water {
+                cubarium_voxel::voxel_spot!("maps.water (beside)", { crate::maps::water::warm(fauna, view, fv) });
+            }
+        }));
+    }
+    crate::par::run(threads, jobs);
 }
 
 /// **One due body's write side** (step 3's reflexes and held actions), on `fauna`'s base:

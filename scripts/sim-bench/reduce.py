@@ -90,6 +90,10 @@ def main():
             raise SystemExit(f"{arm['name']}: expected override names {expected!r}, got {applied!r}")
         overrides.append(f"{arm['name']} overrides: " + (shlex.join(sets) if sets else "saved values"))
     water = "Water ran on the CPU in every arm (backend=cpu, CUBARIUM_WATER_GPU=off)."
+    in_place = bool(manifest.get("in_place"))
+    if in_place:
+        water += (" In place (CUBARIUM_OVERLAP_INPLACE=1): the plants and animals ran first, alone, then the "
+                  "water. no_water = mean - WaterLeg is the tick as GPU water gives it to the game, less the water.")
     if gpu:
         device = rows[0]["end"]["device"]
         lane = "remote GPU" if manifest.get("remote_gpu") else "exclusive timing phase on the desktop"
@@ -125,6 +129,8 @@ def main():
             "wet_cells"] + MAIN
     device_fields = ("gpu_ms", "readback_wait_ms", "upload_ms", "scatter_ms") if gpu else ()
     cols.extend(device_fields)
+    if in_place:
+        cols.append("no_water")
     table = []
     for r in rows:
         e, a, tk = r["end"], r["arm"], r["end"].get("tick_ms", {})
@@ -135,7 +141,8 @@ def main():
                      + [str(e.get("measured_ticks")), f"{(r['warm'].get('first_ticks_ms') or [float('nan')])[0]:.0f}",
                         f"{r['warm'].get('warm_ms_per_tick', float('nan')):.1f}",
                         f"{e.get('load_s', float('nan')):.2f}", str(wet)]
-                     + [f"{ph.get(k, 0.0):.2f}" for k in MAIN] + [f"{e['gpu'][k]:.3f}" for k in device_fields])
+                     + [f"{ph.get(k, 0.0):.2f}" for k in MAIN] + [f"{e['gpu'][k]:.3f}" for k in device_fields]
+                     + ([f"{e['ms_per_tick'] - ph.get('WaterLeg', 0.0):.2f}"] if in_place else []))
     widths = [max(len(c), *(len(t[i]) for t in table)) for i, c in enumerate(cols)]
     fmt = lambda cells: "  ".join(c.rjust(w) for c, w in zip(cells, widths))
     text = head + ["ms per tick (wall); first_ms = the first tick after the load (not in the measured ticks); warm_ms = the warm ticks' mean; phase columns are mean ms/tick of that phase:", fmt(cols)] + [fmt(t) for t in table]
@@ -152,13 +159,15 @@ def main():
 
     # Tip against the mean of the bases, per condition, with the base spread as the noise.
     text += ["", "== tip vs base (base = mean of the two base runs; spread = |base1 - base2|) =="]
-    keys = ["mean", "p50", "p95", "p99", "max", "first_ms"] + MAIN + list(device_fields)
+    keys = ["mean"] + (["no_water"] if in_place else []) + ["p50", "p95", "p99", "max", "first_ms"] + MAIN + list(device_fields)
 
     def value(r, k):
         if k in device_fields:
             return r["end"]["gpu"][k]
         if k == "mean":
             return r["end"]["ms_per_tick"]
+        if k == "no_water":
+            return r["end"]["ms_per_tick"] - r["end"].get("phases_ms_per_tick", {}).get("WaterLeg", 0.0)
         if k == "first_ms":
             return (r["warm"].get("first_ticks_ms") or [float("nan")])[0]
         if k in ("p50", "p95", "p99", "max"):

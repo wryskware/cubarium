@@ -152,7 +152,9 @@ pub struct MeadowWindConfig {
     /// the live flora field, instead of today's tufts. Off: exactly today's picture.
     pub cover_looks: bool,
     /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
-    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: the three base levels alone). On at
+    /// 8 since 2026-12-13 (Wrysk's pick from side-by-side sheets): it halves the ground cover's
+    /// triangles in the forest and shows only with the camera pulled out.
     pub cover_far_px: f32,
 }
 
@@ -160,7 +162,7 @@ impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
             sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
-            cover_far_px: 0.0 }
+            cover_far_px: 8.0 }
     }
 }
 
@@ -2647,18 +2649,23 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
-/// The free camera's sampling path. The four-sample path draws at the fitted output size.
+/// The free camera's antialiasing (AA-SETTINGS): how edges are smoothed. The render scale
+/// (`light.taa_render_ratio`) is its own setting and applies under every choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Antialiasing {
+    /// One sample a pixel, no jitter, no blending over frames.
+    Off,
+    /// One jittered sample a pixel, blended over frames (the temporal resolve).
     #[default]
     Smooth,
+    /// Four samples a pixel (MSAA).
     FourSamples,
 }
 
 impl Antialiasing {
     pub fn name(self) -> &'static str {
-        match self { Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
+        match self { Self::Off => "off", Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
     }
 }
 
@@ -2666,9 +2673,10 @@ impl std::str::FromStr for Antialiasing {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "off" => Ok(Self::Off),
             "smooth" => Ok(Self::Smooth),
             "four_samples" => Ok(Self::FourSamples),
-            _ => Err(format!("antialiasing must be smooth or four_samples, got {value:?}")),
+            _ => Err(format!("antialiasing must be off, smooth or four_samples, got {value:?}")),
         }
     }
 }
@@ -2768,7 +2776,7 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
-    /// Output to scene dimension ratio for temporal upsampling.
+    /// The render scale: output to scene dimension ratio under every antialiasing choice.
     pub taa_render_ratio: f32,
     pub taa_period: u32,
     pub taa_still_frames: f32,
@@ -2882,7 +2890,7 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
-            "Output pixels per scene pixel along each axis in the temporal resolve (1 native)"),
+            "Output pixels per scene pixel along each axis, under every antialiasing choice (1 native)"),
         Row::new("light.taa_period", "frames", Range::nonneg(),
             "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
         Row::new("light.taa_still_frames", "frames", Range::nonneg(),
@@ -3034,8 +3042,8 @@ mod shade_cap_tests {
 
     #[test]
     fn meadow_wind_cover_far_px_round_trips_and_validates() {
+        // The default itself is a tuned look, not pinned here.
         let defaults: MeadowWindConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
-        assert_eq!(defaults.cover_far_px, 0.0);
         let cfg = MeadowWindConfig { cover_far_px: 4.5, ..defaults };
         let copy: MeadowWindConfig = from_value(to_value(&cfg).unwrap()).unwrap();
         assert_eq!(copy.cover_far_px, 4.5);
