@@ -3215,6 +3215,7 @@ impl Shared {
                 let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),
                     "fine_plant_rows_made":c.fine.map(|f| f.plant_rows_made),"fine_plant_rows_sent":c.fine.map(|f| f.plant_rows_sent),
                     "fine_plant_writes":c.fine.map(|f| f.plant_writes),
+                    "fine_plant_rows_checked":c.fine.map(|f| f.plant_rows_checked),"fine_plant_rows_verified":c.fine.map(|f| f.plant_rows_verified),
                     "fine_walk_us":c.fine.map(|f| f.walk_us),"fine_draws_us":c.fine.map(|f| f.draws_us),
                     "fine_helper_us":c.fine.map(|f| f.fine_helper_us),
                     "fine_plant_faces":fine.map(|f| f.plant_faces),"fine_plant_entries":fine.map(|f| f.plant_entries),
