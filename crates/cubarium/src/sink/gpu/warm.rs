@@ -1041,6 +1041,14 @@ static RECEIVERS_DONE: Condvar = Condvar::new();
 
 #[cfg(feature = "rtx")]
 impl RtxStore {
+    fn claim_receivers(&mut self, id: u64, mesh: &MeshPipelines, mode: RtxMode) -> bool {
+        if self.receivers.iter().any(|(other, m, _)| *other == id && m.same(mesh)) {
+            return false;
+        }
+        self.receivers.push((id, mesh.clone(), mode));
+        true
+    }
+
     fn finish(&mut self, id: u64, mesh: &MeshPipelines, mode: RtxMode) {
         self.building.retain(|k| !same_key(k, id, mesh, mode));
         self.receivers.retain(|k| !same_key(k, id, mesh, mode));
@@ -1134,31 +1142,38 @@ fn build_hardware_sun(gpu: &Gpu, mesh: &MeshPipelines, mode: RtxMode, water: Wat
         }
     }
     let mut unwound = Unwound(Some((gpu.id(), mesh, mode, water)));
-    let base = RTX.lock().unwrap_or_else(|e| e.into_inner()).ready.iter().find(|p| p.fits(gpu, mesh)).cloned();
+    // Reserve the receivers before the first mesh compile when they can run
+    // together. A racing sample count still gets to start its own mesh at once.
+    let parallel = mode.sun == MeshSun::HardwarePlantMarch && cubarium_gpu::pipeline_cache::ray_query_compiles() > 1;
+    let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+    let base = store.ready.iter().find(|p| p.fits(gpu, mesh)).cloned();
+    let early = parallel && base.is_none() && !STOPPING.load(Ordering::SeqCst) && store.claim_receivers(gpu.id(), mesh, mode);
+    drop(store);
     let at = Instant::now();
     RTX_BUILDS.fetch_add(1, Ordering::SeqCst);
     let made = match &base {
         Some(b) => b.with_modes_for_water(gpu, &[mode], water),
+        None if early => RtxPipelines::build_plant_march(gpu, mesh, mode.multisampled, water),
         None => RtxPipelines::build_for_water(gpu, mesh, &[mode], water),
     }.and_then(|mut p| {
-        if mode.sun == MeshSun::HardwarePlantMarch {
-            // A fallback can race the other sample count. Only the warm workers
-            // wait here, after the independent mesh and water compiles. Reuse
-            // the winner's receivers or take over if it failed or unwound.
-            let store = RTX.lock().unwrap_or_else(|e| e.into_inner());
-            let mut store = RECEIVERS_DONE.wait_while(store, |s| {
-                s.receivers.iter().any(|(id, m, _)| *id == gpu.id() && m.same(mesh))
-            }).unwrap_or_else(|e| e.into_inner());
+        if mode.sun != MeshSun::HardwarePlantMarch {
+            return Ok(p);
+        }
+        if !early {
+            // Only the warm worker waits. Reuse the winner's receivers or
+            // take over if it failed or unwound.
+            let mut store = RTX.lock().unwrap_or_else(|e| e.into_inner());
+            while !store.claim_receivers(gpu.id(), mesh, mode) {
+                store = RECEIVERS_DONE.wait(store).unwrap_or_else(|e| e.into_inner());
+            }
             if let Some(ready) = store.ready.iter().find(|q| q.fits(gpu, mesh)) {
                 p.absorb(ready);
             }
-            store.receivers.push((gpu.id(), mesh.clone(), mode));
-            drop(store);
-            if STOPPING.load(Ordering::SeqCst) {
-                anyhow::bail!("shutting down before the hardware sun receivers compiled");
-            }
-            p.warm_plant_march_receivers(gpu)?;
         }
+        if STOPPING.load(Ordering::SeqCst) {
+            anyhow::bail!("shutting down before the hardware sun receivers compiled");
+        }
+        p.warm_plant_march_receivers(gpu)?;
         Ok(p)
     });
     let ms = at.elapsed().as_secs_f64() * 1e3;
