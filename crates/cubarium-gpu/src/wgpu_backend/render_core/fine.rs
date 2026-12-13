@@ -47,6 +47,7 @@ use anyhow::{Result, ensure};
 use super::super::Gpu;
 use super::super::life_feed::LifeDraw;
 pub use super::super::life_feed::HiddenPlant;
+use super::super::mesh_core::ViewPlanes;
 use super::super::shader::{self, Specialization};
 use super::super::voxel::VoxelRenderer;
 use super::CoreView;
@@ -1087,11 +1088,11 @@ impl MeadowGrid {
 
     /// The laps each tile is in view on, a bit a lap (`shifts`: the laps' x and z; a lap past
     /// the 64th always set), drawn under the view's HORIZON bend (as the instances' own test,
-    /// `in_view_of`). FINE-PREP: an instance of the tile is tested on those laps alone (a box
+    /// `ViewPlanes::in_view`). FINE-PREP: an instance of the tile is tested on those laps alone (a box
     /// inside one out of view is out of view too).
-    fn seen(&self, view: &CoreView, shifts: &[(f32, f32)]) -> Vec<u64> {
+    fn seen(&self, planes: &ViewPlanes<'_>, shifts: &[(f32, f32)]) -> Vec<u64> {
         self.boxes.iter().map(|&(lo, hi)| shifts.iter().enumerate().fold(0u64, |m, (i, &(x, z))| {
-            let seen = i >= 64 || super::super::mesh_core::in_view_of(view, [lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z]);
+            let seen = i >= 64 || planes.in_view([lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z]);
             m | u64::from(seen) << i.min(63)
         })).collect()
     }
@@ -2381,7 +2382,7 @@ fn shadow_span(layer_b: bool, fading: bool, weight_b: f32, share: f32) -> [f32; 
 /// A grown plant changes voxel by voxel. It has one model, a single
 /// camera copy and at most two levels, even while handing over from coarse.
 struct PlantCamera<'a> {
-    view: &'a CoreView,
+    planes: &'a ViewPlanes<'a>,
     size: (u32, u32),
     side: [f32; 3],
     eye: [f32; 3],
@@ -2430,14 +2431,15 @@ impl PlantCamera<'_> {
         let at = [pos[0] + dx, pos[1], pos[2] + dz];
         // Project the anchor once for both the level and the pick. A hidden
         // copy still advances its level clock and keeps its lap.
-        let clip = transform(&self.view.view_proj, at, 1.0);
-        let px = px_from_clip(self.view, self.size, at, self.side, clip);
+        let view = self.planes.view;
+        let clip = transform(&view.view_proj, at, 1.0);
+        let px = px_from_clip(view, self.size, at, self.side, clip);
         let ideal = ideal_level(px, model.finest, self.look.target_px);
         let ndc = if clip[3] > 1e-6 { [clip[0] / clip[3], clip[1] / clip[3]] } else { [f32::NAN; 2] };
         let lap = self.laps.iter().position(|&l| l == chosen).filter(|_| {
             let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
             let r = model.radius + CULL_MARGIN;
-            super::super::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r])
+            self.planes.in_view([x - r, y - r, z - r], [x + r, y + r, z + r])
         }).map(|i| i as u16);
         PlantProjection { chosen, lap, at, px, ideal, ndc }
     }
@@ -3382,7 +3384,8 @@ impl FinePass {
         let made_before = grid.made;
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
-        let tile_seen = grid.seen(view, &lap_shifts);
+        let planes = ViewPlanes::new(view);
+        let tile_seen = grid.seen(&planes, &lap_shifts);
         let walk_at = stage(&mut cpu, 0);
         let side = view_side(view);
         // FINE-MOVE: the settled cover bricks walked first, in runs on the helpers: each one's
@@ -3394,7 +3397,7 @@ impl FinePass {
         let start = cover_start(&order, grid.first, room);
         let cover_order = &order[start..];
         let plant_camera = PlantCamera {
-            view, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
+            planes: &planes, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
             hold: copy_hold, look, level: self.scene.level, now,
         };
         let projections = &mut self.plant_projections;
@@ -3411,7 +3414,7 @@ impl FinePass {
                 history: &self.history,
                 tile_seen: &tile_seen,
                 tiles: self.tiles,
-                view,
+                planes: &planes,
                 size,
                 lod_size,
                 shifts: &lap_shifts,
@@ -3454,7 +3457,7 @@ impl FinePass {
                 let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
                 let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
                 let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
-                crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
+                planes.in_view(lo, hi)
             })
         };
         let projected_at = std::time::Instant::now();
@@ -3715,7 +3718,7 @@ impl FinePass {
             let visible = |&(i, dx, dz): &(usize, f32, f32)| {
                 if tile_laps >> i.min(63) & 1 == 0 { return false; }
                 let (x, z) = (centre[0] + dx, centre[2] + dz);
-                crate::wgpu_backend::mesh_core::in_view_of(view, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
+                planes.in_view([x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
             };
             in_laps.extend(copy_shifts(pos, period, p.wrap_z, &laps).filter(visible));
             let meadow_scale = |dx: f32, dz: f32| {
@@ -4363,7 +4366,7 @@ mod tests {
         let size = (800, 600);
         let view = CoreCamera::perspective([18., 0., 0.5], 0., 15., 60., 32.).view(size);
         let camera = PlantCamera {
-            view: &view, size, side: view_side(&view), eye: view.eye,
+            planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: view.eye,
             period: (32., 32.), wrap_z: false, laps: &[(1, 0)], hold: 2f32.powf(0.25),
             look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now: 1.,
         };
@@ -4452,7 +4455,7 @@ mod tests {
         let px = px_per_voxel(&view, size, focus);
         let laps = [(0, 0), (-1, -1)];
         let mut camera = PlantCamera {
-            view: &view, size, side: view_side(&view), eye: [view.eye[0], view.eye[1], view.eye[2]],
+            planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: [view.eye[0], view.eye[1], view.eye[2]],
             period: (256., 256.), wrap_z: true, laps: &laps, hold: 1.,
             look: LodLook { target_px: px * model.finest, hysteresis: 0., fade_s: 2. }, level: None, now: 0.,
         };
@@ -4488,7 +4491,7 @@ mod tests {
             let view = CoreCamera::perspective([x, 0., 0.5], 0., 15., 60., distance).view(size);
             // At 32 units a quarter voxel covers about four pixels. At 64 it covers two.
             let camera = PlantCamera {
-                view: &view, size, side: view_side(&view), eye: view.eye,
+                planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: view.eye,
                 period: (32., 32.), wrap_z: false, laps: &[(0, 0), (1, 0)], hold: 2f32.powf(0.25),
                 look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now,
             };
@@ -5077,7 +5080,7 @@ mod tests {
         // visible, but its tile was omitted from this test's mask.
         let walk = cover::CoverWalk {
             instances: &instances, models: &models, grid: &grid, history: &history,
-            tile_seen: &[0b101], tiles: true, view: &view, size, lod_size: size,
+            tile_seen: &[0b101], tiles: true, planes: &ViewPlanes::new(&view), size, lod_size: size,
             shifts: &[(0., 32.), (0., 16.), (0., 0.)], target_px: 2., eye: view.eye,
             focal, depth_scale, side: view_side(&view), needs: true, on: true, cover_far_px: 0.,
         };
@@ -5533,7 +5536,7 @@ mod tests {
                 history: &history,
                 tile_seen: &tile_seen,
                 tiles: false,
-                view: &view,
+                planes: &ViewPlanes::new(&view),
                 size,
                 lod_size: size,
                 shifts: &[(0.0, 0.0)],

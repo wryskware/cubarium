@@ -125,7 +125,7 @@ pub(super) struct CoverWalk<'a> {
     pub(super) tile_seen: &'a [u64],
     /// Whether tiles out of view are passed over ([`super::FinePass::tiles`]).
     pub(super) tiles: bool,
-    pub(super) view: &'a CoreView,
+    pub(super) planes: &'a super::ViewPlanes<'a>,
     pub(super) size: (u32, u32),
     pub(super) lod_size: (u32, u32),
     /// Every patch admitted by MeadowGrid lies in the base lap. It can
@@ -181,17 +181,18 @@ impl CoverWalk<'_> {
         let mut bands = [0u32; 4];
         let mut nearest = None;
         let mut shape = None;
+        let view = self.planes.view;
         for lap in marked_laps(tile_laps, self.shifts.len()) {
             let (dx, dz) = self.shifts[lap];
             let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
-            if !crate::wgpu_backend::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r]) {
+            if !self.planes.in_view([x - r, y - r, z - r], [x + r, y + r, z + r]) {
                 continue;
             }
             // FINE-SEAM: keep the anchor with the most pixels per voxel,
             // retaining the first lap on ties and its clip position for picking.
             let base = [pos[0] + dx, pos[1], pos[2] + dz];
-            let clip = transform(&self.view.view_proj, base, 1.0);
-            let px = px_from_clip(self.view, self.lod_size, base, self.side, clip);
+            let clip = transform(&view.view_proj, base, 1.0);
+            let px = px_from_clip(view, self.lod_size, base, self.side, clip);
             if nearest.is_none_or(|(_, best)| px > best) {
                 nearest = Some((clip, px));
             }
@@ -200,11 +201,11 @@ impl CoverWalk<'_> {
             let screen = [0, 1, 2].map(|k| base[k] + model.centre[k]);
             out.spheres.push((screen, row.screen_r));
             if self.needs {
-                let shape = shape.get_or_insert_with(|| project_patch(self.view, model));
-                out.needs.push(shape.screen(self.view, self.size, base));
+                let shape = shape.get_or_insert_with(|| project_patch(view, model));
+                out.needs.push(shape.screen(view, self.size, base));
             }
             let p = [x, y, z];
-            let depth = transform(&self.view.view_proj, p, 1.0)[3];
+            let depth = transform(&view.view_proj, p, 1.0)[3];
             let min_px = self.focal / (depth + span).max(1e-5);
             let max_px = self.focal / (depth - span).max(1e-5);
             let dist = super::eye_dist2(self.eye, p);

@@ -998,6 +998,59 @@ pub fn in_view_of(view: &CoreView, lo: [f32; 3], hi: [f32; 3]) -> bool {
     in_view(&view.view_proj, lo, hi)
 }
 
+/// The six inward clip planes of one view, for testing many boxes on their drawn laps.
+pub(super) struct ViewPlanes<'a> {
+    pub(super) view: &'a CoreView,
+    planes: [[f32; 4]; 6],
+    scale: [f32; 4],
+}
+
+impl<'a> ViewPlanes<'a> {
+    pub(super) fn new(view: &'a CoreView) -> Self {
+        let m = view.view_proj;
+        let planes = [
+            m.map(|[x, _, _, w]| w + x), m.map(|[x, _, _, w]| w - x),
+            m.map(|[_, y, _, w]| w + y), m.map(|[_, y, _, w]| w - y),
+            m.map(|[_, _, z, _]| z), m.map(|[_, _, z, w]| w - z),
+        ];
+        let scale = m.map(|[x, y, z, w]| w.abs() + x.abs().max(y.abs()).max(z.abs()));
+        Self { view, planes, scale }
+    }
+
+    /// Like [`in_view_of`]. Keep its one-corner accept for boxes inside. For
+    /// a miss, one plane that excludes even its best corner is enough to cull.
+    #[inline]
+    pub(super) fn in_view(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        let (lo, hi) = self.view.bent_box(lo, hi);
+        let [x, y, z, w] = super::render_core::camera::transform(&self.view.view_proj, lo, 1.);
+        let i = if x.abs() > w {
+            usize::from(x > 0.)
+        } else if y.abs() > w {
+            2 + usize::from(y > 0.)
+        } else if z < 0. {
+            4
+        } else if z > w {
+            5
+        } else {
+            return true;
+        };
+        let p = self.planes[i];
+        let best = |k: usize| (p[k] * lo[k]).max(p[k] * hi[k]);
+        let support = best(0) + best(1) + best(2) + p[3];
+        // A clip term rounds at most four times, a combined plane term five.
+        // At half an epsilon each, eight epsilons leave room for both and the
+        // bound itself. Use the original rows' sizes even where w and z cancel.
+        let term = |k: usize| self.scale[k] * (lo[k].abs() + hi[k].abs());
+        let scale = term(0) + term(1) + term(2) + self.scale[3];
+        let error = 8. * f32::EPSILON * scale + f32::MIN_POSITIVE;
+        if support < -error && scale < f32::MAX * 0.5 {
+            return false;
+        }
+        // Straddles this plane, or too close to call. Check the other corners as usual.
+        in_view(&self.view.view_proj, lo, hi)
+    }
+}
+
 /// Whether the box `lo..hi` (world voxels) may be in view of `vp` (clip z 0..1).
 pub fn in_view(vp: &Mat4, lo: [f32; 3], hi: [f32; 3]) -> bool {
     let mut all_out = 0b11_1111u32;
@@ -4004,6 +4057,62 @@ pub fn read_rgba32u(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<[u32; 4]>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_planes_keep_a_box_cut_by_the_near_plane() {
+        // Parallel rays start at z = -1 and travel along +z.
+        let view = CoreView::oblique(1, 0, 32, -32., 0., 1., (64, 64));
+        let planes = ViewPlanes::new(&view);
+        let lo = [-0.5, -0.5, -1.5];
+        assert!(!planes.in_view(lo, [0.5, 0.5, -1.25]));
+        assert!(planes.in_view(lo, [0.5, 0.5, -1.]));
+        assert!(planes.in_view(lo, [0.5, 0.5, -0.75]));
+    }
+
+    #[test]
+    #[ignore = "study: run by name in release mode with --nocapture"]
+    fn view_planes_vs_corners() {
+        use crate::wgpu_backend::render_core::CoreCamera;
+        use std::hint::black_box;
+
+        let mut view = CoreCamera::perspective([2048., 64., 2048.], 34., 35., 50., 500.).view((3840, 2160));
+        // 10k trees scattered among 19k patches. Zoom the distribution in and
+        // out, then move it away to compare first-corner accepts and full misses.
+        for (name, width, shift) in [("inside", 200., 0.), ("mixed", 1200., 0.), ("outside", 1200., -2000.)] {
+            let boxes: Vec<_> = (0..29000).map(|i| {
+                let offset = |n| ((i * n % 29000) as f32 / 29000. - 0.5) * width;
+                let p = [2048. + offset(3917), 64., 2048. + offset(9283) + shift];
+                let r = if i < 10000 { 5. } else { 10. };
+                (p.map(|c| c - r), p.map(|c| c + r))
+            }).collect();
+            for k in [0., 0.0001] {
+                view.bend.k = k;
+                let planes = ViewPlanes::new(&view);
+                let visible = boxes.iter().filter(|&&(lo, hi)| {
+                    let seen = in_view_of(&view, lo, hi);
+                    assert_eq!(planes.in_view(lo, hi), seen);
+                    seen
+                }).count();
+                let mut times = [[0u128; 5]; 2];
+                for n in 0..5 {
+                    for arm in [n % 2, 1 - n % 2] {
+                        let start = Instant::now();
+                        for _ in 0..8 {
+                            let rows = black_box(&boxes);
+                            black_box(if arm == 0 {
+                                rows.iter().filter(|&&(lo, hi)| in_view_of(&view, lo, hi)).count()
+                            } else {
+                                rows.iter().filter(|&&(lo, hi)| planes.in_view(lo, hi)).count()
+                            });
+                        }
+                        times[arm][n] = start.elapsed().as_nanos();
+                    }
+                }
+                let [old, new] = times.map(|mut t| { t.sort_unstable(); t[2] as f64 / 8. / boxes.len() as f64 });
+                eprintln!("{name} k={k} visible={visible}/29000 corners={old:.2} planes={new:.2} ns/box");
+            }
+        }
+    }
 
     #[test]
     fn the_last_listed_pixel_has_room_for_its_payload() {
