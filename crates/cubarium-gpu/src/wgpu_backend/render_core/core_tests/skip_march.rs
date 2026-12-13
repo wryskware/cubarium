@@ -217,6 +217,12 @@ fn probe(rig: &Rig, c: &RenderCore, asks: &[Ask], skip: bool) -> Vec<f32> {
 }"#
         .replace("SKIP_ON", if skip { "true" } else { "false" })
     );
+    let rays: Vec<_> = asks.iter().map(|&(p, cell, _)| [p[0], p[1], p[2], 0.0, cell[0] as f32, cell[1] as f32, cell[2] as f32, 0.0]).collect();
+    run_probe(rig, c, src, &rays)
+}
+
+/// Two vec4s per ray. The kernel replaces the first word with the transmitted light.
+fn run_probe(rig: &Rig, c: &RenderCore, src: String, rays: &[[f32; 8]]) -> Vec<f32> {
     let p = rig.r.params();
     let constants = core::life::module_constants(&src, core::Specialization(core::CorePipelines::spec_of(&p)), p.wrap_z).unwrap();
     let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -225,14 +231,13 @@ fn probe(rig: &Rig, c: &RenderCore, asks: &[Ask], skip: bool) -> Vec<f32> {
     let layout = core::layout(gpu, "skip probe", &[core::entry(24, core::storage_buffer(false), wgpu::ShaderStages::COMPUTE)]);
     let (world_layout, world) = rig.r.world_inputs().unwrap();
     let pipe = core::compute(gpu, "skip probe", &module, "skipProbe", &[Some(world_layout), Some(&c.cam_layout), Some(&layout)], &constants);
-    let words: Vec<f32> = asks.iter().flat_map(|&(p, cell, _)| [p[0], p[1], p[2], 0.0, cell[0] as f32, cell[1] as f32, cell[2] as f32, 0.0]).collect();
     let buf = gpu.buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: (words.len() * 4) as u64,
+        size: std::mem::size_of_val(rays) as u64,
         usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
-    gpu.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&words));
+    gpu.queue.write_buffer(&buf, 0, bytemuck::cast_slice(rays));
     let group = core::group(gpu, "skip probe", &layout, &[(24, buf.as_entire_binding())]);
     let mut enc = gpu.encoder("skip probe");
     {
@@ -241,11 +246,82 @@ fn probe(rig: &Rig, c: &RenderCore, asks: &[Ask], skip: bool) -> Vec<f32> {
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, &c.cam_group, &[]);
         pass.set_bind_group(2, &group, &[]);
-        pass.dispatch_workgroups((asks.len() as u32).div_ceil(64), 1, 1);
+        pass.dispatch_workgroups((rays.len() as u32).div_ceil(64), 1, 1);
     }
     gpu.queue.submit([enc.finish()]);
     let back = read_words(gpu, &buf, buf.size()).unwrap();
-    (0..asks.len()).map(|i| f32::from_bits(back[8 * i])).collect()
+    (0..rays.len()).map(|i| f32::from_bits(back[8 * i])).collect()
+}
+
+/// Run the actual plant leg of the traced sun without needing a ray-query device.
+/// The rays specify the end distance and visible top directly, so the cut and
+/// exact crossings stay independent of the camera, terrain and lighting.
+#[test]
+fn traced_plant_sun_counts_each_crossing_once_across_masks_and_seams() {
+    let mut p = params();
+    p.wrap_z = true;
+    p.drape_cords.width_px = 1;
+    let Some(mut rig) = rig_with_params(p) else { return };
+    let mut s = Scene::empty();
+    // The trunk and cord share bit 31 in opposite halves of one brick.
+    // Only the trunk (20% grown) and heart (60% grown) take light.
+    s.part(3, 7, 1, PART_TRUNK);
+    s.part(3, 7, 2, PART_CROWN_HEART);
+    s.part(3, 7, 3, PART_CROWN);
+    s.part(3, 7, 4, PART_LOG);
+    // Non-drape crowns at 8/15 transmission. The first-lap cell hash fractions
+    // are 0.236 and 0.910. Hashing x = -1 would reverse both answers.
+    for z in [19, 20] {
+        s.cells[idx(W - 1, 7, z)] = VoxelTexel::pack(0, PART_CROWN, 0.0, true, 0.5, 0);
+    }
+    // At (9,5,9) the tie steps z, then y, then x. Stepping x before y
+    // would either miss a blocker or hit the log.
+    s.part(8, 4, 9, PART_TRUNK);
+    s.part(8, 5, 9, PART_CROWN_HEART);
+    s.part(9, 4, 9, PART_LOG);
+    let cells = [(3, 7, 1, 0.2), (3, 7, 2, 0.6), (8, 4, 9, 0.2), (8, 5, 9, 0.6)];
+    rig.r.set_emit_cells(&cells.map(|(x, y, z, size)| EmitCell {
+        plant: Some(size), ..EmitCell::none(idx(x, y, z) as u32)
+    }));
+    rig.load_style(&s, VoxelStyle::default().with_role(crate::voxel::ROLE_DRAPE));
+    let core = rig.core();
+    let mesh = include_str!("../../../../shaders/mesh_rtx.wgsl");
+    let plant = &mesh[mesh.find("fn mrPlantSun(").unwrap()..mesh.find("fn mrStopClass(").unwrap()];
+    let src = [core::source().unwrap().as_str(), plant, r#"
+@group(2) @binding(24) var<storage,read_write> rays: array<vec4<f32>>;
+@compute @workgroup_size(64) fn skipProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x * 2u;
+    if (i < arrayLength(&rays)) {
+        setWorld();
+        let p = rays[i];
+        let d = rays[i + 1u];
+        TOP = i32(d.w);
+        rays[i].x = mrPlantSun(p.xyz, vec3<i32>(floor(p.xyz)), d.xyz, p.w);
+    }
+}
+"#].join("\n");
+    // Position and distance cap, direction and top (exclusive), expected share.
+    let a = 1.0 / 3.0_f32.sqrt();
+    let cases = [
+        ([3.5, 7.5, 0.5, 0.49, 0., 0.,  1., 24.], 1.0, "before trunk"),
+        ([3.5, 7.5, 0.5, 0.50, 0., 0.,  1., 24.], 0.8, "exactly at trunk"),
+        ([3.5, 7.5, 3.5, 1.00, 0., 1.,  0., 24.], 1.0, "cord alone"),
+        ([3.5, 7.5, 3.5, 1.00, 0., 0., -1., 24.], 0.4, "cord then heart"),
+        ([3.5, 7.5, 0.5, 3.00, 0., 0.,  1., 24.], 0.32, "trunk times heart then cord"),
+        ([3.5, 7.5, 0.5, 4.00, 0., 0.,  1., 24.], 0.0, "log in next brick"),
+        ([2.5, 7.5, 0.5, 4.00, 0., 0.,  1., 24.], 1.0, "beside occupied column"),
+        ([3.5, 7.5, 23.5, 3.,  0., 0.,  1., 24.], 0.32, "across z seam"),
+        ([1.5, 7.5, 19.5, 2., -1., 0.,  0., 24.], 1.0, "open crown across x seam"),
+        ([1.5, 7.5, 20.5, 2., -1., 0.,  0., 24.], 0.0, "closed crown across x seam"),
+        ([8.5, 4.5, 8.5, 1.00, a, a, a, 5.], 0.8, "cut after first tied step"),
+        ([8.5, 4.5, 8.5, 1.00, a, a, a, 6.], 0.32, "both tied steps"),
+    ];
+    let got = run_probe(&rig, &core, src, &cases.map(|(ray, _, _)| ray));
+    rig.no_errors();
+    for ((_, want, what), actual) in cases.into_iter().zip(got) {
+        // Both sizes are exact steps of 1/125. Allow float rounding of the product.
+        assert!((actual - want).abs() < 1e-6, "{what}: expected {want}, got {actual}");
+    }
 }
 
 /// The sun `sun` (unit, toward it) from this frame on, and a core frame drawn so the core's
