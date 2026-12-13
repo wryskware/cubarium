@@ -25,6 +25,8 @@ mod temporal;
 mod upscale;
 /// FSR-PORT: FSR as Smooth's resolve, behind a switch left off (GPU).
 mod fsr;
+/// FSR-PORT-TESTS: the independent pass on FSR as Smooth's resolve (GPU).
+mod fsr_indep;
 /// AA-SETTINGS, the independent pass: run-time changes, odd sizes, the plan view (GPU).
 mod upscale_indep;
 mod vine_detail;
