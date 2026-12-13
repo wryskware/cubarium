@@ -4205,6 +4205,9 @@ mod tests {
 #[cfg(test)]
 mod class_tests;
 
+#[cfg(test)]
+mod view_planes_tests;
+
 // DIG-PATH's slot reuse and the frame path's unwaited remesh (DIG-PATH-TESTS).
 #[cfg(test)]
 mod dig_path_tests;
