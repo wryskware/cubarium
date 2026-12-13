@@ -540,6 +540,9 @@ struct LevelGpu {
 
 struct ModelGpu {
     levels: Vec<LevelGpu>,
+    /// Packed dimensions and column support for resident ground cover. Replacing
+    /// a model drops these even when the new faces fit the same arena slots.
+    cover_bounds: std::sync::OnceLock<resident::CoverBounds>,
     /// Joint and face bounds, made only when the tile mask needs them. Layered
     /// ground cover projects its grids directly, even on the first frame.
     bounds: Option<Vec<super::vine_bounds::ModelBounds>>,
@@ -550,6 +553,12 @@ struct ModelGpu {
     face_at: u32,
     face_room: u32,
     palette_room: u32,
+}
+
+impl ModelGpu {
+    fn new(levels: Vec<LevelGpu>, (face_at, face_room, palette, palette_room): (u32, u32, u32, u32)) -> Self {
+        Self { levels, cover_bounds: Default::default(), bounds: None, palette, face_at, face_room, palette_room }
+    }
 }
 
 /// **PIC-FINE: the slots of a buffer the fine pass holds models in** (faces, or palette rows),
@@ -1889,10 +1898,9 @@ fn upload_with_room(gpu: &Gpu, scene_models: &[Model], room: u64) -> Result<Uplo
             faces.extend(level_words(l));
             skin.extend_from_slice(&l.skin);
         }
-        let bounds = None;
         let face_room = m.levels.iter().map(level_slots).sum();
         let face_at = (entry_slots() + faces.len() as u32).saturating_sub(face_room);
-        models.push(ModelGpu { levels, bounds, palette: palette.len() as u32, face_at, face_room, palette_room: m.palette.len() as u32 });
+        models.push(ModelGpu::new(levels, (face_at, face_room, palette.len() as u32, m.palette.len() as u32)));
         palette.extend(palette_rows(m));
     }
     let face_bytes = (faces.len() * 8) as u64;
@@ -3124,7 +3132,7 @@ impl FinePass {
                 p
             }
         };
-        let (first, face_room, palette, palette_room) = placed;
+        let (first, _, palette, _) = placed;
         // Each level straight from the model into the queue's staging (no packed copy first).
         let mut at = u64::from(first);
         for l in &model.levels {
@@ -3143,7 +3151,7 @@ impl FinePass {
         if !rows.is_empty() {
             gpu.queue.write_buffer(&self.arena, u64::from(palette) * 32, bytemuck::cast_slice(&rows));
         }
-        let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
+        let entry = ModelGpu::new(level_table(&model, first), placed);
         // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
         self.grid_dirty.models.push(index);
         // Even a replacement at the same address can change a plant's level.
@@ -5593,9 +5601,7 @@ mod tests {
         leaf.quad_first = 32;
         leaf.quads = 2;
         leaf.quad_spans = [0, 1, 2, 2, 2, 2, 2];
-        let models = [ModelGpu {
-            levels: vec![empty, leaf], bounds: None, palette: 0, face_at: 10, face_room: 8, palette_room: 0,
-        }];
+        let models = [ModelGpu::new(vec![empty, leaf], (10, 8, 0, 0))];
         let plant = Cands::pack_plant(0, 1);
         let a = Cands::pack((0, 1, false));
         let b = Cands::pack((0, 1, true));
@@ -5619,11 +5625,8 @@ mod tests {
         leaf.quad_first = 32;
         leaf.quads = 4;
         leaf.quad_spans = [0, 1, 4, 4, 4, 4, 4];
-        let models = [ModelGpu {
-            levels: vec![level_of([0; 6], 10, -1), leaf, level_of([1; 6], 20, 5),
-                level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 40, -1)],
-            bounds: None, palette: 0, face_at: 10, face_room: 0, palette_room: 0,
-        }];
+        let models = [ModelGpu::new(vec![level_of([0; 6], 10, -1), leaf, level_of([1; 6], 20, 5),
+            level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 40, -1)], (10, 0, 0, 0))];
         let tree = |l| Cands::pack_plant(0, l);
         let a = |l| Cands::pack((0, l, false));
         let b = |l| Cands::pack((0, l, true));

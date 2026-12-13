@@ -28,6 +28,7 @@ struct Level {
 }
 
 type Patch = [Level; LEVELS];
+pub(super) type CoverBounds = [(u32, u32); LEVELS];
 
 // All four grids share a position. Keep their local planes together for
 // camera walks, leaving the device's palette and face records cold.
@@ -52,8 +53,7 @@ fn first_level() -> u32 {
 }
 
 // rcFineVert scales a column down to its root, which may be lower than
-// the level's box. Read the face tags once on patch refresh. Copies on
-// other laps and subsequent camera frames share these two spare bit fields.
+// the level's box. Pack its dimensions and support into two spare bit fields.
 fn cover_bounds(lv: &crate::fine::Level) -> (u32, u32) {
     let [x, y, z] = lv.dims;
     if !lv.dims.into_iter().all(|d| (1..=512).contains(&d)) { return (0, 0); }
@@ -74,9 +74,14 @@ fn patch(inst: &FineInstance, m: &Model, gpu: &ModelGpu) -> (Patch, PatchBox) {
     let FinePlace::Meadow { pos, still, .. } = inst.place else { unreachable!("a grid patch") };
     let mut out = Patch::default();
     let mut bounds = PatchBox { pos, ..Default::default() };
+    // Read face tags on the model's first resident use. Grid rebuilds, arena
+    // moves and other patches of the same model reuse the local bounds.
+    let packed = gpu.cover_bounds.get_or_init(|| {
+        std::array::from_fn(|i| m.levels.get(i).map_or((0, 0), cover_bounds))
+    });
     for (i, ((level, lv), g)) in out.iter_mut().zip(&m.levels).zip(&gpu.levels).enumerate() {
         bounds.planes[i] = box_planes(lv.origin, g.dims, lv.size);
-        let (dims, support) = cover_bounds(lv);
+        let (dims, support) = packed[i];
         *level = Level {
             pos: [pos[0], pos[1], pos[2], lv.size],
             origin: [lv.origin[0], lv.origin[1], lv.origin[2], m.top],
@@ -730,8 +735,8 @@ mod tests {
             Grid::from_cells((0..8).map(|i| ([i & 1, i >> 1 & 1, i >> 2], 0, 0))),
             vec![Colour { base: [0.1, 0.3, 0.9], emit: None }],
         ).unwrap();
-        let gpu_models = [(100, 11), (200, 21)].map(|(face_at, palette)| ModelGpu {
-            levels: level_table(&model, face_at), bounds: None, palette, face_at, face_room: 100, palette_room: 1,
+        let gpu_models = [(100, 11), (200, 21)].map(|(face_at, palette)| {
+            ModelGpu::new(level_table(&model, face_at), (face_at, 100, palette, 1))
         });
         let models = [model.clone(), model];
         let mut instances = [3, 7, 9].map(|key| FineInstance {
@@ -1018,6 +1023,58 @@ mod tests {
     }
 
     #[test]
+    fn resident_cover_bounds_survive_patch_rebuilds_until_same_slot_replacement() {
+        use super::super::level_table;
+        use crate::fine::pack_voxel;
+
+        let level = |dims, faces: Vec<[u32; 2]>| crate::fine::Level {
+            size: 0.25, origin: [0.; 3], dims, voxels: faces.len(), faces, skin: vec![], quads: vec![],
+        };
+        // The tallest column and the lowest root belong to different faces.
+        let mut model = Model {
+            name: "cover".into(), finest: 0.25, rigged: false, palette: vec![],
+            centre: [0.; 3], radius: 1., top: 1.,
+            levels: vec![
+                level([2, 6, 3], vec![
+                    [pack_voxel([0, 1, 2], 0), (5 | 16) << 12],
+                    [pack_voxel([1, 5, 0], 0), (7 | 32) << 12],
+                ]),
+                level([513, 1, 1], vec![]),
+                level([1; 3], vec![[pack_voxel([1, 0, 0], 0), 3 << 12]]),
+                level([1, 1, 512], vec![]),
+            ].into(),
+        };
+        let upload = |m: &Model| ModelGpu::new(level_table(m, 100), (100, 3, 11, 1));
+        let instance = |x, still| FineInstance {
+            key: 1, model: 0, place: FinePlace::Meadow { pos: [x, 0., 0.], layered: true, still },
+        };
+        let gpu = upload(&model);
+        assert!(gpu.cover_bounds.get().is_none());
+        let (first, _) = patch(&instance(0., false), &model, &gpu);
+        let debug = band(0.25) as u32 + 1;
+        let dims = (2 << 1) | (6 << 11) | (3 << 21);
+        let support = (4 << 8) | (7 << 12) | (3 << 16);
+        assert_eq!(first[0].info, [11, 100, dims, debug | support]);
+        assert_eq!(first[1].info[2..], [0, debug]);
+        assert_eq!(first[2].info[2..], [0, debug]);
+        assert_eq!(first[3].info[2..], [(1 << 1) | (1 << 11) | (512 << 21), debug]);
+
+        // Change a tag as a sentinel. Rebuilding a moved patch against the old
+        // upload must not read the face again. Its still bit belongs to the patch.
+        model.levels[0].faces[0][1] = 0;
+        let (moved, _) = patch(&instance(4., true), &model, &gpu);
+        assert_eq!(moved[0].pos[0], 4.);
+        assert_eq!(moved[0].info, [11, 100, dims | 1, debug | support]);
+
+        model.levels[0].dims[0] = 3;
+        let replaced = upload(&model);
+        let (next, _) = patch(&instance(4., true), &model, &replaced);
+        let dims = (3 << 1) | (6 << 11) | (3 << 21);
+        let support = (2 << 8) | (7 << 12) | (2 << 16);
+        assert_eq!(next[0].info, [11, 100, dims | 1, debug | support]);
+    }
+
+    #[test]
     fn resident_planes_follow_each_level_at_the_box_edges() {
         use super::super::{cover_entry, level_table};
         use crate::fine::{Colour, Fill, Grid, ModelSpec};
@@ -1028,9 +1085,7 @@ mod tests {
             vec![Colour { base: [0.2, 0.7, 0.3], emit: None }],
         ).unwrap();
         model.levels[1].origin = [-2., 1., 0.5];
-        let gpu = ModelGpu {
-            levels: level_table(&model, 0), bounds: None, palette: 0, face_at: 0, face_room: 100, palette_room: 1,
-        };
+        let gpu = ModelGpu::new(level_table(&model, 0), (0, 100, 0, 1));
         let pos = [0.1, 2., 4.];
         let inst = FineInstance { key: 1, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false } };
         let (_, bounds) = patch(&inst, &model, &gpu);
