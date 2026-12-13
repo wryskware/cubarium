@@ -383,6 +383,45 @@ fn figure_sun_counts_fragment_asks_and_one_answer_per_drawn_cube() {
     rig.no_errors();
 }
 
+/// Two cores made before profiling share each diagnostic pipeline even
+/// after the original warm set is dropped.
+#[cfg(feature = "counters")]
+#[test]
+fn counted_figure_layers_compile_once_per_draw_path_across_warm_cores() {
+    use super::super::{CorePipelines, FigureSun};
+
+    let Some(mut rig) = life_rig(false) else { return };
+    let view = figure_sun_scene(&mut rig);
+    let gpu = &rig.gpu;
+    let pipes = CorePipelines::build(gpu, rig.r.world_layout(), &rig.r.params()).unwrap();
+    let mut first = RenderCore::with_pipelines(gpu, &rig.r, &pipes).unwrap();
+    let mut second = RenderCore::with_pipelines(gpu, &rig.r, &pipes).unwrap();
+    drop(pipes);
+    let live = || gpu.device.get_internal_counters().hal.render_pipelines.read();
+    let warm = live();
+    assert!(warm > 0, "pipeline counters disabled");
+    let march = CoreLook { water: false, figure_sun: FigureSun::March, ..life() };
+    let cubes = CoreLook { figure_sun: FigureSun::PerCube, ..march };
+    for look in [march, cubes] {
+        rig.shot(&mut first, &view, look);
+        assert_eq!(live(), warm, "an ordinary frame compiled a pipeline");
+    }
+    first.set_counting(gpu, true);
+    second.set_counting(gpu, true);
+    assert_eq!(live(), warm, "enabling counts compiled unused variants");
+    for (look, extra) in [(march, 1isize), (cubes, 2)] {
+        for core in [&mut first, &mut second] {
+            rig.shot(core, &view, look);
+            let counts = core.work_counts(gpu).unwrap();
+            assert!(counts.figure_frags > 0);
+            assert_eq!(counts.figure_suns > 0, look.figure_sun == FigureSun::March);
+            assert_eq!(counts.figure_cube_suns > 0, look.figure_sun == FigureSun::PerCube);
+            assert_eq!(live(), warm + extra, "one shared pipeline per measured path");
+        }
+    }
+    rig.no_errors();
+}
+
 /// FIGURE-WHY: a counted frame (the animal layers drawn under statistics queries with the
 /// timed pipelines, then again with the counting build) leaves the picture and the surface as
 /// the uncounted frame has them, and so does the frame after it; its counts hold together:
