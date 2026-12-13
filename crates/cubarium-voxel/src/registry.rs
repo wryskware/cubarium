@@ -2687,6 +2687,37 @@ impl SmoothResolve {
     }
 }
 
+/// PLANT-MV: what FSR's motion vectors hold when Smooth resolves through FSR: the camera's
+/// motion alone (the trial's, with the reactive mask over plants), or the swaying plants' own
+/// too (a velocity target they write; their pixels then lose the mask). Not in the settings
+/// menu; for comparing the two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FsrMotion {
+    /// Camera motion rebuilt from depth (the trial as it was).
+    Camera,
+    /// The plants' own motion where they write it, camera motion elsewhere.
+    #[default]
+    Objects,
+}
+
+impl FsrMotion {
+    pub fn name(self) -> &'static str {
+        match self { Self::Camera => "camera", Self::Objects => "objects" }
+    }
+}
+
+impl std::str::FromStr for FsrMotion {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "camera" => Ok(Self::Camera),
+            "objects" => Ok(Self::Objects),
+            _ => Err(format!("fsr_motion must be camera or objects, got {value:?}")),
+        }
+    }
+}
+
 impl std::str::FromStr for SmoothResolve {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -2803,6 +2834,8 @@ pub struct ShadeCapConfig {
     pub smooth_resolve: SmoothResolve,
     /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it, the trial's value).
     pub fsr_sharpness: f32,
+    /// PLANT-MV: what FSR's motion vectors hold (the plants' own by default).
+    pub fsr_motion: FsrMotion,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -2862,6 +2895,7 @@ impl Default for ShadeCapConfig {
             antialiasing: Antialiasing::default(),
             smooth_resolve: SmoothResolve::Own,
             fsr_sharpness: 0.0,
+            fsr_motion: FsrMotion::Objects,
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
@@ -2914,6 +2948,8 @@ pub fn shade_cap() -> &'static Registry {
             "free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu)"),
         Row::new("light.fsr_sharpness", "fraction", Range::fraction(),
             "free camera, Smooth through FSR: RCAS sharpening (0 bypasses it)"),
+        Row::new("light.fsr_motion", "mode (camera, objects)", Range::any(),
+            "free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu)"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -3046,8 +3082,9 @@ mod shade_cap_tests {
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
-        // fine latticevine's four, the fine-pass sun mode, and the Smooth resolve's two (FSR-PORT).
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2);
+        // fine latticevine's four, the fine-pass sun mode, the Smooth resolve's two (FSR-PORT) and
+        // FSR's motion (PLANT-MV).
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));

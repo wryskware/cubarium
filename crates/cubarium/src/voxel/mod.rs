@@ -1026,6 +1026,8 @@ pub struct LightConfig {
     pub smooth_resolve: cubarium_voxel::registry::SmoothResolve,
     /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it).
     pub fsr_sharpness: f32,
+    /// PLANT-MV: what FSR's motion vectors hold: the camera's alone, or the plants' own too.
+    pub fsr_motion: cubarium_voxel::registry::FsrMotion,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1450,13 +1452,15 @@ impl LightConfig {
     }
 
     /// FSR-PORT: which resolve Smooth's frames take (`look.fsr`): FSR's, with this config's
-    /// sharpness and `meters_per_voxel` (the world's voxel size), or the game's own. Only read
-    /// while `look.temporal` is set.
+    /// sharpness, `meters_per_voxel` (the world's voxel size) and `motion` (PLANT-MV: what its
+    /// motion vectors hold), or the game's own. Only read while `look.temporal` is set.
     pub fn apply_smooth_resolve(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
-        resolve: cubarium_voxel::registry::SmoothResolve, meters_per_voxel: f32) {
+        resolve: cubarium_voxel::registry::SmoothResolve, motion: cubarium_voxel::registry::FsrMotion,
+        meters_per_voxel: f32) {
         use cubarium_gpu::wgpu_backend::render_core::temporal::FsrSettings;
         look.fsr = (resolve == cubarium_voxel::registry::SmoothResolve::Fsr)
-            .then(|| FsrSettings { sharpness: self.fsr_sharpness.clamp(0.0, 1.0), meters_per_voxel });
+            .then(|| FsrSettings { sharpness: self.fsr_sharpness.clamp(0.0, 1.0), meters_per_voxel,
+                object_motion: motion == cubarium_voxel::registry::FsrMotion::Objects });
     }
 
     /// Single-sample temporal resolve using this config's history controls.
@@ -1518,6 +1522,7 @@ impl Default for LightConfig {
             antialiasing: cubarium_voxel::registry::Antialiasing::default(),
             smooth_resolve: cubarium_voxel::registry::ShadeCapConfig::default().smooth_resolve,
             fsr_sharpness: cubarium_voxel::registry::ShadeCapConfig::default().fsr_sharpness,
+            fsr_motion: cubarium_voxel::registry::ShadeCapConfig::default().fsr_motion,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,

@@ -6,7 +6,7 @@ use super::*;
 use super::temporal::{SETTINGS, rms};
 use crate::wgpu_backend::render_core::{Primary, temporal::{FsrSettings, Settings, scene_size}};
 
-const FSR: FsrSettings = FsrSettings { sharpness: 0., meters_per_voxel: 0.125 };
+const FSR: FsrSettings = FsrSettings { sharpness: 0., meters_per_voxel: 0.125, object_motion: false };
 
 fn smooth(ratio: f32, fsr: Option<FsrSettings>) -> CoreLook {
     CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false,

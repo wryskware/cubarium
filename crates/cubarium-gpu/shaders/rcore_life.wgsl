@@ -14,6 +14,15 @@ struct LifeCam {
     lod: vec4<f32>,         // RC-LOD: x, plant cells whose texels span fewer pixels are shaded
                             // as one box (0 off)
     bend: vec4<f32>,        // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`)
+    // PLANT-MV (the plant shade's velocity, FSR with object motion only): last picture's
+    // centred view-projection and bend, carried to this picture's lap (the temporal resolve's);
+    prevViewProj: mat4x4<f32>,
+    bendPrev: vec4<f32>,
+    // x 1: write the velocity; y 1: the sway moved since last picture (last picture's tips
+    // are the seventh slot plane), 0: it did not; z: last picture's plant clock; w 1: the camera
+    // is bit-for-bit last picture's
+    motion: vec4<f32>,
+    shift: vec4<f32>,       // xy: this picture's jitter (scene pixels)
 }
 @group(2) @binding(3) var<uniform> life: LifeCam;
 

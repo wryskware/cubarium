@@ -3500,6 +3500,12 @@ impl RenderCore {
         self.motion
     }
 
+    /// PLANT-MV: whether the last frame's resolve was FSR's with object motion on, so the plant
+    /// feed should fill last picture's tips (`LifeFeed::set_previous_tips`).
+    pub fn object_motion(&self) -> bool {
+        self.temporal.as_ref().and_then(|t| t.fsr()).is_some_and(|f| f.object_motion)
+    }
+
     fn drop_temporal(&mut self) {
         if self.temporal.take().is_some() {
             self.sky.clear_atmos();
@@ -4176,8 +4182,18 @@ impl RenderCore {
                 ..Default::default()
             });
         }
+        // PLANT-MV: the velocity target starts each picture as "nobody wrote" (FSR with object
+        // motion only), whether or not the life passes run.
+        let object_motion = match temporal.as_ref() {
+            Some((Bring::Temporal(taa), _)) => {
+                taa.clear_velocity(encoder);
+                taa.object_motion()
+            }
+            _ => None,
+        };
         if let Some(layers) = figure_layers {
             let core = life::CoreTargets {
+                motion: object_motion,
                 // Only the four-sample mesh. In particular a one-sample
                 // figure fragment can also request next frame's vine tiles.
                 cover_wind: self.fine_sun.cover_wind().filter(|_| mesh_samples == Some(4)

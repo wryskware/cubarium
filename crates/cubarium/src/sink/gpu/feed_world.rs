@@ -923,6 +923,9 @@ impl FeedWorld {
                 renderer.feed_emit(gpu, &mut encoder, &mut up, &emit.table, emit.cap, emit.view)?;
                 mark(&mut encoder);
                 if let Some(wind) = renderer.life_wind() {
+                    // PLANT-MV: last picture's tips beside this picture's while the core's resolve
+                    // is FSR's with object motion.
+                    self.life.set_previous_tips(core.as_ref().is_some_and(|c| c.object_motion()));
                     let draw = self.life.record_draw(gpu, &mut encoder, clock, &wind, &gains)?;
                     if let Some(core) = core.as_mut() {
                         core.set_life_draw(Some(draw.clone()));

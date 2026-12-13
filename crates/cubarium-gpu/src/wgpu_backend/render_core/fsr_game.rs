@@ -12,6 +12,8 @@ use anyhow::{Context, Result, ensure};
 use std::sync::mpsc::{self, Sender};
 
 type Encoder = wgpu::CommandEncoder;
+/// `fsr_game.wgsl`'s `Params`: the temporal resolve's 16 rows, then the two bends (PLANT-MV).
+const PARAMS_ROWS: usize = 18;
 struct Record {
     encoder: Encoder,
     frame: Frame<wgpu::Texture>,
@@ -66,10 +68,24 @@ impl Drop for Owner {
     }
 }
 
+/// PLANT-MV: the velocity target's "nobody wrote" word (two f16 NaNs; `pack2x16float` of a
+/// finite vector never makes it).
+pub(super) const NO_VELOCITY: u32 = u32::MAX;
+
+/// PLANT-MV: with object motion on, the velocity target (scene size; previous minus current
+/// UV, y down, no jitter, as two f16 in one R32Uint word: Rg16Float's bits, in a format every
+/// device can write from the plant shade) and the inputs pass that reads it.
+struct Objects {
+    velocity: Image,
+    prepare: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
 pub(super) struct GameResolve {
     pub scene: (u32, u32),
     pub settings: FsrSettings,
     owner: Owner,
+    objects: Option<Objects>,
     depth: Image,
     motion: Image,
     reactive: Image,
@@ -91,8 +107,11 @@ impl GameResolve {
         ensure!((0.0..=1.0).contains(&settings.sharpness), "FSR sharpness must be in 0..=1");
         ensure!(settings.meters_per_voxel.is_finite() && settings.meters_per_voxel > 0., "FSR requires positive metres per voxel");
         let owner = Owner::new(gpu.device.clone(), scene, size)?;
-        let make = |name, (w,h), fmt| image(gpu, name, (w,h,1), wgpu::TextureDimension::D2, fmt,
-            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING);
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        // PLANT-MV's tests read the inputs back.
+        #[cfg(test)]
+        let usage = usage | wgpu::TextureUsages::COPY_SRC;
+        let make = |name, (w,h), fmt| image(gpu, name, (w,h,1), wgpu::TextureDimension::D2, fmt, usage);
         let result = make("FSR with sky coverage", size, F::Rgba16Float);
         let display = group(gpu, "FSR display", display, &[(0, wgpu::BindingResource::TextureView(&result.view))]);
         let prep_layout = layout(gpu, "FSR inputs", &[
@@ -110,41 +129,96 @@ impl GameResolve {
         });
         let prepare = compute(gpu, "FSR inputs", &shader, "prepare", &[Some(&prep_layout)], &[]);
         let coverage = compute(gpu, "FSR coverage", &shader, "coverage", &[Some(&cover_layout)], &[]);
+        // PLANT-MV: with object motion, the rows FSR's inputs pass reads its bends from too.
+        let objects = settings.object_motion.then(|| {
+            let layout = layout(gpu, "FSR inputs with object motion", &[
+                entry(0,sampled(wgpu::TextureSampleType::Uint,D2),CS), entry(1,storage(F::R32Float,D2),CS),
+                entry(2,storage(F::Rg16Float,D2),CS), entry(3,storage(F::R32Float,D2),CS),
+                entry(4,uniform(false),CS), entry(9,sampled(wgpu::TextureSampleType::Uint,D2),CS),
+            ]);
+            Objects {
+                velocity: image(gpu, "FSR plant velocity", (scene.0, scene.1, 1), wgpu::TextureDimension::D2, F::R32Uint,
+                    usage | wgpu::TextureUsages::RENDER_ATTACHMENT),
+                prepare: compute(gpu, "FSR inputs with object motion", &shader, "prepareObjects", &[Some(&layout)], &[]),
+                layout,
+            }
+        });
         let params = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("FSR cameras"), size: 16 * 16, mapped_at_creation: false,
+            label: Some("FSR cameras"), size: PARAMS_ROWS as u64 * 16, mapped_at_creation: false,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Ok(Self { scene, settings, owner, depth: make("FSR device depth", scene, F::R32Float),
+        Ok(Self { scene, settings, owner, objects, depth: make("FSR device depth", scene, F::R32Float),
             motion: make("FSR motion", scene, F::Rg16Float), reactive: make("FSR reactive", scene, F::R32Float),
             rgb: make("FSR RGB", size, F::Rgba16Float), result, display, params, prepare, coverage, prep_layout, cover_layout, sampler })
     }
 
+    /// PLANT-MV's tests: the velocity target (with object motion) and the motion FSR took.
+    #[cfg(test)]
+    pub fn motion_targets(&self) -> (Option<&wgpu::Texture>, &wgpu::Texture) {
+        (self.objects.as_ref().map(|o| &o.velocity.texture), &self.motion.texture)
+    }
+
+    /// PLANT-MV: the velocity target, with object motion on.
+    pub fn velocity(&self) -> Option<&wgpu::TextureView> {
+        self.objects.as_ref().map(|o| &o.velocity.view)
+    }
+
+    /// PLANT-MV: clear the velocity target to [`NO_VELOCITY`], before anything writes it.
+    pub fn clear_velocity(&self, enc: &mut Encoder) {
+        let Some(o) = &self.objects else { return };
+        let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("FSR plant velocity clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &o.velocity.view, depth_slice: None, resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r: f64::from(NO_VELOCITY), g: 0., b: 0., a: 0. }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+
     /// `rows`: the temporal resolve's camera rows for this frame (`temporal.wgsl`'s `Params`);
-    /// `lens`: the far distance and the vertical field of view.
+    /// `lens`: the far distance and the vertical field of view; `bends`: this frame's bend and
+    /// the previous one's (read with object motion only).
+    #[allow(clippy::too_many_arguments)]
     pub fn record(&mut self, gpu: &Gpu, enc: &mut Encoder, src: &Image, surface: &Image,
-        rows: &[[f32;4];16], lens: [f32; 2], counting: bool) -> Result<()> {
+        rows: &[[f32;4];16], lens: [f32; 2], bends: [[f32; 4]; 2], counting: bool) -> Result<()> {
         // The game's resolve keeps other facts in these slots; FSR's shader reads the near
         // plane, the output size and the far distance there (as the trial's rows had them).
-        let mut rows = *rows;
+        let mut all = [[0f32; 4]; PARAMS_ROWS];
+        all[..16].copy_from_slice(rows);
+        all[16] = bends[0];
+        all[17] = bends[1];
+        let rows = &mut all;
         rows[7][3] = super::camera::NEAR;
         rows[8][3] = self.result.texture.width() as f32;
         rows[9][3] = self.result.texture.height() as f32;
         rows[15][2] = lens[0];
         rows[15][3] = lens[1];
-        gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&rows));
+        gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&rows[..]));
         let params = &self.params;
         let tv = wgpu::BindingResource::TextureView;
-        let inputs = group(gpu, "FSR inputs", &self.prep_layout, &[(0,tv(&surface.view)), (1,tv(&self.depth.view)),
-            (2,tv(&self.motion.view)), (3,tv(&self.reactive.view)), (4,params.as_entire_binding())]);
+        let common = [(0,tv(&surface.view)), (1,tv(&self.depth.view)),
+            (2,tv(&self.motion.view)), (3,tv(&self.reactive.view)), (4,params.as_entire_binding())];
+        let (inputs, prepare) = match &self.objects {
+            None => (group(gpu, "FSR inputs", &self.prep_layout, &common), &self.prepare),
+            Some(o) => {
+                let mut entries = common.to_vec();
+                entries.push((9, tv(&o.velocity.view)));
+                (group(gpu, "FSR inputs with object motion", &o.layout, &entries), &o.prepare)
+            }
+        };
         let dispatch = |enc: &mut Encoder, name, pipe: &wgpu::ComputePipeline, group: &wgpu::BindGroup, (w,h): (u32,u32)| {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {label:Some(name), timestamp_writes:None});
             pass.set_pipeline(pipe);
             pass.set_bind_group(0,group,&[]);
             pass.dispatch_workgroups(w.div_ceil(8),h.div_ceil(8),1);
         };
-        dispatch(enc, "FSR inputs", &self.prepare, &inputs, self.scene);
+        dispatch(enc, "FSR inputs", prepare, &inputs, self.scene);
         // The SDK subtracts its jitter from the source centre. The core adds
         // its jitter to the integration ray. UV motion already excludes both jitters.
         let [jx, jy, far, fov] = rows[15];

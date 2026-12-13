@@ -37,6 +37,23 @@ pub struct FsrSettings {
     pub sharpness: f32,
     /// View space is in voxels; FSR judges disocclusion distances in metres.
     pub meters_per_voxel: f32,
+    /// PLANT-MV (`[light] fsr_motion`): the swaying plants write where each of their pixels
+    /// was last picture into a velocity target FSR's motion takes ([`ObjectMotion`]), and their
+    /// pixels lose the reactive mask; off, the trial's camera motion alone.
+    pub object_motion: bool,
+}
+
+/// PLANT-MV: what the plant pass needs to write a pixel's motion into the velocity target:
+/// last picture's centred view-projection and bend (carried across the wrap seam, the
+/// resolve's own), this picture's jitter (scene pixels), whether the camera is bit-for-bit
+/// unchanged, and whether there is a last picture at all (not a cut).
+pub(super) struct ObjectMotion<'a> {
+    pub velocity: &'a wgpu::TextureView,
+    pub previous: [[f32; 4]; 4],
+    pub bend_prev: [f32; 4],
+    pub jitter: [f32; 2],
+    pub still: bool,
+    pub history: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +144,8 @@ pub fn carry_laps(mut prev: CoreView, view: &CoreView, laps: [f32; 2]) -> CoreVi
         let d = n * lap;
         prev.eye[axis] += d;
         prev.rays.origin[axis] += d;
+        // PLANT-MV: the bend's focus is a ground point too (x, z).
+        prev.bend.at[axis / 2] += d;
         // The point p of this lap is p - d of the previous one: M'(p) = M(p - d).
         for r in 0..4 {
             prev.view_proj[3][r] -= prev.view_proj[axis][r] * d;
@@ -200,6 +219,9 @@ pub(super) struct Resolve {
     /// FSR-PORT: the frame's far distance (the rays' reach, voxels) and vertical field of view
     /// (radians), for FSR's depth linearisation.
     lens: [f32; 2],
+    /// PLANT-MV: this frame's bend and the previous one's carried to its lap
+    /// (`horizon::Bend::row`), for the motion FSR takes.
+    bends: [[f32; 4]; 2],
 }
 
 enum Mode {
@@ -263,12 +285,33 @@ impl Resolve {
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         Ok(Self { size, coverage, mode, params, phase: 0,
             scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
-            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS], lens: [0.; 2] })
+            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS], lens: [0.; 2], bends: [[0.; 4]; 2] })
     }
 
     /// FSR-PORT: FSR's settings when this resolve is FSR's.
     pub(super) fn fsr(&self) -> Option<FsrSettings> {
         match &self.mode { Mode::Own(_) => None, Mode::Fsr(r) => Some(r.settings) }
+    }
+
+    /// PLANT-MV: the velocity target and the facts the plant pass writes it from, after
+    /// [`Self::begin`]; `None` unless this resolve is FSR's with object motion on.
+    pub(super) fn object_motion(&self) -> Option<ObjectMotion<'_>> {
+        let Mode::Fsr(r) = &self.mode else { return None };
+        let velocity = r.velocity()?;
+        let r = &self.rows;
+        Some(ObjectMotion { velocity, previous: [r[0], r[1], r[2], r[3]], bend_prev: self.bends[1],
+            jitter: [r[15][0], r[15][1]], still: r[14][0] != 0., history: r[14][2] != 0. })
+    }
+
+    /// PLANT-MV's tests: FSR's velocity target and the motion it took (FSR's resolve only).
+    #[cfg(test)]
+    pub(super) fn fsr_motion_targets(&self) -> Option<(Option<&wgpu::Texture>, &wgpu::Texture)> {
+        match &self.mode { Mode::Fsr(r) => Some(r.motion_targets()), Mode::Own(_) => None }
+    }
+
+    /// PLANT-MV: clear the velocity target to "nobody wrote" (nothing without one).
+    pub(super) fn clear_velocity(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Mode::Fsr(r) = &self.mode { r.clear_velocity(encoder); }
     }
 
     /// The game's resolve's work counter (FSR's work is not counted).
@@ -317,6 +360,7 @@ impl Resolve {
             [j[0], j[1], f32::from(f.life_drawn), 0.],
         ];
         self.lens = [view.rays.reach, 2. * (0.5 * f.size.1 as f32 * px_now).atan()];
+        self.bends = [view.bend.row(), p.bend.row()];
         self.scene_changed = false;
         self.previous = Some((view, s, f.epoch));
         self.jitter = j;
@@ -355,7 +399,7 @@ impl Resolve {
         }
         let r = match &mut self.mode {
             Mode::Own(r) => r,
-            Mode::Fsr(r) => return r.record(gpu, encoder, src, surface, &self.rows, self.lens, counting),
+            Mode::Fsr(r) => return r.record(gpu, encoder, src, surface, &self.rows, self.lens, self.bends, counting),
         };
         r.counts.set(gpu, counting);
         r.counts.begin(gpu);

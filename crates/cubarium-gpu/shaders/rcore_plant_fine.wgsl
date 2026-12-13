@@ -114,6 +114,27 @@ fn plantFineFace(cell1: u32, texel: u32) -> PfFace {
     return out;
 }
 
+// PLANT-MV: how far along x the grown plant sample (`cell1`, `texel`) was last picture from
+// where it is now (voxels): its plant's tip then less now, times its voxel's share of the sway
+// (`plantFineFace`'s shift).
+fn plantFineSwayBack(cell1: u32, texel: u32) -> f32 {
+    let face = ((texel & 7u) - 6u) | (((texel >> 3u) & 255u) << 1u) | ((cell1 & 1023u) << 9u);
+    let ei = cell1 >> 10u;
+    let e = min(ei, PF_MAX_ENTRIES - 1u);
+    let fi = pfEntry(e, PF_FACE).x + face;
+    let w = pfFace(fi);
+    let sway = pfEntryF(e, 5u);
+    var back = 0.0;
+    if (ei < PF_MAX_ENTRIES && fi / 2u < arrayLength(&pfArena) && sway.z > 0.5) {
+        let cy = f32((w.x >> 9u) & 511u);
+        let h = pfEntryF(e, 4u).y + (cy + 0.5) * pfEntryF(e, 0u).w - 0.5;
+        let share = pow(clamp(h / max(sway.w, 1e-3), 0.0, 1.0), max(sway.y, 0.0));
+        let slot = u32(sway.x);
+        back = (plantPrevTip(slot) - tips[slot]) * share;
+    }
+    return back;
+}
+
 // GLOW-HAZE: the glow strength of the grown plant sample `cell1` names (`fine.rs`'s
 // `grown_words` [2].z: its species' `render.fine.plant_glow_haze`, at least 1): the bloom takes
 // its glow times it, the face itself drawn as before.
