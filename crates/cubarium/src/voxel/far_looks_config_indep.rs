@@ -39,24 +39,32 @@ fn meadow_look(cfg: &super::VoxelConfig) -> anyhow::Result<CoreLook> {
     Ok(look)
 }
 
-/// **The far cover defaults to off, the fine sun to the hardware ray, and a set value reaches
-/// the look.** An empty config and one with other meadow and light keys load with
-/// `cover_far_px` 0 and `fine_sun` hardware (made the default after FAR-LOOKS' pictures showed
-/// it draws the march's picture); the core's own default look keeps the march.
-/// `cover_far_px = 4.5` and `fine_sun = "march"` (now the non-default value) load
-/// as written and 4.5 reaches the look's meadow. Rejects a default left on, a key read under
-/// another table, and a value dropped between the config and the look.
+/// **The far cover's default reaches the look, the fine sun defaults to the hardware ray, and
+/// a set value reaches the look.** An empty config and one with other meadow and light keys
+/// load with the registry's default `cover_far_px` (on since 2026-12-13, Wrysk's pick; the
+/// number is a tuned look and not pinned here) and `fine_sun` hardware (made the default after
+/// FAR-LOOKS' pictures showed it draws the march's picture); the core's own default look keeps
+/// the far cover off and the march. `cover_far_px = 4.5` and `fine_sun = "march"` (now the
+/// non-default value) load as written and 4.5 reaches the look's meadow, and `cover_far_px = 0`
+/// still turns the far cover off. Rejects a default that stops at the config, a key read under
+/// another table, a value dropped between the config and the look, and an off that cannot be
+/// asked for.
 #[test]
-fn both_switches_default_off_and_set_values_reach_the_look() {
+fn the_switches_defaults_and_set_values_reach_the_look() {
     let dir = Scratch::new("defaults");
     assert_eq!(CoreLook::default().meadow.cover_far_px, 0.0, "the core's default look is off");
     assert_eq!(CoreLook::default().fine_sun, cubarium_gpu::wgpu_backend::render_core::FineSun::March);
     for text in ["", "[render.meadow]\nsheen = 0.5\n[light]\nsky_fade_s = 0.2\n"] {
         let cfg = dir.load(text).unwrap_or_else(|e| panic!("{text:?} loads: {e:#}"));
-        assert_eq!(cfg.render.meadow.cover_far_px, 0.0, "{text:?}: cover_far_px defaults to off");
+        let default_px = cubarium_voxel::registry::MeadowWindConfig::default().cover_far_px;
+        assert!(default_px > 0.0, "the far cover is on by default");
+        assert_eq!(cfg.render.meadow.cover_far_px, default_px, "{text:?}: cover_far_px takes the registry's default");
         assert_eq!(cfg.light.fine_sun, FineSun::Hardware, "{text:?}: fine_sun defaults to hardware");
-        assert_eq!(meadow_look(&cfg).expect("the default meadow applies").meadow.cover_far_px, 0.0);
+        assert_eq!(meadow_look(&cfg).expect("the default meadow applies").meadow.cover_far_px, default_px,
+            "the default reaches the look");
     }
+    let off = dir.load("[render.meadow]\ncover_far_px = 0.0\n").expect("off loads");
+    assert_eq!(meadow_look(&off).expect("off applies").meadow.cover_far_px, 0.0, "0 still turns the far cover off");
     let cfg = dir
         .load("[render.meadow]\ncover_far_px = 4.5\n[light]\nfine_sun = \"march\"\n")
         .expect("the set switches load");

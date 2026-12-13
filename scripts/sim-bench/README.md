@@ -45,6 +45,25 @@ Outputs: `<main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/run/`: `table.tx
 windows), `build-<sha>.log`, `host.json`, `manifest.json`, `arms.json`; marker `SIM_BENCH_DONE` or
 `SIM_BENCH_FAILED` (with the reason). `prep/` holds what was staged; `spec.json` the job.
 
+## Timing the plants and animals as the game runs them, without a card
+
+```sh
+scripts/sim-bench/submit.py --in-place --base main --tip TIP_REF
+scripts/sim-bench/submit.py --in-place --fine --base main --tip TIP_REF     # a profile, one record a tick
+```
+
+With GPU water the game runs the whole plant and animal leg alone on the schedule's thread, between
+the water's submit and its readback. The ordinary CPU bench does not: there the CPU water runs beside
+that leg, both pools on the same cores, and takes longer than the leg, so it hides what a change to
+plants or animals gives the game. `--in-place` sets `CUBARIUM_OVERLAP_INPLACE=1` in every arm: the
+leg runs first, alone, then the CPU water. The table gains a `no_water` column and row, the mean less
+`WaterLeg`: read that one. It came within 0.6 ms of the 5090's mean less its own water leg on
+`672fa2f46` (27.57 against 27.09 ms at plant period 40, 20.72 against 20.15 at 120).
+
+`--fine` adds `fine=1 per_tick=1` to every arm: the fine clocks, and one `tick` record a tick in
+`arms/<arm>.jsonl` (`phases_ms`, `spots_ms`, `counts`). The spots named `tl.*` are the leg's stages
+in tick order. Fine clocks cost time in every arm alike, so compare arms of one job only.
+
 ## Timing the GPU water route
 
 ```sh

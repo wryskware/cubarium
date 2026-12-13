@@ -152,7 +152,9 @@ pub struct MeadowWindConfig {
     /// the live flora field, instead of today's tufts. Off: exactly today's picture.
     pub cover_looks: bool,
     /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
-    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: the three base levels alone). On at
+    /// 8 since 2026-12-13 (Wrysk's pick from side-by-side sheets): it halves the ground cover's
+    /// triangles in the forest and shows only with the camera pulled out.
     pub cover_far_px: f32,
 }
 
@@ -160,7 +162,7 @@ impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
             sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
-            cover_far_px: 0.0 }
+            cover_far_px: 8.0 }
     }
 }
 
@@ -3040,8 +3042,8 @@ mod shade_cap_tests {
 
     #[test]
     fn meadow_wind_cover_far_px_round_trips_and_validates() {
+        // The default itself is a tuned look, not pinned here.
         let defaults: MeadowWindConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
-        assert_eq!(defaults.cover_far_px, 0.0);
         let cfg = MeadowWindConfig { cover_far_px: 4.5, ..defaults };
         let copy: MeadowWindConfig = from_value(to_value(&cfg).unwrap()).unwrap();
         assert_eq!(copy.cover_far_px, 4.5);
