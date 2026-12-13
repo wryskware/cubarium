@@ -498,9 +498,7 @@ fn plant_jobs(gpu: &Gpu, size: (u32, u32), jobs: u64) -> PlantJobBuffers {
 pub struct PlantHwShade {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) images_layout: wgpu::BindGroupLayout,
-    /// The split shade's plan and job passes over the same module and layouts.
-    pub(crate) plan: wgpu::ComputePipeline,
-    pub(crate) args: wgpu::ComputePipeline,
+    /// The split shade's lighting pass. Planning uses the ordinary plant pipelines.
     pub(crate) job: wgpu::ComputePipeline,
 }
 
@@ -588,10 +586,8 @@ fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spe
         );
         let compute_data = plant_data_compute_layout(gpu, feed_life);
         let layouts = [Some(world_layout), Some(&compute_data), Some(&cam), Some(&images_layout)];
-        let plan = compute_pipeline(gpu, "core plant plan (hardware sun)", &layouts, &module, "rcPlantPlan", &constants);
-        let args = compute_pipeline(gpu, "core plant arguments (hardware sun)", &layouts, &module, "rcPlantArgs", &constants);
         let job = compute_pipeline(gpu, "core plant jobs (hardware sun)", &layouts, &module, "rcPlantJob", &constants);
-        Ok(PlantHwShade { pipeline, images_layout, plan, args, job })
+        Ok(PlantHwShade { pipeline, images_layout, job })
     })
 }
 
@@ -2121,10 +2117,12 @@ impl Life {
         mark: &mut dyn FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         let t = self.targets.as_ref().unwrap();
-        // FAR-512: the shade's texels lit a texel a thread first (or, split off, in it).
-        let (images, plan, args, job) = match (hw, &self.hw_images) {
-            (Some(h), Some((_, _, g))) => (g, &h.shade.plan, &h.shade.args, &h.shade.job),
-            _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.args, &pl.job),
+        // Both image groups share the job buffers. Only the jobs and the composite
+        // (which lights any overflow) need the TLAS when tracing.
+        let plan_images = t.plant_images.as_ref().unwrap();
+        let (images, job, composite) = match (hw, &self.hw_images) {
+            (Some(h), Some((_, _, g))) => (g, &h.shade.job, &h.shade.pipeline),
+            _ => (plan_images, &pl.job, &pl.shade),
         };
         let jobs = &t.plant_jobs;
         if let Some(compute_data) = compute_data {
@@ -2134,12 +2132,12 @@ impl Life {
                     label: Some("core plant plan"),
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(plan);
+                pass.set_pipeline(&pl.plan);
                 pass.set_immediates(0, bytemuck::bytes_of(push));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, compute_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
-                pass.set_bind_group(3, images, &[]);
+                pass.set_bind_group(3, plan_images, &[]);
                 pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
             }
             {
@@ -2147,12 +2145,12 @@ impl Life {
                     label: Some("core plant arguments"),
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(args);
+                pass.set_pipeline(&pl.args);
                 pass.set_immediates(0, bytemuck::bytes_of(push));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, compute_data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
-                pass.set_bind_group(3, images, &[]);
+                pass.set_bind_group(3, plan_images, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
             }
             mark(encoder, 4);
@@ -2183,16 +2181,8 @@ impl Life {
             ],
             ..Default::default()
         });
-        match (&hw, &self.hw_images) {
-            (Some(h), Some((_, _, g))) => {
-                pass.set_pipeline(&h.shade.pipeline);
-                pass.set_bind_group(3, g, &[]);
-            }
-            _ => {
-                pass.set_pipeline(&pl.shade);
-                pass.set_bind_group(3, t.plant_images.as_ref().unwrap(), &[]);
-            }
-        }
+        pass.set_pipeline(composite);
+        pass.set_bind_group(3, images, &[]);
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, data, &[]);
         pass.set_bind_group(2, &self.cam_group, &[]);
