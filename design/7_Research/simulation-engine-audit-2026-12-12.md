@@ -97,7 +97,7 @@ The three cuts take 3.6 ms off the tick at period 40, which is what the separate
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
-**Alone, the simulation fits 1× on that machine.** Main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on (labd `1213-122736-sim-bench-68590026-68590-3b5f`): 38.4 to 38.8 ms a tick less the water leg, against the 50 ms budget. That points at what the renderer thread measured in the app there, the four cores shared with the renderer's helpers and 15 ms of snapshot a world version, and not at the tick's own length. Its stages at period 40, wall ms:
+**On that machine the tick itself must come down by about a quarter for 1×.** The probe reads 38.4 to 38.8 ms a tick less the water leg (main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on, labd `1213-122736-sim-bench-68590026-68590-3b5f`). In the app it is longer. The renderer thread's run on `286017187` with every render helper switched off still measured a 53.7 ms step (the water leg 5.9 of it) and a 10.5 ms snapshot hook: 15.2 ticks/s. With the helpers on, the step is 76.8 ms and the rate 10.9. A 50 ms tick there needs the step near 40 ms and the hook under 10. The probe's stages at period 40, wall ms:
 
 | Stage | Wardian, 4 threads | Eidolon, 8 threads, settled |
 |---|---:|---:|
