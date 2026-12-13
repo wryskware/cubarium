@@ -1314,6 +1314,67 @@ fn quad_merge_indep_a_plant_quad_joins_only_whole_faces_of_one_world_voxel_and_o
     }
 }
 
+/// A settled strip of leaves straddles x = -4. At y = 3 the faces look up at
+/// three leaves of one layer, one of another, a trunk and air, across y = 4.
+/// The last two tests differ even though both encode neighbour layer zero.
+#[test]
+fn quad_merge_indep_settled_leaves_share_only_one_thinning_decision_and_wind_height() {
+    use cubarium_gpu::fine::{quad_parts, word_voxel};
+
+    let mut strip = Vec::new();
+    for x in -6..0 {
+        strip.push(cell([x, 2, 0], Tag::Foliage(u8::from(x == -1)), 0));
+        strip.push(cell([x, 3, 0], Tag::Foliage(0), 0));
+        if x < -1 {
+            let above = if x == -2 { Tag::Trunk } else { Tag::Foliage(u8::from(x == -3)) };
+            strip.push(cell([x, 4, 0], above, 0));
+        }
+    }
+    let cells = shape_cells(&strip, 4, true);
+    let built = build(Species::Siphonreed, 0, true, &[Some(&cells)], 0.125, false).unwrap();
+    let level = &built.model.levels[0];
+    let mut above = [None; 6];
+    for &[pos, flags] in &level.faces {
+        let [x, y, _] = word_voxel(pos);
+        if y == 1 && word_face(pos) == 3 {
+            above[x as usize] = Some((flags >> 26 & 1, flags >> 15 & 7));
+        }
+    }
+    assert_eq!(above, [(1, 1), (1, 1), (1, 1), (1, 2), (1, 0), (0, 0)].map(Some));
+
+    let decision = |[pos, flags]: [u32; 2]| {
+        let [x, y, _] = word_voxel(pos);
+        // Local x = 2 starts world voxel -1. Each row has its own wind displacement.
+        (x < 2, y, flags >> 12 & 7, flags >> 26 & 1, flags >> 15 & 7)
+    };
+    let mut merged_leaves = false;
+    for &q in &level.quads {
+        let (first, w, h) = quad_parts(q);
+        let faces = &level.faces[first as usize..(first + w * h) as usize];
+        let key = decision(faces[0]);
+        merged_leaves |= w * h > 1 && key.2 != 0;
+        for &face in faces {
+            assert_eq!(decision(face), key, "quad at {:?}", word_voxel(faces[0][0]));
+        }
+    }
+    assert!(merged_leaves, "some leaves with the same thinning decision should merge");
+}
+
+#[test]
+fn quad_merge_indep_scaled_leaves_in_different_world_voxels_stay_separate() {
+    // Both leaves fit in the first four-cell block. At 1.5 times the usual size
+    // their centres, measured from the world voxel's left edge, are 11/16 and 17/16.
+    let mut cells = shape_cells(&[2, 3].map(|x| cell([x, 0, 0], Tag::Foliage(0), 0)), 4, true);
+    cells.voxel_m *= 1.5;
+    let built = build(Species::Siphonreed, 0, true, &[Some(&cells)], 0.125, false).unwrap();
+    let level = &built.model.levels[0];
+    assert_eq!(level.voxels, 2);
+    for &q in &level.quads {
+        let (_, w, h) = cubarium_gpu::fine::quad_parts(q);
+        assert_eq!(w * h, 1, "the leaves hash different world voxels");
+    }
+}
+
 // --- FINE-GLOW-TESTS: the fine glow's fade is the far model's, `colour_fade_s` ------------------
 //
 // Requirement (Wrysk, 2026-12-08, "4 s for both"): a fine plant's glow comes on, and goes off,
