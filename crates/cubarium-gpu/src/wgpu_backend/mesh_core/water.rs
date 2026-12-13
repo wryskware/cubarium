@@ -528,7 +528,7 @@ impl MeshPipelines {
         }
     }
 
-    fn warm_water_shaders(&self, gpu: &Gpu, ms: bool, want: WaterPasses) -> Result<()> {
+    pub(super) fn warm_water_shaders(&self, gpu: &Gpu, ms: bool, want: WaterPasses) -> Result<()> {
         let shaders = &self.water.shaders;
         let i = usize::from(ms);
         if want != WaterPasses::Screen && shaders.today[i].get().is_none() {
@@ -550,30 +550,13 @@ impl MeshPipelines {
         Ok(())
     }
 
-    /// The selected shaders compile beside the shared build and tile passes.
-    pub(crate) fn warm_water(&mut self, gpu: &Gpu, samples: u32, want: WaterPasses) -> Result<()> {
+    /// Build, tile and raster passes shared by both water looks.
+    pub(super) fn warm_shared_water(&mut self, gpu: &Gpu, samples: u32) -> Result<()> {
         let ms = samples > 1;
-        let (shaders, build, tiles) = std::thread::scope(|s| {
-            let p = &*self;
-            let make = move || p.warm_water_shaders(gpu, ms, want);
-            let thread = crate::pipeline_cache::spawn_compile(s, "cubarium-water-shade", make);
-            let build = if p.water.build.is_none() {
-                Some(gpu.validated("water build", || Ok(p.make_water_build(gpu))))
-            } else {
-                None
-            };
-            let tiles = gpu.validated("water tiles", || Ok(p.make_water_tiles(gpu, ms)));
-            let shaders = match thread {
-                Ok(t) => t.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water shade compile panicked"))),
-                Err(_) => make(),
-            };
-            (shaders, build, tiles)
-        });
-        if let Some(build) = build {
-            self.water.build = Some(build?);
+        if self.water.build.is_none() {
+            self.water.build = Some(gpu.validated("water build", || Ok(self.make_water_build(gpu)))?);
         }
-        self.water.tiles[usize::from(ms)] = Some(tiles?);
-        shaders?;
+        self.water.tiles[usize::from(ms)] = Some(gpu.validated("water tiles", || Ok(self.make_water_tiles(gpu, ms)))?);
         for (n, ray) in [(samples, false), (4, true)] {
             if !self.water.rasters.contains_key(&(n, ray)) {
                 let r = gpu.validated("water raster", || Ok(self.make_water_raster(gpu, n, ray)))?;
