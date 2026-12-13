@@ -197,6 +197,10 @@ fn warm_ready_pipelines_go_only_to_the_renderers_they_fit() {
 #[path = "warm_astra_tests.rs"]
 mod astra_tests;
 
+#[cfg(all(feature = "rtx", feature = "gpu-counters"))]
+#[path = "warm_traced_receiver_tests.rs"]
+mod traced_receivers;
+
 // Publish the same base pipelines the worker hands off, with both sun builds
 // held between frames. The caller advances each build explicitly.
 #[cfg(feature = "rtx")]
