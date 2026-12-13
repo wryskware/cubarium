@@ -88,10 +88,15 @@ pub struct Counts {
     /// projection; 4: the world version's changes unknown).
     pub admitted: u32,
     pub full: u32,
-    /// VINE-PREP: bakes that arrived this frame, and of them those whose quads are the same
-    /// as the brick-level's mesh they replace (a revision that changed nothing it draws).
+    /// Bakes accepted this frame (current device generation and brick revision).
     pub baked: u32,
+    /// Those with an earlier revision's mesh still available for this brick and level.
+    /// First bakes, retries of the same key and bakes after eviction lack that baseline.
+    pub compared_bakes: u32,
+    /// Of the compared bakes, those with identical packed quads in the same order.
     pub same_bakes: u32,
+    /// Of the identical meshes, those whose owner runs also match for survivor filtering.
+    pub same_bakes_with_owners: u32,
 }
 
 /// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
@@ -492,7 +497,7 @@ impl Presenter {
             self.frames += 1;
             let c = &mut self.counts;
             c.scanned = 0;
-            (c.baked, c.same_bakes) = (0, 0);
+            (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners) = (0, 0, 0, 0);
             c.admitted = 0;
             c.budgeted = 0;
             c.full = 0;
@@ -592,9 +597,19 @@ impl Presenter {
                 self.received.push(k);
                 if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
                     self.counts.baked += 1;
-                    if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| *p != k)
-                        && self.ready.get(&prev).is_some_and(|f| **f == *faces) {
-                        self.counts.same_bakes += 1;
+                    if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| p.1 < k.1)
+                        && let Some(old) = self.ready.get(&prev)
+                    {
+                        self.counts.compared_bakes += 1;
+                        if **old == *faces {
+                            self.counts.same_bakes += 1;
+                            if self.owners.get(&prev).is_some_and(|old| {
+                                old.len() == runs.len() && old.iter().zip(&runs).all(|(a, b)|
+                                    (a.end, a.face, a.owner) == (b.end, b.face, b.owner))
+                            }) {
+                                self.counts.same_bakes_with_owners += 1;
+                            }
+                        }
                     }
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
@@ -1636,6 +1651,43 @@ mod tests {
         assert_eq!(p.counts.resident_bytes, 40);
         assert!(p.admit(&source, vec![], 10, 80, |_,_| (true,0)).is_empty());
         assert!(p.ready.is_empty() && p.outcomes.is_empty());
+    }
+
+    #[test]
+    fn vine_bake_comparisons_need_an_older_mesh_at_the_same_level() {
+        use cubarium_voxel_flora::{Face, FaceDir};
+        let (send, done) = channel();
+        let mut p = Presenter::default();
+        p.worker = Some(Worker { work: Arc::default(), done });
+        let mut source = empty_source(Config { width: 32, height: 16, depth: 32, ..Default::default() });
+        let faces = |word| Arc::new(vec![[word, 0]]);
+        let runs = |owner| vec![OwnerRun { end: 1, face: Face::new(0, 0, 0, FaceDir::Down), owner }];
+        // One unchanged, one with a new owner, one changed quad and one first bake.
+        for (x, word, owner) in [(0, 1, 7), (1, 1, 8), (2, 2, 7), (3, 1, 7)] {
+            let b = [x, 0, 0];
+            source.set_brick(b, Some(2));
+            if x < 3 {
+                let old = (b, 1, 0);
+                p.latest.insert((b, 0), old);
+                p.ready.insert(old, faces(1));
+                p.owners.insert(old, runs(7));
+            }
+            send.send(((b, 2, 0), faces(word), runs(owner), 0)).unwrap();
+        }
+        // A retry and a new level count as accepted only. A stale answer is discarded.
+        let answer = |rev, level| (([0; 3], rev, level), faces(1), runs(7), 0);
+        for a in [answer(2, 0), answer(2, 1), answer(1, 0)] { send.send(a).unwrap(); }
+        let size = (320, 180);
+        // Outside the haze distance, so no copy holds the meshes after this frame.
+        let view = eye_view([0., 256., 0.], 0., 0., size);
+        let source = Arc::new(source);
+        let limits = Some((1000, 1000));
+        let counts = |c: Counts| (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners);
+        p.frame(Some(&source), &view, size, LodLook::default(), 0., limits, |_, _| (true, 0));
+        assert_eq!(counts(p.counts), (6, 3, 2, 1));
+        assert!(!p.latest.contains_key(&([0; 3], 0)));
+        assert!(p.keep(Some(&source), &view, size, LodLook::default(), limits));
+        assert_eq!(counts(p.counts), (0, 0, 0, 0));
     }
 
     #[test]
