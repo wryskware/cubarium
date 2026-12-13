@@ -27,6 +27,11 @@ pollster = "0.4"
 # FINE-MOVE: the fine pass walks its cover bricks on the presenter's helpers (the app's pool).
 rayon = "1"
 sha2 = "0.10"
+# FSR-PORT: AMD's FSR 3.1 upscaler (a Rust port of the FidelityFX SDK, MIT) as the Smooth
+# resolve's alternative, `[light] smooth_resolve = "fsr"` (off by default). sp-fidelity is the
+# patched copy in vendor/sp-fidelity (the workspace's `[patch.crates-io]`).
+sp-fidelity = "=0.3.4"
+sp-fidelity-wgpu = "=0.3.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 drm = { version = "0.15", optional = true }
@@ -51,6 +56,13 @@ frame-handoff = ["dep:ash"]
 
 [[example]]
 name = "synthetic"
+
+# FSR-PORT: the trial's probes (one FSR frame on a test card; the port's shaders through naga).
+[[example]]
+name = "fsr_probe"
+
+[[example]]
+name = "fsr_naga"
 
 [lints.rust]
 warnings = "deny"

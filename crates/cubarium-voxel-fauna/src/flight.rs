@@ -1422,6 +1422,8 @@ pub(crate) struct Blooms(Vec<(i64, i64, i64, f64)>, Option<BloomBlocks>);
 #[path = "bloom_cache.rs"]
 mod bloom_cache;
 pub(crate) use bloom_cache::BloomCache;
+#[cfg(test)]
+pub(crate) use bloom_cache::{patch_off as bloom_patch_off, with_patch_off as with_bloom_patch_off};
 
 /// One stand's head as a fan reads it, `(x, z, cell layer, radius²)` in voxels: its top
 /// foliage layer, when it holds nectar ([`Blooms::of`]'s entry for it).

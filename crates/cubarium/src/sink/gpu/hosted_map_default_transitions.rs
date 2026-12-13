@@ -30,6 +30,7 @@ fn resolve_default_and_explicit_config_reach_the_free_camera() {
     let four = other.free_look().unwrap();
     assert_eq!(four.primary, CoreLook::four_samples().primary);
     assert!(four.temporal.is_none());
+    assert_eq!(four.upscale, 2., "AA-SETTINGS: the configured scale applies under four samples");
     other.set_free(false);
     other.set_antialiasing(Antialiasing::Smooth);
     other.set_free(true);
@@ -69,8 +70,9 @@ fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
     let cold_full = draw(&mut state, output);
     h.set_render_ratio(1.5);
     compare(&draw(&mut state, (65, 42)), &cold, "return to the first render scale");
+    // AA-SETTINGS: the render scale applies under four samples too (it drew the output size).
     h.set_antialiasing(FourSamples);
-    draw(&mut state, output);
+    draw(&mut state, (65, 42));
     h.set_antialiasing(Smooth);
     compare(&draw(&mut state, (65, 42)), &cold, "return from four samples");
 
@@ -100,6 +102,108 @@ fn switching_sampling_restarts_the_scene_at_the_fitted_size() {
         compare(&after, next_cold, &format!("the first frame after {ratio} -> {next} while stepped down"));
     }
 }
+/// AA-SETTINGS: antialiasing and render scale are two settings. Every pair of (Off, Smooth,
+/// Four samples) x (100, 67, 50 %) reaches the free camera's look as chosen, and the frame is
+/// the picture's size over a scene of the picture over the ratio, whatever the antialiasing.
+/// Hand-worked for 97 x 63: 67 % is 65 x 42 (64.67, 42), 50 % is 49 x 32 (48.5, 31.5, halves
+/// rounded away from zero).
+#[test]
+fn every_antialiasing_choice_draws_at_every_render_scale() {
+    use cubarium_gpu::wgpu_backend::render_core::{Antialias, MESH_4X, Primary};
+    use cubarium_voxel::registry::Antialiasing::{FourSamples, Off, Smooth};
+    let _queues = preview_queues();
+    let h = paused_fit("aa-settings-pairs", 2);
+    let mut state = install(&h, &wall(Topology::Ring, 4));
+    let output = (97, 63);
+    h.free_set_size(output);
+    for mode in [Off, Smooth, FourSamples] {
+        for (percent, ratio, scene) in [(100, 1.0, output), (67, 1.5, (65, 42)), (50, 2.0, (49, 32))] {
+            let when = format!("{mode:?} at {percent} %");
+            h.set_antialiasing(mode);
+            h.set_render_ratio(ratio);
+            assert_eq!(h.sampling(), (mode, ratio), "{when}: the choice kept");
+            let look = h.free_look().unwrap();
+            match mode {
+                Off => {
+                    assert_eq!((look.primary, look.aa), (Primary::Mesh { samples: 1 }, Antialias::None), "{when}");
+                    assert!(look.temporal.is_none(), "{when}: no blending over frames");
+                    assert_eq!(look.upscale, ratio, "{when}");
+                }
+                Smooth => {
+                    assert_eq!(look.temporal.map(|t| t.render_ratio), Some(ratio), "{when}");
+                    assert_eq!(look.upscale, 1.0, "{when}: the temporal resolve scales");
+                }
+                FourSamples => {
+                    assert_eq!(look.primary, MESH_4X, "{when}");
+                    assert!(look.temporal.is_none(), "{when}");
+                    assert_eq!(look.upscale, ratio, "{when}");
+                }
+            }
+            let frame = step(&h, &mut state).unwrap_or_else(|| panic!("{when}: no frame"));
+            assert_eq!((frame.width, frame.height), output, "{when}: the picture");
+            assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]), "{when}: an empty picture");
+            let core = &state.sink.core.as_ref().unwrap().0;
+            let (surface, _) = core.surface_texel((0, 0)).unwrap();
+            assert_eq!((surface.width(), surface.height()), scene, "{when}: the scene");
+        }
+    }
+    assert!(h.error().is_none(), "a renderer error: {:?}", h.error());
+}
+
+/// FSR-PORT: `light.smooth_resolve` (the game's own resolve unless set) and the run-time
+/// switch reach the free camera's look, FSR's with the config's sharpness and the drawn world's
+/// voxel size; through FSR, Smooth draws the picture's size over the scaled scene at 100, 67
+/// and 50 % (the scene sizes hand-worked as in the test above), and switching back and forth
+/// between frames keeps drawing, each switch a cut.
+#[test]
+fn the_smooth_resolve_switch_reaches_the_look_and_fsr_draws_at_every_render_scale() {
+    use cubarium_voxel::registry::{Antialiasing::Smooth, SmoothResolve::{Fsr, Own}};
+    let _queues = preview_queues();
+    let h = host_configured("fsr-default", "antialiasing = 'smooth'\n");
+    h.set_free(true);
+    assert_eq!(h.smooth_resolve(), Own, "the game's own resolve by default");
+    assert_eq!(h.free_look().unwrap().fsr, None);
+    drop(h);
+    let h = paused_with("fsr-switch", "smooth_resolve = 'fsr'\nfsr_sharpness = 0.25\n", 2);
+    let mut state = install(&h, &wall(Topology::Ring, 4));
+    assert_eq!(h.smooth_resolve(), Fsr, "the config's choice");
+    let fsr = |look: CoreLook| look.fsr.map(|f| (f.sharpness, f.meters_per_voxel));
+    let metres = h.shared.voxel_m(&h.shared.cfg) as f32;
+    assert!(metres > 0.0);
+    let output = (97, 63);
+    h.free_set_size(output);
+    h.set_antialiasing(Smooth);
+    for (percent, ratio, scene) in [(100, 1.0, output), (67, 1.5, (65, 42)), (50, 2.0, (49, 32))] {
+        let when = format!("FSR at {percent} %");
+        h.set_render_ratio(ratio);
+        let look = h.free_look().unwrap();
+        assert_eq!(look.temporal.map(|t| t.render_ratio), Some(ratio), "{when}");
+        assert_eq!(fsr(look), Some((0.25, metres)), "{when}");
+        let frame = step(&h, &mut state).unwrap_or_else(|| panic!("{when}: no frame"));
+        assert_eq!((frame.width, frame.height), output, "{when}: the picture");
+        assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]), "{when}: an empty picture");
+        let core = &state.sink.core.as_ref().unwrap().0;
+        let (surface, _) = core.surface_texel((0, 0)).unwrap();
+        assert_eq!((surface.width(), surface.height()), scene, "{when}: the scene");
+    }
+    for (k, resolve) in [Own, Fsr, Own, Fsr].into_iter().enumerate() {
+        let epoch = h.free_look().unwrap().camera_epoch;
+        h.set_smooth_resolve(resolve);
+        let look = h.free_look().unwrap();
+        assert_eq!(fsr(look), (resolve == Fsr).then_some((0.25, metres)), "switch {k}");
+        assert_ne!(look.camera_epoch, epoch, "switch {k} is a cut");
+        for _ in 0..2 {
+            let frame = step(&h, &mut state).unwrap_or_else(|| panic!("switch {k}: no frame"));
+            assert_eq!((frame.width, frame.height), output, "switch {k}");
+            assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]), "switch {k}: an empty picture");
+        }
+    }
+    let epoch = h.free_look().unwrap().camera_epoch;
+    h.set_smooth_resolve(Fsr);
+    assert_eq!(h.free_look().unwrap().camera_epoch, epoch, "the same choice again is no cut");
+    assert!(h.error().is_none(), "a renderer error: {:?}", h.error());
+}
+
 #[test]
 fn config_reaches_the_free_camera_on_creation_and_reentry() {
     assert_eq!(free_cam::app_look().sun, sun(Map));
@@ -121,7 +225,12 @@ fn config_reaches_the_free_camera_on_creation_and_reentry() {
 /// [`paused`] with the fit's schedule explicit: `strikes` faults a step, no try back up and
 /// no failure forgotten within a test.
 fn paused_fit(name: &str, strikes: u32) -> TestHost {
-    let h = host_configured(name, &format!("antialiasing = 'four_samples'\n[render.fit]\nstrikes = {strikes}\nretry_s = 1000000.0\nretry_max_s = 1000000.0\nforget_s = 1000000000.0\n"));
+    paused_with(name, "", strikes)
+}
+
+/// [`paused_fit`] with more `[light]` lines.
+fn paused_with(name: &str, light: &str, strikes: u32) -> TestHost {
+    let h = host_configured(name, &format!("antialiasing = 'four_samples'\n{light}[render.fit]\nstrikes = {strikes}\nretry_s = 1000000.0\nretry_max_s = 1000000.0\nforget_s = 1000000000.0\n"));
     h.shared.shutdown();
     h.shared.quit.store(false, Ordering::SeqCst);
     h.shared.lane.lock().quit = false;

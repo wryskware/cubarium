@@ -3,7 +3,8 @@
 //! memory fit. Expectations come from the requirements, never from the code's output:
 //! - the fit chooses the OUTPUT size (`FIT_SCALES` of the asked size, documented ladder); the
 //!   render scale applies to whatever the fit allows: scene = round(output / ratio) per axis
-//!   (round to nearest: 1707 = round(2560 / 1.5)); "4 samples" ignores the scale;
+//!   (round to nearest: 1707 = round(2560 / 1.5)), under "4 samples" too (AA-SETTINGS,
+//!   2026-12-13: the render scale is its own setting; it was ignored under "4 samples");
 //! - the fit's notice follows the fit's step, never the sampling choice;
 //! - a step down is earned by a fault: no picture shrinks without one;
 //! - a change of output size restarts the resolve's history: the first frame after it is the
@@ -14,7 +15,7 @@
 
 use super::*;
 use cubarium_gpu::wgpu_backend::memory::GpuFault;
-use cubarium_voxel::registry::Antialiasing::{FourSamples, Smooth};
+use cubarium_voxel::registry::Antialiasing::{FourSamples, Off, Smooth};
 use free_cam::{FitNotice, FitSchedule, FreeFit};
 use std::sync::atomic::AtomicBool;
 
@@ -82,22 +83,23 @@ fn a_plant_step_earned_at_four_samples_is_no_smaller_picture_once_smooth() {
 /// plan's input). Allocations themselves never fail here, so every real change of sampling
 /// ends at step 0 (the "failing at that moment" branch is the presenter test below).
 /// The expectations, by the parent's requirements of 2026-12-02 (R1-R4):
-/// - every frame: the picture is the fit's size and the scene that size over the ratio under
-///   Smooth, the size itself under four samples (R4); the notice is the fit's step's (R4,
+/// - every frame: the picture is the fit's size and the scene that size over the ratio, under
+///   Smooth and four samples alike (AA-SETTINGS); the notice is the fit's step's (R4,
 ///   unchanged from main: full for the full settings and the plants' halved room, lower
 ///   quality for the plants unsupersampled, lower resolution for a smaller picture);
-/// - a real change of sampling (the antialiasing, or the scale under Smooth) starts afresh:
+/// - a real change of sampling (the antialiasing, or the scale under either) starts afresh:
 ///   the asked picture, notice "full", fit step 0 (R1, R2); a fault after it steps down from
 ///   step 0 by the ordinary rule, never from what was learned before the change (R1);
-/// - a scale change under four samples is no change: the fit keeps its step (R2);
+/// - AA-SETTINGS moved R2: a scale change under four samples is a real change now (it was
+///   none while four samples ignored the scale);
 /// - under Smooth a fault from full quality lands on the 3/4 picture and the climb back from
 ///   3/4 lands on full quality, the plant steps passed over (R3); under four samples they
 ///   are real steps (R4);
 /// - at the end, every choice draws the asked picture with the notice "full" (R1).
 /// Defects caught: a scene sized from the asked size rather than the fit's; four samples
-/// drawing at the scale; a notice tied to the scale (a scene smaller than the picture read as
+/// ignoring the scale; a notice tied to the scale (a scene smaller than the picture read as
 /// "lower resolution"); a step learned under one sampling kept under another; a scale change
-/// under four samples treated as a change (or one under Smooth not); failures remembered
+/// under either choice not treated as a change; failures remembered
 /// across a change (the full picture known failing, the change drawing smaller); a plant step
 /// drawn or noticed under Smooth.
 #[test]
@@ -135,25 +137,31 @@ fn sampling_toggles_while_the_fit_steps_down_and_climbs_back_end_whole_at_every_
     check(&mut st, Smooth, 1.5, three, (52, 32), low, 3, "first step down under Smooth 67 %");
     check(&mut st, Smooth, 1.5, three, (52, 32), low, 3, "Smooth 67 %, no change: the fitted picture stays");
 
-    // R1: four samples chosen: a real change, afresh at the asked picture.
-    check(&mut st, FourSamples, 1.5, out, out, full, 0, "four samples chosen while at 3/4");
+    // R1: four samples chosen: a real change, afresh at the asked picture; the scale kept
+    // divides it (AA-SETTINGS).
+    check(&mut st, FourSamples, 1.5, out, (69, 43), full, 0, "four samples chosen while at 3/4");
     // R4 under four samples: the plant steps are real (the full picture, notices full then
-    // lower quality), then the 3/4 picture; the scene is the picture.
+    // lower quality), then the 3/4 picture; the scene is the picture over the ratio.
     let plants = st.sink.free_plant_supersample();
     assert!(plants >= 2, "fixture: the plants' configured supersample is {plants}; the plant steps need 2 or more");
     fail(&mut st, out);
-    check(&mut st, FourSamples, 1.5, out, out, full, 1, "four samples, the plants' room halved");
+    check(&mut st, FourSamples, 1.5, out, (69, 43), full, 1, "four samples 67 %, the plants' room halved");
     fail(&mut st, out);
-    check(&mut st, FourSamples, 1.5, out, out, lowq, 2, "four samples, the plants unsupersampled");
+    check(&mut st, FourSamples, 1.5, out, (69, 43), lowq, 2, "four samples 67 %, the plants unsupersampled");
     fail(&mut st, out);
-    check(&mut st, FourSamples, 1.5, three, three, low, 3, "four samples at 3/4");
-    // R2: the scale under four samples draws nothing different: no change, the step stays.
-    check(&mut st, FourSamples, 2.0, three, three, low, 3, "four samples ignores the scale");
+    check(&mut st, FourSamples, 1.5, three, (52, 32), low, 3, "four samples 67 % at 3/4");
+    // R2 (AA-SETTINGS): a scale change under four samples is a real change: afresh.
+    check(&mut st, FourSamples, 1.0, out, out, full, 0, "four samples 100 % chosen while at 3/4");
+    fail(&mut st, out);
+    check(&mut st, FourSamples, 1.0, out, out, full, 1, "four samples 100 %, the plants' room halved");
+    fail(&mut st, out);
+    check(&mut st, FourSamples, 1.0, out, out, lowq, 2, "four samples 100 %, the plants unsupersampled");
+    fail(&mut st, out);
+    check(&mut st, FourSamples, 1.0, three, three, low, 3, "four samples 100 % at 3/4");
     fail(&mut st, three);
-    check(&mut st, FourSamples, 2.0, half, half, low, 4, "four samples at 1/2");
+    check(&mut st, FourSamples, 1.0, half, half, low, 4, "four samples at 1/2");
     retry(&mut st, plants);
-    check(&mut st, FourSamples, 2.0, three, three, low, 3, "four samples: the try back up to 3/4");
-    check(&mut st, FourSamples, 1.0, three, three, low, 3, "four samples at 3/4 ignores the scale again");
+    check(&mut st, FourSamples, 1.0, three, three, low, 3, "four samples: the try back up to 3/4");
 
     // R1: Smooth 50 % chosen: afresh, the asked picture over its 52 x 32 scene, notice full
     // (a scene smaller than the picture is no lower resolution).
@@ -177,8 +185,8 @@ fn sampling_toggles_while_the_fit_steps_down_and_climbs_back_end_whole_at_every_
     check(&mut st, Smooth, 1.0, out, out, full, 0, "the try back up to the full picture, past the plant steps");
 
     // R1: every choice at the end draws the asked picture at full quality.
-    for (mode, ratio, scene) in [(Smooth, 1.5, (69, 43)), (Smooth, 2.0, (52, 32)), (FourSamples, 2.0, out),
-        (FourSamples, 1.0, out), (Smooth, 1.0, out), (Smooth, 1.5, (69, 43))] {
+    for (mode, ratio, scene) in [(Smooth, 1.5, (69, 43)), (Smooth, 2.0, (52, 32)), (FourSamples, 2.0, (52, 32)),
+        (FourSamples, 1.0, out), (Off, 1.5, (69, 43)), (Off, 1.0, out), (Smooth, 1.0, out), (Smooth, 1.5, (69, 43))] {
         check(&mut st, mode, ratio, out, scene, full, 0, "back at full quality");
     }
 }

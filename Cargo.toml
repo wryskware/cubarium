@@ -21,6 +21,8 @@ members = [
     "crates/cubarium-session",
     "crates/cubarium-godot",
 ]
+# FSR-PORT: the patched copy of sp-fidelity below is a dependency, not a member.
+exclude = ["vendor/sp-fidelity"]
 
 [workspace.package]
 version = "0.1.0"
@@ -79,3 +81,8 @@ debug = false
 
 [profile.release]
 debug = 1
+
+# FSR-PORT: sp-fidelity 0.3.4 with the shader changes listed in
+# vendor/sp-fidelity/SPIKE-PATCH.md (naga's SPIR-V writer and a struct-member pointer argument).
+[patch.crates-io]
+sp-fidelity = { path = "vendor/sp-fidelity" }

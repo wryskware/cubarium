@@ -476,8 +476,8 @@ size_flags_vertical = 4
 focus_neighbor_top = NodePath("../../../SunShadowsField/Row/SunShadows")
 focus_neighbor_bottom = NodePath("../../../RenderScaleField/Row/RenderScale")
 script = ExtResource("5_slider")
-stops = PackedStringArray("Smooth", "4 samples")
-index = 0
+stops = PackedStringArray("Off", "Smooth", "4 samples")
+index = 1
 
 [node name="Note" type="MarginContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form/AntialiasingField"]
 layout_mode = 2
@@ -492,7 +492,7 @@ custom_minimum_size = Vector2(520, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 theme_type_variation = &"SmallTextLabel"
-text = "4 samples draws at full size."
+text = "Off: one sample a pixel. Smooth: blended over frames. 4 samples: four samples a pixel."
 autowrap_mode = 3
 
 [node name="RenderScaleField" type="VBoxContainer" parent="Margin/Stack/FormFade/FormScroll/FormPad/Form"]

@@ -257,7 +257,9 @@ def main():
                            str(save): "{job}/inputs/save", **({str(tip_save): "{job}/inputs/save-tip"} if tip_save else {})},
                     argv=["python3", "{job}/inputs/bench/run.py", "{job}/inputs", "{out}"])
         spec["env"]["CARGO_BUILD_JOBS"] = str(plan["build_jobs"])
-        if mac:   # a laptop: 24 GB never fits; ask what the host allows (hosts.toml max_mem_gb)
+        # A laptop, or a small machine named with --host (wardian, 14 GB): 24 GB never fits, and
+        # labd would refuse the job as one no host can run; ask what the host allows (hosts.toml max_mem_gb).
+        if mac or hosts[a.host].get("max_mem_gb", spec["mem_gb"]) < spec["mem_gb"]:
             spec["mem_gb"] = min(spec["mem_gb"], hosts[a.host]["max_mem_gb"])
     (out / "spec.json").write_text(json.dumps(spec, indent=1) + "\n")
     print(f"prepared {out}  (est {est_h} h; arms: {', '.join(x['name'] for x in arms)})")

@@ -1022,6 +1022,10 @@ pub struct LightConfig {
     pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub antialiasing: cubarium_voxel::registry::Antialiasing,
+    /// FSR-PORT: what resolves Smooth's frames: the game's own resolve (default) or FSR.
+    pub smooth_resolve: cubarium_voxel::registry::SmoothResolve,
+    /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it).
+    pub fsr_sharpness: f32,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1416,20 +1420,45 @@ impl LightConfig {
         self.real_light_config().check()
     }
 
-    /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
+    /// Apply the viewer's choice without disturbing water, shadows or other look overrides:
+    /// the antialiasing `mode` and the render scale `ratio` (output pixels per scene pixel,
+    /// 1..=2), two settings that apply independently (AA-SETTINGS). Under Smooth the temporal
+    /// resolve brings the scene up; under Off and Four samples a bilinear upscale does, and at
+    /// 1 there is none.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::{Antialias, CoreLook, Primary};
         match mode {
             cubarium_voxel::registry::Antialiasing::Smooth => {
                 self.apply_temporal_at(look, ratio);
+                look.upscale = 1.0;
             }
             cubarium_voxel::registry::Antialiasing::FourSamples => {
-                let four = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
+                let four = CoreLook::four_samples();
                 look.primary = four.primary;
                 look.aa = four.aa;
                 look.temporal = None;
+                look.upscale = ratio.clamp(1.0, 2.0);
+            }
+            cubarium_voxel::registry::Antialiasing::Off => {
+                look.primary = Primary::Mesh { samples: 1 };
+                look.aa = Antialias::None;
+                look.temporal = None;
+                look.upscale = ratio.clamp(1.0, 2.0);
             }
         }
+    }
+
+    /// FSR-PORT: which resolve Smooth's frames take (`look.fsr`): FSR's, with this config's
+    /// sharpness and `meters_per_voxel` (the world's voxel size), or the game's own. Only read
+    /// while `look.temporal` is set. A sharpness outside 0..=1 is brought inside it; one that is
+    /// not a number (`nan` is valid TOML, and FSR refuses it every frame) is the default, 0.
+    pub fn apply_smooth_resolve(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
+        resolve: cubarium_voxel::registry::SmoothResolve, meters_per_voxel: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::temporal::FsrSettings;
+        let sharpness = if self.fsr_sharpness.is_nan() { 0.0 } else { self.fsr_sharpness.clamp(0.0, 1.0) };
+        look.fsr = (resolve == cubarium_voxel::registry::SmoothResolve::Fsr)
+            .then(|| FsrSettings { sharpness, meters_per_voxel });
     }
 
     /// Single-sample temporal resolve using this config's history controls.
@@ -1489,6 +1518,8 @@ impl Default for LightConfig {
             vine_fine_workers: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_workers,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
             antialiasing: cubarium_voxel::registry::Antialiasing::default(),
+            smooth_resolve: cubarium_voxel::registry::ShadeCapConfig::default().smooth_resolve,
+            fsr_sharpness: cubarium_voxel::registry::ShadeCapConfig::default().fsr_sharpness,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,
