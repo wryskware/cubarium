@@ -249,11 +249,14 @@ pub struct FineCpu {
     pub walk_us: [u32; 3],
     /// Parts of draws and entries in µs. Resident patch refresh, plant
     /// rows, other copy references, then facing tests and camera commands.
+    /// The copy references are prepared before the plant rows. Helper time
+    /// overlapping those rows counts only toward plant rows.
     pub draws_us: [u32; 4],
     /// Overlapping wall times in µs, already included in walk_us and draws_us.
     /// `[0..4]` Projection phase (includes setup and cover snapshot or walk),
     /// exposed cover wait, cover start from ordered resolution's start, cover work.
-    /// `[4..8]` Camera A/B start from scope entry, A/B work, tree work, exposed wait.
+    /// `[4..8]` Camera A/B start from scope entry, A/B work, tree work
+    /// (both filling plant rows and recording commands), exposed wait.
     /// Each wait runs from caller work ending to scope exit. Skipped scopes
     /// leave their slots zero (the projection phase is always measured on a new frame).
     pub fine_helper_us: [u32; 8],
@@ -974,14 +977,12 @@ impl CameraPlan {
     fn camera(mut self, order: &[(u64, u32)], plants: usize, models: &[ModelGpu],
         directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
         scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
-        selected: impl FnMut(&Draw), visible: impl FnMut(&Draw)) -> (Self, [u32; 4]) {
-        let (prefix, rest) = order.split_at(plants);
-        let trees = camera_draws(prefix, models, PLANT_ENTRIES).inspect(selected);
-        let others = camera_draws(rest, models, 0)
+        trees: impl FnOnce(&mut Self, &mut Vec<Args>)) -> (Self, [u32; 4]) {
+        let others = camera_draws(&order[plants..], models, 0)
             .map(|d| Draw { first: d.first + plants as u32, ..d });
         let dirs = directions.as_ref();
         let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
-            self.record(trees, dirs, args, visible);
+            trees(&mut self, args);
             self.record(others, dirs, args, |_| {});
             return (self.finish(args), [0; 4]);
         };
@@ -996,7 +997,7 @@ impl CameraPlan {
                 ab = [start, Instant::now()];
             });
             let start = Instant::now();
-            self.record(trees, dirs, args, visible);
+            trees(&mut self, args);
             (start, Instant::now())
         });
         let wait = tree_end.elapsed();
@@ -4164,34 +4165,29 @@ impl FinePass {
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
-        let (patches_at, plants_at, plants) = {
-            // Admission and draw order stay logical. A plant sample names the
-            // physical row, always inside the same 14-bit prefix.
-            let look = CoverLook {
-                instances: &self.scene.instances,
-                models: &self.scene.models,
-                gpu_models: &self.models,
-                laps: &laps,
-                period: (wf, d as f32),
-                wrap_z: p.wrap_z,
-                focal,
-                debug: self.debug_levels,
-                cover_far_px: self.cover_far_px,
-                timing,
-            };
-            if super::figure_why::FigureWhy::get() != super::figure_why::FigureWhy::StillUploads {
-                stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
-            }
-            self.cover_data.begin(&look);
-            let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
-            let patches_at = std::time::Instant::now();
-            self.cover_data.plants(&order[..plants], &keyed, &look, entries, &mut cpu);
-            let plants_at = std::time::Instant::now();
-            for &(_, c) in &order[plants..] {
-                self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
-            }
-            (patches_at, plants_at, plants)
+        // Admission and draw order stay logical. A plant sample names the
+        // physical row, always inside the same 14-bit prefix.
+        let look = CoverLook {
+            instances: &self.scene.instances,
+            models: &self.scene.models,
+            gpu_models: &self.models,
+            laps: &laps,
+            period: (wf, d as f32),
+            wrap_z: p.wrap_z,
+            focal,
+            debug: self.debug_levels,
+            cover_far_px: self.cover_far_px,
+            timing,
         };
+        if super::figure_why::FigureWhy::get() != super::figure_why::FigureWhy::StillUploads {
+            stats.upload_bytes += self.cover_data.refresh(gpu, &grid, &look);
+        }
+        let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+        self.cover_data.begin(&look, entries, plants);
+        let patches_at = Instant::now();
+        for &(_, c) in &order[plants..] {
+            self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
+        }
         let copies_at = std::time::Instant::now();
         let cover_count = order.len() - entries.len();
         // Count and mark the selected plants before splitting runs by facing.
@@ -4219,9 +4215,25 @@ impl FinePass {
         let helper = self.helpers.as_deref().filter(|p| {
             plants.min(order.len() - plants) >= 4096 && p.current_num_threads() > 1
         });
-        let dirs = self.dirs_cull.then(|| self.cover_data.directions(camera_toward, entries, sway_bound));
+        // Lend only the completed suffix to the helper while the caller
+        // fills and records the trees. Neither list grows until the sun pass.
+        let mut rows = std::mem::take(&mut entries.rows);
+        let (plant_rows, other_rows) = rows.split_at_mut(plants);
+        let (plant_refs, other_dirs) = self.cover_data.split(plants, camera_toward, other_rows);
+        let mut plant_time = std::time::Duration::ZERO;
+        let trees = |plan: &mut CameraPlan, args: &mut Vec<Args>| {
+            let start = Instant::now();
+            entries.plants(&order[..plants], &keyed, &look, plant_rows, plant_refs, &mut cpu);
+            plant_time = start.elapsed();
+            let dirs = self.dirs_cull.then(|| |i: usize, dims| {
+                entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
+            });
+            let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES).inspect(selected);
+            plan.record(groups, dirs.as_ref(), args, visible);
+        };
         let (plan, camera_us) = CameraPlan::new(self.indexed && self.indirect, probe)
-            .camera(&order, plants, &self.models, dirs, args, &mut self.layer_args, helper, selected, visible);
+            .camera(&order, plants, &self.models, self.dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
+        entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
         stats.faces = plan.faces;
@@ -4235,7 +4247,8 @@ impl FinePass {
         self.cands = keyed;
         self.plant_copies = plant_copies;
         let draws_at = stage(&mut cpu, 3);
-        cpu.draws_us = [patches_at - rows_at, plants_at - patches_at, copies_at - plants_at, draws_at - copies_at]
+        let commands = (draws_at - copies_at).saturating_sub(plant_time);
+        cpu.draws_us = [patches_at - rows_at, plant_time, copies_at - patches_at, commands]
             .map(|d| d.as_micros() as u32);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
@@ -5584,8 +5597,11 @@ mod tests {
         for helper in [None, Some(&pool)] {
             let (mut args, mut selected, mut visible) = (Vec::new(), Vec::new(), Vec::new());
             let (plan, _) = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
-                &mut scratch, helper, |d| selected.push((d.first, d.count)),
-                |d| visible.push((d.first, d.count, d.faces)));
+                &mut scratch, helper, |plan, args| {
+                    let trees = camera_draws(&order[..5], &models, PLANT_ENTRIES)
+                        .inspect(|d| selected.push((d.first, d.count)));
+                    plan.record(trees, Some(&dirs), args, |d| visible.push((d.first, d.count, d.faces)));
+                });
             assert_eq!(selected, [(1, 3), (4, 1)]);
             assert_eq!(visible, [(1, 2, 1), (4, 1, 6)]);
             assert_eq!(plan.layers, [true; 3]);

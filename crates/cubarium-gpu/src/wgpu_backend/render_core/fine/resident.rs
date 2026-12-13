@@ -38,8 +38,8 @@ struct PatchBox {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct CopyRef {
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct CopyRef {
     at: u32,
     local: u32,
     shift: [f32; 2],
@@ -301,7 +301,20 @@ impl EntryRows {
         self.slots.clear();
     }
 
-    fn plants(&mut self, order: &[(u64, u32)], keyed: &Cands, look: &CoverLook<'_>, list: &mut Vec<CopyRef>, cpu: &mut FineCpu) {
+    // Every admitted plant needs exactly one physical row, including growth
+    // chains. Lay out the dynamic suffix at its final offsets before filling
+    // the prefix. Keep the previous contents for the dirty comparisons.
+    fn begin(&mut self, plants: usize) {
+        self.plants = plants;
+        self.len = plants;
+        self.tail = 0..0;
+        self.rows.resize(self.rows.len().max(plants), EntryGpu::default());
+    }
+
+    pub(super) fn plants(&mut self, order: &[(u64, u32)], keyed: &Cands, look: &CoverLook<'_>,
+        rows: &mut [EntryGpu], list: &mut [CopyRef], cpu: &mut FineCpu) {
+        debug_assert_eq!(rows.len(), order.len());
+        debug_assert_eq!(list.len(), order.len());
         const NEW: u32 = u32::MAX;
         const CHANGING: u32 = NEW - 1;
         let PlantTiming { window, grow_s, jitter, centre_out, glow_fade_s } = look.timing;
@@ -311,7 +324,6 @@ impl EntryRows {
             self.slots.clear();
             self.settings = Some(settings);
         }
-        let first = list.len();
         let mut settled = 0;
         // Claim survivors before assigning holes. Only the first draw for
         // a duplicate key can claim its slot. Trim to the actual count below.
@@ -322,7 +334,7 @@ impl EntryRows {
         let unique = self.previous.len() == self.slots.len();
         let mut next = 0;
         let mut hits = 0;
-        for &(_, c) in order {
+        for (&(_, c), copy) in order.iter().zip(list.iter_mut()) {
             let Src::Grown { inst, local, level, span, .. } = keyed.src[c as usize] else { unreachable!("a plant draw") };
             let i = &look.instances[inst as usize];
             let FinePlace::Grown { ref morph, .. } = i.place else { unreachable!("a grown instance") };
@@ -356,7 +368,7 @@ impl EntryRows {
                 cpu.plant_growth += 1;
                 CHANGING
             };
-            list.push(CopyRef { at, local: PLANT | local as u32, shift: span });
+            *copy = CopyRef { at, local: PLANT | local as u32, shift: span };
         }
         #[cfg(test)]
         { self.slot_lookups = settled - hits; }
@@ -379,22 +391,24 @@ impl EntryRows {
             self.previous_index.resize(settled, 0);
         }
         self.owners.truncate(settled);
-        self.rows.resize(self.rows.len().max(settled), EntryGpu::default());
         self.dirty.clear();
-        self.tail = 0..0;
-        self.len = settled;
-        self.plants = order.len();
+        let mut growing = settled;
         self.plant_boxes.resize(self.plants, PlantBox::default());
         self.candles_changed = self.plants > self.candles.len();
         self.candles.resize(self.plants, 0);
         let mut free = 0;
-        for (&(_, c), copy) in order.iter().zip(&mut list[first..]) {
+        for (&(_, c), copy) in order.iter().zip(list) {
             if copy.at == CHANGING {
-                copy.at = self.len as u32;
+                let at = growing;
+                growing += 1;
+                copy.at = at as u32;
                 let entry = keyed.entry_at(c, look);
-                self.plant_boxes[self.len] = PlantBox::of(&entry);
-                self.candle(self.len, entry.grown[0][3] >> 16);
-                self.push(entry);
+                self.plant_boxes[at] = PlantBox::of(&entry);
+                self.candle(at, entry.grown[0][3] >> 16);
+                if bytemuck::bytes_of(&rows[at]) != bytemuck::bytes_of(&entry) {
+                    rows[at] = entry;
+                    self.changed(at);
+                }
                 continue;
             }
             let Src::Grown { inst, level, lap, .. } = keyed.src[c as usize] else { unreachable!() };
@@ -434,8 +448,8 @@ impl EntryRows {
             } else {
                 self.owners[at] = owner;
             }
-            self.rows[at] = keyed.entry_at(c, look);
-            self.plant_boxes[at] = PlantBox::of(&self.rows[at]);
+            rows[at] = keyed.entry_at(c, look);
+            self.plant_boxes[at] = PlantBox::of(&rows[at]);
             self.dirty.push(at);
         }
         self.changed_models.clear();
@@ -460,8 +474,21 @@ impl EntryRows {
         } else {
             self.rows.push(entry);
         }
-        if self.tail.is_empty() { self.tail.start = at; }
-        self.tail.end = at + 1;
+        self.changed(at);
+    }
+
+    // Changed growth rows can precede an already changed animal or cover row.
+    fn changed(&mut self, at: usize) {
+        self.tail.start = if self.tail.is_empty() { at } else { self.tail.start.min(at) };
+        self.tail.end = self.tail.end.max(at + 1);
+    }
+
+    pub(super) fn plant_dirs(&self, copy: CopyRef, rows: &[EntryGpu], dims: [u32; 3], toward: Toward, sway_bound: Option<(u32, f32)>) -> u8 {
+        let at = copy.at as usize;
+        match toward {
+            Toward::Eye(eye) => grown_eye_dirs(&self.plant_boxes[at], dims, eye, sway_bound),
+            Toward::Along(_) => entry_dirs(&rows[at], dims, toward),
+        }
     }
 
     pub(super) fn upload(&mut self, gpu: &Gpu, arena: &wgpu::Buffer, cpu: &mut FineCpu) -> u64 {
@@ -516,6 +543,21 @@ fn plant_spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>))
         }
     }
     write(start..end);
+}
+
+// A patch uses a logical copy but no physical row. Keep the two indices
+// distinct even though both suffixes start immediately after the trees.
+fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a [PatchBox], plants: usize, toward: Toward)
+    -> impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a
+{
+    move |i, dims| {
+        let copy = copies[i - plants];
+        if copy.local == DYNAMIC {
+            entry_dirs(&rows[copy.at as usize - plants], dims, toward)
+        } else {
+            copy.dirs(boxes, toward)
+        }
+    }
 }
 
 pub(super) struct CoverData {
@@ -576,14 +618,11 @@ impl CoverData {
         bytes
     }
 
-    pub(super) fn begin(&mut self, look: &CoverLook<'_>) {
-        self.list.clear();
-        self.list.push(bytemuck::cast(super::super::meadow::BANDS));
-        self.list.push(bytemuck::cast([look.focal.to_bits(), look.cover_far_px.to_bits(), u32::from(look.debug), first_level()]));
-    }
-
-    pub(super) fn plants(&mut self, order: &[(u64, u32)], keyed: &Cands, look: &CoverLook<'_>, entries: &mut EntryRows, cpu: &mut FineCpu) {
-        entries.plants(order, keyed, look, &mut self.list, cpu);
+    pub(super) fn begin(&mut self, look: &CoverLook<'_>, entries: &mut EntryRows, plants: usize) {
+        entries.begin(plants);
+        self.list.resize(HEADER + plants, CopyRef::default());
+        self.list[0] = bytemuck::cast(super::super::meadow::BANDS);
+        self.list[1] = bytemuck::cast([look.focal.to_bits(), look.cover_far_px.to_bits(), u32::from(look.debug), first_level()]);
     }
 
     pub(super) fn push(&mut self, src: Src, first: usize, laps: &[(f32, f32)], entries: &mut EntryRows, full: impl FnOnce() -> EntryGpu) {
@@ -600,24 +639,13 @@ impl CoverData {
         }
     }
 
-    // Helpers read only the completed CPU lists. Leave the device buffer on its owner.
-    pub(super) fn directions<'a>(&'a self, toward: Toward, entries: &'a EntryRows, sway_bound: Option<(u32, f32)>)
-        -> impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a
+    // The helper sees only completed references and rows. Both use global
+    // addresses, so translate them only when indexing the two suffix slices.
+    pub(super) fn split<'a>(&'a mut self, plants: usize, toward: Toward, rows: &'a [EntryGpu])
+        -> (&'a mut [CopyRef], impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a)
     {
-        let (copies, boxes) = (&self.list[HEADER..], &self.boxes);
-        move |i: usize, dims: [u32; 3]| {
-            let copy = copies[i];
-            if copy.local & PLANT != 0 {
-                let at = copy.at as usize;
-                // DYNAMIC also has the PLANT bit set, but can be posed or stretched.
-                match toward {
-                    Toward::Eye(eye) if copy.local != DYNAMIC => grown_eye_dirs(&entries.plant_boxes[at], dims, eye, sway_bound),
-                    _ => entry_dirs(&entries.rows[at], dims, toward),
-                }
-            } else {
-                copy.dirs(boxes, toward)
-            }
-        }
+        let (prefix, copies) = self.list[HEADER..].split_at_mut(plants);
+        (prefix, other_directions(copies, rows, &self.boxes, plants, toward))
     }
 
     pub(super) fn upload(&mut self, gpu: &Gpu) -> u64 {
@@ -693,7 +721,8 @@ mod tests {
             },
         });
         let mut entries = EntryRows::default();
-        let mut device = [EntryGpu::default(); 6];
+        let mut device = [EntryGpu::default(); 7];
+        let mut frame_no = 0.;
         let mut candles = [0; 6];
         let mut frame = |rows: &mut EntryRows, list: &[FineInstance], draws: &[(u32, u8, u16, [f32; 2])]| {
             let look = CoverLook {
@@ -709,16 +738,25 @@ mod tests {
                 order.push((key, n as u32));
             }
             let mut cpu = FineCpu::default();
-            let mut refs = Vec::new();
-            rows.plants(&order, &keyed, &look, &mut refs, &mut cpu);
+            let mut refs = vec![CopyRef::default(); order.len()];
+            rows.begin(order.len());
+            // An animal changes before we fill a growing row at a lower
+            // address. The resulting upload must still include both.
+            frame_no += 1.;
+            let animal = EntryGpu { pos: [-frame_no; 4], ..Default::default() };
+            rows.push(animal);
+            let mut physical = std::mem::take(&mut rows.rows);
+            rows.plants(&order, &keyed, &look, &mut physical[..order.len()], &mut refs, &mut cpu);
+            rows.rows = physical;
             let sun = EntryGpu { pos: [99.; 4], ..Default::default() };
             rows.push(sun);
             if rows.candles_changed {
                 candles[..rows.candles.len()].copy_from_slice(&rows.candles);
             }
             rows.writes(&mut cpu, |at, data| device[at..at + data.len()].copy_from_slice(data));
-            assert_eq!(rows.len(), draws.len() + 1);
-            assert_eq!(device[draws.len()].pos, sun.pos);
+            assert_eq!(rows.len(), draws.len() + 2);
+            assert_eq!(device[draws.len()].pos, animal.pos);
+            assert_eq!(device[draws.len() + 1].pos, sun.pos);
             for (n, copy) in refs.iter().enumerate() {
                 assert!((copy.at as usize) < draws.len());
                 // The device's physical data plus this frame's draw words must
@@ -913,6 +951,19 @@ mod tests {
                     Toward::Eye([100. + sign * 5., 9., 8.])));
             }
         }
+    }
+
+    #[test]
+    fn camera_suffix_keeps_patch_and_dynamic_addresses_after_the_trees() {
+        let boxes = [PatchBox::default()];
+        let patch = CopyRef { at: 0, local: 7, shift: [12., 0.] };
+        let copies = [patch, CopyRef { at: 3, local: DYNAMIC, shift: [0.; 2] }];
+        let rows = [EntryGpu { k: [1, 0, 0, 0], ..Default::default() }];
+        let eye = Toward::Eye([1., 1., 1.]);
+        let dirs = other_directions(&copies, &rows, &boxes, 3, eye);
+        assert_eq!(dirs(3, [1; 3]), 0b10_10_01);
+        // The posed animal is logical entry 4 but physical row 3.
+        assert_eq!(dirs(4, [1; 3]), crate::fine::ALL_DIRS);
     }
 
     #[test]
