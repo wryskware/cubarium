@@ -838,6 +838,9 @@ pub struct LifeFeed {
     split: bool,
     revision_away: bool,
     tick_clock: f32,
+    /// FEED-PACE: the last [`LifeFeed::advance_expansion`] recorded or planned work (a batch,
+    /// a fork, a revision's steps or its publish); else it only retired the last update.
+    advanced: bool,
     queued: Vec<revision::Input>,
     picks: PlantPickMap,
     byte_pages: BTreeSet<u32>,
@@ -1162,6 +1165,7 @@ impl LifeFeed {
             split: false,
             revision_away: false,
             tick_clock: 0.0,
+            advanced: false,
             queued: Vec::new(),
             picks: Default::default(),
             byte_pages: Default::default(),

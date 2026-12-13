@@ -424,6 +424,7 @@ impl LifeFeed {
         // this frame's canopy, as the steps run here always read it); a split revision's
         // steps for this frame take it with them ([`Self::revision_clock`]).
         self.tick_clock = self.planes.clock();
+        self.advanced = false;
         if self.revision_away {
             // The front plans nothing while a revision stages, here or away.
             self.update = PlantUpdate::default();
@@ -436,6 +437,7 @@ impl LifeFeed {
         }
         let began = std::time::Instant::now();
         let mut steps = 0;
+        self.advanced = true;
         if self.stage.is_none() {
             // A first install, a whole rebuild and a small enough edit are planned at once.
             let direct = self.stale || self.published_slots == 0
@@ -506,6 +508,12 @@ impl LifeFeed {
         self.stage = Some(work.stage);
         self.costs = work.costs;
         self.revision_away = false;
+    }
+
+    /// FEED-PACE: the last [`Self::advance_expansion`] had work (a batch, a fork, a
+    /// revision's steps or its publish), not only the last update retired.
+    pub fn advanced(&self) -> bool {
+        self.advanced
     }
 
     /// PRESENT-PACE: a revision is away, stepping on another thread.

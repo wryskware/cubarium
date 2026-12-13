@@ -249,6 +249,79 @@ fn a_withheld_frame_rebuilds_nothing_whole() {
     assert_lanes(&sink, &want, "flipped");
 }
 
+/// FEED-PACE: **an unchanged world runs no stage of the GPU world, and a change runs what it
+/// reaches.** Once the load, its sky bake and the scrub's lap are done, frames over an
+/// unchanged world with the clock standing record no work in any stage (`FeedWorld::last`,
+/// `stage_runs`). A water record's version then scatters, composes and resolves its bricks
+/// (the volume is the image's), scrubs one lap and stops, and never runs the roof; a
+/// material record's version runs the roof too, and its volume is the image's.
+#[test]
+fn an_unchanged_world_runs_no_stage_and_a_change_runs_what_it_reaches() {
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 64, depth: 32, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    let quiet = |sink: &VoxelGpuSink<Offscreen>| feed(sink).last.ran == [false; super::FEED_PASS_NAMES.len()];
+    // Settle: the load's compose, the sky's whole bake and the scrub's lap after the load.
+    let mut frames = 0;
+    loop {
+        sink.feed_frame(false).expect("a frame");
+        if quiet(&sink) {
+            break;
+        }
+        frames += 1;
+        assert!(frames < 256, "the GPU world never settles: {:?}", feed(&sink).last);
+    }
+    let settled = feed(&sink).stage_runs;
+    for _ in 0..8 {
+        sink.feed_frame(false).expect("an unchanged frame");
+    }
+    assert_eq!(feed(&sink).stage_runs, settled, "a stage ran over an unchanged world");
+
+    let (w, h) = (r.world.config().width, r.world.config().height);
+    let cell = |x: u32, y: u32, z: u32| (z * h + y) * w + x;
+
+    // A water record: no material moved, so no roof.
+    let wet = [cell(3, 9, 2), cell(4, 9, 2), cell(40, 10, 20)];
+    let mut e = super::super::encode::Encoded { tick: 1, shapes_from: feed(&sink).shapes_held(), ..Default::default() };
+    e.fields.water = super::super::feed::Lane { cells: wet.to_vec(), vals: vec![200; wet.len()], whole: false };
+    let mut want = r.image().clone();
+    for &c in &wet {
+        want.water[c as usize] = 200;
+    }
+    sink.stage_lists(Box::new(e));
+    let roof = flip_and_settle(&mut sink, &want, &r.world.config().materials, "water");
+    assert!(!roof, "a water record ran the roof");
+
+    // A material record: the roof follows it.
+    let solid = want.material.iter().copied().find(|&m| m != 0).expect("some ground");
+    let built = cell(10, h - 2, 5);
+    assert_eq!(want.material[built as usize], 0, "the built cell is air");
+    let mut e = super::super::encode::Encoded { tick: 2, shapes_from: feed(&sink).shapes_held(), ..Default::default() };
+    e.material = super::super::feed::Lane { cells: vec![built], vals: vec![solid], whole: false };
+    want.material[built as usize] = solid;
+    sink.stage_lists(Box::new(e));
+    let roof = flip_and_settle(&mut sink, &want, &r.world.config().materials, "material");
+    assert!(roof, "a material record did not run the roof");
+}
+
+/// FEED-PACE: the flip of a staged version: it scatters, composes and resolves, the lanes and
+/// the volume are `want`'s, and frames after it settle within a scrub lap. Whether the flip
+/// ran the roof.
+fn flip_and_settle(sink: &mut VoxelGpuSink<Offscreen>, want: &FeedImage, materials: &cubarium_voxel::material::Materials, what: &str) -> bool {
+    sink.feed_frame(true).expect("the flip");
+    let flip = feed(sink).last;
+    assert!(flip.ran[0] && flip.compose && flip.resolve, "{what}: the flip did not scatter, compose and resolve: {flip:?}");
+    assert_lanes(sink, want, what);
+    assert_volume(sink, want, materials, what);
+    let mut tail = 0;
+    while feed(sink).last.ran != [false; super::FEED_PASS_NAMES.len()] {
+        sink.feed_frame(false).expect("a frame after the flip");
+        assert!(!feed(sink).last.roof, "{what}: the roof ran again after the flip");
+        tail += 1;
+        assert!(tail <= 8, "{what}: frames after the flip still run stages: {:?}", feed(sink).last);
+    }
+    flip.roof
+}
+
 /// The presenter can move a luminous animal and zoom without a new world packet or
 /// a clock step. Read the actual renderer texture, since the feed's own buffer survives a zoom.
 #[test]
@@ -814,6 +887,10 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
 
 #[path = "feed_world_frame_tails.rs"]
 mod frame_tails;
+
+/// FEED-PACE-TESTS: the independent pass over the paced GPU world (`feed_pace_indep.rs`).
+#[path = "feed_pace_indep.rs"]
+mod pace_indep;
 
 #[path = "presenter_cpu_independent.rs"]
 mod presenter_cpu;

@@ -66,9 +66,12 @@ impl PlantResolve {
                 pass.dispatch_workgroups_indirect(world.compose_grid(), 0);
             }
         };
-        dispatch(encoder, &mut self.composed_group, world.composed(), whole.then(|| world.bricks()));
-        if let Some(levels) = hierarchy {
-            world.record_hierarchy(gpu, encoder, upload, self.view.texture(), levels, whole)?;
+        // FEED-PACE: a frame without a compose has no composed bricks to follow.
+        if whole || world.composed_live() {
+            dispatch(encoder, &mut self.composed_group, world.composed(), whole.then(|| world.bricks()));
+            if let Some(levels) = hierarchy {
+                world.record_hierarchy(gpu, encoder, upload, self.view.texture(), levels, whole)?;
+            }
         }
         if !whole && !pages.is_empty() {
             let meter = plant_meter::Sample::begin(gpu, encoder, "resolve");
