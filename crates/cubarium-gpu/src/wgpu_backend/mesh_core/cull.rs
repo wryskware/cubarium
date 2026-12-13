@@ -11,11 +11,68 @@ struct Bounds {
 
 #[derive(Default)]
 pub(super) struct Cull {
+    pub(super) sun: SunCull,
     pub(super) out: Draws,
     gargs: Vec<[u32; 5]>,
     bounds: Vec<Bounds>,
     visible: Vec<bool>,
     key: Option<([u32; 3], u32)>,
+}
+
+/// The chunks whose bounds can project onto the map's receiver tiles, per lap.
+/// A slot can move in the vertex pool or gain a new mesh without moving its box.
+/// Only entering or leaving the list of nonempty slots changes the selection.
+#[derive(Default)]
+pub(super) struct SunCull {
+    key: Option<(SunFrame, u32)>,
+    live: Vec<u32>,
+    ends: Vec<usize>,
+    casters: Vec<u32>,
+}
+
+impl SunCull {
+    pub(super) fn select(
+        &mut self, world: [u32; 3], dims: [u32; 3], slots: &[Slot],
+        frame: &SunFrame, top: u32, vp: &Mat4,
+    ) {
+        // The mesh owns this list and its fixed dimensions. The sun frame
+        // determines vp, laps and receiver axes, even when the eye turns.
+        let live = || slots.iter().enumerate().filter_map(|(i, s)| (s.quads > 0).then_some(i as u32));
+        if self.key.as_ref().is_some_and(|(prev, cut)| *cut == top && prev == frame)
+            && self.live.iter().copied().eq(live())
+        {
+            return;
+        }
+        self.key = Some((frame.clone(), top));
+        self.live.clear();
+        self.live.extend(live());
+        self.ends.clear();
+        self.casters.clear();
+        let [nx, ny, _] = dims;
+        for &(x, z) in &frame.laps {
+            let dx = x as f32 * world[0] as f32;
+            let dz = z as f32 * world[2] as f32;
+            for &i in &self.live {
+                let y = (i % ny) * CHUNK;
+                if y >= top { continue; }
+                let lo = [
+                    dx + ((i / ny % nx) * CHUNK) as f32,
+                    y as f32,
+                    dz + ((i / (ny * nx)) * CHUNK) as f32,
+                ];
+                let hi = lo.map(|v| v + CHUNK as f32);
+                if frame.reaches(lo, hi) && in_view(vp, lo, hi) {
+                    self.casters.push(i);
+                }
+            }
+            self.ends.push(self.casters.len());
+        }
+    }
+
+    pub(super) fn lap(&self, i: usize) -> &[u32] {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.casters[start..self.ends[i]]
+    }
 }
 
 impl Cull {
@@ -142,6 +199,17 @@ impl Cull {
         crate::memory::vec(visit, &format!("{path}.cull.gargs"), &self.gargs);
         crate::memory::vec(visit, &format!("{path}.cull.bounds"), &self.bounds);
         crate::memory::vec(visit, &format!("{path}.cull.visible"), &self.visible);
+        let sun = &self.sun;
+        crate::memory::vec(visit, &format!("{path}.cull.sun.live"), &sun.live);
+        crate::memory::vec(visit, &format!("{path}.cull.sun.ends"), &sun.ends);
+        crate::memory::vec(visit, &format!("{path}.cull.sun.casters"), &sun.casters);
+        if let Some((frame, _)) = &sun.key {
+            crate::memory::vec(visit, &format!("{path}.cull.sun.laps"), &frame.laps);
+            if let Some((xs, zs)) = &frame.receiver_axes {
+                crate::memory::vec(visit, &format!("{path}.cull.sun.x"), xs);
+                crate::memory::vec(visit, &format!("{path}.cull.sun.z"), zs);
+            }
+        }
     }
 }
 
