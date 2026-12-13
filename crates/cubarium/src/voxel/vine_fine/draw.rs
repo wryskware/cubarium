@@ -88,10 +88,15 @@ pub struct Counts {
     /// projection; 4: the world version's changes unknown).
     pub admitted: u32,
     pub full: u32,
-    /// VINE-PREP: bakes that arrived this frame, and of them those whose quads are the same
-    /// as the brick-level's mesh they replace (a revision that changed nothing it draws).
+    /// Bakes accepted this frame (current device generation and brick revision).
     pub baked: u32,
+    /// Those with an earlier revision's mesh still available for this brick and level.
+    /// First bakes, retries of the same key and bakes after eviction lack that baseline.
+    pub compared_bakes: u32,
+    /// Of the compared bakes, those with identical packed quads in the same order.
     pub same_bakes: u32,
+    /// Of the identical meshes, those whose owner runs also match for survivor filtering.
+    pub same_bakes_with_owners: u32,
 }
 
 /// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
@@ -281,8 +286,8 @@ struct Pass {
     requested: FxHashSet<Key>,
     reset: bool,
     demoted: bool,
-    /// VINE-GRID: the quads held back, during a whole admission, for the copies still to
-    /// come at their coarsest fine level ([`Presenter::admit_all`]).
+    /// During ordered admission, quads held for later coarse levels and for earlier
+    /// choices still loading ([`Presenter::admit_all`]). Never charged to the draw.
     reserve: u64,
     /// VINE-PREP: which sides of a brick can face this picture's eye.
     sides: Sides,
@@ -492,7 +497,7 @@ impl Presenter {
             self.frames += 1;
             let c = &mut self.counts;
             c.scanned = 0;
-            (c.baked, c.same_bakes) = (0, 0);
+            (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners) = (0, 0, 0, 0);
             c.admitted = 0;
             c.budgeted = 0;
             c.full = 0;
@@ -592,9 +597,19 @@ impl Presenter {
                 self.received.push(k);
                 if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
                     self.counts.baked += 1;
-                    if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| *p != k)
-                        && self.ready.get(&prev).is_some_and(|f| **f == *faces) {
-                        self.counts.same_bakes += 1;
+                    if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| p.1 < k.1)
+                        && let Some(old) = self.ready.get(&prev)
+                    {
+                        self.counts.compared_bakes += 1;
+                        if **old == *faces {
+                            self.counts.same_bakes += 1;
+                            if self.owners.get(&prev).is_some_and(|old| {
+                                old.len() == runs.len() && old.iter().zip(&runs).all(|(a, b)|
+                                    (a.end, a.face, a.owner) == (b.end, b.face, b.owner))
+                            }) {
+                                self.counts.same_bakes_with_owners += 1;
+                            }
+                        }
                     }
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
@@ -1235,7 +1250,7 @@ impl Presenter {
             if let Some(o) = &old {
                 self.unaccount(o, pass);
             }
-            let o = self.admit_copy(source, &v, old.as_ref().and_then(|o| o.last), pass, upload);
+            let (o, _) = self.admit_copy(source, &v, old.as_ref().and_then(|o| o.last), pass, upload);
             pass.reset |= o.reset;
             pass.demoted |= o.demoted > 0;
             self.counts.admitted += 1;
@@ -1317,11 +1332,12 @@ impl Presenter {
         let total: u64 = visible.iter().map(|v| u64::from(v.floor.unwrap_or(0))).sum();
         let hold = total <= pass.qcap;
         let mut after = if hold { total } else { 0 };
+        let mut pending = 0;
         for v in visible {
             if hold {
                 after -= u64::from(v.floor.unwrap_or(0));
-                pass.reserve = after;
             }
+            pass.reserve = after + pending;
             let id = (v.brick, v.lap);
             let before = if let Some(old) = &mut old {
                 old.remove(&id)
@@ -1333,7 +1349,10 @@ impl Presenter {
                 }
                 before
             };
-            let o = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
+            let (o, extra) = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
+            // A held mesh can cost more than its replacement. Leave later copies
+            // their coarse allowance before holding room for upgrades.
+            pending = (pending + extra).min(pass.qcap.saturating_sub(pass.quads + after));
             pass.reset |= o.reset;
             self.counts.admitted += 1;
             self.record(id, before, o, out);
@@ -1375,7 +1394,8 @@ impl Presenter {
 
     /// One copy's admission: its levels against the caps (coarser while they do not fit),
     /// its meshes uploaded within the frame's budget or asked for, the last complete mesh
-    /// drawn meanwhile. The rules of the admission before VINE-PICK, a copy at a time.
+    /// drawn meanwhile. Also return the extra known quads an unfinished choice will
+    /// need over that draw. Only an ordered pass reserves them for later comparisons.
     fn admit_copy(
         &mut self,
         source: &Source,
@@ -1383,11 +1403,11 @@ impl Presenter {
         held_key: Option<Key>,
         pass: &mut Pass,
         upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
-    ) -> Outcome {
+    ) -> (Outcome, u64) {
         let mut o = Outcome::default();
         if v.a == WORLD && v.b.is_none() {
             o.levels[3] = 1;
-            return o;
+            return (o, 0);
         }
         let key = |l| (v.brick, v.rev, l);
         let sides = v.sides;
@@ -1411,6 +1431,7 @@ impl Presenter {
         let mut a = v.a;
         let mut b = v.b;
         let mut available = None;
+        let mut pending_quads = 0;
         loop {
             let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
             let keys = || layers.iter().flatten().copied();
@@ -1458,6 +1479,7 @@ impl Presenter {
             }
             if !complete {
                 o.waiting = true;
+                pending_quads = q;
                 available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.quads(v, &k)));
                 break;
             }
@@ -1472,7 +1494,7 @@ impl Presenter {
             o.last = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]);
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges: None,
                 layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b, sides });
-            return o;
+            return (o, 0);
         }
         // A rejected, unfinished or superseded request can fall back to the
         // last complete mesh, even when all candidate levels exceeded a cap.
@@ -1507,7 +1529,8 @@ impl Presenter {
             }
             o.levels[3] += 1;
         }
-        o
+        let extra = pending_quads.saturating_sub(o.quads);
+        (o, extra)
     }
 }
 
@@ -1636,6 +1659,43 @@ mod tests {
         assert_eq!(p.counts.resident_bytes, 40);
         assert!(p.admit(&source, vec![], 10, 80, |_,_| (true,0)).is_empty());
         assert!(p.ready.is_empty() && p.outcomes.is_empty());
+    }
+
+    #[test]
+    fn vine_bake_comparisons_need_an_older_mesh_at_the_same_level() {
+        use cubarium_voxel_flora::{Face, FaceDir};
+        let (send, done) = channel();
+        let mut p = Presenter::default();
+        p.worker = Some(Worker { work: Arc::default(), done });
+        let mut source = empty_source(Config { width: 32, height: 16, depth: 32, ..Default::default() });
+        let faces = |word| Arc::new(vec![[word, 0]]);
+        let runs = |owner| vec![OwnerRun { end: 1, face: Face::new(0, 0, 0, FaceDir::Down), owner }];
+        // One unchanged, one with a new owner, one changed quad and one first bake.
+        for (x, word, owner) in [(0, 1, 7), (1, 1, 8), (2, 2, 7), (3, 1, 7)] {
+            let b = [x, 0, 0];
+            source.set_brick(b, Some(2));
+            if x < 3 {
+                let old = (b, 1, 0);
+                p.latest.insert((b, 0), old);
+                p.ready.insert(old, faces(1));
+                p.owners.insert(old, runs(7));
+            }
+            send.send(((b, 2, 0), faces(word), runs(owner), 0)).unwrap();
+        }
+        // A retry and a new level count as accepted only. A stale answer is discarded.
+        let answer = |rev, level| (([0; 3], rev, level), faces(1), runs(7), 0);
+        for a in [answer(2, 0), answer(2, 1), answer(1, 0)] { send.send(a).unwrap(); }
+        let size = (320, 180);
+        // Outside the haze distance, so no copy holds the meshes after this frame.
+        let view = eye_view([0., 256., 0.], 0., 0., size);
+        let source = Arc::new(source);
+        let limits = Some((1000, 1000));
+        let counts = |c: Counts| (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners);
+        p.frame(Some(&source), &view, size, LodLook::default(), 0., limits, |_, _| (true, 0));
+        assert_eq!(counts(p.counts), (6, 3, 2, 1));
+        assert!(!p.latest.contains_key(&([0; 3], 0)));
+        assert!(p.keep(Some(&source), &view, size, LodLook::default(), limits));
+        assert_eq!(counts(p.counts), (0, 0, 0, 0));
     }
 
     #[test]
