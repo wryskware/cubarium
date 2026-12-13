@@ -320,6 +320,48 @@ fn hosted_handoff_posts_the_previous_view_before_the_next_submit() {
 }
 
 #[test]
+fn hosted_handoff_failed_second_check_keeps_the_predecessor_and_allows_retry() {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy, SlotTicket};
+
+    struct Readback;
+    impl FrameHandoff for Readback {
+        fn has_room(&self, _: (u32, u32)) -> bool { true }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> { None }
+        fn also_read_back(&self) -> bool { true }
+    }
+
+    let _queues = preview_queues();
+    let (_, _, mut sink) = fixture();
+    let mut flight = FreeFlight::default();
+    flight.set_handoff(Some(Arc::new(Readback)));
+    let view = camera().view(SIZE);
+    let first = sink.free_submit(&mut flight, &view, look(), SIZE, true, "first").unwrap();
+    assert!(first.submitted);
+
+    // Leave the predecessor pending at the midpoint, then fail delivery after
+    // recording. Neither check depends on how fast the GPU really finishes.
+    let waits = sink.gpu.waits();
+    let mut checks = 0;
+    let result = sink.free_submit_with_delivery(&mut flight, &view, look(), SIZE, false, "lost", None, |_, flight| {
+        assert_eq!(flight.oldest().unwrap().0, first.tag);
+        checks += 1;
+        if checks == 2 { anyhow::bail!("failed delivery"); }
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().to_string(), "failed delivery");
+    assert_eq!(sink.gpu.waits(), waits);
+    assert_eq!(flight.in_flight(), 1);
+
+    let retry = sink.free_submit(&mut flight, &view, look(), SIZE, false, "retry").unwrap();
+    assert!(retry.submitted);
+    assert_eq!(retry.tag, first.tag + 1);
+    let mut delivered = Vec::new();
+    sink.free_poll(&mut flight, true, |meta, _, times, _| delivered.push((meta, times.is_some()))).unwrap();
+    assert_eq!(delivered.iter().map(|f| f.0).collect::<Vec<_>>(), ["first", "retry"]);
+    assert_eq!(delivered[0].1, delivered[1].1, "the retry inherited a discarded timing slot");
+}
+
+#[test]
 fn rb3_gpu_paused_host_drains_a_staged_mesh_without_a_new_key() {
     let _queues = preview_queues();
     let (c, _, mut sink) = fixture();
