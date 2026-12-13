@@ -704,7 +704,7 @@ fn push_draw(args: &mut Vec<[u32; 5]>, first: usize, base: u32, quads: u32) {
 
 mod cull;
 mod vines;
-pub use vines::SetCounts as VineSetCounts;
+pub use vines::{SetCounts as VineSetCounts, VineUploadPlan};
 #[cfg(test)]
 pub(crate) use vines::PATCH_SHADER as VINE_PATCH_SHADER;
 

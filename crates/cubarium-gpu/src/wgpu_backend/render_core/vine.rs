@@ -2,6 +2,7 @@
 //! holds packed quads once, regardless of how many visible laps or fade layers reference it.
 use super::RenderCore;
 use crate::Gpu;
+use crate::wgpu_backend::mesh_core::VineUploadPlan;
 use std::sync::Arc;
 
 pub type Faces = Arc<Vec<[u32; 2]>>;
@@ -199,6 +200,19 @@ impl RenderCore {
 
     pub fn submitted_vine_cells(&self) -> [[u64; 16]; 3] {
         self.mesh.as_ref().map_or([[0; 16]; 3], |m| m.submitted_vine_cells())
+    }
+
+    /// Lend the vine mesh records to CPU selection while preparing other models.
+    /// Before any further vine work, apply the plan or forget the vines on failure.
+    pub fn plan_vine_uploads(&mut self, cap: u32) -> Option<VineUploadPlan> {
+        self.mesh.as_mut().map(|mesh| mesh.plan_vine_uploads(cap as usize))
+    }
+
+    /// Restore the records and issue the selected writes in the vine fault scope.
+    /// If the core lost its meshes in the meantime, discard the stale selection.
+    #[must_use]
+    pub fn apply_vine_uploads(&mut self, gpu: &Gpu, plan: VineUploadPlan) -> bool {
+        self.mesh.as_mut().is_some_and(|mesh| mesh.apply_vine_uploads(gpu, plan))
     }
 
     pub fn begin_vine_uploads(&mut self, cap: u32) {

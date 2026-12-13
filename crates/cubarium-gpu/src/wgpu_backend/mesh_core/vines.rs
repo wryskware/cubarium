@@ -342,6 +342,55 @@ struct Mesh {
     doomed: bool,
 }
 
+/// Charge a new mesh in full on its first write, even for a partial upload. A
+/// mesh already in the slab can finish even if the cap has since gone down.
+fn request_upload(
+    faces: &Faces, budget: usize, sent: Option<usize>,
+    allocation_left: &mut usize, requested: &mut FxHashSet<usize>,
+) -> (bool, usize) {
+    if faces.is_empty() {
+        return (true, 0);
+    }
+    let size = faces.len() * 8;
+    if sent.is_none() {
+        if budget == 0 || size > *allocation_left {
+            return (false, 0);
+        }
+        *allocation_left -= size;
+    }
+    requested.insert(Arc::as_ptr(faces) as usize);
+    let remaining = size - sent.unwrap_or(0);
+    (remaining <= budget, remaining.min(budget))
+}
+
+/// The helper borrows the core's CPU mesh table by moving it here for one
+/// selection. Only this picture's writes need extra records, bounded by the
+/// presenter's write budget. The slab and all device objects stay on the core.
+#[must_use = "apply the uploads on the same core or forget its vine allocations"]
+pub struct VineUploadPlan {
+    epoch: u64,
+    meshes: FxHashMap<usize, Mesh>,
+    requested: FxHashSet<usize>,
+    allocation_left: usize,
+    progress: FxHashMap<usize, usize>,
+    writes: Vec<(Faces, usize)>,
+}
+
+impl VineUploadPlan {
+    /// The same answer as an immediate upload, including earlier requests for
+    /// this mesh in this picture. Keep separate writes in their original order.
+    pub fn upload(&mut self, faces: &Faces, budget: usize) -> (bool, usize) {
+        let key = Arc::as_ptr(faces) as usize;
+        let sent = self.progress.get(&key).copied().or_else(|| self.meshes.get(&key).map(|m| m.sent));
+        let (done, send) = request_upload(faces, budget, sent, &mut self.allocation_left, &mut self.requested);
+        if send != 0 {
+            self.progress.insert(key, sent.unwrap_or(0) + send);
+            self.writes.push((faces.clone(), send));
+        }
+        (done, send)
+    }
+}
+
 /// One draw of a copy: its argument (in its lap's region), side, mesh and faces.
 struct Draw {
     arg: u32,
@@ -796,6 +845,22 @@ impl Vines {
         self.slab.take(n).expect("a slab made for the run")
     }
 
+    /// Only actual writes reach the slab. Place a new mesh just before its
+    /// first write so any slab move copies exactly the meshes already there.
+    fn write_mesh(&mut self, gpu: &Gpu, faces: &Faces, send: usize) {
+        let key = Arc::as_ptr(faces) as usize;
+        if !self.meshes.contains_key(&key) {
+            let at = self.place(gpu, faces.len() as u32);
+            self.mesh_bytes += faces.len() * 8;
+            self.meshes.insert(key, Mesh { faces: faces.clone(), sides: side_bounds(faces), at, sent: 0, cells: Coverage::default(), uses: 0, doomed: false });
+        }
+        let m = self.meshes.get_mut(&key).unwrap();
+        let data = bytemuck::cast_slice(faces.as_slice());
+        let slab = self.slab.buffer.as_ref().unwrap();
+        gpu.queue.write_buffer(slab, u64::from(m.at) * 8 + m.sent as u64, &data[m.sent..m.sent + send]);
+        m.sent += send;
+    }
+
     /// Copy `c` set in `slot`: its copy row, its meshes (a mesh never uploaded is written
     /// whole: fixtures install prepared draw lists so), its draws and its coverage rows.
     fn install(&mut self, gpu: &Gpu, c: CopyDraw, lap: u32, slot: u32, cells: &mut Vec<([i32; 3], u8)>) {
@@ -979,35 +1044,43 @@ impl MeshCore {
         self.vines.cap = cap;
     }
 
+    pub(crate) fn plan_vine_uploads(&mut self, cap: usize) -> VineUploadPlan {
+        self.begin_vine_uploads(cap);
+        let v = &mut self.vines;
+        VineUploadPlan {
+            epoch: v.epoch,
+            meshes: std::mem::take(&mut v.meshes),
+            requested: std::mem::take(&mut v.requested),
+            allocation_left: v.allocation_left,
+            progress: FxHashMap::default(),
+            writes: Vec::new(),
+        }
+    }
+
+    pub(crate) fn apply_vine_uploads(&mut self, gpu: &Gpu, plan: VineUploadPlan) -> bool {
+        let v = &mut self.vines;
+        if v.epoch != plan.epoch { return false; }
+        v.meshes = plan.meshes;
+        v.requested = plan.requested;
+        v.allocation_left = plan.allocation_left;
+        for (faces, send) in plan.writes {
+            v.write_mesh(gpu, &faces, send);
+        }
+        true
+    }
+
     /// A packed mesh into the slab, `budget` bytes of it this frame: whether it is all there,
     /// and the bytes written. A new mesh is charged to the frame's cap and refused (nothing
     /// asked of the device) when it does not fit.
     pub(crate) fn upload_vine(&mut self, gpu: &Gpu, faces: &Faces, budget: usize) -> (bool, usize) {
         let v = &mut self.vines;
         let key = Arc::as_ptr(faces) as usize;
-        if faces.is_empty() {
-            return (true, 0);
-        }
-        let size = faces.len() * 8;
-        if !v.meshes.contains_key(&key) {
-            if budget == 0 || size > v.allocation_left {
-                return (false, 0);
-            }
-            v.allocation_left -= size;
-            let at = v.place(gpu, faces.len() as u32);
-            v.mesh_bytes += size;
-            v.meshes.insert(key, Mesh { faces: faces.clone(), sides: side_bounds(faces), at, sent: 0, cells: Coverage::default(), uses: 0, doomed: false });
-        }
-        v.requested.insert(key);
-        let m = v.meshes.get_mut(&key).unwrap();
-        let send = (size - m.sent).min(budget);
+        let sent = v.meshes.get(&key).map(|m| m.sent);
+        let (done, send) = request_upload(faces, budget, sent, &mut v.allocation_left, &mut v.requested);
         if send != 0 {
-            let data = bytemuck::cast_slice(faces.as_slice());
-            let slab = v.slab.buffer.as_ref().unwrap();
-            gpu.queue.write_buffer(slab, u64::from(m.at) * 8 + m.sent as u64, &data[m.sent..m.sent + send]);
-            m.sent += send;
+            v.write_mesh(gpu, faces, send);
         }
-        (m.sent == size, send)
+        (done, send)
     }
 
     /// PIC-VINES: **this frame's vine copies set, changing only what changed** since the last
@@ -1194,6 +1267,56 @@ impl MeshCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn upload_plan(left: usize, existing: &[(&Faces, usize)]) -> VineUploadPlan {
+        let meshes = existing.iter().map(|&(faces, sent)| {
+            (Arc::as_ptr(faces) as usize, Mesh {
+                faces: faces.clone(), sides: None, at: 0, sent,
+                cells: Coverage::default(), uses: 0, doomed: false,
+            })
+        }).collect();
+        VineUploadPlan {
+            epoch: 1, meshes, allocation_left: left, requested: FxHashSet::default(),
+            progress: FxHashMap::default(), writes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn vine_plan_reserves_whole_meshes_and_keeps_shared_writes_in_order() {
+        let a = Arc::new(vec![[1, 0]; 3]);
+        let b = Arc::new(vec![[1, 0]; 3]); // equal faces, separate allocation
+        let c = Arc::new(vec![[2, 0]; 1]);
+        let mut plan = upload_plan(32, &[]);
+        assert_eq!(plan.upload(&Arc::new(vec![]), 0), (true, 0));
+        assert_eq!(plan.upload(&b, 0), (false, 0));
+        assert_eq!(plan.upload(&a, 8), (false, 8));
+        assert_eq!(plan.allocation_left, 8);
+        assert_eq!(plan.upload(&b, 24), (false, 0));
+        assert_eq!(plan.upload(&c, 8), (true, 8));
+        assert_eq!(plan.upload(&a.clone(), 0), (false, 0));
+        assert_eq!(plan.upload(&a.clone(), 32), (true, 16));
+        assert_eq!(plan.upload(&a, 0), (true, 0));
+        assert_eq!(plan.allocation_left, 0);
+        let writes: Vec<_> = plan.writes.iter().map(|(f, n)| (Arc::as_ptr(f), *n)).collect();
+        assert_eq!(writes, [(Arc::as_ptr(&a), 8), (Arc::as_ptr(&c), 8), (Arc::as_ptr(&a), 16)]);
+        assert_eq!(plan.requested.len(), 2);
+        assert!(!plan.requested.contains(&(Arc::as_ptr(&b) as usize)));
+    }
+
+    #[test]
+    fn vine_plan_finishes_staged_bytes_at_capacity_without_advancing_the_slab() {
+        let staged = Arc::new(vec![[1, 0]; 3]);
+        let held = Arc::new(vec![[2, 0]; 1]);
+        let mut plan = upload_plan(0, &[(&staged, 8), (&held, 8)]);
+        assert_eq!(plan.upload(&held, 0), (true, 0));
+        assert_eq!(plan.upload(&Arc::new(vec![[3, 0]]), 8), (false, 0));
+        assert_eq!(plan.upload(&staged, 8), (false, 8));
+        assert_eq!(plan.upload(&staged, 24), (true, 8));
+        assert_eq!(plan.upload(&staged, 8), (true, 0));
+        assert_eq!(plan.meshes[&(Arc::as_ptr(&staged) as usize)].sent, 8);
+        assert_eq!(plan.requested.len(), 2);
+        assert_eq!(plan.writes.len(), 2);
+    }
 
     type Fixture = Vec<([i32; 3], i32, Vec<([i32; 3], u8)>)>;
 
