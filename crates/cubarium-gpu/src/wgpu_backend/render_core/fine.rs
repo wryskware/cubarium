@@ -2883,6 +2883,8 @@ impl FinePass {
         let entry = ModelGpu { levels: level_table(&model, first), bounds: None, palette, face_at: first, face_room, palette_room };
         // FINE-MOVE: the rows of the bricks standing on it are made again, the rest kept.
         self.grid_dirty.models.push(index);
+        // Even a replacement at the same address can change a plant's level.
+        self.entry_buf.invalidate_model(index);
         if index == self.models.len() {
             self.models.push(entry);
             self.scene.models.push(model);
@@ -2941,6 +2943,7 @@ impl FinePass {
         self.arena = fresh;
         self.slots = Slots::new(at, cap as u32);
         self.grid_dirty.all = true;
+        self.entry_buf.models_repacked();
         self.arena_shrinks += 1;
     }
 
@@ -3271,9 +3274,6 @@ impl FinePass {
         let order = draw_order(self.scene.instances.len(), &anchors, &plants, eye, period, room);
         let mut grid = std::mem::take(&mut self.meadow_grid);
         let made_before = grid.made;
-        // A put can change a level in place. A repack moves palette and face
-        // addresses. Read those invalidations before the grid consumes them.
-        self.entry_buf.invalidate_models(&self.grid_dirty);
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
         let tile_seen = grid.seen(view, &lap_shifts);
