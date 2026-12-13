@@ -1464,7 +1464,17 @@ fn copied_overlap(lagged: Option<Res<LaggedWorld>>) -> bool {
 /// the CPU water too: read it less `WaterLeg`.
 fn in_place_override() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENV.get_or_init(|| std::env::var("CUBARIUM_OVERLAP_INPLACE").is_ok_and(|v| v == "1"))
+    IN_PLACE.load(std::sync::atomic::Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("CUBARIUM_OVERLAP_INPLACE").is_ok_and(|v| v == "1"))
+}
+
+/// Set by [`set_overlap_in_place`].
+static IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **Measurement and tests only**: what `CUBARIUM_OVERLAP_INPLACE=1` does, for the whole
+/// process from the next tick on (as [`set_overlap_split`] pins the split).
+pub fn set_overlap_in_place(on: bool) {
+    IN_PLACE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Finish every biological read against the tick-start mirror. This is the
