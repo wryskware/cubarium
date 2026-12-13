@@ -6375,20 +6375,27 @@ pub fn establishment_gates_with_sky(
             // under a closed canopy is a fungus in its habitat.
             Trophic::Saprotroph => true,
         },
-        substrate_ok: match sc.trophic {
-            Trophic::Photo => true,
-            // Optional legacy seep can admit a dark face without substrate.
-            Trophic::Saprotroph => {
-                dead_wood + litter >= sc.establish_substrate_min
-                    || (!sc.substrate_required && sc.dark_establish_min > 0.0 && darkness >= sc.dark_establish_min)
-            }
-        },
+        substrate_ok: substrate_open(sc, dead_wood, litter, darkness),
         darkness,
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
         ground_ok: !built_site(view, site),
         soil_share,
         soil_ok: sc.establish_soil_share_max >= 1.0 || soil_share <= sc.establish_soil_share_max,
+    }
+}
+
+/// The substrate gate ([`Gates::substrate_ok`]) for a mycelium box holding `dead_wood` and
+/// `litter`, at `darkness`: always open for a [`Trophic::Photo`] species. A saprotroph's
+/// opens on enough substrate, or, by the optional legacy seep, on a dark enough face when
+/// the species does not require substrate.
+pub(crate) fn substrate_open(sc: &SpeciesConfig, dead_wood: f64, litter: f64, darkness: f64) -> bool {
+    match sc.trophic {
+        Trophic::Photo => true,
+        Trophic::Saprotroph => {
+            dead_wood + litter >= sc.establish_substrate_min
+                || (!sc.substrate_required && sc.dark_establish_min > 0.0 && darkness >= sc.dark_establish_min)
+        }
     }
 }
 
