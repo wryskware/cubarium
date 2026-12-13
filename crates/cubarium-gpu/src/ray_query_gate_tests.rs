@@ -492,19 +492,103 @@ fn every_ray_query_pipeline_is_created_inside_a_ray_query_turn() {
     assert!(bypasses.is_empty(), "ray-query pipelines created outside ray_query_turn: {bypasses:#?}");
 }
 
-/// Only ray-query compiles take a turn: every `ray_query_turn` call sits in the hardware sun's
-/// file or in a function that builds (or calls a function of its file that builds) a ray-query
-/// source. Catches the gate on a generic path (`compute_pipeline`, the render cores' compiles),
-/// which would serialise every compile behind the 3070's minutes-long ones.
+const FIGURE_FILE: &str = "wgpu_backend/render_core/life.rs";
+
+/// The counted layer reuses its shader, so there is no source builder to follow. Recognise
+/// just its hardware turn and return the validated call's argument span so the no-wait
+/// check can follow the named closure as well as the inline ones.
+fn counted_figure_build(file: &source::File, open: usize, close: usize) -> Option<(usize, usize)> {
+    if !file.path.ends_with(FIGURE_FILE) || file.code[open + 1..close].trim() != "build" {
+        return None;
+    }
+    let method = fns(&file.code).into_iter().find(|g| g.name == "pipeline" && g.open < open && close < g.close)?;
+    let (_, layer) = file.code[..method.open].rsplit_once("impl FigureLayer")?;
+    let layer_open = method.open - layer.trim_start().len();
+    if !file.code[layer_open..].starts_with('{') || source::matching(&file.code, layer_open) <= method.close {
+        return None;
+    }
+    let body = &file.code[method.open..=method.close];
+    // No other use of the closure, direct compile or turn in this method.
+    let names = body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|s| matches!(*s, "build" | "compile" | "ray_query_turn"));
+    if !names.eq(["build", "compile", "ray_query_turn", "build", "build"]) {
+        return None;
+    }
+    let &[(start, end)] = call_spans(body, "validated").as_slice() else { return None };
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let before = compact(&body[..start]);
+    let args = compact(&body[start + 1..end]);
+    let after = compact(&body[end + 1..]);
+    let dispatch = if before.ends_with("letbuild=||{gpu.validated") {
+        after.strip_prefix("};")?
+    } else {
+        before.strip_suffix("letbuild=||gpu.validated")?;
+        after.strip_prefix(';')?
+    };
+    let callback = args.trim_end_matches(',').split_once(",||")?.1;
+    let callback = callback.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(callback);
+    let dispatch = dispatch.strip_prefix("#[cfg(feature=\"\")]").unwrap_or(dispatch);
+    let hardware_only = concat!(
+        "ifmatches!(self.shader.path,FigurePath::Hardware){",
+        "returncrate::pipeline_cache::ray_query_turn(build);",
+        "}build()",
+    );
+    if callback != "Ok(self.shader.compile(gpu,true))" || !dispatch.starts_with(hardware_only) {
+        return None;
+    }
+    Some((method.open + start, method.open + end))
+}
+
+#[test]
+fn a_counted_turn_must_guard_the_hardware_compile_and_only_that_compile() {
+    let code = r#"
+        impl FigureLayer {
+            fn pipeline(&self, gpu: &Gpu, counted: bool) {
+                let build = || gpu.validated("ray_query_turn(build)", || Ok(self.shader.compile(gpu, true)));
+                #[cfg(feature = "rtx")]
+                if matches!(self.shader.path, FigurePath::Hardware) {
+                    return crate::pipeline_cache::ray_query_turn(build);
+                }
+                build()
+            }
+        }
+    "#;
+    let guarded = |src: &str| {
+        let file = source::File { path: FIGURE_FILE.into(), code: source::blank(src) };
+        call_spans(&file.code, "ray_query_turn").into_iter().any(|(o, c)| counted_figure_build(&file, o, c).is_some())
+    };
+    assert!(guarded(code));
+    for (from, to) in [
+        ("FigureLayer", "FigureLayers"),
+        ("if matches!", "if !matches!"),
+        ("FigurePath::Hardware", "FigurePath::March /* FigurePath::Hardware */"),
+        ("let build =", "self.shader.compile(gpu, true); let build ="),
+        ("if matches!", "build(); if matches!"),
+        ("return crate", "crate"),
+        ("turn(build);", "turn(other);"),
+        ("self.shader.compile", "self.shader.recompile"),
+    ] {
+        assert!(!guarded(&code.replace(from, to)), "accepted {from} replaced by {to}");
+    }
+}
+
+/// Only ray-query compiles take a turn: the hardware sun, builders of a ray-query source,
+/// and the hardware draw that counts with a reused shader. A gate on a generic path
+/// would serialise every compile behind the 3070's minutes-long ones.
 #[test]
 fn only_ray_query_compiles_take_a_turn() {
     let mut stray = Vec::new();
     let mut seen = 0;
+    let mut counted = 0;
     for f in crate_files() {
         let funcs = fns(&f.code);
         for (open, close) in call_spans(&f.code, "ray_query_turn") {
             seen += 1;
             if f.path.ends_with(RAY_QUERY_FILE) {
+                continue;
+            }
+            if counted_figure_build(&f, open, close).is_some() {
+                counted += 1;
                 continue;
             }
             let enclosing = funcs.iter().filter(|g| g.open < open && close < g.close).max_by_key(|g| g.open);
@@ -519,6 +603,7 @@ fn only_ray_query_compiles_take_a_turn() {
         }
     }
     assert!(seen > 0, "no ray_query_turn call found: the scan is blind");
+    assert_eq!(counted, 1, "the counted figure compile must take a turn exactly on FigurePath::Hardware");
     assert!(stray.is_empty(), "ray_query_turn taken where no ray-query module is compiled: {stray:#?}");
 }
 
@@ -547,6 +632,9 @@ fn no_turn_is_held_while_taking_another_or_waiting_on_a_thread() {
     for f in &files {
         for (open, close) in call_spans(&f.code, "ray_query_turn") {
             let mut todo = vec![(f, open, close, "the closure".to_owned())];
+            if let Some((o, c)) = counted_figure_build(f, open, close) {
+                todo.push((f, o, c, "the counted figure build".to_owned()));
+            }
             let mut visited: Vec<(String, String)> = Vec::new();
             while let Some((file, o, c, what)) = todo.pop() {
                 let text = &file.code[o + 1..c];

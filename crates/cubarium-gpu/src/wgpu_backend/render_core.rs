@@ -1516,9 +1516,9 @@ impl CorePipelines {
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
         // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
-        // the water layer's). CORE-3070: under `pipeline_cache::serial_compiles` each in turn
-        // here instead (the fallbacks below).
+        // The mesh path builds the selected water and terrain shades together for
+        // each sample count. Under `pipeline_cache::serial_compiles` the fallbacks
+        // below build each in turn.
         let (primary, refine, pick, life, mesh) = std::thread::scope(|s| {
             use crate::pipeline_cache::spawn_compile;
             let life_build = || shared.life(gpu, world_layout, plant_models);
@@ -2848,9 +2848,8 @@ impl RenderCore {
         self.water_layer.set_cull_chunks(on);
     }
 
-    /// FAR-512: count the mesh primary's shade and extra passes' and the plant passes' work
-    /// from the next frame (a debug switch: off, each pass pays one uniform branch).
-    /// [`RenderCore::work_counts`] reads the last frame's.
+    /// Count work from the next frame for [`RenderCore::work_counts`]. The first
+    /// counted animal draw on each sun path can compile its diagnostic pipeline.
     pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
         self.counting = on;
         if let Some(m) = self.mesh.as_mut() {
@@ -4098,7 +4097,7 @@ impl RenderCore {
             #[cfg(not(feature = "rtx"))]
             let fine_hw = None;
             self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, fine_hw, look.figure_sun, look.indexed_plant_quads, look.far_cover,
-                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
+                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]))?;
             if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
                 self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
             }

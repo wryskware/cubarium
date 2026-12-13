@@ -100,6 +100,7 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
     };
     let one = CoreLook { primary: Primary::Mesh { samples: 1 }, ..four };
     let map = CoreLook { sun: SunPath::FILTERED_MAP, ..one };
+    let cubes = CoreLook { figure_sun: FigureSun::PerCube, ..one };
     let size = (96, 64);
     let view = CoreCamera::orthographic([15., 1., 6.], 0., 90., 10.).view(size);
 
@@ -115,28 +116,25 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
     let warm = counts();
     assert!(warm.0 > 0 && warm.1 > 0, "pipeline counters disabled");
     core.set_hardware_sun(&gpu, pipelines).unwrap();
-    let frame = |core: &mut RenderCore, r: &VoxelRenderer, look: CoreLook, when: &str| {
+    let frame = |core: &mut RenderCore, r: &VoxelRenderer, look: CoreLook, expected, when: &str| {
         assert_eq!(core.ready_look(look).sun, look.sun, "{when}: fallback");
         core.render(&gpu, r, &view, look, size).unwrap();
         assert_eq!(core.hardware_sun_drawn(), look.sun == SunPath::HardwarePlantMarch, "{when}: trace");
-        assert_eq!(counts(), warm, "{when}: changed live (render, compute, shader module) counts");
+        assert_eq!(counts(), expected, "{when}: unexpected live (render, compute, shader module) counts");
         let errors = gpu.take_errors();
         assert!(errors.is_empty(), "{when}: {errors:?}");
     };
-    frame(&mut core, &first, one, "first traced picture");
+    frame(&mut core, &first, one, warm, "first traced picture");
     assert!(core.fine_stats().unwrap().entries > 0, "the fine body must draw");
-    frame(&mut core, &first, map, "switch to map");
-    core.set_counting(&gpu, true);
+    frame(&mut core, &first, map, warm, "switch to map");
     core.set_fine_style(FineStyle::Live);
-    frame(&mut core, &first, four, "return to tracing at 4x");
+    frame(&mut core, &first, four, warm, "return to tracing at 4x");
     assert!(core.fine_stats().unwrap().live > 0, "the LIVE body must draw");
-    assert!(core.work_counts(&gpu).unwrap().figure_suns > 0, "the animal must query per fragment");
 
     core.rebind(&gpu, &replacement);
     core.rebuild_bricks(&gpu).unwrap();
     core.sync_meshes(&gpu, &replacement, &floor).unwrap();
-    frame(&mut core, &replacement, CoreLook { figure_sun: FigureSun::PerCube, ..one }, "rebind");
-    assert!(core.work_counts(&gpu).unwrap().figure_cube_suns > 0, "the animal must query per cube");
+    frame(&mut core, &replacement, cubes, warm, "rebind");
 
     // Hold the screen-water build across one frame. The whole frame marches,
     // then the new passes land without rebuilding the receivers or losing Today.
@@ -159,6 +157,30 @@ fn warmed_traced_receivers_reuse_pipelines_on_first_frame_switch_and_rebind() {
         core.render(&gpu, &replacement, &view, look, size).unwrap();
         assert!(core.hardware_sun_drawn());
         assert_eq!(counts(), after);
+    }
+
+    // Profiling adds one render pipeline per requested figure path. A second
+    // sample count, water look or rebind can use those same three pipelines.
+    let measured = |extra: isize| (after.0 + extra, after.1, after.2);
+    core.set_counting(&gpu, true);
+    assert_eq!(counts(), after);
+    frame(&mut core, &replacement, four, measured(1), "first counted trace");
+    assert!(core.work_counts(&gpu).unwrap().figure_suns > 0, "the animal must query per fragment");
+    frame(&mut core, &replacement, screen, measured(1), "counted trace at 1x");
+    frame(&mut core, &replacement, cubes, measured(2), "first counted per cube");
+    assert!(core.work_counts(&gpu).unwrap().figure_cube_suns > 0, "the animal must query per cube");
+    frame(&mut core, &replacement, map, measured(3), "first counted map");
+    assert!(core.work_counts(&gpu).unwrap().figure_frags > 0);
+    core.rebind(&gpu, &first);
+    core.rebuild_bricks(&gpu).unwrap();
+    core.sync_meshes(&gpu, &first, &floor).unwrap();
+    for look in [one, cubes, map] {
+        frame(&mut core, &first, look, measured(3), "counted after rebind");
+        assert!(core.work_counts(&gpu).unwrap().figure_frags > 0);
+    }
+    core.set_counting(&gpu, false);
+    for look in [map, cubes, four] {
+        frame(&mut core, &first, look, measured(3), "return to ordinary draws");
     }
     assert!(gpu.take_errors().is_empty());
 }

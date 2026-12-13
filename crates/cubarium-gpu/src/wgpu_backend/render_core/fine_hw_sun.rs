@@ -14,7 +14,8 @@ use anyhow::Result;
 use super::super::super::{Gpu, shader::{self, Specialization}, voxel::VoxelRenderer};
 #[cfg(feature = "rtx")]
 use super::{
-    FIG_SAMPLES, PLANT_TLAS, cam_layout, compute_pipeline, figure_data_layout, figure_source, layout, module_constants,
+    FIG_SAMPLES, PLANT_TLAS, FigureLayer, FigurePath, FigureShader,
+    cam_layout, compute_pipeline, figure_data_layout, figure_source, layout, module_constants,
     figure_targets, render_pipeline, storage_entry, terrain_ray_source, texture_entry,
 };
 #[cfg(feature = "rtx")]
@@ -73,7 +74,6 @@ impl ReceiverMode {
 #[cfg(feature = "rtx")]
 #[derive(Clone)]
 pub(super) struct FigureVariants {
-    pub(super) counted: wgpu::RenderPipeline,
     pub(super) cubes_compute: wgpu::ComputePipeline,
     pub(super) cubes_compute_layout: wgpu::BindGroupLayout,
 }
@@ -82,7 +82,7 @@ pub(super) struct FigureVariants {
 #[cfg(feature = "rtx")]
 #[derive(Clone)]
 pub(crate) struct FineHwSun {
-    pub(super) figures: wgpu::RenderPipeline,
+    pub(super) figures: std::sync::Arc<FigureLayer>,
     pub(super) variants: Option<FigureVariants>,
     pub(super) fine: wgpu::RenderPipeline,
     pub(super) live: wgpu::RenderPipeline,
@@ -175,20 +175,12 @@ impl FineHwSun {
                 label: Some("core animals (hardware sun)"),
                 source: wgpu::ShaderSource::Wgsl(fig_src.into()),
             });
-            let fig_pipe = |label, fs| {
-                render_pipeline(
-                    gpu,
-                    label,
-                    &[Some(world_layout), Some(&data), Some(&cam), Some(&images)],
-                    32,
-                    (&fig_mod, "rcFigVert", &fig_cs_ref),
-                    (&fig_mod, fs, &fig_cs_ref),
-                    &figure_targets(),
-                    true,
-                    FIG_SAMPLES,
-                )
-            };
-            let figures = fig_pipe("core animal layer (hardware sun)", "rcFigFrag");
+            let figures = FigureShader {
+                path: FigurePath::Hardware,
+                module: fig_mod.clone(),
+                layouts: [world_layout.clone(), data.clone(), cam.clone(), images.clone()],
+                constants: fig_cs.clone(),
+            }.warm(gpu);
             let variants = if mode.hybrid {
                 None
             } else {
@@ -216,7 +208,6 @@ impl FineHwSun {
                         },
                     ],
                 );
-                let counted = fig_pipe("core animal layer (hardware sun, counting)", "rcFigFragCount");
                 let cubes_compute = compute_pipeline(
                     gpu,
                     "core animal sun per cube (hardware sun)",
@@ -225,7 +216,7 @@ impl FineHwSun {
                     "rcFigCubeSun",
                     &fig_cs_ref,
                 );
-                Some(FigureVariants { counted, cubes_compute, cubes_compute_layout })
+                Some(FigureVariants { cubes_compute, cubes_compute_layout })
             };
 
             let fine_data = super::super::fine::fine_data_layout(gpu);
