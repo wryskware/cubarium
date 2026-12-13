@@ -310,6 +310,23 @@ impl CloudGrid {
 /// The deepest a cell is counted toward the sun ([`sun_depth`]).
 pub const DEPTH_MAX: u8 = 31;
 
+const SUN_STEPS: usize = 64;
+
+/// Horizontal cell indices along the sun walk, shared by all rays starting at the same
+/// coordinate. Add from each cell's own centre: f32 rounding at a boundary can depend on it.
+fn sun_axis(size: i32, step: f32, wrap: bool) -> Vec<[i32; SUN_STEPS]> {
+    (0..size)
+        .map(|start| {
+            let mut p = start as f32 + 0.5;
+            std::array::from_fn(|_| {
+                p += step;
+                let cell = p.floor() as i32;
+                if wrap { cell.rem_euclid(size) } else { cell }
+            })
+        })
+        .collect()
+}
+
 /// CLOUD-VOXELS (Wrysk, 2026-12-07, on sunset glow: "some glow with color all teh way
 /// through"): per cell of `grid`, how many cloud cells lie between it and the sun, walking from
 /// its middle toward the sun (unit `toward`, world) a cell at a time along the walk's longest
@@ -325,24 +342,48 @@ pub fn sun_depth(grid: &CloudGrid, toward: [f32; 3]) -> Vec<u8> {
         return out;
     }
     let step = dir.map(|d| d / longest);
+    let xs = sun_axis(nx, step[0], true);
+    let zs = sun_axis(nz, step[2], grid.wrap_z);
     for k in 0..layers {
-        for j in 0..nz {
-            for i in 0..nx {
-                if grid.at(i, k, j) == 0 {
+        // Every ray in this layer leaves the slab on the same step.
+        let mut y = k as f32 + 0.5;
+        let mut layer_offsets = [0; SUN_STEPS];
+        let mut steps = 0;
+        for offset in &mut layer_offsets {
+            y += step[1];
+            if y < 0.0 || y >= layers as f32 {
+                break;
+            }
+            *offset = y as i32 * nz * nx;
+            steps += 1;
+        }
+        for (j, z) in zs.iter().enumerate() {
+            // All x starts visit the same rows. Once off a ring's strip the ray stays clear.
+            let mut rows = [0; SUN_STEPS];
+            let mut count = 0;
+            for (&offset, &cell_z) in layer_offsets[..steps].iter().zip(z) {
+                if !(0..nz).contains(&cell_z) {
+                    break;
+                }
+                rows[count] = offset + cell_z * nx;
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            let row = ((k * nz + j as i32) * nx) as usize;
+            for (i, x) in xs.iter().enumerate() {
+                if grid.cells[row + i] == 0 {
                     continue;
                 }
-                let mut p = [i as f32 + 0.5, k as f32 + 0.5, j as f32 + 0.5];
                 let mut n = 0u8;
-                for _ in 0..64 {
-                    p = [p[0] + step[0], p[1] + step[1], p[2] + step[2]];
-                    if p[1] < 0.0 || p[1] >= layers as f32 || n >= DEPTH_MAX {
+                for (&offset, &cell_x) in rows[..count].iter().zip(x) {
+                    n += u8::from(grid.cells[(offset + cell_x) as usize] > 0);
+                    if n == DEPTH_MAX {
                         break;
                     }
-                    if grid.at(p[0].floor() as i32, p[1] as i32, p[2].floor() as i32) > 0 {
-                        n += 1;
-                    }
                 }
-                out[((k * nz + j) * nx + i) as usize] = n;
+                out[row + i] = n;
             }
         }
     }
