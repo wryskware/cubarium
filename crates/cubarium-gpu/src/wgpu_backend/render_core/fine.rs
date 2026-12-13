@@ -1109,6 +1109,8 @@ pub(super) struct FineFrame {
     /// x and z, the lap whose coarse cells take the share).
     plant_pipeline: wgpu::RenderPipeline,
     pub(super) arena: wgpu::Buffer,
+    /// Logical camera instance to resident entry, also used by the plant depth test.
+    copies: wgpu::Buffer,
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
@@ -1228,6 +1230,7 @@ impl FineFrame {
             pipeline: self.pipeline.clone(),
             plant_pipeline: self.plant_pipeline.clone(),
             arena: self.arena.clone(),
+            copies: self.copies.clone(),
             handing: self.handing.clone(),
             group: self.group.clone(),
             draws: self.draws.clone(),
@@ -1311,9 +1314,24 @@ impl FineFrame {
         }
     }
 
+    /// CameraPlan puts all plant records first. Direct steps consume no
+    /// records. If the order ever changes, leave the original commands alone.
+    pub(super) fn plant_args(&self) -> Option<(u32, [&wgpu::Buffer; 3])> {
+        let (args, steps) = self.indirect.as_ref()?;
+        let mut records = 0;
+        for &step in &steps[2] {
+            if let Step::Multi { first, count } = step {
+                if first != records { return None; }
+                records += count;
+            }
+        }
+        (records > 0).then_some((records, [args, &self.arena, &self.copies]))
+    }
+
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
     /// depth, over the core's camera group `cam`).
-    pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup) {
+    pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup,
+        visible: Option<&wgpu::Buffer>) {
         if !self.layers[2] {
             return;
         }
@@ -1331,6 +1349,7 @@ impl FineFrame {
         };
         match &self.indirect {
             Some((args, steps)) => {
+                let args = visible.unwrap_or(args);
                 for step in &steps[2] {
                     match *step {
                         Step::Multi { first, count } => {
@@ -2059,6 +2078,10 @@ impl Cands {
                 let lv = &device.levels[level as usize];
                 let mut entry = entry_of(lm, level, at, axes, sway, -1, local, pal, debug, [0.0, 0.0, span[0], span[1]], words, lv.first);
                 entry.face[1] = u32::from(lv.quads > 0);
+                // Each level edge is at most 512 voxels. The cull reads the
+                // full growth box from the resident row, including during fades.
+                let [x, y, z] = lv.dims;
+                entry.face[2] = x | (y << 10) | (z << 20);
                 entry
             }
             Src::Cover { inst, local, lap, level, .. } => {
@@ -2667,7 +2690,7 @@ fn indirect_args(gpu: &Gpu, n: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some("core fine draws"),
         size: n * std::mem::size_of::<Args>() as u64,
-        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     })
 }
@@ -3194,10 +3217,10 @@ impl FinePass {
     }
 
     /// The device bytes of the pass's models, full entries, resident patches,
-    /// camera copies, bone rows and quad indices.
+    /// camera copies, bone rows, quad indices and source draw records.
     pub(super) fn buffer_bytes(&self) -> u64 {
         self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + u64::from(QUAD_CHUNK) * 24
-            + self.cover_data.buffer.size() + self.live.as_ref().map_or(0, |l| l.bytes())
+            + self.cover_data.buffer.size() + self.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
     }
 
     /// Forget every instance's level and style (the next frame picks afresh, with no fades).
@@ -4275,6 +4298,7 @@ impl FinePass {
         handing.sort_unstable_by_key(|w| w.0);
         handing.dedup_by_key(|w| w.0 >> 8);
         let frame = FineFrame {
+            copies: self.cover_data.buffer.clone(),
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
             hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),

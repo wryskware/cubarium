@@ -3014,6 +3014,7 @@ impl RenderCore {
         } else {
             None
         };
+        self.life.release_fine_cull();
         Ok(())
     }
 
@@ -3186,9 +3187,9 @@ impl RenderCore {
         self.fine.as_ref().map_or(Ok(None), |f| f.live_counts(gpu))
     }
 
-    /// FINE-RIG: the device bytes of the fine pass's own buffers (models, entries, bone rows).
+    /// Device bytes of the fine pass's buffers, including both sets of draw records.
     pub fn fine_buffer_bytes(&self) -> Option<u64> {
-        self.fine.as_ref().map(|f| f.buffer_bytes())
+        self.fine.as_ref().map(|f| f.buffer_bytes() + self.life.fine_cull_bytes())
     }
 
     /// RESOLVE-LEVELS: the frame clock the last [`Self::set_fine_clock`] gave (diagnostics).
@@ -3331,6 +3332,16 @@ impl RenderCore {
     /// every lap: the bench's and the tests' comparison.
     pub fn set_cull_life(&mut self, on: bool) {
         self.life.cull_life = on;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cull_fine_plants(&mut self, on: bool) {
+        self.life.cull_fine_plants = on;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn culled_plant_args(&self) -> Option<(&wgpu::Buffer, u64)> {
+        self.life.culled_plant_args.as_ref().map(|(args, n)| (args, *n))
     }
 
     /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
@@ -3685,6 +3696,8 @@ impl RenderCore {
         mut temporal: Option<(&mut temporal::Resolve, &CoreView)>,
     ) -> Result<()> {
         self.scene_draws += 1;
+        #[cfg(test)]
+        { self.life.culled_plant_args = None; }
         // The atmosphere's framing is the centred camera's.
         let output_size = temporal.as_ref().map_or(size, |t| t.0.size);
         let sky = self.sky_look.resolved_focus(temporal.as_ref().map_or(view, |t| t.1), output_size, self.world_size, self.wrap_z);
