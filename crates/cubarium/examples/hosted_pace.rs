@@ -77,6 +77,9 @@ struct Args {
     shadows: Option<String>,
     #[arg(long)]
     aa: Option<String>,
+    /// VEG-3070: the app's render scale, percent (100, 67 or 50, as its Settings page offers).
+    #[arg(long)]
+    scale: Option<u32>,
     /// FAR-LOOKS: output pixels per world voxel below which ground cover uses coarser 1-voxel blocks (0 off).
     #[arg(long)]
     cover_far_px: Option<f32>,
@@ -214,8 +217,26 @@ fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::
         .iter()
         .map(|(k, v)| (k.to_string(), serde_json::json!(per(v - before.get(k).copied().unwrap_or(0.0), snaps))))
         .collect();
+    // VEG-3070: each camera pass's mean GPU ms a timed picture (the plant pass's parts and the
+    // sun map's beside it; `free_plant_cull` is inside `free_plant_vis`).
+    use cubarium::sink::gpu::voxel::hosted::{PASS_NAMES, PLANT_PASS_NAMES};
+    let timed = b.pass_free_n - a.pass_free_n;
+    let round = |ms: f64| (ms * 1000.0).round() / 1000.0;
+    let mut passes = serde_json::Map::new();
+    for (i, name) in PASS_NAMES.iter().enumerate().filter(|(_, n)| n.starts_with("free_")) {
+        passes.insert(name.to_string(), serde_json::json!(round(per(b.passes[i] - a.passes[i], timed))));
+    }
+    for (i, name) in PLANT_PASS_NAMES.iter().enumerate() {
+        passes.insert(name.to_string(), serde_json::json!(round(per(b.plant_passes[i] - a.plant_passes[i], timed))));
+    }
+    // The GPU world's stages, ms a timed feed submission (`feed_samples` of them in the window).
+    let fed = b.feed_pass_n - a.feed_pass_n;
+    for (i, name) in cubarium::sink::gpu::voxel::hosted::FEED_PASS_NAMES.iter().enumerate() {
+        passes.insert(name.to_string(), serde_json::json!(round(per(b.feed_passes[i] - a.feed_passes[i], fed))));
+    }
     serde_json::json!({
         "post_laps": post_laps,
+        "passes": passes,
         "pictures_s": free as f64 / dt,
         "versions_s": adopt as f64 / dt,
         "ticks_s": ticks / dt,
@@ -312,6 +333,63 @@ fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
         .ok()
 }
 
+/// VEG-3070: one counted frame's plant, model and animal work (`Hosted::free_count_next`),
+/// taken after the timed seconds with the camera still turning.
+fn counted(host: &Hosted, dps: f32) -> Result<serde_json::Value> {
+    use serde_json::json;
+    host.free_count_next();
+    let (start, mut last) = (Instant::now(), Instant::now());
+    let c = loop {
+        if let Some(c) = host.free_take_counts() {
+            break c;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
+        while host.take_frame().is_some() {}
+        let dt = last.elapsed().as_secs_f32();
+        last = Instant::now();
+        host.free_orbit(dps * dt, 0.0);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let stats = |s: cubarium_gpu::wgpu_backend::render_core::plant_why::PlantStats| json!({
+        "vertices": s.vertices, "primitives_in": s.primitives_in, "primitives_out": s.primitives_out, "fragments": s.fragments,
+    });
+    let l = &c.life;
+    // In parts: one `json!` of every field passes the macro's recursion limit.
+    let plants = json!({
+        "cells": l.plant_cells, "laps": l.plant_laps, "instances": l.plant_instances,
+        "draws": l.plant_draws, "vertices": l.plant_vertices, "stats": c.plant_stats.map(stats),
+        "frags": c.plant_frags, "written": c.plant_written, "pixels": c.plant_pixels,
+        "samples": c.plant_samples, "hidden": c.plant_hidden, "texels": c.plant_texels,
+        "suns": c.plant_suns, "shown": c.plant_shown,
+        "census_cells": c.plant_census_cells.to_vec(), "census_fragments": c.plant_census_fragments.to_vec(),
+        "far_blocks": c.far_blocks, "far_voxels": c.far_voxels, "far_frags": c.far_frags,
+    });
+    let figures = json!({
+        "draws": l.figure_draws, "instances": l.figure_instances, "frags": c.figure_frags,
+        "instances_by_band": l.figure_instances_by_band.to_vec(), "layer_px": l.figure_layer_px.to_vec(),
+        "stats": c.figure_stats.map(|s| json!({"coarse": stats(s.coarse), "fine": stats(s.fine)})),
+    });
+    let fine = c.fine.map(|f| {
+        let drawn = json!({
+            "instances": f.instances, "entries": f.entries, "candidates": f.candidates, "draws": f.draws,
+            "calls": f.calls, "passed": f.passed, "per_level": f.per_level.to_vec(), "fading": f.fading,
+            "faces": f.faces, "faces_whole": f.faces_whole, "dropped": f.dropped,
+        });
+        let grown = json!({
+            "casters": f.casters, "cast_faces": f.cast_faces, "plant_candidates": f.plant_candidates,
+            "plant_entries": f.plant_entries, "plants_seen": f.plants_seen, "plants_drawn": f.plants_drawn,
+            "plants_cut": f.plants_cut, "plant_faces": f.plant_faces,
+            "plant_nearest_copy_faces": f.plant_nearest_copy_faces,
+        });
+        json!({"drawn": drawn, "grown": grown})
+    });
+    let terrain = json!({
+        "main": c.main, "listed": c.listed, "shade_suns": c.shade_suns, "other": c.other, "shaded": c.shaded,
+        "water_pixels": c.water.pixels, "scene_draws": c.scene_draws, "hardware_sun": c.hardware_sun,
+    });
+    Ok(json!({"plants": plants, "figures": figures, "fine": fine, "terrain": terrain}))
+}
+
 fn load_avg() -> String {
     std::fs::read_to_string("/proc/loadavg").unwrap_or_default().split_whitespace().take(3).collect::<Vec<_>>().join(" ")
 }
@@ -339,6 +417,14 @@ fn main() -> Result<()> {
     }
     if let Some(a) = &args.aa {
         host.set_antialiasing(a.parse().map_err(anyhow::Error::msg)?);
+    }
+    if let Some(percent) = args.scale {
+        host.set_render_ratio(match percent {
+            100 => 1.0,
+            67 => 1.5,
+            50 => 2.0,
+            _ => bail!("--scale: 100, 67 or 50"),
+        });
     }
     if let Some(px) = args.cover_far_px.or_else(|| std::env::var("CUBARIUM_COVER_FAR_PX").ok().and_then(|v| v.parse().ok())) {
         host.set_cover_far_px(px);
@@ -515,6 +601,8 @@ fn main() -> Result<()> {
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
     whole["threads"] = sched_delta(&threads0, &sched(), at.elapsed().as_secs_f64());
     println!("WHOLE {} load {}", whole, load_avg());
+    let counts = counted(&host, args.orbit_dps)?;
+    println!("COUNTS {counts}");
     if let (Some(p), Some(f)) = (&args.png, &last_frame) {
         cubarium_gpu::target::write_png(p, f.width, f.height, &f.rgba)?;
     }
@@ -525,7 +613,7 @@ fn main() -> Result<()> {
         std::fs::write(p, &mem_rows)?;
     }
     if let Some(p) = &args.json {
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"fine": args.fine, "whole": whole, "seconds": lines, "load": load_avg()}))?)?;
+        std::fs::write(p, serde_json::to_string_pretty(&serde_json::json!({"fine": args.fine, "whole": whole, "counts": counts, "seconds": lines, "load": load_avg()}))?)?;
     }
     session.set_hook(None);
     session.close();
