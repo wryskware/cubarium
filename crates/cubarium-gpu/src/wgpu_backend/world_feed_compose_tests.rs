@@ -331,6 +331,85 @@ fn only_dirty_bricks_are_composed() {
     assert_eq!(feed.read_counters(&gpu).unwrap().composed, 2);
 }
 
+/// FEED-PACE: **what a frame owes follows what moved.** A new feed owes no compose, no scrub
+/// lap and no roof. A whole slice owes all three; a compose within the budget takes every
+/// dirty brick it owed; a scrub lap (5 bricks a frame over 18 bricks: 4 frames) owes its
+/// compose each frame and nothing once it is done. A water record owes a compose and a lap
+/// but no roof, and its compose brings the volume to the lanes; a material record owes the
+/// roof too, taken once. A compose under the budget leaves the rest owed. A skipped compose
+/// leaves no live bricks and zero counts, as a compose that found none.
+#[test]
+fn the_compose_scrub_and_roof_are_owed_only_after_the_lanes_move() {
+    let Some(gpu) = device() else { return };
+    let dims = (20, 9, 17); // 3 × 2 × 3 = 18 bricks
+    let mut world = scene(dims, 7);
+    world.life.clear();
+    let bins = LifeBins::empty(&gpu, dims);
+    let mut fresh = WorldFeed::new(&gpu, dims, false, &materials()).expect("a feed");
+    assert!(!fresh.compose_owed() && !fresh.scrub_owed() && !fresh.take_roof_owed(), "a new feed owes something");
+    let mut feed = loaded(&gpu, &world, false);
+    assert!(feed.compose_owed() && feed.scrub_owed(), "a whole slice owes no compose or lap");
+    assert!(feed.take_roof_owed(), "a whole terrain slice owes no roof");
+    assert!(!feed.take_roof_owed(), "the roof's mark was not taken");
+    let vol = volume(&gpu, dims);
+    frame(&gpu, |e, up| {
+        feed.record_compose(&gpu, e, up, &vol, &bins, None, COMPOSE_BUDGET).expect("composed");
+    });
+    assert!(!feed.compose_owed(), "a compose of every brick still owes one");
+    assert!(feed.composed_live());
+    for k in 0..4 {
+        assert!(feed.scrub_owed(), "the lap ended after {k} of 4 frames");
+        frame(&gpu, |e, up| {
+            feed.record_scrub(&gpu, e, up, &vol, &bins, None, 5).expect("scrubbed");
+            assert!(feed.compose_owed(), "a scrub frame owes no compose");
+            feed.record_compose(&gpu, e, up, &vol, &bins, None, COMPOSE_BUDGET).expect("composed");
+        });
+    }
+    assert!(!feed.scrub_owed() && !feed.compose_owed(), "a lap over an unchanged world still owes work");
+    assert_eq!(feed.read_volume(&gpu, &vol).unwrap(), reference(&world, false));
+
+    // A skipped compose: nothing live, the counts zero.
+    frame(&gpu, |e, _| feed.skip_compose(e));
+    assert!(!feed.composed_live());
+    let n = feed.read_counters(&gpu).unwrap();
+    assert_eq!((n.seen, n.composed, n.deferred), (0, 0, 0));
+
+    // A water record.
+    let cell = 19 + 20 * (8 + 9 * 16);
+    let lanes = LaneLists { water: LaneList { cells: vec![cell], vals: vec![77] }, ..Default::default() };
+    feed.stage(&lanes, &MarkList::default()).expect("staged");
+    assert!(!feed.compose_owed(), "staging alone owes a compose");
+    frame(&gpu, |e, up| feed.record_apply(&gpu, e, up).expect("applied"));
+    assert!(feed.compose_owed() && feed.scrub_owed(), "a water record owes no compose or lap");
+    assert!(!feed.take_roof_owed(), "a water record owes the roof");
+    frame(&gpu, |e, up| {
+        feed.record_compose(&gpu, e, up, &vol, &bins, None, COMPOSE_BUDGET).expect("composed");
+    });
+    world.terrain[cell as usize] = world.terrain[cell as usize] & !0xFF00 | 77 << 8;
+    assert_eq!(feed.read_volume(&gpu, &vol).unwrap(), reference(&world, false), "the water record's compose");
+    assert_eq!(feed.read_counters(&gpu).unwrap().composed, 1);
+
+    // A material record owes the roof, once.
+    let lanes = LaneLists { material: LaneList { cells: vec![cell], vals: vec![0] }, ..Default::default() };
+    feed.stage(&lanes, &MarkList::default()).expect("staged");
+    frame(&gpu, |e, up| feed.record_apply(&gpu, e, up).expect("applied"));
+    assert!(feed.take_roof_owed(), "a material record owes no roof");
+    assert!(!feed.take_roof_owed());
+
+    // A compose under the budget leaves the rest owed.
+    frame(&gpu, |e, up| feed.dirty_all(e, up).expect("all dirty"));
+    let mut frames = 0;
+    while feed.compose_owed() {
+        frame(&gpu, |e, up| {
+            feed.record_compose(&gpu, e, up, &vol, &bins, None, 4).expect("composed");
+        });
+        frames += 1;
+        assert!(frames <= 18, "the compose never pays off what it owes");
+    }
+    let dirty: u32 = feed.read_dirty(&gpu).unwrap()[..feed.dirty_words() as usize].iter().map(|w| w.count_ones()).sum();
+    assert_eq!(dirty, 0, "the compose stopped owing with {dirty} bricks dirty");
+}
+
 #[test]
 fn the_budget_defers_bricks_without_losing_them() {
     let Some(gpu) = device() else { return };

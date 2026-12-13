@@ -412,6 +412,8 @@ impl WorldFeed {
         if budget == 0 {
             return Ok(stats);
         }
+        self.owed_bricks = self.owed_bricks.saturating_sub(u64::from(budget));
+        self.composed_live = true;
         upload.bytes(encoder, &self.composer.params, 0, bytemuck::cast_slice(&self.compose_params(budget, canopy.is_some(), bins.is_none(), (0, 0))))?;
         let group = self.compose_group(gpu, bins, canopy);
         let c = &mut self.composer;
@@ -461,6 +463,9 @@ impl WorldFeed {
         }
         let first = self.composer.cursor;
         self.composer.cursor = ((u64::from(first) + u64::from(n)) % u64::from(total)) as u32;
+        // FEED-PACE: the lap moves on, and the compose owes any brick it marks.
+        self.owed_scrub = self.owed_scrub.saturating_sub(u64::from(n));
+        self.owed_bricks = self.owed_bricks.saturating_add(u64::from(n)).min(u64::from(total));
         upload.bytes(encoder, &self.composer.params, 0, bytemuck::cast_slice(&self.compose_params(0, canopy.is_some(), bins.is_none(), (first, n))))?;
         let group = self.compose_group(gpu, bins, canopy);
         let c = &mut self.composer;

@@ -127,17 +127,32 @@ pub(super) struct FeedFrame {
 /// Holding the immutable inputs keeps their addresses unique. With the same frame
 /// clock, the mark ramps, vine fades and animal emitters give the same source lists.
 struct GlowFrom {
-    marks: Arc<super::encode::MarkGlow>,
+    marks: Option<Arc<super::encode::MarkGlow>>,
     animals: Arc<[([u32; 3], [f32; 3])]>,
     clock: u64,
     /// The published plant revision and candle gains in the renderer's glow texture.
     /// An unlit frame may have updated the lists without writing that texture.
     volume: Option<(u64, Vec<f32>)>,
+    /// FEED-PACE: the glow's host sources and the emitter table's host entries they gave
+    /// at `clock` (a moved clock that gives the same lists sets nothing again).
+    sources: Vec<([u32; 3], [f32; 3])>,
+    cells: Vec<cubarium_gpu::voxel::EmitCell>,
 }
 
 impl GlowFrom {
+    #[cfg(test)]
     fn same_sources(&self, marks: &Arc<super::encode::MarkGlow>, animals: &Arc<[([u32; 3], [f32; 3])]>, now: f64) -> bool {
-        self.clock == now.to_bits() && Arc::ptr_eq(&self.marks, marks) && Arc::ptr_eq(&self.animals, animals)
+        self.clock == now.to_bits() && self.same_lists(Some(marks), animals)
+    }
+
+    /// The same mark list (or none) and animal emitters, at whatever clock.
+    fn same_lists(&self, marks: Option<&Arc<super::encode::MarkGlow>>, animals: &Arc<[([u32; 3], [f32; 3])]>) -> bool {
+        let marks = match (&self.marks, marks) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        marks && Arc::ptr_eq(&self.animals, animals)
     }
 
     /// Once the sources match, a new world version can still change terrain or
@@ -219,6 +234,13 @@ pub(super) struct FeedWorld {
     /// recorded none, ever (the `feed_cpu` meter event's `runs` and `skips`).
     pub(super) stage_runs: [u64; FEED_PASS_NAMES.len()],
     pub(super) stage_skips: [u64; FEED_PASS_NAMES.len()],
+    /// FEED-PACE: the frame clock the held emitter table was made at, and the clock, breeze
+    /// and candle gains the held plant draw ([`Self::draw`]) was made with: a frame whose
+    /// inputs are those, over a life that did not move, makes neither again.
+    emit_at: Option<u64>,
+    drawn: Option<(u64, cubarium_gpu::wgpu_backend::life_feed::LifeWind, Vec<f32>)>,
+    /// What the last frame's stages did (tests and the meter).
+    last: StageWork,
 }
 
 /// FEED-PACE: what one frame's stages did, for the `feed_cpu` meter event and the stage
@@ -382,6 +404,9 @@ impl FeedWorld {
             revisions: None,
             stage_runs: [0; FEED_PASS_NAMES.len()],
             stage_skips: [0; FEED_PASS_NAMES.len()],
+            emit_at: None,
+            drawn: None,
+            last: StageWork::default(),
         })
     }
 
@@ -390,6 +415,8 @@ impl FeedWorld {
     /// makes them (no lanes to send). Versions not applied stay staged.
     pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer) -> Result<()> {
         self.glow_from = None;
+        self.emit_at = None;
+        self.drawn = None;
         renderer.take_feed_planes(gpu, roof_storage_ok(gpu), self.sky.is_some())?;
         renderer.take_feed_life(gpu)?;
         renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
@@ -869,10 +896,18 @@ impl FeedWorld {
             self.life.set_glow_occupancy(self.occupancy.view());
             renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
             let volume = renderer.volume_texture();
-            self.world.record_scrub(gpu, &mut encoder, &mut up, volume, None, None, SCRUB)?;
-            sw.scrub = SCRUB;
-            self.world.record_compose(gpu, &mut encoder, &mut up, volume, None, None, COMPOSE_BUDGET)?;
-            sw.compose = true;
+            // FEED-PACE: the scrub checks a lap after the lanes last moved, and the compose runs
+            // while a dirty bit may be set (the scrub's own among them); else neither.
+            if self.world.scrub_owed() {
+                self.world.record_scrub(gpu, &mut encoder, &mut up, volume, None, None, SCRUB)?;
+                sw.scrub = SCRUB;
+            }
+            if self.world.compose_owed() {
+                self.world.record_compose(gpu, &mut encoder, &mut up, volume, None, None, COMPOSE_BUDGET)?;
+                sw.compose = true;
+            } else {
+                self.world.skip_compose(&mut encoder);
+            }
             mark(&mut encoder);
             if std::mem::take(&mut self.terrain_pending) {
                 self.compose_tail = self.world.bricks().div_ceil(COMPOSE_BUDGET);
@@ -891,7 +926,7 @@ impl FeedWorld {
             self.occupancy.resolve(gpu, &mut encoder, &self.world, volume, renderer.canopy_texture(),
                 lit, &self.life.last_plant_update().dirty_columns, whole,
                 core.as_ref().map(|c| c.bricks()), &mut up)?;
-            sw.resolve = true;
+            sw.resolve = whole || self.world.composed_live() || pages > 0 || !self.life.last_plant_update().dirty_columns.is_empty();
             if let Some(core) = core.as_mut() {
                 if !loading {
                     let cols = self.world.take_columns();
@@ -918,7 +953,8 @@ impl FeedWorld {
                     sky.bake_columns(&cols.sky);
                 }
             }
-            if planes.roof && !loading {
+            // FEED-PACE: the roof only after a material record (or a load) marked its bricks.
+            if planes.roof && !loading && (self.world.take_roof_owed() || whole) {
                 self.world.record_roof(gpu, &mut encoder, &mut up, renderer.roof_texture(), whole)?;
                 sw.roof = true;
             }
@@ -939,39 +975,70 @@ impl FeedWorld {
             if planes.life {
                 let gains = renderer.emit_gains();
                 let revision = self.life.published_revision();
-                if let Some(g) = &self.mark_glow {
-                    if let Some(last) = &glow_from && last.same_sources(g, &self.animal_emitters, now) {
-                        glow_reused = lit && last.same_volume(out.applied, pages, revision, &gains);
-                    } else {
-                        let at = std::time::Instant::now();
-                        let (mut sources, cells) = g.at(now);
-                        sources.extend_from_slice(&self.animal_emitters);
+                // FEED-PACE: what moved this frame. The life's cells and records move only by
+                // a version applied or an expansion (a batch, a revision's publish); the
+                // plant cells' glow, colours and sizes follow the frame clock only while a
+                // record is changing (`LifeFeed::changing`; a settled one draws as it stands).
+                let life_moved = out.applied > 0 || self.life.advanced();
+                let clock_same = glow_from.as_ref().is_some_and(|l| l.clock == now.to_bits());
+                let clocked = !clock_same && self.life.changing() > 0;
+                let lists_same = glow_from.as_ref().is_some_and(|l| l.same_lists(self.mark_glow.as_ref(), &self.animal_emitters));
+                let mut hosts_moved = false;
+                if !(lists_same && clock_same) {
+                    // The mark ramps, vine fades and animal emitters at this clock: set again
+                    // only when they give other lists than the last frame's.
+                    let at = std::time::Instant::now();
+                    let (sources, cells) = match &self.mark_glow {
+                        Some(g) => {
+                            let (mut sources, cells) = g.at(now);
+                            sources.extend_from_slice(&self.animal_emitters);
+                            (sources, cells)
+                        }
+                        None => Default::default(),
+                    };
+                    let same = glow_from.as_ref().is_some_and(|l| l.sources == sources && l.cells == cells);
+                    if !same && self.mark_glow.is_some() {
                         self.life.mark_emitters(&sources);
                         self.life.vine_fades(&cells);
-                        glow_from = Some(GlowFrom {
-                            marks: g.clone(), animals: self.animal_emitters.clone(),
-                            clock: now.to_bits(), volume: None,
-                        });
-                        glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
                     }
+                    hosts_moved = !same;
+                    let volume = glow_from.take().filter(|_| same).and_then(|l| l.volume);
+                    glow_from = Some(GlowFrom {
+                        marks: self.mark_glow.clone(), animals: self.animal_emitters.clone(),
+                        clock: now.to_bits(), volume, sources, cells,
+                    });
+                    glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
                 }
+                glow_reused = lit && !clocked && !life_moved
+                    && glow_from.as_ref().is_some_and(|l| l.same_volume(out.applied, pages, revision, &gains));
                 if lit && !glow_reused {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
                     copy_plane(&mut encoder, &glow, renderer.glow_texture(), renderer.params().glow_extent(), 4);
                     sw.glow = true;
                 }
                 mark(&mut encoder);
-                let emit = self.life.record_emit_table(gpu, &mut encoder, clock)?;
-                sw.emit_cap = emit.cap;
-                renderer.feed_emit(gpu, &mut encoder, &mut up, &emit.table, emit.cap, emit.view)?;
+                // FEED-PACE: the emitter table (changing cells' sizes at the clock, the host
+                // entries) is the held one when none of those moved.
+                if life_moved || hosts_moved || self.emit_at != Some(now.to_bits()) {
+                    let emit = self.life.record_emit_table(gpu, &mut encoder, clock)?;
+                    sw.emit_cap = emit.cap;
+                    renderer.feed_emit(gpu, &mut encoder, &mut up, &emit.table, emit.cap, emit.view)?;
+                    self.emit_at = Some(now.to_bits());
+                }
                 mark(&mut encoder);
                 if let Some(wind) = renderer.life_wind() {
-                    let draw = self.life.record_draw(gpu, &mut encoder, clock, &wind, &gains)?;
-                    sw.draw = true;
-                    if let Some(core) = core.as_mut() {
-                        core.set_life_draw(Some(draw.clone()));
+                    // FEED-PACE: the slot planes (colours at the clock, the sway in the breeze,
+                    // the candle gains) are the held draw's when none of those moved.
+                    let key = (now.to_bits(), wind, gains.clone());
+                    if life_moved || self.draw.is_none() || self.drawn.as_ref() != Some(&key) {
+                        let draw = self.life.record_draw(gpu, &mut encoder, clock, &wind, &gains)?;
+                        sw.draw = true;
+                        self.draw = Some(draw);
+                        self.drawn = Some(key);
                     }
-                    self.draw = Some(draw);
+                    if let Some(core) = core.as_mut() {
+                        core.set_life_draw(self.draw.clone());
+                    }
                 }
                 if let Some(last) = &mut glow_from {
                     last.volume = lit.then_some((revision, gains));
@@ -1003,6 +1070,7 @@ impl FeedWorld {
         for (i, &r) in sw.ran.iter().enumerate() {
             if r { self.stage_runs[i] += 1 } else { self.stage_skips[i] += 1 }
         }
+        self.last = sw;
         let commands = encoder.finish();
         let finish_ms = began.elapsed().as_secs_f64() * 1e3 - recorded_ms;
         gpu.queue.submit(uploads.take().into_iter().chain([commands]));
@@ -1226,8 +1294,8 @@ fn paused_glow_reuse_requires_the_same_sources_and_published_light() {
     let now = 10.0_f64;
     let gains = [1.0, 0.75_f32];
     let mut last = GlowFrom {
-        marks: marks.clone(), animals: animals.clone(), clock: now.to_bits(),
-        volume: Some((7, gains.to_vec())),
+        marks: Some(marks.clone()), animals: animals.clone(), clock: now.to_bits(),
+        volume: Some((7, gains.to_vec())), sources: Vec::new(), cells: Vec::new(),
     };
     assert!(last.same_sources(&marks, &animals, now));
     assert!(last.same_volume(0, 0, 7, &gains));
