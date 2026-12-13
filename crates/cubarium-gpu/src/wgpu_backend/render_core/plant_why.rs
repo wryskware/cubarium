@@ -9,9 +9,8 @@
 //! The shader probes are text edits made when the sources are composed; each edit's anchor must
 //! occur exactly once, so a probe can never silently stop applying.
 //!
-//! [`VisStats`]: the counted frame's pipeline statistics of the plant visibility pass as the
-//! timed frames draw it (vertex invocations, primitives in and out of the clipper, fragment
-//! invocations), where the device has pipeline statistics queries.
+//! [`VisStats`] measures cell and far-block draws with the ordinary visibility pipelines.
+//! Grown models share the layer and contribute to shade counts, outside that query.
 #![forbid(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -53,6 +52,10 @@ pub enum PlantWhy {
     NoWitness,
     /// The visibility pass records no draw (its clears and the cull stay): the fixed part.
     NoDraw,
+    /// Omit the cell and far-block draws. Grown models keep their usual handovers.
+    NoCoarse,
+    /// Omit the grown model draws. Cells normally hidden by those models stay hidden.
+    NoFine,
     /// The light jobs light every other workgroup of 64 listed squares (the rest black).
     JobsHalf,
     /// The plant passes light without the sun query (sun 0: ambient only).
@@ -62,7 +65,7 @@ pub enum PlantWhy {
 }
 
 impl PlantWhy {
-    pub const ALL: [PlantWhy; 13] = [
+    pub const ALL: [PlantWhy; 15] = [
         Self::Off,
         Self::HalfStands,
         Self::TinyPrims,
@@ -73,6 +76,8 @@ impl PlantWhy {
         Self::VertexTwice,
         Self::NoWitness,
         Self::NoDraw,
+        Self::NoCoarse,
+        Self::NoFine,
         Self::JobsHalf,
         Self::NoSun,
         Self::JobsListOnly,
@@ -90,6 +95,8 @@ impl PlantWhy {
             Self::VertexTwice => "vertex_twice",
             Self::NoWitness => "no_witness",
             Self::NoDraw => "no_draw",
+            Self::NoCoarse => "no_coarse",
+            Self::NoFine => "no_fine",
             Self::JobsHalf => "jobs_half",
             Self::NoSun => "no_sun",
             Self::JobsListOnly => "jobs_list_only",
@@ -160,7 +167,7 @@ impl PlantWhy {
                 ("            sun = rcSun(f.pc, o);\n            RC_SUNS += 1u;\n", "            sun = 0.0;\n"),
                 ("        sun = rcSun(p + n * PF_LIFT, c);\n        RC_SUNS += 1u;\n", "        sun = 0.0;\n"),
             ],
-            Self::Off | Self::OneLap | Self::NoDraw => &[],
+            Self::Off | Self::OneLap | Self::NoDraw | Self::NoCoarse | Self::NoFine => &[],
         }
     }
 
@@ -196,16 +203,28 @@ impl PlantWhy {
         if self == Self::DepthOnly { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL }
     }
 
-    /// Whether the visibility pass draws lap `lap` when the eye is on `eye` (the drawn laps
-    /// `laps`): all but under [`Self::OneLap`] (the eye's lap, or the first where none holds
-    /// it) and [`Self::NoDraw`] (none).
+    /// The draw probes keep the ordinary far cover and fine visibility filter.
+    pub(super) fn keeps_visibility_culls(self) -> bool {
+        matches!(self, Self::Off | Self::NoDraw | Self::NoCoarse | Self::NoFine)
+    }
+
+    /// The coarse draws include both cells and far blocks.
+    pub(super) fn draws_coarse(self) -> bool {
+        !matches!(self, Self::NoDraw | Self::NoCoarse)
+    }
+
+    /// Whether the grown models draw into the plant layer.
+    pub(super) fn draws_fine(self) -> bool {
+        !matches!(self, Self::NoDraw | Self::NoFine)
+    }
+
+    /// Draw cells on this lap. [`Self::OneLap`] chooses the eye's lap, or the first if absent.
     pub fn draws_lap(self, lap: (i32, i32), eye: (i32, i32), laps: &[(i32, i32)]) -> bool {
         match self {
-            Self::NoDraw => false,
             Self::OneLap => {
                 if laps.contains(&eye) { lap == eye } else { laps.first() == Some(&lap) }
             }
-            _ => true,
+            _ => self.draws_coarse(),
         }
     }
 }
@@ -242,7 +261,8 @@ pub(super) fn apply_for(env: &str, mut source: String, edits: &[(&str, &str)], w
     Ok(source)
 }
 
-/// One plant visibility pass's pipeline statistics (FIGURE-WHY: or one animal layer's draws).
+/// Pipeline statistics for plant cells and far blocks only. The query ends before grown
+/// models draw into the shared layer. FIGURE-WHY also uses this type for animal draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlantStats {
     /// Vertex shader invocations.
@@ -421,6 +441,25 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{p:?} cull: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn draw_probes_keep_visibility_culls_and_skip_only_the_named_draws() {
+        let laps = [(0, 0), (1, 0)];
+        for (name, coarse, fine) in [
+            ("off", true, true),
+            ("no_coarse", false, true),
+            ("no_fine", true, false),
+            ("no_draw", false, false),
+        ] {
+            let probe = PlantWhy::parse(name).unwrap();
+            assert!(probe.keeps_visibility_culls(), "{name}");
+            assert_eq!(probe.draws_coarse(), coarse, "{name} far blocks");
+            assert_eq!(probe.draws_fine(), fine, "{name} grown models");
+            for lap in laps {
+                assert_eq!(probe.draws_lap(lap, (0, 0), &laps), coarse, "{name} cells {lap:?}");
+            }
         }
     }
 
