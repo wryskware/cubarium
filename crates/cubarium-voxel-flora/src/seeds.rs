@@ -2169,13 +2169,16 @@ pub(crate) fn propagate_with(
             {
                 *target
             }
-            _ => {
+            // A planned spore whose reach this sweep's litter fell in: read again as the plan
+            // read it, against the ground as it now stands.
+            Some(PropagationPlan::Spore(_)) => {
                 #[cfg(feature = "profile")]
                 {
-                    reread += u64::from(matches!(plan, Some(PropagationPlan::Spore(_))));
+                    reread += 1;
                 }
-                landing(&view, ground, config, sc, home, donor.wood, world_seed, tick)
+                spore_reread(&view, ground, sc, home, world_seed, tick)
             }
+            _ => landing(&view, ground, config, sc, home, donor.wood, world_seed, tick),
         };
         let (site, banked) = match target {
             Landing::Bank(site) => (site, true),
@@ -2725,6 +2728,18 @@ fn spore_gate(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesC
     }
     let g = gates(view.sky_visibility(site.x as i64, site.y, site.z));
     (g.passes(), g.darkness)
+}
+
+/// One spore landing read whole on the calling thread, as the plan reads it on the workers:
+/// [`spore_tries`]' faces, each face's [`spore_gate`], then [`spore_pick`]. The landing
+/// [`spore_target`] gives, without the sky ray of a face shut at any sky. The sweep reads a
+/// planned landing again through this when litter has fallen within its reach since the plan;
+/// through [`spore_target`]'s full gates that re-read cast the rays the plan had skipped
+/// (measured: the sweep up 1.0 ms a tick on the day-12 world, more than the plan saved).
+fn spore_reread(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> Landing {
+    let tries = spore_tries(view, sc, home, world_seed, tick);
+    let gates: Vec<(bool, f64)> = tries.cands.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
+    spore_pick(tries, &gates, sc.dark_spore_bias)
 }
 
 /// **Spores**: up to [`SpeciesConfig::spore_tries`] columns drawn uniformly within `hop` — a spore
