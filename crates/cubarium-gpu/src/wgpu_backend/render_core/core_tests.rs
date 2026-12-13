@@ -23,6 +23,8 @@ mod plant_dispatch;
 mod temporal;
 /// AA-SETTINGS: the render scale without the temporal resolve (GPU).
 mod upscale;
+/// FSR-PORT: FSR as Smooth's resolve, behind a switch left off (GPU).
+mod fsr;
 mod vine_detail;
 /// PIC-TESTS: the independent pass on the sides a vine copy draws (GPU).
 mod vine_sides_indep;

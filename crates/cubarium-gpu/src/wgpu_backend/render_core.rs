@@ -36,6 +36,9 @@ pub mod camera;
 pub mod hdr;
 pub mod temporal;
 mod upscale;
+/// FSR-PORT: AMD's FSR 3.1 upscaler on the core's device, and its frame inputs.
+pub mod fsr;
+mod fsr_game;
 pub mod image_aa;
 pub mod core_modules;
 pub mod fine;
@@ -234,6 +237,9 @@ pub struct CoreLook {
     pub capture_light: Option<crate::weather::LightModel>,
     pub shadow_ground_mask: u32,
     pub temporal: Option<temporal::Settings>,
+    /// FSR-PORT: while `temporal` is set, AMD's FSR upscaler resolves the jittered scene in
+    /// place of the game's own resolve (`None`, the default). Ignored without `temporal`.
+    pub fsr: Option<temporal::FsrSettings>,
     /// AA-SETTINGS: the render scale without the temporal resolve, output pixels per scene
     /// pixel along either axis (1..=2): above 1 the scene is drawn smaller and a bilinear pass
     /// brings it to the output size before the atmosphere ([`upscale`]). 1 (the default)
@@ -441,6 +447,7 @@ impl CoreLook {
             capture_light: None,
             shadow_ground_mask: 20,
             temporal: None,
+            fsr: None,
             upscale: 1.0,
             image_aa: image_aa::ImageAa::Off,
             camera_epoch: 0,
@@ -862,8 +869,8 @@ pub struct CoreOutputs<'a> {
 }
 
 /// What brings the scene, drawn at its own size, to the picture's size before the atmosphere:
-/// the temporal resolve (TAA-2, Smooth) or the plain bilinear upscale (AA-SETTINGS, the render
-/// scale under Off and Four samples).
+/// the temporal resolve (TAA-2, Smooth; the game's own or FSR, FSR-PORT) or the plain bilinear
+/// upscale (AA-SETTINGS, the render scale under Off and Four samples).
 enum Bring<'a> {
     Temporal(&'a mut temporal::Resolve),
     Upscale(&'a mut upscale::Upscale),
@@ -2938,9 +2945,9 @@ impl RenderCore {
         // keep every lap in the cull while submitting no cells at all.
         let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
             + u64::from(life.plant_laps.min(life.plant_draws).saturating_sub(16)) * u64::from(p[12]);
-        let temporal_reads = match &self.temporal {
-            Some(taa) if taa.counts.on() => {
-                let c = taa.counts.read(gpu)?;
+        let temporal_reads = match self.temporal.as_ref().and_then(|t| t.counts()) {
+            Some(counts) if counts.on() => {
+                let c = counts.read(gpu)?;
                 [c[0], c[1], c[2], c[3], c[4], c[5]]
             }
             _ => [0; 6],
@@ -3739,12 +3746,16 @@ impl RenderCore {
         self.drop_upscale();
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
         let scene = temporal::scene_size(size, settings.render_ratio);
-        let mut taa = self.temporal.take().filter(|t| t.size == size &&
-            (t.coverage.texture.width(), t.coverage.texture.height()) == scene)
-            .unwrap_or_else(|| {
+        // FSR-PORT: a change between the game's resolve and FSR (or of FSR's settings) makes
+        // the resolve afresh, as a resize does: its history starts cold.
+        let mut taa = match self.temporal.take().filter(|t| t.size == size &&
+            (t.coverage.texture.width(), t.coverage.texture.height()) == scene && t.fsr() == look.fsr) {
+            Some(taa) => taa,
+            None => {
                 self.sky.clear_atmos();
-                temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes)
-            });
+                temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes, look.fsr)?
+            }
+        };
         // The life clock: animals, plant sway and water move only when it moves. The fine
         // pass's clock is the presenter's and runs on a paused world too: it counts only while
         // something the pass draws moves with it (a pose changed, a fade running). Counted
@@ -4337,7 +4348,7 @@ impl RenderCore {
                     Bring::Temporal(taa) => {
                         let occluder = if look.life { self.life.plant_occluder() } else { None };
                         taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
-                            occluder, (look.sun, self.hardware_sun_drawn()), self.counting);
+                            occluder, (look.sun, self.hardware_sun_drawn()), self.counting)?;
                     }
                     Bring::Upscale(up) => up.record(gpu, encoder, t.final_colour(look.water)),
                 }

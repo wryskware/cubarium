@@ -444,7 +444,16 @@ impl Gpu {
             "{name} lacks {:?}",
             extras.features - adapter.features()
         );
-        let required_features = required_features | extras.features;
+        // FSR-PORT (from the fsr-spike trial): the FSR upscaler's features where the adapter has
+        // them (`render_core/fsr.rs`; the full SDK resource set on the desktop's cards). Only the
+        // `smooth_resolve = "fsr"` switch uses them. CUBARIUM_FSR_SDK_FORMATS=1 asks only for
+        // the port's no-subgroup, buffer-atomics set (the trial's diagnosis).
+        let fsr = if std::env::var("CUBARIUM_FSR_SDK_FORMATS").as_deref() == Ok("1") {
+            adapter.features() & sp_fidelity_wgpu::sdk_formats_required_features()
+        } else {
+            sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default()
+        };
+        let required_features = required_features | fsr | extras.features;
         // Portable defaults cover our 4096x2048 figure atlas, <=4 MiB storage
         // records, <=4 KiB uniforms, six storage buffers and four attachments.
         // Figure composites add four images to the world's seventeen; plants
@@ -463,6 +472,8 @@ impl Gpu {
             // FINE-PLANTS-6: the grown plants in the plant pass fit within it (the fine pass's
             // one arena in the plant shade: 13; the hand-over list only in its visibility).
             max_storage_buffers_per_shader_stage: 13.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
+            // FSR-PORT: the FSR upscaler's passes bind up to six storage images.
+            max_storage_textures_per_shader_stage: 6.min(adapter.limits().max_storage_textures_per_shader_stage),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
             } else {
