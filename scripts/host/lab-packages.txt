@@ -5,3 +5,4 @@ ffmpeg
 imagemagick
 python-numpy
 python-pillow
+xorg-server-xvfb
