@@ -1088,6 +1088,9 @@ pub struct Encoder {
     ease: Option<GlowEase>,
     vine_fades: VineFades,
     ease_fill: FxHashMap<u32, f32>,
+    /// Emissive stamps before animal composition, keyed by texture cell. Only the
+    /// full colour lives here. Nectar and ramps belong to the current glow packet.
+    stamp_emitters: FxHashMap<u32, [f32; 3]>,
     glow_packet: Option<Arc<MarkGlow>>,
     glow_cover: std::sync::Weak<cubarium_voxel_flora::Cover>,
     cover_empty: bool,
@@ -1176,6 +1179,7 @@ impl Encoder {
             ease: emission.then(|| GlowEase::new(Ease::of(&cfg.light))),
             vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
             ease_fill: FxHashMap::default(),
+            stamp_emitters: FxHashMap::default(),
             glow_packet: None,
             glow_cover: Default::default(),
             cover_empty: false,
@@ -1349,6 +1353,7 @@ impl Encoder {
         s.set_plant_turn(self.plants.turn);
         s.set_film_every(self.film_every);
         self.stands = s;
+        self.stamp_emitters.clear();
     }
 
     /// **Everything whole** (a load, an install, a generation reset, §4.6): material, marks,
@@ -1611,6 +1616,7 @@ impl Encoder {
             lap_at = t;
         };
         if self.animal_dims != Some((w, h, d)) {
+            self.stamp_emitters.clear();
             self.animals = Animals::empty(w, h, d);
             self.animals.set_emission(self.emission);
             self.animals.set_remains_look(self.remains_look);
@@ -1633,6 +1639,17 @@ impl Encoder {
         let mut cand: Vec<u32> = Vec::new();
         let all = !self.marks_valid || material.whole;
         self.marks_valid = true;
+        // Follow the resolved grid before animal composition. A carcass can hide
+        // a stamp, and an internal grid reset dirties both old and new cells.
+        let scan_emitters = all || !self.sparse;
+        if self.emission && scan_emitters {
+            self.stamp_emitters.clear();
+            self.stamp_emitters.extend(self.stands.stamped().filter_map(|g| {
+                let rgb = self.stands.emission(self.stands.at_index(g))?;
+                let (x, y, z) = self.stands.xyz(g);
+                Some((index(x, y, z), rgb))
+            }));
+        }
         if all {
             cand.extend(self.marks.keys().copied());
             cand.extend(self.stands.cells().map(|(x, y, z)| index(x, y, z)));
@@ -1640,10 +1657,26 @@ impl Encoder {
             // A crown cell's glyph reads its x neighbours: each dirty cell and its two.
             for &g in self.stands.dirty() {
                 let (x, y, z) = self.stands.xyz(g);
+                if self.emission && !scan_emitters {
+                    let cell = index(x, y, z);
+                    if let Some(rgb) = self.stands.emission(self.stands.at_index(g)) {
+                        self.stamp_emitters.insert(cell, rgb);
+                    } else {
+                        self.stamp_emitters.remove(&cell);
+                    }
+                }
                 for dx in [w - 1, 0, 1] {
                     cand.push(index((x + dx) % w.max(1), y, z));
                 }
             }
+        }
+        if self.emission && crate::sink::gpu::pack_timer::enabled() {
+            use crate::sink::gpu::pack_timer::tally;
+            let stamps = self.stands.stamped().size_hint().0;
+            let checked = if scan_emitters { stamps } else { self.stands.dirty().len() };
+            tally("#glow stamps", stamps as f64);
+            tally("#glow stamps checked", checked as f64);
+            tally("#glow stamp emitters", self.stamp_emitters.len() as f64);
         }
         let carcass: Vec<u32> = self.animals.cells().map(|(x, y, z)| index(x, y, z)).collect();
         cand.extend_from_slice(&self.carcass_cells);
@@ -1799,11 +1832,8 @@ impl Encoder {
                     }
                 }
                 let fill = |cell: u32| f64::from(self.ease_fill.get(&cell).copied().unwrap_or(0.0));
-                let mut targets = Vec::new();
-                for g in self.stands.stamped() {
-                    let Some(rgb) = self.stands.emission(self.stands.at_index(g)) else { continue };
-                    let (x, y, z) = self.stands.xyz(g);
-                    let cell = index(x, y, z);
+                let mut targets = Vec::with_capacity(self.stamp_emitters.len());
+                for (&cell, &rgb) in &self.stamp_emitters {
                     let seed = glow_ease::cell_seed(cell);
                     targets.push(EaseTarget { cell, rgb, level: ease.ease.flower_level(fill(cell)), kind: EaseKind::Flower, seed });
                 }
@@ -1819,11 +1849,8 @@ impl Encoder {
                 ease.update_as(now, targets, self.still);
             }
             None if self.emission => {
-                for g in self.stands.stamped() {
-                    if let Some(rgb) = self.stands.emission(self.stands.at_index(g)) {
-                        let (x, y, z) = self.stands.xyz(g);
-                        steady.push(([x, y, z], rgb));
-                    }
+                for (&cell, &rgb) in &self.stamp_emitters {
+                    steady.push(([cell % w, (cell / w) % h, cell / (w * h)], rgb));
                 }
                 for v in self.vine_cells.values() {
                     if let Some(rgb) = colours::vine_emission(v.accent) {
