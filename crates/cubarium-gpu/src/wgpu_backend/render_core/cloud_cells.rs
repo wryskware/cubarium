@@ -552,31 +552,41 @@ pub fn mesh(grid: &CloudGrid) -> Vec<Quad> {
 pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> {
     let [nx, layers, nz] = grid.frame.n.map(|n| n as usize);
     let mut out = Vec::new();
-    let d = |i: i32, k: i32, j: i32| grid.at(i, k, j);
-    // A cell's depths (clear or off the grid: none).
-    let deep = |i: i32, k: i32, j: i32| -> [u8; 2] {
-        match depths {
-            Some((a, b)) if grid.at(i, k, j) > 0 => {
-                let (nx, nz) = (nx as i32, nz as i32);
-                let at = ((k * nz + j.rem_euclid(nz)) * nx + i.rem_euclid(nx)) as usize;
-                [a[at], b[at]]
-            }
-            _ => [0, 0],
+    let cells = &grid.cells;
+    if cells.is_empty() {
+        return out;
+    }
+    // Resolve wrapping once per plane. Both cells and depths use the same flat index.
+    let deep = |at: usize| depths.map_or([0, 0], |(a, b)| [a[at], b[at]]);
+    let face = |a: usize, b: usize, horizontal: bool| match (cells[a], cells[b]) {
+        (0, 0) => 0,
+        (d, 0) => key(1, d, deep(a)),
+        (0, d) => key(-1, d, deep(b)),
+        (lo, hi) if horizontal => {
+            let (x, y) = (deep(a), deep(b));
+            key(0, lo.max(hi), [x[0].min(y[0]), x[1].min(y[1])])
+        }
+        _ => 0,
+    };
+    // At the slab's top and bottom and the two ends of a ring, the other side is air.
+    let edge = |mask: &mut [u32], start: usize, sign: i8| {
+        for (i, m) in mask.iter_mut().enumerate() {
+            let d = cells[start + i];
+            *m = if d == 0 { 0 } else { key(sign, d, deep(start + i)) };
         }
     };
-    let both = |x: [u8; 2], y: [u8; 2]| [x[0].min(y[0]), x[1].min(y[1])];
     // Horizontal planes 0..=layers: a face where either cell beside it holds cloud.
-    let mut mask = vec![0u32; nx * nz];
-    for p in 0..=layers as i32 {
-        for j in 0..nz as i32 {
-            for i in 0..nx as i32 {
-                let (below, above) = (d(i, p - 1, j), d(i, p, j));
-                mask[j as usize * nx + i as usize] = match (below > 0, above > 0) {
-                    (false, false) => 0,
-                    (true, false) => key(1, below, deep(i, p - 1, j)),
-                    (false, true) => key(-1, above, deep(i, p, j)),
-                    (true, true) => key(0, below.max(above), both(deep(i, p - 1, j), deep(i, p, j))),
-                };
+    let area = nx * nz;
+    let mut mask = vec![0u32; area];
+    for p in 0..=layers {
+        let above = p * area;
+        if p == 0 {
+            edge(&mut mask, 0, -1);
+        } else if p == layers {
+            edge(&mut mask, above - area, 1);
+        } else {
+            for (i, m) in mask.iter_mut().enumerate() {
+                *m = face(above - area + i, above + i, true);
             }
         }
         rects(&mut mask, nx, nz, |u, v, du, dv, k| {
@@ -586,17 +596,11 @@ pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> 
     }
     // Upright planes: a face where exactly one cell beside it holds cloud. x wraps; z wraps on
     // a torus, and a ring's strip has a plane at each end.
-    let side = |a: u8, b: u8, da: [u8; 2], db: [u8; 2]| match (a > 0, b > 0) {
-        (true, false) => key(1, a, da),
-        (false, true) => key(-1, b, db),
-        _ => 0,
-    };
-    let mut mask = vec![0u32; nz * layers];
-    for p in 0..nx as i32 {
-        for k in 0..layers as i32 {
-            for j in 0..nz as i32 {
-                mask[k as usize * nz + j as usize] = side(d(p - 1, k, j), d(p, k, j), deep(p - 1, k, j), deep(p, k, j));
-            }
+    mask.resize(nz * layers, 0);
+    for p in 0..nx {
+        let prev = if p == 0 { nx - 1 } else { p - 1 };
+        for (row, m) in mask.iter_mut().enumerate() {
+            *m = face(row * nx + prev, row * nx + p, false);
         }
         rects(&mut mask, nz, layers, |u, v, du, dv, k| {
             let (sign, bucket, depth) = unkey(k);
@@ -604,11 +608,19 @@ pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> 
         });
     }
     let planes_z = if grid.wrap_z { nz } else { nz + 1 };
-    let mut mask = vec![0u32; nx * layers];
-    for p in 0..planes_z as i32 {
-        for k in 0..layers as i32 {
-            for i in 0..nx as i32 {
-                mask[k as usize * nx + i as usize] = side(d(i, k, p - 1), d(i, k, p), deep(i, k, p - 1), deep(i, k, p));
+    mask.resize(nx * layers, 0);
+    for p in 0..planes_z {
+        let prev = if p == 0 { nz - 1 } else { p - 1 };
+        for (k, row) in mask.chunks_exact_mut(nx).enumerate() {
+            let (a, b) = (k * area + prev * nx, k * area + p * nx);
+            if p == 0 && !grid.wrap_z {
+                edge(row, b, -1);
+            } else if p == nz {
+                edge(row, a, 1);
+            } else {
+                for (i, m) in row.iter_mut().enumerate() {
+                    *m = face(a + i, b + i, false);
+                }
             }
         }
         rects(&mut mask, nx, layers, |u, v, du, dv, k| {
@@ -655,29 +667,53 @@ impl Quad {
 /// `quads` ordered by the chunk their corner `at` lies in (chunks of [`CHUNK_VOXELS`] over
 /// the ground, rows of z, x fastest; the order within a chunk kept), and the chunks that hold
 /// any, each with its faces' box.
-pub fn chunked(frame: &Frame, mut quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
+pub fn chunked(frame: &Frame, quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
+    if quads.is_empty() {
+        return (quads, Vec::new());
+    }
     let side = |cs: f32, n: u32| ((CHUNK_VOXELS / cs.max(1e-3)).round() as u32).clamp(1, n.max(1));
     let (cx, cz) = (side(frame.cs[0], frame.n[0]), side(frame.cs[2], frame.n[2]));
     let (wide, deep) = (frame.n[0].div_ceil(cx), frame.n[2].div_ceil(cz));
     // A ring's strip has a plane at its far end (z = n): the last row's.
-    let of = |q: &Quad| (u32::from(q.at[2]) / cz).min(deep - 1) * wide + (u32::from(q.at[0]) / cx).min(wide - 1);
-    quads.sort_by_key(of);
-    let mut chunks: Vec<(u32, Chunk)> = Vec::new();
-    for (n, q) in quads.iter().enumerate() {
+    let of = |q: &Quad| {
+        let x = (u32::from(q.at[0]) / cx).min(wide - 1);
+        let z = (u32::from(q.at[2]) / cz).min(deep - 1);
+        (z * wide + x) as usize
+    };
+    // Count each chunk's faces and find its box, then assign contiguous runs in map order.
+    let mut chunks = vec![Chunk { first: 0, count: 0, lo: [0.0; 3], hi: [0.0; 3] }; (wide * deep) as usize];
+    for q in &quads {
+        let ch = &mut chunks[of(q)];
         let (lo, hi) = q.bounds(frame);
-        let c = of(q);
-        match chunks.last_mut() {
-            Some((at, ch)) if *at == c => {
-                ch.count += 1;
-                for a in 0..3 {
-                    ch.lo[a] = ch.lo[a].min(lo[a]);
-                    ch.hi[a] = ch.hi[a].max(hi[a]);
-                }
+        if ch.count == 0 {
+            ch.lo = lo;
+            ch.hi = hi;
+        } else {
+            for a in 0..3 {
+                ch.lo[a] = ch.lo[a].min(lo[a]);
+                ch.hi[a] = ch.hi[a].max(hi[a]);
             }
-            _ => chunks.push((c, Chunk { first: n as u32, count: 1, lo, hi })),
         }
+        ch.count += 1;
     }
-    (quads, chunks.into_iter().map(|(_, c)| c).collect())
+    if chunks.len() == 1 {
+        return (quads, chunks);
+    }
+    let mut first = 0;
+    for ch in &mut chunks {
+        ch.first = first;
+        first += ch.count;
+        ch.count = 0;
+    }
+    // Append to each run in mesh order, preserving the order of translucent faces.
+    let mut ordered = quads.clone();
+    for q in quads {
+        let ch = &mut chunks[of(&q)];
+        ordered[(ch.first + ch.count) as usize] = q;
+        ch.count += 1;
+    }
+    chunks.retain(|ch| ch.count != 0);
+    (ordered, chunks)
 }
 
 // --- the state -----------------------------------------------------------------------------
