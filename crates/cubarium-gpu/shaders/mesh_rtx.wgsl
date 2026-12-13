@@ -108,7 +108,9 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
             var plant = true;
             if ((cached.a & bit) != 0u) {
                 let v = at(c.x, c.y, c.z);
-                plant = mrStops(v, c);
+                // The per-cell bit already tested both the part and the
+                // wrapped crown hash. Only pose and style can let it through.
+                plant = !softMark(v) && !cordCell(v);
                 if (plant && (partOf(v) == LOG || partOf(v) == ANIMAL_INTERIM)) {
                     through = 0.0;
                     break;
