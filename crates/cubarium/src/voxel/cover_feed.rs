@@ -265,6 +265,11 @@ impl Looks {
         Looks { meadow, velvet: preset(LOOKS[1]), stone: preset(LOOKS[2]), shape: (width, depth, wrap_z) }
     }
 
+    /// The moss look of species index `i` ([`SPECIES`], 1 or 2).
+    pub fn moss(&self, i: usize) -> &Cushions {
+        if i == 1 { &self.velvet } else { &self.stone }
+    }
+
     /// The look of species index `i` ([`SPECIES`]).
     pub fn look(&self, i: usize) -> &dyn CoverLook {
         match i {
@@ -331,8 +336,160 @@ impl Brick {
 /// the brick drew no cell).
 #[derive(Default)]
 pub struct BrickCache {
-    bricks: FxHashMap<BrickKey, (u64, Option<Arc<Model>>)>,
+    bricks: FxHashMap<BrickKey, Kept>,
     looks: Option<Arc<Looks>>,
+    /// COVER-CHURN (meter on only): the last build's faces by brick, to say what changed.
+    seen: Option<BTreeMap<BrickKey, Vec<(CoverFace, Neighbours)>>>,
+}
+
+/// What a brick kept from its last build: the hash of its faces' visible inputs
+/// ([`input_hash`]), its cells' hash, its model (`None`: no cell) and its faces' paint.
+#[derive(Clone)]
+struct Kept {
+    input: u64,
+    cells: u64,
+    model: Option<Arc<Model>>,
+    paint: Arc<BrickPaint>,
+    /// Its faces' noise ([`BrickNoise`]) and the hash of their places it is for.
+    sites: u64,
+    noise: Option<Arc<BrickNoise>>,
+}
+
+/// **COVER-CHURN: what one build did, by counts** (the `cover` RENDER_METER event under
+/// `CUBARIUM_FRAME_LOG`). Milliseconds are summed over the pool's threads.
+#[derive(Clone, Debug, Default)]
+pub struct BuildCounts {
+    /// Bricks with faces, per look.
+    pub bricks: [usize; 3],
+    /// Bricks whose faces' raw inputs (every field, the neighbours and the solid mask) differ
+    /// from the last build's, or that are new.
+    pub changed: [usize; 3],
+    /// Bricks whose faces' visible inputs changed (or that are new): their cells were made.
+    pub cells_made: [usize; 3],
+    /// Bricks whose cells were made and differed from the last build's (or are new).
+    pub cells_changed: [usize; 3],
+    /// Models made, and of those equal to the model they replace (meter on only).
+    pub models: [usize; 3],
+    pub models_equal: usize,
+    /// Faces whose raw inputs differ from the last build's same face.
+    pub faces_changed: usize,
+    /// Faces whose visible inputs (those the look reads) differ.
+    pub faces_visible: usize,
+    /// Cells and model milliseconds per look.
+    pub cells_ms_by: [f64; 3],
+    pub model_ms_by: [f64; 3],
+    /// Changed bricks by what changed (a brick counts once for each field that changed in
+    /// any of its faces), meter on only; and the same for bricks whose cells changed.
+    pub why: BTreeMap<&'static str, usize>,
+    pub why_cells: BTreeMap<&'static str, usize>,
+    /// The serial grouping (columns, neighbours), the ground paint, the cells, their hash,
+    /// and the models.
+    pub group_ms: f64,
+    pub paint_ms: f64,
+    pub cells_ms: f64,
+    pub hash_ms: f64,
+    pub model_ms: f64,
+    /// Bricks whose noise was made (their faces' places changed, or new), its milliseconds,
+    /// and the bytes of noise kept.
+    pub noise_made: usize,
+    pub noise_ms: f64,
+    pub noise_bytes: usize,
+    /// The bytes of paint kept.
+    pub paint_bytes: usize,
+    /// The whole build's wall time.
+    pub wall_ms: f64,
+}
+
+/// What differs between a brick's last faces and its new ones, by field.
+/// Returns the faces with any change and with a change the look reads (its visible inputs).
+fn changes(look: u8, old: &[(CoverFace, Neighbours)], new: &[(CoverFace, Neighbours)], out: &mut Vec<&'static str>) -> (usize, usize) {
+    out.clear();
+    if old.len() != new.len() || old.iter().zip(new).any(|(a, b)| a.0.face.site != b.0.face.site) {
+        out.push("faces");
+        return (new.len(), new.len());
+    }
+    let (mut faces, mut visible) = (0, 0);
+    let rim = |n: &Neighbours| [(1, 0), (1, 2), (0, 1), (2, 1)].map(|(z, x)| if n.rise[z][x] == 0 { n.cover[z][x] } else { 0.0 });
+    for ((a, na), (b, nb)) in old.iter().zip(new) {
+        let (f, g) = (&a.face, &b.face);
+        let fields: [(&'static str, bool); 12] = [
+            ("cover", f.cover != g.cover),
+            ("fill", f.fill != g.fill),
+            ("size", f.size != g.size),
+            ("cured", f.cured != g.cured),
+            ("colours", f.colours != g.colours),
+            ("solid", a.solid != b.solid),
+            ("moisture", f.moisture != g.moisture),
+            ("defence", f.defence != g.defence),
+            ("stripped", f.stripped != g.stripped),
+            ("parcel", f.parcel != g.parcel),
+            ("nb_rim", rim(na) != rim(nb)),
+            ("nb_other", na != nb && rim(na) == rim(nb)),
+        ];
+        let mut any = false;
+        visible += usize::from(fields[..6].iter().any(|f| f.1) || (look == 1 && fields[10].1));
+        for (name, differs) in fields {
+            if differs {
+                any = true;
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        faces += usize::from(any);
+    }
+    (faces, visible)
+}
+
+/// COVER-CHURN (diagnostics): `faces` as plain little-endian words, for an offline build of
+/// a real world's bricks (`load_faces`): the shape and tick, then per face its site, look
+/// index, every input and its solid mask.
+pub fn dump_faces(faces: &CoverFaces) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + faces.faces.len() * 72);
+    for w in [faces.width, faces.height, faces.depth, u32::from(faces.wrap_z)] {
+        out.extend(w.to_le_bytes());
+    }
+    out.extend(faces.tick.to_le_bytes());
+    out.extend((faces.faces.len() as u64).to_le_bytes());
+    for cf in &faces.faces {
+        let f = &cf.face;
+        let look = SPECIES.iter().position(|&s| s == f.species).unwrap_or(0) as u32;
+        let c = f.colours;
+        for w in [f.site.x, f.site.y, f.site.z, look, f.cover.to_bits(), f.fill.to_bits(), f.size.to_bits(), u32::from(f.cured),
+            f.moisture.to_bits(), f.defence.to_bits(), u32::from(f.stripped), f.parcel.to_bits(), c.wood, c.crown, c.heart, c.straw] {
+            out.extend(w.to_le_bytes());
+        }
+        out.extend(cf.solid.to_le_bytes());
+    }
+    out
+}
+
+/// The faces [`dump_faces`] wrote (`None`: not such a dump).
+pub fn load_faces(bytes: &[u8]) -> Option<CoverFaces> {
+    let u32_at = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4")));
+    let u64_at = |i: usize| bytes.get(i..i + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8")));
+    let n = u64_at(24)? as usize;
+    let mut faces = Vec::with_capacity(n);
+    for k in 0..n {
+        let at = 32 + k * 72;
+        let w = |j: usize| u32_at(at + 4 * j);
+        let f = |j: usize| w(j).map(f32::from_bits);
+        let face = FaceIn {
+            site: Site { x: w(0)?, y: w(1)?, z: w(2)? },
+            species: *SPECIES.get(w(3)? as usize)?,
+            cover: f(4)?, fill: f(5)?, size: f(6)?, cured: w(7)? != 0, moisture: f(8)?, defence: f(9)?, stripped: w(10)? != 0,
+            parcel: f(11)?,
+            colours: Colours { wood: w(12)?, crown: w(13)?, heart: w(14)?, straw: w(15)? },
+        };
+        faces.push(CoverFace { face, solid: u64_at(at + 64)? });
+    }
+    Some(CoverFaces { faces, width: u32_at(0)?, height: u32_at(4)?, depth: u32_at(8)?, wrap_z: u32_at(12)? != 0, tick: u64_at(16)? })
+}
+
+/// Whether the frame log (and so the cover meter) is on.
+fn meter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
 }
 
 /// One build's output.
@@ -353,6 +510,8 @@ pub struct Built {
     pub faces: usize,
     /// The flora tick of the faces.
     pub tick: u64,
+    /// COVER-CHURN: what the build did, by counts.
+    pub counts: BuildCounts,
 }
 
 impl Built {
@@ -376,9 +535,14 @@ impl Built {
     }
 }
 
-/// Each species' faces by column (support `y`, cover), for their neighbours.
+/// Each species' faces by column (support `y`, cover), for their neighbours. COVER-CHURN:
+/// held dense over the world's columns (each column's faces in the faces' order, as a map of
+/// lists held them); a face off the world's columns is never asked for and is left out.
 struct Columns {
-    by: [FxHashMap<(u32, u32), Vec<(u32, f32)>>; 3],
+    /// Per look: per column `x + width z` its first entry, and one past its last.
+    start: [Vec<u32>; 3],
+    /// Per look: the columns' faces, column after column.
+    entries: [Vec<(u32, f32)>; 3],
     width: u32,
     depth: u32,
     wrap_z: bool,
@@ -386,13 +550,46 @@ struct Columns {
 
 impl Columns {
     fn of(faces: &CoverFaces) -> Columns {
-        let mut by: [FxHashMap<(u32, u32), Vec<(u32, f32)>>; 3] = Default::default();
+        let n = faces.width as usize * faces.depth as usize;
+        let column = |f: &CoverFace| (f.face.site.x < faces.width && f.face.site.z < faces.depth)
+            .then(|| f.face.site.x as usize + faces.width as usize * f.face.site.z as usize);
+        let mut start: [Vec<u32>; 3] = std::array::from_fn(|_| vec![0u32; n + 1]);
+        let mut used = [false; 3];
         for f in &faces.faces {
-            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) {
-                by[i].entry((f.face.site.x, f.face.site.z)).or_default().push((f.face.site.y, f.face.cover));
+            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) && let Some(c) = column(f) {
+                start[i][c + 1] += 1;
+                used[i] = true;
             }
         }
-        Columns { by, width: faces.width, depth: faces.depth, wrap_z: faces.wrap_z }
+        let mut entries: [Vec<(u32, f32)>; 3] = Default::default();
+        for i in 0..3 {
+            if !used[i] {
+                start[i] = Vec::new();
+                continue;
+            }
+            for c in 0..n {
+                start[i][c + 1] += start[i][c];
+            }
+            entries[i] = vec![(0, 0.0); start[i][n] as usize];
+        }
+        let mut next = start.clone();
+        for f in &faces.faces {
+            if let Some(i) = SPECIES.iter().position(|&s| s == f.face.species) && let Some(c) = column(f) {
+                entries[i][next[i][c] as usize] = (f.face.site.y, f.face.cover);
+                next[i][c] += 1;
+            }
+        }
+        Columns { start, entries, width: faces.width, depth: faces.depth, wrap_z: faces.wrap_z }
+    }
+
+    /// The faces of `look` on column `(x, z)`, in the faces' order.
+    fn column(&self, look: usize, x: u32, z: u32) -> &[(u32, f32)] {
+        let start = &self.start[look];
+        if start.is_empty() {
+            return &[];
+        }
+        let c = x as usize + self.width as usize * z as usize;
+        &self.entries[look][start[c] as usize..start[c + 1] as usize]
     }
 
     /// The same species' cover and rise on the eight columns around `f` (the capture's
@@ -409,8 +606,7 @@ impl Columns {
                 if z < 0 || z >= self.depth as i32 {
                     continue;
                 }
-                if let Some(col) = self.by[look].get(&(x, z as u32))
-                    && let Some(&(y, c)) = col.iter().min_by_key(|(y, _)| y.abs_diff(f.site.y))
+                if let Some(&(y, c)) = self.column(look, x, z as u32).iter().min_by_key(|(y, _)| y.abs_diff(f.site.y))
                 {
                     n.cover[(dz + 1) as usize][(dx + 1) as usize] = c;
                     n.rise[(dz + 1) as usize][(dx + 1) as usize] = (y as i64 - f.site.y as i64).clamp(-127, 127) as i8;
@@ -422,29 +618,63 @@ impl Columns {
 }
 
 /// The solid voxels a brick's faces know, by world voxel (`x` unwrapped as the brick's cells
-/// are, `z` unwrapped too): what the capture asked the world view.
-struct Solid(FxHashMap<[i32; 3], bool>);
+/// are, `z` unwrapped too): what the capture asked the world view. COVER-CHURN: held dense
+/// over the faces' box (a later face's word for a voxel wins, as it did in a map).
+struct Solid {
+    lo: [i32; 3],
+    dims: [i32; 3],
+    /// Per voxel of the box: 0 unknown (open), 1 open, 2 solid.
+    known: Vec<u8>,
+}
 
 impl Solid {
+    /// No voxel known.
+    #[cfg(test)]
+    fn open() -> Solid {
+        Solid { lo: [0; 3], dims: [0; 3], known: Vec::new() }
+    }
+
     fn of(faces: &[(CoverFace, Neighbours)]) -> Solid {
-        let mut m = FxHashMap::default();
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (f, _) in faces {
+            let s = f.face.site;
+            let p = [s.x as i32, s.y as i32, s.z as i32];
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a] + if a == 1 { 0 } else { -1 });
+                hi[a] = hi[a].max(p[a] + if a == 1 { 3 } else { 1 });
+            }
+        }
+        if faces.is_empty() {
+            return Solid { lo: [0; 3], dims: [0; 3], known: Vec::new() };
+        }
+        let dims = [0, 1, 2].map(|a| hi[a] - lo[a] + 1);
+        let mut solid = Solid { lo, dims, known: vec![0; (dims[0] * dims[1] * dims[2]) as usize] };
         for (f, _) in faces {
             let s = f.face.site;
             for dy in 0..4 {
                 for dz in -1..=1 {
                     for dx in -1..=1 {
-                        let solid = f.solid_at(dx, dy, dz).unwrap_or(false);
-                        m.insert([s.x as i32 + dx, s.y as i32 + dy, s.z as i32 + dz], solid);
+                        let at = f.solid_at(dx, dy, dz).unwrap_or(false);
+                        let i = solid.index(s.x as i32 + dx, s.y as i32 + dy, s.z as i32 + dz).expect("inside the faces' box");
+                        solid.known[i] = 1 + u8::from(at);
                     }
                 }
             }
         }
-        Solid(m)
+        solid
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let d = [x - self.lo[0], y - self.lo[1], z - self.lo[2]];
+        if (0..3).any(|a| d[a] < 0 || d[a] >= self.dims[a]) {
+            return None;
+        }
+        Some((d[0] + self.dims[0] * (d[1] + self.dims[1] * d[2])) as usize)
     }
 
     /// Whether the world voxel is solid; a voxel no face knows is open.
     fn at(&self, x: i32, y: i32, z: i32) -> bool {
-        self.0.get(&[x, y, z]).copied().unwrap_or(false)
+        self.index(x, y, z).is_some_and(|i| self.known[i] == 2)
     }
 }
 
@@ -454,19 +684,22 @@ type LevelCells = Vec<(i32, Vec<([i32; 3], u32, u8)>)>;
 
 /// The capture's `brick` cells for the layered meadow at every level (eighth, quarter, half,
 /// and whole voxel for FAR-LOOKS' coarser far level).
-fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], env: &Env<'_>, key: BrickKey, shape: (u32, u32, bool), solid: &Solid) -> LevelCells {
+/// With `noise` (the faces' [`Meadow::noise`], in their order) the drawing reads it; without,
+/// the look's own rule draws (the reference).
+fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], noise: Option<&[[f32; 3]]>, env: &Env<'_>, key: BrickKey, shape: (u32, u32, bool), solid: &Solid) -> LevelCells {
     let (_, depth, wrap_z) = shape;
     let mut out = Vec::new();
     let mut levels = Vec::new();
     for s in [8, 4, 2, 1] {
         let mut cells = Vec::new();
-        for (cf, nb) in faces {
+        for (n, (cf, nb)) in faces.iter().enumerate() {
             let f = &cf.face;
             out.clear();
-            if s < 8 {
-                m.clump(f, s, &mut out);
-            } else {
-                m.cells(f, nb, Level::Near, env, &mut out);
+            match (noise, s < 8) {
+                (Some(noise), true) => m.clump_with(f, s, &noise[n], &mut out),
+                (Some(noise), false) => m.cells_with(f, &noise[n], &mut out),
+                (None, true) => m.clump(f, s, &mut out),
+                (None, false) => m.cells(f, nb, Level::Near, env, &mut out),
             }
             for cell in &out {
                 let p = [
@@ -498,15 +731,20 @@ fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], env: &Env<'_>, ke
 }
 
 /// The capture's `moss_brick` eighth cells (its coarse levels are made from them).
-fn moss_cells(look: &dyn CoverLook, faces: &[(CoverFace, Neighbours)], env: &Env<'_>, key: BrickKey, shape: (u32, u32, bool), solid: &Solid) -> LevelCells {
+/// With `noise` (the faces' [`cushions::Noise`], in their order) the drawing reads it;
+/// without, the look's own rule draws (the reference).
+fn moss_cells(look: &Cushions, faces: &[(CoverFace, Neighbours)], noise: Option<&[cushions::Noise]>, env: &Env<'_>, key: BrickKey, shape: (u32, u32, bool), solid: &Solid) -> LevelCells {
     let (_, depth, wrap_z) = shape;
     let s = cover_looks::NEAR;
     let mut out = Vec::new();
     let mut cells = Vec::new();
-    for (cf, nb) in faces {
+    for (n, (cf, nb)) in faces.iter().enumerate() {
         let f = &cf.face;
         out.clear();
-        look.cells(f, nb, Level::Near, env, &mut out);
+        match noise {
+            Some(noise) => look.cells_with(f, nb, &noise[n], &mut out),
+            None => look.cells(f, nb, Level::Near, env, &mut out),
+        }
         for cell in &out {
             let p = [f.site.x as i32 * s + cell.at[0], (f.site.y as i32 + 1) * s + cell.at[1], f.site.z as i32 * s + cell.at[2]];
             let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
@@ -521,11 +759,17 @@ fn moss_cells(look: &dyn CoverLook, faces: &[(CoverFace, Neighbours)], env: &Env
 
 /// The palette index of each cell's colour, the palette grown as new colours come.
 fn grid_of(cells: &[([i32; 3], u32, u8)], palette: &mut Vec<u32>, index: &mut FxHashMap<u32, u16>) -> Grid {
+    // COVER-CHURN: a column's cells mostly share a colour; the last one's index is kept.
+    let mut last: Option<(u32, u16)> = None;
     Grid::from_cells(cells.iter().map(|&(p, rgb, height)| {
-        let i = *index.entry(rgb).or_insert_with(|| {
-            palette.push(rgb);
-            (palette.len() - 1) as u16
-        });
+        let i = match last {
+            Some((c, i)) if c == rgb => i,
+            _ => *index.entry(rgb).or_insert_with(|| {
+                palette.push(rgb);
+                (palette.len() - 1) as u16
+            }),
+        };
+        last = Some((rgb, i));
         (p, i, height)
     }))
 }
@@ -581,25 +825,53 @@ fn moss_crown_colours(model: &mut Model) {
         { let v = cubarium_gpu::fine::word_voxel(word); std::array::from_fn(|i| origin[i] + v[i] as i32) }
     };
     let origin = fine.origin.map(|v| (v / fine.size).round() as i32);
+    // COVER-CHURN: each sample's order key (its colour's luminance, then its palette index):
+    // the coarse top takes the middle one (`len / 2`) of its samples in this order, which
+    // depends on the samples alone, not on their order. Gathered by a counting pass over the
+    // coarse box in place of a map of lists.
+    let key = |i: u16| {
+        let [r, g, b] = model.palette[usize::from(i)].base;
+        ((0.2126 * r + 0.7152 * g + 0.0722 * b).to_bits(), i)
+    };
+    let fine_tops: Vec<([i32; 3], (u32, u16))> = fine.faces.iter()
+        .filter(|&&[word, _]| cubarium_gpu::fine::word_face(word) == 3)
+        .map(|&[word, material]| (index(word, origin), key((material & 0xfff) as u16)))
+        .collect();
+    // Each coarse voxel's samples gathered by a counting pass over the level's box.
+    let (mut starts, mut samples) = (Vec::new(), vec![(0u32, 0u16); fine_tops.len()]);
     for (k, level) in coarser.iter_mut().enumerate() {
         let scale = 1 << (k + 1);
-        let mut tops: FxHashMap<[i32; 3], Vec<u16>> = FxHashMap::default();
-        for &[word, material] in &fine.faces {
-            if cubarium_gpu::fine::word_face(word) == 3 {
-                let at: [i32; 3] = index(word, origin);
-                tops.entry(at.map(|a| a.div_euclid(scale))).or_default().push((material & 0xfff) as u16);
+        let lo = level.origin.map(|v| (v / level.size).round() as i32);
+        let dims = level.dims.map(|d| d as i32);
+        let slot = |at: [i32; 3]| {
+            let d = [at[0] - lo[0], at[1] - lo[1], at[2] - lo[2]];
+            ((0..3).all(|a| d[a] >= 0 && d[a] < dims[a])).then(|| (d[0] + dims[0] * (d[1] + dims[1] * d[2])) as usize)
+        };
+        starts.clear();
+        starts.resize((dims[0] * dims[1] * dims[2]) as usize + 1, 0u32);
+        for &(at, _) in &fine_tops {
+            if let Some(s) = slot(at.map(|a| a.div_euclid(scale))) {
+                starts[s + 1] += 1;
             }
         }
-        let lo = level.origin.map(|v| (v / level.size).round() as i32);
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut next = starts.clone();
+        for &(at, key) in &fine_tops {
+            if let Some(s) = slot(at.map(|a| a.div_euclid(scale))) {
+                samples[next[s] as usize] = key;
+                next[s] += 1;
+            }
+        }
         for [word, material] in &mut level.faces {
             if cubarium_gpu::fine::word_face(*word) != 3 { continue; }
-            if let Some(samples) = tops.get_mut(&index(*word, lo)) {
-                let mid = samples.len() / 2;
-                let (_, palette_index, _) = samples.select_nth_unstable_by_key(mid, |&i| {
-                    let [r, g, b] = model.palette[usize::from(i)].base;
-                    ((0.2126 * r + 0.7152 * g + 0.0722 * b).to_bits(), i)
-                });
-                *material = (*material & !0xfff) | u32::from(*palette_index);
+            let Some(s) = slot(index(*word, lo)) else { continue };
+            let mine = &mut samples[starts[s] as usize..starts[s + 1] as usize];
+            if !mine.is_empty() {
+                let mid = mine.len() / 2;
+                let (_, &mut (_, palette_index), _) = mine.select_nth_unstable(mid);
+                *material = (*material & !0xfff) | u32::from(palette_index);
             }
         }
     }
@@ -618,7 +890,18 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
     let colours = palette_colours(&palette);
     let spec = ModelSpec { name: name.into(), finest: 1.0 / s as f32, anchor: [0.0; 3], levels: 3,
         fill: Fill::Cover(occupancy), rigged: false };
-    let (mut model, half) = Model::build_with_last_grid(&spec, grid, colours.clone()).map_err(|e| anyhow!("{name}: {e}"))?;
+    // The contact face of a cube sitting directly on its support is buried (LOOK-MOSS): its
+    // finest level is made without them (COVER-CHURN: made and then dropped before).
+    let buried = |level: usize, min: [i32; 3], v: [u32; 3], face: u32| {
+        if level != 0 || face != 2 { return false; }
+        let y = min[1] + v[1] as i32;
+        if y % 8 != 0 || y < 8 { return false; }
+        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
+        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
+        solid.at(x, y / 8 - 1, z)
+    };
+    let (mut model, half) = Model::build_with_last_grid_where(&spec, grid, colours.clone(), |k, min, v, f| !buried(k, min, v, f))
+        .map_err(|e| anyhow!("{name}: {e}"))?;
     // Build the one-voxel level separately so `model.centre`, `model.radius`, and `model.top`
     // remain bit-for-bit identical to the three-level model when `cover_far_px = 0`.
     // Halve the volume occupancy threshold because moss sits flat on its support: doubling
@@ -640,19 +923,6 @@ fn moss_model(name: &str, occupancy: f32, levels: &LevelCells, key: BrickKey, so
             face[1] = (face[1] & !(63 << 12)) | (bone << 12);
         }
     }
-    // The contact face of a cube sitting directly on its support is buried (LOOK-MOSS).
-    let fine = &mut model.levels[0];
-    let min = fine.origin.map(|v| (v * 8.).round() as i32);
-    fine.faces.retain(|face| {
-        let p = face[0];
-        if cubarium_gpu::fine::word_face(p) != 2 { return true; }
-        let v = cubarium_gpu::fine::word_voxel(p);
-        let y = min[1] + v[1] as i32;
-        if y % 8 != 0 || y < 8 { return true; }
-        let x = key.x as i32 + (min[0] + v[0] as i32).div_euclid(8);
-        let z = key.z as i32 + (min[2] + v[2] as i32).div_euclid(8);
-        !solid.at(x, y / 8 - 1, z)
-    });
     Ok(model)
 }
 
@@ -670,76 +940,309 @@ fn cells_hash(levels: &LevelCells, faces: &[(CoverFace, Neighbours)]) -> u64 {
     h.finish()
 }
 
-/// **Build the bricks and paint** of `faces`, keeping each brick whose cells did not change
-/// from `cache` (and leaving this build's in it).
+/// COVER-CHURN: **a hash of what a brick's look reads of its faces**: each face's site,
+/// cover, fill, size, cured, colours and solid mask, and for the mosses its neighbours (the
+/// velvetpad mat reads its four edge neighbours' cover; the meadow reads none). The cells, the
+/// model and the paint are pure functions of these, the brick's key and the world's shape:
+/// equal hashes draw the same. The stock's moisture, defence, stripped flag and parcel, which
+/// move on every plant step, are read by none of the three looks.
+fn input_hash(look: u8, faces: &[(CoverFace, Neighbours)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = FxHasher::default();
+    faces.len().hash(&mut h);
+    for (cf, nb) in faces {
+        let f = &cf.face;
+        let c = f.colours;
+        (f.site, f.cover.to_bits(), f.fill.to_bits(), f.size.to_bits(), f.cured, [c.wood, c.crown, c.heart, c.straw], cf.solid).hash(&mut h);
+        if look != 0 {
+            (nb.cover.map(|r| r.map(f32::to_bits)), nb.rise).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// A brick's faces' ground paint, in their order: the meadow's flat paint, or a moss's
+/// quarters (`None`: the face paints none).
+enum BrickPaint {
+    Flat(Vec<u32>),
+    Quarters(Vec<Option<[u32; 16]>>),
+}
+
+impl BrickPaint {
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            BrickPaint::Flat(v) => v.capacity() * 4,
+            BrickPaint::Quarters(v) => v.capacity() * std::mem::size_of::<Option<[u32; 16]>>(),
+        }
+    }
+}
+
+/// What a brick's faces' drawings read of their places alone, in their order (made again
+/// only when its faces' places change).
+enum BrickNoise {
+    Meadow(Vec<[f32; 3]>),
+    Moss(Vec<cushions::Noise>),
+}
+
+impl BrickNoise {
+    fn of(looks: &Looks, look: usize, faces: &[(CoverFace, Neighbours)]) -> BrickNoise {
+        if look == 0 {
+            BrickNoise::Meadow(faces.iter().map(|(f, _)| looks.meadow.noise(f.face.site)).collect())
+        } else {
+            let l = looks.moss(look);
+            BrickNoise::Moss(faces.iter().map(|(f, _)| l.noise(f.face.site)).collect())
+        }
+    }
+
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            BrickNoise::Meadow(v) => v.capacity() * std::mem::size_of::<[f32; 3]>(),
+            BrickNoise::Moss(v) => v.capacity() * std::mem::size_of::<cushions::Noise>() + v.iter().map(cushions::Noise::heap_bytes).sum::<usize>(),
+        }
+    }
+}
+
+/// A hash of a brick's faces' places.
+fn sites_hash(faces: &[(CoverFace, Neighbours)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = FxHasher::default();
+    faces.len().hash(&mut h);
+    for (f, _) in faces {
+        f.face.site.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The paint of a brick's faces, in their order. With `noise` it reads it (a moss always
+/// paints its quarters: [`Cushions`]' ground colour is never `None`); without, the looks'
+/// own rules paint (the reference).
+fn paint(looks: &Looks, look: usize, faces: &[(CoverFace, Neighbours)], noise: Option<&BrickNoise>) -> BrickPaint {
+    match noise {
+        Some(BrickNoise::Meadow(noise)) => {
+            return BrickPaint::Flat(faces.iter().zip(noise).map(|((cf, _), n)| looks.meadow.ground_with(&cf.face, n)).collect());
+        }
+        Some(BrickNoise::Moss(noise)) => {
+            let l = looks.moss(look);
+            return BrickPaint::Quarters(faces.iter().zip(noise).map(|((cf, _), n)| Some(l.ground_with(&cf.face, n))).collect());
+        }
+        None => {}
+    }
+    if look == 0 {
+        return BrickPaint::Flat(faces.iter().map(|(cf, _)| looks.meadow.ground(&cf.face)).collect());
+    }
+    let l = looks.look(look);
+    BrickPaint::Quarters(faces.iter().map(|(cf, _)| {
+        let f = &cf.face;
+        l.ground_colour(f, [0.5; 2])?;
+        Some(std::array::from_fn(|k| {
+            let uv = [k % 4, k / 4].map(|n| (n as f32 + 0.5) / 4.);
+            l.ground_colour(f, uv).unwrap_or(0)
+        }))
+    }).collect())
+}
+
+/// A brick's faces (with their neighbours) and their places in the build's face list.
+#[derive(Default)]
+struct Group {
+    faces: Vec<(CoverFace, Neighbours)>,
+    at: Vec<u32>,
+}
+
+/// **Build the bricks and paint** of `faces`, keeping from `cache` each brick whose faces'
+/// visible inputs did not change ([`input_hash`]: its model and paint as they were, nothing
+/// made), and each whose cells did not change (its model), and leaving this build's in it.
 pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
+    build_with(faces, cache, false)
+}
+
+/// COVER-CHURN: **the build as it was before its caches**, the reference the incremental
+/// build must equal: every brick drawn afresh by the looks' own rules, no noise kept.
+pub fn build_reference(faces: &CoverFaces) -> Result<Built> {
+    build_with(faces, &mut BrickCache::default(), true)
+}
+
+fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Result<Built> {
     use rayon::prelude::*;
+    use std::time::Instant;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let start = Instant::now();
     let shape = (faces.width, faces.depth, faces.wrap_z);
     let looks = match &cache.looks {
         Some(l) if l.shape == shape => l.clone(),
         _ => {
             cache.bricks.clear();
+            cache.seen = None;
             let l = Arc::new(Looks::for_world(faces.width, faces.depth, faces.wrap_z));
             cache.looks = Some(l.clone());
             l
         }
     };
+    let mut counts = BuildCounts::default();
     let columns = Columns::of(faces);
-    let mut groups: BTreeMap<BrickKey, Vec<(CoverFace, Neighbours)>> = BTreeMap::new();
-    let (mut flat, mut quarters) = (Vec::new(), Vec::new());
-    for cf in &faces.faces {
+    let mut groups: BTreeMap<BrickKey, Group> = BTreeMap::new();
+    for (n, cf) in faces.faces.iter().enumerate() {
         let Some(i) = SPECIES.iter().position(|&s| s == cf.face.species) else { continue };
         let f = &cf.face;
-        let site = [f.site.x, f.site.y, f.site.z];
-        if i == 0 {
-            flat.push(GroundPaint { site, rgba: looks.meadow.ground(f) });
-        } else {
-            let look = looks.look(i);
-            if look.ground_colour(f, [0.5; 2]).is_some() {
-                quarters.push(GroundQuarters { site, rgba: std::array::from_fn(|k| {
-                    let uv = [k % 4, k / 4].map(|n| (n as f32 + 0.5) / 4.);
-                    look.ground_colour(f, uv).unwrap_or(0)
-                }) });
-            }
-        }
-        groups.entry(BrickKey::of(i, f.site)).or_default().push((*cf, columns.neighbours(i, f)));
+        let g = groups.entry(BrickKey::of(i, f.site)).or_default();
+        g.faces.push((*cf, columns.neighbours(i, f)));
+        g.at.push(n as u32);
     }
+    counts.group_ms = ms(start);
     let env = Env { seconds: 0.0, wind: 0.0, today: None };
     let old = &cache.bricks;
-    let made: Vec<(BrickKey, u64, Option<Arc<Model>>, bool, usize, f32)> = groups.par_iter().map(|(key, list)| {
+    let seen = cache.seen.as_ref();
+    struct Made {
+        key: BrickKey,
+        kept: Kept,
+        fresh: bool,
+        faces: usize,
+        y: f32,
+        changed: bool,
+        made_cells: bool,
+        cells_changed: bool,
+        equal: bool,
+        faces_changed: (usize, usize),
+        why: Vec<&'static str>,
+        made_noise: bool,
+        ms: [f64; 5],
+    }
+    let made: Vec<Made> = groups.par_iter().map(|(key, group)| {
+        let list = &group.faces;
+        let mut why = Vec::new();
+        let (changed, faces_changed) = match seen.map(|s| s.get(key)) {
+            Some(Some(last)) => {
+                let n = changes(key.look, last, list, &mut why);
+                (!why.is_empty(), n)
+            }
+            Some(None) => {
+                why.push("new");
+                (true, (list.len(), list.len()))
+            }
+            None => (true, (0, 0)),
+        };
         let y = list.iter().map(|(f, _)| f.face.site.y as f32).sum::<f32>() / list.len().max(1) as f32;
+        let t = Instant::now();
+        let input = input_hash(key.look, list);
+        let prev = old.get(key);
+        let mut m = Made { key: *key, kept: Kept { input, cells: 0, model: None, paint: Arc::new(BrickPaint::Flat(Vec::new())), sites: 0, noise: None }, fresh: true,
+            faces: list.len(), y, changed, made_cells: false, cells_changed: true, equal: false, faces_changed, why,
+            made_noise: false, ms: [0.0, ms(t), 0.0, 0.0, 0.0] };
+        if !reference && let Some(k) = prev && k.input == input {
+            m.kept = k.clone();
+            (m.fresh, m.cells_changed) = (false, false);
+            return Ok(m);
+        }
+        let t = Instant::now();
+        if !reference {
+            m.kept.sites = sites_hash(list);
+            m.kept.noise = Some(match prev {
+                Some(Kept { sites, noise: Some(noise), .. }) if *sites == m.kept.sites => noise.clone(),
+                _ => {
+                    m.made_noise = true;
+                    Arc::new(BrickNoise::of(&looks, usize::from(key.look), list))
+                }
+            });
+        }
+        m.ms[4] = ms(t);
+        let noise = m.kept.noise.as_deref();
+        let t = Instant::now();
+        m.kept.paint = paint(&looks, usize::from(key.look), list, noise).into();
+        m.ms[3] = ms(t);
+        let t = Instant::now();
         let solid = Solid::of(list);
         let look = looks.look(usize::from(key.look));
-        let levels = if key.look == 0 {
-            meadow_cells(&looks.meadow, list, &env, *key, shape, &solid)
-        } else {
-            moss_cells(look, list, &env, *key, shape, &solid)
+        let levels = match noise {
+            _ if key.look != 0 => moss_cells(looks.moss(usize::from(key.look)), list,
+                match noise { Some(BrickNoise::Moss(n)) => Some(n), _ => None }, &env, *key, shape, &solid),
+            Some(BrickNoise::Meadow(n)) => meadow_cells(&looks.meadow, list, Some(n), &env, *key, shape, &solid),
+            _ => meadow_cells(&looks.meadow, list, None, &env, *key, shape, &solid),
         };
-        let hash = cells_hash(&levels, list);
-        if let Some((h, model)) = old.get(key) && *h == hash {
-            return Ok((*key, hash, model.clone(), false, list.len(), y));
+        m.made_cells = true;
+        m.ms[0] = ms(t);
+        let t = Instant::now();
+        m.kept.cells = cells_hash(&levels, list);
+        m.ms[1] += ms(t);
+        if let Some(k) = prev && k.cells == m.kept.cells {
+            m.kept.model = k.model.clone();
+            (m.fresh, m.cells_changed) = (false, false);
+            return Ok(m);
         }
         if levels.is_empty() {
-            return Ok((*key, hash, None, true, list.len(), y));
+            return Ok(m);
         }
+        let t = Instant::now();
         let model = if key.look == 0 {
             meadow_model(look.name(), &levels)?
         } else {
             let occupancy = cushions::coarse_occupancy(look.name()).ok_or_else(|| anyhow!("{}: no coarse occupancy", look.name()))?;
             moss_model(look.name(), occupancy, &levels, *key, &solid)?
         };
-        Ok((*key, hash, Some(Arc::new(model)), true, list.len(), y))
+        m.ms[2] = ms(t);
+        m.equal = meter_on() && prev.and_then(|k| k.model.as_deref()).is_some_and(|o| *o == model);
+        m.kept.model = Some(Arc::new(model));
+        Ok(m)
     }).collect::<Result<_>>()?;
+    let t = Instant::now();
+    // The paint in the faces' order, as one walk of the faces laid it before: each face's
+    // brick and its place there.
+    let mut owner: Vec<(u32, u32)> = vec![(u32::MAX, 0); faces.faces.len()];
+    for (b, group) in groups.values().enumerate() {
+        for (i, &n) in group.at.iter().enumerate() {
+            owner[n as usize] = (b as u32, i as u32);
+        }
+    }
+    let (mut flat, mut quarters) = (Vec::new(), Vec::new());
+    for (cf, &(b, i)) in faces.faces.iter().zip(&owner) {
+        let Some(m) = made.get(b as usize) else { continue };
+        let site = [cf.face.site.x, cf.face.site.y, cf.face.site.z];
+        match &*m.kept.paint {
+            BrickPaint::Flat(v) => flat.push(GroundPaint { site, rgba: v[i as usize] }),
+            BrickPaint::Quarters(v) => if let Some(rgba) = v[i as usize] {
+                quarters.push(GroundQuarters { site, rgba });
+            },
+        }
+    }
+    counts.paint_ms = ms(t);
     let mut built = Built { flat, quarters, faces: faces.faces.len(), tick: faces.tick, ..Built::default() };
     let mut bricks = FxHashMap::default();
-    for (key, hash, model, fresh, faces, y) in made {
-        if fresh { built.rebuilt += 1 } else { built.reused += 1 }
-        if let Some(model) = &model {
-            built.bricks.push(Brick { key, pos: [key.x as f32, 0.0, key.z as f32], model: model.clone(), faces, y });
+    for m in made {
+        let look = usize::from(m.key.look);
+        counts.bricks[look] += 1;
+        counts.changed[look] += usize::from(m.changed);
+        counts.cells_made[look] += usize::from(m.made_cells);
+        counts.cells_changed[look] += usize::from(m.cells_changed);
+        counts.models[look] += usize::from(m.fresh && m.kept.model.is_some());
+        counts.models_equal += usize::from(m.equal);
+        counts.faces_changed += m.faces_changed.0;
+        counts.faces_visible += m.faces_changed.1;
+        counts.cells_ms_by[look] += m.ms[0];
+        counts.model_ms_by[look] += m.ms[2];
+        for w in &m.why {
+            *counts.why.entry(w).or_default() += 1;
+            if m.cells_changed {
+                *counts.why_cells.entry(w).or_default() += 1;
+            }
         }
-        bricks.insert(key, (hash, model));
+        counts.cells_ms += m.ms[0];
+        counts.hash_ms += m.ms[1];
+        counts.model_ms += m.ms[2];
+        counts.paint_ms += m.ms[3];
+        counts.noise_ms += m.ms[4];
+        counts.noise_made += usize::from(m.made_noise);
+        counts.noise_bytes += m.kept.noise.as_ref().map_or(0, |n| n.bytes());
+        counts.paint_bytes += m.kept.paint.bytes();
+        if m.fresh { built.rebuilt += 1 } else { built.reused += 1 }
+        if let Some(model) = &m.kept.model {
+            built.bricks.push(Brick { key: m.key, pos: [m.key.x as f32, 0.0, m.key.z as f32], model: model.clone(), faces: m.faces, y: m.y });
+        }
+        bricks.insert(m.key, m.kept);
     }
     cache.bricks = bricks;
+    cache.seen = meter_on().then(|| groups.into_iter().map(|(k, g)| (k, g.faces)).collect());
+    counts.wall_ms = ms(start);
+    built.counts = counts;
     Ok(built)
 }
 
@@ -875,6 +1378,25 @@ pub struct CoverBuilder {
     pub builds: u64,
 }
 
+/// COVER-CHURN: one build's counts as a `cover` RENDER_METER event; `pack_ms` the ground
+/// paint's packing on the build's own thread.
+fn meter(b: &Built, pack_ms: f64) {
+    let c = &b.counts;
+    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let sum = |a: &[usize; 3]| a.iter().sum::<usize>();
+    eprintln!("RENDER_METER {}", serde_json::json!({
+        "event": "cover", "wall_s": wall_s, "tick": b.tick, "faces": b.faces,
+        "bricks": sum(&c.bricks), "changed": sum(&c.changed), "cells_made": sum(&c.cells_made), "cells_changed": sum(&c.cells_changed),
+        "models": sum(&c.models), "models_equal": c.models_equal, "faces_changed": c.faces_changed,
+        "faces_visible": c.faces_visible,
+        "by_look": {"cells_ms": c.cells_ms_by, "model_ms": c.model_ms_by, "bricks": c.bricks, "changed": c.changed, "cells_made": c.cells_made, "cells_changed": c.cells_changed, "models": c.models},
+        "why": c.why, "why_cells": c.why_cells,
+        "ms": c.wall_ms, "group_ms": c.group_ms, "paint_ms": c.paint_ms, "cells_ms": c.cells_ms, "hash_ms": c.hash_ms,
+        "model_ms": c.model_ms, "pack_ms": pack_ms,
+        "noise_made": c.noise_made, "noise_ms": c.noise_ms, "noise_bytes": c.noise_bytes, "paint_bytes": c.paint_bytes,
+    }));
+}
+
 fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| rayon::ThreadPoolBuilder::new()
@@ -914,13 +1436,29 @@ impl CoverBuilder {
             let mut cache = self.cache.take().unwrap_or_default();
             self.job = std::thread::Builder::new().name("cubarium-cover".into()).spawn(move || {
                 cubarium_session::place_off_presenter();
+                // COVER-CHURN (diagnostics): `CUBARIUM_COVER_DUMP=<dir>` writes the first few
+                // builds' faces there, for an offline build of this world's bricks.
+                if let Some(dir) = std::env::var_os("CUBARIUM_COVER_DUMP") {
+                    static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 4 {
+                        let path = std::path::Path::new(&dir).join(format!("faces-{n}.bin"));
+                        if let Err(e) = std::fs::write(&path, dump_faces(&faces)) {
+                            eprintln!("cubarium: the cover faces could not be written to {}: {e}", path.display());
+                        }
+                    }
+                }
                 let built = match pool() {
                     Some(p) => p.install(|| build(&faces, &mut cache)),
                     None => build(&faces, &mut cache),
                 };
                 // A paint that cannot be packed (outside the world) is packed, and refused, when set.
                 let built = built.map(|mut b| {
+                    let t = std::time::Instant::now();
                     b.ground = world.and_then(|w| GroundWords::pack(&b.flat, &b.quarters, w).ok());
+                    if meter_on() {
+                        meter(&b, t.elapsed().as_secs_f64() * 1e3);
+                    }
                     b
                 });
                 (cache, built)
@@ -938,7 +1476,7 @@ impl CoverBuilder {
 #[test]
 fn far_moss_counts_even_the_half_voxels_below_threshold_and_keeps_the_base_bounds() {
     let key = BrickKey { look: 1, x: 8, z: 0, band: 0 };
-    let solid = Solid(FxHashMap::default());
+    let solid = Solid::open();
     // Move one cell of a thin sheet to the opposite corner. One half voxel now
     // misses 1/4 cover, but the whole cube still just reaches 1/8 (64 of 512).
     let mut cells: Vec<_> = (-8..0).flat_map(|x| (0..8).map(move |z| ([x, 12, z], 0x335522, 4))).collect();
@@ -962,7 +1500,7 @@ fn invalid_far_moss_threshold_leaves_an_empty_slot_after_the_base_levels() {
     let key = BrickKey { look: 1, x: 0, z: 0, band: 0 };
     let levels = vec![(8, vec![([0, 8, 0], 0x335522, 0)])];
     // Halving the smallest positive threshold rounds to zero, invalid for the far model.
-    let model = moss_model("tuft", f32::from_bits(1), &levels, key, &Solid(FxHashMap::default())).unwrap();
+    let model = moss_model("tuft", f32::from_bits(1), &levels, key, &Solid::open()).unwrap();
     assert_eq!(model.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), [1, 1, 1, 0]);
     assert_eq!(model.levels[3].size, 1.0);
     assert_eq!(model.levels[3].dims, [0; 3]);
@@ -1023,6 +1561,17 @@ mod tests;
 #[cfg(test)]
 #[path = "cover_feed_indep_tests.rs"]
 mod indep_tests;
+
+// COVER-CHURN: the build on a real world's dumped faces, and the incremental build's sameness.
+#[cfg(test)]
+#[path = "cover_feed_churn_tests.rs"]
+mod churn_tests;
+
+// COVER-CHURN: the incremental build equals a build afresh after any sequence of world changes,
+// with the buried faces and the palette checked on their own (independent pass).
+#[cfg(test)]
+#[path = "cover_feed_churn_indep.rs"]
+mod churn_indep;
 
 // FAR-TESTS: the one-voxel cover level leaves off as today and stands where the half level does
 // (independent pass).
