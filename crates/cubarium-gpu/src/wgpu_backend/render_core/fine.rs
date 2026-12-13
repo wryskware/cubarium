@@ -917,13 +917,16 @@ struct CameraPlan {
     steps: Option<[Vec<Step>; 3]>,
     b_args: Vec<Args>,
     keep_all: bool,
+    draws: u32,
+    faces: u64,
+    whole: u64,
 }
 
 impl CameraPlan {
     fn new(indirect: bool, keep_all: bool) -> Self {
         Self {
             layers: [false; 3], direct: Vec::new(), steps: indirect.then(Default::default),
-            b_args: Vec::new(), keep_all,
+            b_args: Vec::new(), keep_all, draws: 0, faces: 0, whole: 0,
         }
     }
 
@@ -937,6 +940,67 @@ impl CameraPlan {
             }
         }
         self.direct.push(d);
+    }
+
+    fn record(&mut self, groups: impl Iterator<Item = Draw>, directions: Option<&impl Fn(usize, [u32; 3]) -> u8>,
+        args: &mut Vec<Args>, mut visible: impl FnMut(&Draw)) {
+        let mut whole = 0;
+        let groups = groups.inspect(|d| whole += u64::from(d.faces) * u64::from(d.count));
+        let emit = |d: Draw| {
+            self.draws += 1;
+            self.faces += u64::from(d.faces) * u64::from(d.count);
+            visible(&d);
+            self.push(d, args);
+        };
+        if let Some(dirs) = directions {
+            split_into(groups, dirs, emit);
+        } else {
+            groups.for_each(emit);
+        }
+        self.whole += whole;
+    }
+
+    /// The plant prefix and the other layers share no runs or steps. Keep the
+    /// camera's entry numbers throughout, then shift only the helper's command
+    /// addresses past the plants. The plant depth cull needs that exact prefix.
+    fn camera(mut self, order: &[(u64, u32)], plants: usize, models: &[ModelGpu],
+        directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
+        scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
+        selected: impl FnMut(&Draw), visible: impl FnMut(&Draw)) -> Self {
+        let (prefix, rest) = order.split_at(plants);
+        let trees = camera_draws(prefix, models, PLANT_ENTRIES).inspect(selected);
+        let others = camera_draws(rest, models, 0)
+            .map(|d| Draw { first: d.first + plants as u32, ..d });
+        let dirs = directions.as_ref();
+        let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
+            self.record(trees, dirs, args, visible);
+            self.record(others, dirs, args, |_| {});
+            return self.finish(args);
+        };
+        let mut tail = Self::new(true, false);
+        scratch.clear();
+        pool.in_place_scope(|scope| {
+            scope.spawn(|_| tail.record(others, dirs, scratch, |_| {}));
+            self.record(trees, dirs, args, visible);
+        });
+        let tail = tail.finish(scratch);
+        let [mut a, mut b, _] = tail.steps.expect("indirect layers");
+        for step in a.iter_mut().chain(&mut b) {
+            match step {
+                Step::Multi { first, .. } => *first += args.len() as u32,
+                Step::Direct(i) => *i += self.direct.len() as u32,
+            }
+        }
+        let steps = self.steps.as_mut().expect("indirect plants");
+        steps[0] = a;
+        steps[1] = b;
+        self.layers[..2].copy_from_slice(&tail.layers[..2]);
+        self.direct.extend(tail.direct);
+        args.append(scratch);
+        self.draws += tail.draws;
+        self.faces += tail.faces;
+        self.whole += tail.whole;
+        self
     }
 
     fn finish(mut self, args: &mut Vec<Args>) -> Self {
@@ -1581,6 +1645,8 @@ pub(super) struct FinePass {
     /// the device takes a first instance from them (else every draw is direct).
     args: wgpu::Buffer,
     arg_buf: Vec<Args>,
+    /// Helper's camera records for layers A and B, reused across frames.
+    layer_args: Vec<Args>,
     pub(super) indirect: bool,
     models: Vec<ModelGpu>,
     /// COVER-WIRE: the arena's slots, taken and free (PIC-FINE: a model put in place of one it
@@ -2839,7 +2905,7 @@ impl FinePass {
             cover_data: resident::CoverData::new(gpu),
             quads,
             indexed: true,
-            args, arg_buf: Vec::new(),
+            args, arg_buf: Vec::new(), layer_args: Vec::new(),
             indirect,
             models,
             slots,
@@ -4070,7 +4136,7 @@ impl FinePass {
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
-        let (patches_at, plants_at) = {
+        let (patches_at, plants_at, plants) = {
             // Admission and draw order stay logical. A plant sample names the
             // physical row, always inside the same 14-bit prefix.
             let look = CoverLook {
@@ -4096,49 +4162,42 @@ impl FinePass {
             for &(_, c) in &order[plants..] {
                 self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
             }
-            (patches_at, plants_at)
+            (patches_at, plants_at, plants)
         };
         let copies_at = std::time::Instant::now();
         let cover_count = order.len() - entries.len();
         // Count and mark the selected plants before splitting runs by facing.
         // A plant beyond either cap, or with no faces, keeps its coarse cells.
         // Turning the camera away from some faces does not expose those cells.
-        let mut faces_whole = 0;
-        let groups = camera_draws(&order, &self.models, PLANT_ENTRIES).inspect(|d| {
-            faces_whole += u64::from(d.faces) * u64::from(d.count);
-            if d.plant {
-                stats.plant_entries += d.count;
-                for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
-                    if let Some(p) = keyed.plant_of(c) {
-                        stats.plants_drawn += u32::from(plant_copies.mark_drawn(p));
-                    }
+        let selected = |d: &Draw| {
+            stats.plant_entries += d.count;
+            for &(_, c) in &order[d.first as usize..(d.first + d.count) as usize] {
+                if let Some(p) = keyed.plant_of(c) {
+                    stats.plants_drawn += u32::from(plant_copies.mark_drawn(p));
                 }
             }
-        });
+        };
         let args = &mut self.arg_buf;
         args.clear();
         // The half and split probes replay the original faces directly.
         let probe = super::figure_why::FigureWhy::get().fine_faces(2) != [Some(0..2), None];
-        let mut plan = CameraPlan::new(self.indexed && self.indirect, probe);
         self.plant_draws.clear();
-        let emit = |d: Draw| {
-            stats.draws += 1;
-            let faces = u64::from(d.faces) * u64::from(d.count);
-            stats.faces += faces;
-            if d.plant {
-                stats.plant_faces += faces;
-                let (m, level, _) = Cands::unpack(order[d.first as usize].0);
-                self.plant_draws.push((m, level, d.faces, d.count));
-            }
-            plan.push(d, args);
+        let visible = |d: &Draw| {
+            stats.plant_faces += u64::from(d.faces) * u64::from(d.count);
+            let (m, level, _) = Cands::unpack(order[d.first as usize].0);
+            self.plant_draws.push((m, level, d.faces, d.count));
         };
-        if self.dirs_cull {
-            split_into(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound), emit);
-        } else {
-            groups.for_each(emit);
-        }
-        let CameraPlan { direct: draws, steps, layers, .. } = plan.finish(args);
-        stats.faces_whole = faces_whole;
+        // One existing presenter helper is worth waking only for two substantial lists.
+        let helper = self.helpers.as_deref().filter(|p| {
+            plants.min(order.len() - plants) >= 4096 && p.current_num_threads() > 1
+        });
+        let dirs = self.dirs_cull.then(|| self.cover_data.directions(camera_toward, entries, sway_bound));
+        let plan = CameraPlan::new(self.indexed && self.indirect, probe)
+            .camera(&order, plants, &self.models, dirs, args, &mut self.layer_args, helper, selected, visible);
+        stats.draws = plan.draws;
+        stats.faces = plan.faces;
+        stats.faces_whole = plan.whole;
+        let CameraPlan { direct: draws, steps, layers, .. } = plan;
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
         handing.retain(|w| plant_copies.drawn(w.0 >> 8));
@@ -5464,6 +5523,54 @@ mod tests {
             (false, false, 10, 6, 4, 2),
             (false, true, 10, 6, 6, 1),
         ]);
+    }
+
+    #[test]
+    fn camera_helper_keeps_the_plant_prefix_and_both_layers_global_indices() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let mut leaf = level_of([1; 6], 10, -1);
+        leaf.quad_first = 32;
+        leaf.quads = 4;
+        leaf.quad_spans = [0, 1, 4, 4, 4, 4, 4];
+        let models = [ModelGpu {
+            levels: vec![level_of([0; 6], 10, -1), leaf, level_of([1; 6], 20, 5),
+                level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 40, -1)],
+            bounds: None, palette: 0, face_at: 10, face_room: 0, palette_room: 0,
+        }];
+        let tree = |l| Cands::pack_plant(0, l);
+        let a = |l| Cands::pack((0, l, false));
+        let b = |l| Cands::pack((0, l, true));
+        let order = [
+            (tree(0), 0), (tree(1), 1), (tree(1), 2), (tree(1), 3), (tree(2), 4),
+            (a(1), 5), (b(1), 6), (a(2), 7), (b(2), 8), (a(3), 9), (b(3), 10),
+        ];
+        // An empty level, a pair showing one quad each, a selected but
+        // back-facing copy, then a direct draw in front of both layers.
+        let dirs = |i: usize, _: [u32; 3]| match i {
+            1 | 2 => 1 << fine::DIR_ORDER[0],
+            3 => 1 << fine::DIR_ORDER[2],
+            _ => fine::ALL_DIRS,
+        };
+        let mut scratch = vec![[99; 5]];
+        for helper in [None, Some(&pool)] {
+            let (mut args, mut selected, mut visible) = (Vec::new(), Vec::new(), Vec::new());
+            let plan = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
+                &mut scratch, helper, |d| selected.push((d.first, d.count)),
+                |d| visible.push((d.first, d.count, d.faces)));
+            assert_eq!(selected, [(1, 3), (4, 1)]);
+            assert_eq!(visible, [(1, 2, 1), (4, 1, 6)]);
+            assert_eq!(plan.layers, [true; 3]);
+            let chunks = 2 * u64::from(QUAD_CHUNK);
+            assert_eq!((plan.draws, plan.faces, plan.whole), (8, chunks + 34, chunks + 44));
+            assert_eq!(args[0], [6, 2, 0, 4 * leaf.quad_first, 1]);
+            assert!(args.iter().map(|r| r[4]).eq([1, 5, 9, 9, 6, 10, 10]));
+            assert!(plan.direct.iter().map(|d| d.first).eq([4, 7, 8]));
+            let multi = |first, count| Step::Multi { first, count };
+            let [a, b, plants] = plan.steps.unwrap();
+            assert_eq!(plants, [multi(0, 1), Step::Direct(0)]);
+            assert_eq!(a, [multi(1, 1), Step::Direct(1), multi(2, 2)]);
+            assert_eq!(b, [multi(4, 1), Step::Direct(2), multi(5, 2)]);
+        }
     }
 
     #[test]
