@@ -99,6 +99,57 @@ fn bytes(m: &Model) -> usize {
     m.levels.iter().map(FineLevel::bytes).sum()
 }
 
+/// Move a tuft twice inside one brick before the next upload. Like the presenter,
+/// give the pass a Model by value, so it cannot keep the cache's Arc<Model> alive.
+#[test]
+fn cover_handoff_keeps_the_drawn_levels_until_the_newest_build_is_put() {
+    let mut cache = BrickCache::default();
+    let mut scene = CoverScene::default();
+    let mut patch = |x| build(&faces(&[(x, 1.0)]), &mut cache).unwrap();
+    let upload = |source: &Model| {
+        let mut drawn = source.clone();
+        drawn.sort_by_direction();
+        assert!(std::ptr::eq(drawn.levels.as_slice(), source.levels.as_slice()),
+            "upload copied the prepared level chain");
+        drawn
+    };
+
+    scene.take(patch(1));
+    let first = scene.whole(5).pop().unwrap();
+    let drawn = upload(&first);
+    let old = Arc::downgrade(&first);
+    drop(first);
+    let middle = patch(3);
+    let skipped = Arc::downgrade(&middle.bricks[0].model);
+    scene.take(middle);
+    assert!(old.upgrade().is_none(), "the slot retained the old cache entry");
+    assert_eq!(scene.owed(), 1);
+
+    let last = patch(6);
+    let newest = Arc::downgrade(&last.bricks[0].model);
+    scene.take(last);
+    assert!(skipped.upgrade().is_none(), "superseded upload retained");
+    assert_eq!(scene.instances(5)[0].model, 5);
+    assert!(drawn.levels[0].origin[0] < 3.0 && bytes(&drawn) > 0);
+    let puts = scene.puts(usize::MAX);
+    assert_eq!(puts.len(), 1);
+    let (slot, model) = &puts[0];
+    assert_eq!(*slot, 0);
+    assert!(Arc::ptr_eq(model, &newest.upgrade().unwrap()));
+    let mut replacement = upload(model);
+    assert!(replacement.levels[0].origin[0] > 3.0);
+
+    // An edit in the pass must never reach the same patch built again from cache.
+    let face = replacement.levels[0].faces.pop().unwrap();
+    let again = patch(6);
+    let cached = &again.bricks[0].model;
+    assert!(Arc::ptr_eq(model, cached));
+    assert_eq!(cached.levels[0].faces.last(), Some(&face));
+    assert_eq!(cached.levels[0].faces.len(), replacement.levels[0].faces.len() + 1);
+    scene.take(again);
+    assert!(scene.puts(usize::MAX).is_empty());
+}
+
 /// One picture's puts at `budget`, written to `pass`: the bytes put. The bytes before its last
 /// put stay under the budget (at least one goes up: a brick bigger than the budget alone).
 fn picture(scene: &mut CoverScene, pass: &mut Pass, base: usize, budget: usize, what: &str) -> usize {
