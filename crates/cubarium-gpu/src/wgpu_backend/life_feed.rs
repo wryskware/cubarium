@@ -796,6 +796,8 @@ pub struct LifeFeed {
     /// Absolute wind amplitude of any slot ever written, including removals and
     /// pending edits. Shared across staged revisions.
     max_wind: draw::MaxWind,
+    /// PLANT-MV: [`LifeFeed::set_previous_tips`].
+    previous_tips: bool,
     /// Sum of the live slots' shape cells: no expansion writes more.
     bound: u64,
     dirty_bricks: Vec<u32>,
@@ -1195,6 +1197,7 @@ impl LifeFeed {
             planes: planes::Planes::new(gpu, dims),
             stale: true,
             draw: None,
+            previous_tips: false,
             emit: emit_index::EmitIndex::new(),
         })
     }

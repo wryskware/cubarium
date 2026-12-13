@@ -33,7 +33,12 @@ fn plantCarried(c: vec4<u32>) -> vec4<u32> {
 // time (`c.z`, seconds since the epoch) over the grow time, a leaving one shrinks from its
 // time; smoothstepped, so a voxel starts and ends its change at rest.
 fn plantScale(c: vec4<u32>) -> f32 {
-    let since = pc.t.x - bitcast<f32>(c.z);
+    return plantScaleAt(c, pc.t.x);
+}
+
+// `plantScale` at clock `now` (PLANT-MV: last picture's scale at its clock).
+fn plantScaleAt(c: vec4<u32>, now: f32) -> f32 {
+    let since = now - bitcast<f32>(c.z);
     var r: f32;
     if (pc.t.y > 0.0) {
         r = clamp(since / pc.t.y, 0.0, 1.0);

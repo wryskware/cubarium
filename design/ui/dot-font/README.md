@@ -12,6 +12,9 @@ their calls.
   scratch by Astra (gpt-6.3-astra), told not to look at any existing font.
 - `hand/pass1.txt`: the first pass as drawn (rounder). `hand/pass1-u.txt`: the same with its U redrawn (it
   read as a V). `hand/pass2.txt`: the second pass ("more sci-fi": squared, flat roofs, broken crossbars).
+- `hand/pass3.txt`: the third pass, kept as it was shown.
+- `pick.html` (written by `make_pick_page.py`): the three passes glyph by glyph, with a pick (A, B or C) and
+  a note for each, a preview of words in the picked mix, and the picks as text to copy. Open it in a browser.
 - `hand/sheet.py`: checks a table (`--check`), prints text as dots (`--print "TEXT"`), draws `hand/sheet.png`.
 - `build_font.py TABLE OUT.ttf --name NAME`: builds the font file. It has Gridlite's lattice, metrics and four
   axes (`wght`, `BACK`, `RECT`, `ELSH`), so it takes Gridlite's place with no other change:

@@ -318,7 +318,7 @@ fn fsr_cut_restores_the_cold_world_at_both_render_scales() {
     for (ratio, sharpness) in [(1.5, 0.), (2., 0.5)] {
         let look = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false,
             temporal: Some(Settings { render_ratio: ratio, ..SETTINGS }),
-            fsr: Some(crate::wgpu_backend::render_core::temporal::FsrSettings { sharpness, meters_per_voxel: 0.125 }),
+            fsr: Some(crate::wgpu_backend::render_core::temporal::FsrSettings { sharpness, meters_per_voxel: 0.125, object_motion: false }),
             ..CoreLook::default() };
         let fresh = rig.shot(&mut core, &view, look);
         let moving = rig.shot(&mut core, &other, look);

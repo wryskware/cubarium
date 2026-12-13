@@ -12,7 +12,7 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--fine on|off|config] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--resolve own|fsr] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
+//!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--resolve own|fsr] [--fsr-motion camera|objects] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] [--stills DIR --stills-count 60] \
 //!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
 //! ```
 //!
@@ -85,6 +85,10 @@ struct Args {
     /// (`light.smooth_resolve`; the config's when not given).
     #[arg(long, value_parser = ["own", "fsr"])]
     resolve: Option<String>,
+    /// PLANT-MV: what FSR's motion vectors hold, the camera's alone or the swaying plants' own
+    /// too (`light.fsr_motion`; the config's when not given).
+    #[arg(long, value_parser = ["camera", "objects"])]
+    fsr_motion: Option<String>,
     /// FAR-LOOKS: output pixels per world voxel below which ground cover uses coarser 1-voxel blocks (0 off).
     #[arg(long)]
     cover_far_px: Option<f32>,
@@ -103,9 +107,21 @@ struct Args {
     film: Option<PathBuf>,
     #[arg(long, default_value_t = 8.0)]
     film_seconds: f64,
+    /// PLANT-MV: keep the first `--stills-count` camera pictures after the warm-up, full size,
+    /// and write them at the end as `DIR/NNN.png`, with `DIR/frames.csv` naming each one's
+    /// count of finished camera frames (a step over 1 is a picture missed between two).
+    #[arg(long)]
+    stills: Option<PathBuf>,
+    #[arg(long, default_value_t = 60)]
+    stills_count: usize,
     /// VRAM-GROW: a CSV of memory over time, one row a second from the start.
     #[arg(long)]
     mem_csv: Option<PathBuf>,
+    /// Logical CPUs kept for the picture side (the app's `WORKER_RESERVE`, 4: two whole cores
+    /// on a 6-core machine, with the sim's pools and the helpers pinned to the rest). 2 keeps
+    /// one core; 0 pins nothing, so every thread may use every CPU. Default: the app's.
+    #[arg(long)]
+    reserve: Option<usize>,
     /// VRAM-GROW: seconds between churn steps (zoom, pitch, pan, shadows, AA, vines, a resize,
     /// a world reload) after the warm-up; 0 = none.
     #[arg(long, default_value_t = 0.0)]
@@ -449,9 +465,13 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let size = (args.width, args.height);
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
-    let reserve = cubarium::sink::gpu::voxel::WORKER_RESERVE;
-    // As `WorldRenderer::start` and `CubariumSession::init` make them.
-    let host = Hosted::new(HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
+    let reserve = args.reserve.unwrap_or(cubarium::sink::gpu::voxel::WORKER_RESERVE);
+    // As `WorldRenderer::start` and `CubariumSession::init` make them. The picture thread and
+    // the helpers that move off it take the same split as the session, as in the app.
+    let host = Hosted::with_placement(
+        HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 },
+        cubarium_session::HostedCpus::current(reserve),
+    )?;
     host.warm_pipelines();
     host.set_core_only(true);
     host.free_set_size(size);
@@ -479,7 +499,10 @@ fn main() -> Result<()> {
     if let Some(r) = &args.resolve {
         host.set_smooth_resolve(r.parse().map_err(anyhow::Error::msg)?);
     }
-    eprintln!("hosted_pace: Smooth resolves through {}", host.smooth_resolve().name());
+    if let Some(m) = &args.fsr_motion {
+        host.set_fsr_motion(m.parse().map_err(anyhow::Error::msg)?);
+    }
+    eprintln!("hosted_pace: Smooth resolves through {} (FSR motion: {})", host.smooth_resolve().name(), host.fsr_motion().name());
     if let Some(px) = args.cover_far_px.or_else(|| std::env::var("CUBARIUM_COVER_FAR_PX").ok().and_then(|v| v.parse().ok())) {
         host.set_cover_far_px(px);
     }
@@ -551,6 +574,7 @@ fn main() -> Result<()> {
     let film_from = run_until - Duration::from_secs_f64(args.film_seconds);
     let mut film: Vec<(f64, (u32, u32, Vec<u8>))> = Vec::new();
     let mut last_frame = None;
+    let mut stills: Vec<(u64, f64, cubarium::sink::gpu::voxel::hosted::HostedFrame)> = Vec::new();
     let mut sample: Option<(Instant, HostedStats, f64)> = None;
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
@@ -622,6 +646,10 @@ fn main() -> Result<()> {
                 if args.film.is_some() && now >= film_from {
                     film.push(((now - film_from).as_secs_f64(), quarter(&f)));
                 }
+                if args.stills.is_some() && now >= measure_from && stills.len() < args.stills_count {
+                    stills.push((host.stats().free_frames, (now - measure_from).as_secs_f64(), f));
+                    continue;
+                }
                 last_frame = Some(f);
             }
         }
@@ -648,7 +676,9 @@ fn main() -> Result<()> {
                 _ => {}
             }
         }
-        std::thread::sleep(Duration::from_millis(8));
+        // PLANT-MV: while keeping stills, look for each picture as it lands.
+        let keeping = args.stills.is_some() && now >= measure_from && stills.len() < args.stills_count;
+        std::thread::sleep(Duration::from_millis(if keeping { 1 } else { 8 }));
     }
     if let Some(mut p) = perf {
         let _ = p.wait();
@@ -667,6 +697,16 @@ fn main() -> Result<()> {
     }
     if let Some(p) = &args.film {
         write_film(p, &film, args.film_seconds)?;
+    }
+    if let Some(dir) = &args.stills {
+        std::fs::create_dir_all(dir)?;
+        let mut csv = String::from("index,free_frames,t_s\n");
+        for (i, (n, t, f)) in stills.iter().enumerate() {
+            cubarium_gpu::target::write_png(&dir.join(format!("{i:03}.png")), f.width, f.height, &f.rgba)?;
+            csv.push_str(&format!("{i},{n},{t:.4}\n"));
+        }
+        std::fs::write(dir.join("frames.csv"), csv)?;
+        ensure!(stills.len() == args.stills_count, "{} stills of {} (--seconds too short?)", stills.len(), args.stills_count);
     }
     if let Some(p) = &args.mem_csv {
         std::fs::write(p, &mem_rows)?;

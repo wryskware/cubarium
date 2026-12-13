@@ -11032,6 +11032,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.smooth_resolve` | "own" | mode (own, fsr) | (-inf, inf) | free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu) |
+| `light.fsr_motion` | "objects" | mode (camera, objects) | (-inf, inf) | free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu) |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |

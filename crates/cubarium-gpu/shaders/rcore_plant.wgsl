@@ -22,6 +22,8 @@
 @group(3) @binding(16) var plantLayer: texture_2d<u32>;
 @group(3) @binding(17) var plantCoreDepth: texture_2d<f32>;
 @group(3) @binding(18) var plantSurface: texture_storage_2d<rgba32uint, write>;
+// PLANT-MV: the velocity target (`fsr_game.rs`; one unwritten texel when the picture has none).
+@group(3) @binding(29) var plantMotionOut: texture_storage_2d<r32uint, write>;
 
 // FAR-512: the plant passes' work counters (`Life::work_counts`), a debug switch: the shade
 // pass adds while `on` is set; the visibility pass only in its counting entry point
@@ -447,6 +449,86 @@ fn plantOneBox(z: f32) -> bool {
     return 1.0 < life.lod.x * f32(S) * foot;
 }
 
+// PLANT-MV: point `w` (as drawn) in last picture's centred picture, UV (y down); `now` where
+// last picture's camera cannot see it.
+fn plantWas(w: vec3<f32>, now: vec2<f32>) -> vec2<f32> {
+    let c = life.prevViewProj * vec4(w, 1.0);
+    if (c.w <= 1e-6) { return now; }
+    return c.xy / c.w * vec2(0.5, -0.5) + 0.5;
+}
+
+// PLANT-MV: unbent world point `p` as last picture's bend drew it.
+fn plantBentPrev(p: vec3<f32>) -> vec3<f32> {
+    return vec3(p.x, p.y - rcBendDrop(life.bendPrev, p), p.z);
+}
+
+// PLANT-MV: where the bit of coarse cell `c` at unbent world point `p` (on this draw's lap, on
+// face `face`) was last picture less where it is: its plant's tip then less now times the
+// cell's weight; a drape cord's own share down the cord (`plantCordShows`'s shift, by the
+// face's weights); and the grow-in's scale about the cell's centre then (`plantScaleAt` at last
+// picture's clock). Exactly zero where the tip and the scale are unchanged.
+fn plantCellBack(c: vec4<u32>, p: vec3<f32>, face: u32) -> vec3<f32> {
+    let slot = plantOf(c);
+    let tipNow = tips[slot];
+    let tipWas = plantPrevTip(slot);
+    let wc = plantWeight(c);
+    var ctr: vec3<f32>;
+    var h: f32;
+    plantBox(c, &ctr, &h);
+    // The cell's centre on p's lap.
+    let ring = life.k.x;
+    ctr.x += round((p.x - ctr.x) / ring) * ring;
+    if (WRAP_Z) { ctr.z += round((p.z - ctr.z) / f32(D)) * f32(D); }
+    let rel = p - ctr;
+    let sNow = max(2.0 * h, 1e-6);
+    let sWas = plantScaleAt(c, life.motion.z);
+    var cordNow = 0.0;
+    var cordWas = 0.0;
+    let v = vec4(((c.w >> 24u) & 63u) << 2u, 0u, 0u, 0u);
+    if (face == 0u && !plantDying(c) && (c.w >> 31u) != 0u && plantCord(c, v)) {
+        let wf = vec2(f32((c.w >> 12u) & 4095u), f32(c.w & 4095u)) / 4095.0 - vec2(wc);
+        let t = clamp(0.5 - rel.y / sNow, 0.0, 1.0);
+        var g = cordAt(wf.x, wf.y, t);
+        if (cordWave()) { g = mix(wf.x, wf.y, t); }
+        cordNow = tipNow * g * sNow;
+        cordWas = tipWas * g * sWas;
+    }
+    let k = sWas / sNow - 1.0;
+    return vec3((tipWas - tipNow) * wc + k * (rel.x - cordNow) + (cordWas - cordNow), k * rel.y, k * rel.z);
+}
+
+// PLANT-MV: the motion of the plant sample at pixel centre `px` (its cell or grown face plus
+// one `cell1`, its texel bits, its view depth `z`): where it was in last picture's centred
+// picture less where it is in this one's, UV (y down, no jitter). The camera's part is FSR's
+// inputs pass's own (the point along the pixel's ray at the depth, as last picture's camera
+// and bend drew it; none while the camera is unchanged); the sway's part moves the point by
+// where its plant was (none while the tips are unchanged).
+fn plantVelocity(px: vec2<f32>, cell1: u32, texel: u32, z: f32) -> vec2<f32> {
+    let o = cam.origin.xyz + px.x * cam.originX.xyz + px.y * cam.originY.xyz;
+    let d = cam.dir.xyz + px.x * cam.dirX.xyz + px.y * cam.dirY.xyz;
+    let drawn = o + d * (z / max(dot(d, cam.fwd.xyz), 1e-6));
+    let now = (px + life.shift.xy) / life.k.zw;
+    var v = vec2(0.0);
+    if (life.motion.w == 0.0) {
+        var w = drawn;
+        w.y += rcBendDrop(life.bend, w) - rcBendDrop(life.bendPrev, w);
+        v = plantWas(w, now) - now;
+    }
+    if (life.motion.y != 0.0) {
+        let p = vec3(drawn.x, drawn.y + rcBendDrop(life.bend, drawn), drawn.z);
+        var back = vec3(0.0);
+        if (plantIsFine(texel)) {
+            back.x = plantFineSwayBack(cell1, texel);
+        } else {
+            back = plantCellBack(cells[cell1 - 1u], p, texel & 7u);
+        }
+        if (any(back != vec3(0.0))) {
+            v += plantWas(plantBentPrev(p + back), now) - plantWas(plantBentPrev(p), now);
+        }
+    }
+    return v;
+}
+
 struct PlantShadeOut {
     @location(0) colour: vec4<f32>,
     @location(1) occluder: vec2<f32>,
@@ -720,6 +802,11 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         let haze = select(1.0, max(emHaze.x, max(emHaze.y, emHaze.z)) / lit, lit > 0.0);
         textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
             pack4x8unorm(vec4(rcSrgb(em * inv), 0.0)) | rcHazeBits(haze)));
+        // PLANT-MV: where this plant pixel was last picture, for FSR (object motion only).
+        if (FEED_LIFE && life.motion.x != 0.0) {
+            let mv = plantVelocity(fragCoord.xy, g.keys[best].x, g.texel[best], g.depths[best]);
+            textureStore(plantMotionOut, px, vec4(pack2x16float(mv), 0u, 0u, 0u));
+        }
     }
     return out;
 }

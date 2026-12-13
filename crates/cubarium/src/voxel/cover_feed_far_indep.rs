@@ -54,7 +54,7 @@ fn meadow_levels(faces: &CoverFaces) -> (Looks, LevelCells) {
     let key = BrickKey::of(0, faces.faces[0].face.site);
     let solid = Solid::of(&list);
     let env = Env { seconds: 0.0, wind: 0.0, today: None };
-    let levels = meadow_cells(&looks.meadow, &list, &env, key, (faces.width, faces.depth, faces.wrap_z), &solid);
+    let levels = meadow_cells(&looks.meadow, &list, None, &env, key, (faces.width, faces.depth, faces.wrap_z), &solid);
     (looks, levels)
 }
 

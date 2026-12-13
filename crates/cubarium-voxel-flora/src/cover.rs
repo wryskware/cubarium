@@ -673,6 +673,26 @@ pub struct RenderCover {
     spares: std::collections::VecDeque<Arc<Cover>>,
     /// The steps between the last pictures, oldest first; the last ends at `picture`.
     steps: std::collections::VecDeque<DrawStep>,
+    /// HOOK-MEASURE: what the publishes so far did (plain counts, cumulative).
+    counts: CoverPublishCounts,
+}
+
+/// HOOK-MEASURE: what [`RenderCover::read`] has done so far, cumulative (a reader takes the
+/// difference across a read). Counting only: nothing reads them to decide anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoverPublishCounts {
+    /// Reads that published a new picture (the live layer moved).
+    pub publishes: u64,
+    /// Publishes built whole ([`Cover`]'s whole picture: not patchable, or the whole switch).
+    pub wholes: u64,
+    /// Patched publishes whose base was a clone of the last picture (no spare was free).
+    pub copies: u64,
+    /// Patched publishes whose base was a spare picture no reader held.
+    pub spares_reused: u64,
+    /// Face records compared by the patches (the rows both pictures hold).
+    pub compared: u64,
+    /// Slots the patches listed as moved (before the union with older steps).
+    pub listed: u64,
 }
 
 impl RenderCover {
@@ -690,12 +710,19 @@ impl RenderCover {
         self.picture.clone()
     }
 
+    /// HOOK-MEASURE: what the publishes so far did ([`CoverPublishCounts`]).
+    pub fn counts(&self) -> CoverPublishCounts {
+        self.counts
+    }
+
     fn next_picture(&mut self, live: &Cover) -> Arc<Cover> {
         let prev = std::mem::take(&mut self.picture);
+        self.counts.publishes += 1;
         if !(self.patchable && live.rt.built && !cover_whole_switch()) {
             self.spares.clear();
             self.steps.clear();
             self.patchable = live.rt.built;
+            self.counts.wholes += 1;
             return Arc::new(Cover::whole_picture(live));
         }
         // A spare no reader holds (the oldest first) is patched to the layer; failing that, a
@@ -723,10 +750,18 @@ impl RenderCover {
             k += 1;
         }
         let (from, mut pic) = match base {
-            Some(b) => b,
-            None => (prev_from.clone(), Cover::picture_copy(self.spares.back().expect("the last picture"))),
+            Some(b) => {
+                self.counts.spares_reused += 1;
+                b
+            }
+            None => {
+                self.counts.copies += 1;
+                (prev_from.clone(), Cover::picture_copy(self.spares.back().expect("the last picture")))
+            }
         };
+        self.counts.compared += pic.faces.len().min(live.faces.len()) as u64;
         let mut slots = pic.patch_picture(live);
+        self.counts.listed += slots.len() as u64;
         // Patching an older spare finds differences from that spare, not
         // from the last published picture. Earlier changes can also have
         // been undone. Check the union against the last picture so a large

@@ -153,3 +153,9 @@ fn lifeColours(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) {
         (*v).r = (*v).r | 128u;
     }
 }
+
+// PLANT-MV: last picture's tip of slot `slot`: the seventh slot plane (`life_draw.rs`; read only
+// while `life.motion.y` says the draw has it).
+fn plantPrevTip(slot: u32) -> f32 {
+    return tips[6u * lifeDraw.slot_cap + slot];
+}
