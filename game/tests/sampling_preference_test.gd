@@ -1,7 +1,12 @@
 extends SceneTree
 ## Run each phase in a fresh process with the same scratch directory.
 ## After -- pass DIR and one of old, four, half, full, override, restored.
-## In that order: each phase reads the file the one before saved. `override` takes the launch
+## In that order: each phase reads the file the one before saved. AA-SETTINGS: Antialiasing
+## offers Off, Smooth and 4 samples, and Render scale is never disabled (it applies under every
+## choice; until 2026-12-13 it was disabled under 4 samples). `upgrade` (alone, its own DIR)
+## writes a file from before the change holding 4 samples beside 67 % and checks it loads as
+## 4 samples at 100 % and is saved so, once; `upgraded` (after it, same DIR) then chooses 67 %
+## and checks that choice is kept on the next load. `override` takes the launch
 ## flags it checks after the phase name: `-- DIR override --antialiasing four_samples
 ## --render-scale 100`. `picture` (a PNG path after it) and `renderer` read the 67 % choice
 ## `full` saved and need a renderer (a GPU), so not `--headless`.
@@ -27,10 +32,10 @@ func run() -> void:
 				quit(1)
 				return
 			choose_scale = 2
-			choose_mode = 1
+			choose_mode = 2
 		"four":
 			expected = ["four_samples", 50]
-			choose_mode = 0
+			choose_mode = 1
 		"half":
 			expected = ["smooth", 50]
 			choose_scale = 0
@@ -41,6 +46,17 @@ func run() -> void:
 			expected = ["four_samples", 100]
 		"restored", "picture", "renderer":
 			expected = ["smooth", 67]
+		"upgrade":
+			var before := ConfigFile.new()
+			before.set_value("view", "antialiasing", "four_samples")
+			before.set_value("view", "render_scale", 67)
+			if before.save(shell.settings_path) != OK:
+				quit(1)
+				return
+			expected = ["four_samples", 100]
+			choose_scale = 1
+		"upgraded":
+			expected = ["four_samples", 67]
 		_:
 			quit(1)
 			return
@@ -51,16 +67,17 @@ func run() -> void:
 	var scale = page.get_node("%RenderScale")
 	var ok: bool = shell.current_antialiasing() == expected[0] and shell.current_render_scale() == expected[1]
 	ok = ok and aa.index == page.ANTIALIASING.find(expected[0]) and scale.index == page.RENDER_SCALES.find(expected[1])
-	ok = ok and scale.disabled == (expected[0] == "four_samples")
-	if scale.disabled:
-		scale.choose(1)
-		ok = ok and scale.focus_mode == Control.FOCUS_NONE and is_equal_approx(scale.modulate.a, 0.4) and shell.current_render_scale() == expected[1]
+	ok = ok and not scale.disabled
+	if args[1] == "upgrade":
+		var stored := ConfigFile.new()
+		ok = ok and stored.load(shell.settings_path) == OK and stored.get_value("view", "render_scale") == 100
+		ok = ok and stored.get_value("view", "antialiasing") == "four_samples"
 	if choose_scale >= 0:
 		scale.choose(choose_scale)
 		ok = ok and shell.current_render_scale() == page.RENDER_SCALES[choose_scale]
 	if choose_mode >= 0:
 		aa.choose(choose_mode)
-		ok = ok and shell.current_antialiasing() == page.ANTIALIASING[choose_mode] and scale.disabled == (choose_mode == 1)
+		ok = ok and shell.current_antialiasing() == page.ANTIALIASING[choose_mode] and not scale.disabled
 	if args[1] == "renderer":
 		var renderer := WorldRenderer.new()
 		var repo := ProjectSettings.globalize_path("res://..").simplify_path()
@@ -73,7 +90,7 @@ func run() -> void:
 			for i in [0, 2, 1]:
 				scale.choose(i)
 				ok = ok and renderer.render_scale() == page.RENDER_SCALES[i]
-			for i in [1, 0]:
+			for i in [2, 0, 1]:
 				aa.choose(i)
 				ok = ok and renderer.antialiasing() == page.ANTIALIASING[i]
 	if args[1] == "picture":

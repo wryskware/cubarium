@@ -1416,18 +1416,31 @@ impl LightConfig {
         self.real_light_config().check()
     }
 
-    /// Apply the viewer's choice without disturbing water, shadows or other look overrides.
+    /// Apply the viewer's choice without disturbing water, shadows or other look overrides:
+    /// the antialiasing `mode` and the render scale `ratio` (output pixels per scene pixel,
+    /// 1..=2), two settings that apply independently (AA-SETTINGS). Under Smooth the temporal
+    /// resolve brings the scene up; under Off and Four samples a bilinear upscale does, and at
+    /// 1 there is none.
     pub fn apply_antialiasing(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
         mode: cubarium_voxel::registry::Antialiasing, ratio: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::{Antialias, CoreLook, Primary};
         match mode {
             cubarium_voxel::registry::Antialiasing::Smooth => {
                 self.apply_temporal_at(look, ratio);
+                look.upscale = 1.0;
             }
             cubarium_voxel::registry::Antialiasing::FourSamples => {
-                let four = cubarium_gpu::wgpu_backend::render_core::CoreLook::four_samples();
+                let four = CoreLook::four_samples();
                 look.primary = four.primary;
                 look.aa = four.aa;
                 look.temporal = None;
+                look.upscale = ratio.clamp(1.0, 2.0);
+            }
+            cubarium_voxel::registry::Antialiasing::Off => {
+                look.primary = Primary::Mesh { samples: 1 };
+                look.aa = Antialias::None;
+                look.temporal = None;
+                look.upscale = ratio.clamp(1.0, 2.0);
             }
         }
     }

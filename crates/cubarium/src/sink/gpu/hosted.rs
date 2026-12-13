@@ -2995,7 +2995,7 @@ impl Shared {
             st.free_drawn = None;
         }
         let gpu = st.sink.gpu.clone();
-        let plant_samples = if fs.look.temporal.is_some() { 1 } else { st.sink.free_plant_supersample() };
+        let plant_samples = if fs.look.one_sample() { 1 } else { st.sink.free_plant_supersample() };
         let plan = st.free_flight.fit.plan(fs.size, plant_samples, Instant::now(), |bytes| gpu.room_for(bytes));
         self.publish_fit(st);
         let Some(plan) = plan else { return Ok(pace::Try::Idle) };
