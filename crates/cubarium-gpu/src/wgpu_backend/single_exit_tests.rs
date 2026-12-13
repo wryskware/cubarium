@@ -111,7 +111,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/sky_bake.rs", 1, "sky bake"),
     ("wgpu_backend/life_feed.rs", 2, "life expand, life colour (paged)"),
     ("wgpu_backend/life_planes.rs", 1, "canopy build (paged), glow build, life colour (paged), life expand, glow terrain"),
-    ("wgpu_backend/life_draw.rs", 2, "life colour; probe_shown_cells (tests only)"),
+    ("wgpu_backend/life_draw.rs", 3, "life colour (the draw, and PLANT-MV's previous tips: the same module); probe_shown_cells (tests only)"),
     ("wgpu_backend/render_core/plant_vis_count.rs", 1, "plant depth write sum"),
     ("wgpu_backend/life_cull.rs", 2, "life cull, life scan; capture reference from git"),
     ("wgpu_backend/world_feed.rs", 1, "feed scatter"),
