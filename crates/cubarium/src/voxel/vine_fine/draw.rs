@@ -286,8 +286,8 @@ struct Pass {
     requested: FxHashSet<Key>,
     reset: bool,
     demoted: bool,
-    /// VINE-GRID: the quads held back, during a whole admission, for the copies still to
-    /// come at their coarsest fine level ([`Presenter::admit_all`]).
+    /// During ordered admission, quads held for later coarse levels and for earlier
+    /// choices still loading ([`Presenter::admit_all`]). Never charged to the draw.
     reserve: u64,
     /// VINE-PREP: which sides of a brick can face this picture's eye.
     sides: Sides,
@@ -1250,7 +1250,7 @@ impl Presenter {
             if let Some(o) = &old {
                 self.unaccount(o, pass);
             }
-            let o = self.admit_copy(source, &v, old.as_ref().and_then(|o| o.last), pass, upload);
+            let (o, _) = self.admit_copy(source, &v, old.as_ref().and_then(|o| o.last), pass, upload);
             pass.reset |= o.reset;
             pass.demoted |= o.demoted > 0;
             self.counts.admitted += 1;
@@ -1332,11 +1332,12 @@ impl Presenter {
         let total: u64 = visible.iter().map(|v| u64::from(v.floor.unwrap_or(0))).sum();
         let hold = total <= pass.qcap;
         let mut after = if hold { total } else { 0 };
+        let mut pending = 0;
         for v in visible {
             if hold {
                 after -= u64::from(v.floor.unwrap_or(0));
-                pass.reserve = after;
             }
+            pass.reserve = after + pending;
             let id = (v.brick, v.lap);
             let before = if let Some(old) = &mut old {
                 old.remove(&id)
@@ -1348,7 +1349,10 @@ impl Presenter {
                 }
                 before
             };
-            let o = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
+            let (o, extra) = self.admit_copy(source, &v, before.as_ref().and_then(|o| o.last), pass, upload);
+            // A held mesh can cost more than its replacement. Leave later copies
+            // their coarse allowance before holding room for upgrades.
+            pending = (pending + extra).min(pass.qcap.saturating_sub(pass.quads + after));
             pass.reset |= o.reset;
             self.counts.admitted += 1;
             self.record(id, before, o, out);
@@ -1390,7 +1394,8 @@ impl Presenter {
 
     /// One copy's admission: its levels against the caps (coarser while they do not fit),
     /// its meshes uploaded within the frame's budget or asked for, the last complete mesh
-    /// drawn meanwhile. The rules of the admission before VINE-PICK, a copy at a time.
+    /// drawn meanwhile. Also return the extra known quads an unfinished choice will
+    /// need over that draw. Only an ordered pass reserves them for later comparisons.
     fn admit_copy(
         &mut self,
         source: &Source,
@@ -1398,11 +1403,11 @@ impl Presenter {
         held_key: Option<Key>,
         pass: &mut Pass,
         upload: &mut impl FnMut(&Faces, usize) -> (bool, usize),
-    ) -> Outcome {
+    ) -> (Outcome, u64) {
         let mut o = Outcome::default();
         if v.a == WORLD && v.b.is_none() {
             o.levels[3] = 1;
-            return o;
+            return (o, 0);
         }
         let key = |l| (v.brick, v.rev, l);
         let sides = v.sides;
@@ -1426,6 +1431,7 @@ impl Presenter {
         let mut a = v.a;
         let mut b = v.b;
         let mut available = None;
+        let mut pending_quads = 0;
         loop {
             let layers = [Some(a), b.map(|p| p.0)].map(|l| l.filter(|&n| n < WORLD).map(key));
             let keys = || layers.iter().flatten().copied();
@@ -1473,6 +1479,7 @@ impl Presenter {
             }
             if !complete {
                 o.waiting = true;
+                pending_quads = q;
                 available = keys().find(|k| self.resident.contains(k)).map(|k| (k, None, self.quads(v, &k)));
                 break;
             }
@@ -1487,7 +1494,7 @@ impl Presenter {
             o.last = layers[usize::from(weight_b >= 0.5)].or(layers[0]).or(layers[1]);
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges: None,
                 layers: layers.map(|k| k.map(|k| self.ready[&k].clone())), weight_b, sides });
-            return o;
+            return (o, 0);
         }
         // A rejected, unfinished or superseded request can fall back to the
         // last complete mesh, even when all candidate levels exceeded a cap.
@@ -1522,7 +1529,8 @@ impl Presenter {
             }
             o.levels[3] += 1;
         }
-        o
+        let extra = pending_quads.saturating_sub(o.quads);
+        (o, extra)
     }
 }
 
