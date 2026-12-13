@@ -92,6 +92,11 @@ fn patch(inst: &FineInstance, m: &Model, gpu: &ModelGpu) -> (Patch, PatchBox) {
 }
 
 impl CopyRef {
+    /// Read the same physical entry as rcFinePlantVert, including after a reorder.
+    pub(super) fn plant_quads(self, rows: &[EntryGpu]) -> bool {
+        rows[self.at as usize].face[1] != 0
+    }
+
     #[cfg(test)]
     fn full(self, entries: &[EntryGpu], candles: &[u32]) -> EntryGpu {
         let mut e = entries[self.at as usize];
@@ -724,6 +729,37 @@ impl CoverData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_runs_follow_the_physical_plant_rows_in_copy_order() {
+        use super::super::{CameraPlan, LevelGpu, camera_draws};
+
+        let leaf = LevelGpu {
+            first: 10, faces: 12, skin: -1, spans: [0, 2, 4, 6, 8, 10, 12], dims: [2; 3],
+            quad_first: 44, quads: 6, quad_spans: [0, 1, 2, 3, 4, 5, 6],
+        };
+        let models = [ModelGpu::new(vec![leaf], (10, 15, 0, 0))];
+        let rows = [1, 1, 0, 0].map(|quad| EntryGpu { face: [10, quad, 0, 0], ..Default::default() });
+        let copies = [1, 3, 2, 0].map(|at| CopyRef { at, ..Default::default() });
+        let order = [4, 2, 1, 0, 3].map(|c| (Cands::pack_plant(0, 0), c));
+        // The fifth copy is past the cap. The changing pair draw raw faces
+        // between two settled copies using the very same model and level.
+        let mut args = Vec::new();
+        for cull in [false, true] {
+            let groups = camera_draws(&order, &models, 4, |i| copies[i].plant_quads(&rows));
+            let mut plan = CameraPlan::new(true, true);
+            args.clear();
+            let dirs = |_: usize, _: [u32; 3]| 1_u8 << crate::fine::DIR_ORDER[1];
+            plan.record(groups, cull.then_some(&dirs), &mut args, |d| assert!(d.plant));
+            let (size, start): (u32, u32) = if cull { (1, 1) } else { (6, 0) };
+            assert_eq!(args, [
+                [6 * size, 1, 0, 4 * (44 + start), 0],
+                [12 * size, 2, 0, 4 * (10 + 2 * start), 1],
+                [6 * size, 1, 0, 4 * (44 + start), 3],
+            ]);
+            assert_eq!((plan.whole, plan.faces), (36, 6 * u64::from(size)));
+        }
+    }
 
     #[test]
     fn plant_slots_survive_reorders_and_fades_and_refresh_their_own_changes() {

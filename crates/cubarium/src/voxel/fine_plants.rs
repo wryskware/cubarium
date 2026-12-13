@@ -610,20 +610,15 @@ fn faces(grid: &Grid, drawn: &[bool], mask: &[u8], thins: bool, level: u32, per_
     Ok(out)
 }
 
-/// **QUAD-MERGE: what a grown plant's face merges by** (`Level::merge_quads`): `None` for one
-/// that may draw other than whole, so that each face of a quad draws exactly as it would alone in
-/// `rcore_fine.wgsl`'s plant layer. A face merges when its voxel stays whole in every state:
-/// every state holds it (bits 28-31 all set), it never thins (layer 0, bits 12-14) and it is not
-/// a face between world voxels that thin apart (bit 26, drawn by the voxel beyond's state). Its
-/// key is the rest of what the vertex stage reads of the word (bits 15-17, 27); its colour tuple
-/// and crease are read per face by the shade, from the face the sample names. The caller keeps
-/// a quad within one world voxel (the world voxel decides whether a voxel lies in solid ground),
-/// and `merge_quads` a side face's quad within one row of one height (each height sways its own
-/// share).
-fn merge_key(w: [u32; 2]) -> Option<u32> {
+/// Faces in every model state can merge. On an aligned single shape, thinning also
+/// acts as a unit per world voxel and layer, including the neighbour across a bit-26
+/// face. The camera uses the raw faces while fills change. Keep both layers and the
+/// neighbour flags in the key. Colour and crease are still read per face.
+fn merge_key(w: [u32; 2], merge_thinning: bool) -> Option<u32> {
     let y = w[1];
-    let whole = y >> 28 & 0xF == u32::from(ALL_STATES) && y >> 12 & 7 == 0 && y >> 26 & 1 == 0;
-    whole.then_some(y & 0xFC03_F000)
+    let stays = y >> 28 == u32::from(ALL_STATES);
+    let fixed = y >> 12 & 7 == 0 && y >> 26 & 1 == 0;
+    (stays && (fixed || merge_thinning)).then_some(y & 0xFC03_F000)
 }
 
 /// **Build a grown plant's model** from its states' sides (FINE-PLANTS-4: a plain model one,
@@ -671,6 +666,9 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         }
     }
     let unit = (f64::from(first.voxel_m) * f64::from(per) / world_voxel_m) as f32;
+    // Only here does every level's block coincide exactly with a fineGrowScale
+    // hash cell. Multiple shapes retain their original, fill-independent quads.
+    let merge_thinning = states == 1 && thins && per.is_power_of_two() && unit == 1.0;
     let anchor = [-0.5f32, 0.0, -0.5];
     let mut out = Vec::with_capacity(levels);
     for k in 0..levels {
@@ -724,8 +722,8 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
         let origin = [0, 1, 2].map(|ax| (anchor[ax] + lo[ax] as f32 * (1u32 << k) as f32 / f32::from(per)) * unit);
         let mut level = Level { size, origin, dims, voxels: drawn.iter().filter(|&&d| d).count(), faces, skin: Vec::new(), quads: Vec::new() };
         level.sort_by_direction();
-        // QUAD-MERGE: the plant layer draws merged quads, each within one world voxel.
-        level.merge_quads(u32::from(per) >> k, g.min, merge_key);
+        // Keep each quad in one world voxel, side faces at one sway height.
+        level.merge_quads(u32::from(per) >> k, g.min, |w| merge_key(w, merge_thinning));
         out.push(level);
     }
     // Every look's rows: each tuple's colour in each state (a state without the voxel takes the
@@ -2005,11 +2003,9 @@ mod tests {
             .collect()
     }
 
-    /// QUAD-MERGE: a single-state model's faces all merge by [`merge_key`], each quad within one
-    /// world voxel (16 finest voxels a side here); a change's leaving and arriving voxels stay
-    /// faces alone, as do a thinning plant's thinned ones.
+    /// A quad stays inside a world voxel. A change's arriving and leaving cells stay separate.
     #[test]
-    fn a_plant_level_merges_within_world_voxels_and_keeps_moving_and_thinned_faces_alone() {
+    fn a_plant_level_merges_within_world_voxels_and_keeps_moving_faces_alone() {
         // Two world voxels of trunk side by side: level 0's top is two 16 x 16 quads.
         let two: Vec<_> = (0..32).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| ([x, y, z], Tag::Trunk)))).collect();
         let b = build(Species::Bloomcrown, 0, false, &[Some(&cells(&two))], 0.125, false).unwrap();
@@ -2031,10 +2027,24 @@ mod tests {
                 assert!((first..first + w * h).all(|i| l.faces[i as usize][1] >> 28 == 0xF), "a quad of faces that stay");
             }
         }
-        // Thinned foliage (layer 1) never merges.
+    }
+
+    #[test]
+    fn one_aligned_foliage_layer_merges_only_on_a_single_shape() {
         let leaf: Vec<_> = (0..16).flat_map(|x| (0..16).map(move |z| ([x, 0, z], Tag::Foliage(0)))).collect();
-        let b = build(Species::Siphonreed, 0, true, &[Some(&cells(&leaf))], 0.125, false).unwrap();
-        assert!(b.model.levels[0].quads.is_empty());
+        let mut sheet = cells(&leaf);
+        let model = |sides: &[Option<&Cells>], size| build(Species::Siphonreed, 0, true, sides, size, false).unwrap();
+        let b = model(&[Some(&sheet)], 0.125);
+        let level = &b.model.levels[0];
+        // Two 16 x 16 surfaces plus four one-row edges. All original faces stay available.
+        assert_eq!(level.faces.len(), 2 * 16 * 16 + 4 * 16);
+        assert_eq!(level.quads.len(), 6);
+        assert_eq!(level.quads.iter().filter(|&&q| cubarium_gpu::fine::quad_parts(q).2 == 16).count(), 2);
+        assert!(model(&[Some(&sheet), Some(&sheet)], 0.125).model.levels[0].quads.is_empty());
+        assert!(model(&[Some(&sheet)], 0.25).model.levels[0].quads.is_empty());
+        sheet.per_world = 12;
+        sheet.voxel_m = 0.125 / 12.0;
+        assert!(model(&[Some(&sheet)], 0.125).model.levels[0].quads.is_empty());
     }
 
     /// QUAD-MERGE: the face records of the plant models in `assets/voxel-models/fine`, before and
@@ -2057,9 +2067,9 @@ mod tests {
                     let b = source.build(&Key::One(req)).unwrap();
                     let l = &b.model.levels[0];
                     let quads = if l.quads.is_empty() { l.faces.len() } else { l.quads.len() };
-                    let alone = l.faces.iter().filter(|&&f| merge_key(f).is_none()).count();
+                    let alone = l.faces.iter().filter(|&&f| merge_key(f, thins).is_none()).count();
                     let mut free = l.clone();
-                    free.merge_quads(1 << 20, [0; 3], merge_key);
+                    free.merge_quads(1 << 20, [0; 3], |w| merge_key(w, thins));
                     let free_quads = if free.quads.is_empty() { free.faces.len() } else { free.quads.len() };
                     (l.faces.len(), quads, alone, free_quads)
                 })
@@ -2082,8 +2092,9 @@ mod tests {
     fn build_cost() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voxel-models/fine");
         let source = Source::new(&dir, 0.125, true);
-        let per = source.per_world();
         for species in [Species::Umbrellafrond, Species::Bloomcrown, Species::Siphonreed, Species::Glowcap] {
+            source.has(species).unwrap();
+            let per = source.per_world();
             let models = source.models(species).unwrap();
             let thins = models.iter().all(|m| m.2 == 0);
             let req = |&(step, variant, state): &(u16, u8, u8)| Key::One(Req { shape: Shape { species, step, variant, state, fruit: None, under: None }, straw: 0, thins });
@@ -2097,7 +2108,8 @@ mod tests {
                 for (k, l) in b.model.levels.iter().enumerate() {
                     let mut c = l.clone();
                     let t = std::time::Instant::now();
-                    c.merge_quads(u32::from(per) >> k, [0; 3], merge_key);
+                    let min = [(l.origin[0] + 0.5) / l.size, l.origin[1] / l.size, (l.origin[2] + 0.5) / l.size].map(|v| v.round() as i32);
+                    c.merge_quads(u32::from(per) >> k, min, |w| merge_key(w, thins));
                     mt += t.elapsed().as_secs_f64() * 1e3;
                 }
                 faces += b.model.levels.iter().map(|l| l.faces.len()).sum::<usize>();

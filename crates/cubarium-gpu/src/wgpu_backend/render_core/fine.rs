@@ -172,6 +172,19 @@ impl PlantMorph {
     pub fn newest(&self) -> MorphState {
         self.states[usize::from(self.count.clamp(1, MORPH_STATES as u8)) - 1]
     }
+
+    /// A single-shape model can merge foliage. A fill change, even one
+    /// interrupted by a return to the original fill, gives each fine voxel
+    /// its own growth clock. Models with multiple shapes merge only fixed faces.
+    fn can_draw_quads(&self, [x, y, z]: [f32; 3]) -> bool {
+        // The placed root, including the lap shift, must lie on the world grid
+        // for the whole quad to sample one terrain cell after a quarter turn.
+        if x.abs().fract() != 0.5 || y.fract() != 0.0 || z.abs().fract() != 0.5 {
+            return false;
+        }
+        let n = usize::from(self.count.clamp(1, MORPH_STATES as u8));
+        !self.thins || self.stride > 1 || self.states[1..n].iter().all(|s| s.fill == self.states[0].fill)
+    }
 }
 
 /// **FINE-PLANTS: how a grown plant's voxels change** (`[plants] grow_s`, `jitter`, `order` and
@@ -466,7 +479,7 @@ struct EntryGpu {
     /// FINE-PLANTS, a grown plant's change ([`grown_words`]); zero for every other entry.
     grown: [[u32; 4]; GROWN_WORDS],
     /// FINE-PLANTS-3: x, its level's first face in the face buffer (a grown plant's sample in
-    /// the plant pass names its face from there).
+    /// the plant pass names its face from there). y selects quad words (1) or faces (0).
     face: [u32; 4],
 }
 
@@ -695,7 +708,7 @@ struct Draw {
     b: bool,
     /// FINE-PLANTS-3: a grown plant's, drawn into the plant pass's layer (never A or B).
     plant: bool,
-    /// For a grown level with quads this offset and its spans count quad words.
+    /// For a draw using quads this offset and its spans count quad words.
     first_face: u32,
     /// Faces submitted per entry. The whole level always has spans[6] faces.
     faces: u32,
@@ -710,12 +723,8 @@ struct Draw {
 }
 
 impl Draw {
-    /// A draw of level `l`'s faces for entries `first..first + count`, every direction;
-    /// QUAD-MERGE: a grown plant's (`plant`) of its quads when it has them.
+    /// A draw of level `l`'s faces for entries `first..first + count`, every direction.
     fn of(l: &LevelGpu, b: bool, plant: bool, first: u32, count: u32) -> Draw {
-        if plant && l.quads > 0 {
-            return Draw { b, plant, first_face: l.quad_first, faces: l.quads, skin: l.skin, first, count, spans: l.quad_spans, dims: l.dims, dirs: fine::ALL_DIRS };
-        }
         Draw { b, plant, first_face: l.first, faces: l.faces, skin: l.skin, first, count, spans: l.spans, dims: l.dims, dirs: fine::ALL_DIRS }
     }
 
@@ -737,20 +746,36 @@ impl Draw {
     }
 }
 
-/// The camera order is already sorted by model, level and layer. Make one draw
-/// per run and feed it straight to the facing test. Even two levels at the
-/// same arena offset (an empty level followed by a filled one) have distinct keys.
-fn camera_draws<'a>(order: &'a [(u64, u32)], models: &'a [ModelGpu], plant_room: u32) -> impl Iterator<Item = Draw> + 'a {
-    let mut first = 0;
-    order.chunk_by(|a, b| a.0 == b.0).filter_map(move |run| {
-        let key = run[0].0;
-        let (m, level, b) = Cands::unpack(key);
-        let plant = Cands::is_plant(key);
-        let len = run.len() as u32;
-        let count = if plant { len.min(plant_room.saturating_sub(first)) } else { len };
-        let draw = Draw::of(&models[m].levels[level as usize], b, plant, first, count);
-        first += len;
-        (draw.faces > 0 && count > 0).then_some(draw)
+/// Keep camera order, splitting each model/level/layer run wherever the entries
+/// switch between quad words and raw faces. Do this even without direction culling.
+fn camera_draws<'a>(order: &'a [(u64, u32)], models: &'a [ModelGpu], plant_room: u32,
+    plant_quads: impl Fn(usize) -> bool + 'a) -> impl Iterator<Item = Draw> + 'a {
+    let room = plant_room as usize;
+    let mut end = 0;
+    std::iter::from_fn(move || {
+        while let Some(&(key, _)) = order.get(end) {
+            let first = end;
+            let (m, level, b) = Cands::unpack(key);
+            let l = &models[m].levels[level as usize];
+            let plant = Cands::is_plant(key);
+            let merged = |i| plant && l.quads > 0 && i < room && plant_quads(i);
+            let quads = merged(first);
+            end += 1;
+            while end < order.len() && order[end].0 == key && merged(end) == quads {
+                end += 1;
+            }
+            let limit = if plant { end.min(room) } else { end };
+            if limit <= first || l.faces == 0 {
+                continue;
+            }
+            let draw = Draw::of(l, b, plant, first as u32, (limit - first) as u32);
+            return Some(if quads {
+                Draw { first_face: l.quad_first, faces: l.quads, spans: l.quad_spans, ..draw }
+            } else {
+                draw
+            });
+        }
+        None
     })
 }
 
@@ -1020,7 +1045,7 @@ impl CameraPlan {
         directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
         scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
         trees: impl FnOnce(&mut Self, &mut Vec<Args>)) -> (Self, [u32; 4]) {
-        let others = camera_draws(&order[plants..], models, 0)
+        let others = camera_draws(&order[plants..], models, 0, |_| false)
             .map(|d| Draw { first: d.first + plants as u32, ..d });
         let dirs = directions.as_ref();
         let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
@@ -2219,7 +2244,7 @@ impl Cands {
                 let debug = if look.debug { i32::from(level) + 1 } else { 0 };
                 let lv = &device.levels[level as usize];
                 let mut entry = entry_of(lm, level, at, axes, sway, -1, local, pal, debug, [0.0, 0.0, span[0], span[1]], words, lv.first);
-                entry.face[1] = u32::from(lv.quads > 0);
+                entry.face[1] = u32::from(lv.quads > 0 && morph.can_draw_quads(at));
                 // Each level edge is at most 512 voxels. The cull reads the
                 // full growth box from the resident row, including during fades.
                 let [x, y, z] = lv.dims;
@@ -4290,7 +4315,9 @@ impl FinePass {
             let dirs = self.dirs_cull.then(|| |i: usize, dims| {
                 entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
             });
-            let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES).inspect(selected);
+            let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES, |i| {
+                plant_refs[i].plant_quads(plant_rows)
+            }).inspect(selected);
             plan.record(groups, dirs.as_ref(), args, visible);
         };
         let (plan, camera_us) = CameraPlan::new(self.indexed && self.indirect, probe)
@@ -5605,6 +5632,26 @@ mod tests {
     }
 
     #[test]
+    fn foliage_quads_require_grid_alignment_and_stable_fills_through_the_chain() {
+        let mut m = PlantMorph { thins: true, ..PlantMorph::standing(0, [32; 4]) };
+        let at = [-2.5, 1.0, 3.5];
+        assert!(m.can_draw_quads(at));
+        for axis in 0..3 {
+            let mut shifted = at;
+            shifted[axis] += 0.25;
+            assert!(!m.can_draw_quads(shifted));
+        }
+        m.count = 3;
+        m.states[1] = MorphState { look: 2, ..m.states[0] };
+        m.states[2] = m.states[0];
+        assert!(m.can_draw_quads(at), "only the colour changes");
+        m.states[1].fill[3] = 0;
+        assert!(!m.can_draw_quads(at), "the middle link can still be shrinking");
+        m.stride = 2;
+        assert!(m.can_draw_quads(at), "a multi-shape model merges only fixed faces");
+    }
+
+    #[test]
     fn camera_runs_keep_layer_boundaries_and_skip_empty_levels_at_the_same_address() {
         let empty = level_of([0; 6], 10, -1);
         let mut leaf = level_of([1; 6], 10, -1);
@@ -5619,7 +5666,7 @@ mod tests {
             (plant, 0), (plant, 1), (plant, 2),
             (Cands::pack((0, 0, false)), 3), (a, 4), (a, 5), (b, 6),
         ];
-        let draws: Vec<_> = camera_draws(&order, &models, 2)
+        let draws: Vec<_> = camera_draws(&order, &models, 2, |_| true)
             .map(|d| (d.plant, d.b, d.first_face, d.faces, d.first, d.count)).collect();
         assert_eq!(draws, [
             (true, false, 32, 2, 0, 2),
@@ -5656,7 +5703,7 @@ mod tests {
             let (mut args, mut selected, mut visible) = (Vec::new(), Vec::new(), Vec::new());
             let (plan, _) = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
                 &mut scratch, helper, |plan, args| {
-                    let trees = camera_draws(&order[..5], &models, PLANT_ENTRIES)
+                    let trees = camera_draws(&order[..5], &models, PLANT_ENTRIES, |_| true)
                         .inspect(|d| selected.push((d.first, d.count)));
                     plan.record(trees, Some(&dirs), args, |d| visible.push((d.first, d.count, d.faces)));
                 });
