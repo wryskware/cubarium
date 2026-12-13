@@ -22,6 +22,7 @@
 //! within half a voxel of its surface) applied to the finest model at that level's voxel, so
 //! thin parts (legs, petals) stay at every level as today's bake keeps them.
 
+use std::sync::Arc;
 
 /// One level's voxels, dense over its box.
 #[derive(Clone, Debug, PartialEq)]
@@ -672,13 +673,50 @@ pub struct ModelSpec {
     pub rigged: bool,
 }
 
+/// A model's geometry can be owned by the builder's cache, the presenter
+/// and the render core at the same time. Share the complete chain, including face and skin data.
+/// Builders edit the levels in place until a reader shares them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Levels(Arc<Vec<Level>>);
+
+impl From<Vec<Level>> for Levels {
+    fn from(levels: Vec<Level>) -> Self { Self(Arc::new(levels)) }
+}
+
+impl std::ops::Deref for Levels {
+    type Target = Vec<Level>;
+    fn deref(&self) -> &Vec<Level> { &self.0 }
+}
+
+impl std::ops::DerefMut for Levels {
+    fn deref_mut(&mut self) -> &mut Vec<Level> { Arc::make_mut(&mut self.0) }
+}
+
+impl<'a> IntoIterator for &'a Levels {
+    type Item = &'a Level;
+    type IntoIter = std::slice::Iter<'a, Level>;
+    fn into_iter(self) -> Self::IntoIter { self.iter() }
+}
+
+impl<'a> IntoIterator for &'a mut Levels {
+    type Item = &'a mut Level;
+    type IntoIter = std::slice::IterMut<'a, Level>;
+    fn into_iter(self) -> Self::IntoIter { self.iter_mut() }
+}
+
+impl IntoIterator for Levels {
+    type Item = Level;
+    type IntoIter = std::vec::IntoIter<Level>;
+    fn into_iter(self) -> Self::IntoIter { Arc::unwrap_or_clone(self.0).into_iter() }
+}
+
 /// A model's level chain and palette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub name: String,
     pub finest: f32,
     pub rigged: bool,
-    pub levels: Vec<Level>,
+    pub levels: Levels,
     pub palette: Vec<Colour>,
     /// A sphere round every level's voxels, model frame (culling).
     pub centre: [f32; 3],
@@ -737,7 +775,7 @@ impl Model {
         }
         let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
         let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-        let model = Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels, palette, centre, radius, top };
+        let model = Model { name: spec.name.clone(), finest: spec.finest, rigged: spec.rigged, levels: levels.into(), palette, centre, radius, top };
         Ok((model, coarse.unwrap_or(finest)))
     }
 
@@ -748,7 +786,11 @@ impl Model {
 
     /// FINE-DIRS: every level's faces in [`DIR_ORDER`] ([`Level::sort_by_direction`]).
     pub fn sort_by_direction(&mut self) {
-        self.levels.iter_mut().for_each(Level::sort_by_direction);
+        // A prepared model is normally already in order. Avoid asking for
+        // mutable access until we actually need to change a level.
+        if let Some(first) = self.levels.iter().position(|l| !by_direction(&l.faces)) {
+            self.levels[first..].iter_mut().for_each(Level::sort_by_direction);
+        }
     }
 }
 
@@ -1290,6 +1332,29 @@ mod tests {
         }
         assert_eq!(pack_voxel([MAX_DIM - 1; 3], 5) & !VOXEL_MASK, 5 << FACE_SHIFT);
         assert_eq!(word_voxel(pack_voxel([511, 300, 7], 4)), [511, 300, 7]);
+    }
+
+    #[test]
+    fn a_sorted_model_shares_its_geometry_and_an_edit_detaches_it() {
+        let spec = ModelSpec { name: "patch".into(), finest: 0.25, anchor: [0.; 3], levels: 2, fill: Fill::Cover(0.5), rigged: false };
+        let source = Model::build(&spec, Grid::from_cells(cube(4, [0; 3])), vec![Colour::default(); 2]).unwrap();
+        let mut scene = source.clone();
+        scene.sort_by_direction();
+        assert!(Arc::ptr_eq(&scene.levels.0, &source.levels.0));
+        let face = source.levels[0].faces[0];
+        scene.levels[0].faces[0][1] ^= 1;
+        assert_ne!(scene.levels[0].faces[0], face);
+        assert_eq!(source.levels[0].faces[0], face);
+
+        // An unsorted source may also be shared. Uploading it orders only
+        // the copy being installed, leaving both source and other readers alone.
+        let mut raw = source.clone();
+        raw.levels[0].faces.reverse();
+        let mut sorted = raw.clone();
+        sorted.sort_by_direction();
+        assert!(by_direction(&sorted.levels[0].faces));
+        assert!(!by_direction(&raw.levels[0].faces));
+        assert_eq!(source.levels[0].faces[0], face);
     }
 
     #[test]

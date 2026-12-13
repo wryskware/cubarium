@@ -363,3 +363,64 @@ fn grown_plants_keep_the_right_picks_when_three_draws_change_owners() {
     }
     audit.finish();
 }
+
+/// Three figures change level together. Each camera layer has a skinned
+/// direct draw between two batchable draws, after the tree's plant records.
+/// The two patches straddle the seam, so their sides face opposite ways.
+#[test]
+fn fine_camera_batches_keep_both_fading_layers_beside_plants_and_cover() {
+    use crate::fine::LodLook;
+    use crate::fine_skin::{MeshVoxel, model_from_voxels_in};
+
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[stand(wood([35, 4, 10]), 0.0)]);
+    let points = [[0, 0, 0], [2, 0, 0], [2, 0, 2], [2, 2, 2]];
+    let voxels = points.map(|p| MeshVoxel { p, srgb: [230, 150, 40], inf: [(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)] });
+    let skin = model_from_voxels_in("middle", &voxels, 0.5, 2, None).unwrap();
+    assert!(skin.levels.iter().all(|l| !l.skin.is_empty()));
+    let shape = |base, finest, grid| Model::build(
+        &ModelSpec { name: "steps".into(), finest, anchor: [0.0; 3], levels: 2, fill: Fill::Ball, rigged: false },
+        grid, vec![Colour { base, emit: None }],
+    ).unwrap();
+    let steps = Grid::from_cells(points.map(|p| (p, 0, 0)));
+    let moss = Grid::from_cells((0..36).map(|i| ([i % 6, 0, i / 6], 0, 0)));
+    let models = vec![tree(), shape([0.8, 0.1, 0.2], 0.5, steps.clone()), skin,
+        shape([0.1, 0.3, 0.9], 0.5, steps), shape([0.3, 0.8, 0.1], 0.25, moss)];
+    let free = |model, x| FineInstance { key: model as u64, model,
+        place: FinePlace::Free { pos: [x, 4.0, 10.0], heading: std::f32::consts::FRAC_PI_2 } };
+    let patch = |key, x| FineInstance { key, model: 4, place: FinePlace::Meadow { pos: [x, 4.0, 7.0], layered: true, still: true } };
+    let list = vec![grown(0, [35.0, 4.0, 10.0], 0), free(1, 37.0), free(2, 0.0), free(3, 3.0), patch(4, 37.0), patch(5, 3.0)];
+    let view = perspective([0.0, 5.0, 10.5], 0.0, 36.0, 9.0);
+    let lod = LodLook { target_px: 0.01, hysteresis: 0.0, fade_s: 1.0 };
+    let scene = FineScene { models, instances: list.clone(), look: lod, ..Default::default() };
+    audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+    audit.core.set_fine_shadows(false);
+    let pass = audit.core.fine.as_mut().unwrap();
+    assert!(pass.indirect, "the adapter supports indirect first instances");
+    pass.dirs_cull = true;
+    pass.cover_walk = true;
+    let fine = audit.frame(&view);
+    audit.core.set_fine_instances(list, LodLook { target_px: 1000.0, ..lod }, None);
+    audit.frame(&view);
+    audit.core.set_fine_clock(0.375);
+    let mixed = audit.frame(&view);
+    let stats = audit.core.fine_stats().unwrap();
+    assert_eq!((stats.plants_drawn, stats.fading), (1, 3), "{stats:?}");
+    assert!(mixed.picked(0) && stats.records > 0 && stats.faces < stats.faces_whole, "{stats:?}");
+    assert_eq!(audit.core.fine_cpu().unwrap().cover_walked, 2);
+
+    // Same instant, each face submitted directly, patches expanded from the list.
+    let pass = audit.core.fine.as_mut().unwrap();
+    pass.indirect = false;
+    pass.dirs_cull = false;
+    pass.cover_walk = false;
+    let direct = audit.frame(&view);
+    let reference = audit.core.fine_stats().unwrap();
+    assert_eq!(reference.records, 0);
+    assert_eq!(reference.faces, stats.faces_whole);
+    audit.compare("tree, fading figures and moss", &direct, &mixed);
+    audit.core.set_fine_clock(2.0);
+    let coarse = audit.frame(&view);
+    assert!(fine.image.rgba != direct.image.rgba && coarse.image.rgba != direct.image.rgba, "both levels must contribute");
+    audit.finish();
+}

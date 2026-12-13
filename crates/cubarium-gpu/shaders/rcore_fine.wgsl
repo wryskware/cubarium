@@ -387,8 +387,11 @@ fn fineCornerOf(e: FineEntry, w: vec2<u32>, faceIndex: u32, vertexIndex: u32, ex
         shift.x = fineTips[u32(e.sway.x)] * share;
     }
     let bone = i32((w.y >> 12u) & 63u);
-    let skinned = pc.k.z >= 0 && e.k.x >= 0;
-    let row = select(-1, 3 * (e.k.x + bone), e.k.x >= 0 && !skinned);
+    // Grown plants use a quarter turn and a wind tip, never bones. The
+    // plant entry point passes a constant, so it can shed both pose paths.
+    let rigged = !grown && e.k.x >= 0;
+    let skinned = rigged && pc.k.z >= 0;
+    let row = select(-1, 3 * (e.k.x + bone), rigged && !skinned);
     var n = FV_N[face];
     let base = e.origin.xyz;
     var ab = FV_CORNER[vertexIndex % 6u];

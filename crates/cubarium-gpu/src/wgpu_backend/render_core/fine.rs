@@ -239,8 +239,14 @@ pub struct FineCpu {
     pub live_finish_ms: f64,
     /// FINE-PREP: the prepare's stages, µs: setup (books, order, tiles), the instance walk,
     /// keep-nearest and sort, draws and entries, the sun's casts, uploads and bind group,
-    /// the plants without fine replacements, the indirect plan.
+    /// the plants without fine replacements, final indirect upload and sun plan.
     pub stage_us: [u32; 8],
+    /// Parts of the instance walk in µs. Helper projections, ordered
+    /// resolution before the cover run, then the cover run itself.
+    pub walk_us: [u32; 3],
+    /// Parts of draws and entries in µs. Resident patch refresh, plant
+    /// rows, other copy references, then facing tests and camera commands.
+    pub draws_us: [u32; 4],
     /// FINE-PREP: the frame was the last one again (nothing it is made from changed).
     pub reused: bool,
     /// FINE-MOVE: cover bricks' rows made again this frame (their place or model changed),
@@ -793,15 +799,24 @@ fn split_by_dirs(draws: Vec<Draw>, entries: &[EntryGpu], toward: Toward) -> Vec<
     split_with(draws, |i, dims| entry_dirs(&entries[i], dims, toward))
 }
 
-fn split_with(draws: impl IntoIterator<Item = Draw>, mut directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
+fn split_with(draws: impl IntoIterator<Item = Draw>, directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
     let draws = draws.into_iter();
     let (min, max) = draws.size_hint();
     let mut out = Vec::with_capacity(max.unwrap_or(min));
+    split_into(draws, directions, |d| out.push(d));
+    out
+}
+
+fn split_into(
+    draws: impl IntoIterator<Item = Draw>,
+    mut directions: impl FnMut(usize, [u32; 3]) -> u8,
+    mut visit: impl FnMut(Draw),
+) {
     for d in draws {
         let mut emit = |first, end, dirs| {
             let faces = d.drawn(dirs);
             if faces > 0 {
-                out.push(Draw { first, count: end - first, dirs, faces, ..d });
+                visit(Draw { first, count: end - first, dirs, faces, ..d });
             }
         };
         let end = d.first + d.count;
@@ -818,7 +833,6 @@ fn split_with(draws: impl IntoIterator<Item = Draw>, mut directions: impl FnMut(
         }
         emit(first, end, dirs);
     }
-    out
 }
 
 /// One draw recorded directly (its immediates set): each run of its faces, of which `part`
@@ -862,26 +876,77 @@ type Args = [u32; 5];
 /// [`QUAD_CHUNK`] faces as a direct draw is.
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
-        if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.spans[6]) > (i32::MAX / 4) as u64 {
-            steps.push(Step::Direct(i as u32));
-            continue;
+        plan_draw(d, i as u32, args, steps);
+    }
+}
+
+/// Returns true if the indirect records now carry the whole draw.
+fn plan_draw(d: &Draw, i: u32, args: &mut Vec<Args>, steps: &mut Vec<Step>) -> bool {
+    if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.spans[6]) > (i32::MAX / 4) as u64 {
+        steps.push(Step::Direct(i));
+        return false;
+    }
+    let start = args.len() as u32;
+    // FINE-DIRS: a record a chunk of each run of the directions it shows.
+    for run in d.runs() {
+        let mut at = run.start;
+        while at < run.end {
+            let n = (run.end - at).min(QUAD_CHUNK);
+            args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
+            at += n;
         }
-        let start = args.len() as u32;
-        // FINE-DIRS: a record a chunk of each run of the directions it shows.
-        for run in d.runs() {
-            let mut at = run.start;
-            while at < run.end {
-                let n = (run.end - at).min(QUAD_CHUNK);
-                args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
-                at += n;
+    }
+    let added = args.len() as u32 - start;
+    match steps.last_mut() {
+        _ if added == 0 => {}
+        Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
+        _ => steps.push(Step::Multi { first: start, count: added }),
+    }
+    true
+}
+
+/// Direction runs arrive in camera order. Keep the draw itself only when a
+/// direct call will need it. The plant prefix and layer A can share a stream.
+/// Layer B is interleaved with A, so collect its records separately to avoid
+/// breaking up either layer's multi-draw.
+struct CameraPlan {
+    layers: [bool; 3],
+    direct: Vec<Draw>,
+    steps: Option<[Vec<Step>; 3]>,
+    b_args: Vec<Args>,
+    keep_all: bool,
+}
+
+impl CameraPlan {
+    fn new(indirect: bool, keep_all: bool) -> Self {
+        Self {
+            layers: [false; 3], direct: Vec::new(), steps: indirect.then(Default::default),
+            b_args: Vec::new(), keep_all,
+        }
+    }
+
+    fn push(&mut self, d: Draw, args: &mut Vec<Args>) {
+        let layer = if d.plant { 2 } else { usize::from(d.b) };
+        self.layers[layer] = true;
+        if let Some(steps) = &mut self.steps {
+            let dest = if layer == 1 { &mut self.b_args } else { args };
+            if plan_draw(&d, self.direct.len() as u32, dest, &mut steps[layer]) && !self.keep_all {
+                return;
             }
         }
-        let added = args.len() as u32 - start;
-        match steps.last_mut() {
-            _ if added == 0 => {}
-            Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
-            _ => steps.push(Step::Multi { first: start, count: added }),
+        self.direct.push(d);
+    }
+
+    fn finish(mut self, args: &mut Vec<Args>) -> Self {
+        if !self.b_args.is_empty() {
+            for step in &mut self.steps.as_mut().expect("indirect layer B")[1] {
+                if let Step::Multi { first, .. } = step {
+                    *first += args.len() as u32;
+                }
+            }
+            args.append(&mut self.b_args);
         }
+        self
     }
 }
 
@@ -1046,8 +1111,7 @@ pub(super) struct FineFrame {
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
-    // Keep the original allocation. Converting to an Arc slice would copy
-    // every draw even on moving frames that are never shared.
+    // Direct draws only, except when replaying all faces for a probe.
     draws: Arc<Vec<Draw>>,
     /// The quads' index buffer, when drawn indexed.
     quads: Option<wgpu::Buffer>,
@@ -1061,7 +1125,8 @@ pub(super) struct FineFrame {
     figs: Arc<Vec<[u32; 12]>>,
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Arc<[bool]>,
-    has_b: bool,
+    /// Camera draws present on A, B and the plant layer. LIVE has its own batches.
+    layers: [bool; 3],
     /// LAYER-B-RECT: the spheres (world centre on its lap, radius, voxels) of the instances
     /// drawn into layer B: the lap cull's own ([`CULL_MARGIN`] past the model's sphere).
     b_spheres: Arc<[([f32; 3], f32)]>,
@@ -1169,7 +1234,7 @@ impl FineFrame {
             indirect: self.indirect.clone(),
             figs: self.figs.clone(),
             hidden: self.hidden.clone(),
-            has_b: self.has_b,
+            layers: self.layers,
             b_spheres: self.b_spheres.clone(),
             a_spheres: self.a_spheres.clone(),
             a_sphere_ends: self.a_sphere_ends.clone(),
@@ -1198,11 +1263,11 @@ impl FineFrame {
 
     /// Whether anything draws.
     pub(super) fn draws_any(&self) -> bool {
-        !self.draws.is_empty() || self.live.as_ref().is_some_and(|l| l.any)
+        self.layers.contains(&true) || self.live.as_ref().is_some_and(|l| l.any)
     }
     /// Whether any instance draws into layer B (a change of level fading).
     pub(super) fn has_b(&self) -> bool {
-        self.has_b
+        self.layers[1] || self.live.as_ref().is_some_and(|l| l.has_b)
     }
     /// Conservative bounds for the instances drawn into the requested animal layer.
     pub(super) fn spheres(&self, b: bool) -> &[([f32; 3], f32)] {
@@ -1248,7 +1313,7 @@ impl FineFrame {
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
     /// depth, over the core's camera group `cam`).
     pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup) {
-        if !self.draws.iter().any(|d| d.plant) {
+        if !self.layers[2] {
             return;
         }
         pass.set_pipeline(&self.plant_pipeline);
@@ -1310,7 +1375,7 @@ impl FineFrame {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
         }
-        if !self.draws.iter().any(|d| d.b == b && !d.plant) {
+        if !self.layers[usize::from(b)] {
             return;
         }
         pass.set_pipeline(&self.pipeline);
@@ -1494,6 +1559,7 @@ pub(super) struct FinePass {
     /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks), and whether
     /// the device takes a first instance from them (else every draw is direct).
     args: wgpu::Buffer,
+    arg_buf: Vec<Args>,
     pub(super) indirect: bool,
     models: Vec<ModelGpu>,
     /// COVER-WIRE: the arena's slots, taken and free (PIC-FINE: a model put in place of one it
@@ -1561,9 +1627,12 @@ pub(super) struct FinePass {
     meadow_grid: MeadowGrid,
     /// FINE-MOVE: what changed since the grid was brought up to date.
     grid_dirty: GridDirty,
-    /// FINE-MOVE: the cover walk's runs' lists, kept for their room, and the presenter's
-    /// helpers the runs go to (`None`: the calling thread walks them all).
+    /// FINE-MOVE: the cover walk's runs' lists, kept for their room.
     cover_chunks: Vec<cover::CoverChunk>,
+    /// The camera work before the meadow, in draw order. Only the serial
+    /// walk changes a plant's history or emits a candidate.
+    plant_projections: Vec<Option<PlantProjection>>,
+    /// The presenter's helpers for both walks. None runs on the calling thread.
     helpers: Option<Arc<rayon::ThreadPool>>,
     /// FINE-MOVE: whether settled cover bricks take the cover walk (on; off walks each one
     /// by the general walk, a test's A/B).
@@ -2289,6 +2358,13 @@ fn cover_start(order: &[usize], first: usize, room: usize) -> usize {
     }
 }
 
+/// Only the first `room` positions are sure to fit. A repeated key may
+/// take its held lap from an earlier instance in this very walk.
+fn plant_batch_len(start: usize, room: usize, history: &Histories) -> usize {
+    let n = start.min(room);
+    if n >= 8 * cover::CHUNK && history.by_key.len() == history.order.len() { n } else { 0 }
+}
+
 fn model_centre(pos: [f32; 3], axes: [[f32; 3]; 3], m: &Model) -> [f32; 3] {
     [0, 1, 2].map(|k| pos[k] + axes[0][k] * m.centre[0] + axes[1][k] * m.centre[1] + axes[2][k] * m.centre[2])
 }
@@ -2318,6 +2394,16 @@ struct PlantCamera<'a> {
     now: f64,
 }
 
+#[derive(Clone, Copy)]
+struct PlantProjection {
+    chosen: (i32, i32),
+    lap: Option<u16>,
+    at: [f32; 3],
+    px: f32,
+    ideal: f32,
+    ndc: [f32; 2],
+}
+
 struct PlantView {
     lap: Option<u16>,
     at: [f32; 3],
@@ -2327,19 +2413,38 @@ struct PlantView {
 }
 
 impl PlantCamera<'_> {
-    fn project(&self, inst: &FineInstance, model: &Model, pos: [f32; 3], centre: [f32; 3], history: &mut InstanceHistory) -> PlantView {
+    fn measure_grown(&self, inst: &FineInstance, models: &[Model], history: &InstanceHistory) -> Option<PlantProjection> {
+        let FinePlace::Grown { root, quarter, plant, exponent, top, .. } = inst.place else { return None };
+        let model = models.get(inst.model)?;
+        if model.levels.is_empty() { return None; }
+        let (pos, axes, _) = plant_frame(root, quarter, plant, exponent, top);
+        Some(self.measure(model, pos, model_centre(pos, axes, model), history.plant_lap))
+    }
+
+    fn measure(&self, model: &Model, pos: [f32; 3], centre: [f32; 3], held: Option<(i32, i32)>) -> PlantProjection {
         let [x0, z0] = base_shift(pos, self.period, self.wrap_z);
         let base = [pos[0] + x0, pos[1], pos[2] + z0];
-        let lap = plant_lap(base, self.eye, self.period, self.wrap_z, history.plant_lap, self.hold);
-        history.plant_lap = Some(lap);
-        let dx = x0 + lap.0 as f32 * self.period.0;
-        let dz = z0 + lap.1 as f32 * self.period.1;
+        let chosen = plant_lap(base, self.eye, self.period, self.wrap_z, held, self.hold);
+        let dx = x0 + chosen.0 as f32 * self.period.0;
+        let dz = z0 + chosen.1 as f32 * self.period.1;
         let at = [pos[0] + dx, pos[1], pos[2] + dz];
         // Project the anchor once for both the level and the pick. A hidden
         // copy still advances its level clock and keeps its lap.
         let clip = transform(&self.view.view_proj, at, 1.0);
         let px = px_from_clip(self.view, self.size, at, self.side, clip);
         let ideal = ideal_level(px, model.finest, self.look.target_px);
+        let ndc = if clip[3] > 1e-6 { [clip[0] / clip[3], clip[1] / clip[3]] } else { [f32::NAN; 2] };
+        let lap = self.laps.iter().position(|&l| l == chosen).filter(|_| {
+            let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
+            let r = model.radius + CULL_MARGIN;
+            super::super::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r])
+        }).map(|i| i as u16);
+        PlantProjection { chosen, lap, at, px, ideal, ndc }
+    }
+
+    fn advance(&self, inst: &FineInstance, model: &Model, history: &mut InstanceHistory, projection: PlantProjection) -> PlantView {
+        let PlantProjection { chosen, lap, at, px, ideal, ndc } = projection;
+        history.plant_lap = Some(chosen);
         let levels = model.levels.len().min(255) as u8;
         let (a, b) = match self.level {
             Some(l) => (l, None),
@@ -2350,15 +2455,14 @@ impl PlantCamera<'_> {
         let first = a.min(last);
         let second = b.map(|(l, w)| (l.min(last), w));
         let pick = FinePick {
-            key: inst.key, model: inst.model, level: second.map_or(first, |(l, _)| l), ideal, px,
-            ndc: if clip[3] > 1e-6 { [clip[0] / clip[3], clip[1] / clip[3]] } else { [f32::NAN; 2] },
+            key: inst.key, model: inst.model, level: second.map_or(first, |(l, _)| l), ideal, px, ndc,
         };
-        let lap = self.laps.iter().position(|&l| l == lap).filter(|_| {
-            let (x, y, z) = (centre[0] + dx, centre[1], centre[2] + dz);
-            let r = model.radius + CULL_MARGIN;
-            super::super::mesh_core::in_view_of(self.view, [x - r, y - r, z - r], [x + r, y + r, z + r])
-        }).map(|i| i as u16);
         PlantView { lap, at, pick, first, second }
+    }
+
+    fn project(&self, inst: &FineInstance, model: &Model, pos: [f32; 3], centre: [f32; 3], history: &mut InstanceHistory) -> PlantView {
+        let projection = self.measure(model, pos, centre, history.plant_lap);
+        self.advance(inst, model, history, projection)
     }
 }
 
@@ -2707,7 +2811,7 @@ impl FinePass {
             cover_data: resident::CoverData::new(gpu),
             quads,
             indexed: true,
-            args,
+            args, arg_buf: Vec::new(),
             indirect,
             models,
             slots,
@@ -2744,6 +2848,7 @@ impl FinePass {
             meadow_grid: MeadowGrid { first, ..MeadowGrid::default() },
             grid_dirty: GridDirty { all: true, ..GridDirty::default() },
             cover_chunks: Vec::new(),
+            plant_projections: Vec::new(),
             helpers: None,
             cover_walk: true,
             tiles: true,
@@ -3178,6 +3283,7 @@ impl FinePass {
             let t = std::time::Instant::now();
             cpu.stage_us[i] += (t - stage_at).as_micros() as u32;
             stage_at = t;
+            t
         };
         let (frame, _, _) = renderer.life_inputs();
         let (w, h, d) = (p.width, p.height, p.depth);
@@ -3277,7 +3383,7 @@ impl FinePass {
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
         let tile_seen = grid.seen(view, &lap_shifts);
-        stage(&mut cpu, 0);
+        let walk_at = stage(&mut cpu, 0);
         let side = view_side(view);
         // FINE-MOVE: the settled cover bricks walked first, in runs on the helpers: each one's
         // laps in view, levels and candidates, into its run's lists; the walk below takes them
@@ -3287,6 +3393,15 @@ impl FinePass {
         // Skip the no-op cover records for every instance before the meadow.
         let start = cover_start(&order, grid.first, room);
         let cover_order = &order[start..];
+        let plant_camera = PlantCamera {
+            view, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
+            hold: copy_hold, look, level: self.scene.level, now,
+        };
+        let projections = &mut self.plant_projections;
+        projections.clear();
+        let batch = if self.has_plants && self.helpers.as_ref().is_some_and(|p| p.current_num_threads() > 1) {
+            plant_batch_len(start, room, &self.history)
+        } else { 0 };
         chunks.resize_with(cover_order.len().div_ceil(cover::CHUNK), Default::default);
         {
             let walk = cover::CoverWalk {
@@ -3310,17 +3425,24 @@ impl FinePass {
                 cover_far_px: self.cover_far_px,
             };
             match &self.helpers {
-                Some(pool) if chunks.len() > 1 => pool.install(|| {
+                Some(pool) if chunks.len() > 1 || batch > 0 => pool.install(|| {
                     use rayon::prelude::*;
-                    cover_order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                    let mut cover = || cover_order.par_chunks(cover::CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| walk.run(o, c));
+                    if batch == 0 {
+                        cover();
+                    } else {
+                        // Share the cover walk's dispatch. Indexed collection
+                        // keeps every projection at its draw-order position.
+                        rayon::join(cover, || {
+                            order[..batch].par_iter().with_min_len(cover::CHUNK).map(|&i| {
+                                plant_camera.measure_grown(&walk.instances[i], walk.models, walk.history.at(i))
+                            }).collect_into_vec(projections);
+                        });
+                    }
                 }),
                 _ => cover_order.chunks(cover::CHUNK).zip(chunks.iter_mut()).for_each(|(o, c)| walk.run(o, c)),
             }
         }
-        let plant_camera = PlantCamera {
-            view, size: lod_size, side, eye, period: (wf, d as f32), wrap_z: p.wrap_z, laps: &laps,
-            hold: copy_hold, look, level: self.scene.level, now,
-        };
         // Does a caster outside the picture reach it on any lap? The raster
         // map does its own cull against the shadow window later.
         let shadow_visible = |pos: [f32; 3], centre: [f32; 3], r: f32| {
@@ -3335,8 +3457,11 @@ impl FinePass {
                 crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
             })
         };
+        let projected_at = std::time::Instant::now();
+        let mut cover_at = None;
         let mut cursor = (0usize, 0usize);
         for (at, &index) in order.iter().enumerate() {
+            if at == start { cover_at = Some(std::time::Instant::now()); }
             // The instance cap includes grown plants, even though they use no figure row.
             let full = self.picks.len() >= room;
             let out = if let Some(offset) = at.checked_sub(start) {
@@ -3409,7 +3534,10 @@ impl FinePass {
                 history.swap = Some(ModelSwap::new(inst.model));
                 let (pos, axes, sway) = plant_frame(root, quarter, plant, exponent, top);
                 let centre = model_centre(pos, axes, current);
-                let PlantView { lap, at, pick, first, second } = plant_camera.project(inst, current, pos, centre, history);
+                let PlantView { lap, at, pick, first, second } = match projections.get(at) {
+                    Some(Some(projection)) => plant_camera.advance(inst, current, history, *projection),
+                    _ => plant_camera.project(inst, current, pos, centre, history),
+                };
                 let alpha = morph.handover.clamp(0.0, 1.0);
                 let weight_b = second.map_or(0.0, |(_, w)| w);
                 let mut local = 0;
@@ -3878,16 +4006,19 @@ impl FinePass {
         stats.instances = self.picks.len() as u32;
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
-        stage(&mut cpu, 1);
+        let walked_at = stage(&mut cpu, 1);
+        let cover_at = cover_at.unwrap_or(walked_at);
+        cpu.walk_us = [projected_at - walk_at, cover_at - projected_at, walked_at - cover_at]
+            .map(|d| d.as_micros() as u32);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
         // entries are not expanded until we know which copies survive.
         let mut order = std::mem::take(&mut self.order_buf);
         stats.candidates = keyed.key.len() as u32;
         let mut plant_buf = Vec::new();
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
-        stage(&mut cpu, 2);
+        let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
-        {
+        let (patches_at, plants_at) = {
             // Admission and draw order stay logical. A plant sample names the
             // physical row, always inside the same 14-bit prefix.
             let look = CoverLook {
@@ -3907,11 +4038,15 @@ impl FinePass {
             }
             self.cover_data.begin(&look);
             let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+            let patches_at = std::time::Instant::now();
             self.cover_data.plants(&order[..plants], &keyed, &look, entries, &mut cpu);
+            let plants_at = std::time::Instant::now();
             for &(_, c) in &order[plants..] {
                 self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
             }
-        }
+            (patches_at, plants_at)
+        };
+        let copies_at = std::time::Instant::now();
         let cover_count = order.len() - entries.len();
         // Count and mark the selected plants before splitting runs by facing.
         // A plant beyond either cap, or with no faces, keeps its coarse cells.
@@ -3928,9 +4063,30 @@ impl FinePass {
                 }
             }
         });
-        let draws = if self.dirs_cull {
-            split_with(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound))
-        } else { groups.collect() };
+        let args = &mut self.arg_buf;
+        args.clear();
+        // The half and split probes replay the original faces directly.
+        let probe = super::figure_why::FigureWhy::get().fine_faces(2) != [Some(0..2), None];
+        let mut plan = CameraPlan::new(self.indexed && self.indirect, probe);
+        self.plant_draws.clear();
+        let emit = |d: Draw| {
+            stats.draws += 1;
+            let faces = u64::from(d.faces) * u64::from(d.count);
+            stats.faces += faces;
+            if d.plant {
+                stats.plant_faces += faces;
+                let (m, level, _) = Cands::unpack(order[d.first as usize].0);
+                self.plant_draws.push((m, level, d.faces, d.count));
+            }
+            plan.push(d, args);
+        };
+        if self.dirs_cull {
+            split_into(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound), emit);
+        } else {
+            groups.for_each(emit);
+        }
+        let CameraPlan { direct: draws, steps, layers, .. } = plan.finish(args);
+        stats.faces_whole = faces_whole;
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
         handing.retain(|w| plant_copies.drawn(w.0 >> 8));
@@ -3938,7 +4094,9 @@ impl FinePass {
         self.order_buf = order;
         self.cands = keyed;
         self.plant_copies = plant_copies;
-        stage(&mut cpu, 3);
+        let draws_at = stage(&mut cpu, 3);
+        cpu.draws_us = [patches_at - rows_at, plants_at - patches_at, copies_at - plants_at, draws_at - copies_at]
+            .map(|d| d.as_micros() as u32);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
@@ -4015,18 +4173,6 @@ impl FinePass {
             }
         };
         stats.bones = bones.len() as u32 + live_rows_only;
-        stats.draws = draws.len() as u32;
-        stats.faces_whole = faces_whole;
-        self.plant_draws.clear();
-        for d in &draws {
-            let faces = u64::from(d.faces) * u64::from(d.count);
-            stats.faces += faces;
-            if d.plant {
-                stats.plant_faces += faces;
-                let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
-                self.plant_draws.push((m, level, d.faces, d.count));
-            }
-        }
         stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
         let live = match (self.live.as_mut(), live_batch) {
@@ -4034,7 +4180,6 @@ impl FinePass {
             _ => None,
         };
         cpu.live_finish_ms = finish_at.elapsed().as_secs_f64() * 1e3;
-        let has_b = draws.iter().any(|d| d.b) || live.as_ref().is_some_and(|l| l.has_b);
         self.stats = stats;
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
@@ -4087,16 +4232,10 @@ impl FinePass {
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
         let mut records = 0;
-        let indirect = (self.indexed && self.indirect).then(|| {
-            let mut args: Vec<Args> = Vec::new();
-            let mut steps = [Vec::new(), Vec::new(), Vec::new()];
-            for (layer, b) in steps.iter_mut().zip([false, true]) {
-                plan_steps(&draws, |d| d.b == b && !d.plant, &mut args, layer);
-            }
-            plan_steps(&draws, |d| d.plant, &mut args, &mut steps[2]);
+        let indirect = steps.map(|steps| {
             if let Some(s) = &mut sun {
                 let mut list = Vec::new();
-                plan_steps(&s.draws, |_| true, &mut args, &mut list);
+                plan_steps(&s.draws, |_| true, args, &mut list);
                 s.steps = Some(list);
             }
             records = args.len() as u32;
@@ -4105,7 +4244,7 @@ impl FinePass {
                 self.args = indirect_args(gpu, (args.len() as u64).next_power_of_two());
             }
             if !args.is_empty() {
-                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&args));
+                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(args));
                 self.stats.upload_bytes += bytes;
             }
             (self.args.clone(), steps)
@@ -4135,7 +4274,7 @@ impl FinePass {
         let frame = FineFrame {
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
-            hidden: hidden.into(), has_b, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
+            hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
             a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun: sun.map(Arc::new),
         };
         self.frames[0] += 1;
@@ -4198,6 +4337,53 @@ mod tests {
 
     fn instance(key: u64) -> FineInstance {
         FineInstance { key, model: 0, place: FinePlace::Free { pos: [0.; 3], heading: 0. } }
+    }
+
+    #[test]
+    fn plant_batches_stop_at_the_cap_or_meadow_and_skip_shared_histories() {
+        let mut history = Histories::default();
+        let n = 16 * cover::CHUNK;
+        let mut trees: Vec<_> = (0..n).map(|i| FineInstance {
+            key: i as u64, model: 0, place: grown(i as u32, 1.),
+        }).collect();
+        history.refresh(&trees, |_| unreachable!());
+        assert_eq!(plant_batch_len(n, n - 1, &history), n - 1);
+        assert_eq!(plant_batch_len(n - 2, n, &history), n - 2);
+        assert_eq!(plant_batch_len(1, n, &history), 0);
+        // A second occurrence can see a different lap on the very same frame.
+        trees[n - 1].key = trees[0].key;
+        history.refresh(&trees, |_| {});
+        assert_eq!(plant_batch_len(n, n, &history), 0);
+        history.refresh(&trees[..n - 1], |_| {});
+        assert_eq!(plant_batch_len(n - 1, n, &history), n - 1);
+    }
+
+    #[test]
+    fn plant_measurements_read_the_held_copy_and_leave_fades_to_draw_order() {
+        let size = (800, 600);
+        let view = CoreCamera::perspective([18., 0., 0.5], 0., 15., 60., 32.).view(size);
+        let camera = PlantCamera {
+            view: &view, size, side: view_side(&view), eye: view.eye,
+            period: (32., 32.), wrap_z: false, laps: &[(1, 0)], hold: 2f32.powf(0.25),
+            look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now: 1.,
+        };
+        let mut models = [brick_model(6, 0.25)];
+        let tree = FineInstance { key: 7, model: 0, place: grown(3, 1.) };
+        let mut held = InstanceHistory { plant_lap: Some((0, 0)), ..InstanceHistory::default() };
+        let mut fresh = InstanceHistory::default();
+        let hidden = camera.measure_grown(&tree, &models, &held).unwrap();
+        let visible = camera.measure_grown(&tree, &models, &fresh).unwrap();
+        assert_eq!((hidden.lap, hidden.at), (None, [0.5, 0., 0.5]));
+        assert_eq!((visible.lap, visible.at), (Some(0), [32.5, 0., 0.5]));
+        assert_eq!((fresh.plant_lap, fresh.level, held.level), (None, None, None));
+        let pick = camera.advance(&tree, &models[0], &mut fresh, visible).pick;
+        assert_eq!((pick.key, fresh.plant_lap), (7, Some((1, 0))));
+        camera.advance(&tree, &models[0], &mut held, hidden);
+        assert!(held.level.is_some());
+        assert!(camera.measure_grown(&instance(2), &models, &held).is_none());
+        assert!(camera.measure_grown(&tree, &[], &held).is_none());
+        models[0].levels.clear();
+        assert!(camera.measure_grown(&tree, &models, &held).is_none());
     }
 
     #[test]
@@ -5209,6 +5395,58 @@ mod tests {
         let mut steps = Vec::new();
         plan_steps(std::slice::from_ref(last), |_| true, &mut Vec::new(), &mut steps);
         assert_eq!(steps, [Step::Direct(0)]);
+    }
+
+    #[test]
+    fn camera_layers_keep_their_own_order_and_direct_draw_indices() {
+        let level = level_of([1; 6], 28, -1);
+        let many = level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 100, -1);
+        let rig = level_of([1; 6], 8, 5);
+        let far = level_of([1; 6], (i32::MAX / 4) as u32, -1);
+        let draws = [
+            Draw::of(&level, false, true, 0, 1),
+            Draw::of(&level, false, false, 1, 1),
+            Draw::of(&many, true, false, 2, 1),
+            Draw::of(&level, false, false, 3, 1),
+            Draw::of(&rig, true, false, 4, 1),
+            Draw::of(&far, false, false, 5, 1),
+            Draw::of(&level, true, false, 6, 1),
+            Draw::of(&level, false, false, 7, 1),
+        ];
+        for (indirect, probe) in [(true, false), (false, false), (true, true)] {
+            let mut args = Vec::new();
+            let mut plan = CameraPlan::new(indirect, probe);
+            for d in draws.clone() { plan.push(d, &mut args); }
+            let plan = plan.finish(&mut args);
+            assert_eq!(plan.layers, [true; 3]);
+            let ids: Vec<_> = plan.direct.iter().map(|d| d.first).collect();
+            if indirect && !probe {
+                assert_eq!(ids, [4, 5]);
+            } else {
+                assert!(ids.into_iter().eq(0..8));
+            }
+            if !indirect {
+                assert!(plan.steps.is_none() && args.is_empty());
+                continue;
+            }
+            let [a, b, plants] = plan.steps.unwrap();
+            let firsts = |steps: &[Step]| {
+                let mut out = Vec::new();
+                for step in steps {
+                    match *step {
+                        Step::Direct(i) => out.push(plan.direct[i as usize].first),
+                        Step::Multi { first, count } => {
+                            out.extend(args[first as usize..(first + count) as usize].iter().map(|r| r[4]));
+                        }
+                    }
+                }
+                out
+            };
+            assert_eq!(firsts(&plants), [0]);
+            assert_eq!(firsts(&a), [1, 3, 5, 7]);
+            assert_eq!(firsts(&b), [2, 2, 4, 6]);
+            assert_eq!((a.len(), b.len(), plants.len()), (3, 3, 1));
+        }
     }
 
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
