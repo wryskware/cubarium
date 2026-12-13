@@ -248,6 +248,8 @@ pub(crate) struct FloraTrack {
     config: Option<FloraConfig>,
     /// The identities of the live stand list at the last fill, by index.
     ids: Vec<u64>,
+    /// HOOK-MEASURE: whether the last fill asked the live list for `touched_since`.
+    pub(crate) touched_runs: u8,
 }
 
 impl FloraTrack {
@@ -264,6 +266,7 @@ impl FloraTrack {
     /// `kept` whether no reader took it since: then the two compose (module note).
     pub(crate) fn fill(&mut self, flora: FloraView<'_>, world: Option<u64>, held: Option<&Held>, kept: bool) -> Held {
         let end = FloraStamp::next();
+        self.touched_runs = 0;
         let base = self.end;
         let cursor = flora.scene_cursor();
         let config_moved = self.config.as_ref() != Some(flora.config);
@@ -312,6 +315,7 @@ impl FloraTrack {
 
     /// The live list's changes since the last fill, the identities brought forward.
     fn changes(&mut self, flora: FloraView<'_>) -> Result<StandChanges, Whole> {
+        self.touched_runs += u8::from(self.cursor.is_some());
         let t = self.cursor.and_then(|c| flora.touched_since(c)).ok_or(Whole::Journal)?;
         let (old_len, new_len) = (self.ids.len() as u32, flora.stands.len() as u32);
         let chained = match &t.splices {

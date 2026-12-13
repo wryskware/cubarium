@@ -95,6 +95,57 @@ fn published_cover_packets_match_full_cover_packets() {
     }
 }
 
+/// HOOK-MEASURE: **the serial switch changes nothing the snapshot carries**. Two copiers and
+/// two feeds read the same live world every post, one running the scene's parts (and the
+/// feed's water and pore) one after another, the other all at once; their snapshots encode to
+/// the same packets, material and field records, through plant steps, free water arriving and
+/// draining, a dig, and a snapshot refilled before it is taken.
+#[test]
+fn the_serial_hook_switch_changes_no_snapshot() {
+    let (mut world, mut flora) = busy(20);
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (mut ea, mut eb) = pair(&world, true);
+    eb.set_sparse(true);
+    let (mut ca, mut cb) = (SnapshotCopier::new(0), SnapshotCopier::new(0));
+    let (mut fa, mut fb) = (FieldFeed::new(pool()), FieldFeed::new(pool()));
+    (ca.serial, fa.serial, cb.serial, fb.serial) = (false, false, true, true);
+    let (mut sa, mut sb) = (PackSnapshot::default(), PackSnapshot::default());
+    let mut now = 0.0;
+    for k in 0..120u32 {
+        match k {
+            // Free water on the plot (the water lane), then a dig into the wet soil.
+            5 | 6 | 30 => {
+                for x in 2..8 {
+                    world.apply(WorldCommand::AddWater { x, y: 3, z: 3, volume_m3: 0.01 });
+                }
+            }
+            20 => {
+                world.apply(WorldCommand::SetMaterial { x: 4, y: 2, z: 3, material: Material::Air });
+            }
+            // Filled and stepped before the encoders take it (the kept merge).
+            40 | 41 => {
+                ca.fill_live_scene(&world.view(), &flora, &fauna, &mut fa, &mut sa);
+                cb.fill_live_scene(&world.view(), &flora, &fauna, &mut fb, &mut sb);
+            }
+            _ => {}
+        }
+        tick(&mut flora, &mut world);
+        now += 0.05;
+        ca.fill_live_scene(&world.view(), &flora, &fauna, &mut fa, &mut sa);
+        cb.fill_live_scene(&world.view(), &flora, &fauna, &mut fb, &mut sb);
+        let a = ea.encode_snapshot(&mut sa, now);
+        let b = eb.encode_snapshot(&mut sb, now);
+        let what = format!("post {k}");
+        same(&a, &b, &what);
+        assert_eq!((&a.material, &a.fields, &a.freed), (&b.material, &b.fields, &b.freed), "{what}: material and field records");
+        let walked = |c: &super::super::feed::FeedCounts| {
+            (c.water_emitted, c.water_bricks, c.water_dense, c.pore_columns, c.pore_columns_emitted, c.pore_emitted, c.pore_bricks, c.pore_dense)
+        };
+        assert_eq!(walked(&fa.counts), walked(&fb.counts), "{what}: the feed walked the same");
+    }
+    assert!(fa.water_shadow().iter().any(|&b| b != 0), "fixture: free water reached the water lane");
+}
+
 /// The film's current strength and the time it has eased both matter. The dense
 /// encoder revisits every site, including sites whose last film was just removed.
 #[test]

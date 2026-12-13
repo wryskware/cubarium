@@ -155,15 +155,73 @@ pub struct FieldFeed {
     /// moved, 1 the changed bricks, 2 the wet set, 3 every cell, 4 whole) and the cells it
     /// visited.
     pub(crate) laps: [f64; 4],
+    /// HOOK-MEASURE: what the last fill walked and emitted ([`FeedCounts`]).
+    pub(crate) counts: FeedCounts,
+    /// HOOK-MEASURE ([`crate::sink::gpu::pack_timer::hook_serial`]): water then pore, each alone on the
+    /// pool, in place of both at once. The records are the same either way.
+    pub(crate) serial: bool,
+}
+
+/// HOOK-MEASURE: what one [`FieldFeed::fill`] walked and emitted, beside its laps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FeedCounts {
+    /// Water records emitted (every cell when whole).
+    pub water_emitted: usize,
+    /// The free-water journal's marked bricks this fill, and whether it answered dense
+    /// (0 and false when it was not asked or could not say).
+    pub water_bricks: usize,
+    pub water_dense: bool,
+    /// Pore columns visited and columns that emitted at least one record (every column when whole).
+    pub pore_columns: usize,
+    pub pore_columns_emitted: usize,
+    /// Pore records emitted.
+    pub pore_emitted: usize,
+    /// The soil journal's marked bricks this fill, and whether it answered dense.
+    pub pore_bricks: usize,
+    pub pore_dense: bool,
+    /// With [`FieldFeed::serial`] and laps on: water's and pore's own pool CPU and run-queue
+    /// wait ms ([`crate::sink::gpu::pack_timer::PartTime`]).
+    pub water_cpu: f64,
+    pub water_wait: f64,
+    pub pore_cpu: f64,
+    pub pore_wait: f64,
+}
+
+impl FeedCounts {
+    /// As laps (`#…` counts, `… cpu`/`… wait` ms only when run serially).
+    pub(crate) fn laps(&self, serial: bool) -> Vec<(&'static str, f64)> {
+        let mut v = vec![
+            ("#feed water emitted", self.water_emitted as f64),
+            ("#feed water journal bricks", self.water_bricks as f64),
+            ("#feed water journal dense", f64::from(u8::from(self.water_dense))),
+            ("#feed pore columns", self.pore_columns as f64),
+            ("#feed pore columns emitted", self.pore_columns_emitted as f64),
+            ("#feed pore emitted", self.pore_emitted as f64),
+            ("#feed pore journal bricks", self.pore_bricks as f64),
+            ("#feed pore journal dense", f64::from(u8::from(self.pore_dense))),
+        ];
+        if serial {
+            v.extend([
+                ("feed water cpu", self.water_cpu),
+                ("feed water wait", self.water_wait),
+                ("feed pore cpu", self.pore_cpu),
+                ("feed pore wait", self.pore_wait),
+            ]);
+        }
+        v
+    }
 }
 
 /// **The hosted app's feed pool**: the session thread's producer ([`FieldFeed`]) and the pack
 /// thread's encoder compare fan out on it. Every core the process may use but one (the
-/// session's own reserve), built once.
+/// session's own reserve), built once. HOOK-MEASURE: `CUBARIUM_FEED_THREADS=N` (read once,
+/// a diagnostic) sets its thread count instead.
 pub fn shared_pool() -> Arc<rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).max(1);
+        let threads = std::env::var("CUBARIUM_FEED_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0).unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).max(1)
+        });
         Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("cubarium-feed-{i}")).build().expect("the feed pool"))
     })
     .clone()
@@ -173,7 +231,14 @@ impl FieldFeed {
     /// A producer that fans out on `pool` (the sim's water pool). Its first fill sends both
     /// channels whole.
     pub fn new(pool: Arc<rayon::ThreadPool>) -> FieldFeed {
-        FieldFeed { pool, water: WaterShadow::default(), pore: PoreShadow::default(), laps: [0.0; 4] }
+        FieldFeed {
+            pool,
+            water: WaterShadow::default(),
+            pore: PoreShadow::default(),
+            laps: [0.0; 4],
+            counts: FeedCounts::default(),
+            serial: crate::sink::gpu::pack_timer::hook_serial(),
+        }
     }
 
     /// Forget what was sent: the next fill sends both channels whole (an install, a
@@ -195,13 +260,28 @@ impl FieldFeed {
     /// run at once on the pool. `view` is the live world at a period end.
     pub fn fill(&mut self, view: &VoxelView<'_>, out: &mut FieldDelta) {
         out.clear();
-        let FieldFeed { pool, water, pore, laps } = self;
+        let FieldFeed { pool, water, pore, laps, counts, serial } = self;
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
-        let ((w_ms, path, cells), p_ms) = pool.install(|| {
-            rayon::join(|| { let t = std::time::Instant::now(); let (path, cells) = water.fill(view, &mut out.water); (ms(t), path, cells) },
-                || { let t = std::time::Instant::now(); pore.fill(view, &mut out.pore); ms(t) })
-        });
+        let mut c = FeedCounts::default();
+        let ((w_ms, path, cells), p_ms) = if *serial {
+            let sched = crate::sink::gpu::pack_timer::enabled();
+            let ((path, cells), wt) = crate::sink::gpu::pack_timer::pool_part(pool, sched, || water.fill(view, &mut out.water));
+            let (_, pt) = crate::sink::gpu::pack_timer::pool_part(pool, sched, || pore.fill(view, &mut out.pore));
+            (c.water_cpu, c.water_wait, c.pore_cpu, c.pore_wait) = (wt.cpu, wt.wait, pt.cpu, pt.wait);
+            ((wt.wall, path, cells), pt.wall)
+        } else {
+            pool.install(|| {
+                rayon::join(|| { let t = std::time::Instant::now(); let (path, cells) = water.fill(view, &mut out.water); (ms(t), path, cells) },
+                    || { let t = std::time::Instant::now(); pore.fill(view, &mut out.pore); ms(t) })
+            })
+        };
         *laps = [w_ms, p_ms, f64::from(path), cells as f64];
+        let lane_len = |l: &Lane| if l.whole { l.vals.len() } else { l.cells.len() };
+        c.water_emitted = lane_len(&out.water);
+        (c.water_bricks, c.water_dense) = water.journal;
+        c.pore_emitted = lane_len(&out.pore);
+        (c.pore_bricks, c.pore_dense, c.pore_columns, c.pore_columns_emitted) = pore.walked;
+        *counts = c;
     }
 
     /// The pool it fans out on (the scene parts of a post share it:
@@ -273,12 +353,15 @@ struct WaterShadow {
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
     world: Option<u64>,
+    /// HOOK-MEASURE: the last fill's journal answer (marked bricks, dense).
+    journal: (usize, bool),
 }
 
 impl WaterShadow {
     fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) -> (u8, usize) {
         let (w, h, d) = dims(view);
         let n = w * h * d;
+        self.journal = (0, false);
         #[cfg(test)]
         { self.compared_words = 0; }
         if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.bytes.len() == n) {
@@ -292,6 +375,7 @@ impl WaterShadow {
             return (3, n);
         };
         self.key = Some(ch.key());
+        self.journal = (ch.len(), ch.is_dense());
         if ch.is_empty() {
             return (0, 0);
         }
@@ -539,13 +623,18 @@ struct PoreShadow {
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
     world: Option<u64>,
+    /// HOOK-MEASURE: the last fill's journal answer (marked bricks, dense), the columns it
+    /// visited and the columns that emitted.
+    walked: (usize, bool, usize, usize),
 }
 
 impl PoreShadow {
     fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
         let (w, h, d) = dims(view);
+        self.walked = (0, false, 0, 0);
         if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.cols.len() == w * d) {
             self.whole(view, out);
+            self.walked = (0, false, w * d, w * d);
             return;
         }
         let changes = self.key.and_then(|k| view.soil_water_changes_since(k));
@@ -553,6 +642,9 @@ impl PoreShadow {
             Some(ch) => Some(ch.key()),
             None => view.soil_water_key(),
         };
+        if let Some(ch) = &changes {
+            (self.walked.0, self.walked.1) = (ch.len(), ch.is_dense());
+        }
         if changes.as_ref().is_some_and(|ch| ch.is_empty()) {
             return;
         }
@@ -576,13 +668,17 @@ impl PoreShadow {
         let parts: Vec<_> = self.cols.par_chunks_mut(w).enumerate().with_min_len(4).map_init(
             || (RowChanges::new(h), Vec::new()),
             |(changes, scratch), (z, row)| {
+                let (mut visited, mut emitted) = (0usize, 0usize);
                 let mut visit = |range: std::ops::Range<usize>| {
                     for x in range {
+                        let before = changes.count;
                         update_pore_column(view, z * w + x, &mut row[x], scratch, |lo, hi, byte| {
                             for y in lo as usize..(hi as usize).saturating_add(1).min(h) {
                                 changes.push(y, (z * h + y) * w + x, byte);
                             }
                         });
+                        visited += 1;
+                        emitted += usize::from(changes.count != before);
                     }
                 };
                 if let Some(blocks) = blocks {
@@ -598,10 +694,12 @@ impl PoreShadow {
                 } else {
                     visit(0..w);
                 }
-                changes.finish()
+                (changes.finish(), visited, emitted)
             },
         ).collect();
-        for recs in parts {
+        for (recs, visited, emitted) in parts {
+            self.walked.2 += visited;
+            self.walked.3 += emitted;
             out.cells.extend(recs.iter().map(|r| r.0));
             out.vals.extend(recs.iter().map(|r| r.1));
         }
