@@ -21,16 +21,24 @@ impl ClipRow {
 /// Reject boxes wholly outside a side even at their widest clip extent.
 /// The extrema need not be at the same corner, so the remaining boxes still
 /// get the renderer's exact corner test, including its near and far planes.
-fn stand_in_view(view: &CoreView) -> impl Fn([f32; 3], f32) -> bool + '_ {
+fn clip_box(view: &CoreView) -> impl Fn([f32; 3], [f32; 3]) -> Option<([f32; 3], [f32; 3])> + '_ {
     let [cx, cy, cw] = [0, 1, 3].map(|r| ClipRow(view.view_proj.map(|col| col[r])));
-    move |[x, y, z], r| {
-        let (lo, hi) = view.bent_box([x - r, y - 1.0, z - r], [x + r, y + r, z + r]);
+    move |lo, hi| {
+        let (lo, hi) = view.bent_box(lo, hi);
         let w = cw.max(lo, hi);
         // Swapping the endpoints gives the minimum.
         if cx.max(lo, hi) < -w || cx.max(hi, lo) > w || cy.max(lo, hi) < -w || cy.max(hi, lo) > w {
-            return false;
+            return None;
         }
-        mesh_core::in_view(&view.view_proj, lo, hi)
+        Some((lo, hi))
+    }
+}
+
+fn stand_in_view(view: &CoreView) -> impl Fn([f32; 3], f32) -> bool + '_ {
+    let clip = clip_box(view);
+    move |[x, y, z], r| {
+        clip([x - r, y - 1.0, z - r], [x + r, y + r, z + r])
+            .is_some_and(|(lo, hi)| mesh_core::in_view(&view.view_proj, lo, hi))
     }
 }
 
@@ -49,13 +57,99 @@ fn laps(p: f32, eye: f32, period: f32) -> Laps {
     out
 }
 
-/// Every stand in a column shares its three x copies, and likewise for z.
-/// Bound the table by the encoder's 12-bit anchor range. For other roots
-/// (including negative ones) compute the same positions on demand.
-fn root_laps(eye: f32, period: f32) -> impl Fn(i64) -> Laps {
-    let at = move |root: i64| laps(root as f32 + 0.5, eye, period);
-    let cached: Vec<_> = (0..(period as i64).min(4096)).map(at).collect();
-    move |root| cached.get(root as usize).copied().unwrap_or_else(|| at(root))
+/// Every stand in a column shares its x copies, and likewise for z.
+/// Bound the table by the encoder's 12-bit anchor range. Other roots
+/// (including negative ones) get the same positions on demand.
+fn root_laps(eye: f32, period: f32, wrap: bool) -> (Vec<Laps>, impl Fn(i64) -> Laps) {
+    let at = move |root: i64| {
+        let p = root as f32 + 0.5;
+        if wrap { laps(p, eye, period) } else { [(p, (p - eye) * (p - eye)); 3] }
+    };
+    ((0..(period as i64).min(4096)).map(at).collect(), at)
+}
+
+/// Bounds on one rank of copies (nearest, next, last) in a run of roots.
+/// Take extrema over the actual table: which lap is nearest can flip in
+/// the middle of a run, even without a wrap in the roots themselves.
+#[derive(Clone, Copy)]
+struct Span {
+    lo: f32, hi: f32,
+    min2: f32, max2: f32,
+}
+
+fn spans(axis: &[Laps], side: usize) -> Vec<[Span; 3]> {
+    axis.chunks(side).map(|chunk| {
+        let mut bounds = chunk[0].map(|(p, d)| Span { lo: p, hi: p, min2: d, max2: d });
+        for laps in &chunk[1..] {
+            for (s, &(p, d)) in bounds.iter_mut().zip(laps) {
+                s.lo = s.lo.min(p);
+                s.hi = s.hi.max(p);
+                s.min2 = s.min2.min(d);
+                s.max2 = s.max2.max(d);
+            }
+        }
+        bounds
+    }).collect()
+}
+
+// Cover blocks of 32 voxels, widening on large maps to bound setup.
+// Taller crowns and roots above the cached layers simply test individually.
+const LAYERS: usize = 8;
+const SIDE: usize = 32;
+const MARGIN: f32 = SIDE as f32 / 2.;
+
+/// At most 16 x 16 x 8 bytes per picture, independent of the feed, its
+/// order and its slots. A false entry rules out every stand in its block.
+struct RootGrid {
+    shift: u32,
+    depth: usize,
+    possible: Vec<[bool; LAYERS]>,
+}
+
+impl RootGrid {
+    fn new(view: &CoreView, xs: &[Laps], zs: &[Laps], wrap_z: bool, hold: f32) -> Self {
+        let side = xs.len().max(zs.len()).div_ceil(16).max(SIDE).next_power_of_two();
+        let xs = spans(xs, side);
+        let zs = spans(zs, side);
+        let clip = clip_box(view);
+        let mut possible = Vec::with_capacity(xs.len() * zs.len());
+        for x in &xs {
+            for z in &zs {
+                let z = &z[..if wrap_z { 3 } else { 1 }];
+                possible.push(std::array::from_fn(|layer| {
+                    let lo = (layer * SIDE) as f32;
+                    let hi = lo + (SIDE - 1) as f32;
+                    let dy_max = (lo - view.eye[1]).abs().max((hi - view.eye[1]).abs());
+                    let dy_min = (lo - view.eye[1]).max(view.eye[1] - hi).max(0.);
+                    // Largest possible nearest distance vs smallest possible
+                    // candidate distance. Keep the operation order of any_copy.
+                    // Equality still qualifies.
+                    let limit = (x[0].max2 + dy_max * dy_max + z[0].max2) * hold * hold;
+                    for a in x {
+                        let xy = a.min2 + dy_min * dy_min;
+                        if xy + z[0].min2 > limit { break; }
+                        for b in z {
+                            if xy + b.min2 > limit { break; }
+                            // Bending the whole envelope includes the largest
+                            // downwards bend of any member's box.
+                            if clip([a.lo - MARGIN, lo - 1., b.lo - MARGIN],
+                                    [a.hi + MARGIN, hi + MARGIN, b.hi + MARGIN]).is_some() {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                }));
+            }
+        }
+        Self { shift: side.trailing_zeros(), depth: zs.len(), possible }
+    }
+
+    fn rejects(&self, x: usize, y: i64, z: usize, r: f32) -> bool {
+        let layer = y as usize / SIDE;
+        r <= MARGIN && layer < LAYERS
+            && !self.possible[(x >> self.shift) * self.depth + (z >> self.shift)][layer]
+    }
 }
 
 /// The fine pass can keep any copy within `hold` of the nearest. We only need
@@ -98,19 +192,21 @@ pub(crate) fn plant_near_rule(
     let visible = stand_in_view(view);
     let projection = VoxelProjection::new(view, size);
     let (w, d, wrap_z) = world;
-    let xs = root_laps(view.eye[0], w);
-    let zs = wrap_z.then(|| root_laps(view.eye[2], d));
+    let (xs, at_x) = root_laps(view.eye[0], w, true);
+    let (zs, at_z) = root_laps(view.eye[2], d, wrap_z);
+    let grid = RootGrid::new(view, &xs, &zs, wrap_z, hold);
     move |s, fine_now| {
         let edge = boundary + if fine_now { h } else { -h };
         let [x, y, z] = s.root;
-        let copies = if let Some(zs) = &zs {
-            zs(z)
-        } else {
-            let z = z as f32 + 0.5;
-            [(z, (z - view.eye[2]) * (z - view.eye[2])); 3]
-        };
         let r = s.top.max(1) as f32 + 4.0;
-        any_copy(xs(x), &copies[..if wrap_z { 3 } else { 1 }], y as f32, view.eye[1], hold, |p| {
+        let (xx, zz) = (x as usize, z as usize);
+        let (xc, zc) = if xx < xs.len() && zz < zs.len() {
+            if grid.rejects(xx, y, zz, r) { return false; }
+            (xs[xx], zs[zz])
+        } else {
+            (at_x(x), at_z(z))
+        };
+        any_copy(xc, &zc[..if wrap_z { 3 } else { 1 }], y as f32, view.eye[1], hold, |p| {
             if !visible(p, r) { return false; }
             let px = projection.at(p);
             px > 0.0 && ideal_level(px, finest, target_px) < edge
@@ -143,6 +239,48 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_rejected_block_has_no_visible_copy_in_the_full_band() {
+        let size = (2560, 1440);
+        let focus = [256., 44.125, 423.75];
+        let bend = Bend { at: [256., 423.75], k: 0.002, flat: 32. };
+        let hold = 2f32.powf(LodLook::default().hysteresis.max(0.));
+        for (view, wrap, w, d) in [
+            (CoreCamera::perspective(focus, 0., 26.565, 35., 70.).view(size), true, 512., 512.),
+            (CoreCamera::perspective(focus, 47., 26.565, 35., 70.).view(size).with_bend(bend), true, 512., 512.),
+            (CoreCamera::orthographic(focus, 135., 37., 80.).view(size).with_bend(bend), true, 511., 447.),
+            (CoreCamera::orthographic(focus, 315., 20., 80.).view(size), false, 779., 479.),
+        ] {
+            let (xs, _) = root_laps(view.eye[0], w, true);
+            let (zs, _) = root_laps(view.eye[2], d, wrap);
+            let grid = RootGrid::new(&view, &xs, &zs, wrap, hold);
+            let mut checked = 0;
+            let mut skipped = 0;
+            // Both ends of each axis block, on both sides of a layer edge.
+            for x in (0..xs.len()).step_by(8) {
+                for z in (0..zs.len()).step_by(8) {
+                    let x = (x + (z / 8) % 8).min(xs.len() - 1);
+                    let z = (z + (x / 8) % 8).min(zs.len() - 1);
+                    let y = [31, 32, 44, 63, 64, 255][(x / 8 + z / 8) % 6];
+                    assert!(!grid.rejects(x, -1, z, 5.));
+                    assert!(!grid.rejects(x, (LAYERS * SIDE) as i64, z, 5.));
+                    assert!(!grid.rejects(x, y, z, MARGIN.next_up()));
+                    checked += 1;
+                    if !grid.rejects(x, y, z, MARGIN) { continue; }
+                    skipped += 1;
+                    let p = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
+                    for (_, [x, y, z]) in plant_copy_band(p, view.eye, (w, d), wrap, hold) {
+                        assert!(!mesh_core::in_view_of(&view,
+                            [x - MARGIN, y - 1., z - MARGIN],
+                            [x + MARGIN, y + MARGIN, z + MARGIN]), "lost {p:?} at ({x}, {y}, {z})");
+                    }
+                }
+            }
+            assert!(skipped > 0 && skipped < checked);
+            eprintln!("{w} x {d} wrap_z={wrap}: {skipped}/{checked} rows skipped");
         }
     }
 
