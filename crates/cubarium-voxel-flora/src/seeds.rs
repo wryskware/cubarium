@@ -1746,10 +1746,7 @@ fn plan_propagation_with(
             cubarium_voxel::voxel_spot!("propagate.spores.workers", {
                 faces_ro[range]
                     .iter()
-                    .map(|&(i, site)| {
-                        let g = ground_gates(view, ground, site, config.species(species_ro[i]));
-                        (g.passes(), g.darkness)
-                    })
+                    .map(|&(i, site)| spore_gate(view, ground, site, config.species(species_ro[i])))
                     .collect::<Vec<_>>()
             })
         })
@@ -1771,7 +1768,8 @@ fn plan_propagation_with(
 }
 
 /// PAR-FINISH: the fewest spore faces a worker reads the gates of: one, as a face's gates
-/// (a sky ray, a substrate box) cost tens of microseconds, measured 1.1 ms for 33 faces.
+/// (a substrate box, and for the few that pass it a sky ray) cost from a few to tens of
+/// microseconds, measured 1.1 ms for 33 faces before [`spore_gate`] skipped the shut faces' rays.
 const SPORE_FACE_PIECE: usize = 1;
 
 /// PAR-FINISH: a spore landing's draws ([`spore_target`]'s, or [`dark_spore_target`]'s):
@@ -1836,13 +1834,11 @@ pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, ho
 #[cfg(test)]
 pub(crate) struct SporeTriesForTests(SporeTries);
 
-/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one.
+/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one,
+/// as the plan reads them ([`spore_gate`]).
 #[cfg(test)]
 pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, tries: (Vec<(Site, bool)>, SporeTriesForTests)) -> Landing {
-    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| {
-        let g = ground_gates(view, ground, site, sc);
-        (g.passes(), g.darkness)
-    }).collect();
+    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
     spore_pick(tries.1.0, &gates, sc.dark_spore_bias)
 }
 
@@ -2173,13 +2169,16 @@ pub(crate) fn propagate_with(
             {
                 *target
             }
-            _ => {
+            // A planned spore whose reach this sweep's litter fell in: read again as the plan
+            // read it, against the ground as it now stands.
+            Some(PropagationPlan::Spore(_)) => {
                 #[cfg(feature = "profile")]
                 {
-                    reread += u64::from(matches!(plan, Some(PropagationPlan::Spore(_))));
+                    reread += 1;
                 }
-                landing(&view, ground, config, sc, home, donor.wood, world_seed, tick)
+                spore_reread(&view, ground, sc, home, world_seed, tick)
             }
+            _ => landing(&view, ground, config, sc, home, donor.wood, world_seed, tick),
         };
         let (site, banked) = match target {
             Landing::Bank(site) => (site, true),
@@ -2699,6 +2698,50 @@ fn ground_gates(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &Specie
     }
 }
 
+/// [`ground_gates`]' `(passes, darkness)` for one spore face, read so that a face shut
+/// whatever its sky never casts the sky ray (SPORE-PLAN: a cold sky read was about 40 of a
+/// dark face's 46 µs, and nine faces in ten fail on their substrate alone).
+///
+/// The sky only reaches the gates through the face's darkness, and darkness only opens
+/// them: the cave damp raises the water read ([`SpeciesConfig::damp_available`]) and the
+/// legacy seep may open the substrate gate ([`crate::step::substrate_open`]); no gate
+/// closes in the dark (the light gate is open here, as in [`ground_gates`]). So the gates
+/// are read first at the face's darkest, no sky at all, and a face shut there is shut. The
+/// verdict is [`ground_gates`]' to the bit, and so is the darkness of a face that passes; a
+/// face that fails reads darkness 0, which [`spore_pick`] never weighs.
+fn spore_gate(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesConfig) -> (bool, f64) {
+    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
+    // `darkness` falls as the sky rises, so no sky is the darkest a face can be.
+    if !crate::step::substrate_open(sc, dead_wood, litter, sc.darkness(0.0)) {
+        return (false, 0.0);
+    }
+    let gates = |sky: f64| Gates {
+        light_ok: true,
+        ..establishment_gates_with_sky(view, site, sc, sky, dead_wood, litter)
+    };
+    if !(sc.dark_sky_max > 0.0) {
+        let g = gates(1.0);
+        return (g.passes(), g.darkness);
+    }
+    if !gates(0.0).passes() {
+        return (false, 0.0);
+    }
+    let g = gates(view.sky_visibility(site.x as i64, site.y, site.z));
+    (g.passes(), g.darkness)
+}
+
+/// One spore landing read whole on the calling thread, as the plan reads it on the workers:
+/// [`spore_tries`]' faces, each face's [`spore_gate`], then [`spore_pick`]. The landing
+/// [`spore_target`] gives, without the sky ray of a face shut at any sky. The sweep reads a
+/// planned landing again through this when litter has fallen within its reach since the plan;
+/// through [`spore_target`]'s full gates that re-read cast the rays the plan had skipped
+/// (measured: the sweep up 1.0 ms a tick on the day-12 world, more than the plan saved).
+fn spore_reread(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> Landing {
+    let tries = spore_tries(view, sc, home, world_seed, tick);
+    let gates: Vec<(bool, f64)> = tries.cands.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
+    spore_pick(tries, &gates, sc.dark_spore_bias)
+}
+
 /// **Spores**: up to [`SpeciesConfig::spore_tries`] columns drawn uniformly within `hop` — a spore
 /// species' `hop` is its wide radius — and the spore lands on the first whose highest
 /// support face passes the species' ground gates ([`ground_passes`]). The rain that finds
@@ -3130,6 +3173,10 @@ mod seed_propagate_independent_tests;
 #[cfg(test)]
 #[path = "seed_propagate_tests.rs"]
 mod seed_propagate_tests;
+
+#[cfg(test)]
+#[path = "spore_gate_indep_tests.rs"]
+mod spore_gate_indep_tests;
 
 #[cfg(test)]
 mod tests {
