@@ -252,7 +252,13 @@ fn setWorld() {
 // the AO, the sky plane and the canopy at the seam). Only non-negative operands reach `%`
 // here.
 fn wrapMod(a: i32, m: i32) -> i32 {
-    return select(m - 1 - (-1 - a) % m, a % m, a >= 0);
+    let mask = m - 1;
+    if ((m & mask) == 0) { return a & mask; }
+    // For negative a, ~a is -1-a even at the signed minimum. Use one
+    // non-negative remainder, then reflect its result back over the seam.
+    let positive = a >= 0;
+    let r = i32(u32(select(~a, a, positive)) % u32(m));
+    return select(mask - r, r, positive);
 }
 
 fn wrapX(x: i32) -> i32 { return wrapMod(x, W); }
