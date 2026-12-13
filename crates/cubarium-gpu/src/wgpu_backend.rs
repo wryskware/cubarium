@@ -1309,11 +1309,30 @@ impl ReadbackRing {
     pub fn submit_checked(
         &mut self,
         gpu: &Gpu,
-        mut encoder: wgpu::CommandEncoder,
+        encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         tag: u64,
         check: impl FnOnce() -> Result<()>,
     ) -> Result<bool> {
+        self.submit_checked_timed(gpu, encoder, texture, tag, None, check)
+    }
+
+    /// As [`Self::submit_checked`], optionally stamping entry, copy prepared, encoder finished,
+    /// check passed, queue submit start and end, and handoff validation done (same as queue
+    /// end for readback alone). Use the stamps only on success (`Ok(true)`).
+    pub fn submit_checked_timed(
+        &mut self,
+        gpu: &Gpu,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        tag: u64,
+        mut stamps: Option<&mut [Instant; 7]>,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        let mut stamp = |i: usize| {
+            if let Some(s) = &mut stamps { s[i] = Instant::now(); }
+        };
+        stamp(0);
         if !self.can_submit() {
             return Ok(false);
         }
@@ -1365,7 +1384,9 @@ impl ReadbackRing {
                 },
             );
         }
+        stamp(1);
         let commands = encoder.finish();
+        stamp(2);
         if let Err(e) = check() {
             // Nothing is submitted: a slot begun for this frame is free again at once.
             if let Some((_, ticket)) = handed {
@@ -1376,12 +1397,13 @@ impl ReadbackRing {
             }
             return Err(e);
         }
+        stamp(3);
         let submission = match handed {
             Some((copy, ticket)) => {
                 // Our GPU's side of the hand-over: the slot is offered once this finishes.
                 let done = ticket.clone();
                 let callbacks = slot.callbacks.clone();
-                match copy.submit(commands, move || {
+                match copy.submit_timed(commands, |i| stamp(4 + i), move || {
                     done.mark_done();
                     callbacks.ring();
                 }) {
@@ -1397,7 +1419,13 @@ impl ReadbackRing {
                     }
                 }
             }
-            None => gpu.queue.submit([commands]),
+            None => {
+                stamp(4);
+                let submission = gpu.queue.submit([commands]);
+                stamp(5);
+                if let Some(s) = stamps { s[6] = s[5]; }
+                submission
+            }
         };
         slot.tag = tag;
         slot.read_back = read_back;

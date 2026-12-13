@@ -6,7 +6,7 @@
 //! changed; assets stay resident on the GPU and are updated in place. Read here as:
 //! - an unchanged world rebuilds no structure (no BLAS, no TLAS slot) at the next picture, nor
 //!   does a remesh that changed no faces;
-//! - an edit inside one chunk rebuilds that chunk's BLAS alone and writes only its slots;
+//! - an edit inside one chunk rebuilds its terrain group's BLAS alone and writes only its slots;
 //! - a change over more chunks than a picture may build ([`FRAME_BLAS`]) is spread over
 //!   pictures, each bounded, and every changed chunk is traced within a few pictures even
 //!   while other chunks keep changing (nothing starved);
@@ -20,6 +20,8 @@
 //! other hardware sun tests allow, and a fresh core's whole build of the final world. Run with
 //! `cargo nextest run -p cubarium-gpu --lib --features rtx -E 'test(traced_pace_indep)'`.
 #![forbid(unsafe_code)]
+
+mod terrain_seam;
 
 use super::*;
 use crate::wgpu_backend::mesh_core::rtx::{FRAME_BLAS, MeshSun, RtxBuild, RtxMode};
@@ -86,12 +88,12 @@ fn idle(b: &RtxBuild) -> bool {
 /// either (work follows what changed, not what was looked at). Then one terrain cell dug from
 /// the pillar at (6, 2..6, 14), three cells or more from any stop cell and from every chunk
 /// border: the next picture makes one terrain BLAS and no stop BLAS, writes at most both
-/// geometries' slots of that chunk's lap copies (`2 x lap pairs`) and fewer slots than the
+/// geometries' slots of that group's lap copies (`2 x lap pairs`) and fewer slots than the
 /// TLAS holds (a whole rewrite writes every one), keeps the instance count, and traces the
 /// march's picture. Rejects a sync that rebuilds the TLAS or a BLAS every picture, one keyed
 /// on a remesh rather than on changed faces, and a chunk edit that rewrites every slot.
 #[test]
-fn traced_pace_indep_unchanged_pictures_rebuild_nothing_and_one_chunk_rebuilds_alone() {
+fn traced_pace_indep_unchanged_pictures_rebuild_nothing_and_one_dig_rebuilds_one_group() {
     let scene = stoppers();
     let Some(gpu) = ray_gpu() else { return };
     let mut rig = leafy_rig(gpu);
@@ -149,9 +151,9 @@ fn slab(s: &mut Scene, x: u32, y: u32, z: u32) {
 }
 
 /// **Adds and removes leave exactly the live instances, and no shadow of what went.** The
-/// stoppers' world; slabs float in the upper chunk layer (y 16..24), empty until now, so each
-/// add gives a chunk its first geometry (new instances) and each removal takes a chunk's last
-/// (its instances freed). Sequence: slab A added (chunk x 1, upper layer, z 0); A removed (a
+/// stoppers' world; slabs float in the upper chunk layer (y 16..24). Each shares a terrain
+/// group with the floor. Repeat on a world without the floor to give each slab its own
+/// instances to add and free. Sequence: slab A added (chunk x 1, upper layer, z 0); A removed (a
 /// picture with nothing added, so no add reuses its freed slots); slab B added elsewhere
 /// (chunk x 2, z 0); A back; A removed with B kept; B removed and A added in the same picture
 /// (the add takes the slots the removal frees). After each
@@ -176,7 +178,7 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
     let start = last(&core);
 
     let (a, b) = ((20, 18, 4), (34, 20, 2));
-    let with = |slabs: &[(u32, u32, u32)]| {
+    let with = |base: &Scene, slabs: &[(u32, u32, u32)]| {
         let mut s = base.clone();
         for &(x, y, z) in slabs {
             slab(&mut s, x, y, z);
@@ -190,8 +192,8 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
     };
     // The fixture: A's shadow (the same surface, darker) is plain to see in the views.
     // (The march reads the renderer's volume: each world is loaded before its pictures.)
-    load_leafy(&mut rig, &with(&[a]));
-    let shaded = marches(&rig, &with(&[a]));
+    load_leafy(&mut rig, &with(&base, &[a]));
+    let shaded = marches(&rig, &with(&base, &[a]));
     load_leafy(&mut rig, &base);
     let lit = marches(&rig, &base);
     let shadows: usize = lit.iter().zip(&shaded).map(|(l, s)| {
@@ -199,10 +201,10 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
     }).sum();
     assert!(shadows >= 20, "fixture: slab A's shadow darkens only {shadows} pixels of the march's pictures");
 
+    let steps = |base: &Scene| [("A added", with(base, &[a])), ("A removed", base.clone()), ("B added", with(base, &[b])),
+        ("A back", with(base, &[a, b])), ("A removed, B kept", with(base, &[b])), ("B removed, A added", with(base, &[a]))];
     let mut counts = vec![start.instances];
-    let steps = [("A added", with(&[a])), ("A removed", base.clone()), ("B added", with(&[b])), ("A back", with(&[a, b])),
-        ("A removed, B kept", with(&[b])), ("B removed, A added", with(&[a]))];
-    for (what, scene) in steps {
+    for (what, scene) in steps(&base) {
         load_leafy(&mut rig, &scene);
         core.update_tiles(&rig.gpu, &tiles).unwrap();
         let mut kept = Vec::new();
@@ -213,6 +215,7 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
                 let got = last(&core);
                 assert_eq!(got.deferred, 0, "{what}: two chunks' change was deferred ({got:?})");
                 counts.push(got.instances);
+                assert_eq!(got.instances, start.instances, "{what}: a slab sharing the floor group changed the instance count");
             }
         }
         let mut fresh_core = traced_core(&rig, &[FOUR]);
@@ -229,7 +232,30 @@ fn traced_pace_indep_adds_and_removes_hold_exactly_the_live_instances() {
         let whole = whole.expect("a fresh build");
         assert_eq!(*counts.last().unwrap(), whole.instances, "{what}: the kept TLAS holds {} instances, a fresh build {}", counts.last().unwrap(), whole.instances);
     }
-    // The fixture: an add adds instances, a removal takes them.
+    // No floor: A and B occupy two otherwise empty terrain groups. Keep one independent
+    // stop BLAS alive throughout, including while the last terrain instance disappears.
+    let mut bare = Scene::empty();
+    stamp(&mut bare, 30, 2, 8, PART_TRUNK, 0, 0.0);
+    load_leafy(&mut rig, &bare);
+    core.update_tiles(&rig.gpu, &[TileBox { x: 0..W, z: 0..D }]).unwrap();
+    let _ = mesh_shot(&rig, &mut core, &bare, &all[0], look);
+    let mut counts = vec![last(&core).instances];
+    let mut reference_core = traced_core(&rig, &[FOUR]);
+    for (what, scene) in steps(&bare) {
+        load_leafy(&mut rig, &scene);
+        core.update_tiles(&rig.gpu, &tiles).unwrap();
+        let pic = mesh_shot(&rig, &mut core, &scene, &all[0], look);
+        reference_core.reset_hardware_sun();
+        reference_core.update_tiles(&rig.gpu, &tiles).unwrap();
+        let reference = mesh_shot(&rig, &mut reference_core, &scene, &all[0], look);
+        assert!(core.hardware_sun_drawn() && reference_core.hardware_sun_drawn(), "{what}: both builds traced");
+        let whole = last(&reference_core);
+        let got = last(&core);
+        assert_eq!(got.instances, whole.instances, "{what}: bare terrain, kept TLAS vs fresh build");
+        assert!(differing(&pic, &reference) <= 2, "{what}: bare terrain, kept picture vs fresh build");
+        counts.push(got.instances);
+    }
+    assert_eq!(counts[6], counts[1], "B removed and A added restores A's instances");
     assert!(counts[1] > counts[0] && counts[2] == counts[0] && counts[3] > counts[2] && counts[4] > counts[3] && counts[5] < counts[4],
         "fixture: the slabs' instances do not follow the adds and removes ({counts:?})");
     rig.no_errors();
@@ -330,7 +356,7 @@ fn put(s: &mut Scene, p: &VoxelParams, x: u32, y: u32, z: u32, m: Option<u8>) {
 /// **A change over more chunks than a picture builds is spread, bounded, and starves
 /// nothing.** A floor world with more chunks than [`FRAME_BLAS`] (side `n` with `n^2` at
 /// least half again the cap). A pillar 4 tall goes up in every chunk at once: the first
-/// picture builds at most `FRAME_BLAS` terrain BLASes and defers the rest. Then, each picture,
+/// picture builds at most `FRAME_BLAS` terrain chunks and defers the rest. Then, each picture,
 /// a cell toggles in every chunk of the near rows (more chunks than the cap, so the pictures
 /// stay loaded); the far row's pillars, deferred at the first picture, must still be traced
 /// within 4 pictures: the far view's traced picture equals the march's (its pillars' shadows
@@ -377,7 +403,8 @@ fn traced_pace_indep_a_wide_change_is_spread_bounded_and_starves_nothing() {
     assert!(shown > 10, "fixture: the far row was built at the first picture (only {shown} pixels from the march), so its starving is not tested");
     assert!(b.blas <= FRAME_BLAS, "the first picture of the change built {} terrain BLASes, over the cap {FRAME_BLAS}", b.blas);
     assert!(b.deferred > 0, "fixture: {} changed chunks all built in one picture ({b:?})", n * n);
-    let mut made = b.blas;
+    assert!(b.terrain_chunks <= FRAME_BLAS && b.blas < b.terrain_chunks, "the floor chunks should be grouped within budget ({b:?})");
+    let mut made = b.terrain_chunks;
 
     // The near rows keep changing: more chunks than the cap, every picture.
     let rows = FRAME_BLAS as u32 / n + 1;
@@ -397,7 +424,8 @@ fn traced_pace_indep_a_wide_change_is_spread_bounded_and_starves_nothing() {
         let pic = mesh_shot(&rig, &mut core, &world, &far, look);
         let b = last(&core);
         assert!(b.blas <= FRAME_BLAS, "loaded picture {frame}: {} terrain BLASes, over the cap ({b:?})", b.blas);
-        made += b.blas;
+        assert!(b.terrain_chunks <= FRAME_BLAS, "loaded picture {frame}: over the chunk budget ({b:?})");
+        made += b.terrain_chunks;
         if differing(&pic, &march(&rig, &world, &far)) <= 10 {
             traced_far = Some(frame);
             break;
@@ -411,14 +439,15 @@ fn traced_pace_indep_a_wide_change_is_spread_bounded_and_starves_nothing() {
         let _ = mesh_shot(&rig, &mut core, &world, &far, look);
         let b = last(&core);
         assert!(b.blas <= FRAME_BLAS, "a draining picture built {} terrain BLASes ({b:?})", b.blas);
-        made += b.blas;
+        assert!(b.terrain_chunks <= FRAME_BLAS, "a draining picture went over the chunk budget ({b:?})");
+        made += b.terrain_chunks;
         if b.deferred == 0 {
             drained = true;
             break;
         }
     }
     assert!(drained, "the backlog did not drain in 3 pictures with no edits ({:?})", last(&core));
-    assert!(made >= (n * n) as usize, "{made} terrain BLASes over the pictures for {} changed chunks", n * n);
+    assert!(made >= (n * n) as usize, "{made} terrain geometries over the pictures for {} changed chunks", n * n);
     for (what, view) in [("far", &far), ("near", &near)] {
         let pic = mesh_shot(&rig, &mut core, &world, view, look);
         let d = differing(&pic, &march(&rig, &world, view));
