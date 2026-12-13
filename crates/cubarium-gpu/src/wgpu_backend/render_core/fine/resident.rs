@@ -29,6 +29,14 @@ struct Level {
 
 type Patch = [Level; LEVELS];
 
+// All four grids share a position. Keep their local planes together for
+// camera walks, leaving the device's palette and face records cold.
+#[derive(Clone, Copy, Default)]
+struct PatchBox {
+    pos: [f32; 3],
+    planes: [([f32; 3], [f32; 3]); LEVELS],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct CopyRef {
@@ -43,17 +51,19 @@ fn first_level() -> u32 {
     (HEADER + max_entries()) as u32
 }
 
-fn patch(inst: &FineInstance, m: &Model, gpu: &ModelGpu) -> Patch {
+fn patch(inst: &FineInstance, m: &Model, gpu: &ModelGpu) -> (Patch, PatchBox) {
     let FinePlace::Meadow { pos, still, .. } = inst.place else { unreachable!("a grid patch") };
     let mut out = Patch::default();
-    for ((level, lv), g) in out.iter_mut().zip(&m.levels).zip(&gpu.levels) {
+    let mut bounds = PatchBox { pos, ..Default::default() };
+    for (i, ((level, lv), g)) in out.iter_mut().zip(&m.levels).zip(&gpu.levels).enumerate() {
+        bounds.planes[i] = box_planes(lv.origin, g.dims, lv.size);
         *level = Level {
             pos: [pos[0], pos[1], pos[2], lv.size],
             origin: [lv.origin[0], lv.origin[1], lv.origin[2], m.top],
             info: [gpu.palette, g.first, u32::from(still), band(lv.size) as u32 + 1],
         };
     }
-    out
+    (out, bounds)
 }
 
 impl CopyRef {
@@ -68,25 +78,32 @@ impl CopyRef {
         e
     }
 
+    #[cfg(test)]
     fn level(self, patches: &[Patch]) -> &Level {
         let n = self.at as usize;
         &patches[n / LEVELS][n % LEVELS]
     }
 
+    #[cfg(test)]
     fn position(self, l: &Level) -> [f32; 4] {
         [l.pos[0] + self.shift[0], l.pos[1], l.pos[2] + self.shift[1], l.pos[3]]
     }
 
     // entry_dirs for the unposed, identity axes of a cover patch.
-    fn dirs(self, l: &Level, dims: [u32; 3], toward: Toward) -> u8 {
+    fn dirs(self, boxes: &[PatchBox], toward: Toward) -> u8 {
         match toward {
             Toward::Along(d) => {
                 let eps = 1e-5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 direction_bits(d, [-eps; 3], [eps; 3])
             }
             Toward::Eye(eye) => {
-                let pos = self.position(l);
-                box_dirs([0, 1, 2].map(|i| eye[i] - pos[i]), l.origin, dims, pos[3])
+                let n = self.at as usize;
+                let b = &boxes[n / LEVELS];
+                let (lo, hi) = b.planes[n % LEVELS];
+                // Round the lap translation before subtracting, as in a full entry.
+                let [x, y, z] = b.pos;
+                let rel = [eye[0] - (x + self.shift[0]), eye[1] - y, eye[2] - (z + self.shift[1])];
+                direction_bits(rel, lo, hi)
             }
         }
     }
@@ -100,9 +117,13 @@ fn direction_bits(rel: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> u8 {
     dirs
 }
 
+fn box_planes(lo: [f32; 3], dims: [u32; 3], size: f32) -> ([f32; 3], [f32; 3]) {
+    (lo, [0, 1, 2].map(|i| lo[i] + dims[i] as f32 * size))
+}
+
 fn box_dirs(rel: [f32; 3], origin: [f32; 4], dims: [u32; 3], size: f32) -> u8 {
-    let hi = [0, 1, 2].map(|i| origin[i] + dims[i] as f32 * size);
-    direction_bits(rel, [origin[0], origin[1], origin[2]], hi)
+    let (lo, hi) = box_planes([origin[0], origin[1], origin[2]], dims, size);
+    direction_bits(rel, lo, hi)
 }
 
 // A physical plant row's camera inputs, saved on creation. Keep the exact lap
@@ -500,6 +521,7 @@ fn plant_spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>))
 pub(super) struct CoverData {
     pub(super) buffer: wgpu::Buffer,
     patches: Vec<Patch>,
+    boxes: Vec<PatchBox>,
     list: Vec<CopyRef>,
     held: Vec<CopyRef>,
 }
@@ -509,6 +531,7 @@ impl CoverData {
         Self {
             buffer: storage(gpu, "core fine copies", u64::from(first_level()) * WORD),
             patches: Vec::new(),
+            boxes: Vec::new(),
             list: Vec::new(),
             held: Vec::new(),
         }
@@ -525,9 +548,10 @@ impl CoverData {
         // a patch again is always among the grid's updates.
         let last = self.patches.len().max(last_index + 1);
         self.patches.resize(last, Patch::default());
+        self.boxes.resize(last, PatchBox::default());
         for &i in changed {
             let inst = &look.instances[grid.first + i];
-            self.patches[i] = patch(inst, &look.models[inst.model], &look.gpu_models[inst.model]);
+            (self.patches[i], self.boxes[i]) = patch(inst, &look.models[inst.model], &look.gpu_models[inst.model]);
         }
         let start = u64::from(first_level()) * WORD;
         let stride = size_of::<Patch>() as u64;
@@ -586,7 +610,7 @@ impl CoverData {
                 _ => entry_dirs(&entries.rows[at], dims, toward),
             }
         } else {
-            copy.dirs(copy.level(&self.patches), dims, toward)
+            copy.dirs(&self.boxes, toward)
         }
     }
 
@@ -897,10 +921,13 @@ mod tests {
         assert!(std::ptr::eq(level, b.level(&patches)));
         assert_eq!(b.position(level), [35., 2., -12., 0.5]);
         let dims = [4, 2, 4];
+        let mut boxes = [PatchBox::default(); 2];
+        boxes[1].pos = [3., 2., 4.];
+        boxes[1].planes[2] = box_planes([-1., 0., -1.], dims, 0.5);
         let eye = Toward::Eye([8., 9., 0.]);
         // A faces +x, +y, -z. The translated copy faces -x, +y, +z.
-        assert_eq!(a.dirs(level, dims, eye), 0b01_10_10);
-        assert_eq!(b.dirs(level, dims, eye), 0b10_10_01);
+        assert_eq!(a.dirs(&boxes, eye), 0b01_10_10);
+        assert_eq!(b.dirs(&boxes, eye), 0b10_10_01);
         for r in [a, b] {
             let full = EntryGpu {
                 pos: r.position(level), origin: level.origin, k: [-1, 12, 17, 0],
@@ -908,7 +935,35 @@ mod tests {
                 sway: [10., 1., -2., 0.], ..Default::default()
             };
             for toward in [eye, Toward::Eye([2., 3., 4.]), Toward::Along([0., -1., 0.25])] {
-                assert_eq!(r.dirs(level, dims, toward), entry_dirs(&full, dims, toward));
+                assert_eq!(r.dirs(&boxes, toward), entry_dirs(&full, dims, toward));
+            }
+        }
+    }
+
+    #[test]
+    fn resident_planes_follow_each_level_at_the_box_edges() {
+        use super::super::{cover_entry, level_table};
+        use crate::fine::{Colour, Fill, Grid, ModelSpec};
+
+        let mut model = Model::build(
+            &ModelSpec { name: "cover".into(), finest: 0.25, anchor: [0.; 3], levels: 2, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..6).map(|i| ([i % 3, 0, i / 3], 0, 0))),
+            vec![Colour { base: [0.2, 0.7, 0.3], emit: None }],
+        ).unwrap();
+        model.levels[1].origin = [-2., 1., 0.5];
+        let gpu = ModelGpu {
+            levels: level_table(&model, 0), bounds: None, palette: 0, face_at: 0, face_room: 100, palette_room: 1,
+        };
+        let pos = [0.1, 2., 4.];
+        let inst = FineInstance { key: 1, model: 0, place: FinePlace::Meadow { pos, layered: true, still: false } };
+        let (_, bounds) = patch(&inst, &model, &gpu);
+        for (i, lv) in model.levels.iter().enumerate() {
+            let copy = CopyRef { at: i as u32, local: 0, shift: [32., -16.] };
+            let at = [pos[0] + 32., pos[1], pos[2] - 16.];
+            let full = cover_entry(&model, i as u8, at, false, 1., 0, 0, false, 0, 0.);
+            for fraction in [0., 0.5, 1.] {
+                let eye = Toward::Eye([0, 1, 2].map(|k| at[k] + lv.origin[k] + fraction * lv.dims[k] as f32 * lv.size));
+                assert_eq!(copy.dirs(&[bounds], eye), entry_dirs(&full, lv.dims, eye));
             }
         }
     }
