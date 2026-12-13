@@ -2248,8 +2248,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.free_submit_with_delivery(flight, view, look, size, upload, meta, None, |_, _| Ok(()))
     }
 
-    /// Let the hosted presenter retire a previous GPU handoff between model preparation
-    /// and recording. No frame is waited on, and the caller still owns every delivery.
+    /// Let the hosted presenter retire a previous GPU handoff after model preparation
+    /// and again after recording if still in flight. Neither check waits for a frame.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn free_submit_with_delivery<M>(
         &mut self,
@@ -2260,7 +2260,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         upload: bool,
         meta: M,
         submit_cpu_us: Option<&mut [u32; 8]>,
-        deliver: impl FnOnce(&mut Self, &mut FreeFlight<M>) -> Result<()>,
+        mut deliver: impl FnMut(&mut Self, &mut FreeFlight<M>) -> Result<()>,
     ) -> Result<FreeSubmit> {
         let at = Instant::now();
         let mut out = FreeSubmit::default();
@@ -2661,10 +2661,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         #[cfg(feature = "rtx")]
         { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
+        // A copy can finish during recording. Check before the new picks and
+        // encoder finish. The older timing retires from the front, while this
+        // recording owns the back even if delivery fails.
+        let timed = recorded.is_ok();
+        let recorded = if timed && flight.in_flight() > 0 && flight.handoff.is_some() {
+            deliver(self, flight)
+        } else {
+            recorded
+        };
+        let (core, _) = self.core.as_mut().unwrap();
         let submit_at = Instant::now();
         let mut stamps = submit_cpu_us.as_ref().map(|_| [submit_at; 7]);
-        // Its timing slot is taken once recorded whole (given back if it is not submitted).
-        let timed = recorded.is_ok();
         let tag = flight.next;
         let mut scope = Some(scope);
         let mut fault = None;
@@ -2704,10 +2712,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some(probes) = &mut flight.probes {
             if matches!(sent, Ok(true)) { probes.arm() } else { probes.discard_recorded() }
         }
+        if timed && !matches!(sent, Ok(true)) {
+            core.timed_discarded();
+        }
         if let Some(fault) = fault {
-            if timed {
-                core.timed_discarded();
-            }
             return Ok(self.free_fault(flight, size, fault, at));
         }
         if !sent? {

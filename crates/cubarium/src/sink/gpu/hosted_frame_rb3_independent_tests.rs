@@ -319,6 +319,101 @@ fn hosted_handoff_posts_the_previous_view_before_the_next_submit() {
     assert_eq!(h.shared.mailbox.counts(), (1, 0));
 }
 
+fn readback_handoff() -> Arc<dyn cubarium_gpu::handoff::FrameHandoff> {
+    use cubarium_gpu::handoff::{FrameHandoff, HandedCopy, SlotTicket};
+
+    struct Readback;
+    impl FrameHandoff for Readback {
+        fn has_room(&self, _: (u32, u32)) -> bool { true }
+        fn begin(&self, _: &cubarium_gpu::Gpu, _: &wgpu::Texture) -> Option<(HandedCopy, Arc<SlotTicket>)> { None }
+        fn also_read_back(&self) -> bool { true }
+    }
+    Arc::new(Readback)
+}
+
+#[test]
+fn hosted_handoff_second_check_retires_only_the_previous_picture_and_pick() {
+    let _queues = preview_queues();
+    let (_, _, mut sink) = fixture();
+    let mut flight = FreeFlight::default();
+    flight.set_handoff(Some(readback_handoff()));
+    let mut cam = camera();
+    cam.focus[0] = 8.0;
+    let a = free_cam::ProbeAt { at: (48, 32), cam, size: SIZE, radius: 0.0 };
+    cam.focus[0] = 24.0;
+    let b = free_cam::ProbeAt { at: (52, 32), cam, ..a };
+    flight.set_probe(Some(a));
+    let first = sink.free_submit(&mut flight, &a.cam.view(SIZE), look(), SIZE, true, a).unwrap();
+    assert!(first.submitted && first.probed);
+    let (_, submission) = flight.oldest().unwrap();
+    sink.gpu.wait(Some(submission), Duration::from_secs(10)).unwrap();
+
+    let timed = sink.gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+    let mut frames = Vec::new();
+    let mut picks = Vec::new();
+    let waits = sink.gpu.waits();
+    let mut checks = 0;
+    flight.set_probe(Some(b));
+    let second = sink.free_submit_with_delivery(&mut flight, &b.cam.view(SIZE), look(), SIZE, false, b, None, |sink, flight| {
+        checks += 1;
+        if checks == 1 {
+            // Hold back the picture at the first check, even on a fast GPU.
+            // The ready cursor read must wait for its picture.
+            assert_eq!(sink.free_picks(flight, |_, _, _| panic!("early pick"))?, 0);
+        } else {
+            sink.free_poll(flight, false, |meta, _, times, _| frames.push((meta, times.is_some())))?;
+            sink.free_picks(flight, |tag, probe, _| picks.push((tag, probe)))?;
+        }
+        Ok(())
+    }).unwrap();
+    assert_eq!(sink.gpu.waits(), waits);
+    assert!(second.submitted && second.probed);
+    assert_eq!(checks, 2);
+    assert_eq!(frames, [(a, timed)]);
+    assert_eq!(picks, [(first.tag, a)]);
+    assert_eq!(second.tag, first.tag + 1);
+    assert_eq!(flight.oldest().unwrap().0, second.tag);
+
+    sink.free_poll(&mut flight, true, |meta, _, times, _| frames.push((meta, times.is_some()))).unwrap();
+    sink.free_picks(&mut flight, |tag, probe, _| picks.push((tag, probe))).unwrap();
+    assert_eq!(frames, [(a, timed), (b, timed)]);
+    assert_eq!(picks, [(first.tag, a), (second.tag, b)]);
+    assert_eq!(flight.in_flight(), 0);
+}
+
+#[test]
+fn hosted_handoff_failed_second_check_keeps_the_predecessor_and_allows_retry() {
+    let _queues = preview_queues();
+    let (_, _, mut sink) = fixture();
+    let mut flight = FreeFlight::default();
+    flight.set_handoff(Some(readback_handoff()));
+    let view = camera().view(SIZE);
+    let first = sink.free_submit(&mut flight, &view, look(), SIZE, true, "first").unwrap();
+    assert!(first.submitted);
+
+    // Leave the predecessor pending at the midpoint, then fail delivery after
+    // recording. Neither check depends on how fast the GPU really finishes.
+    let waits = sink.gpu.waits();
+    let mut checks = 0;
+    let result = sink.free_submit_with_delivery(&mut flight, &view, look(), SIZE, false, "lost", None, |_, flight| {
+        assert_eq!(flight.oldest().unwrap().0, first.tag);
+        checks += 1;
+        if checks == 2 { anyhow::bail!("failed delivery"); }
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().to_string(), "failed delivery");
+    assert_eq!(sink.gpu.waits(), waits);
+    assert_eq!(flight.in_flight(), 1);
+
+    let retry = sink.free_submit(&mut flight, &view, look(), SIZE, false, "retry").unwrap();
+    assert!(retry.submitted);
+    assert_eq!(retry.tag, first.tag + 1);
+    let mut delivered = Vec::new();
+    sink.free_poll(&mut flight, true, |meta, _, times, _| delivered.push((meta, times.is_some()))).unwrap();
+    assert_eq!(delivered.iter().map(|f| f.0).collect::<Vec<_>>(), ["first", "retry"]);
+    assert_eq!(delivered[0].1, delivered[1].1, "the retry inherited a discarded timing slot");
+}
+
 #[test]
 fn rb3_gpu_paused_host_drains_a_staged_mesh_without_a_new_key() {
     let _queues = preview_queues();
