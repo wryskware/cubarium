@@ -3115,7 +3115,9 @@ impl Shared {
             }
             let ticket = st.warm_ticket;
             let (sink, flight, history) = st.free_parts();
-            let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, |sink, flight| {
+            let mut submit_cpu_us = [0; 8];
+            let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
+            let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
                 // A prior GPU copy can finish while we build this picture's models.
                 // Publish it now, before recording the new frame. Synchronous callers
                 // collect all their frames together below.
@@ -3189,6 +3191,10 @@ impl Shared {
                     "vine_uncompared_bakes":bakes.baked - bakes.compared_bakes,
                     "vine_same_bakes":bakes.same_bakes,"vine_same_bakes_with_owners":bakes.same_bakes_with_owners,
                     "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
+                    // Parts of submit_ms in us: resolve/picks, handoff or readback prep,
+                    // encoder.finish, frame scope check, queue setup, queue.submit,
+                    // handoff validation, callbacks/mapping and arming picks.
+                    "submit_cpu_us":sub.submitted.then_some(submit_cpu_us),
                     "figure_plan_us":st.sink.core.as_ref().map(|(core, _)| core.figure_plan_us()),
                     "vine_set_us":vine_meter.2.us,"vine_patches":vine_meter.2.patches});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
