@@ -3545,10 +3545,10 @@ impl FinePass {
             hold: copy_hold, look, level: self.scene.level, now,
         };
         let projections = &mut self.plant_projections;
-        projections.clear();
         let batch = if self.has_plants && self.helpers.as_ref().is_some_and(|p| p.current_num_threads() > 1) {
             plant_batch_len(start, room, &self.history)
         } else { 0 };
+        projections.resize(batch, None);
         chunks.resize_with(cover_order.len().div_ceil(cover::CHUNK), Default::default);
         let walk = cover::CoverWalk {
             instances: &self.scene.instances,
@@ -3577,25 +3577,33 @@ impl FinePass {
         });
         let flags = &mut self.cover_settled;
         {
+            use rayon::prelude::*;
             let settled = |i| walk.settled(&self.history, i);
+            let measure = |i: usize| plant_camera.measure_grown(&walk.instances[i], walk.models, self.history.at(i));
+            let project = |out: &mut [Option<PlantProjection>]| {
+                order[..out.len()].par_iter().zip(out).with_min_len(cover::CHUNK)
+                    .for_each(|(&i, slot)| *slot = measure(i));
+            };
             match &self.helpers {
-                Some(pool) if chunks.len() > 1 || batch > 0 => pool.install(|| {
-                    use rayon::prelude::*;
-                    let mut cover = || {
-                        if overlap.is_some() {
-                            walk.snapshot(&self.history, flags);
-                        } else {
-                            walk.parallel(cover_order, &mut chunks, settled);
+                Some(pool) if overlap.is_some() => {
+                    // Figures come first in the app. Take a share from the tree
+                    // end on the caller, leaving both parallel walks in the pool.
+                    let split = batch - batch / (pool.current_num_threads() + 1);
+                    let (helpers, caller) = projections.split_at_mut(split);
+                    pool.in_place_scope(|scope| {
+                        scope.spawn(|_| walk.snapshot(&self.history, flags));
+                        scope.spawn(|_| project(helpers));
+                        for (&i, slot) in order[split..batch].iter().zip(caller) {
+                            *slot = measure(i);
                         }
-                    };
+                    });
+                }
+                Some(pool) if chunks.len() > 1 || batch > 0 => pool.install(|| {
+                    let mut cover = || walk.parallel(cover_order, &mut chunks, settled);
                     if batch == 0 {
                         cover();
                     } else {
-                        rayon::join(cover, || {
-                            order[..batch].par_iter().with_min_len(cover::CHUNK).map(|&i| {
-                                plant_camera.measure_grown(&walk.instances[i], walk.models, self.history.at(i))
-                            }).collect_into_vec(projections);
-                        });
+                        rayon::join(cover, || project(projections));
                     }
                 }),
                 _ => cover_order.chunks(cover::CHUNK).zip(&mut chunks).for_each(|(o, c)| walk.run(o, c, settled)),
