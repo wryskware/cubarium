@@ -112,8 +112,9 @@ fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
         e.ay = vec4(0.0, 1.0, 0.0, 0.0);
         e.az = vec4(0.0, 0.0, 1.0, 0.0);
         e.origin = bitcast<vec4<f32>>(fineCopies[at + 1u]);
-        e.sway = vec4(bitcast<f32>(params.x), f32(info.z), -2.0, bitcast<f32>(params.y));
-        e.k = vec4(-1, i32(copyRef.y), i32(info.x), i32(info.w * params.z));
+        // The high bits describe the level to life_fine_cull.wgsl.
+        e.sway = vec4(bitcast<f32>(params.x), f32(info.z & 1u), -2.0, bitcast<f32>(params.y));
+        e.k = vec4(-1, i32(copyRef.y), i32(info.x), i32((info.w & 255u) * params.z));
         e.sunCast = bitcast<vec4<f32>>(fineCopies[0]);
         e.face.x = info.y;
     }

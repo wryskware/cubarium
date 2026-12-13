@@ -46,6 +46,7 @@ struct CullParams {
     // HORIZON: the focus's x and z, k, the flat radius (`horizon::Bend::row`; k 0 flat)
     bend: vec4<f32>,
     // NEAREST-COPY: the ring's width and depth (0 where z does not wrap), for `hiddenOn`.
+    // z: number of fine plant commands before layer A. w: meadow wind strength.
     ring: vec4<f32>,
     // Render size in pixels (zero disables the test), parallel camera reach (zero
     // for perspective), and the plant shade's view-depth bias in voxels.
@@ -120,8 +121,8 @@ fn certifiedOpaque(address: u32, c: vec4<u32>) -> bool {
 
 // plantGroups compares *every* plant supersample to coreDepth.r at the parent
 // pixel. This is the resolved plant limit on both mesh and ray paths. The
-// separate depth through vines in .g belongs to figures. Never use a closest
-// hardware sample or a previous frame here.
+// separate depth through vines in .g belongs to figures. Flag any such tile
+// with the sign bit. Its magnitude stays the exact plant limit.
 @group(0) @binding(15) var<storage, read> tileDepth: array<f32>;
 @group(0) @binding(16) var<storage, read_write> tileOut: array<f32>;
 @group(0) @binding(17) var coreDepth: texture_2d<f32>;
@@ -136,18 +137,25 @@ fn depth_tiles(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     let width = (size.x + TILE - 1u) / TILE;
     let x = min(wg.x * 64u + li, size.x - 1u);
     var far = 0.0;
+    var vine = false;
     for (var i = 0u; i < TILE; i++) {
         let y = min(wg.y * TILE + i, size.y - 1u);
-        let z = textureLoad(coreDepth, vec2(x, y), 0).r;
-        far = max(far, select(1e30, z, z > 0.0));
+        let z = textureLoad(coreDepth, vec2(x, y), 0).rg;
+        far = max(far, select(1e30, z.x, z.x > 0.0));
+        vine = vine || z.y != 0.0;
     }
-    tileRows[li] = far;
+    tileRows[li] = select(far, -far, vine);
     workgroupBarrier();
     let tile = wg.x * 8u + li;
     if (li < 8u && tile < width) {
         var limit = 0.0;
-        for (var i = 0u; i < TILE; i++) { limit = max(limit, tileRows[li * TILE + i]); }
-        tileOut[wg.y * width + tile] = limit;
+        var throughVine = false;
+        for (var i = 0u; i < TILE; i++) {
+            let row = tileRows[li * TILE + i];
+            limit = max(limit, abs(row));
+            throughVine = throughVine || row < 0.0;
+        }
+        tileOut[wg.y * width + tile] = select(limit, -limit, throughVine);
     }
 }
 
@@ -305,8 +313,8 @@ fn behindTerrain(centre: vec3<f32>) -> bool {
     if (any(highTile > lowTile + 1u)) { return false; }
     let width = (u32(size.x) + TILE - 1u) / TILE;
     let rows = vec2(lowTile.y, highTile.y) * width;
-    let top = max(tileDepth[rows.x + lowTile.x], tileDepth[rows.x + highTile.x]);
-    let bottom = max(tileDepth[rows.y + lowTile.x], tileDepth[rows.y + highTile.x]);
+    let top = max(abs(tileDepth[rows.x + lowTile.x]), abs(tileDepth[rows.x + highTile.x]));
+    let bottom = max(abs(tileDepth[rows.y + lowTile.x]), abs(tileDepth[rows.y + highTile.x]));
     // lifeDepth measures w for perspective and z * reach for parallel.
     // Keep a guard for packed sample depth and depth-buffer ties (perspective
     // depth precision falls as z² for a fixed near plane).

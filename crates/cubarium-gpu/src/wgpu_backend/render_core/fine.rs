@@ -1226,8 +1226,9 @@ pub(super) struct FineFrame {
     /// x and z, the lap whose coarse cells take the share).
     plant_pipeline: wgpu::RenderPipeline,
     pub(super) arena: wgpu::Buffer,
-    /// Logical camera instance to resident entry, also used by the plant depth test.
+    /// Logical camera instance to resident entry, also used by the camera depth test.
     copies: wgpu::Buffer,
+    has_cover: bool,
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
@@ -1348,6 +1349,7 @@ impl FineFrame {
             plant_pipeline: self.plant_pipeline.clone(),
             arena: self.arena.clone(),
             copies: self.copies.clone(),
+            has_cover: self.has_cover,
             handing: self.handing.clone(),
             group: self.group.clone(),
             draws: self.draws.clone(),
@@ -1431,18 +1433,25 @@ impl FineFrame {
         }
     }
 
-    /// CameraPlan puts all plant records first. Direct steps consume no
-    /// records. If the order ever changes, leave the original commands alone.
-    pub(super) fn plant_args(&self) -> Option<(u32, [&wgpu::Buffer; 3])> {
-        let (args, steps) = self.indirect.as_ref()?;
-        let mut records = 0;
-        for &step in &steps[2] {
-            if let Step::Multi { first, count } = step {
-                if first != records { return None; }
-                records += count;
-            }
-        }
-        (records > 0).then_some((records, [args, &self.arena, &self.copies]))
+    /// CameraPlan puts plants first, followed by A, B and sun. Count the
+    /// contiguous prefixes only. Direct steps consume no indirect records.
+    /// Keep the plant cull even when adding A would exceed one dispatch.
+    pub(super) fn cull_prefix(&self, cover: bool) -> Option<[u32; 2]> {
+        let (_, steps) = self.indirect.as_ref()?;
+        let end = |layer: usize, start: u32| {
+            steps[layer].iter().try_fold(start, |at, step| match *step {
+                Step::Direct(_) => Some(at),
+                Step::Multi { first, count } if first == at => at.checked_add(count).filter(|&n| n <= 65535),
+                _ => None,
+            })
+        };
+        let plants = end(2, 0)?;
+        let records = if cover && self.has_cover { end(0, plants).unwrap_or(plants) } else { plants };
+        (records != 0).then_some([plants, records])
+    }
+
+    pub(super) fn cull_sources(&self) -> Option<[&wgpu::Buffer; 3]> {
+        Some([&self.indirect.as_ref()?.0, &self.arena, &self.copies])
     }
 
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
@@ -1508,6 +1517,7 @@ impl FineFrame {
         images: &wgpu::BindGroup,
         before: u32,
         origin: (u32, u32),
+        visible_a: Option<&wgpu::Buffer>,
     ) {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
@@ -1529,6 +1539,7 @@ impl FineFrame {
         if let Some((args, steps)) = &self.indirect
             && why.fine_faces(2) == [Some(0..2), None]
         {
+            let args = if b { args } else { visible_a.unwrap_or(args) };
             for step in &steps[usize::from(b)] {
                 let d = match *step {
                     Step::Multi { first, count } => {
@@ -4459,6 +4470,7 @@ impl FinePass {
         handing.dedup_by_key(|w| w.0 >> 8);
         let frame = FineFrame {
             copies: self.cover_data.buffer.clone(),
+            has_cover: cover_count != 0,
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
             hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),

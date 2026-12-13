@@ -765,6 +765,8 @@ struct Targets {
 
 /// What the passes draw into and read from: the core's outputs at this size.
 pub(super) struct CoreTargets<'a> {
+    /// Wind bound when the terrain path supports culling settled cover.
+    pub cover_wind: Option<f32>,
     pub figure_coverage: Option<&'a wgpu::TextureView>,
     pub colour: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
@@ -1076,6 +1078,8 @@ pub(super) struct Life {
     pub(super) cull_fine_plants: bool,
     #[cfg(test)]
     pub(super) culled_plant_args: Option<(wgpu::Buffer, u64)>,
+    #[cfg(test)]
+    pub(super) culled_cover_args: Option<(wgpu::Buffer, u64, u64)>,
     /// FAR-COVER-2: the far level of the plant cells (made when a look first asks for it),
     /// and its draw's group 1, kept while it binds the same buffers.
     pub(super) far: Option<plant_far::FarCover>,
@@ -1645,6 +1649,8 @@ impl Life {
             cull_fine_plants: true,
             #[cfg(test)]
             culled_plant_args: None,
+            #[cfg(test)]
+            culled_cover_args: None,
             life_groups: None,
             far: None,
             far_group: None,
@@ -2343,6 +2349,9 @@ impl Life {
         let mut culled = None;
         let mut far_frame = None;
         let why = super::plant_why::PlantWhy::get();
+        let cover = core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None
+            && !self.counts.on() && self.layer_b_study.is_none();
+        let [plant_records, records] = fine_now.and_then(|f| f.cull_prefix(cover)).unwrap_or_default();
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
                 let cull = self.life_cull.get_or_insert_with(|| {
@@ -2372,6 +2381,7 @@ impl Life {
                     let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
                     cull.set_bend(view.bend.row());
                     cull.set_ring(wf, if wrap_z { df } else { 0.0 });
+                    cull.set_fine_prefix(plant_records, core.cover_wind.unwrap_or_default());
                     let parallel = view.view_proj[..3].iter().all(|col| col[3] == 0.0);
                     cull.set_depth(gpu, core.depth, size, &ld, if parallel { view.rays.reach } else { 0.0 }, BIAS);
                     culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
@@ -2425,6 +2435,7 @@ impl Life {
         let mut occluded = false;
         let mut stats_drawn = false;
         let mut fig_stats_drawn = false;
+        let mut visible_a = None;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // Only this picture's successful cull can have populated depth tiles.
             // Keep the visibility and geometry probes on their original draws.
@@ -2432,13 +2443,20 @@ impl Life {
                 && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off;
             #[cfg(test)]
             let filter = filter && self.cull_fine_plants;
-            let visible = if filter && let Some(inputs) = fine.as_ref().and_then(|f| f.plant_args())
+            let visible = if filter && records != 0 && let Some(inputs) = fine.as_ref().and_then(|f| f.cull_sources())
                 && let Some(cull) = &mut self.life_cull
             {
-                cull.record_fine(gpu, encoder, ld, inputs)
+                cull.record_fine(gpu, encoder, ld, (records, inputs))
             } else { None };
+            if records > plant_records {
+                visible_a = visible.cloned();
+            }
             #[cfg(test)]
-            { self.culled_plant_args = visible.map(|(args, n)| (args.clone(), n)); }
+            {
+                let offset = 20 * u64::from(plant_records);
+                self.culled_plant_args = visible.filter(|_| offset > 0).map(|args| (args.clone(), offset));
+                self.culled_cover_args = visible_a.clone().map(|args| (args, offset, 20 * u64::from(records) - offset));
+            }
             // RF-LIFE: every cell the expansion wrote, its count on the GPU (`LifeDraw::args`),
             // on each lap the view sees; RF-SWITCH: each lap's culled list where the cull ran.
             let laps = &plant_laps;
@@ -2554,7 +2572,7 @@ impl Life {
                 if counting.is_none()
                     && let Some(f) = fine.as_ref()
                 {
-                    f.draw_plants(&mut pass, world, &self.cam_group, visible.map(|(args, _)| args));
+                    f.draw_plants(&mut pass, world, &self.cam_group, visible);
                 }
             }
             if counting.is_some() {
@@ -2873,7 +2891,7 @@ impl Life {
                             None if occluded => &t.fig_images,
                             None => &t.fig_images_core,
                         };
-                        f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin);
+                        f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin, visible_a.as_ref());
                     }
                     if stats.is_some() {
                         pass.end_pipeline_statistics_query();

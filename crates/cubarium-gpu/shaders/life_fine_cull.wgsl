@@ -1,5 +1,5 @@
-// Composed with life_cull.wgsl. Only the camera's indirect grown plant
-// prefix comes through here. Neither the CPU's resident commands nor the
+// Composed with life_cull.wgsl. The camera's indirect grown plant prefix
+// and optionally layer A. Neither the CPU's resident commands nor the
 // copy list changes, so firstInstance still names the same sample and pick.
 struct FineDraw {
     indices: u32,
@@ -13,9 +13,7 @@ struct FineDraw {
 @group(0) @binding(20) var<storage, read> fineCopies: array<vec4<u32>>;
 @group(0) @binding(21) var<storage, read_write> fineVisible: array<FineDraw>;
 
-// One group per command. Each lane checks its share of all the tiles
-// touched, including interior tiles and gaps in cutaway views.
-fn fineLaneHidden(instance: u32, lane: u32, budget: u32) -> bool {
+fn finePlantHidden(instance: u32, lane: u32, budget: u32) -> bool {
     // rcFinePlantVert follows the copy to a resident FineEntry. As in
     // pfEntry, skip 16384 candle words, then 20 vec4s per physical entry.
     let row = fineCopies[2u + instance].x;
@@ -46,14 +44,70 @@ fn fineLaneHidden(instance: u32, lane: u32, budget: u32) -> bool {
         lo.x += min(0.0, tip);
         hi.x += max(0.0, tip);
     }
+    return fineBoxHidden(lo, hi, lane, budget, false);
+}
+
+fn fineCoverHidden(instance: u32, lane: u32, budget: u32) -> bool {
+    // fineCameraEntry: only a settled layered copy has a clear high bit.
+    // A single ordinary entry keeps its entire run, including mixed runs.
+    let copyRef = fineCopies[2u + instance];
+    if ((copyRef.y & 0x80000000u) != 0u) { return false; }
+    let params = fineCopies[1];
+    let at = params.w + 3u * copyRef.x;
+    let pos = bitcast<vec4<f32>>(fineCopies[at]);
+    let origin = bitcast<vec4<f32>>(fineCopies[at + 1u]).xyz;
+    let info = fineCopies[at + 2u];
+    let shift = bitcast<vec2<f32>>(copyRef.zw);
+    let anchor = pos.xyz + vec3(shift.x, 0.0, shift.y);
+    let s = pos.w;
+    let dims = (vec3(info.z) >> vec3(1u, 11u, 21u)) & vec3(1023u);
+    if (any(dims == vec3(0u)) || any(dims > vec3(512u)) ||
+        !(s == 0.125 || s == 0.25 || s == 0.5 || s == 1.0) ||
+        !all(abs(anchor) <= vec3(32768.0)) || !all(abs(origin) <= vec3(32768.0))) { return false; }
+    let focal = bitcast<f32>(params.x);
+    let farHi = bitcast<f32>(params.y);
+    if (!(focal > 0.0 && focal <= 1e12 && (farHi == 0.0 || (farHi >= 1e-6 && farHi <= 1e12)))) { return false; }
+
+    // rcFineVert contracts each corner toward a support. Subtracting h
+    // cancels its y corner fraction, leaving the column's root (y - tier).
+    // All level weights are in [0,1]. Far caps also shorten toward the root.
+    let retreat = f32((info.w >> 8u) & 15u);
+    let tier = f32((info.w >> 12u) & 15u);
+    let spill = vec2<f32>((vec2(info.w) >> vec2(16u, 17u)) & vec2(1u));
+    // The foot is at most half a cell from the voxel centre on an ordinary
+    // axis, or one cell with spill (the sign follows the centre's fraction).
+    // Half-cell caps may widen another half either way. The level already
+    // includes half a voxel on both sides of every centre.
+    let pad = 0.5 * (1.0 + spill - s) + select(0.0, 0.5, s == 0.5);
+    // Both wind fields have unit component bounds. The near tier slides
+    // without the slope clamp that fineMeadowBend applies to coarser levels.
+    let lean = select(0.5 * cp.ring.w, 0.0, (info.z & 1u) != 0u);
+    let t = min(tier * s, 1.0);
+    let h = min((tier + 1.0) * s * select(1.0, 0.75, s >= 1.0), 1.0);
+    let reach = pad + select(h * min(lean, 1.0), t * t * lean, s < 0.25);
+    let base = anchor + origin;
+    let lo = base - vec3(reach.x, retreat * s, reach.y) - 0.03125;
+    let hi = base + vec3<f32>(dims) * s + vec3(reach.x, 0.0, reach.y) + 0.03125;
+    return fineBoxHidden(lo, hi, lane, budget, true);
+}
+
+// One group per command. Each lane checks its share of all the tiles
+// touched, including interior tiles and gaps in cutaway views.
+fn fineBoxHidden(low: vec3<f32>, high: vec3<f32>, lane: u32, budget: u32, cover: bool) -> bool {
+    var lo = low;
+    var hi = high;
     if (!(all(abs(lo) <= vec3(32768.0)) && all(abs(hi) <= vec3(32768.0)))) { return false; }
 
     // The bend is monotone in ground distance. Enclose both the lowered
     // vertices (lifeCamClip) and the lowered interpolant (lifeDepth).
     if (cp.bend.z != 0.0) {
-        let near = max(length(clamp(cp.bend.xy, lo.xz, hi.xz) - cp.bend.xy) - cp.bend.w, 0.0);
-        let far = max(length(max(abs(lo.xz - cp.bend.xy), abs(hi.xz - cp.bend.xy))) - cp.bend.w, 0.0);
+        // Round the cover's radial interval out before squaring as well:
+        // a steep bend can magnify an error in the ground distance.
+        let margin = select(0.0, 0.03125, cover);
+        let near = max(length(clamp(cp.bend.xy, lo.xz, hi.xz) - cp.bend.xy) - cp.bend.w - margin, 0.0);
+        let far = max(length(max(abs(lo.xz - cp.bend.xy), abs(hi.xz - cp.bend.xy))) - cp.bend.w + margin, 0.0);
         let drop = cp.bend.z * vec2(near, far) * vec2(near, far);
+        if (cover && !all(abs(drop) <= vec2(32768.0))) { return false; }
         lo.y -= max(drop.x, drop.y) + 0.03125;
         hi.y -= min(drop.x, drop.y) - 0.03125;
     }
@@ -93,7 +147,10 @@ fn fineLaneHidden(instance: u32, lane: u32, budget: u32) -> bool {
     var hiddenHere = true;
     for (var j = lane; j < tiles; j += 32u) {
         let tile = start + vec2(j % span.x, j / span.x);
-        let limit = tileDepth[tile.y * width + tile.x];
+        // A plant can use .r even at a vine. For a figure .g might reveal
+        // a more distant blocker, so give the whole marked tile to the draw.
+        let z = tileDepth[tile.y * width + tile.x];
+        let limit = select(abs(z), z, cover);
         if (!(limit > 0.0 && nearest > limit + cp.depth.w + guard)) {
             hiddenHere = false;
             break;
@@ -113,7 +170,11 @@ fn cull_fine_draws(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
     // must be hidden before the draw can lose its entire instance range.
     var keep = draw.instances > 16u;
     for (var i = 0u; i < draw.instances && !keep; i++) {
-        keep = !fineLaneHidden(draw.firstInstance + i, lane, 4096u / draw.instances);
+        if (wg.x < u32(cp.ring.z)) {
+            keep = !finePlantHidden(draw.firstInstance + i, lane, 4096u / draw.instances);
+        } else {
+            keep = !fineCoverHidden(draw.firstInstance + i, lane, 4096u / draw.instances);
+        }
     }
     if (keep) { atomicOr(&fineKeep, 1u); }
     workgroupBarrier();

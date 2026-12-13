@@ -23,7 +23,7 @@ const PLANT: u32 = 1 << 31;
 struct Level {
     pos: [f32; 4],
     origin: [f32; 4],
-    // First palette row, first face, still, debug level.
+    // First palette row, first face, still + dimensions, debug level + support.
     info: [u32; 4],
 }
 
@@ -51,16 +51,36 @@ fn first_level() -> u32 {
     (HEADER + max_entries()) as u32
 }
 
+// rcFineVert scales a column down to its root, which may be lower than
+// the level's box. Read the face tags once on patch refresh. Copies on
+// other laps and subsequent camera frames share these two spare bit fields.
+fn cover_bounds(lv: &crate::fine::Level) -> (u32, u32) {
+    let [x, y, z] = lv.dims;
+    if !lv.dims.into_iter().all(|d| (1..=512).contains(&d)) { return (0, 0); }
+    let (mut retreat, mut tallest, mut spill) = (0, 0, 0);
+    for &[voxel, material] in &lv.faces {
+        let tag = (material >> 12) & 63;
+        let tier = tag & 15;
+        let [i, j, k] = crate::fine::word_voxel(voxel);
+        if i >= x || j >= y || k >= z { return (0, 0); }
+        retreat = retreat.max(tier.saturating_sub(j));
+        tallest = tallest.max(tier);
+        spill |= tag >> 4;
+    }
+    ((x | (y << 10) | (z << 20)) << 1, (retreat << 8) | (tallest << 12) | (spill << 16))
+}
+
 fn patch(inst: &FineInstance, m: &Model, gpu: &ModelGpu) -> (Patch, PatchBox) {
     let FinePlace::Meadow { pos, still, .. } = inst.place else { unreachable!("a grid patch") };
     let mut out = Patch::default();
     let mut bounds = PatchBox { pos, ..Default::default() };
     for (i, ((level, lv), g)) in out.iter_mut().zip(&m.levels).zip(&gpu.levels).enumerate() {
         bounds.planes[i] = box_planes(lv.origin, g.dims, lv.size);
+        let (dims, support) = cover_bounds(lv);
         *level = Level {
             pos: [pos[0], pos[1], pos[2], lv.size],
             origin: [lv.origin[0], lv.origin[1], lv.origin[2], m.top],
-            info: [gpu.palette, g.first, u32::from(still), band(lv.size) as u32 + 1],
+            info: [gpu.palette, g.first, u32::from(still) | dims, (band(lv.size) as u32 + 1) | support],
         };
     }
     (out, bounds)
@@ -683,8 +703,8 @@ impl CoverData {
                 pos: copy.position(l),
                 ax: [1., 0., 0., 0.], ay: [0., 1., 0., 0.], az: [0., 0., 1., 0.],
                 origin: l.origin,
-                sway: [f32::from_bits(params[0]), l.info[2] as f32, -2., f32::from_bits(params[1])],
-                k: [-1, copy.local as i32, l.info[0] as i32, (l.info[3] * params[2]) as i32],
+                sway: [f32::from_bits(params[0]), (l.info[2] & 1) as f32, -2., f32::from_bits(params[1])],
+                k: [-1, copy.local as i32, l.info[0] as i32, ((l.info[3] & 255) * params[2]) as i32],
                 cast: bytemuck::cast(self.held[0]),
                 face: [l.info[1], 0, 0, 0],
                 ..Default::default()

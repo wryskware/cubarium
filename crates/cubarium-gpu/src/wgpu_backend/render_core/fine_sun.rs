@@ -296,6 +296,15 @@ impl FineSun {
         self.header[26] != 0 && self.header[28] != 0 && self.header[31] != 0
     }
 
+    /// Bound rcMeadowWind from the exact words read by the vertex shader,
+    /// including a scene with no ground table and the older wave field.
+    pub(super) fn cover_wind(&self) -> Option<f32> {
+        let strength = f32::from_bits(self.header[28]);
+        if self.header[28] == 0 { return Some(0.0); }
+        ((0.0..=4.0).contains(&strength) && f32::from_bits(self.header[27]).is_finite()
+            && self.header[29] > 0 && self.header[30] > 0).then_some(strength)
+    }
+
     pub(super) fn meadow_clock(&mut self, seconds: f64) {
         if self.header[26] != 0 && self.header[28] != 0 {
             // GRASS-6: the gust field turns whole times in this period (`MEADOW_CLOCK_S`).
