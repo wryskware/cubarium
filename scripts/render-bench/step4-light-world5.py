@@ -13,7 +13,7 @@ step 4 needs (STEP4-SCOPE section 5, "What could not be measured"). Arms on the 
 Each arm prints one `LIGHT_FRAME` line (`hosted_vram --light-frame`): the free passes' mean GPU
 ms over the run (the plant pass split into visibility, cull, plan, jobs and shade), and one
 counted frame after the timed ones (texels, listed pixels, sun queries by pass, probes and
-probes lost, plant fragments run and written, samples and those behind terrain, texels), and
+probes lost, cell fragments run and written, all plant samples and those behind terrain, texels), and
 whether a counted frame just before the timed window traced its sun in hardware
 (`hardware_sun_before`): a sun arm must trace in both, so none of its timed frames marched.
 
@@ -161,20 +161,13 @@ ARMS = {
     "one_light_face": ({"light": ('one_light_anchor = "face"',)}, DEFAULT_FLAGS, 60),
     "one_light_texel": ({"light": ('one_light_anchor = "texel"',)}, DEFAULT_FLAGS, 60),
 }
-# Paired frozen frames on the app's cached sun. Keep every other config field and
-# command-line flag of each parent arm, including the quality arm's indexed quads.
-for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
-                     ("quality", "taa_quality_map_indexed")):
-    tables, flags, settle = ARMS[parent]
-    for label, value in (("plain", "false"), ("fine", "true")):
-        ARMS[f"vine_{path}_{label}"] = (
-            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
-# PLANT-WHY: probes of what bounds the plant passes (`render_core::plant_why`), each the app's
-# look with ONE change, named to the binary by `CUBARIUM_PLANT_WHY`; none draws a right picture.
+# PLANT-WHY: each probe uses the lit arm with one change named by `CUBARIUM_PLANT_WHY`.
+# pw_no_fine skips only the grown plant draw and keeps handovers. The separate no_fine
+# arm disables models globally. pw_no_coarse skips cells and far blocks. pw_no_draw skips both.
 # `plants_1x` is the plant layer at one sample a pixel (the layer is supersampled, 2x2 a pixel,
 # not multisampled: no resolve); `pw_3x` at 3x3 adds a third point on that line.
 PLANT_WHY = ("half_stands", "tiny_prims", "depth_only", "flat_frag", "one_lap", "no_vertex_work",
-             "vertex_twice", "no_witness", "no_draw", "jobs_half", "no_sun", "jobs_list_only")
+             "vertex_twice", "no_witness", "no_draw", "no_coarse", "no_fine", "jobs_half", "no_sun", "jobs_list_only")
 ARM_ENV = {f"pw_{probe}": {"CUBARIUM_PLANT_WHY": probe} for probe in PLANT_WHY}
 # FIGURE-WHY: probes of what bounds the animal pass (`render_core::figure_why`), each the app's
 # look with ONE change, named to the binary by `CUBARIUM_FIGURE_WHY`; none draws a right picture.
@@ -205,6 +198,15 @@ for arm, (tables, flags, settle) in ARMS.copy().items():
     if arm == "no_fine":
         flags = (*flags, "--no-fine")
     ARMS[arm] = (tables, flags, settle)
+# Paired frozen frames on the app's cached sun. Keep every other config field and
+# command-line flag of each parent arm, including the quality arm's indexed quads.
+for path, parent in (("default", "map_all_cached_filtered"), ("one", "one_sample_map"),
+                     ("quality", "taa_quality_map_indexed")):
+    tables, flags, settle = ARMS[parent]
+    for label, value in (("plain", "false"), ("fine", "true")):
+        ARMS[f"vine_{path}_{label}"] = (
+            {**tables, "light": (*tables.get("light", ()), f"vine_fine = {value}")}, (*flags, "--frozen-vines"), settle)
+
 ARMS["app_default"] = ({}, (), 90)
 # RESOLVE-LEVELS: the app's look with the fine levels picked by the render target's pixels, as
 # before they followed the output picture (fewer, coarser fine faces under Smooth below 100 %).
@@ -332,7 +334,8 @@ def derived(c):
         "terrain_suns_per_texel": share(c["shade_suns"] + c["extra_suns"], c["main"] + c["other"]),
         "probes_lost_share": share(c["probes_lost"], c["probes"]),
         "plant_frags_written_share": share(c["plant_written"], c["plant_frags"]),
-        "plant_frags_per_sample": share(c["plant_frags"], c["plant_samples"]),
+        # Cell fragments alone over the shared layer, including far blocks and grown models.
+        "cell_frags_per_plant_sample": share(c["plant_frags"], c["plant_samples"]),
         "plant_hidden_share": share(c["plant_hidden"], c["plant_samples"]),
         "plant_samples_per_texel": share(c["plant_samples"], c["plant_texels"]),
     }

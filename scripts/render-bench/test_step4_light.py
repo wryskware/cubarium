@@ -364,6 +364,18 @@ class PlantWhyRounds(unittest.TestCase):
     """PLANT-WHY: the probe arms name their probe to the binary, and interleaved rounds reduce
     to each arm's median (hand-worked: medians of three rounds, lit minus the arm)."""
 
+    def test_draw_probes_keep_lit_settings_and_fine_models(self):
+        for probe in ('no_coarse', 'no_fine', 'no_draw'):
+            arm = f'pw_{probe}'
+            self.assertEqual(bench.ARMS[arm], bench.ARMS['lit'])
+            self.assertIn('--fine', bench.ARMS[arm][1])
+            self.assertEqual(bench.ARM_ENV[arm], {'CUBARIUM_PLANT_WHY': probe})
+
+    def test_cell_fragments_use_all_plant_samples(self):
+        ratio = 'cell_frags_per_plant_sample'
+        self.assertEqual(bench.derived(counts(plant_frags=3, plant_samples=4))[ratio], 0.75)
+        self.assertIsNone(bench.derived(counts(plant_frags=0, plant_samples=0))[ratio])
+
     def test_a_probe_arm_names_its_probe_and_the_others_name_none(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(bench.subprocess, 'run',
                                                                       return_value=mock.Mock(returncode=0)) as run:

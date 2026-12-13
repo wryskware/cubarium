@@ -1106,9 +1106,8 @@ pub struct LifeDraws {
     pub plant_cells: u32,
     pub plant_laps: u32,
     pub plant_instances: u64,
-    /// PLANT-WHY: the visibility pass's draws (one indirect cell draw per lap under
-    /// `FEED_LIFE`, plus a far draw when active). Vertex references count the cells, with
-    /// actual vertex invocations measured by the visibility statistics.
+    /// PLANT-WHY: coarse draws (one indirect cell draw per lap under `FEED_LIFE`, plus
+    /// a far draw when active). Vertex references count the cells alone.
     pub plant_draws: u32,
     pub plant_vertices: u64,
     /// The animals: laps, draws and instances (figure parts) drawn in all.
@@ -2089,7 +2088,7 @@ impl Life {
         }
     }
 
-    /// PLANT-WHY: the last counted frame's plant visibility statistics, where it drew them
+    /// PLANT-WHY: the last counted frame's cell and far-block statistics, where it drew them
     /// (a device with pipeline statistics, plants under `FEED_LIFE`); waits on the GPU.
     pub(super) fn vis_stats(&self, gpu: &Gpu) -> Result<Option<super::plant_why::PlantStats>> {
         match (&self.vis_stats, self.stats_drawn) {
@@ -2368,7 +2367,7 @@ impl Life {
                         .collect();
                     // FAR-COVER-2: the far level's blocks first; the cull leaves out their cells.
                     // Lap and geometry probes are defined over the cell path.
-                    let far = match (far_cover.filter(|_| why == super::plant_why::PlantWhy::Off), self.far.as_mut()) {
+                    let far = match (far_cover.filter(|_| why.keeps_visibility_culls()), self.far.as_mut()) {
                         (Some(settings), Some(fc)) => {
                             fc.counting = self.counts.on();
                             fc.record(gpu, encoder, &ld, view.view_proj, &offsets, lod_size.1 as f32, settings)
@@ -2397,7 +2396,9 @@ impl Life {
             (Some((frame, _)), Some((_, ld))) => self.far_group(gpu, ld, &frame.far),
             _ => None,
         };
+        // The far cull still lists and counts blocks when a probe omits their draw.
         if let Some(fc) = self.far.as_mut() { fc.drew = far_group.is_some(); }
+        let far_draw = far_group.as_ref().filter(|_| why.draws_coarse());
         mark(encoder, 3);
         let mut shade_marked = false;
         let mut planned = false;
@@ -2438,8 +2439,8 @@ impl Life {
         let mut visible_a = None;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // Only this picture's successful cull can have populated depth tiles.
-            // Keep the visibility and geometry probes on their original draws.
-            let filter = culled.is_some() && counting.is_none() && why == super::plant_why::PlantWhy::Off
+            // A draw probe still filters the same fine records as the ordinary frame.
+            let filter = culled.is_some() && counting.is_none() && why.keeps_visibility_culls()
                 && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off;
             #[cfg(test)]
             let filter = filter && self.cull_fine_plants;
@@ -2505,7 +2506,7 @@ impl Life {
                     }
                 }
                 // FAR-COVER-2: the far blocks, every lap in one draw (`k.x`: fill).
-                if let (Some(pipe), Some((frame, fill)), Some(group)) = (far_pipe, &far_frame, &far_group) {
+                if let (Some(pipe), Some((frame, fill)), Some(group)) = (far_pipe, &far_frame, far_draw) {
                     pass.set_pipeline(pipe);
                     pass.set_bind_group(1, group, &[]);
                     let mut p = push((0, 0));
@@ -2536,9 +2537,8 @@ impl Life {
                     pass.dispatch_workgroups(gx, groups.div_ceil(gx), 1);
                 }
             }
-            // PLANT-WHY: a counted frame first draws the pass as the timed frames do (their
-            // pipeline, under a statistics query), then again with the counting build, which
-            // clears and redraws every sample: the same layer.
+            // PLANT-WHY: query cell and far draws with their ordinary pipelines, then clear
+            // and redraw with counters. Grown models share the layer after the query.
             if let Some(stats) = self.vis_stats.as_ref().filter(|_| counting.is_some()) {
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2565,9 +2565,9 @@ impl Life {
                 pass.set_pipeline(counting.map_or(&pl.vis, |c| &c.vis));
                 if let Some(group) = &count_depth { pass.set_bind_group(3, group, &[]); }
                 drew.plant_laps = laps.len() as u32;
-                drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32 + u32::from(far_group.is_some());
+                drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32 + u32::from(far_draw.is_some());
                 draw(&mut pass, counting.map_or(far_vis, |c| c.far_vis.as_ref()));
-                if let Some(f) = fine.as_ref().filter(|f| f.has_plant_draws()) {
+                if let Some(f) = fine.as_ref().filter(|f| why.draws_fine() && f.has_plant_draws()) {
                     // The counted cell draw has a second target for its depth-write census.
                     // Continue with just the IDs and depth so grown plants still compete
                     // for the same samples, and the shade counts their light too.
@@ -2657,9 +2657,6 @@ impl Life {
                     let cuts = fine.as_ref().map_or(&[][..], |f| &f.plant_cuts[..]);
                     let (wf, df) = (w as f32, d as f32);
                     for &lap in &laps {
-                        if !why.draws_lap(lap, eye_lap, &laps) {
-                            continue;
-                        }
                         let cut = cuts.iter().find(|(l, _)| *l == (lap.0, if wrap_z { lap.1 } else { 0 })).map_or(&[][..], |(_, c)| &c[..]);
                         let ranges = match blocks {
                             Some((blocks, sway)) => {
@@ -2673,7 +2670,7 @@ impl Life {
                             None => vec![0..n],
                         };
                         let ranges = super::plant_cull::without(ranges, cut);
-                        if ranges.is_empty() {
+                        if ranges.is_empty() || !why.draws_lap(lap, eye_lap, &laps) {
                             continue;
                         }
                         pass.set_immediates(0, bytemuck::bytes_of(&push(lap)));
