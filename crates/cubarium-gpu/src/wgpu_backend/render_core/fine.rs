@@ -793,15 +793,24 @@ fn split_by_dirs(draws: Vec<Draw>, entries: &[EntryGpu], toward: Toward) -> Vec<
     split_with(draws, |i, dims| entry_dirs(&entries[i], dims, toward))
 }
 
-fn split_with(draws: impl IntoIterator<Item = Draw>, mut directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
+fn split_with(draws: impl IntoIterator<Item = Draw>, directions: impl FnMut(usize, [u32; 3]) -> u8) -> Vec<Draw> {
     let draws = draws.into_iter();
     let (min, max) = draws.size_hint();
     let mut out = Vec::with_capacity(max.unwrap_or(min));
+    split_into(draws, directions, |d| out.push(d));
+    out
+}
+
+fn split_into(
+    draws: impl IntoIterator<Item = Draw>,
+    mut directions: impl FnMut(usize, [u32; 3]) -> u8,
+    mut visit: impl FnMut(Draw),
+) {
     for d in draws {
         let mut emit = |first, end, dirs| {
             let faces = d.drawn(dirs);
             if faces > 0 {
-                out.push(Draw { first, count: end - first, dirs, faces, ..d });
+                visit(Draw { first, count: end - first, dirs, faces, ..d });
             }
         };
         let end = d.first + d.count;
@@ -818,7 +827,6 @@ fn split_with(draws: impl IntoIterator<Item = Draw>, mut directions: impl FnMut(
         }
         emit(first, end, dirs);
     }
-    out
 }
 
 /// One draw recorded directly (its immediates set): each run of its faces, of which `part`
@@ -862,26 +870,77 @@ type Args = [u32; 5];
 /// [`QUAD_CHUNK`] faces as a direct draw is.
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
-        if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.spans[6]) > (i32::MAX / 4) as u64 {
-            steps.push(Step::Direct(i as u32));
-            continue;
+        plan_draw(d, i as u32, args, steps);
+    }
+}
+
+/// Returns true if the indirect records now carry the whole draw.
+fn plan_draw(d: &Draw, i: u32, args: &mut Vec<Args>, steps: &mut Vec<Step>) -> bool {
+    if d.skin >= 0 || u64::from(d.first_face) + u64::from(d.spans[6]) > (i32::MAX / 4) as u64 {
+        steps.push(Step::Direct(i));
+        return false;
+    }
+    let start = args.len() as u32;
+    // FINE-DIRS: a record a chunk of each run of the directions it shows.
+    for run in d.runs() {
+        let mut at = run.start;
+        while at < run.end {
+            let n = (run.end - at).min(QUAD_CHUNK);
+            args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
+            at += n;
         }
-        let start = args.len() as u32;
-        // FINE-DIRS: a record a chunk of each run of the directions it shows.
-        for run in d.runs() {
-            let mut at = run.start;
-            while at < run.end {
-                let n = (run.end - at).min(QUAD_CHUNK);
-                args.push([n * 6, d.count, 0, 4 * (d.first_face + at), d.first]);
-                at += n;
+    }
+    let added = args.len() as u32 - start;
+    match steps.last_mut() {
+        _ if added == 0 => {}
+        Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
+        _ => steps.push(Step::Multi { first: start, count: added }),
+    }
+    true
+}
+
+/// Direction runs arrive in camera order. Keep the draw itself only when a
+/// direct call will need it. The plant prefix and layer A can share a stream.
+/// Layer B is interleaved with A, so collect its records separately to avoid
+/// breaking up either layer's multi-draw.
+struct CameraPlan {
+    layers: [bool; 3],
+    direct: Vec<Draw>,
+    steps: Option<[Vec<Step>; 3]>,
+    b_args: Vec<Args>,
+    keep_all: bool,
+}
+
+impl CameraPlan {
+    fn new(indirect: bool, keep_all: bool) -> Self {
+        Self {
+            layers: [false; 3], direct: Vec::new(), steps: indirect.then(Default::default),
+            b_args: Vec::new(), keep_all,
+        }
+    }
+
+    fn push(&mut self, d: Draw, args: &mut Vec<Args>) {
+        let layer = if d.plant { 2 } else { usize::from(d.b) };
+        self.layers[layer] = true;
+        if let Some(steps) = &mut self.steps {
+            let dest = if layer == 1 { &mut self.b_args } else { args };
+            if plan_draw(&d, self.direct.len() as u32, dest, &mut steps[layer]) && !self.keep_all {
+                return;
             }
         }
-        let added = args.len() as u32 - start;
-        match steps.last_mut() {
-            _ if added == 0 => {}
-            Some(Step::Multi { first, count }) if *first + *count == start => *count += added,
-            _ => steps.push(Step::Multi { first: start, count: added }),
+        self.direct.push(d);
+    }
+
+    fn finish(mut self, args: &mut Vec<Args>) -> Self {
+        if !self.b_args.is_empty() {
+            for step in &mut self.steps.as_mut().expect("indirect layer B")[1] {
+                if let Step::Multi { first, .. } = step {
+                    *first += args.len() as u32;
+                }
+            }
+            args.append(&mut self.b_args);
         }
+        self
     }
 }
 
@@ -1046,8 +1105,7 @@ pub(super) struct FineFrame {
     pub(super) handing: Vec<(u32, [f32; 2])>,
     group: wgpu::BindGroup,
     /// FINE-PREP: the lists shared with the pass's copy of its last frame ([`FineFrame::again`]).
-    // Keep the original allocation. Converting to an Arc slice would copy
-    // every draw even on moving frames that are never shared.
+    // Direct draws only, except when replaying all faces for a probe.
     draws: Arc<Vec<Draw>>,
     /// The quads' index buffer, when drawn indexed.
     quads: Option<wgpu::Buffer>,
@@ -1061,7 +1119,8 @@ pub(super) struct FineFrame {
     figs: Arc<Vec<[u32; 12]>>,
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Arc<[bool]>,
-    has_b: bool,
+    /// Camera draws present on A, B and the plant layer. LIVE has its own batches.
+    layers: [bool; 3],
     /// LAYER-B-RECT: the spheres (world centre on its lap, radius, voxels) of the instances
     /// drawn into layer B: the lap cull's own ([`CULL_MARGIN`] past the model's sphere).
     b_spheres: Arc<[([f32; 3], f32)]>,
@@ -1169,7 +1228,7 @@ impl FineFrame {
             indirect: self.indirect.clone(),
             figs: self.figs.clone(),
             hidden: self.hidden.clone(),
-            has_b: self.has_b,
+            layers: self.layers,
             b_spheres: self.b_spheres.clone(),
             a_spheres: self.a_spheres.clone(),
             a_sphere_ends: self.a_sphere_ends.clone(),
@@ -1198,11 +1257,11 @@ impl FineFrame {
 
     /// Whether anything draws.
     pub(super) fn draws_any(&self) -> bool {
-        !self.draws.is_empty() || self.live.as_ref().is_some_and(|l| l.any)
+        self.layers.contains(&true) || self.live.as_ref().is_some_and(|l| l.any)
     }
     /// Whether any instance draws into layer B (a change of level fading).
     pub(super) fn has_b(&self) -> bool {
-        self.has_b
+        self.layers[1] || self.live.as_ref().is_some_and(|l| l.has_b)
     }
     /// Conservative bounds for the instances drawn into the requested animal layer.
     pub(super) fn spheres(&self, b: bool) -> &[([f32; 3], f32)] {
@@ -1248,7 +1307,7 @@ impl FineFrame {
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
     /// depth, over the core's camera group `cam`).
     pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup) {
-        if !self.draws.iter().any(|d| d.plant) {
+        if !self.layers[2] {
             return;
         }
         pass.set_pipeline(&self.plant_pipeline);
@@ -1310,7 +1369,7 @@ impl FineFrame {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
         }
-        if !self.draws.iter().any(|d| d.b == b && !d.plant) {
+        if !self.layers[usize::from(b)] {
             return;
         }
         pass.set_pipeline(&self.pipeline);
@@ -1494,6 +1553,7 @@ pub(super) struct FinePass {
     /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks), and whether
     /// the device takes a first instance from them (else every draw is direct).
     args: wgpu::Buffer,
+    arg_buf: Vec<Args>,
     pub(super) indirect: bool,
     models: Vec<ModelGpu>,
     /// COVER-WIRE: the arena's slots, taken and free (PIC-FINE: a model put in place of one it
@@ -2707,7 +2767,7 @@ impl FinePass {
             cover_data: resident::CoverData::new(gpu),
             quads,
             indexed: true,
-            args,
+            args, arg_buf: Vec::new(),
             indirect,
             models,
             slots,
@@ -3928,9 +3988,30 @@ impl FinePass {
                 }
             }
         });
-        let draws = if self.dirs_cull {
-            split_with(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound))
-        } else { groups.collect() };
+        let args = &mut self.arg_buf;
+        args.clear();
+        // The half and split probes replay the original faces directly.
+        let probe = super::figure_why::FigureWhy::get().fine_faces(2) != [Some(0..2), None];
+        let mut plan = CameraPlan::new(self.indexed && self.indirect, probe);
+        self.plant_draws.clear();
+        let emit = |d: Draw| {
+            stats.draws += 1;
+            let faces = u64::from(d.faces) * u64::from(d.count);
+            stats.faces += faces;
+            if d.plant {
+                stats.plant_faces += faces;
+                let (m, level, _) = Cands::unpack(order[d.first as usize].0);
+                self.plant_draws.push((m, level, d.faces, d.count));
+            }
+            plan.push(d, args);
+        };
+        if self.dirs_cull {
+            split_into(groups, |i, dims| self.cover_data.dirs(i, dims, camera_toward, entries, sway_bound), emit);
+        } else {
+            groups.for_each(emit);
+        }
+        let CameraPlan { direct: draws, steps, layers, .. } = plan.finish(args);
+        stats.faces_whole = faces_whole;
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
         handing.retain(|w| plant_copies.drawn(w.0 >> 8));
@@ -4015,18 +4096,6 @@ impl FinePass {
             }
         };
         stats.bones = bones.len() as u32 + live_rows_only;
-        stats.draws = draws.len() as u32;
-        stats.faces_whole = faces_whole;
-        self.plant_draws.clear();
-        for d in &draws {
-            let faces = u64::from(d.faces) * u64::from(d.count);
-            stats.faces += faces;
-            if d.plant {
-                stats.plant_faces += faces;
-                let (m, level, _) = Cands::unpack(self.order_buf[d.first as usize].0);
-                self.plant_draws.push((m, level, d.faces, d.count));
-            }
-        }
         stage(&mut cpu, 5);
         let finish_at = std::time::Instant::now();
         let live = match (self.live.as_mut(), live_batch) {
@@ -4034,7 +4103,6 @@ impl FinePass {
             _ => None,
         };
         cpu.live_finish_ms = finish_at.elapsed().as_secs_f64() * 1e3;
-        let has_b = draws.iter().any(|d| d.b) || live.as_ref().is_some_and(|l| l.has_b);
         self.stats = stats;
         let _ = sub;
         // Filter only the core's plant inputs; the fixed view and volume shadows keep
@@ -4087,16 +4155,10 @@ impl FinePass {
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
         let mut records = 0;
-        let indirect = (self.indexed && self.indirect).then(|| {
-            let mut args: Vec<Args> = Vec::new();
-            let mut steps = [Vec::new(), Vec::new(), Vec::new()];
-            for (layer, b) in steps.iter_mut().zip([false, true]) {
-                plan_steps(&draws, |d| d.b == b && !d.plant, &mut args, layer);
-            }
-            plan_steps(&draws, |d| d.plant, &mut args, &mut steps[2]);
+        let indirect = steps.map(|steps| {
             if let Some(s) = &mut sun {
                 let mut list = Vec::new();
-                plan_steps(&s.draws, |_| true, &mut args, &mut list);
+                plan_steps(&s.draws, |_| true, args, &mut list);
                 s.steps = Some(list);
             }
             records = args.len() as u32;
@@ -4105,7 +4167,7 @@ impl FinePass {
                 self.args = indirect_args(gpu, (args.len() as u64).next_power_of_two());
             }
             if !args.is_empty() {
-                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(&args));
+                gpu.queue.write_buffer(&self.args, 0, bytemuck::cast_slice(args));
                 self.stats.upload_bytes += bytes;
             }
             (self.args.clone(), steps)
@@ -4135,7 +4197,7 @@ impl FinePass {
         let frame = FineFrame {
             casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.arena.clone(), handing,
             group, draws: Arc::new(draws), quads, indirect, figs: Arc::new(figs),
-            hidden: hidden.into(), has_b, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
+            hidden: hidden.into(), layers, b_spheres: b_spheres.into(), a_spheres: a_spheres.into(),
             a_sphere_ends: a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun: sun.map(Arc::new),
         };
         self.frames[0] += 1;
@@ -5209,6 +5271,58 @@ mod tests {
         let mut steps = Vec::new();
         plan_steps(std::slice::from_ref(last), |_| true, &mut Vec::new(), &mut steps);
         assert_eq!(steps, [Step::Direct(0)]);
+    }
+
+    #[test]
+    fn camera_layers_keep_their_own_order_and_direct_draw_indices() {
+        let level = level_of([1; 6], 28, -1);
+        let many = level_of([QUAD_CHUNK + 1, 0, 0, 0, 0, 0], 100, -1);
+        let rig = level_of([1; 6], 8, 5);
+        let far = level_of([1; 6], (i32::MAX / 4) as u32, -1);
+        let draws = [
+            Draw::of(&level, false, true, 0, 1),
+            Draw::of(&level, false, false, 1, 1),
+            Draw::of(&many, true, false, 2, 1),
+            Draw::of(&level, false, false, 3, 1),
+            Draw::of(&rig, true, false, 4, 1),
+            Draw::of(&far, false, false, 5, 1),
+            Draw::of(&level, true, false, 6, 1),
+            Draw::of(&level, false, false, 7, 1),
+        ];
+        for (indirect, probe) in [(true, false), (false, false), (true, true)] {
+            let mut args = Vec::new();
+            let mut plan = CameraPlan::new(indirect, probe);
+            for d in draws.clone() { plan.push(d, &mut args); }
+            let plan = plan.finish(&mut args);
+            assert_eq!(plan.layers, [true; 3]);
+            let ids: Vec<_> = plan.direct.iter().map(|d| d.first).collect();
+            if indirect && !probe {
+                assert_eq!(ids, [4, 5]);
+            } else {
+                assert!(ids.into_iter().eq(0..8));
+            }
+            if !indirect {
+                assert!(plan.steps.is_none() && args.is_empty());
+                continue;
+            }
+            let [a, b, plants] = plan.steps.unwrap();
+            let firsts = |steps: &[Step]| {
+                let mut out = Vec::new();
+                for step in steps {
+                    match *step {
+                        Step::Direct(i) => out.push(plan.direct[i as usize].first),
+                        Step::Multi { first, count } => {
+                            out.extend(args[first as usize..(first + count) as usize].iter().map(|r| r[4]));
+                        }
+                    }
+                }
+                out
+            };
+            assert_eq!(firsts(&plants), [0]);
+            assert_eq!(firsts(&a), [1, 3, 5, 7]);
+            assert_eq!(firsts(&b), [2, 2, 4, 6]);
+            assert_eq!((a.len(), b.len(), plants.len()), (3, 3, 1));
+        }
     }
 
     /// FINE-DIRS: a draw is cut where its entries' directions change (in their order), each
