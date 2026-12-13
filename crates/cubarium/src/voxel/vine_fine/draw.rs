@@ -46,6 +46,8 @@ const WORLD: u8 = 3;
 const JOBS_PER_WORKER: usize = 24;
 const UPLOAD_BYTES: usize = 512 * 1024;
 const UPLOAD_WRITES: u32 = 64;
+/// VINE-CHURN: the most the meshes no copy keeps may hold on the CPU ([`Presenter::spare`]).
+const SPARE_BYTES: usize = if cfg!(test) { 4096 } else { 64 * 1024 * 1024 };
 type Lap = (i32, i32);
 type CopyId = (Cell, Lap);
 
@@ -97,6 +99,15 @@ pub struct Counts {
     pub same_bakes: u32,
     /// Of the identical meshes, those whose owner runs also match for survivor filtering.
     pub same_bakes_with_owners: u32,
+    /// VINE-CHURN: of the bakes, those of a brick and level baked before at the same revision
+    /// (its mesh let go and asked for again), and at an older one (the brick changed).
+    pub rebakes: u32,
+    pub revised_bakes: u32,
+    /// VINE-CHURN: meshes taken back from the spares instead of baked again this frame, and
+    /// the spares held after it (meshes, bytes).
+    pub reused: u32,
+    pub spare_meshes: u32,
+    pub spare_bytes: usize,
 }
 
 /// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
@@ -409,8 +420,28 @@ pub struct Presenter {
     source_seen: Weak<Source>,
     revision_seen: Option<u64>,
     stamp: u64,
+    /// VINE-CHURN: **the meshes no copy keeps, kept on the CPU while their brick is unchanged**,
+    /// so a copy coming back to a level takes its mesh again instead of baking it: one per
+    /// brick and level, of the brick's current revision, the least recently let go dropped
+    /// first past [`SPARE_BYTES`]. A spare's cost and side bounds stay known while it is held.
+    spare: FxHashMap<(Cell, u8), Spare>,
+    spare_order: std::collections::BTreeMap<u64, (Cell, u8)>,
+    spare_bytes: usize,
+    spare_seq: u64,
+    /// VINE-CHURN: the revision each brick and level was last baked at ([`Counts::rebakes`]).
+    baked_revs: FxHashMap<(Cell, u8), u64>,
     pub counts: Counts,
     pub frames: u64,
+}
+
+/// VINE-CHURN: a baked mesh no copy keeps ([`Presenter::spare`]): its revision, mesh and owner
+/// runs, its place in the order it was let go, and what it holds in bytes.
+struct Spare {
+    rev: u64,
+    faces: Faces,
+    owners: Vec<OwnerRun>,
+    seq: u64,
+    bytes: usize,
 }
 
 /// PRESENTER-LEAN: the inputs of a frame that left nothing in progress: no bake waited for,
@@ -498,6 +529,7 @@ impl Presenter {
             let c = &mut self.counts;
             c.scanned = 0;
             (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners) = (0, 0, 0, 0);
+            (c.rebakes, c.revised_bakes, c.reused) = (0, 0, 0);
             c.admitted = 0;
             c.budgeted = 0;
             c.full = 0;
@@ -597,6 +629,11 @@ impl Presenter {
                 self.received.push(k);
                 if generation == self.generation && source.bricks.get(&k.0) == Some(&k.1) {
                     self.counts.baked += 1;
+                    match self.baked_revs.insert((k.0, k.2), k.1) {
+                        Some(r) if r == k.1 => self.counts.rebakes += 1,
+                        Some(r) if r < k.1 => self.counts.revised_bakes += 1,
+                        _ => {}
+                    }
                     if let Some(prev) = self.latest.insert((k.0, k.2), k).filter(|p| p.1 < k.1)
                         && let Some(old) = self.ready.get(&prev)
                     {
@@ -611,6 +648,14 @@ impl Presenter {
                             }
                         }
                     }
+                    // VINE-CHURN: the newer mesh replaces an older spare of its level.
+                    // (Fields, not `drop_spare`: the worker is borrowed.)
+                    if self.spare.get(&(k.0, k.2)).is_some_and(|s| s.rev <= k.1)
+                        && let Some(s) = self.spare.remove(&(k.0, k.2))
+                    {
+                        self.spare_order.remove(&s.seq);
+                        self.spare_bytes -= s.bytes;
+                    }
                     self.owners.insert(k, runs);
                     self.costs.insert(k, faces.len());
                     if let Some(b) = side_bounds(&faces) { self.bounds.insert(k, b); }
@@ -623,6 +668,7 @@ impl Presenter {
         let aim = Aim { size, look, top: view.visible_top(c.height), haze_full: view.haze_full, limits: (qcap, bcap) };
         let pose = Pose::of(view, size);
         let changed = self.source_changes(source);
+        self.drop_stale_spares(source, changed.as_deref());
         // Why everything is tested again (0: it is not; [`Counts::full`]).
         let (step, why) = match (&pose, &self.reference, &self.pose) {
             (Some(p), Some((r, a)), Some(prev)) if *a == aim && p.same_projection(r) => (Some(p.step(prev)), 0),
@@ -761,6 +807,8 @@ impl Presenter {
         let nodes = &self.nodes;
         self.schedule.tidy(live, |id, ticket| nodes.get(id as usize).is_some_and(|n| n.ticket == ticket));
         self.count_totals();
+        self.counts.spare_meshes = self.spare.len() as u32;
+        self.counts.spare_bytes = self.spare_bytes;
         self.counts.active = self.book.len() as u32;
         self.counts.detail = self.detail.len() as u32;
         self.counts.copies_by_level[WORLD as usize] += self.counts.active - self.counts.detail;
@@ -1372,22 +1420,104 @@ impl Presenter {
     /// brick revision while a copy still considers it. Forgetting its coarse floor on
     /// promotion gives those quads to earlier copies, undoing the promotion next frame.
     fn let_go(&mut self, out: &mut Picked) {
-        for k in std::mem::take(&mut self.loose) {
+        let source = self.source_seen.upgrade();
+        let loose = std::mem::take(&mut self.loose);
+        for &k in &loose {
             if !self.kept_by.contains_key(&k) {
                 let faces = self.ready.remove(&k);
                 if self.latest.get(&(k.0, k.2)) == Some(&k) { self.latest.remove(&(k.0, k.2)); }
-                self.owners.remove(&k);
+                let owners = self.owners.remove(&k);
                 self.survivors.remove(&k);
                 self.resident.remove(&k);
-                if self.allocated.remove(&k) && let Some(f) = faces {
-                    out.released.push(f);
+                if self.allocated.remove(&k) && let Some(f) = &faces {
+                    out.released.push(f.clone());
+                }
+                // VINE-CHURN: a mesh of the brick as it is now waits on the CPU for its copy.
+                if let (Some(faces), Some(owners)) = (faces, owners)
+                    && source.as_ref().is_some_and(|s| s.bricks.get(&k.0) == Some(&k.1))
+                {
+                    self.put_spare(k, faces, owners);
                 }
             }
-            if !(0..WORLD).any(|l| self.seen_by.contains_key(&(k.0, k.1, l))) {
-                for l in 0..WORLD {
-                    self.costs.remove(&(k.0, k.1, l));
-                    self.bounds.remove(&(k.0, k.1, l));
-                }
+        }
+        // After every spare is in: a brick's spare levels keep their costs.
+        for k in loose {
+            self.forget_costs(k);
+        }
+        self.trim_spares();
+    }
+
+    /// The costs and side bounds of brick revision `k` forgotten when no copy looks at any of
+    /// its levels, except those of spares held.
+    fn forget_costs(&mut self, k: Key) {
+        if !(0..WORLD).any(|l| self.seen_by.contains_key(&(k.0, k.1, l))) {
+            for l in 0..WORLD {
+                if self.spare.get(&(k.0, l)).is_some_and(|s| s.rev == k.1) { continue; }
+                self.costs.remove(&(k.0, k.1, l));
+                self.bounds.remove(&(k.0, k.1, l));
+            }
+        }
+    }
+
+    /// VINE-CHURN: mesh `k`, which no copy keeps, held as a spare.
+    fn put_spare(&mut self, k: Key, faces: Faces, owners: Vec<OwnerRun>) {
+        let bytes = faces.len() * std::mem::size_of::<[u32; 2]>() + owners.len() * std::mem::size_of::<OwnerRun>();
+        // Its price stays known while it is held ([`Self::forget_costs`]).
+        self.costs.entry(k).or_insert(faces.len());
+        self.drop_spare((k.0, k.2));
+        self.spare_seq += 1;
+        let seq = self.spare_seq;
+        self.spare_order.insert(seq, (k.0, k.2));
+        self.spare_bytes += bytes;
+        self.spare.insert((k.0, k.2), Spare { rev: k.1, faces, owners, seq, bytes });
+    }
+
+    /// The spare of a brick and level taken out of the spares (its costs are the caller's).
+    fn drop_spare(&mut self, at: (Cell, u8)) -> Option<Spare> {
+        let s = self.spare.remove(&at)?;
+        self.spare_order.remove(&s.seq);
+        self.spare_bytes -= s.bytes;
+        Some(s)
+    }
+
+    /// The spares let go least recently dropped until they fit [`SPARE_BYTES`].
+    fn trim_spares(&mut self) {
+        while self.spare_bytes > SPARE_BYTES && let Some((_, at)) = self.spare_order.pop_first() {
+            let s = self.spare.remove(&at).expect("an ordered spare");
+            self.spare_bytes -= s.bytes;
+            self.forget_costs((at.0, s.rev, at.1));
+        }
+    }
+
+    /// VINE-CHURN: mesh `k` taken back from the spares when it is held there (and not ready).
+    fn take_spare(&mut self, k: Key) {
+        if self.ready.contains_key(&k) || !self.spare.get(&(k.0, k.2)).is_some_and(|s| s.rev == k.1) {
+            return;
+        }
+        let s = self.drop_spare((k.0, k.2)).expect("a spare");
+        self.counts.reused += 1;
+        self.costs.insert(k, s.faces.len());
+        if !self.bounds.contains_key(&k) && let Some(b) = side_bounds(&s.faces) { self.bounds.insert(k, b); }
+        if self.latest.get(&(k.0, k.2)).is_none_or(|p| p.1 <= k.1) { self.latest.insert((k.0, k.2), k); }
+        self.owners.insert(k, s.owners);
+        self.ready.insert(k, s.faces);
+        self.loose.push(k);
+    }
+
+    /// VINE-CHURN: the spares of bricks changed since the last frame (all, when that is not
+    /// known) dropped unless they are of the brick's current revision.
+    fn drop_stale_spares(&mut self, source: &Source, changed: Option<&[Cell]>) {
+        if self.spare.is_empty() {
+            return;
+        }
+        let stale: Vec<(Cell, u8)> = match changed {
+            Some(bricks) => bricks.iter().flat_map(|&b| (0..WORLD).map(move |l| (b, l))).collect(),
+            None => self.spare.keys().copied().collect(),
+        };
+        for at in stale {
+            if self.spare.get(&at).is_some_and(|s| source.bricks.get(&at.0) != Some(&s.rev)) {
+                let s = self.drop_spare(at).expect("a spare");
+                self.forget_costs((at.0, s.rev, at.1));
             }
         }
     }
@@ -1457,6 +1587,7 @@ impl Presenter {
             }
             let mut complete = true;
             for k in keys() {
+                self.take_spare(k);
                 if let Some(faces) = self.ready.get(&k).cloned() {
                     self.keep_mesh(&mut o, k);
                     if !self.resident.contains(&k) {
@@ -1872,6 +2003,11 @@ mod tests {
             eprintln!("cold view at dt={dt}: {bakes} bakes in {} frames", p.frames);
             assert_eq!(p.counts.copies_by_level, [5, 1, 12, 0]);
             assert!(p.keep(Some(&source), &view, size, look, limits(34)));
+            // VINE-CHURN: settling baked the second middle mesh, and it waits as a spare
+            // (taken back at once by the cap below). Dropped, as past the spares' bound:
+            let spares: Vec<_> = p.spare.keys().copied().collect();
+            assert!(!spares.is_empty());
+            for at in spares { p.drop_spare(at); }
             // One more quad buys a second middle mesh. Its old coarse mesh shows
             // while the bake is in flight. The new mesh must win once it lands.
             picture(&mut p, 35, 8.);
@@ -1880,7 +2016,10 @@ mod tests {
             assert_eq!(p.counts.copies_by_level, [5, 2, 11, 0]);
             assert!(p.keep(Some(&source), &view, size, look, limits(35)));
             p.frame(Some(&source), &away, size, look, 9., limits(35), |_, _| unreachable!());
-            assert!(p.ready.is_empty() && p.costs.is_empty() && p.bounds.is_empty());
+            // Nothing ready; the prices kept are those of the spares (VINE-CHURN).
+            let spare = |k: &Key| p.spare.get(&(k.0, k.2)).is_some_and(|s| s.rev == k.1);
+            assert!(p.ready.is_empty() && p.costs.keys().all(spare) && p.bounds.keys().all(spare));
+            assert_eq!(p.costs.len(), p.spare.len());
         }
     }
 
@@ -2388,6 +2527,79 @@ mod tests {
         later.changes.push_back((9, Arc::new(Vec::new())));
         p.frame(Some(&Arc::new(later)), &view, size, look, 2., limits, |_, _| (true, 0));
         assert_eq!(p.counts.full, 4, "the log has a gap");
+    }
+
+    /// VINE-CHURN: a brick whose meshes leave the detailed set (a quad cap none fits) and come
+    /// back (the cap restored) draws the very meshes it drew before and asks for no bake; one
+    /// whose brick changed while it was out asks for bakes of the new revision and draws
+    /// nothing of the old. Rejects a presenter that throws a mesh away when no copy keeps it
+    /// (a returning copy bakes again), and one that hands back a mesh of an older revision.
+    #[test]
+    fn a_mesh_coming_back_is_taken_again_and_a_changed_brick_is_baked_again() {
+        let c = Config { width: 32, height: 16, depth: 32, topology: Topology::Torus, ..Default::default() };
+        let mut s = empty_source(c);
+        s.set_brick([0; 3], Some(1));
+        let one = Arc::new(s.clone());
+        // The same world, the brick revised.
+        s.set_brick([0; 3], Some(2));
+        let two = Arc::new(s);
+        let (report, done) = channel();
+        let mut p = Presenter { threads: 1, ..Default::default() };
+        p.worker = Some(Worker { work: Arc::default(), done });
+        let work = p.worker.as_ref().unwrap().work.clone();
+        let asked = || -> Vec<Job> { work.0.lock().unwrap().pending.drain(..).collect() };
+        let size = (320, 180);
+        let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
+        let look = LodLook { target_px: px_per_voxel(&view, size, [4.; 3]) * 0.125, ..Default::default() };
+        let frame = |p: &mut Presenter, source: &Arc<Source>, qcap: u32| {
+            p.frame(Some(source), &view, size, look, 0., Some((qcap, 1 << 20)), |_, _| (true, 0));
+            let mut meshes: Vec<usize> = p.drawn_now().iter()
+                .flat_map(|d| d.layers.iter().flatten().map(|f| Arc::as_ptr(f) as usize)).collect();
+            meshes.sort_unstable();
+            meshes
+        };
+        assert!(frame(&mut p, &one, 1000).is_empty(), "nothing baked yet");
+        let jobs = asked();
+        assert!(!jobs.is_empty(), "the brick's levels asked for");
+        for (k, _, generation) in jobs {
+            report.send((k, Arc::new(vec![[u32::from(k.2), 0]; 3]), Vec::new(), generation)).unwrap();
+        }
+        let first = frame(&mut p, &one, 1000);
+        assert!(!first.is_empty(), "the bakes drawn");
+        assert!(frame(&mut p, &one, 0).is_empty(), "a cap no mesh fits leaves the brick plain");
+        assert!(p.ready.is_empty() && !p.spare.is_empty(), "the meshes no copy keeps are spares");
+        asked();
+        assert_eq!(frame(&mut p, &one, 1000), first, "the same meshes come back");
+        assert!(asked().is_empty(), "a mesh coming back is baked again");
+        assert!(p.counts.reused > 0 && p.counts.baked == 0);
+        // Out again; the brick changes meanwhile.
+        frame(&mut p, &one, 0);
+        assert!(frame(&mut p, &two, 1000).is_empty(), "a changed brick draws its old mesh");
+        let jobs = asked();
+        assert!(!jobs.is_empty() && jobs.iter().all(|(k, _, _)| k.1 == 2), "the new revision asked for");
+        assert!(p.spare.is_empty(), "an old revision's mesh is still held");
+    }
+
+    /// VINE-CHURN: the spares hold at most [`SPARE_BYTES`]; past it the one let go longest ago
+    /// leaves, its cost with it, and a spare taken back leaves the count of bytes held.
+    #[test]
+    fn the_spares_keep_to_their_bytes_and_drop_the_oldest_first() {
+        let mut p = Presenter::default();
+        let quads = SPARE_BYTES / 8 / 2;
+        let mesh = |n: usize| Arc::new(vec![[0u32; 2]; n]);
+        let keys: Vec<Key> = (0..3).map(|i| ([i, 0, 0], 1, 0)).collect();
+        for &k in &keys {
+            p.costs.insert(k, quads);
+            p.put_spare(k, mesh(quads), Vec::new());
+            p.trim_spares();
+            assert!(p.spare_bytes <= SPARE_BYTES);
+        }
+        assert!(!p.spare.contains_key(&(keys[0].0, 0)) && p.spare.contains_key(&(keys[2].0, 0)), "the oldest leaves first");
+        assert!(!p.costs.contains_key(&keys[0]) && p.costs.contains_key(&keys[2]), "a dropped spare's cost stays known");
+        p.take_spare(keys[2]);
+        assert!(p.ready.contains_key(&keys[2]) && !p.spare.contains_key(&(keys[2].0, 0)));
+        assert_eq!(p.spare_bytes, p.spare.values().map(|s| s.bytes).sum::<usize>());
+        assert_eq!(p.spare_order.len(), p.spare.len());
     }
 }
 
