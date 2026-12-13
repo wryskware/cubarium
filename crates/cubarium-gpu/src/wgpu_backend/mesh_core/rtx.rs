@@ -556,6 +556,26 @@ impl RtxPipelines {
         Ok(out)
     }
 
+    /// The first app build that owns the shared receivers can start them alongside
+    /// the mesh and water. Both sides take their own ray-query turns and validate
+    /// on the thread doing the compile. Neither holds a turn across the join.
+    /// If no thread starts, [`Self::warm_plant_march_receivers`] finishes the
+    /// work after the caller's shutdown check.
+    pub fn build_plant_march(gpu: &Gpu, mesh: &MeshPipelines, multisampled: bool, water: WaterPasses) -> Result<Self> {
+        ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
+        let mode = RtxMode { sun: MeshSun::HardwarePlantMarch, multisampled };
+        std::thread::scope(|scope| {
+            let job = crate::pipeline_cache::spawn_compile(scope, "cubarium-rtx-receivers", || {
+                FineHwSun::compile_plant_march(gpu, &mesh.world_layout, mesh.spec, mesh.wrap_z)
+            });
+            let made = Self::build_for_water(gpu, mesh, &[mode], water);
+            let warmed = job.ok().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the hardware sun receivers panicked"))));
+            let mut out = made?;
+            out.plant_march_receivers = warmed.transpose()?;
+            Ok(out)
+        })
+    }
+
     /// Compile the app's traced sun for fine models, animals and live rigs before
     /// handing this set to a frame. Tools may leave the receivers to first use.
     pub fn warm_plant_march_receivers(&mut self, gpu: &Gpu) -> Result<()> {
