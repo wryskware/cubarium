@@ -1085,6 +1085,73 @@ fn sparse_perches_follow_both_ends_of_a_splice_then_the_log_across_the_seam() {
     check(&world, &new, &log, Some(&ground), [[23, 4, 0], [8, 3, 0]]);
 }
 
+/// The fungus itself is listed on each growth step. It can also be a
+/// dependant of that same edit, even when its drawing crosses the seam.
+#[test]
+fn sparse_glowcap_tracks_its_perch_through_growth_and_regrowth() {
+    use cubarium_voxel_flora::Ground;
+
+    let mut world = level(24, 8);
+    // At the front edge only the wrapped neighbour can take the cap.
+    for (x, z) in [(1, 0), (0, 1)] {
+        world.apply(WorldCommand::SetMaterial { x, y: 3, z, material: Material::Rock });
+    }
+    let fauna = Fauna::new(FaunaConfig::default());
+    let mut flora = Flora::new(FloraConfig { voxel_m: 0.25, ..Default::default() });
+    for species in [Species::Umbrellafrond, Species::Glowcap] {
+        let wood = flora.config().species(species).wood_max * 0.6;
+        assert!(flora.apply(&world, Command::Seed { x: 0, z: 0, species, wood }));
+    }
+    let all = flora.view();
+    let (plant, cap) = (all.stands[0], all.stands[1]);
+    let sc = all.config.species(Species::Glowcap);
+    let small = Stand { foliage: (cap.foliage + sc.alpha * sc.alive_min) * 0.5, ..cap };
+    let bare = Stand { foliage: 0., ..cap };
+    let seam = Site { x: 23, y: 2, z: 0 };
+    let mut log = [Ground::new(seam, 0.)];
+    log[0].dead_wood = 1.;
+
+    let mut cfg = encoder_config(&world);
+    cfg.render.fine.plants = vec![Species::Glowcap.name().into()];
+    let (mut sparse, mut full) = sparse_pair(&cfg, &models(&world), false);
+    let mut image = FeedImage::default();
+    let dt = f64::from(life_timing(&cfg).window()) / 8.;
+    let mut now = 0.;
+    let mut post = |world: &World, stands: &[Stand], ground: &[Ground], edit: Option<&StandChanges>, root: Option<[u32; 3]>| {
+        let view = FloraView { stands: stands.into(), ground, ..all };
+        let a = sparse.encode_since(&world.view(), view, fauna.view(), now, edit);
+        let b = full.encode_since(&world.view(), view, fauna.view(), now, None);
+        assert_eq!(a.sparse, edit.is_some());
+        super::same(&a, &b, &format!("glowcap at {now}"));
+        image.apply(&a);
+        let r = image.instances[&slot_of(&sparse, cap.id)];
+        let rows = sparse.published_plants();
+        assert_eq!(rows, full.published_plants());
+        assert_eq!(r.leaving(), root.is_none(), "cap visibility at {now}");
+        if let Some([x, y, z]) = root {
+            assert_eq!(r.anchor, pack_anchor(x, y, z), "cap at {now}");
+            assert_eq!(rows[0].root, [x, y, z].map(i64::from));
+        }
+        now += dt;
+    };
+    let arrival = StandChanges { stands: vec![0, 1], ..inserting(2, 0, plant.id) };
+    let stock = StandChanges { stands: vec![1], ..quiet(2) };
+    let lifted = StandChanges { ground: vec![seam], ..stock.clone() };
+    post(&world, &[small], &[], None, Some([0, 3, 0]));
+    post(&world, &[plant, cap], &[], Some(&arrival), Some([23, 3, 0]));
+    world.apply(WorldCommand::SetMaterial { x: 23, y: 3, z: 0, material: Material::Rock });
+    post(&world, &[plant, small], &[], Some(&stock), Some([0, 3, 0]));
+    world.apply(WorldCommand::SetMaterial { x: 23, y: 3, z: 0, material: Material::Air });
+    post(&world, &[plant, cap], &[], Some(&stock), Some([23, 3, 0]));
+    post(&world, &[plant, small], &log, Some(&lifted), Some([23, 4, 0]));
+    post(&world, &[plant, cap], &log, Some(&stock), Some([23, 4, 0]));
+
+    // The log vanishes during the fade. Regrowth alone must find bare soil.
+    post(&world, &[plant, bare], &log, Some(&stock), None);
+    post(&world, &[plant, bare], &[], Some(&StandChanges { ground: vec![seam], ..quiet(2) }), None);
+    post(&world, &[plant, small], &[], Some(&stock), Some([23, 3, 0]));
+}
+
 /// A clearing shifts the last stand, then a log lifts it before the next
 /// picture. The ground edit alone must find the shifted glowcap and refresh
 /// the row that changed position on the earlier, unpublished edit.

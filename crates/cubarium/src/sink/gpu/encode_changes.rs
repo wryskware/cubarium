@@ -456,6 +456,7 @@ impl Encoder {
         plants.dedup();
         pack_timer::lap!("instances: find sites");
         pack_timer::count!("#neighbour searches", plants.len());
+        let before_faces = visit.len();
         let watched = plants.iter().filter(|&&site| self.track.affected(site, w, d, false, &mut visit)).count();
         pack_timer::lap!("instances: neighbours");
         pack_timer::count!("#watched sites", watched);
@@ -482,6 +483,12 @@ impl Encoder {
         pack_timer::count!("#glow sites", glow);
         pack_timer::count!("#ground all", u8::from(c.ground_all));
         let dependants = visit.len() - before;
+        // Keep the ranks found by the face and log searches before deduplication.
+        // A listed stock change can be on the very same stand. A due fade alone
+        // doesn't move it. After a reset, resolve every visited perch afresh.
+        let reuse = !still && !c.ground_all && self.stands.log_changes().is_some();
+        let mut moved = if reuse { visit[before_faces..].to_vec() } else { Vec::new() };
+        moved.sort_unstable();
         visit.extend_from_slice(&due_at);
         visit.sort_unstable();
         visit.dedup();
@@ -495,7 +502,11 @@ impl Encoder {
         let mut pre = std::mem::take(&mut self.pre);
         {
             let judge = self.judge(now, settle);
-            let one = |&i: &u32| judge.pre(view, flora, &stands[i as usize]);
+            let one = |&i: &u32| {
+                let s = &stands[i as usize];
+                let keep = reuse && s.species == Species::Glowcap && moved.binary_search(&i).is_err();
+                judge.pre(view, flora, s, keep)
+            };
             match &self.pool {
                 Some(pool) if visit.len() >= PAR_STANDS => pool.install(|| visit.par_iter().with_min_len(PAR_STANDS).map(one).collect_into_vec(&mut pre)),
                 _ => {
@@ -506,13 +517,20 @@ impl Encoder {
         }
         pack_timer::lap!("instances: compare");
         self.seen.clear();
+        let (mut caps, mut reused) = (0, 0);
         for (&i, p) in visit.iter().zip(pre.drain(..)) {
             let stand = &stands[i as usize];
+            if stand.species == Species::Glowcap && let Pre::Drawn(w, ..) = &p {
+                caps += 1;
+                reused += usize::from(w.reused_perch);
+            }
             self.track.unmodelled.remove(&stand.id);
             self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
         pack_timer::lap!("instances: apply");
+        pack_timer::count!("#glowcap draws", caps);
+        pack_timer::count!("#perches reused", reused);
         pack_timer::count!("#draw upserts", out.upserts.len());
         let rebuilt = c.splices.as_ref().map_or(0, |s| self.track.splice_fine(s, stands, &self.fine_species, c.inserted.len()));
         pack_timer::lap!("instances: fine list");

@@ -607,16 +607,21 @@ pub fn cap_wood(stand: &Stand, sc: &cubarium_voxel_flora::SpeciesConfig) -> Opti
     (wood >= sc.alive_min && wood > 0.0).then_some(wood.min(stand.wood.max(0.0)))
 }
 
-/// `stand` as it is drawn: on the face [`drawn_site`] picks, and a saprotroph at the size of
-/// its caps ([`cap_wood`]) or not at all.
-pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Drawn {
+/// Size and visibility are read afresh even when the encoder knows the drawn face.
+pub(crate) fn visible_wood(flora: FloraView<'_>, stand: &Stand) -> Option<f64> {
     let sc = flora.config.species(stand.species);
     // A dormant rootstock (REED-ROOTSTOCK) is all below ground: nothing shows until its
     // shoots come up.
     if stand.cured && sc.rootstock_after_s > 0.0 {
-        return Drawn::Hidden;
+        return None;
     }
-    let Some(wood) = cap_wood(stand, sc) else {
+    cap_wood(stand, sc)
+}
+
+/// `stand` as it is drawn: on the face [`drawn_site`] picks, and a saprotroph at the size of
+/// its caps ([`cap_wood`]) or not at all.
+pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Drawn {
+    let Some(wood) = visible_wood(flora, stand) else {
         return Drawn::Hidden;
     };
     let site = drawn_site(view, flora, stand);
@@ -673,6 +678,11 @@ fn model_cells<'l>(
 /// state `state` ([`Stands::model_inputs`]; RF-ENCODE's instance records read it too).
 /// `emission`: whether styles carry the dossiers' emission ([`Stands::set_emission`]).
 pub(crate) fn model_inputs_of(flora: FloraView<'_>, stand: &Stand, emission: bool, state: Option<StateDraw>) -> ModelInputs {
+    model_inputs_at(flora, stand, emission, state, None)
+}
+
+/// As [`model_inputs_of`], optionally with a known anchor height on this face.
+pub(crate) fn model_inputs_at(flora: FloraView<'_>, stand: &Stand, emission: bool, state: Option<StateDraw>, anchor_y: Option<u32>) -> ModelInputs {
     let sc = flora.config.species(stand.species);
     let foliage = cubarium_session::view_state::foliage_fractions(stand, sc);
     let wilt = model::wilt_level(stand.moisture);
@@ -694,14 +704,17 @@ pub(crate) fn model_inputs_of(flora: FloraView<'_>, stand: &Stand, emission: boo
     };
     // A glowcap on dead wood perches on the log, as the glyph does: the log is drawn
     // in the cell above the face, and the fungus grows out of it.
-    let on_log = stand.species == Species::Glowcap
-        && flora
-            .ground
-            .binary_search_by_key(&stand.site, |g| g.site)
-            .is_ok_and(|i| cubarium_session::view_state::detritus_visible(flora.ground[i].dead_wood));
+    let y = anchor_y.unwrap_or_else(|| {
+        let on_log = stand.species == Species::Glowcap
+            && flora
+                .ground
+                .binary_search_by_key(&stand.site, |g| g.site)
+                .is_ok_and(|i| cubarium_session::view_state::detritus_visible(flora.ground[i].dead_wood));
+        stand.site.y + 1 + u32::from(on_log)
+    });
     let anchor = Cell {
         x: i64::from(stand.site.x),
-        y: stand.site.y + 1 + u32::from(on_log),
+        y,
         z: stand.site.z,
     };
     let cured = (stand.cured && sc.cured_srgb != 0).then_some(sc.cured_srgb);
