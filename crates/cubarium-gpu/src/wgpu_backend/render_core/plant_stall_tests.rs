@@ -210,7 +210,7 @@ fn grid(shape: u32, dx: u32) -> Vec<GpuInstance> {
 
 /// What a feed draws, as far as a staged and a direct revision must agree: the records, the
 /// cell bound and the emitter lists.
-fn drawn(f: &LifeFeed) -> (Vec<GpuInstance>, u64, (Vec<u32>, Vec<[u32; 4]>, u64)) {
+fn drawn(f: &LifeFeed) -> (Vec<GpuInstance>, u64, (Vec<u32>, Vec<[u32; 2]>, u64)) {
     let (jobs, edges, cells, _) = f.emit_index_lists();
     ((0..48).map(|s| f.record(s)).collect(), f.cell_bound(), (jobs, edges, cells))
 }

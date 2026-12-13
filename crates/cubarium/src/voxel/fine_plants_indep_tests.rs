@@ -647,6 +647,96 @@ fn fine_plants_indep_many_distinct_models_keep_slots_and_bytes_bounded() {
     assert!(most_kept <= cache.max(p.slot_count() * biggest), "kept at most {most_kept} bytes");
 }
 
+/// A full model list replaced the device slots while plant drawing was skipped.
+/// By the next upload, one stand stayed, one left and one joined.
+#[test]
+fn fine_plants_indep_after_a_reset_only_current_models_are_owed_once() {
+    let mut p = FinePlants::with_builder(column_builder(), 3, 0, 1, Timing { hand_s: 0.0, ..timing() });
+    let rows = [slot(1, draw(1)), slot(2, draw(2)), slot(3, draw(3))];
+    p.step_selected(&rows, 0., &[true, true, false]);
+    assert_eq!(p.puts(false).len(), 2);
+
+    p.reset_uploads();
+    p.step_selected(&rows, 1., &[true, false, true]);
+    p.step_selected(&rows, 2., &[true, false, true]);
+    let puts = p.puts(false);
+    assert_eq!(puts.len(), 2, "no empty slot from the previous list");
+    let drawn = p.instances(0, 2., false, 2., &|_, _| 1.);
+    assert_eq!(drawn.iter().map(stand_of).collect::<Vec<_>>(), [1, 3]);
+    for i in &drawn {
+        let (_, model) = puts.iter().find(|(s, _)| *s == i.model).expect("each occupied slot restored");
+        assert_eq!(model.name, stand_of(i).to_string());
+    }
+    assert!(p.puts(false).is_empty());
+}
+
+/// The device still has model 1. Two stands now need model 3 in that slot.
+/// Neither may draw the stale model, and model 2 must be unaffected.
+#[test]
+fn fine_plants_indep_a_refused_replacement_stays_coarse_until_its_shared_model_uploads() {
+    let mut p = FinePlants::with_builder(column_builder(), 2, 0, 1, Timing { hand_s: 0.0, ..timing() });
+    let rows = [slot(1, draw(1)), slot(2, draw(2)), slot(3, draw(3)), slot(4, draw(3))];
+    p.step_selected(&rows, 0., &[true, true, false, false]);
+    let first = p.puts(false);
+    let old = first.iter().find(|(_, m)| m.name == "1").unwrap().0;
+    let kept = first.iter().find(|(_, m)| m.name == "2").unwrap().0;
+    let near = [false, true, true, true];
+    p.step_selected(&rows, 1., &[false, true, false, false]);
+    p.step_selected(&rows, 2., &near);
+    let replacement = p.puts(false);
+    assert_eq!(replacement.len(), 1);
+    assert_eq!((replacement[0].0, replacement[0].1.name.as_str()), (old, "3"));
+    p.put_failed(old);
+
+    let drawn = |p: &FinePlants, now| {
+        // The pass has other models before its plant slots.
+        let first_plant = 7;
+        p.instances(first_plant, 2., false, now, &|_, _| 1.).iter()
+            .map(|i| (stand_of(i), i.model - first_plant)).collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&p, 2.), [(2, kept)]);
+    for frame in 1..=64 {
+        let now = 2. + f64::from(frame);
+        p.step_selected(&rows, now, &near);
+        let retry = p.puts(false);
+        if retry.is_empty() {
+            assert_eq!(drawn(&p, now), [(2, kept)]);
+            continue;
+        }
+        assert_eq!(retry.len(), 1);
+        assert_eq!((retry[0].0, retry[0].1.name.as_str()), (old, "3"));
+        assert_eq!(drawn(&p, now), [(2, kept), (3, old), (4, old)]);
+        p.step_selected(&rows, now + 1., &near);
+        assert!(p.puts(false).is_empty(), "a successful upload needs no acknowledgement");
+        return;
+    }
+    panic!("the unchanged model never retried");
+}
+
+/// The old stand is still shrinking when its tips index goes to another plant.
+/// If it comes back, it must take the new index from the live row.
+#[test]
+fn fine_plants_indep_a_fading_stand_releases_its_tips_until_it_returns() {
+    let mut p = FinePlants::with_builder(column_builder(), 4, 0, 1, timing());
+    let a = slot(1, draw(1));
+    let b = slot(2, draw(2));
+    let tips = |p: &FinePlants, now| {
+        p.instances(0, 2., false, now, &|_, _| 1.).iter().map(|i| {
+            let FinePlace::Grown { plant, .. } = i.place else { panic!("expected a plant") };
+            (stand_of(i), plant)
+        }).collect::<Vec<_>>()
+    };
+    p.step(&[a, b], 0., &|_, _| true);
+    assert_eq!(tips(&p, 0.), [(1, Some(1)), (2, Some(2))]);
+    p.step(&[b], 1., &|_, _| true);
+    assert_eq!(tips(&p, 1.), [(1, None), (2, Some(2))]);
+    let b = PlantSlot { plant: a.plant, ..b };
+    p.step(&[b], 1.25, &|_, _| true);
+    assert_eq!(tips(&p, 1.25), [(1, None), (2, Some(1))]);
+    p.step(&[PlantSlot { plant: 7, ..a }, b], 1.5, &|_, _| true);
+    assert_eq!(tips(&p, 1.5), [(1, Some(7)), (2, Some(1))]);
+}
+
 /// **A stand gone while every slot is in use still shrinks out and gives its slot back.**
 /// Two slots, two stands drawn fine; one stand goes (it died: the coarse world no longer has
 /// it). Within a change's length (and a frame) it is no longer drawn, and a stand that comes

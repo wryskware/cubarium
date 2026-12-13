@@ -71,9 +71,9 @@ pub(super) struct EmitIndex {
     pages_at: u64,
     /// The lists as the GPU reads them, made again only when they change, with their buffers.
     job_list: Arc<Vec<u32>>,
-    edge_list: Arc<Vec<[u32; 4]>>,
-    job_buf: Option<wgpu::Buffer>,
-    edge_buf: Option<wgpu::Buffer>,
+    edge_list: Arc<Vec<[u32; 2]>>,
+    job_buf: EmitBuffer,
+    edge_buf: EmitBuffer,
 }
 
 /// What [`LifeFeed::emit_lists`] hands the table's passes.
@@ -81,13 +81,66 @@ pub(super) struct EmitLists {
     pub jobs: usize,
     pub cells: u64,
     pub edges: usize,
-    pub job_buf: Option<wgpu::Buffer>,
-    pub edge_buf: Option<wgpu::Buffer>,
+}
+
+/// The running sim often leaves one or two pictures between changes. Keep streaming
+/// through those gaps, then bind an immutable copy for a pause or a long fade.
+const STREAM_FRAMES: u8 = 3;
+
+#[derive(Clone, Default)]
+struct EmitBuffer {
+    scratch: JobBuffer,
+    frozen: Option<wgpu::Buffer>,
+    stream_left: u8,
+}
+
+impl EmitBuffer {
+    fn changed(&mut self) {
+        self.frozen = None;
+        self.stream_left = STREAM_FRAMES;
+    }
+
+    /// Only use the pooled space left after this encoder's other uploads. An oversized
+    /// list gets its immutable buffer immediately, avoiding a one-shot staging source.
+    fn stream(&mut self, used: usize, bytes: usize) -> bool {
+        if self.stream_left == 0 || bytes > STAGING_BYTES.saturating_sub(used) {
+            return false;
+        }
+        self.stream_left -= 1;
+        true
+    }
+
+    fn upload(&mut self, gpu: &Gpu, staging: &mut Staging, label: &str, bytes: &[u8]) -> Result<Option<wgpu::Buffer>> {
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        if let Some(buf) = &self.frozen {
+            return Ok(Some(buf.clone()));
+        }
+        plant_meter::count("#emit_list_bytes", bytes.len());
+        if self.stream(staging.bytes.len(), bytes.len()) {
+            // Every reader of scratch carries its own copy, including a quiet frame
+            // or another revision. A dropped or late encoder cannot poison a later read.
+            let buf = self.scratch.reserve(gpu, label, bytes.len() as u64);
+            staging.put(bytes, buf);
+            Ok(Some(buf.clone()))
+        } else {
+            let buf = filled(gpu, label, bytes, wgpu::BufferUsages::STORAGE)?;
+            self.frozen = Some(buf.clone());
+            Ok(Some(buf))
+        }
+    }
 }
 
 impl EmitIndex {
     pub(super) fn new() -> EmitIndex {
         EmitIndex { whole: true, jobs_moved: true, halo_moved: true, pages_at: u64::MAX, ..EmitIndex::default() }
+    }
+
+    pub(super) fn upload(&mut self, gpu: &Gpu, staging: &mut Staging) -> Result<(Option<wgpu::Buffer>, Option<wgpu::Buffer>)> {
+        let jobs = self.job_buf.upload(gpu, staging, "emit jobs", bytemuck::cast_slice(&self.job_list))?;
+        let edges = self.edge_buf.upload(gpu, staging, "changing plant edge pages", bytemuck::cast_slice(&self.edge_list))?;
+        Ok((jobs, edges))
     }
 }
 
@@ -171,18 +224,14 @@ impl LifeFeed {
     }
 
     /// **The emitter table's lists**: the changed slots counted again, and the job and edge
-    /// lists (and their buffers) made again where they changed.
-    pub(super) fn emit_lists(&mut self, gpu: &Gpu) -> Result<EmitLists> {
+    /// lists made again where they changed.
+    pub(super) fn emit_lists(&mut self) -> EmitLists {
         self.emit_settle();
         let epoch = self.ranges.page_epoch();
         let ix = &mut self.emit;
         if ix.jobs_moved {
-            let list: Vec<u32> = ix.jobs.keys().copied().collect();
-            ix.job_buf = (!list.is_empty())
-                .then(|| filled(gpu, "emit jobs", bytemuck::cast_slice(&list), wgpu::BufferUsages::STORAGE))
-                .transpose()?;
-            ix.job_list = Arc::new(list);
-            // Keep the old list marked dirty if creating its replacement failed.
+            ix.job_list = Arc::new(ix.jobs.keys().copied().collect());
+            ix.job_buf.changed();
             ix.jobs_moved = false;
         }
         if ix.halo_moved || ix.pages_at != epoch {
@@ -194,27 +243,23 @@ impl LifeFeed {
                     let b = word as u32 * 64 + bits.trailing_zeros();
                     bits &= bits - 1;
                     for k in 0..self.ranges.page_groups(b) {
-                        edges.push([b, k * 64, 0, 0]);
+                        edges.push([b, k * 64]);
                     }
                 }
             }
-            ix.edge_buf = (!edges.is_empty())
-                .then(|| filled(gpu, "changing plant edge pages", bytemuck::cast_slice(&edges), wgpu::BufferUsages::STORAGE))
-                .transpose()?;
             ix.edge_list = Arc::new(edges);
+            ix.edge_buf.changed();
             ix.pages_at = epoch;
             ix.halo_moved = false;
         }
         #[cfg(debug_assertions)]
         self.emit_check_whole();
         let ix = &self.emit;
-        Ok(EmitLists {
+        EmitLists {
             jobs: ix.job_list.len(),
             cells: ix.cells,
             edges: ix.edge_list.len(),
-            job_buf: ix.job_buf.clone(),
-            edge_buf: ix.edge_buf.clone(),
-        })
+        }
     }
 
     /// Debug builds: the kept lists equal the whole rebuild from every changing stand (what
@@ -235,7 +280,7 @@ impl LifeFeed {
         for b in touched {
             if let Some(page) = self.ranges.pages.get(&b) {
                 for k in (0..page.range.capacity).step_by(64) {
-                    edges.push([b, k, 0, 0]);
+                    edges.push([b, k]);
                 }
             }
         }
@@ -247,8 +292,68 @@ impl LifeFeed {
     /// The emitter lists as kept: the job slots, the edge page chunks, the cells, and the
     /// job buffer the table binds (tests).
     #[cfg(test)]
-    pub(super) fn emit_index_lists(&self) -> (Vec<u32>, Vec<[u32; 4]>, u64, Option<wgpu::Buffer>) {
+    pub(super) fn emit_index_lists(&self) -> (Vec<u32>, Vec<[u32; 2]>, u64, Option<wgpu::Buffer>) {
         let ix = &self.emit;
-        (ix.job_list.to_vec(), ix.edge_list.to_vec(), ix.cells, ix.job_buf.clone())
+        let buf = ix.job_buf.frozen.as_ref().or(ix.job_buf.scratch.0.as_ref());
+        (ix.job_list.to_vec(), ix.edge_list.to_vec(), ix.cells, buf.filter(|_| !ix.job_list.is_empty()).cloned())
     }
+}
+
+#[test]
+fn emit_stream_keeps_the_existing_upload_inside_the_pool() {
+    let mut list = EmitBuffer::default();
+    list.changed();
+    assert!(!list.stream(STAGING_BYTES + 4, 4));
+    assert!(!list.stream(STAGING_BYTES - 4, 8));
+    assert!(list.stream(STAGING_BYTES - 8, 8));
+}
+
+#[test]
+fn emit_stream_stops_on_idle_and_restarts_only_in_the_changed_revision() {
+    let mut front = EmitBuffer::default();
+    front.changed();
+    for _ in 0..STREAM_FRAMES {
+        assert!(front.stream(32, 16));
+    }
+    let mut back = front.clone();
+    back.changed();
+    assert!(back.stream(32, 16));
+    assert!(!front.stream(32, 16));
+}
+
+#[test]
+fn emitter_scratch_is_reused_and_each_encoder_sees_its_own_lists() {
+    let gpu = match Gpu::open() {
+        Ok(gpu) => gpu,
+        Err(e) => return println!("skipped: no GPU device ({e:#})"),
+    };
+    let seen = storage(&gpu, "observed job and edge", 24, wgpu::BufferUsages::empty());
+    let record = |ix: &mut EmitIndex, offset| {
+        let mut enc = gpu.encoder("emitter scratch test");
+        let mut staging = Staging::default();
+        let (jobs, edges) = ix.upload(&gpu, &mut staging).unwrap();
+        let (jobs, edges) = (jobs.unwrap(), edges.unwrap());
+        staging.record(&gpu, &mut enc).unwrap();
+        enc.copy_buffer_to_buffer(&jobs, 0, &seen, offset, 4);
+        enc.copy_buffer_to_buffer(&edges, 0, &seen, offset + 4, 8);
+        (enc.finish(), jobs, edges)
+    };
+    let mut front = EmitIndex::new();
+    front.job_list = Arc::new(vec![5, 8]);
+    front.edge_list = Arc::new(vec![[17, 0], [17, 64]]);
+    front.job_buf.changed();
+    front.edge_buf.changed();
+    let (late, jobs, edges) = record(&mut front, 12);
+
+    let mut back = front.clone();
+    back.job_list = Arc::new(vec![9]);
+    back.edge_list = Arc::new(vec![[21, 64]]);
+    back.job_buf.changed();
+    back.edge_buf.changed();
+    drop(record(&mut back, 0));
+    let (quiet, next_jobs, next_edges) = record(&mut back, 0);
+    assert_eq!((jobs, edges), (next_jobs, next_edges));
+    gpu.queue.submit([quiet, late]);
+    assert_eq!(read_words(&gpu, &seen, 24).unwrap(), [9, 21, 64, 5, 17, 0]);
+    assert!(gpu.take_errors().is_empty());
 }

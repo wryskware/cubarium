@@ -1028,7 +1028,7 @@ impl Sighting {
 struct Prepared {
     slot: usize,
     root: [f32; 3],
-    plant: u32,
+    plant: Option<u32>,
     top: f32,
     species: Species,
     hand: Hand,
@@ -1058,6 +1058,10 @@ pub struct FinePlants {
     models: FxHashMap<Key, Entry>,
     slots: Vec<Option<Key>>,
     owed: Vec<usize>,
+    /// A new pass contains only placeholders, even if no plants are visible yet.
+    reset_pending: bool,
+    /// Refused slots and their next retry frame. The device still has the old model.
+    refused: FxHashMap<usize, u64>,
     /// FINE-PLANTS-3: slots let go since the last [`Self::puts`] (their room given back on the
     /// device by putting nothing there).
     emptied: Vec<usize>,
@@ -1110,6 +1114,8 @@ impl FinePlants {
             models: FxHashMap::default(),
             slots: vec![None; slots],
             owed: Vec::new(),
+            reset_pending: false,
+            refused: FxHashMap::default(),
             emptied: Vec::new(),
             stands: FxHashMap::default(),
             draws: BTreeMap::new(),
@@ -1397,6 +1403,7 @@ impl FinePlants {
         {
             e.slot = None;
         }
+        self.refused.remove(&free);
         self.slots[free] = Some(key);
         let frame = self.frame;
         let e = self.models.get_mut(&key).expect("asked");
@@ -1572,6 +1579,10 @@ impl FinePlants {
                 if list.get(t.row).is_some_and(|s| s.stand == id && s.fine.is_some()) {
                     return true;
                 }
+                // The feed can give the old tip and pick slot to a new stand
+                // immediately. Finish the fade without reading that slot. A
+                // reappearance (even at the old address) must bind it again.
+                let departed = t.place.fine.take().is_some();
                 let hand = t.hand;
                 let changed = self.advance(t, None, now);
                 if t.stuck.is_some() {
@@ -1582,7 +1593,7 @@ impl FinePlants {
                     self.draws.remove(&draw_order(id));
                     return false;
                 }
-                if changed || hand != t.hand {
+                if departed || changed || hand != t.hand {
                     self.prepare(t);
                 }
                 self.count_track(t, now, &mut pending);
@@ -1728,6 +1739,7 @@ impl FinePlants {
             if e.used < self.frame && let Some(i) = e.slot.take() {
                 self.slots[i] = None;
                 self.owed.retain(|&o| o != i);
+                self.refused.remove(&i);
                 self.emptied.push(i);
             }
             match e.state {
@@ -1762,16 +1774,48 @@ impl FinePlants {
         }
     }
 
+    /// The pass has just replaced all our slots with empty models. The next
+    /// plant picture can come much later, after several views outside culling range.
+    pub(crate) fn reset_uploads(&mut self) {
+        self.reset_pending = true;
+    }
+
+    pub(crate) fn waiting_for_room(&self) -> bool {
+        !self.refused.is_empty()
+    }
+
+    /// The device kept its old allocation. Keep the stand coarse until the
+    /// replacement fits. Releasing a slot gives a pending model another chance
+    /// immediately. Otherwise stagger retries to avoid copying a full cache each frame.
+    pub(crate) fn put_failed(&mut self, slot: usize) {
+        if self.slots[slot].is_some() {
+            let delay = 32 - (self.frame.wrapping_add(slot as u64) % 32);
+            self.refused.insert(slot, self.frame + delay);
+        }
+    }
+
     /// The models owed to the pass's plant slots (by slot, from the first plant slot): those
     /// slotted since the last call, or every slotted one (`all`: the pass's list was set again).
     /// FINE-PLANTS-3: a slot let go is owed an empty model (its room given back).
     pub fn puts(&mut self, all: bool) -> Vec<(usize, Model)> {
+        let all = std::mem::take(&mut self.reset_pending) || all;
         let emptied = std::mem::take(&mut self.emptied);
         let slots: Vec<usize> = if all {
             self.owed.clear();
+            self.refused.clear();
             (0..self.slots.len()).filter(|&i| self.slots[i].is_some()).collect()
         } else {
-            std::mem::take(&mut self.owed)
+            let mut slots = std::mem::take(&mut self.owed);
+            let scheduled = slots.len();
+            self.refused.retain(|&slot, next| {
+                if !emptied.is_empty() || *next <= self.frame {
+                    slots.push(slot);
+                    return false;
+                }
+                true
+            });
+            slots[scheduled..].sort_unstable();
+            slots
         };
         // A slot let go and taken again this frame is owed its new model only.
         let mut out: Vec<(usize, Model)> = if all {
@@ -1810,7 +1854,7 @@ impl FinePlants {
         self.draws.insert(draw_order(p.stand), Prepared {
             slot,
             root: p.root.map(|v| v as f32),
-            plant: p.plant,
+            plant: p.fine.map(|_| p.plant),
             top: p.top as f32,
             species: p.species,
             hand: t.hand,
@@ -1838,11 +1882,28 @@ impl FinePlants {
     /// FINE-PLANTS-4: each state's colour share is layered as its voxels are: each change's look
     /// fades in over `[light] colour_fade_s` from its start over the mix of the ones before it.
     pub fn instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: &dyn Fn(u64, Species) -> f32) -> Vec<FineInstance> {
-        self.iter_instances(first, exponent, turn, now, glow).collect()
+        let mut out = Vec::with_capacity(self.draws.len());
+        self.append_instances(&mut out, first, exponent, turn, now, glow);
+        out
+    }
+
+    pub(crate) fn draw_count(&self) -> usize {
+        self.draws.len()
+    }
+
+    /// Keep the usual stream exact-sized. Only a failed put needs a filter,
+    /// and it must exclude every reference to that slot, even a shared model.
+    pub(crate) fn append_instances(&self, out: &mut Vec<FineInstance>, first: usize, exponent: f32, turn: bool, now: f64, glow: impl Fn(u64, Species) -> f32) {
+        let stands = self.iter_instances(first, exponent, turn, now, glow);
+        if self.refused.is_empty() {
+            out.extend(stands);
+        } else {
+            out.extend(stands.filter(|i| !self.refused.contains_key(&(i.model - first))));
+        }
     }
 
     /// Stream the stands in draw order so the presenter can write into the scene's list.
-    pub(crate) fn iter_instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: impl Fn(u64, Species) -> f32) -> impl ExactSizeIterator<Item = FineInstance> {
+    fn iter_instances(&self, first: usize, exponent: f32, turn: bool, now: f64, glow: impl Fn(u64, Species) -> f32) -> impl ExactSizeIterator<Item = FineInstance> {
         let fade = f64::from(self.timing.colour_fade_s);
         self.draws.iter().map(move |(&(key, id), p)| {
             let mut morph = p.morph;
@@ -1862,7 +1923,7 @@ impl FinePlants {
             FineInstance {
                 key,
                 model: first + p.slot,
-                place: FinePlace::Grown { root: p.root, quarter, plant: Some(p.plant), exponent, top: p.top, morph },
+                place: FinePlace::Grown { root: p.root, quarter, plant: p.plant, exponent, top: p.top, morph },
             }
         })
     }

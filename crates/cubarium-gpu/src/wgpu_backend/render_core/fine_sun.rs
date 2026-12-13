@@ -28,12 +28,12 @@ pub const MAX_TEXELS_PER_VOXEL: f32 = 16.0;
 pub const HIDDEN_CAP: usize = 16384;
 /// Header words, then the hidden cells from word [`HEADER_WORDS`].
 pub const HEADER_WORDS: usize = 64;
-/// FINE-PLANTS-6: the plant pass's hand-over list (`life.rs`'s `HAND_MAX` plants and their
-/// count) from word [`HAND_AT`], past the hidden cells: the plant visibility reads it here
-/// (`rcore_plant.wgsl`'s `plantHand`, `PLANT_HAND_AT`) so the plant shade binds no buffer of
-/// its own for it.
+/// The plant visibility pass reads the hand-over list after the hidden cells
+/// (`rcore_plant.wgsl`'s `plantHand`), sharing this buffer with the shade.
 pub const HAND_AT: usize = HEADER_WORDS + HIDDEN_CAP;
-pub const HAND_WORDS: usize = 4096;
+/// Count, then a slot and sample count, x and z for every possible drawn plant.
+/// Each listed plant has at least one entry in the plant layer.
+pub const HAND_WORDS: usize = 1 + 3 * super::fine::PLANT_ENTRIES as usize;
 /// The byte the heights start at (two unorm16 a word, rows of [`MAP`] texels): past the
 /// hidden cells and the hand-over list, at a copy's 256-byte alignment.
 pub const HEIGHTS_AT: u64 = (((HAND_AT + HAND_WORDS) * 4) as u64).next_multiple_of(256);
