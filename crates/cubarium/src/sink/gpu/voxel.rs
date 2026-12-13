@@ -2405,9 +2405,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let voxels = models.voxels();
         self.fine_seen.clear();
         self.fine_heights.clear();
-        if self.fine_config.enabled && !self.fine_rigged.is_empty() && !self.packer.fine_animals.is_empty() {
+        // The first frame after opening a world or changing rigs moves figures
+        // before prepare_fine installs the drivers. Keep every candidate's pose
+        // input for that frame. Each driver still selects only its own bodies.
+        let loading = self.fine_models.is_none() && self.fine_unavailable.is_none();
+        if self.fine_config.enabled && (loading || !self.fine_rigged.is_empty()) && !self.packer.fine_animals.is_empty() {
             let rigged: rustc_hash::FxHashMap<u64, cubarium_voxel_fauna::Founder> = self.packer.fine_animals.iter()
-                .filter(|a| self.fine_rigged.iter().any(|r| r.founder == a.founder))
+                .filter(|a| loading || self.fine_rigged.iter().any(|r| r.founder == a.founder))
                 .map(|a| (a.id, a.founder))
                 .collect();
             self.fine_seen.extend(frame.figures.iter().filter_map(|f| Some((f.id, *rigged.get(&f.id)?, [f.a.pos[0], f.a.pos[2]]))));
