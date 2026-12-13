@@ -144,6 +144,35 @@ fn repeated_turns_share_pages_and_drain_edits_after_growth() {
 }
 
 #[test]
+fn odd_page_budget_spends_the_index_tail_then_reserves_for_visible_edits() {
+    let mut f = Field::new(false, &[[0; 3]]);
+    let look = look(5, 2);
+    wide(&mut f);
+    set_sun(&mut f.rig, [0., 1., 0.]);
+    publish(&mut f, look, &ANCHORS, 0);
+    warm(&mut f, look);
+
+    // The shown map is idle, so five of the six pages are indexed immediately.
+    set_sun(&mut f.rig, [0.25, 1., 0.]);
+    let start = counted_frame(&mut f, look);
+    assert!(start.rebuild.started && !start.back_indexed);
+    assert_eq!(start.indexed, 5);
+
+    // All six change in place. The shown map gets three pages. The replacement
+    // indexes its last page and spends the spare page on one of five queued edits.
+    publish(&mut f, look, &ANCHORS.map(|(x, y, z)| (x, y, z + 1)), 0);
+    let tail = counted_frame(&mut f, look);
+    assert!(tail.back_indexed && !tail.rebuild.swapped);
+    assert_eq!((tail.indexed, tail.front_edits, tail.back_edits), (5, 3, 4));
+
+    // Now the four edits still blocking the swap get the larger share.
+    let blocked = counted_frame(&mut f, look);
+    assert!(!blocked.rebuild.swapped);
+    assert_eq!((blocked.indexed, blocked.front_edits, blocked.back_edits), (5, 1, 1));
+    f.rig.no_errors();
+}
+
+#[test]
 fn repaint_debt_does_not_erase_permanent_casters_at_the_swap() {
     let mut f = Field::new(false, &[[0; 3]]);
     let look = look(64, 4);
