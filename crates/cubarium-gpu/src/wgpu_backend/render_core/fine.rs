@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::{Result, ensure};
 
@@ -228,8 +229,8 @@ pub struct FineLive {
     pub unit_m: f32,
 }
 
-/// **LIVE-WARM-2: the fine pass's CPU wall of its last frame**, ms (`Instant` timers on the
-/// calling thread).
+/// **LIVE-WARM-2: the fine pass's CPU wall of its last frame**, measured with `Instant` on
+/// the calling thread and its helpers.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FineCpu {
     /// The whole prepare: picks, culls, uploads, LIVE's jobs and its finish.
@@ -249,6 +250,13 @@ pub struct FineCpu {
     /// Parts of draws and entries in µs. Resident patch refresh, plant
     /// rows, other copy references, then facing tests and camera commands.
     pub draws_us: [u32; 4],
+    /// Overlapping wall times in µs, already included in walk_us and draws_us.
+    /// `[0..4]` Projection phase (includes setup and cover snapshot or walk),
+    /// exposed cover wait, cover start from ordered resolution's start, cover work.
+    /// `[4..8]` Camera A/B start from scope entry, A/B work, tree work, exposed wait.
+    /// Each wait runs from caller work ending to scope exit. Skipped scopes
+    /// leave their slots zero (the projection phase is always measured on a new frame).
+    pub fine_helper_us: [u32; 8],
     /// FINE-PREP: the frame was the last one again (nothing it is made from changed).
     pub reused: bool,
     /// FINE-MOVE: cover bricks' rows made again this frame (their place or model changed),
@@ -966,7 +974,7 @@ impl CameraPlan {
     fn camera(mut self, order: &[(u64, u32)], plants: usize, models: &[ModelGpu],
         directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
         scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
-        selected: impl FnMut(&Draw), visible: impl FnMut(&Draw)) -> Self {
+        selected: impl FnMut(&Draw), visible: impl FnMut(&Draw)) -> (Self, [u32; 4]) {
         let (prefix, rest) = order.split_at(plants);
         let trees = camera_draws(prefix, models, PLANT_ENTRIES).inspect(selected);
         let others = camera_draws(rest, models, 0)
@@ -975,14 +983,23 @@ impl CameraPlan {
         let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
             self.record(trees, dirs, args, visible);
             self.record(others, dirs, args, |_| {});
-            return self.finish(args);
+            return (self.finish(args), [0; 4]);
         };
         let mut tail = Self::new(true, false);
         scratch.clear();
-        pool.in_place_scope(|scope| {
-            scope.spawn(|_| tail.record(others, dirs, scratch, |_| {}));
+        let launch = Instant::now();
+        let mut ab = [launch; 2];
+        let (tree_start, tree_end) = pool.in_place_scope(|scope| {
+            scope.spawn(|_| {
+                let start = Instant::now();
+                tail.record(others, dirs, scratch, |_| {});
+                ab = [start, Instant::now()];
+            });
+            let start = Instant::now();
             self.record(trees, dirs, args, visible);
+            (start, Instant::now())
         });
+        let wait = tree_end.elapsed();
         let tail = tail.finish(scratch);
         let [mut a, mut b, _] = tail.steps.expect("indirect layers");
         for step in a.iter_mut().chain(&mut b) {
@@ -1000,7 +1017,8 @@ impl CameraPlan {
         self.draws += tail.draws;
         self.faces += tail.faces;
         self.whole += tail.whole;
-        self
+        let times = [ab[0] - launch, ab[1] - ab[0], tree_end - tree_start, wait];
+        (self, times.map(|d| d.as_micros() as u32))
     }
 
     fn finish(mut self, args: &mut Vec<Args>) -> Self {
@@ -4108,9 +4126,14 @@ impl FinePass {
                 }
             }
         };
+        let mut cover_times = [projected_at; 2];
         let (resolved_at, cover_at) = if let Some(pool) = overlap {
             let end = pool.in_place_scope(|scope| {
-                scope.spawn(|_| walk.parallel(cover_order, &mut chunks, |i| flags[i - grid.first]));
+                scope.spawn(|_| {
+                    let start = Instant::now();
+                    walk.parallel(cover_order, &mut chunks, |i| flags[i - grid.first]);
+                    cover_times = [start, Instant::now()];
+                });
                 resolve(0..start, &[]);
                 std::time::Instant::now()
             });
@@ -4125,7 +4148,12 @@ impl FinePass {
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
         let walked_at = stage(&mut cpu, 1);
-        let helper_time = (projected_at - walk_at) + (cover_at - resolved_at);
+        let projection = projected_at - walk_at;
+        let wait = cover_at - resolved_at;
+        let [start, end] = cover_times;
+        cpu.fine_helper_us[..4].copy_from_slice(&[projection, wait, start - projected_at, end - start]
+            .map(|d| d.as_micros() as u32));
+        let helper_time = projection + wait;
         cpu.walk_us = [helper_time, resolved_at - projected_at, walked_at - cover_at]
             .map(|d| d.as_micros() as u32);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
@@ -4192,8 +4220,9 @@ impl FinePass {
             plants.min(order.len() - plants) >= 4096 && p.current_num_threads() > 1
         });
         let dirs = self.dirs_cull.then(|| self.cover_data.directions(camera_toward, entries, sway_bound));
-        let plan = CameraPlan::new(self.indexed && self.indirect, probe)
+        let (plan, camera_us) = CameraPlan::new(self.indexed && self.indirect, probe)
             .camera(&order, plants, &self.models, dirs, args, &mut self.layer_args, helper, selected, visible);
+        cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
         stats.faces = plan.faces;
         stats.faces_whole = plan.whole;
@@ -5554,7 +5583,7 @@ mod tests {
         let mut scratch = vec![[99; 5]];
         for helper in [None, Some(&pool)] {
             let (mut args, mut selected, mut visible) = (Vec::new(), Vec::new(), Vec::new());
-            let plan = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
+            let (plan, _) = CameraPlan::new(true, false).camera(&order, 5, &models, Some(dirs), &mut args,
                 &mut scratch, helper, |d| selected.push((d.first, d.count)),
                 |d| visible.push((d.first, d.count, d.faces)));
             assert_eq!(selected, [(1, 3), (4, 1)]);
