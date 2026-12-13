@@ -151,6 +151,10 @@ impl Cushions {
     }
 
     fn centres(&self, f: &FaceIn) -> Vec<Centre> {
+        self.centres_at(f.site)
+    }
+
+    fn centres_at(&self, site: cubarium_voxel_flora::Site) -> Vec<Centre> {
         let folded = self.surface == Surface::FoldedRosette;
         let axis = |period: u32, site: u32| {
             let n = (period as f32 / self.spacing).round().max(1.) as i32;
@@ -168,8 +172,8 @@ impl Cushions {
             } else { 1 };
             (site as f32, step, if period == 0 { 0 } else { n }, start - pad..=end + pad)
         };
-        let (x0, sx, nx, xs) = axis(self.field.periods[0], f.site.x);
-        let (z0, sz, nz, zs) = axis(self.field.periods[1], f.site.z);
+        let (x0, sx, nx, xs) = axis(self.field.periods[0], site.x);
+        let (z0, sz, nz, zs) = axis(self.field.periods[1], site.z);
         let wrap = |k: i32, n: i32| if n == 0 { k } else { k.rem_euclid(n) };
         let mut centres = Vec::new();
         for j in zs {
@@ -420,41 +424,15 @@ impl CoverLook for Cushions {
         let p = self
             .field
             .field(f.site.x as f32 + uv[0], f.site.z as f32 + uv[1]);
-        if let Surface::Hummocks { full_breadth } = self.surface {
-            let (breadth, original) = Self::hummock_growth(f, full_breadth);
-            let crest = hummock_field(
-                (f.site.x as f32 + uv[0]) * 8., (f.site.z as f32 + uv[1]) * 8., self.field.periods,
-            );
-            let (height, crown) = Self::hummock_top(crest + breadth - 1., original);
-            // Keep soil in the channels. Its flecks use the same drift as the
-            // cushion above it, with a wider range of tint in the open ground.
-            let (strength, tone) = if height > 0 { (0.78 + 0.18 * p, crown) }
-                else { (0.08 + 0.64 * p, (1.65 * p - 0.43).clamp(0., 1.)) };
-            let alpha = (255. * strength * amount.sqrt()).round() as u32;
-            return Some((alpha << 24) | self.palette(f, p, tone));
-        }
-        if self.surface == Surface::FoldedRosette {
-            let (h, leaf) = self.folded_colony(&self.centres(f), uv[0], uv[1], amount);
-            let (opacity, tone) = if h == 0 {
-                // Let the native rock through between the lilac mineral patches.
-                // The substrate responds more slowly to grazing than a leaf.
-                let drift = ((p - 0.20) * 1.7).clamp(0., 1.);
-                ((0.12 + 0.66 * drift) * amount.sqrt(), 0.06 + 0.64 * drift)
-            } else {
-                (0.93 * amount.powf(0.85), leaf)
-            };
-            return Some((((255. * opacity).round() as u32) << 24) | self.palette(f, p, tone));
-        }
-        let (strength, ground_tone) = if self.species == Species::Stonecushion {
-            let (h, tone) = self.succulent(&self.centres(f), uv[0], uv[1], amount);
-            // Retain the colour of the exposed rock between plants. The same
-            // leaf footprint breaks up the tint when distant geometry fades.
-            if h == 0 { (0.13, 0.15) } else { (0.82, 0.45 + 0.34 * tone) }
+        let crest = if matches!(self.surface, Surface::Hummocks { .. }) {
+            hummock_field((f.site.x as f32 + uv[0]) * 8., (f.site.z as f32 + uv[1]) * 8., self.field.periods)
+        } else { 0. };
+        let centres = if matches!(self.surface, Surface::Hummocks { .. }) || self.species != Species::Stonecushion {
+            Vec::new()
         } else {
-            (0.88, 0.32)
+            self.centres(f)
         };
-        let alpha = (255. * strength * amount.powf(1.6) * (0.67 + 0.33 * p)).round() as u32;
-        Some((alpha << 24) | self.palette(f, p, ground_tone))
+        Some(self.ground_at(f, uv, amount, p, crest, &centres))
     }
     fn cells(&self, f: &FaceIn, nb: &Neighbours, level: Level, _: &Env<'_>, out: &mut Vec<Cell>) {
         let amount = stock(f);
@@ -474,55 +452,190 @@ impl CoverLook for Cushions {
                     (x as f32 + 0.5) / NEAR as f32,
                     (z as f32 + 0.5) / NEAR as f32,
                 );
-                let gx = f.site.x as i32 * NEAR + x;
-                let gz = f.site.z as i32 * NEAR + z;
                 let wx = f.site.x as f32 + u;
                 let wz = f.site.z as f32 + v;
                 let patch = self.field.field(wx, wz);
-                let (h, relief) = if let Some((bed, (breadth, original))) = &bed {
-                    Self::hummock_top(bed.ridge(x, z, *breadth), *original)
-                } else if self.surface == Surface::FoldedRosette {
-                    self.folded_colony(&centres, u, v, amount)
-                } else if self.species == Species::Stonecushion {
-                    self.succulent(&centres, u, v, amount)
-                } else {
-                    let rim = [(u, 1, 0), (1. - u, 1, 2), (v, 0, 1), (1. - v, 2, 1)]
-                        .into_iter()
-                        .map(|(d, j, i)| {
-                            let cover = if nb.rise[j][i] == 0 {
-                                nb.cover[j][i]
-                            } else {
-                                0.
-                            };
-                            (1. - cover) * (0.18 - d).max(0.)
-                        })
-                        .fold(0., f32::max);
-                    // Warp the meeting lines so the full cushions nest like lobes.
-                    let bend_x = 0.65 * (self.field.octave([wx, wz], 1.2, 1) - 0.5);
-                    let bend_z = 0.45 * (self.field.octave([wx, wz], 1.8, 2) - 0.5);
-                    self.velvet(&centres, u + bend_x, v + bend_z, (amount - rim).max(0.))
+                let crest = match &bed {
+                    Some((bed, _)) => bed.crest(x, z),
+                    None => 0.,
                 };
-                if h == 0 {
-                    continue;
-                }
-                let side = self.palette(f, patch, 0.17 + relief * 0.29);
-                let crown = self.palette(f, patch, relief);
-                if self.species == Species::Stonecushion && relief > 0.94 && h >= 3 {
-                    // A raised, fleshy lip at the distal end. Its rootward
-                    // neighbour still reaches the rock.
-                    for y in 1..h {
-                        out.push(Cell { at: [x, y, z], rgb: if y + 1 == h { crown } else { side } });
-                    }
-                } else {
-                    column(out, x, z, h, side, crown);
-                }
-                if self.species == Species::Velvetpad && !f.cured && self.speckle(gx, gz, amount) {
-                    out.push(Cell {
-                        at: [x, h - 1 + self.speckle_height, z],
-                        rgb: self.speckle_blue,
-                    });
-                }
+                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &centres, out);
             }
+        }
+    }
+}
+
+/// COVER-CHURN: **what a face's drawing reads of its place alone** (its site and the world's
+/// wrap, never its stock): the patch field and the hummock crest at each eighth, the same two
+/// at the ground paint's sixteen quarter centres, and the cushion centres around it. Made once
+/// for a face that stays; [`Cushions::cells_with`] and [`Cushions::ground_with`] draw from it
+/// exactly what [`CoverLook::cells`] and [`CoverLook::ground_colour`] draw.
+#[derive(Clone)]
+pub struct Noise {
+    /// Per eighth, `x + 8 z`: the patch field and the crest (hummocks; else 0).
+    cells: [[f32; 2]; 64],
+    /// Per quarter centre `k` (`uv = ([k % 4, k / 4] + 0.5) / 4`): the same two.
+    ground: [[f32; 2]; 16],
+    /// The cushion centres (seeded and folded surfaces; else none).
+    centres: Vec<Centre>,
+}
+
+impl Noise {
+    /// The heap bytes it holds beyond its own size.
+    pub fn heap_bytes(&self) -> usize {
+        self.centres.capacity() * std::mem::size_of::<Centre>()
+    }
+}
+
+/// The quarter centre `k` of the ground paint.
+pub fn quarter(k: usize) -> [f32; 2] {
+    [k % 4, k / 4].map(|n| (n as f32 + 0.5) / 4.)
+}
+
+impl Cushions {
+    /// The face at `site`'s [`Noise`].
+    pub fn noise(&self, site: cubarium_voxel_flora::Site) -> Noise {
+        let hummocks = matches!(self.surface, Surface::Hummocks { .. });
+        let bed = HummockBed::at(site, self.field.periods);
+        let cells = std::array::from_fn(|i| {
+            let (x, z) = ((i % 8) as i32, (i / 8) as i32);
+            let (u, v) = ((x as f32 + 0.5) / NEAR as f32, (z as f32 + 0.5) / NEAR as f32);
+            let patch = self.field.field(site.x as f32 + u, site.z as f32 + v);
+            [patch, if hummocks { bed.crest(x, z) } else { 0. }]
+        });
+        let ground = std::array::from_fn(|k| {
+            let uv = quarter(k);
+            let p = self.field.field(site.x as f32 + uv[0], site.z as f32 + uv[1]);
+            let crest = if hummocks {
+                hummock_field((site.x as f32 + uv[0]) * 8., (site.z as f32 + uv[1]) * 8., self.field.periods)
+            } else { 0. };
+            [p, crest]
+        });
+        let centres = if hummocks { Vec::new() } else { self.centres_at(site) };
+        Noise { cells, ground, centres }
+    }
+
+    /// [`CoverLook::cells`] at [`Level::Near`] from the face's [`Noise`].
+    pub fn cells_with(&self, f: &FaceIn, nb: &Neighbours, noise: &Noise, out: &mut Vec<Cell>) {
+        let amount = stock(f);
+        if f.species != self.species || amount <= 0. {
+            return;
+        }
+        let bed = match self.surface {
+            Surface::Hummocks { full_breadth } => {
+                Some((HummockBed::new(f, nb, self.field.periods), Self::hummock_growth(f, full_breadth)))
+            }
+            Surface::Seeded | Surface::FoldedRosette => None,
+        };
+        for z in 0..NEAR {
+            for x in 0..NEAR {
+                let [patch, crest] = noise.cells[(x + NEAR * z) as usize];
+                self.cell_at(f, nb, x, z, amount, patch, crest, bed.as_ref(), &noise.centres, out);
+            }
+        }
+    }
+
+    /// [`CoverLook::ground_colour`] at quarter centre `k` ([`quarter`]) from the face's [`Noise`].
+    pub fn ground_with(&self, f: &FaceIn, k: usize, noise: &Noise) -> u32 {
+        let amount = stock(f);
+        if amount <= 0. || f.species != self.species {
+            return 0;
+        }
+        let [p, crest] = noise.ground[k];
+        self.ground_at(f, quarter(k), amount, p, crest, &noise.centres)
+    }
+
+    /// The ground paint at `uv` given the patch field `p` there, the crest (hummocks) and the
+    /// centres (the stonecushion's surfaces).
+    fn ground_at(&self, f: &FaceIn, uv: [f32; 2], amount: f32, p: f32, crest: f32, centres: &[Centre]) -> u32 {
+        if let Surface::Hummocks { full_breadth } = self.surface {
+            let (breadth, original) = Self::hummock_growth(f, full_breadth);
+            let (height, crown) = Self::hummock_top(crest + breadth - 1., original);
+            // Keep soil in the channels. Its flecks use the same drift as the
+            // cushion above it, with a wider range of tint in the open ground.
+            let (strength, tone) = if height > 0 { (0.78 + 0.18 * p, crown) }
+                else { (0.08 + 0.64 * p, (1.65 * p - 0.43).clamp(0., 1.)) };
+            let alpha = (255. * strength * amount.sqrt()).round() as u32;
+            return (alpha << 24) | self.palette(f, p, tone);
+        }
+        if self.surface == Surface::FoldedRosette {
+            let (h, leaf) = self.folded_colony(centres, uv[0], uv[1], amount);
+            let (opacity, tone) = if h == 0 {
+                // Let the native rock through between the lilac mineral patches.
+                // The substrate responds more slowly to grazing than a leaf.
+                let drift = ((p - 0.20) * 1.7).clamp(0., 1.);
+                ((0.12 + 0.66 * drift) * amount.sqrt(), 0.06 + 0.64 * drift)
+            } else {
+                (0.93 * amount.powf(0.85), leaf)
+            };
+            return (((255. * opacity).round() as u32) << 24) | self.palette(f, p, tone);
+        }
+        let (strength, ground_tone) = if self.species == Species::Stonecushion {
+            let (h, tone) = self.succulent(centres, uv[0], uv[1], amount);
+            // Retain the colour of the exposed rock between plants. The same
+            // leaf footprint breaks up the tint when distant geometry fades.
+            if h == 0 { (0.13, 0.15) } else { (0.82, 0.45 + 0.34 * tone) }
+        } else {
+            (0.88, 0.32)
+        };
+        let alpha = (255. * strength * amount.powf(1.6) * (0.67 + 0.33 * p)).round() as u32;
+        (alpha << 24) | self.palette(f, p, ground_tone)
+    }
+
+    /// One eighth's column `(x, z)` given the patch field and the crest there.
+    #[allow(clippy::too_many_arguments)]
+    fn cell_at(&self, f: &FaceIn, nb: &Neighbours, x: i32, z: i32, amount: f32, patch: f32, crest: f32,
+        bed: Option<&(HummockBed, (f32, f32))>, centres: &[Centre], out: &mut Vec<Cell>) {
+        let (u, v) = (
+            (x as f32 + 0.5) / NEAR as f32,
+            (z as f32 + 0.5) / NEAR as f32,
+        );
+        let gx = f.site.x as i32 * NEAR + x;
+        let gz = f.site.z as i32 * NEAR + z;
+        let (h, relief) = if let Some((bed, (breadth, original))) = bed {
+            Self::hummock_top(bed.ridge_from(x, z, crest, *breadth), *original)
+        } else if self.surface == Surface::FoldedRosette {
+            self.folded_colony(centres, u, v, amount)
+        } else if self.species == Species::Stonecushion {
+            self.succulent(centres, u, v, amount)
+        } else {
+            let wx = f.site.x as f32 + u;
+            let wz = f.site.z as f32 + v;
+            let rim = [(u, 1, 0), (1. - u, 1, 2), (v, 0, 1), (1. - v, 2, 1)]
+                .into_iter()
+                .map(|(d, j, i)| {
+                    let cover = if nb.rise[j][i] == 0 {
+                        nb.cover[j][i]
+                    } else {
+                        0.
+                    };
+                    (1. - cover) * (0.18 - d).max(0.)
+                })
+                .fold(0., f32::max);
+            // Warp the meeting lines so the full cushions nest like lobes.
+            let bend_x = 0.65 * (self.field.octave([wx, wz], 1.2, 1) - 0.5);
+            let bend_z = 0.45 * (self.field.octave([wx, wz], 1.8, 2) - 0.5);
+            self.velvet(centres, u + bend_x, v + bend_z, (amount - rim).max(0.))
+        };
+        if h == 0 {
+            return;
+        }
+        let side = self.palette(f, patch, 0.17 + relief * 0.29);
+        let crown = self.palette(f, patch, relief);
+        if self.species == Species::Stonecushion && relief > 0.94 && h >= 3 {
+            // A raised, fleshy lip at the distal end. Its rootward
+            // neighbour still reaches the rock.
+            for y in 1..h {
+                out.push(Cell { at: [x, y, z], rgb: if y + 1 == h { crown } else { side } });
+            }
+        } else {
+            column(out, x, z, h, side, crown);
+        }
+        if self.species == Species::Velvetpad && !f.cured && self.speckle(gx, gz, amount) {
+            out.push(Cell {
+                at: [x, h - 1 + self.speckle_height, z],
+                rgb: self.speckle_blue,
+            });
         }
     }
 }

@@ -49,12 +49,14 @@ fn churn_bench() {
         let b = build(faces, &mut cache).expect("built");
         let wall = t.elapsed().as_secs_f64() * 1e3;
         let c = &b.counts;
-        let fresh = build(faces, &mut BrickCache::default()).expect("built afresh");
-        println!("tick {}: digest {:016x}, afresh {:016x}", b.tick, digest(&b), digest(&fresh));
-        println!("tick {} faces {}: wall {:.0} ms; bricks {:?} changed {:?} cells_changed {:?} models {:?} equal {}; \
-            faces changed {} visible {}; group {:.0} paint {:.0} cells {:.0} {:?} hash {:.0} model {:.0} {:?} ms",
-            b.tick, b.faces, wall, c.bricks, c.changed, c.cells_changed, c.models, c.models_equal,
-            c.faces_changed, c.faces_visible, c.group_ms, c.paint_ms, c.cells_ms, c.cells_ms_by.map(|v| v.round()), c.hash_ms,
+        if std::env::var_os("CUBARIUM_CHURN_NOREF").is_none() {
+            let fresh = build_reference(faces).expect("built afresh");
+            println!("tick {}: digest {:016x}, afresh {:016x}", b.tick, digest(&b), digest(&fresh));
+        }
+        println!("tick {} faces {}: wall {:.0} ms; bricks {:?} changed {:?} cells_changed {:?} models {:?} equal {} same shape {:?} cells made {:?}; \
+            faces changed {} visible {}; noise made {} {:.0} ms {:.1} MB; group {:.0} paint {:.0} cells {:.0} {:?} hash {:.0} model {:.0} {:?} ms",
+            b.tick, b.faces, wall, c.bricks, c.changed, c.cells_changed, c.models, c.models_equal, c.same_shape, c.cells_made,
+            c.faces_changed, c.faces_visible, c.noise_made, c.noise_ms, c.noise_bytes as f64 / 1e6, c.group_ms, c.paint_ms, c.cells_ms, c.cells_ms_by.map(|v| v.round()), c.hash_ms,
             c.model_ms, c.model_ms_by.map(|v| v.round()));
     }
 }
