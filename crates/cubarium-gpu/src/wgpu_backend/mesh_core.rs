@@ -3217,7 +3217,7 @@ impl MeshCore {
     }
 
     /// The cut tops at visible top `top`, rebuilt when it changes.
-    fn ensure_cap(&mut self, gpu: &Gpu, top: u32) {
+    pub(super) fn ensure_cap(&mut self, gpu: &Gpu, top: u32) {
         if self.cap.as_ref().is_some_and(|c| c.top == top) {
             return;
         }
@@ -3251,6 +3251,12 @@ impl MeshCore {
     /// All live terrain quads, including ones outside the eye frustum.
     pub(crate) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>, vp: &[[f32;4];4], lap: [f32;2], top: u32, reaches: impl Fn([f32;3],[f32;3]) -> bool) -> u64 {
         let mut count = 0;
+        let mut draw = |pass: &mut wgpu::RenderPass<'_>, base: u32, quads: u32| {
+            count += u64::from(quads);
+            for at in (0..quads).step_by(MAX_QUADS as usize) {
+                pass.draw_indexed(0..6 * (quads - at).min(MAX_QUADS), (base + 4 * at) as i32, 0..1);
+            }
+        };
         pass.set_vertex_buffer(0, self.positions.slice(..));
         pass.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint16);
         let [nx,ny,_] = self.solid.chunk_dims();
@@ -3262,9 +3268,17 @@ impl MeshCore {
             // Most wrapped copies miss the cached map's receiver tiles. Reject those
             // on the two map axes before projecting up to eight corners per chunk.
             if cell[1] >= top as f32 || !reaches(lo,hi) || !in_view(vp,lo,hi) { continue; }
-            count += u64::from(slot.quads);
-            for at in (0..slot.quads).step_by(MAX_QUADS as usize) {
-                pass.draw_indexed(0..6 * (slot.quads - at).min(MAX_QUADS), (slot.base + 4 * at) as i32, 0..1);
+            draw(pass, slot.base, slot.quads);
+        }
+        // The cap spans the whole layer. Only its terrain prefix casts here.
+        if let Some(Cap { top: cut, positions: Some(p), quads, .. }) = &self.cap
+            && *cut == top && *quads > 0
+        {
+            let lo = [lap[0], top as f32, lap[1]];
+            let hi = [lap[0] + self.world[0] as f32, top as f32, lap[1] + self.world[2] as f32];
+            if reaches(lo, hi) && in_view(vp, lo, hi) {
+                pass.set_vertex_buffer(0, p.slice(..));
+                draw(pass, 0, *quads);
             }
         }
         count
