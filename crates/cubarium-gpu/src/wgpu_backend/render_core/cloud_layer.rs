@@ -15,7 +15,7 @@
 
 use super::super::Gpu;
 use super::camera::CoreView;
-use super::cloud_cells::{Chunk, CloudCells, Fill, Synced};
+use super::cloud_cells::{Chunk, CloudCells, Fill, Frame, Synced, possible_chunks};
 use super::clouds::{CloudLook, CloudView, Clouds};
 use super::{entry, float2d, group, image, layout, sampled, uniform, Image};
 
@@ -270,13 +270,21 @@ pub fn draws(chunks: &[Chunk], view: &CoreView, eye: [f32; 3], laps: Laps, out: 
     }
 }
 
+/// Test the full extent of each possible chunk with the draw pass's own lap, drift, reach,
+/// bend and clip tests. One box for a whole lap would bend its near edge as much as its
+/// farthest corner, often bringing it into view even when the camera looks straight down.
+fn may_show(frame: &Frame, view: &CoreView, eye: [f32; 3], laps: Laps) -> bool {
+    let mut possible = Vec::new();
+    draws(&possible_chunks(frame), view, eye, laps, &mut possible);
+    !possible.is_empty()
+}
+
 pub(super) struct CloudLayer {
     pipes: CloudPipelines,
     cam_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
     cells: CloudCells,
     quads: Option<(wgpu::Buffer, u64)>,
-    faces: u32,
     columns: Option<(wgpu::Buffer, u64)>,
     /// The images at their size: the accumulated colour, what is let through, the nearest face.
     targets: Option<((u32, u32), Image, Image, Image)>,
@@ -301,7 +309,6 @@ impl CloudLayer {
             cam_group,
             cells: CloudCells::default(),
             quads: None,
-            faces: 0,
             columns: None,
             targets: None,
             bytes: Vec::new(),
@@ -320,67 +327,51 @@ impl CloudLayer {
         &self.cells
     }
 
-    /// Bring the cells up to `clouds` under the weather (`cover`, `storm`) over map `map`, and
-    /// upload what changed. `None` look (the painted sky): everything dropped.
-    fn sync(&mut self, gpu: &Gpu, clouds: &Clouds, map: [u32; 3], wrap_z: bool, cover: f32, storm: f32, sun: Option<[f32; 3]>) -> u64 {
-        let fill = (clouds.look != CloudLook::Sky).then(|| Fill {
-            look: clouds.look,
-            map,
-            wrap_z,
-            base: clouds.base,
-            thickness: clouds.thickness,
-            size: clouds.size,
-            cell: clouds.cell,
-            cover,
-            storm,
-        });
+    /// The columns always follow the weather. The faces can wait until they might show.
+    fn sync(&mut self, gpu: &Gpu, fill: Option<&Fill>, sun: Option<[f32; 3]>, may_draw: impl FnOnce(&Frame) -> bool) -> u64 {
+        let synced = self.cells.sync_grid(fill, sun);
+        if synced == Synced::None {
+            self.quads = None;
+            self.columns = None;
+            self.targets = None;
+        }
         let mut up = 0;
-        match self.cells.sync(fill.as_ref(), sun) {
-            Synced::Same => {}
-            Synced::None => {
-                self.quads = None;
-                self.columns = None;
-                self.targets = None;
-                self.faces = 0;
+        if synced == Synced::Columns {
+            let grid = self.cells.grid().expect("a filled grid");
+            let columns: &[u8] = bytemuck::cast_slice(grid.columns());
+            let need = (columns.len() as u64).max(16);
+            if self.columns.as_ref().is_none_or(|(_, cap)| *cap < need) {
+                let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+                    label: Some("core cloud columns"),
+                    size: need,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.columns = Some((buffer, need));
             }
-            synced @ (Synced::Columns | Synced::Faces) => {
-                let grid = self.cells.grid().expect("a filled grid");
-                let columns: &[u8] = bytemuck::cast_slice(grid.columns());
-                let need = (columns.len() as u64).max(16);
-                if self.columns.as_ref().is_none_or(|(_, cap)| *cap < need) {
-                    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
-                        label: Some("core cloud columns"),
-                        size: need,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    self.columns = Some((buffer, need));
-                }
-                gpu.queue.write_buffer(&self.columns.as_ref().unwrap().0, 0, columns);
-                up += columns.len() as u64;
-                if synced == Synced::Faces {
-                    self.bytes.clear();
-                    for q in self.cells.quads() {
-                        self.bytes.extend_from_slice(bytemuck::cast_slice(&q.packed()));
-                    }
-                    let need = (self.bytes.len() as u64).max(QUAD_BYTES);
-                    if self.quads.as_ref().is_none_or(|(_, cap)| *cap < need) {
-                        let cap = need.next_power_of_two();
-                        let buffer = gpu.buffer(&wgpu::BufferDescriptor {
-                            label: Some("core cloud faces"),
-                            size: cap,
-                            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                            mapped_at_creation: false,
-                        });
-                        self.quads = Some((buffer, cap));
-                    }
-                    if !self.bytes.is_empty() {
-                        gpu.queue.write_buffer(&self.quads.as_ref().unwrap().0, 0, &self.bytes);
-                    }
-                    up += self.bytes.len() as u64;
-                    self.faces = self.cells.quads().len() as u32;
-                }
+            gpu.queue.write_buffer(&self.columns.as_ref().unwrap().0, 0, columns);
+            up += columns.len() as u64;
+        }
+        if self.cells.sync_faces(may_draw) {
+            self.bytes.clear();
+            for q in self.cells.quads() {
+                self.bytes.extend_from_slice(bytemuck::cast_slice(&q.packed()));
             }
+            let need = (self.bytes.len() as u64).max(QUAD_BYTES);
+            if self.quads.as_ref().is_none_or(|(_, cap)| *cap < need) {
+                let cap = need.next_power_of_two();
+                let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+                    label: Some("core cloud faces"),
+                    size: cap,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.quads = Some((buffer, cap));
+            }
+            if !self.bytes.is_empty() {
+                gpu.queue.write_buffer(&self.quads.as_ref().unwrap().0, 0, &self.bytes);
+            }
+            up += self.bytes.len() as u64;
         }
         up
     }
@@ -413,9 +404,30 @@ impl CloudLayer {
         let t0 = std::time::Instant::now();
         // The sun is followed while it is up (its depths otherwise kept: at night).
         let lit = sun.iter().any(|&x| x != 0.0);
-        let upload_bytes = self.sync(gpu, clouds, map, wrap_z, cover, storm, lit.then_some(sun));
+        let fill = (clouds.look != CloudLook::Sky).then(|| Fill {
+            look: clouds.look,
+            map,
+            wrap_z,
+            base: clouds.base,
+            thickness: clouds.thickness,
+            size: clouds.size,
+            cell: clouds.cell,
+            cover,
+            storm,
+        });
+        // The laps round the eye the reach can see (a lap past it each side for the faces
+        // that straddle it).
+        let eye = view_eye(view, size);
+        let (w, d) = (map[0].max(1) as f32, map[2].max(1) as f32);
+        let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
+        let laps_x = (reach / w).ceil() + 1.0;
+        let laps_z = if wrap_z { (reach / d).ceil() + 1.0 } else { 0.0 };
+        let laps = Laps { each: [laps_x as u32, laps_z as u32], map: [w, d], drift, reach };
+        let upload_bytes = self.sync(gpu, fill.as_ref(), lit.then_some(sun), |frame| {
+            clouds.view != CloudView::Off && may_show(frame, view, eye, laps)
+        });
         self.stats = CloudStats {
-            faces: self.faces,
+            faces: self.cells.quads().len() as u32,
             laps: 0,
             upload_bytes,
             fills: self.cells.fills,
@@ -434,13 +446,6 @@ impl CloudLayer {
             let front = image(gpu, "core cloud front", (size.0, size.1, 1), d2, wgpu::TextureFormat::R16Float, usage);
             self.targets = Some((size, accum, reveal, front));
         }
-        // The laps round the eye the reach can see (a lap past it each side for the faces
-        // that straddle it).
-        let eye = view_eye(view, size);
-        let (w, d) = (map[0].max(1) as f32, map[2].max(1) as f32);
-        let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
-        let laps_x = (reach / w).ceil() + 1.0;
-        let laps_z = if wrap_z { (reach / d).ceil() + 1.0 } else { 0.0 };
         let perspective = view.rays.dir_x.iter().any(|&x| x != 0.0);
         let mut block = [0f32; (CAM_BYTES / 4) as usize];
         for c in 0..4 {
@@ -458,8 +463,7 @@ impl CloudLayer {
         ]);
         gpu.queue.write_buffer(&self.cam_buffer, 0, bytemuck::cast_slice(&block));
         // CLOUD-VOXELS-FINISH: only the chunks and laps the view can see.
-        let laps = Laps { each: [laps_x as u32, laps_z as u32], map: [w, d], drift, reach };
-        if clouds.view != CloudView::Off && self.faces > 0 {
+        if clouds.view != CloudView::Off && !self.cells.chunks().is_empty() {
             draws(self.cells.chunks(), view, eye, laps, &mut self.draws);
         } else {
             self.draws.clear();
@@ -584,6 +588,39 @@ mod tests {
     /// The faces each draw covers, as (lap, face) pairs.
     fn covered(d: &[Draw]) -> std::collections::BTreeSet<(u32, u32)> {
         d.iter().flat_map(|d| d.faces.clone().map(move |f| (d.lap, f))).collect()
+    }
+
+    #[test]
+    fn the_pre_mesh_test_contains_every_drawable_chunk() {
+        // A partial last x chunk, stretched cells, and an exact last z row on a ring.
+        for wrap_z in [false, true] {
+            let map = [147, 64, 128];
+            let frame = Frame::of(map, 8.0, 24.0, 8.0);
+            let mut grid = CloudGrid::empty(frame, wrap_z);
+            for z in 0..frame.n[2] as i32 {
+                for x in 0..frame.n[0] as i32 {
+                    grid.set(x, (x + z) % 3, z, 255);
+                }
+            }
+            let (_, chunks) = chunked(&frame, mesh(&grid));
+            let possible = possible_chunks(&frame);
+            for c in &chunks {
+                assert!(possible.iter().any(|p| (0..3).all(|a| p.lo[a] <= c.lo[a] && p.hi[a] >= c.hi[a])));
+            }
+            let focus = [69.0, 4.0, 62.0];
+            let l = Laps { each: [4, if wrap_z { 5 } else { 0 }], map: [147., 128.], drift: -320.25, reach: 400. };
+            let bend = Bend { at: [focus[0], focus[2]], k: 1.0 / 4000.0, flat: 64.0 };
+            let down = cam(focus, 37., 60., 30.).view(SIZE).with_bend(bend);
+            assert!(!may_show(&frame, &down, view_eye(&down, SIZE), l));
+            for camera in [cam(focus, 32., -25., 40.), CoreCamera::orthographic(focus, 10., 90., 64.)] {
+                let view = camera.view(SIZE).with_bend(bend);
+                let eye = view_eye(&view, SIZE);
+                let mut actual = Vec::new();
+                draws(&chunks, &view, eye, l, &mut actual);
+                assert!(!actual.is_empty());
+                assert!(may_show(&frame, &view, eye, l));
+            }
+        }
     }
 
     #[test]

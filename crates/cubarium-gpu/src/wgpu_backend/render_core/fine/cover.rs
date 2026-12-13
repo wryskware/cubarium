@@ -121,7 +121,6 @@ pub(super) struct CoverWalk<'a> {
     pub(super) instances: &'a [FineInstance],
     pub(super) models: &'a [Model],
     pub(super) grid: &'a MeadowGrid,
-    pub(super) history: &'a Histories,
     pub(super) tile_seen: &'a [u64],
     /// Whether tiles out of view are passed over ([`super::FinePass::tiles`]).
     pub(super) tiles: bool,
@@ -147,19 +146,36 @@ pub(super) struct CoverWalk<'a> {
 }
 
 impl CoverWalk<'_> {
+    /// A patch in a model transition needs the general walk.
+    pub(super) fn settled(&self, history: &Histories, index: usize) -> bool {
+        history.at(index).swap == Some(ModelSwap::new(self.instances[index].model))
+    }
+
+    /// Kept in scene order like the grid rows, even when some patches are changing models.
+    pub(super) fn snapshot(&self, history: &Histories, flags: &mut Vec<bool>) {
+        use rayon::prelude::*;
+        (self.grid.first..self.instances.len()).into_par_iter().with_min_len(CHUNK)
+            .map(|i| self.settled(history, i)).collect_into_vec(flags);
+    }
+
+    pub(super) fn parallel(&self, order: &[usize], chunks: &mut [CoverChunk], settled: impl Fn(usize) -> bool + Sync) {
+        use rayon::prelude::*;
+        order.par_chunks(CHUNK).zip(chunks.par_iter_mut()).for_each(|(o, c)| self.run(o, c, &settled));
+    }
+
     /// The draw-order positions `order` (one run) into `out`.
-    pub(super) fn run(&self, order: &[usize], out: &mut CoverChunk) {
+    pub(super) fn run(&self, order: &[usize], out: &mut CoverChunk, settled: impl Fn(usize) -> bool) {
         out.out.clear();
         out.cands.clear();
         out.spheres.clear();
         out.needs.clear();
         for &index in order {
-            let o = self.one(index, out);
+            let o = self.one(index, out, &settled);
             out.out.push(o);
         }
     }
 
-    fn one(&self, index: usize, out: &mut CoverChunk) -> CoverOut {
+    fn one(&self, index: usize, out: &mut CoverChunk, settled: &impl Fn(usize) -> bool) -> CoverOut {
         let inst = &self.instances[index];
         if !self.on {
             return CoverOut::General;
@@ -168,7 +184,7 @@ impl CoverWalk<'_> {
         let FinePlace::Meadow { pos, layered: true, .. } = inst.place else { return CoverOut::General };
         let Some(model) = self.models.get(inst.model) else { return CoverOut::General };
         // Settled: the model it shows is its own, nothing fades (a switch walks as before).
-        if self.history.at(index).swap != Some(ModelSwap::new(inst.model)) {
+        if !settled(index) {
             return CoverOut::General;
         }
         let tile_laps = if self.tiles { self.tile_seen[tile as usize] } else { u64::MAX };

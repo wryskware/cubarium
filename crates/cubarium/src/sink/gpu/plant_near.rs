@@ -174,16 +174,20 @@ fn any_copy(
     false
 }
 
-/// A stand comes near when its fine copy is in view and its ideal level
-/// crosses half a level plus hysteresis below the world's. A stand already
-/// drawn fine stays near until it crosses the same margin the other way.
-pub(crate) fn plant_near_rule(
+/// The two sides of the handover margin. A copy in the margin can
+/// keep a fine stand, but can't bring a coarse stand into the fine pass.
+pub(super) enum Proximity { Far, HeldOnly, Near }
+
+/// Test both margins in one walk, before the picture has matched stands
+/// to the last one drawn. A second copy can qualify even if the first
+/// would need the stand to be held.
+pub(super) fn plant_proximity(
     view: &CoreView,
     size: (u32, u32),
     target_px: f32,
     per: u16,
     world: (f32, f32, bool),
-) -> impl Fn(&PlantSlot, bool) -> bool + '_ {
+) -> impl Fn(&PlantSlot) -> Proximity + '_ {
     let per = f32::from(per.max(1));
     let finest = 1.0 / per;
     let boundary = per.log2() - 0.5;
@@ -195,22 +199,46 @@ pub(crate) fn plant_near_rule(
     let (xs, at_x) = root_laps(view.eye[0], w, true);
     let (zs, at_z) = root_laps(view.eye[2], d, wrap_z);
     let grid = RootGrid::new(view, &xs, &zs, wrap_z, hold);
-    move |s, fine_now| {
-        let edge = boundary + if fine_now { h } else { -h };
+    move |s| {
         let [x, y, z] = s.root;
         let r = s.top.max(1) as f32 + 4.0;
         let (xx, zz) = (x as usize, z as usize);
         let (xc, zc) = if xx < xs.len() && zz < zs.len() {
-            if grid.rejects(xx, y, zz, r) { return false; }
+            if grid.rejects(xx, y, zz, r) { return Proximity::Far; }
             (xs[xx], zs[zz])
         } else {
             (at_x(x), at_z(z))
         };
+        let mut result = Proximity::Far;
         any_copy(xc, &zc[..if wrap_z { 3 } else { 1 }], y as f32, view.eye[1], hold, |p| {
             if !visible(p, r) { return false; }
             let px = projection.at(p);
-            px > 0.0 && ideal_level(px, finest, target_px) < edge
-        })
+            if px > 0.0 {
+                let level = ideal_level(px, finest, target_px);
+                if level < boundary - h {
+                    result = Proximity::Near;
+                    return true;
+                }
+                if level < boundary + h { result = Proximity::HeldOnly; }
+            }
+            false
+        });
+        result
+    }
+}
+
+pub(crate) fn plant_near_rule(
+    view: &CoreView,
+    size: (u32, u32),
+    target_px: f32,
+    per: u16,
+    world: (f32, f32, bool),
+) -> impl Fn(&PlantSlot, bool) -> bool + '_ {
+    let proximity = plant_proximity(view, size, target_px, per, world);
+    move |s, held| match proximity(s) {
+        Proximity::Near => true,
+        Proximity::HeldOnly => held,
+        Proximity::Far => false,
     }
 }
 
@@ -286,7 +314,8 @@ mod tests {
 
     #[test]
     fn shared_axis_copies_select_the_same_rows_as_the_full_band() {
-        use super::super::{plant_distance, plant_selection};
+        use super::super::{PlantScan, plant_distance, plant_selection};
+        use std::sync::Arc;
         use crate::voxel::fine_plants::{FineDraw, Shape};
         let species = cubarium_voxel_flora::Species::Siphonreed;
         let fine = Some(FineDraw {
@@ -302,6 +331,8 @@ mod tests {
             stand: (20 - i) as u64, species, plant: i as u32, root, top: i as i64,
             fine: if i == 2 { None } else { fine },
         }).collect();
+        let rows = Arc::new(rows);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         let size = (240, 135);
         let focus = [2., 4., 1.];
         let bend = Bend { at: [2., 1.], k: 0.02, flat: 5. };
@@ -314,6 +345,7 @@ mod tests {
                 let world = (48., 64., wrap);
                 let dist = plant_distance(&view, world);
                 let near = plant_near_rule(&view, size, 2., 16, world);
+                let proximity = plant_proximity(&view, size, 2., 16, world);
                 let reference = |s: &PlantSlot, held: bool| {
                     let [x, y, z] = s.root;
                     let p = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
@@ -328,9 +360,40 @@ mod tests {
                     let held = |i: usize| i % 3 == 0;
                     let expected = plant_selection(&rows, &reference, &held, &dist, budget, None);
                     assert_eq!(plant_selection(&rows, &near, &held, &dist, budget, None), expected);
+                    let scan = PlantScan::new(rows.clone(), &proximity, &dist, &pool);
+                    assert_eq!(scan.finish(&rows, &held, budget), Some(expected));
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_scan_uses_the_new_hold_flags_only_for_the_exact_publication() {
+        use super::super::{PARALLEL_PLANTS, PlantScan};
+        use crate::voxel::fine_plants::{FineDraw, Shape};
+        use std::sync::Arc;
+        let species = cubarium_voxel_flora::Species::Siphonreed;
+        let fine = Some(FineDraw {
+            shape: Shape { species, step: 1, variant: 0, state: 0, fruit: None, under: None },
+            look: 0, accent: false, fill: [1 << 24; 4], straw: 0, thins: true,
+        });
+        let rows = Arc::new((1..=PARALLEL_PLANTS).rev().map(|i| PlantSlot {
+            stand: i as u64, species, plant: i as u32, root: [1, 2, 3], top: 1, fine,
+        }).collect::<Vec<_>>());
+        let proximity = |s: &PlantSlot| match s.stand {
+            1 => Proximity::Far,
+            2 | 5 => Proximity::HeldOnly,
+            _ => Proximity::Near,
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let scan = || PlantScan::new(rows.clone(), &proximity, &|_| 1., &pool);
+        let stale = Arc::new((*rows).clone());
+        assert!(scan().finish(&stale, &|_| panic!("read a stale row"), 2).is_none());
+        // Only stand 5 holds. Stand 2 needs a hold, and 3 wins the remaining tie.
+        let (flags, n) = scan().finish(&rows, &|row| rows[row].stand == 5, 2).unwrap();
+        let selected: Vec<_> = rows.iter().zip(flags).filter_map(|(s, yes)| yes.then_some(s.stand)).collect();
+        assert_eq!(n, 2);
+        assert_eq!(selected, [5, 3]);
     }
 
     #[test]

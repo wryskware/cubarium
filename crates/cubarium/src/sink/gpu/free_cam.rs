@@ -2442,13 +2442,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
         let feed_at = Instant::now();
-        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads) } else { Ok(()) };
+        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads, Some((view, size))) } else { Ok(None) };
         out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
         if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
         if let Some(fault) = upload_scope.end() {
             return Ok(self.free_core_fault(flight, size, fault, at));
         }
-        fed?;
+        let mut plant_scan = fed?;
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
         // upload carried the version's texels (or with no pack waiting: its texels are up).
@@ -2539,7 +2539,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // fine pass off (made again whole on the next try) and charges the fit.
         let mut models = |sink: &mut Self| {
             let start = Instant::now();
-            let result = sink.guarded(|s| s.prepare_fine(size, view));
+            let result = sink.guarded(|s| s.prepare_fine_with_scan(size, view, plant_scan.take()));
             out.cpu.fine_models_ms = start.elapsed().as_secs_f64() * 1e3;
             result
         };

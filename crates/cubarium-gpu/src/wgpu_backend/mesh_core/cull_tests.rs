@@ -1,6 +1,43 @@
 use super::super::super::render_core::camera::CoreCamera;
 use super::*;
 
+#[test]
+fn sun_chunk_list_tracks_receivers_and_nonempty_slots_across_pool_moves() {
+    use crate::wgpu_backend::render_core::SunPath;
+    // Two chunks on each axis, a vertical sun, only the near-left tile in use.
+    let h = 2 * CHUNK;
+    let mut frame = SunFrame::new(SunPath::FILTERED_MAP, (h, h, h), true, [0., 1., 0.]).unwrap();
+    frame.receiver_axes = Some((vec![true, false], vec![true, false]));
+    let centre = frame.laps.iter().position(|&lap| lap == (0, 0)).unwrap();
+    let scale = 2. / h as f32;
+    let vp = [
+        [scale, 0., 0., 0.], [0., 0., 1. / h as f32, 0.],
+        [0., -scale, 0., 0.], [-1., 1., 0., 1.],
+    ];
+    let mut slots = [Slot { quads: 1, ..Slot::default() }; 8];
+    let mut cull = SunCull::default();
+    let mut check = |f: &SunFrame, slots: &[Slot], top, expected: &[u32]| {
+        cull.select([h; 3], [2; 3], slots, f, top, &vp);
+        for i in 0..f.laps.len() {
+            assert_eq!(cull.lap(i), if i == centre { expected } else { &[] });
+        }
+    };
+    check(&frame, &slots, h, &[0, 1]);
+    slots[0].base = 36;
+    slots[0].quads = 3;
+    check(&frame, &slots, h, &[0, 1]);
+    check(&frame, &slots, CHUNK, &[0]);
+    slots[0].quads = 0;
+    check(&frame, &slots, CHUNK, &[]);
+    // The number of nonempty slots stays the same. A different chunk is empty.
+    slots[0].quads = 1;
+    slots[2].quads = 0;
+    check(&frame, &slots, CHUNK, &[0]);
+    frame.receiver_axes.as_mut().unwrap().0.reverse();
+    check(&frame, &slots, CHUNK, &[]);
+    check(&frame, &slots, h, &[3]);
+}
+
 fn reference(
     world: [u32; 3],
     c: [u32; 3],
