@@ -3091,6 +3091,10 @@ fn stage_snapshot_with(stager: Stager<'_>, mirror: &mut Mirror, snap: &mut PackS
 mod plant_near;
 pub(crate) use plant_near::plant_near_rule;
 
+#[cfg(test)]
+#[path = "plant_scan_indep_tests.rs"]
+mod plant_scan_indep_tests;
+
 /// PLANT-CAP: the entries the fine plants a frame draws fine may ask for (NEAREST-COPY: one a
 /// stand, its fine copy's): three quarters of what the plant layer's samples can name
 /// ([`cubarium_gpu::wgpu_backend::render_core::fine::PLANT_ENTRIES`]), the rest room for level
