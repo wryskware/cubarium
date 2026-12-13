@@ -3,8 +3,10 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
 
 ## Planned
 - Reach 60 pictures/s at 1440p on the 3070 (Wrysk 2026-12-07). Keep assets on the GPU and update what changes.
-  In a mature forest, Smooth with mapped shadows takes ~30 ms on the 3070 GPU alone, half on plants and figures.
-  The 5090 app delivers 53–56 pictures/s with 4× AA and tracing. [Measurements and next steps](../handoffs/renderer-performance-2026-12-13.md).
+  Status 2026-12-13, mature forest, Smooth, mapped shadows, world at 1x: 27-29 pictures/s. The limit is
+  the picture thread's CPU (32.5 ms a picture; ~19 ms rebuilds the plant, cover and vine lists every picture);
+  the card takes 26.6 ms at 100 % scale, 19.6 at 67 %. Both must about halve: lists off the picture thread, and a
+  render scale below 100 % that does not flicker. [Measurements](../handoffs/renderer-performance-2026-12-13.md).
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
   reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after three cuts (a9657a2de, c0ed9a338,
   68590026c): 23.6 ms a tick on the 1x/2x plant clock (2x needs 25; was 27.2) and 19.4 ms on the 3x clock. In
