@@ -3468,9 +3468,11 @@ impl FinePass {
                 self.live_handed,
             ),
         };
-        if keeps
+        // FINE-HOLD (a timing probe): a held picture is the last frame again whatever changed.
+        let held = super::fine_hold::held();
+        if (keeps || held)
             && let Some((last, frame, needs)) = &self.last
-            && *last == key
+            && (*last == key || held)
         {
             if let Some(mask) = tiles.as_deref_mut() {
                 let jittered = view != centred;
@@ -4543,7 +4545,7 @@ impl FinePass {
         };
         self.frames[0] += 1;
         let settled = self.stats.fading == 0 && self.stats.style_fading == 0 && !new_swap;
-        self.last = (keeps && settled).then(|| (key, frame.again(), needs));
+        self.last = ((keeps && settled) || super::fine_hold::on()).then(|| (key, frame.again(), needs));
         Ok(frame)
     }
 }
