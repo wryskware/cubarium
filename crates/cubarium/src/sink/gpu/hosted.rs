@@ -1796,10 +1796,13 @@ impl Shared {
         }
         // A free camera already on (from an earlier world) takes the new world's voxels too.
         let horizon = crate::sink::gpu::voxel::horizon_of(&cfg.light, world.voxel_m);
-        if let Ok(mut c) = self.controls.lock()
-            && let Some(fs) = c.free.as_mut()
-        {
-            fs.look.horizon = horizon;
+        if let Ok(mut c) = self.controls.lock() {
+            if let Some(fs) = c.free.as_mut() {
+                fs.look.horizon = horizon;
+            }
+            if let Some(enabled) = c.fine {
+                cfg.render.fine.enabled = enabled;
+            }
         }
         if cfg.px_per_voxel == PX_AUTO {
             cfg.px_per_voxel = cover_px_per_voxel(cfg.tilt_degrees, cfg.raster_height, world, self.options.screen);
@@ -1821,11 +1824,15 @@ impl Shared {
         };
         // Opened while the background warm-up compiles: wait for the phase this renderer
         // needs rather than compile a second copy beside it (`super::warm`).
-        super::warm::wait_observed(&key, options.pipelines, world.wrap().wrap_z, || self.quit.load(Ordering::SeqCst), |terrain, all| {
-            if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
-            if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
+        let (sink, assets) = super::fine_load::beside_open(&cfg, still.is_none(), || {
+            super::warm::wait_observed(&key, options.pipelines, world.wrap().wrap_z, || self.quit.load(Ordering::SeqCst), |terrain, all| {
+                if terrain { self.warm_progress.complete(ticket, Stage::Terrain); }
+                if all || still.is_some() { self.warm_progress.complete(ticket, Stage::Plants); }
+            });
+            VoxelGpuSink::offscreen_with(&cfg, proj, models, options)
         });
-        let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, models, options)?;
+        let mut sink = sink?;
+        sink.fine_assets = assets;
         // The app and explicitly core-only captures, torus worlds and the live GPU feed
         // can use plain vine cells. Shared sinks deliberately keep tile packing when the
         // atlas is enabled: the fixed view draws those tiles and the free camera skips them.

@@ -726,19 +726,43 @@ pub fn load_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<(String,
     if !config.enabled {
         return Vec::new();
     }
-    config.rig_entries().into_iter().flat_map(|(name, entry)| {
+    finish_rigs(read_rigs(config, world_voxel_m), config)
+}
+
+/// The expensive part is voxelising the meshes. Keep the results, including
+/// failures, in entry and body order until the first frame chooses its clips.
+pub(crate) struct RigLoad {
+    name: String,
+    entry: super::FineRig,
+    first: Result<LoadedRig>,
+    bodies: Vec<Result<LoadedRig>>,
+}
+
+pub(crate) fn read_rigs(config: &super::FineConfig, world_voxel_m: f64) -> Vec<RigLoad> {
+    config.rig_entries().into_iter().map(|(name, entry)| {
+        let first = load_rig(&name, &entry, world_voxel_m);
+        let bodies = entry.bodies.iter().map(|dir| {
+            let body = super::FineRig { dir: dir.clone(), bodies: Vec::new(), ..entry.clone() };
+            load_rig(&name, &body, world_voxel_m)
+        }).collect();
+        RigLoad { name, entry, first, bodies }
+    }).collect()
+}
+
+/// A perch change before first use must still select and validate the new
+/// clips. Compare skeletons only against a first body that passed validation.
+pub(crate) fn finish_rigs(rigs: Vec<RigLoad>, config: &super::FineConfig) -> Vec<(String, Result<LoadedRig>)> {
+    rigs.into_iter().flat_map(|RigLoad { name, entry, first, bodies }| {
+        let first = first.and_then(|l| with_perch(l, &entry, config));
         if entry.bodies.is_empty() {
-            let loaded = load_rig(&name, &entry, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
-            return vec![(name, loaded)];
+            return vec![(name, first)];
         }
         // BODY-DRAW: one loaded rig a body, each its own clips; body 0 is `dir`.
         let n = entry.bodies.len() as u32 + 1;
-        let first = load_rig(&name, &super::FineRig { bodies: Vec::new(), ..entry.clone() }, world_voxel_m).and_then(|l| with_perch(l, &entry, config));
         let bones = first.as_ref().ok().map(|l| l.rig.bones.clone());
         let mut out = vec![(name.clone(), first.map(|l| LoadedRig { body: Some((0, n)), ..l }))];
-        for (k, dir) in entry.bodies.iter().enumerate() {
-            let e = super::FineRig { dir: dir.clone(), bodies: Vec::new(), ..entry.clone() };
-            let loaded = load_rig(&name, &e, world_voxel_m).and_then(|l| with_perch(l, &e, config)).and_then(|l| {
+        for (k, (dir, body)) in entry.bodies.iter().zip(bodies).enumerate() {
+            let loaded = body.and_then(|l| with_perch(l, &entry, config)).and_then(|l| {
                 ensure!(
                     bones.as_ref().is_none_or(|b| *b == l.rig.bones),
                     "render.fine.rigs.{name}.bodies.{k} {}: its bones are not the first body's (by name and parent)",
