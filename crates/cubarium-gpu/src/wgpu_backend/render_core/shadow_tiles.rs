@@ -45,6 +45,56 @@ fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops:
     tile(lo).floor() as i32..tile(hi).ceil() as i32
 }
 
+/// Pages are indexed in increasing z slabs. Exclude every row that could
+/// still gain a caster from the current slab or any later one. Use the same
+/// padded 8³ page bounds and rounding as page_tiles, including wrapped laps.
+fn mask_unindexed_rows(frame: &Frame, side: u32, (w, h, d): Dims, next: u32, visible: &mut [bool]) {
+    let win = frame.window.unwrap();
+    let first = (next / w.div_ceil(8) / h.div_ceil(8) * 8) as f32;
+    let last = ((d - 1) / 8 * 8) as f32;
+    let top = ((h - 1) / 8 * 8) as f32 * win.b;
+    let row = (MAP / side) as usize;
+    for &(_, lap) in &frame.laps {
+        let shift = lap as f32 * d as f32;
+        let lo = first + shift - top.max(0.) - (8. * win.b).max(0.);
+        let hi = last + shift - top.min(0.) + 8. - (8. * win.b).min(0.);
+        let zs = tile_range(lo, hi, win.z0, win.kz, side);
+        let start = zs.start.clamp(0, row as i32) as usize;
+        let end = zs.end.clamp(0, row as i32) as usize;
+        visible[start * row..end * row].fill(false);
+    }
+}
+
+#[test]
+fn completed_rows_exclude_all_remaining_pages_including_partial_slabs() {
+    let side = MAP / 16;
+    let dims: Dims = (21, 19, 59);
+    let (w, h, d) = dims;
+    let slab = w.div_ceil(8) * h.div_ceil(8);
+    let pages = slab * d.div_ceil(8);
+    for torus in [false, true] {
+        for b in [-4., -0.5, 0., 0.5, 4.] {
+            let frame = Frame::new(SunPath::FILTERED_MAP, dims, torus, [0.5, 1., b]).unwrap();
+            let mut ready = vec![true; 16 * 16];
+            for next in 0..pages {
+                ready.fill(true);
+                mask_unindexed_rows(&frame, side, dims, next, &mut ready);
+                for brick in next..pages {
+                    for (i, _) in Epoch::page_tiles(&frame, side, 16, brick, dims) {
+                        assert!(!ready[i], "tile {i} misses {brick} from {next}, wrap={torus}, b={b}");
+                    }
+                }
+            }
+            if torus && b.abs() >= 4. {
+                assert!(!ready.contains(&true), "low sun crosses the entire map");
+            }
+            if b == 0. {
+                assert!(ready[0], "the first row has no remaining casters");
+            }
+        }
+    }
+}
+
 impl Epoch {
     fn new(gpu: &Gpu, frame: Frame, side: u32) -> Result<Self> {
         let scope = gpu.fault_scope();
@@ -496,12 +546,26 @@ impl Cache {
                 counts.indexed += apply_then_index(back, pages_left - n);
             }
         }
-        // Indexed: its tiles can be painted. Ready: nothing about its casters is still owed.
+        // Ready projections have indexed all pages and applied all queued edits.
         let indexed = |e: &Epoch| e.next_page.is_none();
         let ready = |e: &Epoch| indexed(e) && e.edits.is_empty();
+        let hold_back = look.shadow_swap_painted && hold;
+        // Once the scan passes all possible casters for a row, its first
+        // paints can share the tile budget with the shown map. Leave later
+        // edits to the existing queue. No replacement can swap mid-scan.
+        let early = self.back.as_ref().zip(back_visible.as_ref()).and_then(|(e, visible)| {
+            let next = e.next_page.filter(|_| hold_back)?;
+            let mut first = visible.clone();
+            mask_unindexed_rows(&e.frame, e.side, dims, next, &mut first);
+            for (v, stamp) in first.iter_mut().zip(&e.painted) {
+                *v &= stamp.is_none();
+            }
+            Some(first)
+        });
         // The new projection keeps up to half the tiles while it has visible work.
-        let back_owed = match (&self.back, &back_visible) {
-            (Some(e), Some(v)) if indexed(e) => e.owed(v),
+        let painting = early.as_ref().or(back_visible.as_ref());
+        let back_owed = match (&self.back, painting) {
+            (Some(e), Some(v)) if indexed(e) || hold_back => e.owed(v),
             _ => 0,
         };
         let mut budget = cap;
@@ -515,14 +579,15 @@ impl Cache {
             budget = budget.saturating_sub(counts.tiles - before);
         }
         let mut swap = false;
-        if let (Some(e), Some(visible)) = (self.back.as_mut(), &back_visible)
-            && indexed(e)
+        if let (Some(e), Some(visible)) = (self.back.as_mut(), painting)
+            && back_owed != 0
         {
-            // SUNMAP-STALE: with `shadow_swap_painted` a painted tile past the budget holds its
-            // depths, as the shown map's do, instead of being cleared while it waits.
-            let hold_back = look.shadow_swap_painted && hold;
             p.paint(gpu, enc, e, &mut self.back_jobs, &self.pages, life, self.records.as_ref(), world,
                 visible, None, budget, hold_back, stamp, self.excluded, top, filtered, &mut counts)?;
+        }
+        if let (Some(e), Some(visible)) = (&self.back, &back_visible)
+            && indexed(e)
+        {
             // SUNMAP-STALE: plants growing in view re-dirty tiles and queue page edits faster than
             // the shared budget repays them, so "owes nothing" may never come. Painted once, a
             // tile is as current as the shown map's tiles are; what it still owes carries over,
