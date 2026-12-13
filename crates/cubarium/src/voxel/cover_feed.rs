@@ -753,8 +753,8 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
 pub struct CoverScene {
     /// The newest build's bricks, in key order.
     latest: Vec<Brick>,
-    /// Drawn bricks in key order. The pass owns its copy of the mesh. Keep only
-    /// its identity here so a pending replacement can release the old faces.
+    /// Drawn bricks in key order. The pass holds the active geometry until
+    /// replacement. Keep only identity here so the old cache record can expire.
     slots: BTreeMap<BrickKey, (usize, Weak<Model>)>,
     /// Slots of bricks gone, to be used again.
     free: Vec<usize>,
