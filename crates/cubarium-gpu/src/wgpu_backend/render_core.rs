@@ -744,15 +744,15 @@ pub struct WorkCounts {
     pub figure_vine_reads: u32,
     /// Raster fragments requesting a vine tile in the detailed read study.
     pub figure_vine_requests: u32,
-    /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
-    /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
-    /// their sun queries, and the pixels a plant covers.
+    /// Plants: the cell visibility pass's fragments run and written. The shade counts both
+    /// cells and grown models: pixels with a layer sample, the samples, those behind the core's
+    /// surface, the distinct texels shaded, their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
     /// Springturf, velvetpad, other, each split at projected cell edges of 1, 2 and 4 pixels.
     pub plant_census_cells: [u32; 12],
     pub plant_census_fragments: [u32; 12],
     pub plant_certified_fragments: u32,
-    /// Ordinary visibility vertex invocations, clipper inputs and outputs, fragment invocations.
+    /// Cell and far-block visibility vertex invocations, clipper inputs and outputs, fragment invocations.
     pub plant_statistics: Option<[u64; 4]>,
     /// Candidates whose rest-coordinate neighbour across the face contains a plant.
     pub plant_neighbour_frags: u32,
@@ -789,7 +789,7 @@ pub struct WorkCounts {
     pub plant_jobs_listed: u32,
     pub plant_job_suns: u32,
     pub plant_self_lit: u32,
-    /// PLANT-WHY: the visibility pass's pipeline statistics as the timed frames draw it
+    /// PLANT-WHY: the cell and far-block pipeline statistics, excluding grown models
     /// (`None` where the device has no statistics queries or the plants are not fed).
     pub plant_stats: Option<plant_why::PlantStats>,
     /// Body-cube fragment invocations in the counted raster, and their direct sun lookups.
@@ -2876,8 +2876,10 @@ impl RenderCore {
         let mut life = self.life.last_draws;
         let plant_stats = self.life.vis_stats(gpu)?;
         life.plant_cells += p[12];
+        // Beyond the 16 captured laps the fallback draws all cells. A draw probe can
+        // keep every lap in the cull while submitting no cells at all.
         let fed = p[16..32].iter().copied().map(u64::from).sum::<u64>()
-            + u64::from(life.plant_laps.saturating_sub(16)) * u64::from(p[12]);
+            + u64::from(life.plant_laps.min(life.plant_draws).saturating_sub(16)) * u64::from(p[12]);
         let temporal_reads = match &self.temporal {
             Some(taa) if taa.counts.on() => {
                 let c = taa.counts.read(gpu)?;
