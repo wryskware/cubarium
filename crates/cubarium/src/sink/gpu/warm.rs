@@ -119,6 +119,7 @@ static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 #[cfg(test)]
 thread_local! {
     static FAIL_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_CORE_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// [`stop`] was called: no further phase starts.
 static STOPPING: AtomicBool = AtomicBool::new(false);
@@ -938,6 +939,10 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     let key = core_key(layout, params);
     let label = core_label(params);
     let mut unwound = Unwound(Some((key.clone(), label.clone())));
+    #[cfg(test)]
+    if FAIL_CORE_BUILD.with(|flag| flag.replace(false)) {
+        panic!("injected render core build failure");
+    }
     let at = Instant::now();
     CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
     // BLANK-START: the build's start and end reach the app's log, with the thread and its
