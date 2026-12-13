@@ -21,6 +21,8 @@
 //! `cargo nextest run -p cubarium-gpu --lib --features rtx -E 'test(traced_pace_indep)'`.
 #![forbid(unsafe_code)]
 
+mod terrain_seam;
+
 use super::*;
 use crate::wgpu_backend::mesh_core::rtx::{FRAME_BLAS, MeshSun, RtxBuild, RtxMode};
 
