@@ -167,6 +167,10 @@ mod plan_cells;
 #[path = "warm.rs"]
 pub mod warm;
 
+#[path = "fine_load.rs"]
+mod fine_load;
+use fine_load::FineAssets;
+
 /// What the pack reads, copied off the live world (H3).
 #[path = "snapshot.rs"]
 pub mod snapshot;
@@ -403,6 +407,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// ([`RenderCore::vine_epoch`]): when it changes, what was uploaded is gone.
     vine_epoch: Option<u64>,
     fine_config: crate::voxel::FineConfig,
+    /// Prepared during live world open, consumed by the first enabled fine pass.
+    fine_assets: Option<Box<FineAssets>>,
     fine_models: Option<Vec<cubarium_gpu::fine::Model>>,
     /// DRONE-THIRD: the drone's model in the fine scene ([`crate::voxel::drone`]), once loaded
     /// with the animals' rigs (`None`: not loaded, or it could not be, said once).
@@ -643,6 +649,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             vine_presenter: crate::voxel::vine_fine::draw::Presenter::with_workers(cfg.light.vine_fine_workers),
             vine_epoch: None,
             fine_config: cfg.render.fine.clone(),
+            fine_assets: None,
             fine_models: None,
             drone: None,
             drone_draw: None,
@@ -1252,6 +1259,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.rigs = rigs;
         self.fine_config.rig_dir = None;
         self.fine_config.rig_per_world = None;
+        self.fine_assets = None;
         self.fine_models = None;
         self.fine_unavailable = None;
         self.fine_species.clear();
@@ -1638,7 +1646,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let p = self.renderer.params();
             let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
             let unit_m = self.fine_voxel_m as f32;
-            for (name, loaded) in crate::voxel::fine::load_rigs(&self.fine_config, self.fine_voxel_m) {
+            let FineAssets { rigs, drone, source, plants } = *self.fine_assets.take().unwrap_or_else(||
+                FineAssets::read(&self.fine_config, self.fine_voxel_m, self.fine_emission));
+            for (name, loaded) in crate::voxel::fine::finish_rigs(rigs, &self.fine_config) {
                 let l = match loaded {
                     Ok(l) => l,
                     Err(e) => {
@@ -1679,7 +1689,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             // DRONE-THIRD: the drone's chain after the animals' (drawn only in the drone's
             // third-person view); a missing one leaves that view without it, said once.
-            self.drone = match crate::voxel::drone::load(&self.fine_config.drone_dir, unit_m) {
+            self.drone = match drone {
                 Ok(d) => {
                     models.push(d.model);
                     Some(FineDrone { model: models.len() - 1, rig: d.rig, face: d.face })
@@ -1692,13 +1702,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // FINE-PLANTS: the plants' slots after the animals' models, empty until a plant's
             // model is built and put in one; a species with no models on disk keeps its coarse
             // models, said once.
-            let source = Arc::new(crate::voxel::fine_plants::Source::new(&self.fine_config.plants_dir, self.fine_voxel_m, self.fine_emission).with_coarse(self.packer.models.clone()));
-            self.fine_plant_species = crate::voxel::fine_plants::species_of(&self.fine_config).into_iter().filter(|&s| {
-                match source.has(s) {
-                    Ok(()) => true,
+            let source = Arc::new(source.with_coarse(self.packer.models.clone()));
+            self.fine_plant_species = plants.into_iter().filter_map(|(s, result)| {
+                match result {
+                    Ok(()) => Some(s),
                     Err(e) => {
                         eprintln!("cubarium: the {}'s fine models are unavailable, drawing it coarse: {e:#}", s.name());
-                        false
+                        None
                     }
                 }
             }).collect();
