@@ -60,6 +60,11 @@ leg runs first, alone, then the CPU water. The table gains a `no_water` column a
 `WaterLeg`: read that one. It came within 0.6 ms of the 5090's mean less its own water leg on
 `672fa2f46` (27.57 against 27.09 ms at plant period 40, 20.72 against 20.15 at 120).
 
+A world just loaded is cold: the world's sky memo fills as faces are asked and is emptied by a load
+and by any terrain change. After `--warm 120` the tick read about 1.6 ms longer at plant period 40
+than after `--warm 2400` on the same commit. A short warm is fine for old against new; for a figure
+against a budget, warm for 2,400 ticks.
+
 `--fine` adds `fine=1 per_tick=1` to every arm: the fine clocks, and one `tick` record a tick in
 `arms/<arm>.jsonl` (`phases_ms`, `spots_ms`, `counts`). The spots named `tl.*` are the leg's stages
 in tick order. Fine clocks cost time in every arm alike, so compare arms of one job only.
