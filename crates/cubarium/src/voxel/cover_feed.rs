@@ -333,6 +333,136 @@ impl Brick {
 pub struct BrickCache {
     bricks: FxHashMap<BrickKey, (u64, Option<Arc<Model>>)>,
     looks: Option<Arc<Looks>>,
+    /// COVER-CHURN (meter on only): the last build's faces by brick, to say what changed.
+    seen: Option<BTreeMap<BrickKey, Vec<(CoverFace, Neighbours)>>>,
+}
+
+/// **COVER-CHURN: what one build did, by counts** (the `cover` RENDER_METER event under
+/// `CUBARIUM_FRAME_LOG`). Milliseconds are summed over the pool's threads.
+#[derive(Clone, Debug, Default)]
+pub struct BuildCounts {
+    /// Bricks with faces, per look.
+    pub bricks: [usize; 3],
+    /// Bricks whose faces' raw inputs (every field, the neighbours and the solid mask) differ
+    /// from the last build's, or that are new.
+    pub changed: [usize; 3],
+    /// Bricks whose cells were made and differed from the last build's (or are new).
+    pub cells_changed: [usize; 3],
+    /// Models made, and of those equal to the model they replace.
+    pub models: [usize; 3],
+    pub models_equal: usize,
+    /// Faces whose raw inputs differ from the last build's same face.
+    pub faces_changed: usize,
+    /// Faces whose visible inputs (those the look reads) differ.
+    pub faces_visible: usize,
+    /// Cells and model milliseconds per look.
+    pub cells_ms_by: [f64; 3],
+    pub model_ms_by: [f64; 3],
+    /// Changed bricks by what changed (a brick counts once for each field that changed in
+    /// any of its faces), meter on only; and the same for bricks whose cells changed.
+    pub why: BTreeMap<&'static str, usize>,
+    pub why_cells: BTreeMap<&'static str, usize>,
+    /// The serial grouping (columns, neighbours), the ground paint, the cells, their hash,
+    /// and the models.
+    pub group_ms: f64,
+    pub paint_ms: f64,
+    pub cells_ms: f64,
+    pub hash_ms: f64,
+    pub model_ms: f64,
+    /// The whole build's wall time.
+    pub wall_ms: f64,
+}
+
+/// What differs between a brick's last faces and its new ones, by field.
+/// Returns the faces with any change and with a change the look reads (its visible inputs).
+fn changes(look: u8, old: &[(CoverFace, Neighbours)], new: &[(CoverFace, Neighbours)], out: &mut Vec<&'static str>) -> (usize, usize) {
+    out.clear();
+    if old.len() != new.len() || old.iter().zip(new).any(|(a, b)| a.0.face.site != b.0.face.site) {
+        out.push("faces");
+        return (new.len(), new.len());
+    }
+    let (mut faces, mut visible) = (0, 0);
+    let rim = |n: &Neighbours| [(1, 0), (1, 2), (0, 1), (2, 1)].map(|(z, x)| if n.rise[z][x] == 0 { n.cover[z][x] } else { 0.0 });
+    for ((a, na), (b, nb)) in old.iter().zip(new) {
+        let (f, g) = (&a.face, &b.face);
+        let fields: [(&'static str, bool); 12] = [
+            ("cover", f.cover != g.cover),
+            ("fill", f.fill != g.fill),
+            ("size", f.size != g.size),
+            ("cured", f.cured != g.cured),
+            ("colours", f.colours != g.colours),
+            ("solid", a.solid != b.solid),
+            ("moisture", f.moisture != g.moisture),
+            ("defence", f.defence != g.defence),
+            ("stripped", f.stripped != g.stripped),
+            ("parcel", f.parcel != g.parcel),
+            ("nb_rim", rim(na) != rim(nb)),
+            ("nb_other", na != nb && rim(na) == rim(nb)),
+        ];
+        let mut any = false;
+        visible += usize::from(fields[..6].iter().any(|f| f.1) || (look == 1 && fields[10].1));
+        for (name, differs) in fields {
+            if differs {
+                any = true;
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        faces += usize::from(any);
+    }
+    (faces, visible)
+}
+
+/// COVER-CHURN (diagnostics): `faces` as plain little-endian words, for an offline build of
+/// a real world's bricks (`load_faces`): the shape and tick, then per face its site, look
+/// index, every input and its solid mask.
+pub fn dump_faces(faces: &CoverFaces) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + faces.faces.len() * 72);
+    for w in [faces.width, faces.height, faces.depth, u32::from(faces.wrap_z)] {
+        out.extend(w.to_le_bytes());
+    }
+    out.extend(faces.tick.to_le_bytes());
+    out.extend((faces.faces.len() as u64).to_le_bytes());
+    for cf in &faces.faces {
+        let f = &cf.face;
+        let look = SPECIES.iter().position(|&s| s == f.species).unwrap_or(0) as u32;
+        let c = f.colours;
+        for w in [f.site.x, f.site.y, f.site.z, look, f.cover.to_bits(), f.fill.to_bits(), f.size.to_bits(), u32::from(f.cured),
+            f.moisture.to_bits(), f.defence.to_bits(), u32::from(f.stripped), f.parcel.to_bits(), c.wood, c.crown, c.heart, c.straw] {
+            out.extend(w.to_le_bytes());
+        }
+        out.extend(cf.solid.to_le_bytes());
+    }
+    out
+}
+
+/// The faces [`dump_faces`] wrote (`None`: not such a dump).
+pub fn load_faces(bytes: &[u8]) -> Option<CoverFaces> {
+    let u32_at = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4")));
+    let u64_at = |i: usize| bytes.get(i..i + 8).map(|b| u64::from_le_bytes(b.try_into().expect("8")));
+    let n = u64_at(24)? as usize;
+    let mut faces = Vec::with_capacity(n);
+    for k in 0..n {
+        let at = 32 + k * 72;
+        let w = |j: usize| u32_at(at + 4 * j);
+        let f = |j: usize| w(j).map(f32::from_bits);
+        let face = FaceIn {
+            site: Site { x: w(0)?, y: w(1)?, z: w(2)? },
+            species: *SPECIES.get(w(3)? as usize)?,
+            cover: f(4)?, fill: f(5)?, size: f(6)?, cured: w(7)? != 0, moisture: f(8)?, defence: f(9)?, stripped: w(10)? != 0,
+            parcel: f(11)?,
+            colours: Colours { wood: w(12)?, crown: w(13)?, heart: w(14)?, straw: w(15)? },
+        };
+        faces.push(CoverFace { face, solid: u64_at(at + 64)? });
+    }
+    Some(CoverFaces { faces, width: u32_at(0)?, height: u32_at(4)?, depth: u32_at(8)?, wrap_z: u32_at(12)? != 0, tick: u64_at(16)? })
+}
+
+/// Whether the frame log (and so the cover meter) is on.
+fn meter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
 }
 
 /// One build's output.
@@ -353,6 +483,8 @@ pub struct Built {
     pub faces: usize,
     /// The flora tick of the faces.
     pub tick: u64,
+    /// COVER-CHURN: what the build did, by counts.
+    pub counts: BuildCounts,
 }
 
 impl Built {
@@ -674,16 +806,22 @@ fn cells_hash(levels: &LevelCells, faces: &[(CoverFace, Neighbours)]) -> u64 {
 /// from `cache` (and leaving this build's in it).
 pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
     use rayon::prelude::*;
+    use std::time::Instant;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    let start = Instant::now();
     let shape = (faces.width, faces.depth, faces.wrap_z);
     let looks = match &cache.looks {
         Some(l) if l.shape == shape => l.clone(),
         _ => {
             cache.bricks.clear();
+            cache.seen = None;
             let l = Arc::new(Looks::for_world(faces.width, faces.depth, faces.wrap_z));
             cache.looks = Some(l.clone());
             l
         }
     };
+    let mut counts = BuildCounts::default();
+    let mut paint_ms = 0.0;
     let columns = Columns::of(faces);
     let mut groups: BTreeMap<BrickKey, Vec<(CoverFace, Neighbours)>> = BTreeMap::new();
     let (mut flat, mut quarters) = (Vec::new(), Vec::new());
@@ -691,6 +829,7 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
         let Some(i) = SPECIES.iter().position(|&s| s == cf.face.species) else { continue };
         let f = &cf.face;
         let site = [f.site.x, f.site.y, f.site.z];
+        let t = Instant::now();
         if i == 0 {
             flat.push(GroundPaint { site, rgba: looks.meadow.ground(f) });
         } else {
@@ -702,12 +841,43 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
                 }) });
             }
         }
+        paint_ms += ms(t);
         groups.entry(BrickKey::of(i, f.site)).or_default().push((*cf, columns.neighbours(i, f)));
     }
+    counts.paint_ms = paint_ms;
+    counts.group_ms = ms(start) - paint_ms;
     let env = Env { seconds: 0.0, wind: 0.0, today: None };
     let old = &cache.bricks;
-    let made: Vec<(BrickKey, u64, Option<Arc<Model>>, bool, usize, f32)> = groups.par_iter().map(|(key, list)| {
+    let seen = cache.seen.as_ref();
+    struct Made {
+        key: BrickKey,
+        hash: u64,
+        model: Option<Arc<Model>>,
+        fresh: bool,
+        faces: usize,
+        y: f32,
+        changed: bool,
+        cells_changed: bool,
+        equal: bool,
+        faces_changed: (usize, usize),
+        why: Vec<&'static str>,
+        ms: [f64; 3],
+    }
+    let made: Vec<Made> = groups.par_iter().map(|(key, list)| {
+        let mut why = Vec::new();
+        let (changed, faces_changed) = match seen.map(|s| s.get(key)) {
+            Some(Some(last)) => {
+                let n = changes(key.look, last, list, &mut why);
+                (!why.is_empty(), n)
+            }
+            Some(None) => {
+                why.push("new");
+                (true, (list.len(), list.len()))
+            }
+            None => (true, (0, 0)),
+        };
         let y = list.iter().map(|(f, _)| f.face.site.y as f32).sum::<f32>() / list.len().max(1) as f32;
+        let t = Instant::now();
         let solid = Solid::of(list);
         let look = looks.look(usize::from(key.look));
         let levels = if key.look == 0 {
@@ -715,31 +885,64 @@ pub fn build(faces: &CoverFaces, cache: &mut BrickCache) -> Result<Built> {
         } else {
             moss_cells(look, list, &env, *key, shape, &solid)
         };
+        let cells_ms = ms(t);
+        let t = Instant::now();
         let hash = cells_hash(&levels, list);
+        let hash_ms = ms(t);
+        let mut m = Made { key: *key, hash, model: None, fresh: true, faces: list.len(), y, changed, cells_changed: true,
+            equal: false, faces_changed, why, ms: [cells_ms, hash_ms, 0.0] };
         if let Some((h, model)) = old.get(key) && *h == hash {
-            return Ok((*key, hash, model.clone(), false, list.len(), y));
+            m.model = model.clone();
+            (m.fresh, m.cells_changed) = (false, false);
+            return Ok(m);
         }
         if levels.is_empty() {
-            return Ok((*key, hash, None, true, list.len(), y));
+            return Ok(m);
         }
+        let t = Instant::now();
         let model = if key.look == 0 {
             meadow_model(look.name(), &levels)?
         } else {
             let occupancy = cushions::coarse_occupancy(look.name()).ok_or_else(|| anyhow!("{}: no coarse occupancy", look.name()))?;
             moss_model(look.name(), occupancy, &levels, *key, &solid)?
         };
-        Ok((*key, hash, Some(Arc::new(model)), true, list.len(), y))
+        m.ms[2] = ms(t);
+        m.equal = old.get(key).and_then(|(_, o)| o.as_deref()).is_some_and(|o| *o == model);
+        m.model = Some(Arc::new(model));
+        Ok(m)
     }).collect::<Result<_>>()?;
     let mut built = Built { flat, quarters, faces: faces.faces.len(), tick: faces.tick, ..Built::default() };
     let mut bricks = FxHashMap::default();
-    for (key, hash, model, fresh, faces, y) in made {
-        if fresh { built.rebuilt += 1 } else { built.reused += 1 }
-        if let Some(model) = &model {
-            built.bricks.push(Brick { key, pos: [key.x as f32, 0.0, key.z as f32], model: model.clone(), faces, y });
+    for m in made {
+        let look = usize::from(m.key.look);
+        counts.bricks[look] += 1;
+        counts.changed[look] += usize::from(m.changed);
+        counts.cells_changed[look] += usize::from(m.cells_changed);
+        counts.models[look] += usize::from(m.fresh && m.model.is_some());
+        counts.models_equal += usize::from(m.equal);
+        counts.faces_changed += m.faces_changed.0;
+        counts.faces_visible += m.faces_changed.1;
+        counts.cells_ms_by[look] += m.ms[0];
+        counts.model_ms_by[look] += m.ms[2];
+        for w in &m.why {
+            *counts.why.entry(w).or_default() += 1;
+            if m.cells_changed {
+                *counts.why_cells.entry(w).or_default() += 1;
+            }
         }
-        bricks.insert(key, (hash, model));
+        counts.cells_ms += m.ms[0];
+        counts.hash_ms += m.ms[1];
+        counts.model_ms += m.ms[2];
+        if m.fresh { built.rebuilt += 1 } else { built.reused += 1 }
+        if let Some(model) = &m.model {
+            built.bricks.push(Brick { key: m.key, pos: [m.key.x as f32, 0.0, m.key.z as f32], model: model.clone(), faces: m.faces, y: m.y });
+        }
+        bricks.insert(m.key, (m.hash, m.model));
     }
     cache.bricks = bricks;
+    cache.seen = meter_on().then_some(groups);
+    counts.wall_ms = ms(start);
+    built.counts = counts;
     Ok(built)
 }
 
@@ -875,6 +1078,24 @@ pub struct CoverBuilder {
     pub builds: u64,
 }
 
+/// COVER-CHURN: one build's counts as a `cover` RENDER_METER event; `pack_ms` the ground
+/// paint's packing on the build's own thread.
+fn meter(b: &Built, pack_ms: f64) {
+    let c = &b.counts;
+    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let sum = |a: &[usize; 3]| a.iter().sum::<usize>();
+    eprintln!("RENDER_METER {}", serde_json::json!({
+        "event": "cover", "wall_s": wall_s, "tick": b.tick, "faces": b.faces,
+        "bricks": sum(&c.bricks), "changed": sum(&c.changed), "cells_changed": sum(&c.cells_changed),
+        "models": sum(&c.models), "models_equal": c.models_equal, "faces_changed": c.faces_changed,
+        "faces_visible": c.faces_visible,
+        "by_look": {"cells_ms": c.cells_ms_by, "model_ms": c.model_ms_by, "bricks": c.bricks, "changed": c.changed, "cells_changed": c.cells_changed, "models": c.models},
+        "why": c.why, "why_cells": c.why_cells,
+        "ms": c.wall_ms, "group_ms": c.group_ms, "paint_ms": c.paint_ms, "cells_ms": c.cells_ms, "hash_ms": c.hash_ms,
+        "model_ms": c.model_ms, "pack_ms": pack_ms,
+    }));
+}
+
 fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| rayon::ThreadPoolBuilder::new()
@@ -914,13 +1135,29 @@ impl CoverBuilder {
             let mut cache = self.cache.take().unwrap_or_default();
             self.job = std::thread::Builder::new().name("cubarium-cover".into()).spawn(move || {
                 cubarium_session::place_off_presenter();
+                // COVER-CHURN (diagnostics): `CUBARIUM_COVER_DUMP=<dir>` writes the first few
+                // builds' faces there, for an offline build of this world's bricks.
+                if let Some(dir) = std::env::var_os("CUBARIUM_COVER_DUMP") {
+                    static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 4 {
+                        let path = std::path::Path::new(&dir).join(format!("faces-{n}.bin"));
+                        if let Err(e) = std::fs::write(&path, dump_faces(&faces)) {
+                            eprintln!("cubarium: the cover faces could not be written to {}: {e}", path.display());
+                        }
+                    }
+                }
                 let built = match pool() {
                     Some(p) => p.install(|| build(&faces, &mut cache)),
                     None => build(&faces, &mut cache),
                 };
                 // A paint that cannot be packed (outside the world) is packed, and refused, when set.
                 let built = built.map(|mut b| {
+                    let t = std::time::Instant::now();
                     b.ground = world.and_then(|w| GroundWords::pack(&b.flat, &b.quarters, w).ok());
+                    if meter_on() {
+                        meter(&b, t.elapsed().as_secs_f64() * 1e3);
+                    }
                     b
                 });
                 (cache, built)
@@ -1023,6 +1260,11 @@ mod tests;
 #[cfg(test)]
 #[path = "cover_feed_indep_tests.rs"]
 mod indep_tests;
+
+// COVER-CHURN: the build on a real world's dumped faces, and the incremental build's sameness.
+#[cfg(test)]
+#[path = "cover_feed_churn_tests.rs"]
+mod churn_tests;
 
 // FAR-TESTS: the one-voxel cover level leaves off as today and stands where the half level does
 // (independent pass).
