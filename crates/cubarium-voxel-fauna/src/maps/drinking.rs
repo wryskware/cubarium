@@ -235,10 +235,35 @@ struct Dirty {
     changes: Vec<Brick>,
     tile: usize,
     face: usize,
-    seen: FxHashSet<usize>,
+    /// The faces this pass has rechecked: one bit per face of the field's graph.
+    seen: FaceBits,
     repair: Repair,
     flipped: bool,
 }
+
+/// A set of graph faces as one bit per face: what a pass's `seen` set needs (insert and
+/// test), without hashing.
+#[derive(Clone, Default)]
+struct FaceBits(Vec<u64>);
+
+impl FaceBits {
+    fn new(faces: usize) -> Self {
+        Self(vec![0; faces.div_ceil(64)])
+    }
+
+    /// Add face `i`; whether it was absent.
+    #[inline]
+    fn insert(&mut self, i: usize) -> bool {
+        let (word, bit) = (&mut self.0[i / 64], 1u64 << (i % 64));
+        let absent = *word & bit == 0;
+        *word |= bit;
+        absent
+    }
+}
+
+/// Faces read per job when a recheck's reads go on the pool: below this a job costs more to
+/// start than its reads take (about 60 ns a face).
+const READS_PER_JOB: usize = 1024;
 
 #[derive(Clone)]
 struct Entry {
@@ -300,12 +325,22 @@ impl Entry {
             self.shown_current = false;
             self.pending = Some(Pending::Dirty(Box::new(Dirty {
                 changes: changes.iter().collect(), tile: 0, face: 0,
-                seen: FxHashSet::default(), repair: Repair::default(), flipped: false,
+                seen: FaceBits::new(self.field.graph.faces.len()), repair: Repair::default(), flipped: false,
             })));
         }
     }
 
+    /// [`Self::advance_on`] on the calling thread alone.
+    #[cfg(test)]
     fn advance(&mut self, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, stop: usize, work: &mut DrinkWork) {
+        self.advance_on(view, protected, stop, work, 1);
+    }
+
+    /// Advance the pending pass up to `stop` work items. A recheck's pure reads may go on the
+    /// compute pool (`threads`); the field it leaves is the same at any thread count.
+    fn advance_on(&mut self, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>, stop: usize, work: &mut DrinkWork,
+        threads: usize,
+    ) {
         let Some(mut pending) = self.pending.take() else { return };
         let field = &mut self.field;
         if let Pending::Build(queue) = &mut pending {
@@ -321,7 +356,7 @@ impl Entry {
         }
         if let Pending::Dirty(dirty) = &mut pending {
             let done = cubarium_voxel::voxel_spot!("maps.drinking.sources", {
-                dirty.advance(field, view, protected, stop, work)
+                dirty.advance(field, view, protected, stop, work, threads)
             });
             if done {
                 if !dirty.flipped {
@@ -388,48 +423,73 @@ fn dry_face(view: &VoxelView<'_>, wet: &[u128], face: Site) -> bool {
 }
 
 impl Dirty {
+    /// Recheck the changed bricks' faces up to `stop` work items; whether the pass is done.
+    ///
+    /// Three steps, so the reads can share the pool and the field still never depends on the
+    /// thread count: walk the bricks as far as the budget goes and list each face the pass has
+    /// not seen; read every listed face's source from the frozen view alone (on the pool when
+    /// `threads > 1` and there are enough); apply the answers on this thread in that order.
+    /// A read depends on the view, the graph and the reach, never on the sources or the
+    /// repair the apply step writes, so this is the serial recheck's field exactly.
     fn advance(&mut self, field: &mut DrinkField, view: &VoxelView<'_>, protected: &FxHashSet<WaterCell>,
-        stop: usize, work: &mut DrinkWork,
+        stop: usize, work: &mut DrinkWork, threads: usize,
     ) -> bool {
-        // A sliced pass must read the current view on each call, even within one brick.
-        let masks = view.wet_solid_masks();
-        while work.work_items < stop {
-            let Some(brick) = self.changes.get(self.tile) else { return true };
+        let mut fresh = Vec::new();
+        let done = loop {
+            if work.work_items >= stop {
+                break false;
+            }
+            let Some(brick) = self.changes.get(self.tile) else { break true };
             let faces = field.bricks.get(brick).map_or(&[][..], Vec::as_slice);
             let remaining = &faces[self.face..];
             let count = remaining.len().min(stop - work.work_items);
-            for &i in &remaining[..count] {
-                if !self.seen.insert(i) {
-                    continue;
-                }
-                let face = field.graph.faces[i];
-                let cell = if masks.is_some_and(|(wet, _)| dry_face(view, wet, face)) {
-                    None
-                } else {
-                    source_at(view, face, field.reach, protected)
-                };
-                let old = match cell {
-                    Some(cell) => field.sources.insert(i, cell),
-                    None => field.sources.remove(&i),
-                };
-                work.rechecked += 1;
-                if cell.is_some() != old.is_some() {
-                    self.repair.flip(i, cell.is_some());
-                    self.flipped = true;
-                }
-            }
+            fresh.extend(remaining[..count].iter().copied().filter(|&i| self.seen.insert(i)));
             // Charge every visit (including duplicates) and a separate brick-end
             // item as before, even when the last face exactly consumed the budget.
             work.work_items += count;
             if work.work_items == stop {
                 self.face += count;
-                return false;
+                break false;
             }
             work.work_items += 1;
             self.tile += 1;
             self.face = 0;
+        };
+
+        // A sliced pass must read the current view on each call, even within one brick.
+        let masks = view.wet_solid_masks();
+        let (graph, reach) = (&field.graph, field.reach);
+        let read = |i: &usize| {
+            let face = graph.faces[*i];
+            if masks.is_some_and(|(wet, _)| dry_face(view, wet, face)) {
+                None
+            } else {
+                source_at(view, face, reach, protected)
+            }
+        };
+        let ranges = crate::par::ranges(fresh.len(), threads, READS_PER_JOB);
+        let cells: Vec<Option<WaterCell>> = if ranges.len() > 1 {
+            let jobs = ranges.into_iter().map(|r| {
+                let part = &fresh[r];
+                Box::new(move || part.iter().map(read).collect::<Vec<_>>()) as crate::par::Job<'_, _>
+            }).collect();
+            crate::par::run(threads, jobs).concat()
+        } else {
+            fresh.iter().map(read).collect()
+        };
+
+        for (&i, cell) in fresh.iter().zip(cells) {
+            let old = match cell {
+                Some(cell) => field.sources.insert(i, cell),
+                None => field.sources.remove(&i),
+            };
+            work.rechecked += 1;
+            if cell.is_some() != old.is_some() {
+                self.repair.flip(i, cell.is_some());
+                self.flipped = true;
+            }
         }
-        false
+        done
     }
 }
 
@@ -439,6 +499,8 @@ pub(crate) struct DrinkingFields {
     fields: [Option<Entry>; Founder::COUNT],
     protected: FxHashSet<WaterCell>,
     first: usize,
+    /// The compute pool's share for a recheck's reads this warm (one when unset).
+    threads: usize,
 }
 
 impl DrinkingFields {
@@ -457,6 +519,7 @@ impl DrinkingFields {
     fn warm_one(&mut self, index: usize, view: &VoxelView<'_>, graph: Arc<RouteGraph>, terrain: Option<Key>,
         water: Option<Key>, reach: Reach, budget: usize, work: &mut DrinkWork,
     ) {
+        let threads = self.threads.max(1);
         let entry = &mut self.fields[index];
         let changed = entry.as_ref().is_none_or(|e|
             !Arc::ptr_eq(&e.field.graph, &graph) || e.field.terrain != terrain || e.field.reach != reach);
@@ -475,13 +538,13 @@ impl DrinkingFields {
             e.catching_up = false;
         }
         let stop = work.work_items + budget;
-        e.advance(view, &self.protected, stop, work);
+        e.advance_on(view, &self.protected, stop, work, threads);
         // A completed pass is still private here. Repair any edits since its start
         // once before publishing, so continuous edits cannot keep the field hidden.
         if e.pending.is_none() && !e.catching_up && e.field.water != water {
             e.refresh(view, water, work);
             e.catching_up = true;
-            e.advance(view, &self.protected, stop, work);
+            e.advance_on(view, &self.protected, stop, work, threads);
         }
         e.publish();
     }
@@ -647,6 +710,7 @@ impl FaunaCore {
         let first = self.maps.drinking.first;
         self.maps.drinking.first = (first + 1) % Founder::COUNT;
         let patch = OnceCell::new();
+        self.maps.drinking.threads = self.pool_threads.max(1);
         for offset in 0..Founder::COUNT {
             let i = (first + offset) % Founder::COUNT;
             if !active[i] {
@@ -679,3 +743,20 @@ impl Fauna {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod face_bits_tests {
+    use super::FaceBits;
+
+    #[test]
+    fn a_face_is_absent_once_across_word_edges() {
+        let mut bits = FaceBits::new(130);
+        for i in [0, 63, 64, 127, 128, 129] {
+            assert!(bits.insert(i), "{i} starts absent");
+            assert!(!bits.insert(i), "{i} is then present");
+        }
+        for i in [1, 62, 65, 126] {
+            assert!(bits.insert(i), "{i} untouched by its neighbours");
+        }
+    }
+}
