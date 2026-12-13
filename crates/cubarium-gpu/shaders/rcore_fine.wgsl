@@ -688,10 +688,7 @@ fn rcFineSunFrag(f: FineSunV) {
 // sun-map footprint (an animal's), so a fine face is not shaded by its own coarse self.
 const FINE_LIFT = 1.0;
 
-// `rcFigLit`: the light a face with normal n gets at world point p, asked `FINE_LIFT` out.
-fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
-    let c = vec3<i32>(floor(p + n * FINE_LIFT));
-    let ndl = max(dot(n, u.sunK.xyz), 0.0);
+fn fineDirect(p: vec3<f32>, n: vec3<f32>, c: vec3<i32>, ndl: f32) -> f32 {
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
         // MODELS-SHADOW: the fine models' map asked just off the face (its own model shades it
@@ -700,6 +697,51 @@ fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f32> {
         sun = rcSun(p + n * FINE_LIFT, c);
         RC_FINE_SHIFT = vec3(0.0);
     }
+    return sun;
+}
+
+// Layered grass asks for the same sunlight on every face rooted here. The
+// traced pass writes (root height, full sun fraction) once per painted column.
+@group(3) @binding(17) var<storage, read> fineRoots: array<vec2f>;
+@group(3) @binding(18) var<storage, read_write> fineRootOut: array<vec2f>;
+const FINE_GRASS_OFFSET = vec3(0.0, 0.45, 0.0);
+
+@compute @workgroup_size(64)
+fn rcFineRootSun(@builtin(global_invocation_id) id: vec3u) {
+    let col = id.x;
+    if (col >= arrayLength(&fineRootOut)) { return; }
+    rcSetup();
+    var answer = vec2(0.0, -1.0);
+    let base = rcExtra[26];
+    if (base != 0u && rcExtra[24] == 0u && SHADOWS && u.sunK.y > 0.0) {
+        let first = base + rcExtra[base + col];
+        let end = base + rcExtra[base + col + 1u];
+        // Paint is sorted from the bottom up. Prefer the highest flat
+        // support. Quarter paint (high bit) is moss.
+        for (var i = end; i > first; i -= 2u) {
+            let height = rcExtra[i - 2u];
+            if ((height >> 31u) != 0u) { continue; }
+            let root = vec3(f32(col % u32(W)) + 0.5, f32(height + 1u), f32(col / u32(W)) + 0.5);
+            let clip = lifeCamClip(root);
+            if (all(abs(clip.xy) <= vec2(clip.w))) {
+                let p = root + FINE_GRASS_OFFSET;
+                let n = vec3(0.0, 1.0, 0.0);
+                let c = vec3<i32>(floor(p + n * FINE_LIFT));
+                answer = vec2(root.y, fineDirect(p, n, c, u.sunK.y));
+            }
+            break;
+        }
+    }
+    // Overwrite misses too, including newly bare and offscreen columns.
+    fineRootOut[col] = answer;
+}
+
+// `rcFigLit`: the light a face with normal n gets at world point p, asked `FINE_LIFT` out.
+fn fineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32, given: f32) -> vec3<f32> {
+    let c = vec3<i32>(floor(p + n * FINE_LIFT));
+    let ndl = max(dot(n, u.sunK.xyz), 0.0);
+    var sun = given;
+    if (sun < 0.0) { sun = fineDirect(p, n, c, ndl); }
     let a = rcSky(c) * ao * canopyAt(c.x, c.z, i32(floor(p.y - n.y * 0.01)));
     return litBy(base, a, sun, ndl, glowAt(p + n * 0.5));
 }
@@ -710,11 +752,34 @@ fn rcFineFrag(f: FineV) -> FigOut {
 }
 
 fn rcFineShade(f: FineV) -> FigOut {
+    fineVisibility(f);
+    return fineSurface(f, -1.0);
+}
+
+@fragment
+fn rcFineRootFrag(f: FineV) -> FigOut {
+    fineVisibility(f);
+    var given = -1.0;
+    // Only the exact, unwrapped root. Even whole-lap shifts can change
+    // the fine shadow map's fractional texel coordinates.
+    let r = f.vMeadowRoot;
+    if (f.vInfo.y == -2 && arrayLength(&fineRoots) > 1u &&
+        all(r.xz >= vec2(0.0)) && all(r.xz < vec2(f32(W), f32(D))) && all(fract(r.xz) == vec2(0.5))) {
+        let answer = fineRoots[u32(r.z) * u32(W) + u32(r.x)];
+        if (r.y == answer.x) { given = answer.y; }
+    }
+    return fineSurface(f, given);
+}
+
+fn fineVisibility(f: FineV) {
     rcSetup();
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     let occluder = textureLoad(fineOccluder, px, 0).rg;
     let depth = select(lifeDepth(f.vWorld), f.vCoverDepth, f.vCoverDepth >= 0.0);
     if (lifeFigureHidden(occluder, px, depth)) { discard; }
+}
+
+fn fineSurface(f: FineV, given: f32) -> FigOut {
     var colour: vec3<f32>;
     var emit = vec4(0.0);
     if (f.vLevel > 0) {
@@ -738,8 +803,8 @@ fn rcFineShade(f: FineV) -> FigOut {
             else { ao = modelCrease(u32(f.vInfo.y), du, dv, vec2(FV_CREASE, FV_CREASE)); }
             // Moving tips keep the light of their support instead of crossing a discrete
             // sky, canopy or shadow lookup boundary on the way through a wind crest.
-            let lightingPoint = select(f.vWorld, f.vMeadowRoot + vec3(0.0, 0.45, 0.0), f.vInfo.y == -2);
-            colour = hazed(fineLit(base, lightingPoint, n, ao), hz);
+            let lightingPoint = select(f.vWorld, f.vMeadowRoot + FINE_GRASS_OFFSET, f.vInfo.y == -2);
+            colour = hazed(fineLit(base, lightingPoint, n, ao, given), hz);
         }
     }
     return lifeFigSample(u32(f.vInfo.w), colour, emit);

@@ -292,8 +292,12 @@ impl FineSun {
         }
     }
 
+    pub(super) fn layered_meadow(&self) -> bool {
+        self.header[26] != 0 && self.header[31] != 0
+    }
+
     pub(super) fn layered_wind(&self) -> bool {
-        self.header[26] != 0 && self.header[28] != 0 && self.header[31] != 0
+        self.layered_meadow() && self.header[28] != 0
     }
 
     /// Bound rcMeadowWind from the exact words read by the vertex shader,

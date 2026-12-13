@@ -1040,9 +1040,9 @@ pub(super) struct Life {
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
     /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
     hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
-    /// FAR-LOOKS: the hardware fine/animal layer's group 3, cached by (structures, targets, occluded).
+    /// The hardware fine/animal layer's group 3 and optional grass sun writes.
     #[cfg(feature = "rtx")]
-    fine_hw_images: Option<((u64, u64, bool), wgpu::BindGroupLayout, wgpu::BindGroup)>,
+    fine_hw_images: Option<fine_hw_sun::ReceiverImages>,
     /// FINE-PLANTS-3: how many plants handing over the list (`plantHand`, FINE-PLANTS-6: in
     /// the core's `rcExtra`, `fine_sun::HAND_AT`) held last.
     hand_listed: u32,
@@ -2750,15 +2750,9 @@ impl Life {
             }
             #[cfg(feature = "rtx")]
             let fine_hw_group = if let Some(fh) = &fine_hw {
-                let key = (fh.epoch, self.serial, occluded);
-                if self.fine_hw_images.as_ref().is_none_or(|(k, l, _)| *k != key || *l != fh.pipes.images) {
-                    let g = group(gpu, "core fine hardware sun images", &fh.pipes.images, &[
-                        (16, wgpu::BindingResource::TextureView(if occluded { &t.occluder.view } else { core.depth })),
-                        (PLANT_TLAS, fh.tlas.as_binding()),
-                    ]);
-                    self.fine_hw_images = Some((key, fh.pipes.images.clone(), g));
-                }
-                self.fine_hw_images.as_ref().map(|(_, _, g)| g)
+                fh.record_roots(gpu, encoder, world, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
+                    self.serial, occluded, (w, d), &mut self.fine_hw_images);
+                self.fine_hw_images.as_ref().map(|g| &g.read)
             } else {
                 None
             };
