@@ -78,13 +78,26 @@ Both are on main, each with an independent test pass and the full suite. Eidolon
 - In a settled world the spore cut is worth 0.3 to 0.6 ms at period 40, not 0.97.
 - A colony that digs or builds empties the memo at each edit, so the cold figures are also what a busy colony pays. No number here has a colony in it.
 
+### The three cuts on the 5090
+
+**With GPU water the tick is now 23.6 ms on the 1× and 2× plant clock and 19.4 ms on the 3× clock.** Labd `1213-122552-sim-bench-gpu-672fa2f4-6-07b5`: the desktop's RTX 5090 in its exclusive timing phase, ten simulation threads, 600 warm and 480 measured ticks, dry, old main against main with all three cuts. The desktop was busy throughout (load average 11 to 15).
+
+| Arm | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `672fa2f46`, period 40, first control | 26.89 | 26.38 | 32.54 | 38.75 |
+| `68590026c`, period 40 | 23.61 | 23.34 | 28.48 | 33.62 |
+| `68590026c`, period 120 | 19.38 | 19.15 | 25.03 | 29.74 |
+| `672fa2f46`, period 40, second control | 27.57 | 26.96 | 33.24 | 40.81 |
+
+The three cuts take 3.6 ms off the tick at period 40, which is what the separate Eidolon timings sum to. Period 120 had no control in this job; the morning's run read 21.77 ms there after a shorter warm.
+
 ### What is left for 2× and 3×
 
-Summed from the separate timings above, the tick less water on Eidolon stands near 23.9 ms at period 40 and 18.2 at 120 soon after a load. A settled world is roughly 1 ms lower at period 40; it has not been timed at 120. With the card's 1.6 ms water leg, 2× (25 ms) is met in a settled world with little to spare, and 3× (16.67 ms) is still about 2 ms away. These are sums, not one run.
+**2× is met on the mean with the simulation alone: 23.6 ms against 25.** Its p95 is 28.5 ms, so one tick in ten or so still runs long. **3× is 2.7 ms away**: 19.4 ms against 16.67.
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
-**Alone, the simulation fits 1× on that machine.** Main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on (labd `1213-122736-sim-bench-68590026-68590-3b5f`): 38.4 to 38.8 ms a tick less the water leg, against the 50 ms budget. That points at what the renderer thread measured in the app there, the four cores shared with the renderer's helpers and 15 ms of snapshot a world version, and not at the tick's own length. Its stages at period 40, wall ms:
+**On that machine the tick itself must come down by about a quarter for 1×.** The probe reads 38.4 to 38.8 ms a tick less the water leg (main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on, labd `1213-122736-sim-bench-68590026-68590-3b5f`). In the app it is longer. The renderer thread's run on `286017187` with every render helper switched off still measured a 53.7 ms step (the water leg 5.9 of it) and a 10.5 ms snapshot hook: 15.2 ticks/s. With the helpers on, the step is 76.8 ms and the rate 10.9. A 50 ms tick there needs the step near 40 ms and the hook under 10. The probe's stages at period 40, wall ms:
 
 | Stage | Wardian, 4 threads | Eidolon, 8 threads, settled |
 |---|---:|---:|
