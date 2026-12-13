@@ -112,5 +112,7 @@ fn rcGroundExit(o: vec3<f32>, d: vec3<f32>, eye: vec3<f32>, reach: f32) -> f32 {
 // the function bodies and all control-flow statements remain verbatim.
 fn brick(level: i32, c: vec3<i32>) -> vec4<u32> {
  let k = (u32(abs(c.x + c.y + c.z)) + (CASE >> 1u)) % 4u;
- return vec4(select(15u, select(0u, 8u, k == 1u), k < 2u));
+ // at() is synthetic. Force every visited cell down the full voxel path
+ // so that the fixture compares both traversal order and the count of reads.
+ return vec4(select(15u, select(0u, 8u, k == 1u), k < 2u), vec3(0xffffffffu));
 }

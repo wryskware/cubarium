@@ -823,8 +823,24 @@ fn read_bricks(gpu: &Gpu, view: &wgpu::TextureView, dims: (u32, u32, u32)) -> Ve
 #[test]
 fn update_tiles_across_the_seam_rebuilds_exactly_the_touched_bricks() {
     let Some(mut rig) = rig() else { return };
-    let before = Scene::empty().floor();
+    let mut before = Scene::empty().floor();
+    before.part(1, 20, 0, PART_TRUNK);
     let mut after = before.clone();
+    // Within one already occupied brick move the trunk from bit 1 to 49.
+    // Bits 10 and 42 are fully transparent and opaque crowns, respectively.
+    // The log and animal exercise the top bit in each half.
+    after.cells[idx(1, 20, 0)] = VoxelTexel([0; 4]);
+    after.part(2, 22, 0, PART_CROWN_HEART);
+    after.cells[idx(2, 22, 0)].0[2] = 0xf0;
+    after.part(2, 22, 2, PART_CROWN);
+    after.cells[idx(2, 22, 2)].0[2] = 0;
+    after.part(3, 23, 1, PART_LOG);
+    after.part(3, 23, 3, PART_ANIMAL_INTERIM);
+    let masks = |core: &RenderCore, gpu: &Gpu| {
+        let bytes = read_raw(gpu, &core.bricks.l1.texture, 16);
+        let i = (5 * B1.0) as usize * 16;
+        bytemuck::pod_read_unaligned::<[u32; 4]>(&bytes[i..i + 16])
+    };
     // Under the box, either side of the seam, low and high.
     after.solid(39, 10, 2, 2);
     after.solid(0, 10, 2, 2);
@@ -857,11 +873,13 @@ fn update_tiles_across_the_seam_rebuilds_exactly_the_touched_bricks() {
     for lap in [0u32, W] {
         rig.load(&before);
         let mut core = rig.core();
+        assert_eq!(masks(&core, &rig.gpu), [6, 1 << 1, 0, 0]);
         let (l1, l2) = core.bricks();
         assert_eq!(read_bricks(&rig.gpu, l1, B1), l1_before, "the first build is not the 4^3 bricks of the world");
         assert_eq!(read_bricks(&rig.gpu, l2, B2), level2(&l1_before), "the first build's 16^3 bricks");
         rig.load(&after);
         core.update_tiles(&rig.gpu, &[TileBox { x: lap + 38..lap + 42, z: 0..4 }]).unwrap();
+        assert_eq!(masks(&core, &rig.gpu), [6, 1 << 31, 1 << 31 | 1 << 17 | 1 << 10, 1 << 31 | 1 << 10]);
         let (l1, l2) = core.bricks();
         let (got1, got2) = (read_bricks(&rig.gpu, l1, B1), read_bricks(&rig.gpu, l2, B2));
         let wrong: Vec<_> = (0..got1.len())

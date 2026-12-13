@@ -285,7 +285,8 @@ impl Deriver {
         };
         let r32 = wgpu::TextureFormat::R32Uint;
         // `rcore_bricks.wgsl`'s groups 0 and 1, as the render core binds them.
-        let build1 = layout("feed bricks 1", &[entry(0, sampled_3d()), entry(1, storage_3d(r32))]);
+        let rgba = super::super::render_core::BRICK1_FORMAT;
+        let build1 = layout("feed bricks 1", &[entry(0, sampled_3d()), entry(1, storage_3d(rgba))]);
         let build2 = layout("feed bricks 2", &[entry(0, sampled_3d()), entry(1, storage_3d(r32))]);
         let list_layout = layout(
             "feed bricks list",
@@ -353,7 +354,7 @@ fn view(t: &wgpu::Texture) -> wgpu::TextureView {
 }
 
 impl WorldFeed {
-    /// **The brick hierarchy from the list** (§4.4): the 4³ (`l1`) and 16³ (`l2`) blocks of
+    /// **The brick hierarchy from the list** (§4.4): the 4³ (`l1`, RGBA32Uint) and 16³ (`l2`, R32Uint) blocks of
     /// the 8³ bricks the last [`Self::record_compose`] wrote are rebuilt from `volume`, with
     /// `rcore_bricks.wgsl`'s `bits` (the render core's `bricks()` views). Record it after the
     /// compose. `whole` rebuilds every block instead (a resync).
@@ -532,10 +533,13 @@ impl WorldFeed {
         self.read_texture(gpu, roof, 1)
     }
 
-    /// An `R32Uint` hierarchy level read back, x fastest then y then z (tests and tools; it
-    /// waits on the GPU).
+    /// A hierarchy level's class flags (red), x fastest then y then z. Waits on the GPU.
     #[doc(hidden)]
     pub fn read_bricks(&self, gpu: &Gpu, level: &wgpu::Texture) -> Result<Vec<u32>> {
+        if level.format() == super::super::render_core::BRICK1_FORMAT {
+            return Ok(self.read_texture(gpu, level, 16)?.chunks_exact(16)
+                .map(|v| u32::from_le_bytes(v[..4].try_into().unwrap())).collect());
+        }
         Ok(bytemuck::pod_collect_to_vec(&self.read_texture(gpu, level, 4)?))
     }
 }

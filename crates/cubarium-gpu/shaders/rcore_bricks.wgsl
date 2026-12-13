@@ -4,6 +4,9 @@
 //   2 a cell the core draws when stamped plants and animals are on (block parts, sprouts)
 //   4 a cell that may stop a sun ray (trunk, crown, heart, animal, log)
 //   8 free water in an open cell (RC-WATER)
+// These flags are in red. Level 1's green and blue are the low and high halves
+// of a 64-bit sun mask, one bit per cell in x, y, z order (x fastest). Alpha
+// folds the two halves together for cells needing more than a plant size test.
 // A region (`region`, in bricks of the pass's level) is rebuilt: the whole world, or the
 // bricks under a list of dirty tiles. Cells past the world's edge are empty.
 //
@@ -19,20 +22,32 @@ struct Region {
 }
 
 @group(0) @binding(0) var cells: texture_3d<u32>;
-@group(0) @binding(1) var l1Out: texture_storage_3d<r32uint, write>;
+@group(0) @binding(1) var l1Out: texture_storage_3d<rgba32uint, write>;
 @group(2) @binding(0) var<uniform> region: Region;
 
 @group(1) @binding(0) var l1In: texture_3d<u32>;
 @group(1) @binding(1) var l2Out: texture_storage_3d<r32uint, write>;
 
-fn bits(v: vec4<u32>) -> u32 {
+fn bits(v: vec4<u32>, c: vec3<u32>, k: u32) -> vec4<u32> {
     var b = 0u;
     if ((v.r & 3u) != 0u) { b |= 1u; }
     let part = (v.r >> 2u) & 7u;
     if (part >= 1u && part <= 6u) { b |= 2u; }
     if (part == 1u || part == 2u || part == 3u || part == 5u || part == 6u) { b |= 4u; }
     if ((v.r & 3u) == 0u && v.g != 0u) { b |= 8u; }
-    return b;
+    var mask = vec3(0u);
+    if ((b & 4u) != 0u) {
+        let crown = part == 2u || part == 3u;
+        if (!crown || !crownLetsAt(v, vec3<i32>(c))) {
+            let bit = 1u << (k & 31u);
+            mask.x = select(0u, bit, k < 32u);
+            mask.y = select(0u, bit, k >= 32u);
+            // Crowns may be cords. Logs and animal marks have their own
+            // rules. Trunks and hearts only need the current plant size.
+            mask.z = select(0u, bit, part == 2u || part >= 5u);
+        }
+    }
+    return vec4(b, mask);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -40,18 +55,18 @@ fn level1(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid >= region.count.xyz)) { return; }
     let b = region.origin.xyz + gid;
     let lo = b * 4u;
-    var acc = 0u;
+    var acc = vec4(0u);
     for (var z = 0u; z < 4u; z++) {
         for (var y = 0u; y < 4u; y++) {
             for (var x = 0u; x < 4u; x++) {
                 let c = lo + vec3(x, y, z);
                 if (all(c < region.world.xyz)) {
-                    acc |= bits(textureLoad(cells, c, 0));
+                    acc |= bits(textureLoad(cells, c, 0), c, x + 4u*y + 16u*z);
                 }
             }
         }
     }
-    textureStore(l1Out, b, vec4(acc, 0u, 0u, 0u));
+    textureStore(l1Out, b, acc);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -92,6 +107,8 @@ struct ListParams {
 const LIST_NONE: u32 = 0xFFFFFFFFu;
 
 var<workgroup> listAcc: array<atomic<u32>, 8>;
+var<workgroup> listSun: array<atomic<u32>, 16>;
+var<workgroup> listDetail: array<atomic<u32>, 8>;
 
 // This workgroup's 8³ brick (a grid that takes a second dimension past 65,535 groups).
 fn list_brick(wg: vec3<u32>, groups: vec3<u32>) -> u32 {
@@ -125,18 +142,24 @@ fn level1_list(
     let n1 = textureDimensions(l1Out);
     let o1 = list_origin1(b, n1) + vec3(block & 1u, (block >> 1u) & 1u, block >> 2u);
     let world = textureDimensions(cells);
-    var acc = 0u;
+    var acc = vec4(0u);
     for (var j = 0u; j < 8u; j++) {
         let k = part * 8u + j;
         let c = o1 * 4u + vec3(k & 3u, (k >> 2u) & 3u, k >> 4u);
         if (all(c < world)) {
-            acc |= bits(textureLoad(cells, c, 0));
+            acc |= bits(textureLoad(cells, c, 0), c, k);
         }
     }
-    if (acc != 0u) { atomicOr(&listAcc[block], acc); }
+    if (acc.r != 0u) { atomicOr(&listAcc[block], acc.r); }
+    // All eight cells of this invocation fall in the same 32-bit half.
+    let sun = acc.g | acc.b;
+    if (sun != 0u) { atomicOr(&listSun[2u * block + (part >> 2u)], sun); }
+    if (acc.a != 0u) { atomicOr(&listDetail[block], acc.a); }
     workgroupBarrier();
     if (part == 0u && all(o1 < n1)) {
-        textureStore(l1Out, o1, vec4(atomicLoad(&listAcc[block]), 0u, 0u, 0u));
+        textureStore(l1Out, o1, vec4(atomicLoad(&listAcc[block]),
+            atomicLoad(&listSun[2u * block]), atomicLoad(&listSun[2u * block + 1u]),
+            atomicLoad(&listDetail[block])));
     }
 }
 

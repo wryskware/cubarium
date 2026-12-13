@@ -7,6 +7,7 @@
 // Whoever imports this sets S, RISE, BASE, W, H and D from the block first thing in
 // `main` (`setWorld`).
 
+// #import cell_hash.wgsl
 // #import drape_cord.wgsl
 
 struct VoxelScene {
@@ -391,15 +392,6 @@ fn texOn(slot: i32) -> bool { return slot >= 0 && (u.tex.x & (1 << u32(slot))) !
 
 // Which of a face's four variants a voxel shows: a hash of its position, so a wall is not
 // one tile repeating, and the same voxel shows the same variant every frame.
-fn cellHash(x: i32, y: i32, z: i32, salt: i32) -> u32 {
-    var h = (u32(x) * 0x9E3779B1u) ^ (u32(y) * 0x85EBCA77u) ^ (u32(z) * 0xC2B2AE3Du)
-        ^ (u32(salt) * 0x27D4EB2Fu);
-    h ^= h >> 15u;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12u;
-    return h;
-}
-
 fn texVariant(x: i32, y: i32, z: i32, salt: i32) -> i32 {
     return i32(cellHash(x, y, z, salt) & 3u);
 }
@@ -890,11 +882,6 @@ fn canopyAt(x: i32, z: i32, yv: i32) -> f32 {
 // and reads the column plane like the terrain.
 fn plantCanopy(v: vec4<u32>) -> f32 { return f32(v.b & 15u) / 15.0; }
 
-// A crown cell's chance of letting a shadow ray through, from the packer: the model's
-// transmission down its column spread evenly over the column's crown cells (v.b's high
-// nibble), so a ray straight down through all of them keeps what the model lets through.
-fn crownPass(v: vec4<u32>) -> f32 { return f32(v.b >> 4u) / 15.0; }
-
 // REAL-LIGHT (Wrysk, 2026-12-07; `cubarium_gpu::weather::real_light`): whether the lit tier
 // draws real light (`[light] model = "real"`): a uniform switch, the same for every pixel.
 fn realOn() -> bool { return u.realSun.w > 0.0; }
@@ -1017,8 +1004,7 @@ const SUN_MARCH = 128;
 
 // Does a ray get through crown cell `c`? The same answer for every ray through the cell.
 fn crownLets(v: vec4<u32>, c: vec3<i32>) -> bool {
-    let h = cellHash(wrapX(c.x), c.y, wrapZ(c.z), 32);
-    return f32(h & 0xFFFFu) / 65536.0 < crownPass(v);
+    return crownLetsAt(v, vec3(wrapX(c.x), c.y, wrapZ(c.z)));
 }
 
 // Whether a figure stands between world point `p` and the sun: on the sun ray through `p`

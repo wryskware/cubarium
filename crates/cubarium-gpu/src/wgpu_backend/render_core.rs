@@ -1180,7 +1180,11 @@ pub fn source() -> Result<String> {
     ))
 }
 pub(crate) const POST: &str = include_str!("../../shaders/rcore_post.wgsl");
-pub(crate) const BRICKS: &str = include_str!("../../shaders/rcore_bricks.wgsl");
+pub(crate) const BRICKS: &str = concat!(
+    include_str!("../../shaders/cell_hash.wgsl"),
+    include_str!("../../shaders/rcore_bricks.wgsl"),
+);
+pub(crate) const BRICK1_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 pub(crate) fn strip_imports(s: &str) -> String {
     s.lines()
@@ -1718,7 +1722,7 @@ impl Shared {
         let tone_layout = layout(gpu, "core resolve tone", &[entry(0, uniform(false), wgpu::ShaderStages::FRAGMENT)]);
         let build1_layout = layout(gpu, "core bricks 1", &[
             entry(0, uint3d(), CS),
-            entry(1, storage(F::R32Uint, V::D3), CS),
+            entry(1, storage(BRICK1_FORMAT, V::D3), CS),
         ]);
         let build2_layout = layout(gpu, "core bricks 2", &[
             entry(0, uint3d(), CS),
@@ -1995,7 +1999,7 @@ impl RenderCore {
         let dims2 = (ceil_div(dims1.0, 4), ceil_div(dims1.1, 4), ceil_div(dims1.2, 4));
         // COPY_SRC: the RTX trial reads the bricks back for its acceleration structures.
         let brick_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-        let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
+        let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, BRICK1_FORMAT, brick_usage);
         let l2 = image(gpu, "core bricks 16", dims2, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let build1 = group(gpu, "core bricks 1", &build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
@@ -3616,9 +3620,9 @@ impl RenderCore {
         t.ray = Some(RayTargets { list, refine_group, flag_group });
     }
 
-    /// The brick hierarchy (r32uint: 4^3 and 16^3 cells a texel; bit 1 terrain, 2 a stamped
-    /// plant or animal cell, 4 a cell that may stop a sun ray), for passes that march the
-    /// volume too (figure shadows, fog).
+    /// Hierarchy for volume walks (figure shadows, fog). The 4³ (rgba32uint) and
+    /// 16³ (r32uint) levels both carry terrain (1), drawn parts (2), sun blockers (4)
+    /// and water (8) in red. Level 1 also carries per-cell sun masks.
     pub fn bricks(&self) -> (&wgpu::TextureView, &wgpu::TextureView) {
         (&self.bricks.l1.view, &self.bricks.l2.view)
     }
