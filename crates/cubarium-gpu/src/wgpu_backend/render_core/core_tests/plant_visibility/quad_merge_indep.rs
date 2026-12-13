@@ -327,7 +327,7 @@ fn faces_alone(m: &Model) -> Model {
 }
 
 fn empty(k: usize) -> Model {
-    Model { name: format!("quad-merge-indep slot {k}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
+    Model { name: format!("quad-merge-indep slot {k}"), finest: 1.0, rigged: false, levels: Default::default(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
 }
 
 /// `m`^3 lone cubes two voxels apart: nothing merges; about 12 MB of faces at 64.

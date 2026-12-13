@@ -12,7 +12,7 @@ use crate::wgpu_backend::render_core::FineScene;
 
 /// What a plant slot holds when no stand draws it (the host's empty model).
 fn empty(k: usize) -> Model {
-    Model { name: format!("plant slot {k}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
+    Model { name: format!("plant slot {k}"), finest: 1.0, rigged: false, levels: Default::default(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
 }
 
 /// `m`^3 lone cubes two voxels apart (six faces each), one level, colour `c`.

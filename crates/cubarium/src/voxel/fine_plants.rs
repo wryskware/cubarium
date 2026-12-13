@@ -768,7 +768,7 @@ fn build(species: Species, straw: u32, thins: bool, sides: &[Option<&Cells>], wo
     }
     let name = format!("{}{}", species.name(), if states == 1 { "" } else { " change" });
     Ok(Built {
-        model: Model { name, finest: fine * unit, rigged: false, levels: out, palette, centre, radius, top: model_top },
+        model: Model { name, finest: fine * unit, rigged: false, levels: out.into(), palette, centre, radius, top: model_top },
         tuples: tuples.len(),
         states,
         looks,
@@ -1931,7 +1931,7 @@ impl FinePlants {
 
 /// FINE-PLANTS-3: what an idle plant slot holds (nothing: its room given back).
 pub fn empty_model(slot: usize) -> Model {
-    Model { name: format!("plant slot {slot}"), finest: 1.0, rigged: false, levels: Vec::new(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
+    Model { name: format!("plant slot {slot}"), finest: 1.0, rigged: false, levels: Default::default(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0 }
 }
 
 #[cfg(test)]

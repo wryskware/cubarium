@@ -23,7 +23,7 @@ fn model(levels: Vec<Level>) -> Model {
         name: "hand".into(),
         finest: 0.0625,
         rigged: true,
-        levels,
+        levels: levels.into(),
         palette: vec![Colour { base: [0.9; 3], emit: None }, Colour { base: srgb_linear(GLASS), emit: None }],
         centre: [0.0; 3],
         radius: 1.0,
