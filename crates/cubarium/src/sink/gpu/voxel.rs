@@ -1059,7 +1059,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
         // Keep the GPU calls and the feed's own budget clock on this thread.
-        // The helper may fill the immutable list cache, never advance a handover.
+        // Helpers can filter and match rows, never advance a handover.
         let mut scan = None;
         let f = if let Some((view, size)) = picture
             && self.fine_config.enabled && self.fine_models.is_some()
@@ -1079,9 +1079,20 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     let rows = Arc::clone(rows);
                     scope.spawn(move |_| {
                         let list = fp.filter_feed(&rows, species);
-                        let proximity = plant_near::plant_proximity(view, size, target, per, world);
-                        let dist2 = plant_distance(view, world);
-                        *result = Some(PlantScan::new(list, &proximity, &dist2, pool));
+                        let rank = |list| {
+                            let proximity = plant_near::plant_proximity(view, size, target, per, world);
+                            PlantScan::new(list, &proximity, &plant_distance(view, world), pool)
+                        };
+                        *result = Some(if fp.needs_match(&list) {
+                            // Already on the pose pool. Let its other helpers
+                            // rank while this one walks the two publications.
+                            let publication = list.clone();
+                            let (matched, mut scan) = rayon::join(move || fp.match_rows(&publication), || rank(list));
+                            scan.matched = Some(Box::new(matched));
+                            scan
+                        } else {
+                            rank(list)
+                        });
                     });
                 })
             })?
@@ -1591,7 +1602,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     fn prepare_fine_with_scan(
-        &mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView, scan: Option<PlantScan>,
+        &mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView, mut scan: Option<PlantScan>,
     ) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
@@ -1880,7 +1891,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             laps.plant_slots = list.len();
             tick(&mut laps.plant_filter_ms);
             fp.set_timing(self.fine_plant_timing);
-            fp.observe(&list, now);
+            fp.observe_matched(&list, now, scan.as_mut().and_then(|s| s.matched.take()));
             tick(&mut laps.plant_step_ms);
             laps.plant_observe_ms = laps.plant_step_ms;
             // Only the newly observed list knows which rows already draw fine.
@@ -3077,7 +3088,8 @@ pub struct FineLaps {
     pub plant_budget_ms: f64,
     pub plant_admitted: usize,
     pub plant_step_ms: f64,
-    /// Part of plant_step_ms spent matching a new publication to the previous picture.
+    /// Part of plant_step_ms spent applying a publication, including any
+    /// matching not already done during the feed.
     pub plant_observe_ms: f64,
     pub plant_puts_ms: f64,
     pub plant_puts: usize,
@@ -3143,12 +3155,13 @@ struct PlantRank {
     row: usize,
 }
 
-/// Camera-dependent work for one picture, independent of plant history.
+/// Camera candidates and any tentative row matches for one picture.
 /// Retain the exact list so a filter cache miss or replacement can't
-/// reinterpret a row index. The candidate vector becomes the ranked list.
+/// reinterpret a row index. Dropping a withheld picture drops both.
 struct PlantScan {
     list: Arc<Vec<PlantSlot>>,
     ranked: Vec<PlantRank>,
+    matched: Option<Box<crate::voxel::fine_plants::PlantMatches>>,
 }
 
 impl PlantScan {
@@ -3168,7 +3181,7 @@ impl PlantScan {
             };
             Some(PlantRank { row, stand: s.stand, distance: dist2(s), held_only })
         });
-        Self { list, ranked }
+        Self { list, ranked, matched: None }
     }
 
     fn finish(mut self, list: &Arc<Vec<PlantSlot>>, held: &impl Fn(usize) -> bool, budget: u32) -> Option<(Vec<bool>, usize)> {
