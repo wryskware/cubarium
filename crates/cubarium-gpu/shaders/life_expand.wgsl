@@ -113,6 +113,8 @@ struct Instance {
 @group(0) @binding(12) var<uniform> ep: EmitParams;
 // The changing slots `emit_plants` walks.
 @group(0) @binding(13) var<storage, read> emitJobs: array<u32>;
+// One 64-claimant chunk per edge job (brick, offset within its page).
+@group(0) @binding(25) var<storage, read> emitEdgeJobs: array<vec2<u32>>;
 // Fade captures: (slot, the old captured rows' start plus one or 0, the new start, the
 // index of the new record in the upserts used by scatter).
 @group(0) @binding(14) var<storage, read> captureJobs: array<vec4<u32>>;
@@ -149,7 +151,7 @@ struct EmitParams {
     cap: u32,
     jobs: u32,
     extras: u32,
-    _pad0: u32,
+    edges: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -1483,8 +1485,8 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
 @compute @workgroup_size(64)
 fn emit_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let j = wg.y * ROW + wg.x;
-    if (j >= arrayLength(&jobs)) { return; }
-    let job = jobs[j];
+    if (j >= ep.edges) { return; }
+    let job = emitEdgeJobs[j];
     let entry = atomicLoad(&bins[2u * job.x]) + job.y + li;
     if (entry >= atomicLoad(&bins[2u * job.x + 1u])) { return; }
     let i = binCells[entry].z;

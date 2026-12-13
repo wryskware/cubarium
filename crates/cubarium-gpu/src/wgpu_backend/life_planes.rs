@@ -126,7 +126,8 @@ struct EmitParams {
     cap: u32,
     jobs: u32,
     extras: u32,
-    _pad: [u32; 3],
+    edges: u32,
+    _pad: [u32; 2],
 }
 
 /// **The glow's light** (`Glow::build`'s `gain` and `reach`, `[light] glow` and
@@ -1341,7 +1342,7 @@ impl LifeFeed {
         // APP-STALL-2: the jobs, their cells and the edge pages are kept as stands change
         // (`plant_emit_index.rs`), not gathered from every changing stand each frame.
         let _p = super::plant_meter::part("emit_lists");
-        let lists = self.emit_lists(gpu)?;
+        let lists = self.emit_lists();
         drop(_p);
         let _p = super::plant_meter::part("emit_record");
         let changing = lists.cells;
@@ -1366,14 +1367,16 @@ impl LifeFeed {
             cap,
             jobs: lists.jobs as u32,
             extras: pl.extras.len() as u32,
-            _pad: [0; 3],
+            edges: lists.edges as u32,
+            _pad: [0; 2],
         };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&params), &pl.emit_params);
         let extras = self.job_buffers.stage(gpu, &mut staging, "emit extras", bytemuck::cast_slice(&pl.extras));
+        let (jobs, edge_pages) = self.emit.upload(gpu, &mut staging)?;
         staging.record(gpu, encoder)?;
-        let job_buf = lists.job_buf.as_ref().unwrap_or(&extras);
-        let edge_jobs = lists.edge_buf.as_ref().unwrap_or(&extras);
+        let job_buf = jobs.as_ref().unwrap_or(&extras);
+        let edge_jobs = edge_pages.as_ref().unwrap_or(&extras);
         encoder.clear_buffer(&pl.table, 0, Some(bytes));
         encoder.clear_buffer(&pl.side, 0, Some(bytes));
         let p = &pl.pipes;
@@ -1398,7 +1401,7 @@ impl LifeFeed {
             "emit edges",
             &[
                 (0, &self.params),
-                (24, edge_jobs),
+                (25, edge_jobs),
                 (5, &self.cells),
                 (7, &self.bins),
                 (8, &self.bin_cells),

@@ -155,6 +155,7 @@ fn feed(gpu: &Gpu, lib: &ShapeLib, timing: LifeTiming, budget: usize) -> LifeFee
 struct Seen {
     rebuilt: bool,
     canopy: wgpu::Buffer,
+    emit_cap: u32,
 }
 
 /// One frame of the plant work as `FeedWorld::frame` orders it (`expire`: the host's expiry
@@ -170,11 +171,11 @@ fn frame_at(gpu: &Gpu, f: &mut LifeFeed, clock: f32, expire: bool, lane: Option<
     }
     let canopy = f.record_canopy(gpu, &mut e, clock, None).unwrap();
     f.record_plant_bytes(gpu, &mut e).unwrap();
-    f.record_emit_table(gpu, &mut e, clock).unwrap();
+    let emit = f.record_emit_table(gpu, &mut e, clock).unwrap();
     gpu.queue.submit([e.finish()]);
     let errors = gpu.take_errors();
     assert!(errors.is_empty(), "GPU validation errors: {errors:?}");
-    Seen { rebuilt: canopy.rebuilt, canopy: canopy.buffer }
+    Seen { rebuilt: canopy.rebuilt, canopy: canopy.buffer, emit_cap: emit.cap }
 }
 
 fn frame(gpu: &Gpu, f: &mut LifeFeed, clock: f32) -> Seen {
@@ -263,20 +264,20 @@ impl Rng {
 const SLOTS: u32 = 16;
 
 /// The emitter lists of `f` as the next table reads them: job slots, edge page bricks, cells.
-fn lists(f: &LifeFeed) -> (Vec<u32>, Vec<[u32; 4]>, u64) {
+fn lists(f: &LifeFeed) -> (Vec<u32>, Vec<[u32; 2]>, u64) {
     let (jobs, edges, cells, _) = f.emit_index_lists();
     (jobs, edges, cells)
 }
 
 /// The edge list's bricks, each listed once with every 64-claimant chunk of its page in `f`
 /// (the chunks are `f`'s storage: a page's capacity follows its history).
-fn edge_bricks(f: &LifeFeed, edges: &[[u32; 4]], ctx: &str) -> Vec<u32> {
+fn edge_bricks(f: &LifeFeed, edges: &[[u32; 2]], ctx: &str) -> Vec<u32> {
     let mut bricks: Vec<u32> = edges.iter().map(|e| e[0]).collect();
     bricks.dedup();
     let mut want = Vec::new();
     for &b in &bricks {
         let cap = f.ranges.pages.get(&b).map_or(0, |p| p.range.capacity);
-        want.extend((0..cap).step_by(64).map(|k| [b, k, 0, 0]));
+        want.extend((0..cap).step_by(64).map(|k| [b, k]));
     }
     assert!(edges == want.as_slice(), "{ctx}: the edge list is not each brick once with its page's chunks: {edges:?}");
     bricks
@@ -575,6 +576,56 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
         assert!(reached.0.get(case).copied().unwrap_or(0) > 0, "fixture: the script never reached {case:?}: {:?}", reached.0);
     }
     assert!(compared * 2 >= frames, "fixture: too few frames compared ({compared} of {frames})");
+}
+
+/// Each growing crown has one settled neighbour on its left. Only two entries per
+/// pair belong in the GPU table, even after the lists grow, freeze and shrink.
+#[test]
+fn crown_sizes_and_edges_survive_a_pause_and_a_shorter_emitter_list() {
+    use crate::voxel::{EmitCell, emit_word};
+    let Some(gpu) = gpu() else { return };
+    let mut sh = Shapes::new();
+    let cap = push(&mut sh.libs[0], vec![ShapeCell { offset: [0; 3], tag: 0x10, material: 2, rank: 0 }]);
+    let timing = LifeTiming { fade_s: 2.0, grow_s: 1.0, jitter: 0.0, colour_fade_s: 2.0 };
+    let mut f = feed(&gpu, &sh.libs[0], timing, 32);
+    let pair = |slot, x: u32| [
+        plant(&sh, slot, cap, (x - 1, 2, 4), false),
+        arriving(&sh, plant(&sh, slot + 1, cap, (x, 2, 4), false), 1.0),
+    ];
+    let check = |f: &mut LifeFeed, clock, growing: &[u32], size: f32, stage| {
+        let seen = frame(&gpu, f, clock);
+        assert_ne!(seen.emit_cap, 0, "{stage}: missing emitter table");
+        let mut got = f.read_emit_table(&gpu, seen.emit_cap).unwrap();
+        got.retain(|e| e[0] != 0);
+        got.sort_unstable();
+        let mut want = Vec::new();
+        for &x in growing {
+            let cell = (4 * W.1 + 2) * W.0 + x;
+            let mut neighbour = EmitCell::none(cell - 1);
+            neighbour.edge[1] = Some(1.0 - size);
+            let mut opening = EmitCell::none(cell);
+            opening.plant = Some(size);
+            for e in [neighbour, opening] {
+                want.push([e.cell + 1, 0, 0, emit_word(&e)]);
+            }
+        }
+        assert_eq!(got, want, "{stage}");
+    };
+
+    // Rank zero starts at 1 s. Halfway through the second the crown is half-grown.
+    f.upsert(&pair(0, 5));
+    check(&mut f, 1.5, &[5], 0.5, "first pair");
+    check(&mut f, 1.5, &[5], 0.5, "short idle");
+    f.upsert(&pair(2, 27));
+    f.upsert(&pair(4, 49));
+    check(&mut f, 1.5, &[5, 27, 49], 0.5, "three separate bricks");
+    for _ in 0..3 {
+        frame(&gpu, &mut f, 1.5);
+    }
+    check(&mut f, 1.5, &[5, 27, 49], 0.5, "paused");
+    // The last job must move to the front. At 3/4 of a second the eased size is 27/32.
+    f.remove(&[1, 3]);
+    check(&mut f, 1.75, &[49], 27.0 / 32.0, "resumed with only the last pair growing");
 }
 
 /// **A library that brings the shapes of more waiting stands than a batch holds draws every
