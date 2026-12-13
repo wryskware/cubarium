@@ -4,7 +4,7 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
 ## Planned
 - Reach 60 pictures/s at 1440p on the 3070 (Wrysk 2026-12-07). Keep assets on the GPU and update what changes.
   In a mature forest, Smooth with mapped shadows takes ~30 ms on the 3070 GPU alone, half on plants and figures.
-  The 5090 app delivers 53–56 pictures/s with 4× AA and tracing. See design/renderer-look.md "Frame rate and target cards".
+  The 5090 app delivers 53–56 pictures/s with 4× AA and tracing. [Measurements and next steps](../handoffs/renderer-performance-2026-12-13.md).
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
   reached; hunter waypoint rebuild (8-13 ms) and wrap_join corner roll unfixed. Detail:
   design/7_Research/sim-3x-structural-2026-12-02.md; design/handoffs/colony-sim-perf-findings-2026-12-08.md.
