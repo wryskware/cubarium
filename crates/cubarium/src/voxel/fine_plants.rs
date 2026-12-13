@@ -31,7 +31,7 @@
 //!
 //! The coarse cells stay in the volume (shadows, the sim); only their drawing is left out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 
@@ -858,8 +858,6 @@ struct Track {
     /// and is let go once the hand-over is done.
     stuck: Option<Option<Drawn>>,
     place: crate::sink::gpu::voxel::PlantSlot,
-    /// Its last observed row, even if handing back.
-    row: usize,
     /// FINE-PLANTS-2: its hand-over from or to its coarse cells.
     hand: Hand,
 }
@@ -892,7 +890,7 @@ impl Track {
     fn new(links: &[Link], place: crate::sink::gpu::voxel::PlantSlot, hand: Hand) -> Track {
         let mut all = [NO_LINK; STATES];
         all[..links.len()].copy_from_slice(links);
-        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, row: 0, hand }
+        Track { links: all, n: links.len(), pending: None, asked: None, stuck: None, place, hand }
     }
 
     fn chain(&self) -> &[Link] {
@@ -1011,7 +1009,7 @@ enum Sighting {
     Coarse,
     Born(f64),
     Tracked { fine: bool },
-    /// A single state, no work pending, still at the same row. Its hand-over
+    /// A single state, no work pending, still in the same place. Its hand-over
     /// can keep playing from this time without touching the track.
     Settled(f64),
 }
@@ -1066,6 +1064,9 @@ pub struct FinePlants {
     /// device by putting nothing there).
     emptied: Vec<usize>,
     stands: FxHashMap<u64, Track>,
+    /// Tracks missing from the observed list. Give them what's left of the
+    /// upload budget after the living stands, in stable stand ID order.
+    departed: BTreeSet<u64>,
     draws: BTreeMap<(u64, u64), Prepared>,
     filtered: Option<FilteredFeed>,
     list: Arc<Vec<PlantSlot>>,
@@ -1118,6 +1119,7 @@ impl FinePlants {
             refused: FxHashMap::default(),
             emptied: Vec::new(),
             stands: FxHashMap::default(),
+            departed: BTreeSet::new(),
             draws: BTreeMap::new(),
             filtered: None,
             list: Arc::default(),
@@ -1218,8 +1220,18 @@ impl FinePlants {
         if Arc::ptr_eq(list, &self.list) {
             return;
         }
-        if self.list.is_empty() || list.is_empty() {
-            self.known = list.iter().map(|s| self.first_sighting(s, now)).collect();
+        let mut first_sighting = |s: &PlantSlot| {
+            if self.first || s.fine.is_none() {
+                Sighting::Coarse
+            } else if self.departed.remove(&s.stand) {
+                // Back before its disappearance finished playing.
+                Sighting::Tracked { fine: self.stands[&s.stand].hand.to >= 1.0 }
+            } else {
+                Sighting::Born(now)
+            }
+        };
+        if self.list.is_empty() {
+            self.known = list.iter().map(first_sighting).collect();
         } else {
             let mut next = Vec::with_capacity(list.len());
             let mut moved = FxHashMap::default();
@@ -1233,10 +1245,10 @@ impl FinePlants {
                 while let Some((prev, seen)) = old.next_if(|(p, _)| p.stand != s.stand && p.root < s.root) {
                     moved.insert(prev.stand, seen.recheck());
                 }
-                if let Some((_, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
-                    // A moved plant needs a new row even when its draw is
-                    // identical. A reused row can also have a new tips slot.
-                    next.push(if matches!(seen, Sighting::Settled(_)) && self.list.get(row) != Some(s) {
+                if let Some((prev, seen)) = old.next_if(|(p, _)| p.stand == s.stand) {
+                    // A deletion can shift the entire tail without changing
+                    // a draw. Compare the actual stand, including its tip slot.
+                    next.push(if matches!(seen, Sighting::Settled(_)) && prev != s {
                         seen.recheck()
                     } else {
                         *seen
@@ -1247,26 +1259,22 @@ impl FinePlants {
                 }
             }
             if !unmatched.is_empty() {
-                moved.extend(old.map(|(s, &seen)| (s.stand, seen.recheck())));
+                moved.extend(old.by_ref().map(|(s, &seen)| (s.stand, seen.recheck())));
                 for row in unmatched {
                     let s = &list[row];
-                    next[row] = moved.get(&s.stand).copied().unwrap_or_else(|| self.first_sighting(s, now));
+                    next[row] = moved.remove(&s.stand).unwrap_or_else(|| first_sighting(s));
+                }
+            }
+            // Only unmatched tracks disappear. Include any trailing rows,
+            // even when there were no new rows to reconcile (or none at all).
+            for (id, seen) in moved.into_iter().chain(old.map(|(s, &seen)| (s.stand, seen))) {
+                if matches!(seen, Sighting::Tracked { .. } | Sighting::Settled(_)) {
+                    self.departed.insert(id);
                 }
             }
             self.known = next;
         }
         self.list = Arc::clone(list);
-    }
-
-    fn first_sighting(&self, s: &PlantSlot, now: f64) -> Sighting {
-        if self.first || s.fine.is_none() {
-            Sighting::Coarse
-        } else if let Some(t) = self.stands.get(&s.stand) {
-            // Back before its disappearance finished playing.
-            Sighting::Tracked { fine: t.hand.to >= 1.0 }
-        } else {
-            Sighting::Born(now)
-        }
     }
 
     /// The presenter's helpers read hysteresis in the same order as the list.
@@ -1495,7 +1503,6 @@ impl FinePlants {
             ..Stats::default()
         };
         let mut pending = Vec::new();
-        let mut present = 0;
         self.put_left = self.put_budget;
         self.put_count = 0;
         self.next_free = 0;
@@ -1513,7 +1520,6 @@ impl FinePlants {
         for (row, &is_near) in nears.iter().enumerate() {
             let seen = self.known[row];
             if let Sighting::Settled(start) = seen && is_near {
-                present += 1;
                 self.stats.arriving += usize::from(now - start < f64::from(hand_s));
                 continue;
             }
@@ -1525,7 +1531,6 @@ impl FinePlants {
             if let Some(t) = stands.get_mut(&s.stand) {
                 let hand = t.hand;
                 let moved = t.place != *s;
-                t.row = row;
                 t.place = *s;
                 if !is_near {
                     t.hand = t.hand.toward(0.0, now, hand_s);
@@ -1545,22 +1550,19 @@ impl FinePlants {
                     if moved || changed || hand != t.hand {
                         self.prepare(t);
                     }
-                    present += 1;
                     self.known[row] = self.count_track(t, now, &mut pending);
                 }
             } else if is_near {
                 let hand = if self.put_any { Hand::WHOLE } else { Hand { from: 0.0, to: 1.0, t0: now } };
                 let target = Some(Drawn::of(&d));
-                let mut t = match seen {
+                let t = match seen {
                     Sighting::Born(t0) if now - t0 < landed => Track::new(&[NO_LINK, Link { drawn: target, t0 }], *s, hand),
                     _ => Track::new(&[Link { drawn: target, t0: f64::NEG_INFINITY }], *s, hand),
                 };
                 let key = t.key().expect("a new stand has its target");
                 if self.want(key).is_some() {
                     self.transfer(None, Some(key));
-                    t.row = row;
                     self.prepare(&t);
-                    present += 1;
                     self.known[row] = self.count_track(&t, now, &mut pending);
                     stands.insert(s.stand, t);
                 } else {
@@ -1574,15 +1576,14 @@ impl FinePlants {
         self.first &= list.is_empty();
         // A stand gone shrinks out. If that model failed or lacked a slot it
         // hands back instead, so it still leaves within the fade.
-        if present != stands.len() {
-            stands.retain(|&id, t| {
-                if list.get(t.row).is_some_and(|s| s.stand == id && s.fine.is_some()) {
-                    return true;
-                }
+        if !self.departed.is_empty() {
+            let mut departed = std::mem::take(&mut self.departed);
+            departed.retain(|&id| {
+                let t = stands.get_mut(&id).expect("a disappearing plant has a track");
                 // The feed can give the old tip and pick slot to a new stand
                 // immediately. Finish the fade without reading that slot. A
                 // reappearance (even at the old address) must bind it again.
-                let departed = t.place.fine.take().is_some();
+                let unbound = t.place.fine.take().is_some();
                 let hand = t.hand;
                 let changed = self.advance(t, None, now);
                 if t.stuck.is_some() {
@@ -1591,14 +1592,16 @@ impl FinePlants {
                 if t.spent(now, landed) || t.handed_back(now, hand_s) {
                     self.transfer(t.key(), None);
                     self.draws.remove(&draw_order(id));
+                    stands.remove(&id);
                     return false;
                 }
-                if departed || changed || hand != t.hand {
+                if unbound || changed || hand != t.hand {
                     self.prepare(t);
                 }
                 self.count_track(t, now, &mut pending);
                 true
             });
+            self.departed = departed;
         }
         self.stands = stands;
         debug_assert_eq!(self.stands.len(), self.draws.len());
@@ -2398,6 +2401,45 @@ mod tests {
         let puts = p.puts(false);
         assert!(!puts.is_empty() && puts.iter().all(|(_, m)| m.levels.is_empty()), "only empties owed: {:?}", puts.iter().map(|x| x.0).collect::<Vec<_>>());
         assert!(p.puts(false).is_empty(), "owed once");
+    }
+
+    #[test]
+    fn deleting_rows_keeps_the_shifted_run_settled_and_finds_both_ends() {
+        let mut p = plants(8);
+        let row = |id| PlantSlot { root: [id as _, 1, 0], ..slot(id, draw(0)) };
+        p.step_selected(&[row(1), row(2), row(3), row(4)], 0., &[true; 4]);
+        let middle = Arc::new(vec![row(2), row(3)]);
+        p.observe(&middle, 1.);
+        assert!(p.known.iter().all(|s| matches!(s, Sighting::Settled(_))));
+        p.step_observed(1., &[true; 2]);
+        assert_eq!((p.stats.drawn, p.stats.changing), (4, 2));
+
+        // One comes back and disappears again before either fade finishes.
+        // The other keeps its original clock through both publications.
+        p.step_selected(&[row(1), row(2), row(3)], 1.25, &[true; 3]);
+        p.observe(&middle, 2.);
+        p.step_observed(2., &[true; 2]);
+        p.step_observed(3., &[true; 2]);
+        assert_eq!(since(&p, 3.), [(1, 1.), (2, 1.0e6), (3, 1.0e6)]);
+        p.step_observed(4., &[true; 2]);
+        assert_eq!((p.stats.drawn, p.stats.changing), (2, 0));
+    }
+
+    #[test]
+    fn two_departures_compete_for_one_free_slot_while_their_neighbours_keep_drawing() {
+        let mut p = plants(3);
+        let live = [slot(3, draw(0)), slot(4, draw(1))];
+        p.step_selected(&[live[0], live[1], slot(2, draw(1)), slot(1, draw(0))], 0., &[true; 4]);
+        assert_eq!(p.puts(false).len(), 2);
+        p.step_selected(&live, 1., &[true; 2]);
+        // Both old models have a living user. Only the first ID can get a
+        // shrink model, so the other must finish its coarse handover.
+        assert_eq!(p.puts(false).len(), 1);
+        assert_eq!((p.stats.slots, p.stats.changing, p.stats.arriving), (3, 1, 1));
+        p.step_observed(1.5, &[true; 2]);
+        assert_eq!(since(&p, 1.5), [(1, 0.5), (3, 1.0e6), (4, 1.0e6)]);
+        p.step_observed(3., &[true; 2]);
+        assert_eq!(handovers(&p, 3.), [(3, 1.), (4, 1.)]);
     }
 
     #[test]
