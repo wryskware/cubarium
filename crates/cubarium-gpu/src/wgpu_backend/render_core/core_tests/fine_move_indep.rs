@@ -689,3 +689,112 @@ fn the_device_holds_a_whole_uploads_entries_after_every_partial_upload() {
     check(&mut core, &list, &view, "the camera back");
     rig.no_errors();
 }
+
+/// A tree keeps its history through a turn and a list reorder. Compare both walks
+/// before rasterisation, including the coarse copies suppressed and the sun entries.
+#[test]
+fn grown_plants_keep_their_copies_and_fades_on_helpers() {
+    use crate::wgpu_backend::render_core::fine::PlantMorph;
+
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty().floor());
+    let mut sky = crate::weather::noon(&rig.r.params());
+    sky.sun = [0.8, 0.6, 0.0];
+    rig.r.force_look_for_test(sky);
+    let mut serial = rig.core();
+    let mut threaded = rig.core();
+    for core in [&mut serial, &mut threaded] {
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: field_models(), ..Default::default() })).unwrap();
+        core.set_fine_shadows(true);
+        core.set_fine_shadow_plants(true);
+    }
+    threaded.set_helpers(pool(3));
+    let lod = LodLook { target_px: 3.0, hysteresis: 0.25, fade_s: 1.0 };
+    let mut compare = |list: &[FineInstance], view: &CoreView, time: f64, what: &str| {
+        let prepare = |core: &mut RenderCore| {
+            core.set_fine_clock(time);
+            core.set_fine_instances(list.to_vec(), lod, None);
+            let f = core.fine.as_mut().unwrap();
+            let frame = f.prepare(&rig.gpu, &rig.r, view, view, PIC, PIC, None, None, None).unwrap();
+            assert!(!f.cpu.reused, "{what}: must walk the scene");
+            frame.hidden_plants
+        };
+        let expected = prepare(&mut serial);
+        let hidden = prepare(&mut threaded);
+        let (a, b) = (serial.fine.as_ref().unwrap(), threaded.fine.as_ref().unwrap());
+        assert_eq!(a.stats, b.stats, "{what}");
+        assert_eq!(a.picks.len(), b.picks.len(), "{what}");
+        for (i, (want, got)) in a.picks.iter().zip(&b.picks).enumerate() {
+            assert_eq!(want, got, "{what}: pick {i}");
+        }
+        assert_eq!(expected, hidden, "{what}: coarse copies");
+        assert!(a.entry_bytes() == b.entry_bytes(), "{what}: camera or sun entries differ");
+        (b.picks.clone(), hidden, b.stats, b.cpu)
+    };
+    let tree = |slot: u32, x, z| FineInstance {
+        key: u64::from(slot), model: 1,
+        place: FinePlace::Grown {
+            root: [x, G, z], quarter: (slot % 4) as u8,
+            // Detached stands can cast into the picture from outside it.
+            plant: (slot < 2 || slot % 5 != 0).then_some(slot),
+            exponent: 1.0, top: 1.0, morph: PlantMorph::standing(0, [0; 4]),
+        },
+    };
+    // More than eight runs before the first meadow patch. Leave a hole for
+    // an ordinary model between trees so draw indices cannot be compacted.
+    let mut list = vec![tree(0, W as f32 - 1.0, 12.0), tree(1, 0.0, 12.0)];
+    list.extend((2..1200).map(|i| tree(i, (i % W) as f32, (i / W) as f32 * 0.75)));
+    list.insert(127, FineInstance { key: 2000, model: 0, place: FinePlace::Free { pos: [1.0, G, 11.0], heading: 0.2 } });
+    let prefix = list.len();
+    list.extend(runs_list(257, false));
+    let view = |x, yaw, across| CoreCamera::framing([x, G, 12.5], yaw, PITCH_MAX, 35.0, across, PIC).view(PIC);
+    let wide = view(W as f32 - 1.5, 0.0, 48.0);
+    let (picks, hidden, _, _) = compare(&list, &wide, 0.0, "wide");
+    assert_eq!(picks.iter().find(|p| p.key == 0).unwrap().level, 1);
+    assert_eq!(hidden.iter().find(|p| p.slot == 0).unwrap().at, Some([W as f32 - 0.5, 12.5]));
+
+    if let FinePlace::Grown { morph, .. } = &mut list[0].place {
+        morph.count = 2;
+        morph.thins = true;
+        morph.states[0].weight = 0.5;
+        morph.states[1] = morph.states[0];
+        morph.states[1].fill = [1 << 23; 4];
+        morph.states[1].since = 0.25;
+    }
+    if let FinePlace::Grown { morph, .. } = &mut list[1].place {
+        morph.handover = 0.5;
+    }
+    list[..prefix].reverse();
+    let close = view(1.5, 0.0, 12.0);
+    let (picks, hidden, stats, cpu) = compare(&list, &close, 1.0, "cross the seam");
+    assert_eq!(picks.iter().find(|p| p.key == 0).unwrap().level, 0);
+    assert_eq!(hidden.iter().find(|p| p.slot == 0).unwrap().at, Some([-0.5, 12.5]));
+    assert!(picks.iter().any(|p| p.key == 1) && !hidden.iter().any(|p| p.slot == 1), "partial handover keeps coarse cells");
+    assert!(cpu.plant_growth > 0 && cpu.plant_handover > 0 && cpu.cover_walked > 0);
+    let trees = picks.iter().filter(|p| p.key < 1200).count();
+    assert!(stats.casters as usize > trees + 1, "more casters than visible trees and the free model");
+    let (picks, _, stats, _) = compare(&list, &view(1.5, 25.0, 12.0), 1.5, "turn mid-fade");
+    let trees = picks.iter().filter(|p| p.key < 1200).count();
+    assert!(stats.fading > 0 && stats.plant_entries as usize > trees, "both levels draw during a fade");
+
+    // Same new key, different slots. The first holds lap -1 for the second:
+    // 21 units across instead of 19, well inside the hold band.
+    list[0] = tree(1201, W as f32 - 1.0, 12.0);
+    list[1] = tree(1202, 20.0, 12.0);
+    list[1].key = list[0].key;
+    let across = view(1.5, 0.0, 48.0);
+    let (_, hidden, _, _) = compare(&list, &across, 3.0, "shared history");
+    assert_eq!(hidden.iter().find(|p| p.slot == 1202).unwrap().at, Some([-19.5, 12.5]));
+
+    // Distance sorting moves the second tree first. Missing models cost no
+    // picks, so the tree beyond the projected prefix must still draw.
+    let mut past = vec![tree(1301, 7.0, 12.0), tree(1302, 1.0, 12.0)];
+    past.extend((1..max_entries()).map(|i| FineInstance {
+        key: 10_000 + i as u64, model: 3,
+        place: FinePlace::Plant { root: [3.0, G, 12.0], quarter: 0, plant: None, exponent: 1.0, top: 1.0 },
+    }));
+    let (picks, _, _, _) = compare(&past, &across, 4.0, "past the projection prefix");
+    assert_eq!(picks.iter().map(|p| p.key).collect::<Vec<_>>(), [1302, 1301]);
+    check_device_entries(&rig, &threaded, "past the projection prefix");
+    rig.no_errors();
+}
