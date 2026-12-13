@@ -1516,9 +1516,9 @@ impl CorePipelines {
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
         // apiece on the desktop (2026-10-20). Error scopes are per thread, so each has its own.
         // The life passes' beside them (WARM-LIFE: ~7 s cold on the frame path before).
-        // MESH-PRIMARY's beside them (its two shade passes each on a thread of their own, then
-        // the water layer's). CORE-3070: under `pipeline_cache::serial_compiles` each in turn
-        // here instead (the fallbacks below).
+        // The mesh path builds the selected water and terrain shades together for
+        // each sample count. Under `pipeline_cache::serial_compiles` the fallbacks
+        // below build each in turn.
         let (primary, refine, pick, life, mesh) = std::thread::scope(|s| {
             use crate::pipeline_cache::spawn_compile;
             let life_build = || shared.life(gpu, world_layout, plant_models);
