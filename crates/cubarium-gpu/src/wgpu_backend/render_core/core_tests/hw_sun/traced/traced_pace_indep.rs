@@ -88,12 +88,12 @@ fn idle(b: &RtxBuild) -> bool {
 /// either (work follows what changed, not what was looked at). Then one terrain cell dug from
 /// the pillar at (6, 2..6, 14), three cells or more from any stop cell and from every chunk
 /// border: the next picture makes one terrain BLAS and no stop BLAS, writes at most both
-/// geometries' slots of that chunk's lap copies (`2 x lap pairs`) and fewer slots than the
+/// geometries' slots of that group's lap copies (`2 x lap pairs`) and fewer slots than the
 /// TLAS holds (a whole rewrite writes every one), keeps the instance count, and traces the
 /// march's picture. Rejects a sync that rebuilds the TLAS or a BLAS every picture, one keyed
 /// on a remesh rather than on changed faces, and a chunk edit that rewrites every slot.
 #[test]
-fn traced_pace_indep_unchanged_pictures_rebuild_nothing_and_one_chunk_rebuilds_alone() {
+fn traced_pace_indep_unchanged_pictures_rebuild_nothing_and_one_dig_rebuilds_one_group() {
     let scene = stoppers();
     let Some(gpu) = ray_gpu() else { return };
     let mut rig = leafy_rig(gpu);
