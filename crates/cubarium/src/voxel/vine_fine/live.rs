@@ -10,6 +10,15 @@ use std::{
 };
 
 pub const SIDE: i32 = 8;
+/// How far from the brick a bunch checks the leaf surface in `paint_brick`.
+const BUNCH_LEAF_REACH: i32 = 2;
+/// Leafiness alone changes only quarters. In `growth::clumps` the face's own
+/// strands hang at most two cells down, and an edge or step neighbour one cell
+/// away reads this leafiness only for columns within one cell of that neighbour.
+/// A bevel can read one further cell, including under a bunch. Stems, winners
+/// and ownership stay put. The stamps of both the face and its neighbours are
+/// keyed by their support bricks, which are inside this radius too.
+const LEAF_HALO: i32 = 2 + 1 + BUNCH_LEAF_REACH;
 /// Cover records from which [`Publisher::update_on`] compares on its pool, in chunks of a
 /// quarter of this (small under test, so the tests reach the pooled walk).
 const PAR_ROWS: usize = if cfg!(test) { 8 } else { 16_384 };
@@ -293,8 +302,8 @@ impl Publisher {
         });
         let mut changed = FxHashSet::default();
         let mut membership = FxHashSet::default();
-        let halo = |changed: &mut FxHashSet<Cell>, p: Cell| {
-            region(cfg, p.map(|v| v - HALO), p.map(|v| v + HALO), |b| {
+        let mark = |changed: &mut FxHashSet<Cell>, p: Cell, radius: i32| {
+            region(cfg, p.map(|v| v - radius), p.map(|v| v + radius), |b| {
                 changed.insert(b);
             });
         };
@@ -391,10 +400,14 @@ impl Publisher {
                 let p = rock(f);
                 let old = removed.remove(&f);
                 if !first && old.is_none_or(|r| r.draw.owner != input.draw.owner) {
-                    halo(&mut membership, p);
+                    mark(&mut membership, p, HALO);
                 }
                 if old != Some(input) {
-                    halo(&mut changed, p);
+                    let leaves_only = old.is_some_and(|mut r| {
+                        r.draw.leafiness = input.draw.leafiness;
+                        r == input
+                    });
+                    mark(&mut changed, p, if leaves_only { LEAF_HALO } else { HALO });
                 }
                 // Swap removal can move an unchanged face to a new storage slot. Each
                 // direction has its own plain priority and a front has at most one face
@@ -411,8 +424,8 @@ impl Publisher {
                 if bucket.is_empty() {
                     s.faces.remove(&b);
                 }
-                halo(&mut changed, p);
-                halo(&mut membership, p);
+                mark(&mut changed, p, HALO);
+                mark(&mut membership, p, HALO);
             }
         }
         if first || whole {
@@ -426,13 +439,14 @@ impl Publisher {
                     while diff != 0 {
                         let i = word * 64 + diff.trailing_zeros() as usize;
                         let plane = i / cfg.width as usize;
-                        halo(
+                        mark(
                             &mut changed,
                             [
                                 (i % cfg.width as usize) as i32,
                                 (plane / cfg.depth as usize) as i32,
                                 (plane % cfg.depth as usize) as i32,
                             ],
+                            HALO,
                         );
                         diff &= diff - 1;
                     }
@@ -450,7 +464,7 @@ impl Publisher {
                 let mask = 1u64 << (i % 64);
                 if (source.solid[i / 64] & mask != 0) != view.material[i].is_solid() {
                     Arc::make_mut(source).solid.flip(i);
-                    halo(&mut changed, p);
+                    mark(&mut changed, p, HALO);
                 }
             }
         }
@@ -536,7 +550,7 @@ fn paint_brick(
     let surface = |p: Cell| {
         if stems.contains_key(&p) { return true; }
         let q = p.map(|v| v >> 1);
-        quarters.contains_key(&q) && reach(cfg, b, q.map(|v| v >> 2)) <= 2
+        quarters.contains_key(&q) && reach(cfg, b, q.map(|v| v >> 2)) <= BUNCH_LEAF_REACH
             && (0..3).any(|a| {
                 let mut n = q;
                 n[a] += 2 * (p[a] & 1) - 1;
