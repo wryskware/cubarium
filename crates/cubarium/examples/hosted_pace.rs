@@ -106,6 +106,11 @@ struct Args {
     /// VRAM-GROW: a CSV of memory over time, one row a second from the start.
     #[arg(long)]
     mem_csv: Option<PathBuf>,
+    /// Logical CPUs kept for the picture side (the app's `WORKER_RESERVE`, 4: two whole cores
+    /// on a 6-core machine, with the sim's pools and the helpers pinned to the rest). 2 keeps
+    /// one core; 0 pins nothing, so every thread may use every CPU. Default: the app's.
+    #[arg(long)]
+    reserve: Option<usize>,
     /// VRAM-GROW: seconds between churn steps (zoom, pitch, pan, shadows, AA, vines, a resize,
     /// a world reload) after the warm-up; 0 = none.
     #[arg(long, default_value_t = 0.0)]
@@ -449,7 +454,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let size = (args.width, args.height);
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
-    let reserve = cubarium::sink::gpu::voxel::WORKER_RESERVE;
+    let reserve = args.reserve.unwrap_or(cubarium::sink::gpu::voxel::WORKER_RESERVE);
     // As `WorldRenderer::start` and `CubariumSession::init` make them.
     let host = Hosted::new(HostedOptions { config: args.config.clone(), root: args.root.clone(), screen: size, fps: 60.0, highlight_mix: 0.4 })?;
     host.warm_pipelines();
