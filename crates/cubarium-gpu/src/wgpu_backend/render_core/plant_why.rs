@@ -156,7 +156,10 @@ impl PlantWhy {
                 "    var drawn = true;\n    if (((index >> 6u) & 1u) == 0u) { drawn = plantTexelShade(a.x, a.y, bitcast<f32>(a.z), &rgb); }\n",
             )],
             Self::JobsListOnly => &[(JOB_LIGHT, "    let drawn = true;\n")],
-            Self::NoSun => &[("            sun = rcSun(f.pc, o);\n            RC_SUNS += 1u;\n", "            sun = 0.0;\n")],
+            Self::NoSun => &[
+                ("            sun = rcSun(f.pc, o);\n            RC_SUNS += 1u;\n", "            sun = 0.0;\n"),
+                ("        sun = rcSun(p + n * PF_LIFT, c);\n        RC_SUNS += 1u;\n", "        sun = 0.0;\n"),
+            ],
             Self::Off | Self::OneLap | Self::NoDraw => &[],
         }
     }
@@ -376,6 +379,20 @@ mod tests {
         assert_eq!(PlantWhy::Off.sample_writes(), wgpu::ColorWrites::ALL);
         let laps = [(-1, 0), (0, 0), (1, 0)];
         assert!(laps.iter().all(|&l| PlantWhy::Off.draws_lap(l, (0, 0), &laps)));
+    }
+
+    #[test]
+    fn no_sun_removes_the_query_and_count_from_both_plant_models() {
+        let ordinary = super::super::life::plant_source_for(true).unwrap();
+        let probe = PlantWhy::NoSun.edit_plant(ordinary.clone()).unwrap();
+        for name in ["rcLit", "plantFineLit"] {
+            for (source, expected) in [(&ordinary, 1), (&probe, 0)] {
+                let start = format!("fn {name}(");
+                let body = source.split_once(start.as_str()).unwrap().1.split_once("\n}").unwrap().0;
+                assert_eq!(body.matches("rcSun(").count(), expected, "{name} queries");
+                assert_eq!(body.matches("RC_SUNS +=").count(), expected, "{name} counts");
+            }
+        }
     }
 
     #[test]

@@ -2567,11 +2567,23 @@ impl Life {
                 drew.plant_laps = laps.len() as u32;
                 drew.plant_draws = drawn.iter().filter(|&&d| d).count() as u32 + u32::from(far_group.is_some());
                 draw(&mut pass, counting.map_or(far_vis, |c| c.far_vis.as_ref()));
-                // FINE-PLANTS-3: the grown plants, world geometry in the same layer and depth
-                // (not under the counting build, whose second target their pipeline has not).
-                if counting.is_none()
-                    && let Some(f) = fine.as_ref()
-                {
+                if let Some(f) = fine.as_ref().filter(|f| f.has_plant_draws()) {
+                    // The counted cell draw has a second target for its depth-write census.
+                    // Continue with just the IDs and depth so grown plants still compete
+                    // for the same samples, and the shade counts their light too.
+                    if counting.is_some() {
+                        drop(pass);
+                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("core fine plant visibility (counted frame)"),
+                            color_attachments: &[Some(attachment(&t.plant_ids.view, None))],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &t.plant_depth.view,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                                stencil_ops: None,
+                            }),
+                            ..Default::default()
+                        });
+                    }
                     f.draw_plants(&mut pass, world, &self.cam_group, visible);
                 }
             }

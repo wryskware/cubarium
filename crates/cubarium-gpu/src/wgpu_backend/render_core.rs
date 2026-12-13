@@ -744,9 +744,9 @@ pub struct WorkCounts {
     pub figure_vine_reads: u32,
     /// Raster fragments requesting a vine tile in the detailed read study.
     pub figure_vine_requests: u32,
-    /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
-    /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
-    /// their sun queries, and the pixels a plant covers.
+    /// Plants: the cell visibility pass's fragments run and written. The shade counts both
+    /// cells and grown models: pixels with a layer sample, the samples, those behind the core's
+    /// surface, the distinct texels shaded, their sun queries, and the pixels a plant covers.
     pub plant_frags: u32,
     /// Springturf, velvetpad, other, each split at projected cell edges of 1, 2 and 4 pixels.
     pub plant_census_cells: [u32; 12],

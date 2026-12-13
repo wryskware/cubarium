@@ -1463,13 +1463,15 @@ impl FineFrame {
         Some([&self.indirect.as_ref()?.0, &self.arena, &self.copies])
     }
 
+    /// Whether a plant visibility pass has any grown plants to draw.
+    pub(super) fn has_plant_draws(&self) -> bool {
+        self.layers[2]
+    }
+
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
     /// depth, over the core's camera group `cam`).
     pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup,
         visible: Option<&wgpu::Buffer>) {
-        if !self.layers[2] {
-            return;
-        }
         pass.set_pipeline(&self.plant_pipeline);
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, &self.group, &[]);
