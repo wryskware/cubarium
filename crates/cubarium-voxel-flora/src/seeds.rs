@@ -1746,10 +1746,7 @@ fn plan_propagation_with(
             cubarium_voxel::voxel_spot!("propagate.spores.workers", {
                 faces_ro[range]
                     .iter()
-                    .map(|&(i, site)| {
-                        let g = ground_gates(view, ground, site, config.species(species_ro[i]));
-                        (g.passes(), g.darkness)
-                    })
+                    .map(|&(i, site)| spore_gate(view, ground, site, config.species(species_ro[i])))
                     .collect::<Vec<_>>()
             })
         })
@@ -1771,7 +1768,8 @@ fn plan_propagation_with(
 }
 
 /// PAR-FINISH: the fewest spore faces a worker reads the gates of: one, as a face's gates
-/// (a sky ray, a substrate box) cost tens of microseconds, measured 1.1 ms for 33 faces.
+/// (a substrate box, and for the few that pass it a sky ray) cost from a few to tens of
+/// microseconds, measured 1.1 ms for 33 faces before [`spore_gate`] skipped the shut faces' rays.
 const SPORE_FACE_PIECE: usize = 1;
 
 /// PAR-FINISH: a spore landing's draws ([`spore_target`]'s, or [`dark_spore_target`]'s):
@@ -1836,13 +1834,11 @@ pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, ho
 #[cfg(test)]
 pub(crate) struct SporeTriesForTests(SporeTries);
 
-/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one.
+/// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one,
+/// as the plan reads them ([`spore_gate`]).
 #[cfg(test)]
 pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, tries: (Vec<(Site, bool)>, SporeTriesForTests)) -> Landing {
-    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| {
-        let g = ground_gates(view, ground, site, sc);
-        (g.passes(), g.darkness)
-    }).collect();
+    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
     spore_pick(tries.1.0, &gates, sc.dark_spore_bias)
 }
 
@@ -2697,6 +2693,38 @@ fn ground_gates(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &Specie
         light_ok: true,
         ..g
     }
+}
+
+/// [`ground_gates`]' `(passes, darkness)` for one spore face, read so that a face shut
+/// whatever its sky never casts the sky ray (SPORE-PLAN: a cold sky read was about 40 of a
+/// dark face's 46 µs, and nine faces in ten fail on their substrate alone).
+///
+/// The sky only reaches the gates through the face's darkness, and darkness only opens
+/// them: the cave damp raises the water read ([`SpeciesConfig::damp_available`]) and the
+/// legacy seep may open the substrate gate ([`crate::step::substrate_open`]); no gate
+/// closes in the dark (the light gate is open here, as in [`ground_gates`]). So the gates
+/// are read first at the face's darkest, no sky at all, and a face shut there is shut. The
+/// verdict is [`ground_gates`]' to the bit, and so is the darkness of a face that passes; a
+/// face that fails reads darkness 0, which [`spore_pick`] never weighs.
+fn spore_gate(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesConfig) -> (bool, f64) {
+    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
+    // `darkness` falls as the sky rises, so no sky is the darkest a face can be.
+    if !crate::step::substrate_open(sc, dead_wood, litter, sc.darkness(0.0)) {
+        return (false, 0.0);
+    }
+    let gates = |sky: f64| Gates {
+        light_ok: true,
+        ..establishment_gates_with_sky(view, site, sc, sky, dead_wood, litter)
+    };
+    if !(sc.dark_sky_max > 0.0) {
+        let g = gates(1.0);
+        return (g.passes(), g.darkness);
+    }
+    if !gates(0.0).passes() {
+        return (false, 0.0);
+    }
+    let g = gates(view.sky_visibility(site.x as i64, site.y, site.z));
+    (g.passes(), g.darkness)
 }
 
 /// **Spores**: up to [`SpeciesConfig::spore_tries`] columns drawn uniformly within `hop` — a spore
