@@ -157,6 +157,43 @@ mod traced {
         core
     }
 
+    /// A tuft at y=2 is shaded by the wall. A second painted shelf high
+    /// enough to clear the wall must never lend its sunlight to this tuft.
+    #[test]
+    fn meadow_sun_matches_the_fragment_trace_when_the_painted_shelf_changes() {
+        use crate::wgpu_backend::render_core::meadow::GroundPaint;
+        let Some(mut rig) = traced_rig() else { return };
+        let scene = walled();
+        rig.load(&scene);
+        let mut core = traced_core(&rig);
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+        let model = Model::build(
+            &ModelSpec { name: "tuft".into(), finest: 0.25, anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+            Grid::from_cells((0..4).flat_map(|x| (0..4).map(move |z| ([x, 0, z], 0, 0)))),
+            vec![Colour { base: [0.9, 0.1, 0.7], emit: None }],
+        ).unwrap();
+        core.set_fine_models(&rig.gpu, vec![model]).unwrap();
+        let v = CoreCamera::orthographic([20.5, G, 10.5], 0.0, PITCH_MAX, 8.0).view(PIC);
+        let look = CoreLook { sun: SunPath::HardwarePlantMarch, fine_sun: FineSun::Hardware, ..CoreLook::four_samples() };
+        let low = GroundPaint { site: [20, 1, 10], rgba: 0xff338833 };
+        let high = GroundPaint { site: [20, 9, 10], ..low };
+        // Still air lets the same paint draw with the table disabled.
+        core.set_meadow(&rig.gpu, &[low], Some(0.0), false).unwrap();
+        let bare = rig.shot(&mut core, &v, look);
+        let place = FinePlace::Meadow { pos: SHADED, layered: true, still: false };
+        core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place }], now(), Some(0));
+        let reference = rig.shot(&mut core, &v, look);
+        let centre = ((PIC.1 / 2) * PIC.0 + PIC.0 / 2) as usize;
+        assert!(step(&bare.rgba, &reference.rgba, centre) > 0, "missing tuft");
+        for paint in [&[low][..], &[low, high], &[low]] {
+            core.set_meadow(&rig.gpu, paint, Some(0.0), true).unwrap();
+            let frame = rig.shot(&mut core, &v, look);
+            assert!(core.hardware_sun_drawn());
+            assert_eq!(step(&reference.rgba, &frame.rgba, centre), 0);
+        }
+        rig.no_errors();
+    }
+
     /// **Under the hardware-traced sun, a fine box in a wall's shadow is shaded and in the open
     /// lit, under `march` and under `hardware` alike**, for the full trace and the app's
     /// (terrain traced, plants marched), each frame saying it traced, and `hardware` building
