@@ -27,7 +27,7 @@ use anyhow::{Result, bail, ensure};
 use clap::Parser;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, HostedStats};
 use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
-use cubarium_session::{Session, SessionOptions};
+use cubarium_session::{LoopStage, Session, SessionOptions};
 
 #[derive(Parser)]
 struct Args {
@@ -272,6 +272,51 @@ fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::
 
 /// Per thread name (the renderer's and the session's), the ms on a CPU and the ms runnable
 /// but waiting for one (`/proc/self/task/*/schedstat`), summed over threads of that name.
+/// The sim's phase clocks and named spots (`cubarium_voxel::profile`, process-global), as
+/// `app_tick` reads them.
+type Clocks = (Vec<u64>, std::collections::BTreeMap<&'static str, (u64, u64)>);
+
+fn clocks() -> Clocks {
+    use cubarium_voxel::profile::{self, Phase};
+    (Phase::ALL.into_iter().map(profile::nanos).collect(), profile::spot::read().into_iter().map(|(n, ns, calls)| (n, (ns, calls))).collect())
+}
+
+/// TICK-PLAY: where a tick's wall time goes in play, ms a tick over the measured window: the
+/// session loop's stages (`loop`: the step, the hook that copies the world for the renderer,
+/// the publish; `outside_stages` is the rest of the tick's wall time) and the sim's own phase
+/// clocks and spots over 0.05 ms (`phases`: the legs, `gpu.wait`, the mirror, the settle).
+fn tick_parts(session: &Session, from: &(cubarium_session::LoopStages, Clocks), wall_s: f64, ticks: f64) -> serde_json::Value {
+    use cubarium_voxel::profile::Phase;
+    if ticks <= 0.0 {
+        return serde_json::Value::Null;
+    }
+    let (now, ph) = (session.loop_stages(), clocks());
+    let mut stages = serde_json::Map::new();
+    let mut sum = 0.0;
+    for s in LoopStage::ALL {
+        let ms = (now.0[s as usize] - from.0.0[s as usize]) as f64 / 1e6 / ticks;
+        sum += ms;
+        stages.insert(s.name().into(), serde_json::json!(ms));
+    }
+    let tick_wall_ms = wall_s * 1e3 / ticks;
+    stages.insert("outside_stages".into(), serde_json::json!(tick_wall_ms - sum));
+    stages.insert("tick_wall_ms".into(), serde_json::json!(tick_wall_ms));
+    let mut phases = serde_json::Map::new();
+    for (i, p) in Phase::ALL.into_iter().enumerate() {
+        let ms = ph.0[i].saturating_sub(from.1.0[i]) as f64 / 1e6 / ticks;
+        if ms > 0.05 {
+            phases.insert(format!("{p:?}"), serde_json::json!(ms));
+        }
+    }
+    for (n, (ns, _)) in &ph.1 {
+        let ms = ns.saturating_sub(from.1.1.get(n).map_or(0, |x| x.0)) as f64 / 1e6 / ticks;
+        if ms > 0.05 {
+            phases.insert((*n).to_string(), serde_json::json!(ms));
+        }
+    }
+    serde_json::json!({"loop": stages, "phases": phases})
+}
+
 fn sched() -> std::collections::BTreeMap<String, (f64, f64, usize)> {
     let mut out = std::collections::BTreeMap::new();
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else { return out };
@@ -502,6 +547,7 @@ fn main() -> Result<()> {
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
     let mut threads0 = threads.clone();
+    let mut tick_from = None;
     let nvsmi = args.mem_csv.as_ref().map(|_| nvsmi_sampler());
     let mut mem_rows = String::from("t_s,alloc_mib,alloc_peak_mib,reserved_mib,nvsmi_mib,free_frames,event\n");
     let mut mem_next = Instant::now();
@@ -579,6 +625,7 @@ fn main() -> Result<()> {
                     first = Some((now, stats, tick));
                     threads = sched();
                     threads0 = threads.clone();
+                    tick_from = Some((session.loop_stages(), clocks()));
                     perf = perf_presenter(args.seconds);
                 }
                 Some((at, s0, t0)) if (now - *at).as_secs_f64() >= 1.0 => {
@@ -601,6 +648,9 @@ fn main() -> Result<()> {
     let (at, s0, t0) = first.expect("measured");
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
     whole["threads"] = sched_delta(&threads0, &sched(), at.elapsed().as_secs_f64());
+    if let Some(from) = &tick_from {
+        whole["tick"] = tick_parts(&session, from, at.elapsed().as_secs_f64(), tick_of(&session) - t0);
+    }
     println!("WHOLE {} load {}", whole, load_avg());
     let counts = counted(&host, args.orbit_dps)?;
     println!("COUNTS {counts}");
