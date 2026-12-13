@@ -627,8 +627,17 @@ fn fine_cover_terrain_cull_keeps_wind_and_draw_order_and_reveals_resident_patche
     let full = commands(&audit);
     // The only fully hidden batch is the first pair. The second pair
     // must survive whole, at its original first instance and in order.
-    assert_eq!(full.iter().map(|a| (a[4], a[1])).collect::<Vec<_>>(), [(1, 2), (3, 2), (5, 1), (6, 1)]);
-    assert!(full[0][0] > 0 && (filtered[0][0] == 0 || filtered[0][1] == 0), "hidden draw survived: {filtered:?}");
-    assert_eq!(filtered[1..], full[1..], "visible commands changed");
+    // A batch can have separate draws for disjoint runs of faces.
+    let mut batches = full.iter().map(|a| (a[4], a[1])).collect::<Vec<_>>();
+    batches.dedup();
+    assert_eq!(batches, [(1, 2), (3, 2), (5, 1), (6, 1)]);
+    let hidden = full.partition_point(|a| a[4] == 1);
+    for (draw, visible) in filtered[..hidden].iter().zip(&full[..hidden]) {
+        let mut expected = *visible;
+        assert!(expected[0] > 0);
+        expected[1] = 0;
+        assert_eq!(*draw, expected, "only the instance count should change");
+    }
+    assert_eq!(filtered[hidden..], full[hidden..], "visible commands changed");
     audit.finish();
 }
