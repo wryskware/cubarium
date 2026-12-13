@@ -739,6 +739,10 @@ impl CloudCells {
 }
 
 #[cfg(test)]
+#[path = "cloud_cells_independent.rs"]
+mod independent;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
