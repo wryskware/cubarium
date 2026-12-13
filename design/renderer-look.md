@@ -92,6 +92,12 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
   beside multisampling; Wrysk named them as a pointer, not a request for one filter. Which, if any, ships is
   unjudged. A rerun of the default antialiasing choice with FXAA, SMAA and FSR is on
   `design/tasks/look-and-render.md`.
+- **Antialiasing and render scale are two settings** (2026-12-13; Wrysk: "you should also have a zero AA
+  option, and scaling is not even the same setting as AA"). Antialiasing: Off (one sample a pixel, nothing
+  blended over frames), Smooth (blended over frames) or 4 samples. Render scale: 100, 67 or 50 %, the size the
+  3D scene is drawn at before it is brought to the window's size, under every antialiasing choice. Under Smooth
+  the temporal resolve brings it up; under Off and 4 samples a plain bilinear upscale does (a default open to
+  Wrysk's veto). At 100 % nothing is added.
 - **Upscaling is not on by default.** The default render scale is 100 %; the lower scales stay as settings.
 - **Upscalers: FSR first; DLSS waits.** The FSR trial runs first, and DLSS is not pursued until FSR is judged.
   What weighs against DLSS is its licence terms (NVIDIA to be notified, their marks on the splash screen and

@@ -149,10 +149,11 @@ struct Args {
     /// as one line `window_s solar_hour tick luma` in this file, from the window's start.
     #[arg(long)]
     luma: Option<PathBuf>,
-    /// The free camera's sampling (`smooth` or `four_samples`); unset keeps the config's.
+    /// The free camera's antialiasing (`off`, `smooth` or `four_samples`); unset keeps the config's.
     #[arg(long)]
     antialiasing: Option<cubarium_voxel::registry::Antialiasing>,
-    /// Smooth sampling's scene reduction, 1 (native) to 2 (half size); unset keeps the config's.
+    /// The render scale's scene reduction under every antialiasing choice, 1 (native) to 2
+    /// (half size); unset keeps the config's.
     #[arg(long)]
     render_ratio: Option<f32>,
     /// AA-TIMING: the app's fixed camera (locked orthographic, the whole face) instead of the

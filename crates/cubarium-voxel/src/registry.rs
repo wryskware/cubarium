@@ -2647,18 +2647,23 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
-/// The free camera's sampling path. The four-sample path draws at the fitted output size.
+/// The free camera's antialiasing (AA-SETTINGS): how edges are smoothed. The render scale
+/// (`light.taa_render_ratio`) is its own setting and applies under every choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Antialiasing {
+    /// One sample a pixel, no jitter, no blending over frames.
+    Off,
+    /// One jittered sample a pixel, blended over frames (the temporal resolve).
     #[default]
     Smooth,
+    /// Four samples a pixel (MSAA).
     FourSamples,
 }
 
 impl Antialiasing {
     pub fn name(self) -> &'static str {
-        match self { Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
+        match self { Self::Off => "off", Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
     }
 }
 
@@ -2666,9 +2671,10 @@ impl std::str::FromStr for Antialiasing {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "off" => Ok(Self::Off),
             "smooth" => Ok(Self::Smooth),
             "four_samples" => Ok(Self::FourSamples),
-            _ => Err(format!("antialiasing must be smooth or four_samples, got {value:?}")),
+            _ => Err(format!("antialiasing must be off, smooth or four_samples, got {value:?}")),
         }
     }
 }
@@ -2768,7 +2774,7 @@ pub struct ShadeCapConfig {
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
-    /// Output to scene dimension ratio for temporal upsampling.
+    /// The render scale: output to scene dimension ratio under every antialiasing choice.
     pub taa_render_ratio: f32,
     pub taa_period: u32,
     pub taa_still_frames: f32,
@@ -2882,7 +2888,7 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
-            "Output pixels per scene pixel along each axis in the temporal resolve (1 native)"),
+            "Output pixels per scene pixel along each axis, under every antialiasing choice (1 native)"),
         Row::new("light.taa_period", "frames", Range::nonneg(),
             "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
         Row::new("light.taa_still_frames", "frames", Range::nonneg(),

@@ -4,8 +4,11 @@ extends SceneTree
 ## reading its own file; no world, no renderer (the shell's own fallbacks answer).
 ## Requirements: a file that never chose takes the default (Smooth, 100 %); a value the shell
 ## does not know (a typo, or a stop from a future version) counts as never chosen; each key
-## stands alone (one missing leaves the other's choice in force); the scale row is disabled
-## exactly while 4 samples is chosen, and the kept scale is still the one shown.
+## stands alone (one missing leaves the other's choice in force); the scale row is never
+## disabled (AA-SETTINGS, 2026-12-13: it applies under Off, Smooth and 4 samples alike; it was
+## disabled while 4 samples was chosen), and the kept scale is the one shown. A file from before
+## that change (no [view] `sampling` mark) holding 4 samples beside a scale below 100 loads as 4
+## samples at 100 %, its old picture; a marked file keeps its scale.
 
 var failures := 0
 
@@ -49,9 +52,9 @@ func expect(dir: String, name: String, values: Dictionary, mode: String, percent
 	var got_percent: int = shell.current_render_scale()
 	check(got_mode == mode, "%s: antialiasing %s (expected %s)" % [name, got_mode, mode])
 	check(got_percent == percent, "%s: render scale %d (expected %d)" % [name, got_percent, percent])
-	check(aa.index == ["smooth", "four_samples"].find(mode), "%s: the Antialiasing row shows %s (index %d)" % [name, mode, aa.index])
+	check(aa.index == ["off", "smooth", "four_samples"].find(mode), "%s: the Antialiasing row shows %s (index %d)" % [name, mode, aa.index])
 	check(scale.index == [100, 67, 50].find(percent), "%s: the Render scale row shows %d %% (index %d)" % [name, percent, scale.index])
-	check(scale.disabled == (mode == "four_samples"), "%s: the Render scale row disabled exactly at 4 samples (disabled %s)" % [name, scale.disabled])
+	check(not scale.disabled, "%s: the Render scale row is never disabled (disabled %s)" % [name, scale.disabled])
 	shell.free()
 
 
@@ -76,5 +79,15 @@ func run() -> void:
 	expect(dir, "unknown-mode-known-scale", {"antialiasing": "taa_ultra", "render_scale": 50}, "smooth", 50)
 	# A known mode beside an unknown scale: four samples, the default scale kept underneath.
 	expect(dir, "four-unknown-scale", {"antialiasing": "four_samples", "render_scale": 75}, "four_samples", 100)
+	# Off is a choice, at every scale.
+	expect(dir, "off-only", {"antialiasing": "off"}, "off", 100)
+	expect(dir, "off-half", {"antialiasing": "off", "render_scale": 50, "sampling": 2}, "off", 50)
+	# A file from before the scale stood alone: 4 samples beside 67 % or 50 % drew at 100 %.
+	expect(dir, "old-four-two-thirds", {"antialiasing": "four_samples", "render_scale": 67}, "four_samples", 100)
+	expect(dir, "old-four-half", {"antialiasing": "four_samples", "render_scale": 50}, "four_samples", 100)
+	# An old file under Smooth keeps its scale (it applied there already).
+	expect(dir, "old-smooth-half", {"antialiasing": "smooth", "render_scale": 50}, "smooth", 50)
+	# A file written since keeps 4 samples at its scale.
+	expect(dir, "new-four-two-thirds", {"antialiasing": "four_samples", "render_scale": 67, "sampling": 2}, "four_samples", 67)
 	print("SAMPLING PREFERENCE INDEPENDENT ", "PASS" if failures == 0 else "FAIL (%d)" % failures)
 	quit(0 if failures == 0 else 1)
