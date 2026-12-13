@@ -1446,7 +1446,7 @@ pub struct FreeCpu {
     pub feed_ms: f64,
     pub prepare_fine_ms: f64,
     /// PIC-FINE: time in the fine models (instances, poses, cover puts). A helper's vine
-    /// scan can overlap it. The rest of `prepare_fine_ms` includes only uncovered vine work.
+    /// selection can overlap it. The rest of `prepare_fine_ms` includes only uncovered vine work.
     pub fine_models_ms: f64,
     pub record_ms: f64,
     /// TRACED-PACE: within `record_ms`, the mesh inputs (remeshes queued, hidden cells) before
@@ -2545,20 +2545,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         };
         // Only send a substantial watch to a helper. The previous visible count is
         // cheap, and leaves first frames and small scenes on the serial path.
-        let mut scanned = None;
+        let mut planned = None;
         let fine = if self.vine_presenter.counts.active >= 256
             && let Some(frame) = &vines
             && let (Some(source), Some(limits)) = (&frame.source, frame.limits)
             && let Some(pool) = self.pose_pool.clone().filter(|p| p.current_num_threads() > 1)
+            && let Some(mut uploads) = self.core.as_mut().and_then(|(core, _)| core.plan_vine_uploads(limits.1))
         {
             // in_place_scope keeps the scope body (and every GPU call) on this thread.
-            // Only the scan borrows the presenter, and the join precedes either fault path.
+            // prepare_fine never touches vine meshes. The helper can admit against
+            // their CPU records and return an ordered list of writes after the join.
             let mut presenter = std::mem::take(&mut self.vine_presenter);
             let result = pool.in_place_scope(|scope| {
                 scope.spawn(|_| {
                     let start = Instant::now();
                     let scan = presenter.scan(source, &frame.view, size, frame.lod, frame.now, limits);
-                    scanned = Some((scan, start.elapsed()));
+                    let picked = presenter.finish(scan, |faces, budget| uploads.upload(faces, budget));
+                    planned = Some(super::super::PlannedVines { picked, uploads, elapsed: start.elapsed() });
                 });
                 models(self)
             });
@@ -2577,7 +2580,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // VINE-VRAM: the fine latticevine's meshes, uploads and copy table in a fault scope of
         // their own; a fault forgets every vine mesh (plain marks meanwhile, made again from the
         // next frame) and charges the fit like the fine models'.
-        if let Some(fault) = vines.as_ref().and_then(|frame| self.upload_vines(frame, scanned)) {
+        if let Some(fault) = vines.as_ref().and_then(|frame| self.upload_vines(frame, planned)) {
             return Ok(self.free_fault(flight, size, fault, at));
         }
         out.cpu.prepare_fine_ms = prepare_at.elapsed().as_secs_f64() * 1e3;

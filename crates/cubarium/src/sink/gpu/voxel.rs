@@ -310,6 +310,13 @@ struct VineFrame {
     limits: Option<(u32, u32)>,
 }
 
+/// The helper's complete selection. Only the device work is outstanding.
+struct PlannedVines {
+    picked: crate::voxel::vine_fine::draw::Picked,
+    uploads: cubarium_gpu::wgpu_backend::mesh_core::VineUploadPlan,
+    elapsed: Duration,
+}
+
 /// `cubarium voxel --sink gpu`.
 pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// Shared with the presenting thread, which submits on the same queue.
@@ -1486,18 +1493,26 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Some(VineFrame { source: self.packer.vine_source.clone(), view, size, lod, now, limits })
     }
 
-    fn upload_vines(&mut self, frame: &VineFrame,
-                    scanned: Option<(crate::voxel::vine_fine::draw::Scanned<'_>, Duration)>)
+    fn upload_vines(&mut self, frame: &VineFrame, planned: Option<PlannedVines>)
                     -> Option<cubarium_gpu::wgpu_backend::memory::GpuFault> {
         let (core, _) = self.core.as_mut()?;
         let scope = self.gpu.fault_scope();
         let select_at = Instant::now();
-        if let Some((_, bytes)) = frame.limits { core.begin_vine_uploads(bytes); }
-        let upload = |faces: &_, budget| core.upload_vine(&self.gpu, faces, budget);
-        let (picked, helper) = match scanned {
-            Some((scan, elapsed)) => (self.vine_presenter.finish(scan, upload), elapsed),
-            None => (self.vine_presenter.frame(frame.source.as_ref(), &frame.view, frame.size,
-                frame.lod, frame.now, frame.limits, upload), Duration::ZERO),
+        let (picked, helper) = match planned {
+            Some(PlannedVines { picked, uploads, elapsed }) => {
+                if !core.apply_vine_uploads(&self.gpu, uploads) {
+                    let fault = scope.end();
+                    self.discard_vines();
+                    return fault;
+                }
+                (picked, elapsed)
+            }
+            None => {
+                if let Some((_, bytes)) = frame.limits { core.begin_vine_uploads(bytes); }
+                let upload = |faces: &_, budget| core.upload_vine(&self.gpu, faces, budget);
+                (self.vine_presenter.frame(frame.source.as_ref(), &frame.view, frame.size,
+                    frame.lod, frame.now, frame.limits, upload), Duration::ZERO)
+            }
         };
         let set_at = Instant::now();
         // VINE-PICK: only the copies that changed, and the meshes let go.
@@ -1519,7 +1534,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         None
     }
 
-    /// A failed upload or an abandoned scan breaks the correspondence between the
+    /// A failed upload or an abandoned selection breaks the correspondence between the
     /// presenter's records and the core's draws. Start both afresh on the next picture.
     fn discard_vines(&mut self) {
         self.forget_vines();
