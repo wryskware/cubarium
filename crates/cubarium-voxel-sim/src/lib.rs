@@ -854,7 +854,7 @@ impl Sim {
                     && world.config().water_backend == cubarium_voxel::WaterBackend::Gpu
                     && !ecs.resource::<WaterBackendState>().is_off()
                     && water::gpu::unsupported(world).is_none();
-                let needs_copy = !gpu && !serial_overlap(ecs.resource::<SimConfig>());
+                let needs_copy = !gpu && !serial_overlap(ecs.resource::<SimConfig>()) && !in_place_override();
                 if needs_copy && !ecs.contains_resource::<LaggedWorld>() {
                     let copy = world.clone_for_read();
                     ecs.insert_resource(LaggedWorld(copy));
@@ -1452,6 +1452,17 @@ fn serial_overlap(config: &SimConfig) -> bool {
 
 fn copied_overlap(lagged: Option<Res<LaggedWorld>>) -> bool {
     lagged.is_some()
+}
+
+/// **Measurement only**: `CUBARIUM_OVERLAP_INPLACE=1` runs the overlapped tick in place with
+/// the water on the CPU at any thread count: the plants and animals first, against the live
+/// world, then the whole water leg, one after the other. That is the plant and animal leg as
+/// the GPU water gives it to the game (nothing beside it but the device), so a host with no
+/// card for the water times that leg as the game runs it. The tick's wall time then holds
+/// the CPU water too: read it less `WaterLeg`.
+fn in_place_override() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| std::env::var("CUBARIUM_OVERLAP_INPLACE").is_ok_and(|v| v == "1"))
 }
 
 /// Finish every biological read against the tick-start mirror. This is the
