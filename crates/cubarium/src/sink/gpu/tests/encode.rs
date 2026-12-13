@@ -1158,3 +1158,41 @@ fn vine_stamp_feed_publishes_only_changed_marks() {
     assert_eq!(revealed.marks.cells, [index(5)]);
     assert_ne!(revealed.marks.words[0], 0);
 }
+
+#[test]
+fn plain_stamp_glow_follows_nectar_removal_and_reset() {
+    use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
+
+    let mut r = Rig::new(&config(Topology::Ring));
+    r.cfg.light.emission = true;
+    r.cfg.light.emit_fade_s = 0.0;
+    r.cfg.light.flower_nectar_glow = true;
+    r.cfg.light.flower_cycle = false;
+    r.enc = Encoder::new(&r.cfg, r.lib.clone()).unwrap();
+    let face = |x| Face::new(x, 3, 5, FaceDir::NegZ);
+    let root = |x| Site { x, y: 2, z: 4 };
+    for x in [5, 7, 9] {
+        set(&mut r.world, x.into(), 3, 5, Material::Rock);
+        r.flora.seed_vine(&r.world, VineSeed {
+            root: root(x), first: face(x), reserve: 1.0, lineage: None,
+        }).unwrap();
+    }
+    let full = r.flora.config().latticevine.nectar_per_flower();
+    let rgb = srgb_linear(colours::BELL_MOUTH);
+    let sources = |p: Encoded| p.glow.unwrap().at(0.0).0;
+    assert!(r.flora.set_spur(face(5), SpurPhase::Flower, full));
+    assert_eq!(sources(r.whole()), [([5, 3, 4], rgb)]);
+    assert_eq!(r.enc.stands.stamped().count(), 3);
+    assert_eq!(r.enc.stamp_emitters.len(), 1);
+
+    r.flora.take_nectar(face(5), full / 2.0).unwrap();
+    let sip = r.next();
+    assert!(sip.marks.is_empty(), "only the nectar stock changed");
+    assert_eq!(sources(sip), [([5, 3, 4], rgb.map(|v| v * 0.5))]);
+
+    assert_eq!(r.flora.clear_vines_at(root(5)), 1);
+    assert!(r.flora.set_spur(face(7), SpurPhase::Flower, full));
+    assert_eq!(sources(r.next()), [([7, 3, 4], rgb)]);
+    assert_eq!(r.flora.clear_vines_at(root(7)), 1);
+    assert!(sources(r.whole()).is_empty());
+}
