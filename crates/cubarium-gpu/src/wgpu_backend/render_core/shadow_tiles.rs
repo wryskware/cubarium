@@ -104,6 +104,110 @@ impl PageGrid {
     }
 }
 
+// Growth often queues the same pages again before the renderer catches up.
+// Only the first and last pending page in a block change the ordered index.
+#[derive(Clone, Default)]
+struct PageEdits {
+    blocks: rustc_hash::FxHashMap<u32, EditBlock>,
+    order: BTreeSet<u32>,
+    len: usize,
+}
+
+#[derive(Clone)]
+struct EditBlock {
+    pending: u64,
+    // A small sun turn copies the masks and shares the stamps. Removing a
+    // page only clears its bit, so the two projections can drain independently.
+    stamps: Arc<[u64; 64]>,
+}
+
+impl PageEdits {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn queue(&mut self, brick: u32, stamp: u64) {
+        let id = brick / 64;
+        let slot = brick % 64;
+        let block = self.blocks.entry(id).or_insert_with(|| {
+            self.order.insert(id);
+            EditBlock { pending: 0, stamps: Arc::new([0; 64]) }
+        });
+        let bit = 1 << slot;
+        if block.pending & bit == 0 {
+            Arc::make_mut(&mut block.stamps)[slot as usize] = stamp;
+            block.pending |= bit;
+            self.len += 1;
+        }
+    }
+
+    fn remove(&mut self, brick: u32) -> Option<u64> {
+        let id = brick / 64;
+        let slot = brick % 64;
+        let block = self.blocks.get_mut(&id)?;
+        let bit = 1 << slot;
+        if block.pending & bit == 0 {
+            return None;
+        }
+        let stamp = block.stamps[slot as usize];
+        block.pending &= !bit;
+        self.len -= 1;
+        if block.pending == 0 {
+            self.blocks.remove(&id);
+            self.order.remove(&id);
+        }
+        Some(stamp)
+    }
+
+    fn pop_first(&mut self) -> Option<(u32, u64)> {
+        let &id = self.order.first()?;
+        let brick = id * 64 + self.blocks[&id].pending.trailing_zeros();
+        self.remove(brick).map(|stamp| (brick, stamp))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, u64)> {
+        self.order.iter().flat_map(move |&id| {
+            let block = &self.blocks[&id];
+            let mut bits = block.pending;
+            std::iter::from_fn(move || {
+                if bits == 0 { return None; }
+                let slot = bits.trailing_zeros();
+                bits &= bits - 1;
+                Some((id * 64 + slot, block.stamps[slot as usize]))
+            })
+        })
+    }
+}
+
+#[test]
+fn page_edits_keep_first_stamp_and_order_across_sun_turns() {
+    let mut edits = PageEdits::default();
+    let mut expected = BTreeMap::new();
+    for (stamp, budget) in [(0, 0), (7, 1), (8, 3), (u64::MAX, 12)] {
+        let other = edits.clone();
+        let before = expected.clone();
+        for brick in [64, 64, 130, u32::MAX] {
+            assert_eq!(edits.remove(brick), expected.remove(&brick));
+        }
+        for brick in [u32::MAX, 130, 127, 0, 64, 63, 1, 127] {
+            edits.queue(brick, stamp);
+            expected.entry(brick).or_insert(stamp);
+        }
+        assert!(edits.iter().eq(expected.clone()));
+        for _ in 0..budget {
+            assert_eq!(edits.pop_first(), expected.pop_first());
+        }
+        assert!(other.iter().eq(before));
+        assert!(edits.iter().eq(expected.clone()));
+        assert_eq!(edits.len(), expected.len());
+        assert_eq!(edits.is_empty(), expected.is_empty());
+    }
+}
+
 struct Epoch {
     side: u32,
     row: u32,
@@ -124,7 +228,7 @@ struct Epoch {
     next_page: Option<u32>,
     /// Pages whose casters changed since they were indexed, applied under the page limit,
     /// each with the paint stamp current when it was first queued.
-    edits: BTreeMap<u32, u64>,
+    edits: PageEdits,
 }
 
 fn tile_range(lo: f32, hi: f32, origin: f32, scale: f32, side: u32) -> std::ops::Range<i32> {
@@ -248,7 +352,7 @@ impl Epoch {
         } else {
             let pad = if share { side as f32 / 8. } else { 0. };
             let range = CasterRange::new(win, dims.1, pad);
-            (range, vec![Arc::new(BTreeSet::new()); count], BTreeMap::new(), Some(0))
+            (range, vec![Arc::new(BTreeSet::new()); count], PageEdits::default(), Some(0))
         };
         let grid = match reuse {
             Some(e) => e.grid.clone(),
@@ -277,7 +381,7 @@ impl Epoch {
     /// A page's casters changed. A page the indexing has not reached yet is left to it.
     fn queue(&mut self, brick: u32, stamp: u64) {
         if self.next_page.is_none_or(|next| brick < next) {
-            self.edits.entry(brick).or_insert(stamp);
+            self.edits.queue(brick, stamp);
         }
     }
 
@@ -296,7 +400,7 @@ impl Epoch {
     fn apply_these(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, bricks: &[u32]) -> usize {
         let mut n = 0;
         for &brick in bricks {
-            if let Some(queued) = self.edits.remove(&brick) {
+            if let Some(queued) = self.edits.remove(brick) {
                 self.touch(brick, pages.contains_key(&brick), dims, Some(queued));
                 n += 1;
             }
@@ -308,10 +412,10 @@ impl Epoch {
     /// not yet painted for it, or was queued before that tile's first paint. An edit queued
     /// after a tile's first paint does not block; it carries over as the shown map's do.
     fn blocking(&self, dims: Dims, visible: &[bool]) -> impl Iterator<Item = u32> {
-        self.edits.iter().filter(move |&(&brick, &queued)| {
+        self.edits.iter().filter(move |&(brick, queued)| {
             Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims, self.grid.as_deref())
                 .any(|(i, _)| visible[i] && self.painted[i].is_none_or(|first| queued < first))
-        }).map(|(&brick, _)| brick)
+        }).map(|(brick, _)| brick)
     }
 
     /// The sun's displacement from this projection, map texels at the world's height.
@@ -403,7 +507,7 @@ impl Epoch {
     }
 
     fn apply_returning(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, returning: &[bool]) -> usize {
-        let edits: Vec<_> = self.edits.keys().copied().filter(|&brick| {
+        let edits: Vec<_> = self.edits.iter().map(|(brick, _)| brick).filter(|&brick| {
             Self::page_tiles(&self.frame, self.range, self.side, self.row, brick, dims, self.grid.as_deref()).any(|(i, _)| returning[i])
         }).collect();
         self.apply_these(dims, pages, &edits)
