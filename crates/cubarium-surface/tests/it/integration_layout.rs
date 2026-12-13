@@ -2,7 +2,11 @@
 
 #[test]
 fn integration_tests_share_one_target() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // labd can reuse a binary after its build checkout has gone. Use the running
+    // checkout from Cargo, falling back to the build path for standalone runs.
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let root = std::path::PathBuf::from(manifest_dir).join("../..");
     // No separate targets are currently needed. Any future exception needs a reason here.
     let exceptions: &[&str] = &[];
     let mut files = Vec::new();
