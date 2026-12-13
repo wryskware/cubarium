@@ -84,12 +84,26 @@ Summed from the separate timings above, the tick less water on Eidolon stands ne
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
+**Alone, the simulation fits 1× on that machine.** Main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on (labd `1213-122736-sim-bench-68590026-68590-3b5f`): 38.4 to 38.8 ms a tick less the water leg, against the 50 ms budget. That points at what the renderer thread measured in the app there, the four cores shared with the renderer's helpers and 15 ms of snapshot a world version, and not at the tick's own length. Its stages at period 40, wall ms:
+
+| Stage | Wardian, 4 threads | Eidolon, 8 threads, settled |
+|---|---:|---:|
+| Plant begin, with the drinking fields beside it | 4.97 | 3.28 |
+| Animal begin | 1.54 | 0.95 |
+| Reads side by side | 14.31 | 8.26 |
+| ↳ plant read | 14.11 | 7.58 |
+| ↳ animal read | 10.54 | 7.41 |
+| Plant finish | 12.30 | 7.93 |
+| Animal finish | 3.88 | 2.85 |
+
+The plants set every long stage there: begin, read and finish are 31.6 of the leg's 37.2 ms. The Eidolon column is main before the second and third cuts, after 2,400 warm ticks.
+
 Next, by size:
 
-1. **The tick on the smaller machine.** Time the leg on that CPU at four threads (`--in-place --host wardian --threads 4`) before choosing more packages. Stages that are short at eight threads may lead there.
-2. **Propagation's donors pass**: the runners' search, above.
-3. **The plant finish**, 7.9 ms at period 40 in a settled world: crowns publish 1.7, cover growth 1.2, seed bank 1.0.
-4. **The drinking recheck itself**, 2.7 ms on one thread. It now runs beside the plant begin, so it only shows where the plant begin is shorter (period 120) and on the copied path without a card.
+1. **Propagation's donors pass**: the runners' search, above. It is 2.6 ms on the smaller machine and 1.4 on Eidolon.
+2. **The plant finish**: crowns publish (2.1 ms on the smaller machine, 1.7 on Eidolon), cover growth (2.0, 1.2), the seed bank (1.7, 1.0), the feed plan (1.8, 1.0).
+3. **The plant read**, which sets the read stage at period 40 on both machines: the drink's reads are 4.0 and 2.4 ms of it.
+4. **The drinking recheck itself**, 4.1 and 2.7 ms on one thread. It now runs beside the plant begin, so it only shows where the plant begin is shorter (period 120) and on the copied path without a card.
 5. **Hunter routing and a working colony.** This world has no Veilhounds and no colonists, so the waypoint rebuild of 8 to 13 ms listed in `design/tasks/performance.md` is outside every number here.
 
 ## Plant storage on main
