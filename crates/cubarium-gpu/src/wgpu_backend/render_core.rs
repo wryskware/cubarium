@@ -2848,9 +2848,8 @@ impl RenderCore {
         self.water_layer.set_cull_chunks(on);
     }
 
-    /// FAR-512: count the mesh primary's shade and extra passes' and the plant passes' work
-    /// from the next frame (a debug switch: off, each pass pays one uniform branch).
-    /// [`RenderCore::work_counts`] reads the last frame's.
+    /// Count work from the next frame for [`RenderCore::work_counts`]. The first
+    /// counted animal draw on each sun path can compile its diagnostic pipeline.
     pub fn set_counting(&mut self, gpu: &Gpu, on: bool) {
         self.counting = on;
         if let Some(m) = self.mesh.as_mut() {
@@ -4098,7 +4097,7 @@ impl RenderCore {
             #[cfg(not(feature = "rtx"))]
             let fine_hw = None;
             self.life.record(gpu, encoder, renderer, world, view, size, core, layers, hw, fine_hw, look.figure_sun, look.indexed_plant_quads, look.far_cover,
-                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]));
+                |e, i| stamp(e, [4, 5, 14, 20, 21, 22, 27][i as usize]))?;
             if mesh_samples == Some(1) && super::mesh_core::vine_feedback() {
                 self.life.save_vine_feedback(encoder, &self.mesh.as_ref().unwrap().figure_tiles);
             }

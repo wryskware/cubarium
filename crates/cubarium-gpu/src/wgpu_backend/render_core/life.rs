@@ -23,6 +23,8 @@ pub(crate) mod shadow_tiles;
 #[path = "plant_far.rs"]
 pub mod plant_far;
 
+use std::sync::{Arc, OnceLock};
+
 use anyhow::{Result, anyhow, ensure};
 
 use super::super::{Gpu, job_room};
@@ -776,13 +778,87 @@ pub(super) struct CoreTargets<'a> {
     pub generation: u64,
 }
 
+#[derive(Clone, Copy)]
+enum FigurePath {
+    March,
+    PerCube,
+    #[cfg(feature = "rtx")]
+    Hardware,
+}
+
+/// Both draws use the same module, layouts and specialisation. Keep those inputs
+/// with the warmed pipeline so a profiler can request its variant on any clone.
+struct FigureShader {
+    path: FigurePath,
+    module: wgpu::ShaderModule,
+    layouts: [wgpu::BindGroupLayout; 4],
+    constants: Vec<(String, f64)>,
+}
+
+struct FigureLayer {
+    normal: wgpu::RenderPipeline,
+    shader: FigureShader,
+    counted: OnceLock<Result<wgpu::RenderPipeline>>,
+}
+
+impl FigureShader {
+    fn warm(self, gpu: &Gpu) -> Arc<FigureLayer> {
+        Arc::new(FigureLayer { normal: self.compile(gpu, false), shader: self, counted: OnceLock::new() })
+    }
+
+    fn compile(&self, gpu: &Gpu, counted: bool) -> wgpu::RenderPipeline {
+        let (label, fragment) = match (self.path, counted) {
+            (FigurePath::March, false) => ("core animal layer", "rcFigFrag"),
+            (FigurePath::March, true) => ("core animal layer (counting)", "rcFigFragCount"),
+            (FigurePath::PerCube, false) => ("core animal layer (per cube)", "rcFigCachedFrag"),
+            (FigurePath::PerCube, true) => ("core animal layer (per cube, counting)", "rcFigCachedFragCount"),
+            #[cfg(feature = "rtx")]
+            (FigurePath::Hardware, false) => ("core animal layer (hardware sun)", "rcFigFrag"),
+            #[cfg(feature = "rtx")]
+            (FigurePath::Hardware, true) => ("core animal layer (hardware sun, counting)", "rcFigFragCount"),
+        };
+        let mut constants: Vec<_> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let vertex_len = constants.len();
+        if matches!(self.path, FigurePath::PerCube) {
+            constants.push(("FIG_CACHED_SUN", 1.0));
+        }
+        render_pipeline(
+            gpu,
+            label,
+            &self.layouts.each_ref().map(Some),
+            32,
+            (&self.module, "rcFigVert", &constants[..vertex_len]),
+            (&self.module, fragment, &constants),
+            &figure_targets(),
+            true,
+            FIG_SAMPLES,
+        )
+    }
+}
+
+impl FigureLayer {
+    fn pipeline(&self, gpu: &Gpu, counted: bool) -> Result<&wgpu::RenderPipeline> {
+        if !counted {
+            return Ok(&self.normal);
+        }
+        self.counted.get_or_init(|| {
+            let build = || gpu.validated("counted animal layer", || Ok(self.shader.compile(gpu, true)));
+            // The normal hardware layer already held a turn during warm-up.
+            #[cfg(feature = "rtx")]
+            if matches!(self.shader.path, FigurePath::Hardware) {
+                return crate::pipeline_cache::ray_query_turn(build);
+            }
+            build()
+        }).as_ref().map_err(|error| anyhow!("{error:#}"))
+    }
+}
+
 #[derive(Clone)]
 struct FigureCubePipelines {
     compute: wgpu::ComputePipeline,
     compute_layout: wgpu::BindGroupLayout,
     images_layout: wgpu::BindGroupLayout,
-    layer: wgpu::RenderPipeline,
-    counted: wgpu::RenderPipeline,
+    layer: Arc<FigureLayer>,
 }
 
 struct FigureCubeFrame {
@@ -921,8 +997,7 @@ pub(super) struct Life {
     core_cam: wgpu::Buffer,
     bricks: (wgpu::TextureView, wgpu::TextureView),
     sky_cut_gen: u64,
-    fig_layer: wgpu::RenderPipeline,
-    fig_count_layer: wgpu::RenderPipeline,
+    fig_layer: Arc<FigureLayer>,
     fig_cubes: FigureCubePipelines,
     fig_cube_answers: Option<wgpu::Buffer>,
     fig_composite: [wgpu::RenderPipeline; 2],
@@ -1201,8 +1276,7 @@ pub(super) struct LifePipelines {
     data_layout: wgpu::BindGroupLayout,
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
-    fig_layer: wgpu::RenderPipeline,
-    fig_count_layer: wgpu::RenderPipeline,
+    fig_layer: Arc<FigureLayer>,
     fig_cubes: FigureCubePipelines,
     fig_composite: [wgpu::RenderPipeline; 2],
     plant: Option<PlantPipelines>,
@@ -1306,8 +1380,8 @@ impl LifePipelines {
         let animals = || {
             gpu.validated("core animal pipelines", || {
                 let source = figure_source()?;
-                let constants = module_constants(&source, spec, wrap_z)?;
-                let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                let fig_constants = module_constants(&source, spec, wrap_z)?;
+                let constants: Vec<_> = fig_constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
                 let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("core animals"),
                     source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
@@ -1343,27 +1417,18 @@ impl LifePipelines {
                     texture_entry(27, T::Float { filterable: false }, true),
                     texture_entry(28, T::Float { filterable: false }, true),
                 ]);
-                let layer = |label, fragment, images, fs_constants: &[(&str, f64)]| render_pipeline(
-                    gpu,
-                    label,
-                    &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(images)],
-                    32,
-                    (&module, "rcFigVert", &constants),
-                    (&module, fragment, fs_constants),
-                    &figure_targets(),
-                    true,
-                    FIG_SAMPLES,
-                );
-                let fig_layer = layer("core animal layer", "rcFigFrag", &fig_images_layout, &constants);
-                let fig_count_layer = layer("core animal layer (counting)", "rcFigFragCount", &fig_images_layout, &constants);
-                let mut cached_constants = constants.clone();
-                cached_constants.push(("FIG_CACHED_SUN", 1.0));
+                let layer = |path, images: &wgpu::BindGroupLayout| FigureShader {
+                    path,
+                    module: module.clone(),
+                    layouts: [world_layout.clone(), data_layout.clone(), cam_layout.clone(), images.clone()],
+                    constants: fig_constants.clone(),
+                }.warm(gpu);
+                let fig_layer = layer(FigurePath::March, &fig_images_layout);
                 let fig_cubes = FigureCubePipelines {
                     compute: compute_pipeline(gpu, "core animal sun per cube",
                         &[Some(world_layout), Some(&data_layout), Some(&cam_layout), Some(&cube_compute_layout)],
                         &module, "rcFigCubeSun", &constants),
-                    layer: layer("core animal layer (per cube)", "rcFigCachedFrag", &cube_images_layout, &cached_constants),
-                    counted: layer("core animal layer (per cube, counting)", "rcFigCachedFragCount", &cube_images_layout, &cached_constants),
+                    layer: layer(FigurePath::PerCube, &cube_images_layout),
                     images_layout: cube_images_layout,
                     compute_layout: cube_compute_layout,
                 };
@@ -1382,7 +1447,7 @@ impl LifePipelines {
                     composite("rcFigComposite", &[over(F::Rgba16Float)]),
                     composite("rcFigCoverage", &[over(F::Rgba16Float), plain(F::R8Unorm)]),
                 ];
-                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes))
+                Ok((data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite, fig_cubes))
             })
         };
 
@@ -1400,7 +1465,7 @@ impl LifePipelines {
             };
             (animals, plant)
         });
-        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_count_layer, fig_composite, fig_cubes) = animals?;
+        let (data_layout, fig_images_layout, comp_layout, fig_layer, fig_composite, fig_cubes) = animals?;
         let (plant, vis_count, feed) = plant?.map_or((None, None, None), |(plant, count, feed)| (Some(plant), Some(count), feed));
         Ok(Self {
             cam_layout,
@@ -1408,7 +1473,6 @@ impl LifePipelines {
             fig_images_layout,
             comp_layout,
             fig_layer,
-            fig_count_layer,
             fig_cubes,
             fig_composite,
             plant,
@@ -1540,7 +1604,6 @@ impl Life {
             bricks,
             sky_cut_gen,
             fig_layer: pipes.fig_layer.clone(),
-            fig_count_layer: pipes.fig_count_layer.clone(),
             fig_cubes: pipes.fig_cubes.clone(),
             fig_cube_answers: None,
             fig_composite: pipes.fig_composite.clone(),
@@ -2002,8 +2065,8 @@ impl Life {
         self.targets.as_ref().map(|t| (t.b_origin, t.b_plan.alloc, t.b.bytes()))
     }
 
-    /// FAR-512: count the plant passes' work from the next frame (a debug switch; the
-    /// visibility pass then draws with its counting build, the same samples).
+    /// Count plant and animal work from the next frame. The animal pipeline
+    /// depends on the draw path selected in [`Life::record`].
     pub(super) fn set_counting(&mut self, gpu: &Gpu, on: bool) {
         self.counts.set(gpu, on);
         if on && self.vis_count.is_some() && self.vis_stats.is_none() {
@@ -2224,7 +2287,7 @@ impl Life {
         indexed_plant_quads: bool,
         far_cover: Option<plant_far::FarSettings>,
         mut mark: impl FnMut(&mut wgpu::CommandEncoder, u32),
-    ) {
+    ) -> Result<()> {
         self.ensure_targets(gpu, size, &core);
         // FINE-PLANTS-3: the plant shade reads the grown plants' samples from the fine pass's
         // buffers (bound again when they are new), and the plants handing over this frame.
@@ -2713,6 +2776,19 @@ impl Life {
             };
             mark(encoder, 6);
             let (ox, oy) = t.b_origin;
+            // A per-cube request can fall back to the fragment path. Choose the
+            // counting variant only after we know which draw will actually run.
+            #[cfg(feature = "rtx")]
+            let hw_layer = fine_hw.as_ref().zip(fine_hw_group).map(|(fh, images)| (&fh.pipes.figures, images));
+            #[cfg(not(feature = "rtx"))]
+            let hw_layer: Option<(&Arc<FigureLayer>, &wgpu::BindGroup)> = None;
+            let (figure_layer, images) = if let Some(cubes) = &cubes {
+                (&self.fig_cubes.layer, &cubes.images)
+            } else if let Some(hw) = hw_layer {
+                hw
+            } else {
+                (&self.fig_layer, if occluded { &t.fig_images } else { &t.fig_images_core })
+            };
             // FIGURE-WHY: a counted frame first draws the layers as the timed frames do (their
             // pipelines, under statistics queries by layer and model kind), then again with the
             // counting build, which clears and redraws every sample: the same layers. Only the
@@ -2727,6 +2803,7 @@ impl Life {
                     if !draw {
                         continue;
                     }
+                    let layer_pipeline = figure_layer.pipeline(gpu, counted && !hybrid)?;
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some(if b { "core animals B" } else { "core animals A" }),
                         color_attachments: &[
@@ -2740,25 +2817,6 @@ impl Life {
                     // The screen viewport shifted to the layer's origin; fragments add the
                     // same offset when reading the full-screen occluder.
                     pass.set_viewport(-(origin.0 as f32), -(origin.1 as f32), size.0 as f32, size.1 as f32, 0.0, 1.0);
-                    let (layer_pipeline, images) = if let Some(cubes) = &cubes {
-                        (if counted { &self.fig_cubes.counted } else { &self.fig_cubes.layer }, &cubes.images)
-                    } else {
-                        #[cfg(feature = "rtx")]
-                        let hw_layer = fine_hw.as_ref().zip(fine_hw_group).map(|(fh, images)| {
-                            let pipeline = match &fh.pipes.variants {
-                                Some(v) if counted => &v.counted,
-                                _ => &fh.pipes.figures,
-                            };
-                            (pipeline, images)
-                        });
-                        #[cfg(not(feature = "rtx"))]
-                        let hw_layer: Option<(&wgpu::RenderPipeline, &wgpu::BindGroup)> = None;
-                        match hw_layer {
-                            Some(pair) => pair,
-                            None => (if counted { &self.fig_count_layer } else { &self.fig_layer },
-                                if occluded { &t.fig_images } else { &t.fig_images_core }),
-                        }
-                    };
                     if let Some(s) = stats {
                         s.begin_at(&mut pass, super::figure_why::stat_query(b, false));
                         written[super::figure_why::stat_query(b, false) as usize] = true;
@@ -2873,6 +2931,7 @@ impl Life {
         self.last_draws = drew;
         self.stats_drawn = stats_drawn;
         self.fig_stats_drawn = fig_stats_drawn;
+        Ok(())
     }
 }
 
