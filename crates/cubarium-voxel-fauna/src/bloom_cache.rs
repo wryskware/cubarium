@@ -135,6 +135,12 @@ impl BloomCache {
         blooms
     }
 
+    /// The blooms as the last [`BloomCache::refresh`] left them (what it returned), `None`
+    /// before the first.
+    pub(crate) fn held(&self) -> Option<&Blooms> {
+        self.blooms.as_ref()
+    }
+
     /// The held list brought up by `listed` (module note); `false` when it cannot be (the
     /// counts disagree with the read it was taken at), and the caller reads the whole layer.
     fn patch(&mut self, fv: &FloraView<'_>, listed: &TouchedSince<'_>, read: &mut Read) -> bool {
@@ -232,6 +238,22 @@ impl Blooms {
 thread_local! {
     /// Tests: read the whole layer at every refresh (the kept list off).
     pub(crate) static PATCH_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: this thread's [`PATCH_OFF`], for a refresh run on a pool worker to carry
+/// ([`with_patch_off`]; ANIMAL-WARM runs the stage's refresh beside others on the pool).
+#[cfg(test)]
+pub(crate) fn patch_off() -> bool {
+    PATCH_OFF.with(|c| c.get())
+}
+
+/// Tests: `f` with this thread's [`PATCH_OFF`] at `off`, put back after.
+#[cfg(test)]
+pub(crate) fn with_patch_off<R>(off: bool, f: impl FnOnce() -> R) -> R {
+    let was = PATCH_OFF.with(|c| c.replace(off));
+    let out = f();
+    PATCH_OFF.with(|c| c.set(was));
+    out
 }
 
 /// Whether a refresh may bring the held list up (tests switch it off).

@@ -152,7 +152,9 @@ pub struct MeadowWindConfig {
     /// the live flora field, instead of today's tufts. Off: exactly today's picture.
     pub cover_looks: bool,
     /// FAR-LOOKS: output pixels per world voxel below which ground-cover bricks switch from
-    /// half-voxel tufts to coarser one-voxel blocks (`0` off: today's three levels unchanged).
+    /// half-voxel tufts to coarser one-voxel blocks (`0` off: the three base levels alone). On at
+    /// 8 since 2026-12-13 (Wrysk's pick from side-by-side sheets): it halves the ground cover's
+    /// triangles in the forest and shows only with the camera pulled out.
     pub cover_far_px: f32,
 }
 
@@ -160,7 +162,7 @@ impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
             sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
-            cover_far_px: 0.0 }
+            cover_far_px: 8.0 }
     }
 }
 
@@ -2647,18 +2649,52 @@ pub fn torus_zoom() -> &'static Registry {
     ], Vec::new(), Vec::new()))
 }
 
-/// The free camera's sampling path. The four-sample path draws at the fitted output size.
+/// The free camera's antialiasing (AA-SETTINGS): how edges are smoothed. The render scale
+/// (`light.taa_render_ratio`) is its own setting and applies under every choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Antialiasing {
+    /// One sample a pixel, no jitter, no blending over frames.
+    Off,
+    /// One jittered sample a pixel, blended over frames (the temporal resolve).
     #[default]
     Smooth,
+    /// Four samples a pixel (MSAA).
     FourSamples,
 }
 
 impl Antialiasing {
     pub fn name(self) -> &'static str {
-        match self { Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
+        match self { Self::Off => "off", Self::Smooth => "smooth", Self::FourSamples => "four_samples" }
+    }
+}
+
+/// FSR-PORT (Wrysk, 2026-12-13, card 20261213-re2ej: trial AMD's FSR upscaler behind a switch
+/// left off): what resolves Smooth's jittered frames. Not in the settings menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmoothResolve {
+    /// The game's own temporal resolve (TAA-2).
+    #[default]
+    Own,
+    /// AMD's FSR 3.1 upscaler.
+    Fsr,
+}
+
+impl SmoothResolve {
+    pub fn name(self) -> &'static str {
+        match self { Self::Own => "own", Self::Fsr => "fsr" }
+    }
+}
+
+impl std::str::FromStr for SmoothResolve {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "own" => Ok(Self::Own),
+            "fsr" => Ok(Self::Fsr),
+            _ => Err(format!("smooth_resolve must be own or fsr, got {value:?}")),
+        }
     }
 }
 
@@ -2666,9 +2702,10 @@ impl std::str::FromStr for Antialiasing {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "off" => Ok(Self::Off),
             "smooth" => Ok(Self::Smooth),
             "four_samples" => Ok(Self::FourSamples),
-            _ => Err(format!("antialiasing must be smooth or four_samples, got {value:?}")),
+            _ => Err(format!("antialiasing must be off, smooth or four_samples, got {value:?}")),
         }
     }
 }
@@ -2762,13 +2799,17 @@ pub struct ShadeCapConfig {
     pub vine_fine_workers: u32,
     pub sun_shadows: SunShadows,
     pub antialiasing: Antialiasing,
+    /// FSR-PORT: what resolves Smooth's frames (the game's own by default).
+    pub smooth_resolve: SmoothResolve,
+    /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it, the trial's value).
+    pub fsr_sharpness: f32,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
     pub shadow_tiles_per_frame: u32,
     pub shadow_drift_texels: f32,
     pub shadow_ground_mask: u32,
-    /// Output to scene dimension ratio for temporal upsampling.
+    /// The render scale: output to scene dimension ratio under every antialiasing choice.
     pub taa_render_ratio: f32,
     pub taa_period: u32,
     pub taa_still_frames: f32,
@@ -2819,6 +2860,8 @@ impl Default for ShadeCapConfig {
             vine_fine_workers: 4,
             sun_shadows: SunShadows::default(),
             antialiasing: Antialiasing::default(),
+            smooth_resolve: SmoothResolve::Own,
+            fsr_sharpness: 0.0,
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
@@ -2867,6 +2910,10 @@ pub fn shade_cap() -> &'static Registry {
             "Maximum resident bytes of packed vine faces, shared across copies."),
         Row::new("light.antialiasing", "mode (smooth, four_samples)", Range::any(),
             "free camera: temporal resolve at the selected render scale or four samples at full size"),
+        Row::new("light.smooth_resolve", "mode (own, fsr)", Range::any(),
+            "free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu)"),
+        Row::new("light.fsr_sharpness", "fraction", Range::fraction(),
+            "free camera, Smooth through FSR: RCAS sharpening (0 bypasses it)"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -2882,7 +2929,7 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.shadow_ground_mask", "species bits", Range::nonneg(),
             "species omitted from cached sun casters (springturf and velvetpad by default)"),
         Row::new("light.taa_render_ratio", "ratio", Range::closed(1., 2.),
-            "Output pixels per scene pixel along each axis in the temporal resolve (1 native)"),
+            "Output pixels per scene pixel along each axis, under every antialiasing choice (1 native)"),
         Row::new("light.taa_period", "frames", Range::nonneg(),
             "Length of the repeating Halton(2,3) jitter cycle (minimum one)"),
         Row::new("light.taa_still_frames", "frames", Range::nonneg(),
@@ -2999,8 +3046,8 @@ mod shade_cap_tests {
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
-        // fine latticevine's four, and the fine-pass sun mode.
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1);
+        // fine latticevine's four, the fine-pass sun mode, and the Smooth resolve's two (FSR-PORT).
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));
@@ -3034,8 +3081,8 @@ mod shade_cap_tests {
 
     #[test]
     fn meadow_wind_cover_far_px_round_trips_and_validates() {
+        // The default itself is a tuned look, not pinned here.
         let defaults: MeadowWindConfig = from_value(to_value(&toml::Table::new()).unwrap()).unwrap();
-        assert_eq!(defaults.cover_far_px, 0.0);
         let cfg = MeadowWindConfig { cover_far_px: 4.5, ..defaults };
         let copy: MeadowWindConfig = from_value(to_value(&cfg).unwrap()).unwrap();
         assert_eq!(copy.cover_far_px, 4.5);

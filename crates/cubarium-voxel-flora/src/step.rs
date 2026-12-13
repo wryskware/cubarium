@@ -2277,6 +2277,46 @@ fn wrapped_delta(a: f64, b: f64, period: f64) -> f64 {
     d
 }
 
+/// `wrap.dz(z0, z).abs()` for a row `z` on the world, without its division: `z - z0` lies
+/// within one depth of nought, so one fold by a whole depth is all a torus needs.
+#[inline]
+fn near_dz(wrap: cubarium_voxel::Wrap, z0: i64, z: u32) -> i64 {
+    let d = i64::from(z) - z0;
+    let n = i64::from(wrap.depth);
+    let d = if !wrap.wrap_z {
+        d
+    } else if 2 * d > n {
+        d - n
+    } else if 2 * d < -n {
+        d + n
+    } else {
+        d
+    };
+    d.abs()
+}
+
+#[cfg(test)]
+mod near_dz_tests {
+    use super::near_dz;
+    use cubarium_voxel::Wrap;
+
+    /// Every pair of rows on small rings and tori, odd and even depths: the wrap's own
+    /// distance.
+    #[test]
+    fn near_dz_is_the_wraps_distance() {
+        for depth in [1u32, 2, 3, 7, 8, 33] {
+            for wrap_z in [false, true] {
+                let wrap = Wrap { width: 5, depth, wrap_z };
+                for z0 in 0..depth {
+                    for z in 0..depth {
+                        assert_eq!(near_dz(wrap, i64::from(z0), z), wrap.dz(i64::from(z0), i64::from(z)).abs(), "depth {depth} torus {wrap_z} {z0}->{z}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------------------- 5. water
 
 /// What one stand got, the moisture factor its income reads, and how waterlogged its
@@ -6047,22 +6087,28 @@ pub(crate) fn canopy_pays(
 /// The farthest any stand's foliage can reach sideways, in whole cells of `voxel_m`: the
 /// widest crown radius any species reaches at any size, times its widest layer.
 pub(crate) fn shade_reach(config: &FloraConfig, voxel_m: f64) -> i64 {
-    Species::ALL
-        .iter()
-        .map(|&sp| {
-            let sc = config.species(sp);
-            let layer = sc
-                .profile
-                .iter()
-                .flat_map(|p| p.layers.iter())
-                .filter(|l| l.kind.bears_foliage())
-                .map(|l| l.radius)
-                .fold(0.0f64, f64::max);
-            let r = sc.crown_radius_m[0].max(sc.crown_radius_m[1]).max(0.0) / voxel_m;
-            (r * layer).ceil() as i64 + 1
-        })
-        .max()
-        .unwrap_or(1)
+    species_shade_reach(config, voxel_m).into_iter().max().unwrap_or(1)
+}
+
+/// [`shade_reach`] species by species, by [`Species::index`]: the farthest, in whole cells
+/// along `x` or `z`, that any foliage layer of a stand of that species reaches sideways at
+/// any size. A layer's disc radius is its profile `radius` times the stand's crown radius
+/// ([`crate::layer_iter`]), and the crown radius never exceeds the larger end of
+/// `crown_radius_m`, so a stand farther than this from a column along either axis shades
+/// nothing in it.
+pub(crate) fn species_shade_reach(config: &FloraConfig, voxel_m: f64) -> [i64; Species::COUNT] {
+    Species::ALL.map(|sp| {
+        let sc = config.species(sp);
+        let layer = sc
+            .profile
+            .iter()
+            .flat_map(|p| p.layers.iter())
+            .filter(|l| l.kind.bears_foliage())
+            .map(|l| l.radius)
+            .fold(0.0f64, f64::max);
+        let r = sc.crown_radius_m[0].max(sc.crown_radius_m[1]).max(0.0) / voxel_m;
+        ((r * layer).ceil() as i64).saturating_add(1)
+    })
 }
 
 /// **The light a stand would earn on its site now**, `L_eff`: [`light_per_stand`]'s sweep
@@ -6104,7 +6150,8 @@ pub(crate) fn canopy_light_with(
     // Optical depth over each of the receiver's layers, summed.
     let mut over: Vec<f64> = vec![0.0; mine.len()];
     let lowest = mine.iter().map(|l| l.top).fold(f64::INFINITY, f64::min);
-    let reach = shade_reach(config, voxel_m);
+    let reaches = species_shade_reach(config, voxel_m);
+    let reach = reaches.into_iter().max().unwrap_or(1);
     let (x0, z0) = (i64::from(receiver.site.x), i64::from(receiver.site.z));
     let w = i64::from(width);
     let xs: Vec<u32> = if 2 * reach + 1 >= w {
@@ -6118,10 +6165,19 @@ pub(crate) fn canopy_light_with(
     // replaces (CONTEST).
     let shares_face = !config.species(receiver.species).ground_cover;
     let mut theirs: Vec<Shade> = Vec::with_capacity(4);
-    let mut visit = |s: &Stand| {
-        if (s.site == receiver.site && !(shares_face && same_face_shades(s, receiver)))
-            || wrap.dz(z0, i64::from(s.site.z)).abs() > reach
-        {
+    // `dx`: the stand's slab's distance from the receiver's column along `x`, the shorter
+    // way round.
+    let mut visit = |s: &Stand, dx: i64| {
+        let dz = near_dz(wrap, z0, s.site.z);
+        if (s.site == receiver.site && !(shares_face && same_face_shades(s, receiver))) || dz > reach {
+            return;
+        }
+        // RUNNER-SEARCH: its own species' reach, before any of its crown is computed. A stand
+        // farther than that from the receiver's column along either axis has no layer whose
+        // disc holds it (every layer's test below would skip it), so it adds nothing; most of
+        // the window is small plants well out of their own reach of it.
+        let own = reaches[s.species.index()];
+        if dz > own || dx > own {
             return;
         }
         let sc = config.species(s.species);
@@ -6155,25 +6211,39 @@ pub(crate) fn canopy_light_with(
             wrap.z_interval(z0 - reach, z0 + reach).map_or_else(Vec::new, |span| span.iter().collect())
         })
     });
+    // RUNNER-SEARCH: by distance `d` along the farther axis, the species whose reach is at
+    // least `d` (bits by `Species::index`). A column holding none of them has no stand the
+    // visit would not turn away on its own reach, so its stands are not read at all.
+    let far = reach.min(i64::from(width.max(view.config.depth))).max(0) as usize;
+    let mut wide: Vec<u16> = vec![0; far + 1];
+    for (d, bits) in wide.iter_mut().enumerate() {
+        for (k, &r) in reaches.iter().enumerate() {
+            if r >= d as i64 {
+                *bits |= 1 << k;
+            }
+        }
+    }
+    let wide_at = |d: i64| usize::try_from(d).ok().and_then(|d| wide.get(d)).copied().unwrap_or(0);
     let mut gathered: Vec<u32> = Vec::new();
     for x in xs {
+        let dx = wrap.dx(x0, i64::from(x)).abs();
         match (cols, &rows) {
             (Some(c), Some(rows)) => {
-                c.gather(x, rows, &mut gathered);
+                c.gather_where(x, rows, |z| wide_at(dx.max(near_dz(wrap, z0, z))), &mut gathered);
                 for &i in &gathered {
-                    visit(&stands[i as usize]);
+                    visit(&stands[i as usize], dx);
                 }
             }
             (Some(c), None) => {
                 for s in stands.range(c.slab(x)) {
-                    visit(s);
+                    visit(s, dx);
                 }
             }
             (None, _) => {
                 let a = stands.partition_point(|s| s.site.x < x);
                 let b = stands.partition_point(|s| s.site.x <= x);
                 for s in stands.range(a..b) {
-                    visit(s);
+                    visit(s, dx);
                 }
             }
         }
@@ -6375,20 +6445,27 @@ pub fn establishment_gates_with_sky(
             // under a closed canopy is a fungus in its habitat.
             Trophic::Saprotroph => true,
         },
-        substrate_ok: match sc.trophic {
-            Trophic::Photo => true,
-            // Optional legacy seep can admit a dark face without substrate.
-            Trophic::Saprotroph => {
-                dead_wood + litter >= sc.establish_substrate_min
-                    || (!sc.substrate_required && sc.dark_establish_min > 0.0 && darkness >= sc.dark_establish_min)
-            }
-        },
+        substrate_ok: substrate_open(sc, dead_wood, litter, darkness),
         darkness,
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
         ground_ok: !built_site(view, site),
         soil_share,
         soil_ok: sc.establish_soil_share_max >= 1.0 || soil_share <= sc.establish_soil_share_max,
+    }
+}
+
+/// The substrate gate ([`Gates::substrate_ok`]) for a mycelium box holding `dead_wood` and
+/// `litter`, at `darkness`: always open for a [`Trophic::Photo`] species. A saprotroph's
+/// opens on enough substrate, or, by the optional legacy seep, on a dark enough face when
+/// the species does not require substrate.
+pub(crate) fn substrate_open(sc: &SpeciesConfig, dead_wood: f64, litter: f64, darkness: f64) -> bool {
+    match sc.trophic {
+        Trophic::Photo => true,
+        Trophic::Saprotroph => {
+            dead_wood + litter >= sc.establish_substrate_min
+                || (!sc.substrate_required && sc.dark_establish_min > 0.0 && darkness >= sc.dark_establish_min)
+        }
     }
 }
 

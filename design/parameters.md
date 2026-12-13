@@ -11002,6 +11002,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `light.fsr_sharpness` | 0.0 | fraction | [0, 1] | free camera, Smooth through FSR: RCAS sharpening (0 bypasses it) |
 | `light.image_aa` | 0 | mode | [0, 3] | Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges) |
 | `light.one_light_full_px` | 0.800000011920929 | px | [0, 1] | one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1) |
 | `light.shade_cap_plants_under_px` | 0.0 | 1080p px | [0, inf) | free camera: plant face-texel span at 1080p under which a plant cell shades as one box (scaled by render height / 1080; 0 off) |
@@ -11021,7 +11022,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.taa_live_frames` | 4.0 | frames | [0, inf) | Longest history of plant and water pixels while the life clock runs |
 | `light.taa_move_frames` | 8.0 | frames | [0, inf) | Longest history while the camera moves |
 | `light.taa_period` | 8 | frames | [0, inf) | Length of the repeating Halton(2,3) jitter cycle (minimum one) |
-| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis in the temporal resolve (1 native) |
+| `light.taa_render_ratio` | 1.0 | ratio | [1, 2] | Output pixels per scene pixel along each axis, under every antialiasing choice (1 native) |
 | `light.taa_still_frames` | 64.0 | frames | [0, inf) | History length on an unchanged camera once a jitter cycle is in |
 | `light.taa_zoom_limit` | 1.5 | ratio | [0, inf) | History tap magnification (old footprint over new) past which it is dropped |
 | `light.vine_fine_bytes` | 8388608 | bytes | [0, inf) | Maximum resident bytes of packed vine faces, shared across copies. |
@@ -11030,6 +11031,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
+| `light.smooth_resolve` | "own" | mode (own, fsr) | (-inf, inf) | free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu) |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
@@ -11063,7 +11065,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
-| `render.meadow.cover_far_px` | 0.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
+| `render.meadow.cover_far_px` | 8.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
 | `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
 | `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
 | `render.meadow.sheen_desaturate` | 0.30000001192092896 | fraction | [0, 1] | the sheen's tone: this share toward the colour's grey |

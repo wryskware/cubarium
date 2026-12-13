@@ -7,7 +7,7 @@ pub(super) const SETTINGS: Settings = Settings {
 };
 
 /// Root-mean-square difference of two RGBA8 pictures' colour, 0..255.
-fn rms(a: &[u8], b: &[u8]) -> f64 {
+pub(super) fn rms(a: &[u8], b: &[u8]) -> f64 {
     let (sum, n) = a.chunks_exact(4).zip(b.chunks_exact(4)).fold((0f64, 0usize), |(s, n), (p, q)| {
         (s + (0..3).map(|c| (f64::from(p[c]) - f64::from(q[c])).powi(2)).sum::<f64>(), n + 3)
     });
@@ -300,5 +300,32 @@ fn a_receding_pool_reveals_its_dry_floor_on_a_stopped_camera() {
     assert!(drained.len() > 100);
     let worst = drained.iter().map(|&p| diff(&got.rgba, p, &now.rgba, p)).max().unwrap();
     assert!(worst <= 1, "a newly exposed floor pixel retained {worst} levels of water colour");
+    rig.no_errors();
+}
+
+/// FSR-PORT (the fsr-spike trial's test): through FSR, a turn moves the picture and an explicit
+/// cut gives back the cold view's picture and picks, at 67 % and 50 %.
+#[test]
+fn fsr_cut_restores_the_cold_world_at_both_render_scales() {
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let cam = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.);
+    let view = cam.view(PIC);
+    let other = CoreCamera { yaw_deg: cam.yaw_deg + 8., ..cam }.view(PIC);
+    for (ratio, sharpness) in [(1.5, 0.), (2., 0.5)] {
+        let look = CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false,
+            temporal: Some(Settings { render_ratio: ratio, ..SETTINGS }),
+            fsr: Some(crate::wgpu_backend::render_core::temporal::FsrSettings { sharpness, meters_per_voxel: 0.125 }),
+            ..CoreLook::default() };
+        let fresh = rig.shot(&mut core, &view, look);
+        let moving = rig.shot(&mut core, &other, look);
+        assert!(rms(&fresh.rgba, &moving.rgba) > 1., "turning must move visible geometry");
+        let cut = rig.shot(&mut core, &view, CoreLook { camera_epoch: 1, ..look });
+        assert!(rms(&fresh.rgba, &cut.rgba) < 0.5, "cut must match the cold view");
+        assert_eq!(fresh.surface, cut.surface, "cold picks use centred scene samples");
+    }
     rig.no_errors();
 }

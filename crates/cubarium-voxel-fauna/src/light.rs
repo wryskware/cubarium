@@ -97,7 +97,7 @@ use cubarium_voxel_flora::{FloraView, Species, StandLayer};
 use serde::{Deserialize, Serialize};
 
 use crate::perception::{LightReading, TerrainOnly, Visit};
-use crate::{Actions, Animal, FaunaCore, FaunaConfig, LightConfig, MobilityMode};
+use crate::{Actions, Animal, FaunaConfig, LightConfig, MobilityMode};
 
 /// What a beacon is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1925,21 +1925,32 @@ pub(crate) fn beacons_warm(fauna: &(impl crate::live::AsSee + ?Sized), view: &Vo
 
 /// FAUNA-PAR: bring the beacons up before the parallel pass when any lineage with a due body
 /// reads them (a light sense or a nectar smell).
-pub(crate) fn warm_beacons(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, founders: &[bool; crate::Founder::COUNT]) {
-    let reads = crate::Founder::ALL.iter().any(|&f| {
+#[cfg(test)]
+pub(crate) fn warm_beacons(fauna: &mut crate::FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, founders: &[bool; crate::Founder::COUNT]) {
+    if beacons_read(&fauna.config, founders) {
+        warm_beacons_in(&mut fauna.beacons, &fauna.config, view, fv);
+    }
+}
+
+/// Whether a lineage with a due body (`founders`, by index) reads the beacons in its write
+/// side: a live light sense or a live nectar smell ([`warm_beacons`]' condition).
+pub(crate) fn beacons_read(config: &FaunaConfig, founders: &[bool; crate::Founder::COUNT]) -> bool {
+    crate::Founder::ALL.iter().any(|&f| {
         founders[f.index()] && {
-            let t = fauna.config.founder(f).senses;
+            let t = config.founder(f).senses;
             t.live && (t.light_m > 0.0 || t.smell_min > 0.0)
         }
-    });
-    if reads {
-        #[cfg(feature = "profile")]
-        let at = cubarium_voxel::profile::now();
-        let (full, clock) = (fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
-        fauna.beacons.refresh_clocked(view, fv, full, clock);
-        #[cfg(feature = "profile")]
-        cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBeacons, at, false);
-    }
+    })
+}
+
+/// [`warm_beacons`]' refresh on beacons held apart from their layer (ANIMAL-WARM: taken out
+/// for the stage's side-by-side refreshes), under the layer's `config`.
+pub(crate) fn warm_beacons_in(beacons: &mut Beacons, config: &FaunaConfig, view: &VoxelView<'_>, fv: &FloraView<'_>) {
+    #[cfg(feature = "profile")]
+    let at = cubarium_voxel::profile::now();
+    beacons.refresh_clocked(view, fv, config.scent.nectar_full, config.maps.plant_clock);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBeacons, at, false);
 }
 
 /// Whether body `a`'s beacons are read this tick: at the remote senses' rate (staggered by

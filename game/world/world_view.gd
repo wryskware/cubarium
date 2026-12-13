@@ -930,7 +930,7 @@ func fine_detail() -> String:
 
 
 func set_antialiasing(choice: String) -> void:
-	if choice in ["smooth", "four_samples"]:
+	if choice in ["off", "smooth", "four_samples"]:
 		antialiasing_override = choice
 		if renderer != null:
 			renderer.set_antialiasing(choice)

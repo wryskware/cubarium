@@ -1,10 +1,124 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-12
+last_reviewed: 2026-12-13
 decision_refs: []
 ---
 
 # Cubarium simulation engine audit, 12 December 2026
+
+## Where the game stands, 13 December
+
+**On the game's own water path the tick takes 28.7 ms on the 1× and 2× plant clock and 21.8 ms on the 3× clock.** The budgets are 25 and 16.67 ms. Labd `1213-092701-sim-bench-gpu-672fa2f4-6-1528` ran main `672fa2f46` on the desktop with GPU water on the RTX 5090, ten simulation threads on the 32 MiB L3 group, the day-12 world, 120 warm and 480 measured ticks, dry. The game was running on the same machine and disturbed the second control, so read the first control and the 3× arm.
+
+| Plant period | Mean | p50 | p95 | p99 | FloraStep | FaunaStep | WaterLeg |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 40, first control | 28.72 | 28.54 | 33.90 | 36.56 | 19.82 | 11.02 | 1.63 |
+| 120 | 21.77 | 21.46 | 27.42 | 30.36 | 11.33 | 9.45 | 1.62 |
+| 40, second control (disturbed) | 35.78 | 31.31 | 68.84 | 123.77 | 25.07 | 13.33 | 2.01 |
+
+The first job of the original diagnosis used the same L3 group and measured 39.53 and 38.02 ms. FloraStep and FaunaStep overlap during the reads, so they do not add.
+
+**1× holds in play on the desktop.** After both simulation merges, a moving 1440p traced Godot orbit on the day-12 forest held 19.95 ticks/s on the 5090, dry and in rain (commit `2522ea171`, job `1212-185005-rp-appweave-1f24`). The 12 ticks/s captures further down are the renderer of that morning.
+
+**The Eidolon times in the two sections below are comparisons only.** With CPU water the water leg runs beside the plants and animals, eight workers each on one six-core group, and takes 31.6 ms by itself. In the game the GPU steps the water, and the whole plant and animal leg runs alone on the schedule's thread between the submit and the readback ([`sys_water_in_place`](../../crates/cubarium-voxel-sim/src/lib.rs)). The old/new/old savings stand. The readings against a budget do not: "another 54% for 3×" and "the 52.08 ms loop exceeds 1×" describe that bench. Once the plant and animal leg drops below the water leg, that bench stops seeing further gains at all.
+
+**Eidolon can now time the leg as the game runs it.** `scripts/sim-bench/submit.py --in-place` sets `CUBARIUM_OVERLAP_INPLACE=1`: plants and animals first, then the CPU water. Read `no_water`, the mean less `WaterLeg`. On main it gave 27.57 ms at period 40 and 20.72 at 120, against 27.09 and 20.15 for the desktop's mean less its water leg. `--fine` adds the fine clocks and one record a tick.
+
+### Where a tick goes now
+
+Eidolon, main `672fa2f46`, eight threads, fine clocks on, the water held to one thread so the leg ran nearly alone (labd `1213-094150-sim-bioleg-672fa2f4-7fb1`). Wall ms a tick on the schedule's thread, in tick order.
+
+| Stage | Period 40 | Period 120 |
+|---|---:|---:|
+| Drinking fields, before the leg | 2.67 | 2.66 |
+| Plant begin | 3.74 | 2.23 |
+| Animal begin | 1.14 | 1.02 |
+| Reads side by side | 9.63 | 7.47 |
+| ↳ plant read | 8.61 | 3.67 |
+| ↳ animal read | 9.02 | 7.44 |
+| Plant finish | 10.15 | 6.87 |
+| Animal finish | 2.77 | 2.70 |
+| Leg, plant begin to animal finish | 27.66 | 20.38 |
+
+- **On the 3× clock the animals set the read.** Their read was the longer one on 471 of 480 ticks, and the plant side waited 3.8 ms for it. At period 40 the two are level.
+- **About 17 ms a tick barely moves with the plant clock**: the drinking fields 2.7, the animal read 7.4 to 9.0, the seed bank 1.5 to 2.0, propagation 2.5 to 3.8, the animal finish 2.7.
+- Inside the animal read at 40 / 120: warming the shared cues 3.0 / 1.9 (light and nectar beacons 1.74 / 1.01, maps 0.94 / 0.56, routes 0.37 / 0.33), the sight windows about 1.9 (remote senses 0.5, the sight grid 0.85 / 0.74, blooms 0.38 / 0.25), then the decisions.
+- Inside the plant finish at 40 / 120: propagation 3.77 / 2.51 (its plan 2.74 / 2.01: donors 1.42 / 0.96, spores 1.32 / 1.05 for about 220 candidate faces and 7 to 9 ms of worker time), seed bank 1.52 / 2.01, crowns 1.97 / 0.74, cover growth 1.21 / 0.85.
+- The 11 bellwings used 0.47 and 0.46 worker-ms a tick over observe, decide, motion and serial body: 3.6% and 4.1% of FaunaStep (12.93 and 11.16 ms).
+
+### First cut on the game's path
+
+**Warming the drinking fields beside the plants' start saves 2.05 ms at period 40 and 1.14 ms at 120.** The recheck of about 19,900 route faces a tick ran alone before the leg. It reads the world's water and writes only the animals' drinking fields, so it now runs beside the plant begin when the tick runs in place (`ca47eeb28`, on main with merge `a9657a2de`; the full suite passed, and seven independent tests hold the four tick paths to the same fields, animals and water). Eidolon, in place, old/new/old, mean less water leg:
+
+| Plant period | Controls | New | Saved |
+|---|---:|---:|---:|
+| 40 | 27.58 / 27.56 | 25.52 | 2.05 ms (7.4%) |
+| 120 | 20.67 / 20.77 | 19.58 | 1.14 ms (5.5%) |
+
+Labd `1213-095705-sim-bench-f1289fa5-ca47e-bfba` and `1213-095713-sim-bench-f1289fa5-ca47e-6bf3`. At 120 the plant begin is shorter than the recheck, so the recheck now sets that stage.
+
+### Second, third and fourth cuts
+
+All are on main, each with an independent test pass and the full suite. Eidolon, in place, old/new/old, mean less water leg, 120 warm ticks:
+
+| Cut | Merge | Period 40 | Period 120 |
+|---|---|---:|---:|
+| Spore landing checks skip the sky ray for a face shut at any sky | `c0ed9a338` | 26.08 → 25.10, 0.97 ms | 20.15 → 19.58, 0.58 ms |
+| The animals' shared caches refresh side by side | `68590026c` | 25.44 → 24.76, 0.68 ms | 19.46 → 18.67, 0.79 ms |
+| A newcomer's canopy is read only from the stands that can reach it | `01869620e` | 24.51 → 23.47, 1.04 ms | 18.69 → 17.48, 1.21 ms |
+
+- **Spores.** A cold sky ray was about 40 of a glowcap face's 46 µs, and nine faces in ten fail on their substrate whatever the sky. Darkness only opens gates, so the face is read at its darkest first and the ray is cast only if it passes there. Verdicts and landings are unchanged: an independent sweep held 27,840 species and face pairs to the full gates. The first version saved nothing. The serial sweep reads about one planned landing in five again, after litter falls near it, and it cast the rays the plan had skipped. It now reads them the plan's way.
+- **Animal caches.** Beacons, the flowers' heads, the sight grid, and the route graphs followed by the ripple-snail's water map are four jobs on the pool, before the animals observe. `FaunaStep` fell 1.46 and 0.91 ms. The tick gained less than that: at period 40 the plant read is the longer side, and at 120 the plant read's drink rose 0.4 ms beside the new jobs. Per-tick digests of the old and the new order match, and one thread agrees with several every tick.
+- **Canopy.** A runner's search spent 16 of its 22 µs asking whether a daughter would have light under the canopy. Each ask walked about 1,280 stands in a window as wide as the widest crown; about 48 were near enough by their own species' crown. Stands beyond their own species' reach are now skipped, and whole columns through species bits kept in the column index: 42 → 6 µs an ask, the light the same to the bit against an oracle with no window. The seed bank's germinations ask the same question and gained more than the runners did. In a settled world the cut is 0.60 ms at period 40. It landed after the 5090 run below.
+
+### The timing starts cold
+
+**A timing taken soon after a load overstates the tick by about 1.6 ms at period 40.** The world's sky memo ([`SkyMemo`](../../crates/cubarium-voxel/src/world.rs)) fills as faces are asked and is emptied whole by a load and by any change of terrain. With 120 warm ticks it is still nearly empty. Same commit (`918411bd7`), fine clocks on, in place on Eidolon: 26.1 ms less water after 120 warm ticks, 24.4 after 2,400. The drop is spore planning 0.9, the animals' decisions 0.9, the seed bank 0.4 and the drinking fields 0.4. The world also moved in those 2,280 ticks (166 spore faces a tick against 236), so not all of it is the memo.
+
+- Every figure above this heading was taken after 120 warm ticks. For a statement against a budget, warm for 2,400.
+- In a settled world the spore cut is worth 0.3 to 0.6 ms at period 40, not 0.97.
+- A colony that digs or builds empties the memo at each edit, so the cold figures are also what a busy colony pays. No number here has a colony in it.
+
+### The three cuts on the 5090
+
+**With GPU water the tick is now 23.6 ms on the 1× and 2× plant clock and 19.4 ms on the 3× clock.** Labd `1213-122552-sim-bench-gpu-672fa2f4-6-07b5`: the desktop's RTX 5090 in its exclusive timing phase, ten simulation threads, 600 warm and 480 measured ticks, dry, old main against main with all three cuts. The desktop was busy throughout (load average 11 to 15).
+
+| Arm | Mean | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `672fa2f46`, period 40, first control | 26.89 | 26.38 | 32.54 | 38.75 |
+| `68590026c`, period 40 | 23.61 | 23.34 | 28.48 | 33.62 |
+| `68590026c`, period 120 | 19.38 | 19.15 | 25.03 | 29.74 |
+| `672fa2f46`, period 40, second control | 27.57 | 26.96 | 33.24 | 40.81 |
+
+The three cuts take 3.6 ms off the tick at period 40, which is what the separate Eidolon timings sum to. Period 120 had no control in this job; the morning's run read 21.77 ms there after a shorter warm.
+
+### What is left for 2× and 3×
+
+**2× is met on the mean with the simulation alone: 23.6 ms against 25.** Its p95 is 28.5 ms, so one tick in ten or so still runs long. **3× is 2.7 ms away**: 19.4 ms against 16.67.
+
+**That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
+
+**On that machine the tick itself must come down by about a quarter for 1×.** The probe reads 38.4 to 38.8 ms a tick less the water leg (main `68590026c` in place on its CPU at four threads, 600 warm ticks, fine clocks on, labd `1213-122736-sim-bench-68590026-68590-3b5f`). In the app it is longer. The renderer thread's run on `286017187` with every render helper switched off still measured a 53.7 ms step (the water leg 5.9 of it) and a 10.5 ms snapshot hook: 15.2 ticks/s. With the helpers on, the step is 76.8 ms and the rate 10.9. A 50 ms tick there needs the step near 40 ms and the hook under 10. The probe's stages at period 40, wall ms:
+
+| Stage | Wardian, 4 threads | Eidolon, 8 threads, settled |
+|---|---:|---:|
+| Plant begin, with the drinking fields beside it | 4.97 | 3.28 |
+| Animal begin | 1.54 | 0.95 |
+| Reads side by side | 14.31 | 8.26 |
+| ↳ plant read | 14.11 | 7.58 |
+| ↳ animal read | 10.54 | 7.41 |
+| Plant finish | 12.30 | 7.93 |
+| Animal finish | 3.88 | 2.85 |
+
+The plants set every long stage there: begin, read and finish are 31.6 of the leg's 37.2 ms. The Eidolon column is main before the second and third cuts, after 2,400 warm ticks.
+
+Next, by size:
+
+1. **The plant finish**: crowns publish (2.1 ms on the smaller machine, 1.7 on Eidolon), cover growth (2.0, 1.2), the feed plan (1.8, 1.0). The figures in this list predate the fourth cut, which took the runners' search and part of the seed bank out of it.
+2. **The plant read**, which sets the read stage at period 40 on both machines: the drink's reads are 4.0 and 2.4 ms of it.
+3. **The drinking recheck itself**, 4.1 and 2.7 ms on one thread. It now runs beside the plant begin, so it only shows where the plant begin is shorter (period 120) and on the copied path without a card.
+4. **The cold sky memo.** A runner's first visit to a face after a load or a terrain change costs another 25 to 37 µs in sky rays. Keeping the memo across terrain edits that a face's rays never touch would spare a digging colony most of it.
+5. **Hunter routing and a working colony.** This world has no Veilhounds and no colonists, so the waypoint rebuild of 8 to 13 ms listed in `design/tasks/performance.md` is outside every number here.
 
 ## Plant storage on main
 

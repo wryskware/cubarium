@@ -38,9 +38,10 @@ fn settle(cap: u32, far_first: bool) -> Core {
         if p.keep(Some(&source), &view, size, PINNED, limits) {
             assert!(!p.pending() && q.pending.is_empty() && q.active.is_empty());
             // Prices can outlive a mesh. Only the drawn meshes are still
-            // allocated, both on the fake device and in CPU memory.
+            // allocated on the fake device; in CPU memory, those and the
+            // spares kept for a copy coming back (VINE-CHURN).
             assert_eq!(core.meshes.len(), core.copies.len());
-            assert_eq!(meshes.iter().filter(|m: &&Weak<_>| m.strong_count() > 0).count(), core.copies.len());
+            assert_eq!(meshes.iter().filter(|m: &&Weak<_>| m.strong_count() > 0).count(), core.copies.len() + p.spare.len());
             return core;
         }
         let job = if far_first { q.pending.pop_back() } else { q.pending.pop_front() };

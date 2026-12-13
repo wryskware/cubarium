@@ -149,6 +149,8 @@ pub struct CanopyOut {
     pub words: u32,
     /// This call rebuilt it (else it is the last build's, as it was).
     pub rebuilt: bool,
+    /// FEED-PACE: the changed columns this call recorded (0: no dispatch).
+    pub jobs: u32,
 }
 
 /// [`LifeFeed::record_emit_table`]'s table: `cap` entries of `voxel::emit_table`'s four
@@ -641,6 +643,7 @@ impl Planes {
             buffer: self.canopy.clone(),
             words: 4 * self.dims.0 * self.dims.2,
             rebuilt: false,
+            jobs: 0,
         }
     }
 }
@@ -948,17 +951,17 @@ impl LifeFeed {
         cp.set_bind_group(0,&group,&[]);
         per_item(&mut cp,jobs.len() as u32);
         drop(cp);
-        Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() })
+        Ok(CanopyOut { rebuilt: true, jobs: jobs.len() as u32, ..pl.canopy_out() })
     }
 
     /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every
     /// binned life cell's `b` and its emissive glyph bit, after an expansion, a canopy
     /// rebuild or a colour change (else nothing). Record after both. First, RF-OUTLINE: every
     /// crown cell's edges over the claimed world (`life_expand.wgsl`'s `crown_edges`), the
-    /// terrain lane's solid voxels holding no neighbour.
-    pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+    /// terrain lane's solid voxels holding no neighbour. Whether it recorded any work.
+    pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<bool> {
         if (!self.planes.bytes_stale && self.byte_pages.is_empty()) || self.slots == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let _p = super::plant_meter::part("bytes_cpu");
         let (bw,bh,_) = self.brick_grid;
@@ -998,7 +1001,7 @@ impl LifeFeed {
                 }
             }
         }
-        if columns.is_empty() { return Ok(()); }
+        if columns.is_empty() { return Ok(false); }
         self.update.dirty_pages.extend(&pages);
         self.update.dirty_pages.sort_unstable();
         self.update.dirty_pages.dedup();
@@ -1044,7 +1047,7 @@ impl LifeFeed {
         super::plant_meter::count("#crown_clears", clears);
         let Some(job_buf) = job_buf else {
             if let Some(m) = meter { m.finish(gpu, encoder, 0); }
-            return Ok(());
+            return Ok(true);
         };
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
@@ -1112,7 +1115,7 @@ impl LifeFeed {
         }
         drop(cp);
         if let Some(m) = meter { m.finish(gpu,encoder,pages.len()); }
-        Ok(())
+        Ok(true)
     }
 
     /// **The crown edges** (RF-OUTLINE, `life_expand.wgsl`'s `crown_edges` then

@@ -57,6 +57,16 @@ change-list feed), `design/render-followups-plan-2026-12-08.md` (open follow-ups
   is so expensive, and whether it is mainly the distance; whether far plants can merge, or drop to a lower
   level of detail so the extra geometry is not sent, and whether that would be expensive to work out; or
   whether a geometry shader could merge the meshes. How plants look: `design/flora.md`.
+- **Far ground cover draws as coarser blocks** (Wrysk, 2026-12-13, from side-by-side sheets): below 8 output
+  pixels a world voxel, ground-cover bricks switch to one-voxel blocks (`render.meadow.cover_far_px = 8`). In
+  the opening view and closer it cannot be told from the finer bricks; pulled out, distant cover is slightly
+  coarser. It halves the ground cover's triangles (15.9 to 7.4 million in the mature forest) and saves the
+  RTX 3070 2.1 ms a picture. A lower plant-detail setting (`render.fine.normal_px = 8`) was shown beside it
+  and not taken: shrubs and coral plants turn into plain cubes for 1 to 2.4 ms.
+- **Measured 2026-12-13 on the RTX 3070 machine** (1440p, mature forest, Smooth at 100 %, mapped shadows):
+  27.8 ms of card time a picture, 25 pictures a second and 9 ticks a second delivered. Plant geometry costs
+  by triangle count (about 25 million a picture), not mainly by distance: near, opening and pulled-out views
+  cost 27.6, 27.8 and 34.9 ms, and no plant cell is drawn under 2 pixels.
 
 ## Exactness relaxed for speed
 
@@ -92,6 +102,12 @@ where overlapping plants make the work plainly redundant. Each relaxed look is s
   beside multisampling; Wrysk named them as a pointer, not a request for one filter. Which, if any, ships is
   unjudged. A rerun of the default antialiasing choice with FXAA, SMAA and FSR is on
   `design/tasks/look-and-render.md`.
+- **Antialiasing and render scale are two settings** (2026-12-13; Wrysk: "you should also have a zero AA
+  option, and scaling is not even the same setting as AA"). Antialiasing: Off (one sample a pixel, nothing
+  blended over frames), Smooth (blended over frames) or 4 samples. Render scale: 100, 67 or 50 %, the size the
+  3D scene is drawn at before it is brought to the window's size, under every antialiasing choice. Under Smooth
+  the temporal resolve brings it up; under Off and 4 samples a plain bilinear upscale does (a default open to
+  Wrysk's veto). At 100 % nothing is added.
 - **Upscaling is not on by default.** The default render scale is 100 %; the lower scales stay as settings.
 - **Upscalers: FSR first; DLSS waits.** The FSR trial runs first, and DLSS is not pursued until FSR is judged.
   What weighs against DLSS is its licence terms (NVIDIA to be notified, their marks on the splash screen and

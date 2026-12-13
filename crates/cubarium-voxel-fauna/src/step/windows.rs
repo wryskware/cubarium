@@ -173,16 +173,15 @@ pub(crate) fn controllers(
         })
         .collect();
     let clock = crate::observe_v3::Clock { clock_on: sky.clock_on, daylight: sky.daylight, day_phase: fauna.day_phase };
-    {
+    // ANIMAL-WARM: a tail reader's beacons are brought up below, beside the stage's other
+    // shared refreshes (`warm_beside`).
+    let light = {
         let tailed = || due.iter().filter(|&&i| wants_tail[i]).filter_map(|&i| animals[i].founder);
-        let light = tailed().any(|f| {
+        tailed().any(|f| {
             let m = fauna.config.manifest(f);
             fauna.config.founder(f).senses.light_m > 0.0 || m.modules.iter().any(|m| m.name == "Scent(nectar)")
-        });
-        if light {
-            fauna.beacons.refresh_clocked(view, &fv, fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
-        }
-    }
+        })
+    };
     let uses_cone = |i: usize| {
         animals[i].founder.is_some_and(|f| {
             fauna.config.founder(f).flight.is_none() || full_observation[i]
@@ -206,9 +205,8 @@ pub(crate) fn controllers(
     // FAUNA-FLOOR: kept from the last stage and brought up by the plants' change list
     // (`flight::BloomCache`): the list a whole read would give.
     let mut kept_blooms = std::mem::take(&mut fauna.blooms);
-    let blooms = due.iter().any(|&i| full_observation[i] && animals[i].founder
-        .is_some_and(|f| fauna.config.founder(f).flight.is_some()))
-        .then(|| cubarium_voxel::voxel_spot!("windows.blooms", { kept_blooms.refresh(view, &fv, fauna.config.maps.bloom_block_m) }));
+    let blooms_due = due.iter().any(|&i| full_observation[i] && animals[i].founder
+        .is_some_and(|f| fauna.config.founder(f).flight.is_some()));
     let mut held = senses.as_deref_mut().and_then(|s| s.take_cone());
     // The predation occupancy is read only while a hunter is in the world.
     let hunters_here = animals
@@ -220,10 +218,27 @@ pub(crate) fn controllers(
             .any(|&i| uses_cone(i) && animals[i].founder.is_some_and(|f| f.manifest().cone_range_m > 0.0));
     let mut live = std::mem::take(&mut fauna.grid_scratch);
     let flat = observers && held.is_none();
-    cubarium_voxel::voxel_seq_next!(spots, "windows.live_refresh");
-    if predators || flat {
-        live.refresh(view, &fv, &fauna.view_of(animals), threads, (flat, predators));
+    // ANIMAL-WARM: the stage's shared caches side by side on the pool, before the observation
+    // pass: the beacons, the flowers' heads and the sight grid every observation reads, and
+    // the route graphs, beacons and water map the write side reads (`warm_rest`, after the pass, has
+    // the rest). None reads what another writes (`super::controllers::warm_beside`), and
+    // nothing between here and the write side writes what they read (the observation pass
+    // writes the senses, the controllers' memories and the dry-run copy).
+    cubarium_voxel::voxel_seq_next!(spots, "windows.warm_beside");
+    {
+        let seen = super::controllers::founders_seen(animals, &due);
+        let want = super::controllers::Beside {
+            beacons: (light, crate::light::beacons_read(&fauna.config, &seen)),
+            blooms: blooms_due,
+            live: (predators || flat).then_some((flat, predators)),
+            walking: Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect(),
+            water: seen[Founder::RippleSnail.index()],
+        };
+        let mut beacons = std::mem::take(&mut fauna.beacons);
+        super::controllers::warm_beside(fauna, animals, view, &fv, threads, &want, &mut beacons, &mut kept_blooms, &mut live);
+        fauna.beacons = beacons;
     }
+    let blooms = if blooms_due { kept_blooms.held() } else { None };
     cubarium_voxel::voxel_seq_next!(spots, "windows.observe_and_decide");
     let predation_occupancy =
         predators.then(|| crate::senses::Occ::Live(live.view(view, crate::senses::Flavour::Volume)));

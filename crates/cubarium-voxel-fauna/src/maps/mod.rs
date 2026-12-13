@@ -154,13 +154,23 @@ impl std::fmt::Debug for Maps {
     }
 }
 
-/// **Bring the maps up for this stage** (from `step::controllers::warm`, after the roost
-/// ledges): the forage index when a glider is due (`seen`, by founder index) and the index is
-/// on. Everything it reads is the frozen layer's and the stage's views.
+/// **Bring the maps up for this stage**: the ripple-snail's water map when one is due, then
+/// the forage index when a glider is due (`seen`, by founder index) and the index is on.
+/// Everything it reads is the frozen layer's and the stage's views. ANIMAL-WARM: the stage
+/// itself warms the water map in `step::controllers::warm_beside` and the forage index in
+/// `step::controllers::warm` ([`warm_forage`]); this whole call is the tests'.
+#[cfg(test)]
 pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, seen: &[bool]) {
     if seen[Founder::RippleSnail.index()] {
         cubarium_voxel::voxel_spot!("maps.water", { water::warm(fauna, view, fv) });
     }
+    warm_forage(fauna, view, fv, seen);
+}
+
+/// [`warm`]'s second half, the forage index (ANIMAL-WARM: the controller stage brings the
+/// ripple-snail's water map up earlier, beside its other refreshes, and this after the roost
+/// ledges, where it was).
+pub(crate) fn warm_forage(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, seen: &[bool]) {
     let cfg = fauna.config.maps;
     if !cfg.forage {
         return;

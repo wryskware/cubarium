@@ -493,8 +493,8 @@ func run() -> void:
 	check(panel.is_visible_in_tree(), "the panel stays open over the Settings tab")
 
 	panel.choose("Antialiasing", "four_samples")
-	check(page.get_node("%Antialiasing").index == 1 and page.get_node("%RenderScale").disabled,
-		"a panel change shows at once on the open Settings tab (4 samples, Render scale greyed)")
+	check(page.get_node("%Antialiasing").index == 2 and not page.get_node("%RenderScale").disabled,
+		"a panel change shows at once on the open Settings tab (4 samples, Render scale still offered)")
 	check(stored("antialiasing") == "four_samples", "and is stored (%s)" % [stored("antialiasing")])
 
 	page.get_node("%Particles").choose(2)

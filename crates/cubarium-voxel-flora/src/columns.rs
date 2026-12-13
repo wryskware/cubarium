@@ -27,11 +27,17 @@ struct Slab {
     /// `depth + 1` starts into `ent`, by `z`.
     col: Vec<u32>,
     ent: Vec<u32>,
+    /// RUNNER-SEARCH: by `z`, which species the column's stands are, one bit each by
+    /// [`crate::Species::index`]. Membership only: a column's stands change only by births,
+    /// deaths and moves, which the offsets above are repaired for.
+    species: Vec<u16>,
 }
+
+const _: () = assert!(crate::Species::COUNT <= 16, "a column's species fit in a u16");
 
 impl Slab {
     fn build(slab: &[Stand], depth: usize) -> Slab {
-        let mut s = Slab { col: Vec::new(), ent: Vec::new() };
+        let mut s = Slab { col: Vec::new(), ent: Vec::new(), species: Vec::new() };
         s.rebuild(slab, depth, &mut Vec::new());
         s
     }
@@ -42,8 +48,12 @@ impl Slab {
         let col = &mut self.col;
         col.clear();
         col.resize(depth + 1, 0);
+        let species = &mut self.species;
+        species.clear();
+        species.resize(depth, 0);
         for s in slab {
             col[s.site.z as usize + 1] += 1;
+            species[s.site.z as usize] |= 1 << s.species.index();
         }
         for z in 0..depth {
             col[z + 1] += col[z];
@@ -206,12 +216,16 @@ impl StandColumns {
             .find(|&i| config.stand_key(&stands[i]) == (site, layer))
     }
 
-    /// Slab `x`'s stands in the rows `zs` (distinct), into `out`, ascending: the slab scan's
-    /// stands in those rows, in the scan's order.
-    pub(crate) fn gather(&self, x: u32, zs: &[u32], out: &mut Vec<u32>) {
+    /// Slab `x`'s stands in the rows `zs` (distinct) whose column `(x, z)` holds a stand of a
+    /// species in `keep(z)` (bits by [`crate::Species::index`]), into `out`, ascending: the
+    /// slab scan's stands in those rows, in the scan's order.
+    pub(crate) fn gather_where(&self, x: u32, zs: &[u32], keep: impl Fn(u32) -> u16, out: &mut Vec<u32>) {
         out.clear();
         let s = &self.slabs[x as usize];
         for &z in zs {
+            if s.species[z as usize] & keep(z) == 0 {
+                continue;
+            }
             out.extend_from_slice(&s.ent[s.col[z as usize] as usize..s.col[z as usize + 1] as usize]);
         }
         out.sort_unstable();

@@ -160,7 +160,8 @@ struct Args {
     #[arg(long, value_enum)]
     figure_sun: Option<live::FigureSunArg>,
     /// RESOLVE-LEVELS: after the cameras, each sampling arm in turn on each camera (`four`,
-    /// `s100`, `s67`, `s50`; `s67r`, `s50r`: Smooth with fine levels picked by the render
+    /// `s100`, `s67`, `s50`; AA-SETTINGS: `f67`, `f50` four samples and `off`, `o67`, `o50`
+    /// antialiasing off at that render scale; `s67r`, `s50r`: Smooth with fine levels picked by the render
     /// target's pixels, the pick before RESOLVE-LEVELS): the settled still
     /// `OUT/<camera>-<arm>/000000.png`, and with `--fine` each fine instance's pick on stderr
     /// (`pick ...` lines).
@@ -1312,6 +1313,11 @@ fn main() -> Result<()> {
     for arm in &args.sampling {
         let (mode, ratio, by_render) = match arm.as_str() {
             "four" => (cubarium_voxel::registry::Antialiasing::FourSamples, 1.0, false),
+            "f67" => (cubarium_voxel::registry::Antialiasing::FourSamples, 1.5, false),
+            "f50" => (cubarium_voxel::registry::Antialiasing::FourSamples, 2.0, false),
+            "off" => (cubarium_voxel::registry::Antialiasing::Off, 1.0, false),
+            "o67" => (cubarium_voxel::registry::Antialiasing::Off, 1.5, false),
+            "o50" => (cubarium_voxel::registry::Antialiasing::Off, 2.0, false),
             "s100" => (cubarium_voxel::registry::Antialiasing::Smooth, 1.0, false),
             "s67" => (cubarium_voxel::registry::Antialiasing::Smooth, 1.5, false),
             "s50" => (cubarium_voxel::registry::Antialiasing::Smooth, 2.0, false),

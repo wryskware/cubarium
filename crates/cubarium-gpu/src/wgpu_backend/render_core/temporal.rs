@@ -23,7 +23,21 @@
 //!   (`live_frames`), the water's clamped to its 3x3 neighbourhood.
 //! - **a change on a still camera** (a moving sun shadow, wetting, an edit at the same depth):
 //!   a sample outside the pixel's own jitter-cycle luma envelope by `change` restarts it.
+//!
+//! FSR-PORT (from the fsr-spike trial): with [`FsrSettings`] the same jittered frame is
+//! resolved by AMD's FSR 3.1 upscaler instead (`fsr_game.rs`), from camera motion by depth and
+//! a reactive mask over plants and figures while the life clock runs; the jitter, the cuts and
+//! the slot are this module's.
 use super::{CS, CoreView, Gpu, Image, SunPath, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
+
+/// FSR-PORT: the inputs particular to the FSR resolve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FsrSettings {
+    /// RCAS sharpening, 0..=1; zero bypasses RCAS.
+    pub sharpness: f32,
+    /// View space is in voxels; FSR judges disocclusion distances in metres.
+    pub meters_per_voxel: f32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -171,14 +185,9 @@ pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
     pub(super) coverage: Image,
-    pipes: Pipelines,
-    pub(super) counts: super::super::work_count::WorkCounter,
+    /// The game's own resolve, or FSR's.
+    mode: Mode,
     params: wgpu::Buffer,
-    colour: [Image; 2],
-    meta: [Image; 2],
-    output: [wgpu::BindGroup; 2],
-    frames: Option<FrameBindings>,
-    read: usize,
     phase: u32,
     scene_changed: bool,
     pub(super) jitter: [f32; 2],
@@ -188,6 +197,25 @@ pub(super) struct Resolve {
     /// The selected sun and whether it used hardware rays in the previous resolve.
     previous_sun: Option<(SunPath, bool)>,
     rows: [[f32; 4]; PARAM_ROWS],
+    /// FSR-PORT: the frame's far distance (the rays' reach, voxels) and vertical field of view
+    /// (radians), for FSR's depth linearisation.
+    lens: [f32; 2],
+}
+
+enum Mode {
+    Own(Own),
+    Fsr(Box<super::fsr_game::GameResolve>),
+}
+
+/// The game's own resolve: its two histories and their groups.
+struct Own {
+    pipes: Pipelines,
+    counts: super::super::work_count::WorkCounter,
+    colour: [Image; 2],
+    meta: [Image; 2],
+    output: [wgpu::BindGroup; 2],
+    frames: Option<FrameBindings>,
+    read: usize,
 }
 
 /// `temporal.wgsl`'s `Params`, in rows of four floats.
@@ -218,24 +246,34 @@ impl Pipelines {
 }
 
 impl Resolve {
-    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
+    /// The resolve for a `size` picture of a `scene`-sized frame: the game's own (`fsr` `None`)
+    /// or FSR's. Fails only where FSR cannot run on the device.
+    pub fn new(gpu: &Gpu, size: (u32, u32), scene: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines,
+        fsr: Option<FsrSettings>) -> anyhow::Result<Self> {
         use wgpu::{TextureFormat as F, TextureUsages as U};
-        let usage = U::TEXTURE_BINDING | U::STORAGE_BINDING;
-        let colour = ["temporal colour even", "temporal colour odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
-            wgpu::TextureDimension::D2, F::Rgba16Float, usage));
-        let meta = ["temporal facts even", "temporal facts odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
-            wgpu::TextureDimension::D2, F::Rg32Uint, usage));
-        let output = colour.each_ref().map(|im| group(gpu, "temporal display", display, &[(0, wgpu::BindingResource::TextureView(&im.view))]));
+        let mode = match fsr {
+            None => Mode::Own(Own::new(gpu, size, display, pipes)),
+            Some(settings) => Mode::Fsr(Box::new(super::fsr_game::GameResolve::new(gpu, scene, size, display, settings)?)),
+        };
         let params = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("temporal cameras"), size: PARAM_ROWS as u64 * 16, mapped_at_creation: false,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
         let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        Self { size, coverage, pipes: pipes.clone(), params, colour, meta, output, frames: None, counts, read: 0, phase: 0,
+        Ok(Self { size, coverage, mode, params, phase: 0,
             scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
-            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS] }
+            previous_sun: None, rows: [[0.; 4]; PARAM_ROWS], lens: [0.; 2] })
+    }
+
+    /// FSR-PORT: FSR's settings when this resolve is FSR's.
+    pub(super) fn fsr(&self) -> Option<FsrSettings> {
+        match &self.mode { Mode::Own(_) => None, Mode::Fsr(r) => Some(r.settings) }
+    }
+
+    /// The game's resolve's work counter (FSR's work is not counted).
+    pub(super) fn counts(&self) -> Option<&super::super::work_count::WorkCounter> {
+        match &self.mode { Mode::Own(r) => Some(&r.counts), Mode::Fsr(_) => None }
     }
 
     /// Keep the allocated history and continue the jitter cycle after a terrain edit.
@@ -278,6 +316,7 @@ impl Resolve {
             [f32::from(still), f32::from(f.life_moves), f32::from(previous.is_some() && !self.scene_changed), period as f32],
             [j[0], j[1], f32::from(f.life_drawn), 0.],
         ];
+        self.lens = [view.rays.reach, 2. * (0.5 * f.size.1 as f32 * px_now).atan()];
         self.scene_changed = false;
         self.previous = Some((view, s, f.epoch));
         self.jitter = j;
@@ -296,17 +335,17 @@ impl Resolve {
     /// The colour this frame resolved (after [`Self::record`]), linear with the core's sky share
     /// in alpha: what the atmosphere reads in place of the world's colour.
     pub fn resolved(&self) -> &Image {
-        &self.colour[self.read]
+        match &self.mode { Mode::Own(r) => &r.colour[r.read], Mode::Fsr(r) => &r.result }
     }
 
     /// The display group of [`Self::resolved`] (a picture without the atmosphere).
     pub fn display(&self) -> &wgpu::BindGroup {
-        &self.output[self.read]
+        match &self.mode { Mode::Own(r) => &r.output[r.read], Mode::Fsr(r) => &r.display }
     }
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
     pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image,
-        plant_occluder: Option<&wgpu::TextureView>, sun: (SunPath, bool), counting: bool) {
+        plant_occluder: Option<&wgpu::TextureView>, sun: (SunPath, bool), counting: bool) -> anyhow::Result<()> {
         if self.previous_sun.replace(sun) != Some(sun) {
             // A failed map allocation or newly ready hardware rays can change the sun after begin.
             // Use the sample already drawn and start the history again from it.
@@ -314,40 +353,59 @@ impl Resolve {
             self.still = 0;
             self.phase = 0;
         }
-        self.counts.set(gpu, counting);
-        self.counts.begin(gpu);
-        let write = 1 - self.read;
+        let r = match &mut self.mode {
+            Mode::Own(r) => r,
+            Mode::Fsr(r) => return r.record(gpu, encoder, src, surface, &self.rows, self.lens, counting),
+        };
+        r.counts.set(gpu, counting);
+        r.counts.begin(gpu);
+        let write = 1 - r.read;
         self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         // The targets are owned by the scene, not this resolve. Replace both directions
         // together when any target changes so old images don't stay alive across a resize.
         let occluder = plant_occluder.unwrap_or(&self.coverage.view);
-        if self.frames.as_ref().is_none_or(|f|
+        if r.frames.as_ref().is_none_or(|f|
             f.colour != src.view || f.surface != surface.view || f.occluder != *occluder
         ) {
-            self.frames = Some(FrameBindings {
+            r.frames = Some(FrameBindings {
                 colour: src.view.clone(), surface: surface.view.clone(), occluder: occluder.clone(),
                 groups: [None, None],
             });
         }
-        let groups = &mut self.frames.as_mut().unwrap().groups;
-        let bind: &wgpu::BindGroup = groups[self.read].get_or_insert_with(|| {
+        let groups = &mut r.frames.as_mut().unwrap().groups;
+        let bind: &wgpu::BindGroup = groups[r.read].get_or_insert_with(|| {
             let tv = wgpu::BindingResource::TextureView;
-            group(gpu, "temporal frame", &self.pipes.layout, &[
-                (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&self.colour[self.read].view)),
-                (3, tv(&self.meta[self.read].view)), (4, tv(&self.colour[write].view)), (5, tv(&self.meta[write].view)),
-                (6, self.params.as_entire_binding()), (7, self.counts.binding()),
-                (8, wgpu::BindingResource::Sampler(&self.pipes.sampler)), (9, tv(&self.coverage.view)),
+            group(gpu, "temporal frame", &r.pipes.layout, &[
+                (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&r.colour[r.read].view)),
+                (3, tv(&r.meta[r.read].view)), (4, tv(&r.colour[write].view)), (5, tv(&r.meta[write].view)),
+                (6, self.params.as_entire_binding()), (7, r.counts.binding()),
+                (8, wgpu::BindingResource::Sampler(&r.pipes.sampler)), (9, tv(&self.coverage.view)),
                 (10, tv(occluder)),
             ])
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipes.pipe);
+        pass.set_pipeline(&r.pipes.pipe);
         pass.set_bind_group(0, bind, &[]);
         pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
         drop(pass);
-        self.counts.finish(encoder);
-        self.read = write;
+        r.counts.finish(encoder);
+        r.read = write;
+        Ok(())
+    }
+}
+
+impl Own {
+    fn new(gpu: &Gpu, size: (u32, u32), display: &wgpu::BindGroupLayout, pipes: &Pipelines) -> Self {
+        use wgpu::{TextureFormat as F, TextureUsages as U};
+        let usage = U::TEXTURE_BINDING | U::STORAGE_BINDING;
+        let colour = ["temporal colour even", "temporal colour odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
+            wgpu::TextureDimension::D2, F::Rgba16Float, usage));
+        let meta = ["temporal facts even", "temporal facts odd"].map(|label| image(gpu, label, (size.0, size.1, 1),
+            wgpu::TextureDimension::D2, F::Rg32Uint, usage));
+        let output = colour.each_ref().map(|im| group(gpu, "temporal display", display, &[(0, wgpu::BindingResource::TextureView(&im.view))]));
+        let counts = super::super::work_count::WorkCounter::new(gpu, "temporal work");
+        Self { pipes: pipes.clone(), counts, colour, meta, output, frames: None, read: 0 }
     }
 }
 
@@ -361,7 +419,7 @@ mod tests {
         use wgpu::{TextureDimension::D2, TextureFormat as F, TextureUsages as U};
         let gpu = Gpu::open().expect("GPU for temporal bindings");
         let display = layout(&gpu, "temporal display", &[entry(0, float2d(), wgpu::ShaderStages::FRAGMENT)]);
-        let mut resolve = Resolve::new(&gpu, (8, 8), (8, 8), &display, &Pipelines::build(&gpu));
+        let mut resolve = Resolve::new(&gpu, (8, 8), (8, 8), &display, &Pipelines::build(&gpu), None).unwrap();
         let plane = |format| image(&gpu, "scene", (8, 8, 1), D2, format, U::TEXTURE_BINDING);
         let colours = [plane(F::Rgba16Float), plane(F::Rgba16Float)];
         let surfaces = [plane(F::Rg32Uint), plane(F::Rg32Uint)];
@@ -372,7 +430,7 @@ mod tests {
             let before = gpu.creation_counts();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             resolve.record(&gpu, &mut encoder, &colours[c], &surfaces[s],
-                plants.then_some(&occluder.view), (SunPath::March, false), count);
+                plants.then_some(&occluder.view), (SunPath::March, false), count).unwrap();
             let _ = encoder.finish();
             gpu.creation_counts().bind_groups - before.bind_groups
         };

@@ -29,7 +29,7 @@ extends Node
 ##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
 ## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up),
-## `--antialiasing smooth|four_samples`, `--render-scale 100|67|50`,
+## `--antialiasing off|smooth|four_samples`, `--render-scale 100|67|50`,
 ## `--sun-shadows map|traced` (override the stored choice for this launch), `--screensaver [SAVE]` (see below).
 ##
 ## **Screensaver mode** (`--screensaver`): fullscreen, and straight into a running world with no
@@ -223,6 +223,7 @@ func _ready() -> void:
 	if not hard_quit_hook.is_valid():
 		hard_quit_hook = func(): OS.kill(OS.get_process_id())
 	settings.load(settings_path)
+	_upgrade_sampling()
 	session = CubariumSession.new()
 	var table = session.query("species", null)
 	if table is Dictionary:
@@ -306,10 +307,10 @@ func _read_args() -> void:
 				if i + 1 < args.size():
 					saves_root = args[i + 1]
 			"--antialiasing":
-				if i + 1 < args.size() and args[i + 1] in ["smooth", "four_samples"]:
+				if i + 1 < args.size() and args[i + 1] in ["off", "smooth", "four_samples"]:
 					launch_antialiasing = args[i + 1]
 				else:
-					push_error("--antialiasing takes smooth or four_samples")
+					push_error("--antialiasing takes off, smooth or four_samples")
 			"--render-scale":
 				if i + 1 < args.size() and args[i + 1] in ["100", "67", "50"]:
 					launch_render_scale = args[i + 1].to_int()
@@ -1398,6 +1399,25 @@ func _on_fine_detail_changed(detail: String) -> void:
 	settings.set_value("view", "fine_detail", detail)
 	settings.save(settings_path)
 	world_view.set_fine_detail(detail)
+
+
+## AA-SETTINGS: the [view] `sampling` key marks a file written since the render scale became its
+## own setting (2). A file without it is older: there the scale applied under Smooth alone, and a
+## stored scale below 100 beside four samples was ignored. Such a file is set to 100 % once, so its
+## picture stays as it was; the mark is kept in memory and saved with the next change of any
+## setting (a file with nothing to upgrade is not written now).
+const SAMPLING_SETTINGS := 2
+
+
+func _upgrade_sampling() -> void:
+	if int(settings.get_value("view", "sampling", 1)) >= SAMPLING_SETTINGS:
+		return
+	var old_four: bool = settings.get_value("view", "antialiasing", "") == "four_samples"
+	var scale = settings.get_value("view", "render_scale", 100)
+	settings.set_value("view", "sampling", SAMPLING_SETTINGS)
+	if old_four and scale is int and scale < 100:
+		settings.set_value("view", "render_scale", 100)
+		settings.save(settings_path)
 
 
 func current_antialiasing() -> String:
