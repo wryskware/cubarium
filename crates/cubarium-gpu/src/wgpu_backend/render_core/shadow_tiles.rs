@@ -91,8 +91,8 @@ impl Epoch {
     fn apply(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, budget: usize) -> usize {
         let mut n = 0;
         while n < budget {
-            let Some((brick, _)) = self.edits.pop_first() else { break };
-            self.touch(brick, pages.contains_key(&brick), dims);
+            let Some((brick, queued)) = self.edits.pop_first() else { break };
+            self.touch(brick, pages.contains_key(&brick), dims, Some(queued));
             n += 1;
         }
         n
@@ -102,8 +102,8 @@ impl Epoch {
     fn apply_these(&mut self, dims: Dims, pages: &BTreeMap<u32, u32>, bricks: &[u32]) -> usize {
         let mut n = 0;
         for &brick in bricks {
-            if self.edits.remove(&brick).is_some() {
-                self.touch(brick, pages.contains_key(&brick), dims);
+            if let Some(queued) = self.edits.remove(&brick) {
+                self.touch(brick, pages.contains_key(&brick), dims, Some(queued));
                 n += 1;
             }
         }
@@ -146,7 +146,7 @@ impl Epoch {
         let mut keys = pages.range(start..).map(|(&id, _)| id);
         let mut n = 0;
         for id in keys.by_ref().take(budget) {
-            self.touch(id, true, dims);
+            self.touch(id, true, dims, None);
             n += 1;
         }
         self.next_page = keys.next();
@@ -178,10 +178,18 @@ impl Epoch {
         })
     }
 
-    fn touch(&mut self, brick: u32, present: bool, dims: Dims) {
+    fn touch(&mut self, brick: u32, present: bool, dims: Dims, queued: Option<u64>) {
         for (i, key) in Self::page_tiles(&self.frame, self.side, self.row, brick, dims) {
             if present {
-                self.tiles[i].insert(key);
+                // A draw uses the latest records for known pages. A new page queued
+                // before that first draw was absent from its list of casters. Require
+                // another draw before the map can replace the one on screen.
+                if self.tiles[i].insert(key)
+                    && let (Some(edit), Some(first)) = (queued, self.painted[i])
+                    && edit < first
+                {
+                    self.painted[i] = None;
+                }
             } else {
                 self.tiles[i].remove(&key);
             }
@@ -193,11 +201,7 @@ impl Epoch {
         let edits: Vec<_> = self.edits.keys().copied().filter(|&brick| {
             Self::page_tiles(&self.frame, self.side, self.row, brick, dims).any(|(i, _)| returning[i])
         }).collect();
-        for &brick in &edits {
-            self.edits.remove(&brick);
-            self.touch(brick, pages.contains_key(&brick), dims);
-        }
-        edits.len()
+        self.apply_these(dims, pages, &edits)
     }
 
     fn visible(&self, view: &CoreView, (_, h, d): Dims, torus: bool) -> Vec<bool> {
