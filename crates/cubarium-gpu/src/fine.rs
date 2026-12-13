@@ -2180,3 +2180,8 @@ mod churn_tests {
         }
     }
 }
+
+// COVER-CHURN: the faster walks on hand-worked single, full and sparse grids (independent pass).
+#[cfg(test)]
+#[path = "fine_churn_indep.rs"]
+mod churn_indep;

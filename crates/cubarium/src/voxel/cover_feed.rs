@@ -1567,6 +1567,12 @@ mod indep_tests;
 #[path = "cover_feed_churn_tests.rs"]
 mod churn_tests;
 
+// COVER-CHURN: the incremental build equals a build afresh after any sequence of world changes,
+// with the buried faces and the palette checked on their own (independent pass).
+#[cfg(test)]
+#[path = "cover_feed_churn_indep.rs"]
+mod churn_indep;
+
 // FAR-TESTS: the one-voxel cover level leaves off as today and stands where the half level does
 // (independent pass).
 #[cfg(test)]
