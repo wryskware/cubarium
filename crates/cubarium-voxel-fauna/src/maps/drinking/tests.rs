@@ -3,6 +3,7 @@ use crate::{Command, FaunaConfig, StartingStores};
 use cubarium_voxel::{Command as Edit, Config, Material, Topology, World};
 
 mod independent;
+mod recheck_indep_tests;
 mod shown_indep;
 
 const V: f64 = 0.25;
