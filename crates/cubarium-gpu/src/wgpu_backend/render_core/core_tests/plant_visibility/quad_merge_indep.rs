@@ -620,6 +620,85 @@ fn quad_merge_indep_every_quarter_turn_level_hand_over_and_mid_change_draw_as_fa
     }
 }
 
+/// One leaf mesh, three stands. Each fine voxel grows from its own centre. Shrinking
+/// the merged top as a unit covers the same area but fills the gaps between centres.
+#[test]
+fn quad_merge_indep_thinning_one_copy_keeps_its_voxel_centres_and_its_neighbours() {
+    let Some(mut audit) = Audit::new() else { return };
+    audit.publish(&[19, 20, 21].map(|x| stand(wood([x, 4, 10]), 0.0)));
+    let view = CoreCamera::orthographic([20.5, 6.0, 10.5], 0.0, 90.0, 4.0).view(PIC);
+    let mut leaf = Model::build(
+        &ModelSpec { name: "leaf".into(), finest: 0.25, anchor: ANCHOR, levels: 1, fill: Fill::Ball, rigged: false },
+        Grid::from_cells((0..4).flat_map(|x| (0..4).map(move |z| ([x, 8, z], 0, 0)))),
+        vec![Colour { base: [0.2, 0.7, 0.3], emit: None }],
+    ).unwrap();
+    let level = &mut leaf.levels[0];
+    for f in &mut level.faces {
+        f[1] |= (0xF << 28) | (1 << 12); // Every model state, foliage layer 1.
+    }
+    level.merge_quads(4, [0, 8, 0], whole);
+    assert!(level.quads.iter().any(|&q| {
+        let (first, w, h) = quad_parts(q);
+        word_face(level.faces[first as usize][0]) == 3 && (w, h) == (4, 4)
+    }), "fixture needs one merged top");
+
+    // One model state throughout. With no delay and a one-second ease, 0.5 s
+    // leaves half the edge length in either direction, including full -> empty -> full.
+    let standing = |fill| PlantMorph { thins: true, top: leaf.top, ..PlantMorph::standing(0, [fill, 0, 0, 0]) };
+    let (full, gone) = (standing(1 << 24), standing(0));
+    let mut leaving = full;
+    leaving.count = 2;
+    leaving.states[0].weight = 0.5;
+    leaving.states[1] = state(0, 0.5, 0.5);
+    let mut back = leaving;
+    back.count = 3;
+    back.states[0].weight = 0.0;
+    back.states[1].since = 1.5;
+    back.states[2] = MorphState { since: 0.5, weight: 0.5, ..full.states[0] };
+    let steps = [
+        ([full, leaving, full], [4u32, 2, 4]),
+        ([leaving, gone, full], [2, 0, 4]),
+        ([gone, back, full], [0, 2, 4]),
+        ([back, full, full], [2, 4, 4]),
+    ];
+    let mut draw = |model| {
+        let scene = FineScene { models: vec![model], ..Default::default() };
+        audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(scene)).unwrap();
+        audit.core.set_fine_plant_timing(PlantTiming { window: 0.0, ..change_timing() });
+        steps.map(|(copies, _)| {
+            let list = copies.into_iter().enumerate().map(|(i, mut morph)| {
+                morph.id = i as u64 + 1;
+                let root = [19.0 + i as f32, 4.0, 10.0];
+                FineInstance { key: morph.id, model: 0, place: FinePlace::Grown {
+                    root, quarter: 0, plant: Some(i as u32), exponent: 1.0, top: morph.top, morph,
+                } }
+            }).collect();
+            audit.core.set_fine_instances(list, Default::default(), Some(0));
+            (audit.frame(&view), audit.core.fine_stats().unwrap().plant_faces)
+        })
+    };
+    let raw = draw(faces_alone(&leaf));
+    let merged = draw(leaf);
+    for ((_, edges), ((want, faces), (got, records))) in steps.into_iter().zip(raw.into_iter().zip(merged)) {
+        // 16 pixels per world voxel. Each top is 4x4 pixels, or its central
+        // 2x2 halfway through. All edges lie between pixels, avoiding raster ties.
+        for (i, edge) in edges.into_iter().enumerate() {
+            let inside = |p: u32| (2 - edge / 2..2 + edge / 2).contains(&(p % 4));
+            for y in 0..16 {
+                for x in 0..16 {
+                    let (u, v) = (PIC.0 / 2 - 24 + 16 * i as u32 + x, PIC.1 / 2 - 8 + y);
+                    let expected = (inside(x) && inside(y)).then_some(i as u32);
+                    let pick = want.pick_at(u, v);
+                    assert_eq!(pick, expected, "raw {edges:?}, pixel ({u}, {v})");
+                    assert_eq!(got.pick_at(u, v), pick, "merged {edges:?}, pixel ({u}, {v})");
+                }
+            }
+        }
+        assert!(records < faces, "{edges:?}: settled neighbours should still merge ({records} vs {faces})");
+    }
+    audit.finish();
+}
+
 /// **Requirement 6: the arena grows, shrinks and takes the model again, and the quads still
 /// name the right faces.** Plant slot 2; slots 0 and 1 take two lattices of about 12 MB each
 /// (the arena grows), then the merged tree goes in after them; both lattices are emptied (the
