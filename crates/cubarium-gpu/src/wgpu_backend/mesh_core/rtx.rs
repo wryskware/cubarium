@@ -4,9 +4,9 @@
 //! opened with ray queries ([`Gpu::ray_queries`]: the app's where the adapter has them and the
 //! app allows them, or RTX-TRIAL's own); built only with the `rtx` feature.
 //!
-//! - **Acceleration structures**: one BLAS a 16^3 chunk over the chunk's terrain quads in the
-//!   mesh pool (its Float32x3 positions and the shared u16 quad index, `BLAS_INPUT` on both
-//!   on a device that traces), opaque triangles; a TLAS over the chunks times the ring's laps
+//! - **Acceleration structures**: one BLAS per 2 x 4 x 2 group of terrain chunks. Each
+//!   nonempty chunk contributes one opaque geometry straight from the mesh pool (Float32x3
+//!   positions and the shared u16 quad index). The TLAS repeats groups across the ring's laps
 //!   (the first lap and enough either side for a SUN_MARCH ray, each an instance shifted by
 //!   whole laps). A remesh marks its chunks; [`MeshRtx::sync`] rebuilds the BLASes whose
 //!   terrain changed (not those where only stamped cells did) and the TLAS.
@@ -39,7 +39,7 @@ use super::super::timing::Timing;
 use super::super::voxel::VoxelRenderer;
 use super::mesher;
 use super::water::{WaterPasses, WaterRtx};
-use super::{MeshCore, MeshPipelines, entry, group, layout, uniform};
+use super::{MeshCore, MeshPipelines, Slot, entry, group, layout, uniform};
 
 pub(crate) const RTX: &str = include_str!("../../../shaders/mesh_rtx.wgsl");
 /// The longest ray the TLAS's laps must hold, voxels: the sun's SUN_MARCH cell crossings
@@ -181,11 +181,13 @@ fn next_set() -> u64 {
 /// What a build or rebuild cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RtxBuild {
-    /// Terrain BLASes built (each made anew), and their triangles.
+    /// Terrain group BLASes built (each made anew).
     pub blas: usize,
     pub created: usize,
+    /// Nonempty terrain chunks submitted in those groups, and their triangles.
+    pub terrain_chunks: usize,
     pub triangles: u64,
-    /// TLAS instances (chunks with faces x laps, both geometries).
+    /// Live TLAS instances (terrain groups and stop chunks on their reachable laps).
     pub instances: usize,
     /// TLAS slots assigned this build (including cleared slots), and allocated slots.
     pub slots_written: usize,
@@ -210,7 +212,7 @@ pub struct RtxBuild {
     pub submit_ms: f64,
     /// Whether anything was built (no chunk changed: nothing, not even the TLAS).
     pub built: bool,
-    /// WARM-KEY: chunks the first build has still to make, a budget a frame
+    /// WARM-KEY: chunks in groups the first build has still to make, a budget a frame
     /// ([`MeshRtx::with_pipelines_budgeted`]); 0 once the structures are whole (the TLAS
     /// built over every chunk), which a sun may then be traced against.
     pub pending: usize,
@@ -275,7 +277,7 @@ fn create_tlas(gpu: &Gpu, cap: u32) -> wgpu::Tlas {
 /// TRACED-PACE: the slots a TLAS of `need` instances is made with: room to grow by half
 /// before it is made again.
 fn packed_cap(need: usize) -> u32 {
-    (need + need / 2 + 64) as u32
+    u32::try_from(need + need / 2 + 64).unwrap_or(u32::MAX)
 }
 
 /// **TRACED-PACE: the TLAS's instances packed.** wgpu walks every slot of a TLAS at each
@@ -335,11 +337,114 @@ impl SlotPack {
     }
 }
 
-struct Chunk {
-    blas: wgpu::Blas,
-    /// The terrain it was built from ([`super::Slot::terrain`], and its quads).
+// A chunk keeps its own index range. The group never needs a larger index format or a
+// second vertex pool. Its largest possible build is 16 * 16,384 * 2 triangles.
+const GROUP_XZ: u32 = 2;
+const GROUP_Y: u32 = 4;
+const GROUP_CHUNKS: u32 = GROUP_XZ * GROUP_XZ * GROUP_Y;
+const _: () = assert!(GROUP_CHUNKS as usize <= FRAME_BLAS);
+
+/// The geometry actually in a BLAS. Pool moves and glyph edits leave this unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerrainPart {
+    chunk: usize,
     hash: u64,
     quads: u32,
+}
+
+#[derive(Default)]
+struct TerrainGroup {
+    members: Vec<usize>,
+    /// Remeshed members awaiting stop-face checks. Nonempty iff queued.
+    dirty: Vec<usize>,
+    parts: Vec<TerrainPart>,
+    blas: Option<wgpu::Blas>,
+    copies: usize,
+}
+
+impl TerrainGroup {
+    fn current<'a>(&'a self, slots: &'a [Slot]) -> impl Iterator<Item = TerrainPart> + 'a {
+        self.members.iter().filter_map(|&chunk| {
+            let slot = slots[chunk];
+            (slot.quads != 0).then_some(TerrainPart { chunk, hash: slot.terrain, quads: slot.quads })
+        })
+    }
+
+    fn changed(&self, slots: &[Slot]) -> bool {
+        self.current(slots).ne(self.parts.iter().copied())
+    }
+
+    /// A lap needs this BLAS if any of its built geometries can be hit. While edits are
+    /// deferred the live BLAS can differ from the mesh pool.
+    fn reaches(&self, lap: (i32, i32), period: [u32; 2], reach: f32, at: impl Fn(usize) -> [u32; 3]) -> bool {
+        self.parts.iter().any(|p| lap_reaches(at(p.chunk), lap, period, reach))
+    }
+}
+
+/// Terrain groups in chunk order, with each edited group queued once, oldest first.
+struct Terrain {
+    groups: Vec<TerrainGroup>,
+    owner: Vec<usize>,
+    queue: Vec<usize>,
+}
+
+impl Terrain {
+    fn new([nx, ny, nz]: [u32; 3]) -> Self {
+        let (gx, gy, gz) = (nx.div_ceil(GROUP_XZ), ny.div_ceil(GROUP_Y), nz.div_ceil(GROUP_XZ));
+        let mut groups: Vec<_> = (0..gx * gy * gz).map(|_| TerrainGroup::default()).collect();
+        let mut owner = Vec::with_capacity((nx * ny * nz) as usize);
+        // MeshCore::chunk_index runs y fastest, then x, then z. Edge groups are clipped.
+        for z in 0..nz {
+            for x in 0..nx {
+                for y in 0..ny {
+                    let g = ((z / GROUP_XZ * gx + x / GROUP_XZ) * gy + y / GROUP_Y) as usize;
+                    groups[g].members.push(owner.len());
+                    owner.push(g);
+                }
+            }
+        }
+        Self { groups, owner, queue: Vec::new() }
+    }
+
+    fn enqueue(&mut self, dirty: impl IntoIterator<Item = usize>) {
+        for i in dirty {
+            let Some(&g) = self.owner.get(i) else { continue };
+            let members = &mut self.groups[g].dirty;
+            if members.is_empty() {
+                self.queue.push(g);
+            }
+            if !members.contains(&i) {
+                members.push(i);
+            }
+        }
+    }
+
+    /// Keep a group together across both budgets. A terrain edit costs every live member,
+    /// a stop-only edit just the remeshed chunks with stops. Charge any overlap once.
+    fn take(&mut self, slots: &[Slot], stops: impl Fn(usize) -> bool, budget: u64, cap: usize) -> (Vec<usize>, Vec<usize>) {
+        let take = blas_share(&self.queue, |g| {
+            let group = &self.groups[g];
+            let changed = group.changed(slots);
+            group.members.iter().filter(|&&i| {
+                (changed && slots[i].quads > 0) || (stops(i) && group.dirty.contains(&i))
+            }).count()
+        }, cap);
+        let take = first_share(&self.queue[..take], |g| {
+            let group = &self.groups[g];
+            if group.changed(slots) { group.current(slots).map(|p| u64::from(p.quads)).sum() } else { 0 }
+        }, budget);
+        let mut dirty = Vec::new();
+        let mut terrain = Vec::new();
+        for g in self.queue.drain(..take) {
+            let group = &mut self.groups[g];
+            dirty.append(&mut group.dirty);
+            if group.changed(slots) {
+                group.parts = group.current(slots).collect();
+                terrain.push(g);
+            }
+        }
+        (dirty, terrain)
+    }
 }
 
 /// One chunk's stop faces: their BLAS, the vertex buffer it was built from, and the faces.
@@ -746,14 +851,14 @@ fn blas_sizes(quads: u32) -> wgpu::BlasTriangleGeometrySizeDescriptor {
     }
 }
 
-fn new_blas(gpu: &Gpu, size: wgpu::BlasTriangleGeometrySizeDescriptor) -> wgpu::Blas {
+fn new_blas(gpu: &Gpu, descriptors: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>) -> wgpu::Blas {
     gpu.device.create_blas(
         &wgpu::CreateBlasDescriptor {
             label: None,
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         },
-        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size] },
+        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors },
     )
 }
 
@@ -764,7 +869,7 @@ pub struct MeshRtx {
     /// first (0 on a ring; on a torus enough for a SUN_MARCH ray, as in x).
     depth: u32,
     side_laps_z: u32,
-    chunks: Vec<Option<Chunk>>,
+    terrain: Terrain,
     stops: Vec<Option<Stops>>,
     stop_index: wgpu::Buffer,
     stop_index_quads: u32,
@@ -779,27 +884,21 @@ pub struct MeshRtx {
     probe_target: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
     build_timing: Timing,
     probe_timing: Timing,
-    /// WARM-KEY: the first build's chunks still to make, and the terrain quads a frame it
-    /// makes ([`Self::with_pipelines_budgeted`]; 0: the whole first build at once), with the
-    /// layout it was started for.
-    pending: Vec<usize>,
+    /// First-build quad budget (0 builds all at once) and layout while in progress.
     budget: u64,
     staging: Option<TlasLayout>,
     /// TRACED-PACE: what the drawn passes trace ([`Self::set_tracing`]), and a whole rewrite
     /// of the TLAS's slots owed by a change of it.
     tracing: Tracing,
     rewrite: bool,
-    /// TRACED-PACE: remeshed chunks a frame's sync left past [`FRAME_BLAS`], first in line for
-    /// the next.
-    deferred: Vec<usize>,
-    /// TRACED-PACE: the TLAS's packed slots, and each chunk's lap copies within reach (for
+    /// TRACED-PACE: the TLAS's packed slots, and each stop chunk's lap copies within reach (for
     /// the layout and reach of the last whole write).
     pack: SlotPack,
     copies: Vec<u32>,
 }
 
-/// WARM-KEY: how many of `pending`'s chunks (in order) one frame of a budgeted first build
-/// makes: chunks until their terrain quads (`quads`) reach `budget`, at least one while any
+/// WARM-KEY: how many of `pending`'s groups (in order) one frame of a budgeted first build
+/// makes: groups until their terrain quads (`quads`) reach `budget`, at least one while any
 /// is pending; all of them for a budget of 0.
 pub fn first_share(pending: &[usize], quads: impl Fn(usize) -> u64, budget: u64) -> usize {
     if budget == 0 {
@@ -827,20 +926,17 @@ pub const FIRST_BUILD_QUADS: u64 = super::INSTALL_QUADS;
 /// first build is whole, the march) drawn meanwhile.
 pub const FRAME_BLAS: usize = 64;
 
-/// TRACED-PACE: how many of `chunks` (in order) one frame's build takes so that at most `cap`
-/// of them have geometry (`costs`: a BLAS to make); chunks without any ride along free. At
-/// least one while any is given; all of them for a cap of 0.
-pub fn blas_share(chunks: &[usize], costs: impl Fn(usize) -> bool, cap: usize) -> usize {
+/// How many groups fit, in order, charging the chunks with geometry in each. Groups cost
+/// at most [`GROUP_CHUNKS`] so the first always fits [`FRAME_BLAS`]. A cap of 0 takes all.
+pub fn blas_share<C: Into<usize>>(chunks: &[usize], costs: impl Fn(usize) -> C, cap: usize) -> usize {
     if cap == 0 {
         return chunks.len();
     }
-    let mut taken = 0;
+    let mut taken = 0usize;
     for (n, &i) in chunks.iter().enumerate() {
-        if costs(i) {
-            if taken == cap {
-                return n.max(1);
-            }
-            taken += 1;
+        taken += costs(i).into();
+        if taken > cap {
+            return n.max(1);
         }
     }
     chunks.len()
@@ -863,8 +959,8 @@ impl MeshRtx {
     }
 
     /// **The acceleration structures over `mesh` made over frames** (WARM-KEY, the frame
-    /// path): this call and each [`Self::sync_frame`] after it make the next chunks' BLASes up
-    /// to `quads` terrain quads ([`first_share`]; remeshed chunks join the queue), none
+    /// path): this call and each [`Self::sync_frame`] after it make groups until their terrain
+    /// quads reach `quads` ([`first_share`]; remeshed chunks join the queue), none
     /// waited on, and the TLAS over all of them with the last. Until then the structures are
     /// not [`Self::complete`] and no sun may be traced against them ([`Self::shade`] gives the
     /// march). `quads` 0 makes them all now, as [`Self::with_pipelines`]. TRACED-PACE: made for
@@ -896,7 +992,7 @@ impl MeshRtx {
         self.tracing
     }
 
-    /// Whether the structures are whole: the TLAS built over every chunk's BLAS.
+    /// Whether the structures are whole: the TLAS built over all the groups and stops.
     pub fn complete(&self) -> bool {
         self.layout.is_some()
     }
@@ -928,6 +1024,10 @@ impl MeshRtx {
         let side_laps_z = if mesh.pipes.wrap_z { (tracing.reach / depth as f32).ceil() as u32 } else { 0 };
         let n = mesh.slots.len();
         ensure!(n < 1 << 24, "the chunk index rides in 24 bits of instance data");
+        let limits = gpu.device.limits();
+        ensure!(limits.max_blas_geometry_count >= GROUP_CHUNKS &&
+            limits.max_blas_primitive_count >= GROUP_CHUNKS * super::MAX_QUADS * 2,
+            "the device cannot fit a terrain group in one BLAS");
         let tlas = create_tlas(gpu, 1);
         let opts = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("mesh rtx opts"),
@@ -940,7 +1040,7 @@ impl MeshRtx {
             side_laps,
             depth,
             side_laps_z,
-            chunks: (0..n).map(|_| None).collect(),
+            terrain: Terrain::new(mesh.solid.chunk_dims()),
             stops: (0..n).map(|_| None).collect(),
             stop_index: quad_index(gpu, 1024),
             stop_index_quads: 1024,
@@ -956,23 +1056,17 @@ impl MeshRtx {
             probe_target: None,
             build_timing: Timing::default(),
             probe_timing: Timing::default(),
-            pending: if budget > 0 { (0..n).collect() } else { Vec::new() },
             budget,
-            staging: (budget > 0).then(|| TlasLayout::of(mesh, tracing.reach)),
+            staging: Some(TlasLayout::of(mesh, tracing.reach)),
             tracing,
             rewrite: false,
-            deferred: Vec::new(),
             pack: SlotPack::default(),
             copies: Vec::new(),
         };
         mesh.rt_track = true;
-        mesh.rt_dirty = if budget > 0 { Vec::new() } else { (0..n).collect() };
+        mesh.rt_dirty = (0..n).collect();
         rtx.write_opts(gpu, 0, 8.0, 0, REACH);
         let built = rtx.build(gpu, mesh, wait, true)?;
-        if rtx.complete() {
-            rtx.group = group(gpu, "mesh rtx", &rtx.pipes.layout, &[(0, rtx.tlas.as_binding()), (1, rtx.opts.as_entire_binding())]);
-        }
-        gpu.check_alive()?;
         Ok((rtx, built))
     }
 
@@ -999,16 +1093,16 @@ impl MeshRtx {
         gpu.queue.write_buffer(&self.opts, 0, &bytes);
     }
 
-    /// Rebuild every chunk's BLASes (made anew), both geometries, and the TLAS (waited on).
+    /// Rebuild every terrain and stop BLAS, and the TLAS (waited on).
     pub fn rebuild_all(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
-        self.chunks.iter_mut().for_each(|c| *c = None);
+        self.terrain = Terrain::new(mesh.solid.chunk_dims());
         self.stops.iter_mut().for_each(|s| *s = None);
         mesh.rt_dirty = (0..mesh.slots.len()).collect();
         self.build(gpu, mesh, true, true)
     }
 
     /// Bring the acceleration structures up to the chunks `mesh` remeshed since the last
-    /// sync: those whose terrain changed get a new terrain BLAS, those whose stop faces
+    /// sync: groups whose terrain changed get a new terrain BLAS, chunks whose stop faces
     /// changed a new stop BLAS, and the TLAS is rebuilt when either did (a dig's cost, or a
     /// sim tick's). Waited on and timed.
     pub fn sync(&mut self, gpu: &Gpu, mesh: &mut MeshCore) -> Result<RtxBuild> {
@@ -1022,134 +1116,64 @@ impl MeshRtx {
     }
 
     fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
-        if self.budget > 0 && !self.complete() {
-            if !wait {
-                return self.first_step(gpu, mesh, wait);
-            }
-            // A waited build (a measurement) finishes a budgeted first build at once.
-            let layout = TlasLayout::of(mesh, self.tracing.reach);
-            if self.staging != Some(layout) {
-                self.restart(gpu, layout);
-            }
-            self.pending.clear();
-            self.staging = None;
-            mesh.rt_dirty = (0..mesh.slots.len()).collect();
-            let budget = std::mem::replace(&mut self.budget, 0);
-            let out = self.build(gpu, mesh, wait, true);
-            self.budget = budget;
-            let out = out?;
-            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
-            if let Some(shade) = mesh.rt_shade.as_mut() {
-                shade.group = self.group.clone();
-            }
-            return Ok(out);
-        }
         let started = Instant::now();
         let layout = TlasLayout::of(mesh, self.tracing.reach);
-        let previous = self.layout;
-        let all = all || previous != Some(layout) || std::mem::take(&mut self.rewrite);
-        if previous.is_some_and(|p| p != layout) {
-            // A new chunk stride or lap set invalidates every slot and custom chunk index.
-            self.tlas = create_tlas(gpu, 1);
-            self.pack = SlotPack::default();
-            self.chunks = (0..layout.chunks).map(|_| None).collect();
-            self.stops = (0..layout.chunks).map(|_| None).collect();
+        let prior = self.layout.or(self.staging);
+        if prior != Some(layout) {
+            // A larger ray reach only changes lap copies. A new world stride invalidates
+            // the queued groups too, so march until the new structures are complete.
+            if prior.is_some_and(|p| (p.width, p.height, p.depth, p.chunks) != (layout.width, layout.height, layout.depth, layout.chunks)) {
+                ensure!(layout.chunks < 1 << 24, "the chunk index rides in 24 bits of instance data");
+                self.layout = None;
+                mesh.rt_shade = None;
+                self.instances = 0;
+                self.terrain = Terrain::new(mesh.solid.chunk_dims());
+                self.stops = (0..layout.chunks).map(|_| None).collect();
+                mesh.rt_dirty = (0..layout.chunks).collect();
+            }
             self.width = layout.width;
             self.depth = layout.depth;
             self.side_laps = layout.laps;
             self.side_laps_z = layout.laps_z;
             self.write_opts(gpu, 0, 8.0, 0, REACH);
         }
-        let mut dirty = std::mem::take(&mut mesh.rt_dirty);
-        if all {
-            dirty = (0..layout.chunks).collect();
-            self.deferred.clear();
-        } else if !self.deferred.is_empty() {
-            // TRACED-PACE: the chunks a frame before left come first, each once.
-            let mut seen = vec![false; layout.chunks];
-            let mut fresh = std::mem::take(&mut self.deferred);
-            fresh.extend(dirty);
-            fresh.retain(|&i| i < layout.chunks && !std::mem::replace(&mut seen[i], true));
-            dirty = fresh;
-        } else {
-            dirty.sort_unstable();
-            dirty.dedup();
-        }
-        // TRACED-PACE: a frame's sync makes at most FRAME_BLAS chunks' structures; a waited
-        // sync (a measurement) and a whole rewrite all of them.
-        if !wait && !all {
-            let stops = self.tracing.stops;
-            let m: &MeshCore = mesh;
-            let keep = blas_share(&dirty, |i| m.slots[i].quads > 0 || (stops && !m.cells[i].1.is_empty()), FRAME_BLAS);
-            self.deferred = dirty.split_off(keep);
-        }
-        let deferred = self.deferred.len();
-        let mut out = self.build_set(gpu, mesh, layout, previous, dirty, all, wait, true, started)?;
-        out.deferred = deferred;
-        Ok(out)
-    }
 
-    /// A first build's structures made anew for `layout`: nothing built yet.
-    fn restart(&mut self, gpu: &Gpu, layout: TlasLayout) {
-        self.tlas = create_tlas(gpu, 1);
-        self.pack = SlotPack::default();
-        self.chunks = (0..layout.chunks).map(|_| None).collect();
-        self.stops = (0..layout.chunks).map(|_| None).collect();
-        self.width = layout.width;
-        self.depth = layout.depth;
-        self.side_laps = layout.laps;
-        self.side_laps_z = layout.laps_z;
-        self.write_opts(gpu, 0, 8.0, 0, REACH);
-    }
-
-    /// One frame's share of a budgeted first build ([`Self::with_pipelines_budgeted`]): the
-    /// next chunks' BLASes, and with the last of them the TLAS over every chunk.
-    fn first_step(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool) -> Result<RtxBuild> {
-        let started = Instant::now();
-        let layout = TlasLayout::of(mesh, self.tracing.reach);
-        if self.staging != Some(layout) {
-            // The chunks moved under the build (a new stride or world): start it again.
-            self.restart(gpu, layout);
-            self.pending = (0..layout.chunks).collect();
-            self.staging = Some(layout);
+        let first = !self.complete();
+        // A waited sync finishes all work, as does an explicitly unbudgeted first build.
+        let cap = if wait || (first && self.budget == 0) { 0 } else { FRAME_BLAS };
+        let budget = if first && !wait { self.budget } else { 0 };
+        if self.terrain.queue.is_empty() {
+            mesh.rt_dirty.sort_unstable();
         }
-        // Chunks remeshed since the last step are made (again) in their turn.
-        self.pending.append(&mut mesh.rt_dirty);
-        self.pending.sort_unstable();
-        self.pending.dedup();
-        self.pending.retain(|&i| i < layout.chunks);
-        let take = first_share(&self.pending, |i| u64::from(mesh.slots[i].quads), self.budget);
-        // TRACED-PACE: and at most FRAME_BLAS chunks with geometry (a frame's BLASes).
-        let stops = self.tracing.stops;
-        let take = take.min(blas_share(&self.pending, |i| mesh.slots[i].quads > 0 || (stops && !mesh.cells[i].1.is_empty()), FRAME_BLAS));
-        let step: Vec<usize> = self.pending.drain(..take).collect();
-        let last = self.pending.is_empty();
-        let mut out = self.build_set(gpu, mesh, layout, None, step, last, wait, last, started)?;
-        out.pending = self.pending.len();
-        if last {
+        self.terrain.enqueue(mesh.rt_dirty.drain(..));
+        let (dirty, terrain) = self.terrain.take(&mesh.slots, |i| self.tracing.stops && !mesh.cells[i].1.is_empty(), budget, cap);
+        let tlas = !first || self.terrain.queue.is_empty();
+        let all = tlas && (all || self.layout != Some(layout) || self.rewrite);
+        let mut out = self.build_set(gpu, mesh, layout, dirty, terrain, all, wait, tlas, started)?;
+        if tlas {
             self.staging = None;
-            // The last step wrote every slot for the tracing as it is now.
             self.rewrite = false;
-            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
-            if let Some(shade) = mesh.rt_shade.as_mut() {
-                shade.group = self.group.clone();
-            }
+            out.deferred = self.terrain.queue.iter().map(|&g| self.terrain.groups[g].dirty.len()).sum();
+        } else {
+            self.staging = Some(layout);
+            out.pending = self.terrain.queue.iter().map(|&g| self.terrain.groups[g].members.len()).sum();
         }
-        gpu.check_alive()?;
+        if first {
+            gpu.check_alive()?;
+        }
         Ok(out)
     }
 
-    /// Build `dirty`'s chunks' BLASes (both geometries, where they changed) and, with `tlas`,
-    /// write the slots and build the TLAS over every chunk (`all`: every slot written).
+    /// Check the remeshed chunks' stops and build changed terrain groups. With `tlas`,
+    /// write the slots and build the TLAS (`all`: every slot written).
     #[allow(clippy::too_many_arguments)]
-    fn build_set(&mut self, gpu: &Gpu, mesh: &mut MeshCore, layout: TlasLayout, previous: Option<TlasLayout>, dirty: Vec<usize>, all: bool, wait: bool, tlas: bool, started: Instant) -> Result<RtxBuild> {
+    fn build_set(&mut self, gpu: &Gpu, mesh: &mut MeshCore, layout: TlasLayout, dirty: Vec<usize>, terrain: Vec<usize>, all: bool, wait: bool, tlas: bool, started: Instant) -> Result<RtxBuild> {
         let mut out = RtxBuild { stop_chunks: dirty.len(), gpu_ms: f64::NAN, instances: self.instances,
             slots_total: self.pack.cap as usize, ..Default::default() };
         if dirty.is_empty() && !all {
             return Ok(out);
         }
-        let mut changed = all;
-        let mut slot_dirty = Vec::new();
+        let mut stop_dirty = Vec::new();
         // The stop faces of the remeshed chunks, from the CPU-side classes, over the threads.
         let t = Instant::now();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
@@ -1176,8 +1200,7 @@ impl MeshRtx {
             if same {
                 continue;
             }
-            changed = true;
-            slot_dirty.push(i);
+            stop_dirty.push(i);
             if f.is_empty() {
                 self.stops[i] = None;
                 continue;
@@ -1194,61 +1217,64 @@ impl MeshRtx {
                 mapped_at_creation: false,
             });
             gpu.queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&f));
-            self.stops[i] = Some(Stops { blas: new_blas(gpu, stop_sizes(quads)), vertices, positions: f });
+            self.stops[i] = Some(Stops { blas: new_blas(gpu, vec![stop_sizes(quads)]), vertices, positions: f });
             stop_built.push((i, quads));
         }
         out.stop_blas = stop_built.len();
         out.stop_triangles = self.stops.iter().flatten().map(|s| s.positions.len() as u64 / 2).sum();
         out.stop_cells = mesh.cells.iter().map(|c| c.1.len() as u64).sum();
         out.stop_ms = t.elapsed().as_secs_f64() * 1e3;
-        // The terrain: a new BLAS where a remeshed chunk's terrain quads changed.
         let mut built = Vec::new();
-        for &i in &dirty {
-            let s = mesh.slots[i];
-            if s.quads == 0 {
-                if self.chunks[i].take().is_some() {
-                    changed = true;
-                    slot_dirty.push(i);
-                }
+        for &g in &terrain {
+            let group = &mut self.terrain.groups[g];
+            if group.parts.is_empty() {
+                group.blas = None;
                 continue;
             }
-            if self.chunks[i].as_ref().is_some_and(|c| c.hash == s.terrain && c.quads == s.quads) {
-                continue;
-            }
-            self.chunks[i] = Some(Chunk { blas: new_blas(gpu, blas_sizes(s.quads)), hash: s.terrain, quads: s.quads });
-            out.created += 1;
-            slot_dirty.push(i);
-            built.push((i, s.quads));
-            out.triangles += u64::from(s.quads) * 2;
-            changed = true;
+            let sizes: Vec<_> = group.parts.iter().map(|p| blas_sizes(p.quads)).collect();
+            group.blas = Some(new_blas(gpu, sizes.clone()));
+            out.terrain_chunks += group.parts.len();
+            out.triangles += group.parts.iter().map(|p| u64::from(p.quads) * 2).sum::<u64>();
+            built.push((g, sizes));
         }
         out.blas = built.len();
-        if !changed {
+        out.created = built.len();
+        if !all && terrain.is_empty() && stop_dirty.is_empty() {
             out.wall_ms = started.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
         }
         out.built = true;
-        // Keep the exact lap/chunk/mask ordering; untouched slots retain their BLAS handles.
-        slot_dirty.sort_unstable();
-        slot_dirty.dedup();
         let slots_at = Instant::now();
         let mut recreated = false;
         if tlas {
             let (period, reach) = ([layout.width, layout.depth], self.tracing.reach);
             let m: &MeshCore = mesh;
-            if all || self.copies.len() != layout.chunks {
+            if !self.tracing.stops {
+                self.copies.clear();
+            } else if all || self.copies.len() != layout.chunks {
                 self.copies = (0..layout.chunks).map(|i| layout.pairs().filter(|&p| lap_reaches(m.chunk_at(i), p, period, reach)).count() as u32).collect();
             }
-            // The instances once written: each chunk's geometries times its copies in reach.
-            let need: usize = (0..layout.chunks)
-                .map(|i| (usize::from(self.chunks[i].is_some()) + usize::from(self.stops[i].is_some())) * self.copies[i] as usize)
-                .sum();
+            // Count and write from the same built members. A single member can add or
+            // remove the last reachable face of a group on a side lap.
+            let groups = &mut self.terrain.groups;
+            let mut terrain = terrain;
+            if all {
+                terrain = (0..groups.len()).collect();
+            }
+            for &g in &terrain {
+                groups[g].copies = layout.pairs()
+                    .filter(|&p| groups[g].reaches(p, period, reach, |i| m.chunk_at(i))).count();
+            }
+            let need = groups.iter().map(|g| g.copies).sum::<usize>() +
+                self.stops.iter().zip(&self.copies).filter(|(s, _)| s.is_some()).map(|(_, &n)| n as usize).sum::<usize>();
+            let limit = gpu.device.limits().max_tlas_instance_count;
+            ensure!(need <= limit as usize, "the terrain and stops need {need} TLAS instances, over the device limit {limit}");
             // A whole write (the first, a new layout or tracing, or no room left): every key
             // packed afresh, into a TLAS made anew where it is too small or far too big.
-            let whole = all || previous != Some(layout) || need > self.pack.cap as usize;
+            let whole = all || need > self.pack.cap as usize;
             if whole {
-                let cap = packed_cap(need);
-                if self.pack.cap == 0 || need > self.pack.cap as usize || self.pack.cap > 4 * cap {
+                let cap = packed_cap(need).min(limit);
+                if self.pack.cap == 0 || need > self.pack.cap as usize || self.pack.cap > cap.saturating_mul(4) {
                     self.tlas = create_tlas(gpu, cap);
                     recreated = true;
                 } else {
@@ -1259,28 +1285,35 @@ impl MeshRtx {
                 let cap = if recreated { cap } else { self.pack.cap };
                 self.pack.reset(layout.slots(), cap);
             }
-            let writes = layout.writes(previous, &slot_dirty, whole);
-            // Removals first, so that the additions find the slots they free.
+            let stop_writes = if self.tracing.stops { layout.writes(self.layout, &stop_dirty, whole) } else { Vec::new() };
+            if whole && !all {
+                terrain = (0..groups.len()).collect();
+            }
+            // Terrain keys use the dense group index. Stops keep the per-chunk keys.
+            // Free old slots before assigning any new one.
             let mut sets = Vec::new();
             for (lap_i, (lap, lap_z)) in layout.pairs().enumerate() {
                 let t = [1.0, 0.0, 0.0, lap as f32 * self.width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, lap_z as f32 * self.depth as f32];
-                for &i in &writes {
-                    // TRACED-PACE: a copy no ray reaches holds no instance.
-                    let near = lap_reaches(m.chunk_at(i), (lap, lap_z), period, reach);
-                    let terrain = self.chunks[i].as_ref().filter(|_| near).map(|c| wgpu::TlasInstance::new(&c.blas, t, i as u32, 0x01));
-                    let stops = self.stops[i].as_ref().filter(|_| near).map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
-                    let [a, b] = layout.chunk_slots(lap_i, i);
-                    for (key, instance) in [(a, terrain), (b, stops)] {
-                        match instance {
-                            Some(instance) => sets.push((key, instance)),
-                            None => {
-                                if let Some(slot) = self.pack.take(key) {
-                                    self.tlas[slot as usize] = None;
-                                    out.slots_written += 1;
-                                }
-                            }
-                        }
+                let mut write = |key, instance| {
+                    if let Some(instance) = instance {
+                        sets.push((key, instance));
+                    } else if let Some(slot) = self.pack.take(key) {
+                        self.tlas[slot as usize] = None;
+                        out.slots_written += 1;
                     }
+                };
+                for &g in &terrain {
+                    let group = &groups[g];
+                    let instance = group.blas.as_ref()
+                        .filter(|_| group.reaches((lap, lap_z), period, reach, |i| m.chunk_at(i)))
+                        .map(|b| wgpu::TlasInstance::new(b, t, g as u32, 0x01));
+                    write(layout.chunk_slots(lap_i, g)[0], instance);
+                }
+                for &i in &stop_writes {
+                    let instance = self.stops[i].as_ref()
+                        .filter(|_| lap_reaches(m.chunk_at(i), (lap, lap_z), period, reach))
+                        .map(|s| wgpu::TlasInstance::new(&s.blas, t, i as u32, 0x02));
+                    write(layout.chunk_slots(lap_i, i)[1], instance);
                 }
             }
             for (key, instance) in sets {
@@ -1297,24 +1330,23 @@ impl MeshRtx {
         out.instances = self.instances;
         out.slots_ms = slots_at.elapsed().as_secs_f64() * 1e3;
         let encode_at = Instant::now();
-        let sizes: Vec<_> = built.iter().map(|&(_, q)| blas_sizes(q)).collect();
-        let mut entries: Vec<_> = built
-            .iter()
-            .zip(&sizes)
-            .map(|(&(i, _), size)| wgpu::BlasBuildEntry {
-                blas: &self.chunks[i].as_ref().unwrap().blas,
-                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                    size,
-                    vertex_buffer: &mesh.positions,
-                    first_vertex: mesh.slots[i].base,
-                    vertex_stride: 12,
-                    index_buffer: Some(&mesh.quad_index),
-                    first_index: Some(0),
-                    transform_buffer: None,
-                    transform_buffer_offset: None,
-                }]),
-            })
-            .collect();
+        let mut entries: Vec<_> = built.iter().map(|(g, sizes)| {
+            let group = &self.terrain.groups[*g];
+            let geometries = group.parts.iter().zip(sizes).map(|(part, size)| wgpu::BlasTriangleGeometry {
+                size,
+                vertex_buffer: &mesh.positions,
+                first_vertex: mesh.slots[part.chunk].base,
+                vertex_stride: 12,
+                index_buffer: Some(&mesh.quad_index),
+                first_index: Some(0),
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }).collect();
+            wgpu::BlasBuildEntry {
+                blas: group.blas.as_ref().unwrap(),
+                geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+            }
+        }).collect();
         let stop_sizes: Vec<_> = stop_built.iter().map(|&(_, q)| stop_sizes(q)).collect();
         entries.extend(stop_built.iter().zip(&stop_sizes).map(|(&(i, _), size)| {
             let s = self.stops[i].as_ref().unwrap();
@@ -1593,6 +1625,59 @@ mod tests {
         assert_eq!(first_share(&[0, 1, 2, 3, 4], q, 0), 5, "no budget: all at once");
         assert_eq!(first_share(&[], q, 150), 0);
         assert_eq!(first_share(&[2, 0], q, 1), 1, "a chunk over the budget alone");
+    }
+
+    #[test]
+    fn terrain_groups_charge_all_members_and_finish_old_work_before_new_edits() {
+        use super::{Slot, Terrain};
+        // Two full groups and one half-width edge. Chunk order is y, x, z.
+        let mut terrain = Terrain::new([5, 4, 2]);
+        let mut slots = vec![Slot { quads: 1, ..Slot::default() }; 40];
+        terrain.enqueue(0..40);
+        assert_eq!(terrain.take(&slots, |_| false, 1, 32).1, [0], "one group crosses the first-build budget");
+        assert_eq!(terrain.groups[0].parts.len(), 16);
+        slots[0].terrain = 1;
+        terrain.enqueue([0, 0, 1]);
+        assert_eq!(terrain.take(&slots, |_| false, 0, 20).1, [1], "16 + 8 won't fit");
+        slots[0].terrain = 2;
+        terrain.enqueue([0]);
+        assert_eq!(terrain.take(&slots, |_| false, 0, 20).1, [2], "8 + 16 won't fit, even with just one dig");
+        assert_eq!(terrain.groups[2].parts.len(), 8);
+        assert_eq!(terrain.take(&slots, |_| false, 0, 20), (vec![0, 1], vec![0]));
+        assert_eq!(terrain.groups[0].parts[0].hash, 2, "the queued group took the latest edit");
+        slots[0].base += 16;
+        slots[1].glyphs += 1;
+        terrain.enqueue([0, 1]);
+        assert!(terrain.take(&slots, |_| false, 0, 20).1.is_empty(), "moves and glyphs leave terrain alone");
+        assert!(terrain.queue.is_empty());
+    }
+
+    #[test]
+    fn terrain_laps_are_the_union_of_actual_member_copies() {
+        use super::{Slot, Terrain};
+        // Columns 8 and 9 share a group. Only column 8 reaches the east lap at 128.
+        // Likewise for z. Neither off-diagonal chunk can reach the corner on its own.
+        let mut terrain = Terrain::new([32, 1, 32]);
+        let mut slots = vec![Slot::default(); 32 * 32];
+        let a = 8 * 32 + 8;
+        let g = terrain.owner[a];
+        let reaches = |t: &Terrain, lap, r| t.groups[g].reaches(lap, [512, 512], r, |i| [(i % 32) as u32, 0, (i / 32) as u32]);
+        slots[a + 1].quads = 1;
+        slots[a + 32].quads = 1;
+        terrain.enqueue([a + 1, a + 32]);
+        assert_eq!(terrain.take(&slots, |_| false, 0, 0).1, [g]);
+        assert!(reaches(&terrain, (1, 0), 128.0) && reaches(&terrain, (0, 1), 128.0));
+        assert!(!reaches(&terrain, (1, 1), 128.0));
+        assert!(reaches(&terrain, (1, 1), 200.0), "long water ray");
+        slots[a].quads = 1;
+        terrain.enqueue([a]);
+        assert!(!reaches(&terrain, (1, 1), 128.0), "queued edits leave the old copies intact");
+        assert_eq!(terrain.take(&slots, |_| false, 0, 0).1, [g]);
+        assert!(reaches(&terrain, (1, 1), 128.0));
+        slots.fill(Slot::default());
+        terrain.enqueue([a, a + 1, a + 32]);
+        assert_eq!(terrain.take(&slots, |_| false, 0, 0).1, [g]);
+        assert!(!reaches(&terrain, (0, 0), 128.0), "an emptied group holds no instance");
     }
 
     #[test]
