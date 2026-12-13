@@ -3908,7 +3908,7 @@ impl RenderCore {
                 encoder.copy_texture_to_texture(map.as_image_copy(),self.fine_sun.map.as_image_copy(),map.size());
             }
             let (quads, pose) = pipes.raster.record(&mut self.raster_cull, gpu, encoder, r, &self.fine_sun.view, cached.is_some(), &mut self.life,
-                self.mesh.as_ref(), renderer, world, top, &stamp)?;
+                self.mesh.as_mut(), renderer, world, shown_top, &stamp)?;
             sun_pose = Some(pose);
             self.sun_counts = (r.laps.len() as u32, quads);
         } else {
