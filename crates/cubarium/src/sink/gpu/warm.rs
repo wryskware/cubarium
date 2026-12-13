@@ -119,6 +119,7 @@ static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 #[cfg(test)]
 thread_local! {
     static FAIL_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_CORE_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// [`stop`] was called: no further phase starts.
 static STOPPING: AtomicBool = AtomicBool::new(false);
@@ -743,22 +744,34 @@ fn initial_water(water: &WaterConfig) -> (CoreLook, WaterLook) {
     (look, preset)
 }
 
+/// Each key has been claimed. As each build starts, `build_core_only` takes
+/// responsibility for that key even on unwind. Give back every unstarted key
+/// if shutdown or a panic interrupts the batch.
+struct PendingCores<'a> {
+    layout: &'a wgpu::BindGroupLayout,
+    remaining: std::slice::Iter<'a, VoxelParams>,
+}
+
+impl Drop for PendingCores<'_> {
+    fn drop(&mut self) {
+        for params in self.remaining.by_ref() {
+            release_core(self.layout, params);
+        }
+    }
+}
+
 /// The warm-up's cores ([`live_core_params`], each claimed by the caller) in turn, then their
 /// hardware sun's for the app's mode: the cores first, so a world of the second topology
 /// does not wait behind the first's hardware sun (which only replaces a marched sun).
 fn warm_cores(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cores: &[VoxelParams], water: &WaterConfig) {
+    let mut pending = PendingCores { layout, remaining: cores.iter() };
     let (look, water) = initial_water(water);
     let mut built = Vec::new();
-    for (i, params) in cores.iter().enumerate() {
-        if STOPPING.load(Ordering::SeqCst) {
-            // Claimed but never to be built: given back, so nothing is left building.
-            for p in &cores[i..] {
-                release_core(layout, p);
-            }
-            break;
-        }
+    while !STOPPING.load(Ordering::SeqCst) {
+        let Some(params) = pending.remaining.next() else { break };
         built.extend(build_core_only(gpu, layout, params, Some(&look)));
     }
+    drop(pending);
     #[cfg(feature = "rtx")]
     for p in built {
         if STOPPING.load(Ordering::SeqCst) {
@@ -867,12 +880,11 @@ pub(crate) fn claim_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) -
     true
 }
 
-/// Give up a [`claim_core`] that will never be built (its renderer shut down before the
-/// build could start), so a later renderer of the same world layout claims it afresh.
+/// Give up an unstarted [`claim_core`] so another renderer can build it.
 pub(crate) fn release_core(layout: &wgpu::BindGroupLayout, params: &VoxelParams) {
     let key = core_key(layout, params);
     CORE.lock().unwrap_or_else(|e| e.into_inner()).building.retain(|k| *k != key);
-    note(format!("render core build for {} discarded before it began (shutting down)", core_label(params)));
+    note(format!("render core build for {} discarded before it began", core_label(params)));
 }
 
 /// What a render core build is for, in the app's log: the topology and whether life is fed.
@@ -927,6 +939,10 @@ fn build_core_only(gpu: &Gpu, layout: &wgpu::BindGroupLayout, params: &VoxelPara
     let key = core_key(layout, params);
     let label = core_label(params);
     let mut unwound = Unwound(Some((key.clone(), label.clone())));
+    #[cfg(test)]
+    if FAIL_CORE_BUILD.with(|flag| flag.replace(false)) {
+        panic!("injected render core build failure");
+    }
     let at = Instant::now();
     CORE_BUILDS.fetch_add(1, Ordering::SeqCst);
     // BLANK-START: the build's start and end reach the app's log, with the thread and its
