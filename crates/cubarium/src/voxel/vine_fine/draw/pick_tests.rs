@@ -22,6 +22,7 @@ use cubarium_voxel::{Config, Topology};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod loading;
+mod spares;
 
 /// A drawn copy, comparable between presenters given the same meshes: origin, lap, the two
 /// layers' meshes (pointers, 0 for none), the fade weight's bits, whether it keeps ranges.
