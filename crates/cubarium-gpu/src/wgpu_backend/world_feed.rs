@@ -178,6 +178,14 @@ pub struct WorldFeed {
     /// At or over the highest row any material record or whole slice has made solid
     /// ([`Self::solid_top`]); never lowered.
     solid_top: Option<u32>,
+    /// FEED-PACE: what is owed since the lanes last moved ([`Self::compose_owed`],
+    /// [`Self::scrub_owed`], [`Self::take_roof_owed`]): bricks at most dirty, bricks of the scrub's
+    /// lap still to check, and whether a material brick is marked for the roof.
+    owed_bricks: u64,
+    owed_scrub: u64,
+    owed_roof: bool,
+    /// The last compose recorded its bricks and grid ([`Self::skip_compose`] clears it).
+    composed_live: bool,
 }
 
 fn storage(gpu: &Gpu, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -281,6 +289,10 @@ impl WorldFeed {
                 deriver,
                 columns: derive::ColumnLog::default(),
                 solid_top: None,
+                owed_bricks: 0,
+                owed_scrub: 0,
+                owed_roof: false,
+                composed_live: false,
             })
         })
     }
@@ -359,6 +371,52 @@ impl WorldFeed {
                     break;
                 }
             }
+        }
+    }
+
+    /// FEED-PACE: dirty bits went up for at most `bricks` bricks (into the roof's set too with
+    /// `material`): the compose owes them, the scrub owes a whole lap (the lanes moved).
+    fn note_dirty(&mut self, bricks: u64, material: bool) {
+        // A set of bricks: never more than every brick.
+        self.owed_bricks = self.owed_bricks.saturating_add(bricks).min(u64::from(self.bricks()));
+        self.owed_scrub = u64::from(self.bricks());
+        self.owed_roof |= material;
+    }
+
+    /// **FEED-PACE: a compose can find a dirty brick**: since the last compose that took every
+    /// one, a scatter, a whole slice, a dirty-all or a scrub has set dirty bits (an upper
+    /// bound: a record dirties at most its brick). A caller that ORs bits of its own (the
+    /// expansion's `dirty`) composes whatever this says.
+    pub fn compose_owed(&self) -> bool {
+        self.owed_bricks > 0
+    }
+
+    /// **FEED-PACE: the scrub's lap is not done**: the lanes or marks moved since the scrub
+    /// last checked every brick. Once it has, against lanes and a volume nothing has written
+    /// since, another lap finds nothing.
+    pub fn scrub_owed(&self) -> bool {
+        self.owed_scrub > 0
+    }
+
+    /// FEED-PACE: a material record or whole material slice has marked bricks for the roof
+    /// since the last take; taken (the caller records [`Self::record_roof`], which clears
+    /// the marks, when it was).
+    pub fn take_roof_owed(&mut self) -> bool {
+        std::mem::take(&mut self.owed_roof)
+    }
+
+    /// FEED-PACE: the last [`Self::record_compose`]'s bricks and grid are this frame's (the
+    /// light resolve and the hierarchy follow them); false after [`Self::skip_compose`].
+    pub fn composed_live(&self) -> bool {
+        self.composed_live
+    }
+
+    /// **FEED-PACE: no compose this frame**: what reads the last compose's bricks and grid
+    /// (the light resolve, the hierarchy) reads none, and, once after a compose, its counts
+    /// are zeroed in `encoder`, as a compose that found no dirty brick leaves them.
+    pub fn skip_compose(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if std::mem::take(&mut self.composed_live) {
+            encoder.clear_buffer(self.composed(), 0, Some(12));
         }
     }
 
@@ -528,6 +586,8 @@ impl WorldFeed {
             self.dispatch(encoder, upload, &self.scatter, &batch.params, batch.records.max(writes))
         })();
         if recorded.is_err() { self.mark_pages.rollback(undo); }
+        // Whatever was recorded of a failed batch may have set bits too.
+        self.note_dirty(u64::from(batch.records.max(writes)), batch.params[5] > 0);
         recorded
     }
 
@@ -547,7 +607,7 @@ impl WorldFeed {
     /// Bricks of every cell from `first` for `count` cells dirty: whole `z` layers of bricks,
     /// a superset (the compose of a load takes every brick anyway).
     /// With `material`, the bricks go into the roof's set too.
-    fn mark_cells(&self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>, first: u32, count: u32, material: bool) -> Result<()> {
+    fn mark_cells(&mut self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>, first: u32, count: u32, material: bool) -> Result<()> {
         if count == 0 {
             return Ok(());
         }
@@ -560,6 +620,7 @@ impl WorldFeed {
         params[10] = b1;
         params[11] = u32::from(material);
         let words = b1.div_ceil(32) - b0 / 32;
+        self.note_dirty(u64::from(b1 - b0), material);
         self.dispatch(encoder, upload, &self.mark_bricks, &params, words)
     }
 
