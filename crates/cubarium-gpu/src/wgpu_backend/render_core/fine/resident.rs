@@ -1376,4 +1376,7 @@ mod tests {
         assert_eq!(whole.len(), 1);
         assert_eq!(whole[0], 0..1000);
     }
+
+    /// FINE-ROWS-TESTS: the independent pass's tests (`resident/tests/rows_indep.rs`).
+    mod rows_indep;
 }

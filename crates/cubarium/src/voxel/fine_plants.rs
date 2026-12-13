@@ -2009,6 +2009,8 @@ mod tests {
     use super::*;
 
     mod track_publications;
+    /// FINE-ROWS-TESTS: the independent pass's tests of the row revisions.
+    mod row_revisions;
 
     fn cells(list: &[([i32; 3], Tag)]) -> Cells {
         let cells: Vec<ModelCell> = list.iter().map(|&(offset, tag)| ModelCell { offset, material: model::named_index("p2"), tag }).collect();
