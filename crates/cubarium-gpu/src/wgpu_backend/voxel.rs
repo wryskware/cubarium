@@ -955,7 +955,22 @@ impl VoxelRenderer {
         pipelines: Pipelines,
     ) -> Result<Self> {
         gpu.validated("voxel renderer construction", || {
-            Self::build_with_pipelines(gpu, params, textures, pipelines, true)
+            Self::build_with_pipelines(gpu, params, textures, pipelines, true, None)
+        })
+    }
+
+    /// Like [`Self::with_pipelines`], offering the shared world layout to a
+    /// background compiler once Bloom has taken the driver's first-load turn.
+    /// With serial compilation the caller can use the layout after construction.
+    pub fn with_pipeline_warmup(
+        gpu: &Gpu,
+        params: VoxelParams,
+        textures: &VoxelTextures,
+        pipelines: Pipelines,
+        mut warm: impl FnMut(&wgpu::BindGroupLayout),
+    ) -> Result<Self> {
+        gpu.validated("voxel renderer construction", || {
+            Self::build_with_pipelines(gpu, params, textures, pipelines, true, Some(&mut warm))
         })
     }
 
@@ -969,7 +984,7 @@ impl VoxelRenderer {
         pipelines: Pipelines,
     ) -> Result<Self> {
         gpu.validated("voxel upload renderer construction", || {
-            Self::build_with_pipelines(gpu, params, textures, pipelines, false)
+            Self::build_with_pipelines(gpu, params, textures, pipelines, false, None)
         })
     }
 
@@ -979,6 +994,7 @@ impl VoxelRenderer {
         textures: &VoxelTextures,
         pipelines: Pipelines,
         strip: bool,
+        warm: Option<&mut dyn FnMut(&wgpu::BindGroupLayout)>,
     ) -> Result<Self> {
         gpu.check_alive()?;
         params.validate()?;
@@ -1199,6 +1215,9 @@ impl VoxelRenderer {
         spec.0[10] = p.plants.is_some();
         spec.0[11] = true;
         let bloom = (strip && p.lit).then(|| Bloom::new(gpu, p)).transpose()?;
+        if let Some(warm) = warm && bloom.is_some() && !crate::pipeline_cache::serial_compiles() {
+            warm(&world_layout);
+        }
         let mut figures = Figures::new(
             gpu,
             &world_layout,
