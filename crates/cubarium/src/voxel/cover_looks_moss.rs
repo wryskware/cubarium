@@ -254,11 +254,29 @@ impl HummockBed {
         }
     }
 
+    /// COVER-CHURN: the bed's place alone (no neighbours, no lone centre), enough for
+    /// [`HummockBed::crest`].
+    fn at(site: Site, periods: [u32; 2]) -> Self {
+        let wrap = |x: u32, period| if period > 0 { x % period } else { x };
+        let site = Site { x: wrap(site.x, periods[0]), z: wrap(site.z, periods[1]), ..site };
+        Self { origin: [(site.x * 8) as f32, (site.z * 8) as f32], periods, rim: [0.; 4], lone_centre: None }
+    }
+
+    /// The hummock field at eighth `(x, z)`: what the ridge reads of the place alone.
+    fn crest(&self, x: i32, z: i32) -> f32 {
+        hummock_field(self.origin[0] + x as f32 + 0.5, self.origin[1] + z as f32 + 0.5, self.periods)
+    }
+
     fn ridge(&self, x: i32, z: i32, breadth: f32) -> f32 {
+        self.ridge_from(x, z, self.crest(x, z), breadth)
+    }
+
+    /// The ridge at eighth `(x, z)` given its [`HummockBed::crest`].
+    fn ridge_from(&self, x: i32, z: i32, crest: f32, breadth: f32) -> f32 {
         let lip = [x, 7 - x, z, 7 - z].into_iter().zip(self.rim)
             .map(|(d, cover)| (1. - cover) * (2 - d).max(0) as f32 * 0.09)
             .fold(0., f32::max);
-        let mut crest = hummock_field(self.origin[0] + x as f32 + 0.5, self.origin[1] + z as f32 + 0.5, self.periods);
+        let mut crest = crest;
         if let Some([cx, cz]) = self.lone_centre {
             let dx = (x as f32 - cx) * 0.29;
             let dz = (z as f32 - cz) * 0.34;
