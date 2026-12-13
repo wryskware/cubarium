@@ -81,10 +81,13 @@ fn dense_wall_keeps_affordable_detail_in_camera_order() {
     let c = world(512, 16, 512, Topology::Torus);
     let wall = || grid([28, 6], 8, 1);
     let size = (320, 320);
-    let view = from_eye([260., 4., 0.], 0., 0., 90., size, 160.);
+    // Turn slightly. The row depth gap exceeds the change across the row
+    // (8 cos 3° > 56 sin 3°) and every patch has a distinct projected size.
+    // Looking square on gives last-bit differences in otherwise equal spans.
+    let view = from_eye([260., 4., 0.], 3., 0., 90., size, 160.);
     // Alternating thin and thick patches. All 64 at coarse cost 32 * (1 + 3).
     // The remaining 146 buy three whole rows at +6, then a single +2 upgrade
-    // in the next row, directly ahead of the eye at x = 32 * 8 + 4.
+    // in the next row at its closest end along the view axis (x = 28).
     let coarse = |x: i32| if x % 2 == 0 { 1usize } else { 3 };
     let limits = Some((274, BIG.1));
 
@@ -125,7 +128,7 @@ fn dense_wall_keeps_affordable_detail_in_camera_order() {
                 assert_eq!(core.copies.len(), 64);
                 for b @ [x, _, z] in wall() {
                     let copy = &core.copies[&b.map(|v| v * SIDE)];
-                    let extra = if z < 9 { 6 } else if b == [32, 0, 9] { 2 } else { 0 };
+                    let extra = if z < 9 { 6 } else if b == [28, 0, 9] { 2 } else { 0 };
                     assert_eq!(core.meshes[&copy.2[0]].len(), coarse(x) + extra, "brick {b:?}, staggered={staggered}");
                 }
                 // Force another admission opportunity on the same picture.
