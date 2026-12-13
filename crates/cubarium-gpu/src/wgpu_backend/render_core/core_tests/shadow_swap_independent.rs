@@ -82,6 +82,95 @@ fn expect_caster(d: &Depths, (x, y, z): (u32, u32, u32), slope: f32) {
 }
 
 #[test]
+fn a_small_sun_turn_reuses_pages_but_repaints_across_a_tile_edge_and_the_seam() {
+    let mut f = Field::new(true, &[[0; 3]]);
+    let look = look(1, 2);
+    let anchors = [(16, 15, 3), (1, 15, 11), (35, 9, 19)];
+    wide(&mut f);
+
+    // Eight texels of drift at the world top. At slope 1/16 the first
+    // page's top left edge lands on x=15 (a tile edge) and the second
+    // plant's on x=0. Each crosses from 8/3 texels right to 8/3 left.
+    let texel = W as f32 / MAP as f32;
+    let half_turn = 4. * texel / H as f32;
+    let old = 1. / 16. - half_turn;
+    let new = 1. / 16. + half_turn;
+    let strips = [(15. - 0.5 * texel, 3.5), (-0.5 * texel, 11.5)];
+    set_sun(&mut f.rig, [old, 1., 0.]);
+    publish(&mut f, look, &anchors, 0);
+    warm(&mut f, look);
+    let before = f.depths(true);
+    for anchor in anchors {
+        expect_caster(&before, anchor, old);
+    }
+    for (x, z) in strips {
+        before.expect(x, z, 0.);
+    }
+
+    set_sun(&mut f.rig, [new, 1., 0.]);
+    for frame in 0..=tile_count(look) {
+        let c = counted_frame(&mut f, look);
+        within_budget(&c, look);
+        assert_eq!(c.indexed, 0, "rescanned unchanged pages on frame {frame}");
+        if frame == 0 {
+            assert!(c.rebuild.started && c.back_indexed, "the caster lists should be ready");
+        }
+        if c.rebuild.swapped {
+            assert!((c.shown_slopes[0] - new).abs() < 1e-6);
+            let shown = f.depths(true);
+            for (x, z) in strips {
+                shown.expect(x, z, 16.);
+            }
+            for anchor in anchors {
+                expect_caster(&shown, anchor, new);
+            }
+            f.rig.no_errors();
+            return;
+        }
+    }
+    panic!("a small sun turn never reached the screen");
+}
+
+#[test]
+fn pending_birth_and_removal_survive_shared_lists_and_the_next_turn() {
+    let mut f = Field::new(true, &[[0; 3]]);
+    let look = look(1, 8);
+    let gone = (3, 9, 3);
+    let steady = (19, 17, 3);
+    let born = (16, 15, 3);
+    wide(&mut f);
+    set_sun(&mut f.rig, [1. / 32., 1., 0.]);
+    publish(&mut f, look, &[gone, steady], 0);
+    warm(&mut f, look);
+    expect_caster(&f.depths(true), gone, 1. / 32.);
+
+    // The removal comes first in page order. The birth is still queued when
+    // the replacement can first paint the tile it shares with the steady tree.
+    f.feed.remove(&[0]);
+    publish(&mut f, look, &[born], 2);
+    // Each turn moves the world top 25.6 texels. Together they exceed the
+    // original 32-texel margin. The new top's left edge passes x=15 only then.
+    for (turn, slope) in [5. / 96., 7. / 96.].into_iter().enumerate() {
+        set_sun(&mut f.rig, [slope, 1., 0.]);
+        let shown = (0..4 + tile_count(look)).find_map(|frame| {
+            let c = counted_frame(&mut f, look);
+            within_budget(&c, look);
+            if turn == 0 && frame == 0 {
+                assert!(c.rebuild.started && c.back_indexed && c.back_edits > 0);
+            }
+            c.rebuild.swapped.then(|| f.depths(true))
+        }).expect("the new sun never reached the screen");
+        expect_caster(&shown, steady, slope);
+        expect_caster(&shown, born, slope);
+        shown.expect(3.5 - 10. * slope, 3.5, 0.);
+        shown.expect(14.95, 3.5, if turn == 0 { 0. } else { 16. });
+    }
+    f.settle(look, 2 + tile_count(look));
+    assert!(f.depths(true).bytes == f.rebuild_depths(look).bytes, "edits differ from a cold map");
+    f.rig.no_errors();
+}
+
+#[test]
 fn repeated_turns_share_pages_and_drain_edits_after_growth() {
     let mut f = Field::new(false, &[[0; 3]]);
     let look = look(4, 4);

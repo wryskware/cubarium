@@ -2699,13 +2699,13 @@ impl Shared {
     /// Hand over the free frames finished on the GPU (all of them, waiting, when `wait`),
     /// oldest first, into `out` (APP-FRAME).
     fn free_deliver(&self, st: &mut SinkState, wait: bool, out: &mut Vec<HostedFrame>) -> Result<()> {
-        let (sink, flight, history) = st.free_parts();
-        self.deliver_ready(sink, flight, history, wait, out)
+        let (sink, flight, mut history) = st.free_parts();
+        self.deliver_ready(sink, flight, &mut history, wait, out)
     }
 
     fn deliver_ready(
         &self, sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<FreeMeta>,
-        history: FreeHistory<'_>, wait: bool, out: &mut Vec<HostedFrame>,
+        history: &mut FreeHistory<'_>, wait: bool, out: &mut Vec<HostedFrame>,
     ) -> Result<()> {
         let mut copy_ms = 0.0;
         let mut done = Vec::new();
@@ -3114,16 +3114,15 @@ impl Shared {
                 st.sink.free_set_counting(true);
             }
             let ticket = st.warm_ticket;
-            let (sink, flight, history) = st.free_parts();
+            let (sink, flight, mut history) = st.free_parts();
             let mut submit_cpu_us = [0; 8];
             let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
             let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
-                // A prior GPU copy can finish while we build this picture's models.
-                // Publish it now, before recording the new frame. Synchronous callers
-                // collect all their frames together below.
+                // Publish a prior copy as soon as either check finds it ready.
+                // Synchronous callers collect all their frames together below.
                 if !fs.sync {
                     let mut ready = Vec::new();
-                    self.deliver_ready(sink, flight, history, false, &mut ready)?;
+                    self.deliver_ready(sink, flight, &mut history, false, &mut ready)?;
                     let warming = sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
                     self.post_frames(ready, ticket, warming);
                 }
