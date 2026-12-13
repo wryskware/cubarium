@@ -583,3 +583,7 @@ fn kept_compose_and_scrub_groups_follow_every_replaced_resource() {
     });
     assert_eq!(feed.read_volume(&gpu, &vol_b).unwrap(), reference(&bare, false), "volume B without bins or canopy");
 }
+
+/// FEED-PACE-TESTS: the independent pass over the paced stages (`world_feed_pace_indep_tests.rs`).
+#[path = "world_feed_pace_indep_tests.rs"]
+mod pace_indep;
