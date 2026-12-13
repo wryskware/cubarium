@@ -1022,6 +1022,10 @@ pub struct LightConfig {
     pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub antialiasing: cubarium_voxel::registry::Antialiasing,
+    /// FSR-PORT: what resolves Smooth's frames: the game's own resolve (default) or FSR.
+    pub smooth_resolve: cubarium_voxel::registry::SmoothResolve,
+    /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it).
+    pub fsr_sharpness: f32,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1445,6 +1449,16 @@ impl LightConfig {
         }
     }
 
+    /// FSR-PORT: which resolve Smooth's frames take (`look.fsr`): FSR's, with this config's
+    /// sharpness and `meters_per_voxel` (the world's voxel size), or the game's own. Only read
+    /// while `look.temporal` is set.
+    pub fn apply_smooth_resolve(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook,
+        resolve: cubarium_voxel::registry::SmoothResolve, meters_per_voxel: f32) {
+        use cubarium_gpu::wgpu_backend::render_core::temporal::FsrSettings;
+        look.fsr = (resolve == cubarium_voxel::registry::SmoothResolve::Fsr)
+            .then(|| FsrSettings { sharpness: self.fsr_sharpness.clamp(0.0, 1.0), meters_per_voxel });
+    }
+
     /// Single-sample temporal resolve using this config's history controls.
     pub fn apply_temporal(&self, look: &mut cubarium_gpu::wgpu_backend::render_core::CoreLook) {
         self.apply_temporal_at(look, self.taa_render_ratio);
@@ -1502,6 +1516,8 @@ impl Default for LightConfig {
             vine_fine_workers: cubarium_voxel::registry::ShadeCapConfig::default().vine_fine_workers,
             sun_shadows: cubarium_voxel::registry::SunShadows::default(),
             antialiasing: cubarium_voxel::registry::Antialiasing::default(),
+            smooth_resolve: cubarium_voxel::registry::ShadeCapConfig::default().smooth_resolve,
+            fsr_sharpness: cubarium_voxel::registry::ShadeCapConfig::default().fsr_sharpness,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,

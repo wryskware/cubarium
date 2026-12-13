@@ -12,7 +12,7 @@
 //! cargo run --release -p cubarium --features rtx --example hosted_pace -- \
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--fine on|off|config] [--vine-fine on|off] \
-//!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
+//!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--resolve own|fsr] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] \
 //!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
 //! ```
 //!
@@ -81,6 +81,10 @@ struct Args {
     /// under every `--aa` choice (AA-SETTINGS).
     #[arg(long)]
     scale: Option<u32>,
+    /// FSR-PORT: what resolves Smooth's frames, the game's own resolve or AMD's FSR
+    /// (`light.smooth_resolve`; the config's when not given).
+    #[arg(long, value_parser = ["own", "fsr"])]
+    resolve: Option<String>,
     /// FAR-LOOKS: output pixels per world voxel below which ground cover uses coarser 1-voxel blocks (0 off).
     #[arg(long)]
     cover_far_px: Option<f32>,
@@ -427,6 +431,10 @@ fn main() -> Result<()> {
             _ => bail!("--scale: 100, 67 or 50"),
         });
     }
+    if let Some(r) = &args.resolve {
+        host.set_smooth_resolve(r.parse().map_err(anyhow::Error::msg)?);
+    }
+    eprintln!("hosted_pace: Smooth resolves through {}", host.smooth_resolve().name());
     if let Some(px) = args.cover_far_px.or_else(|| std::env::var("CUBARIUM_COVER_FAR_PX").ok().and_then(|v| v.parse().ok())) {
         host.set_cover_far_px(px);
     }
