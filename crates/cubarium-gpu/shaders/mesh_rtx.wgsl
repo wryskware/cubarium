@@ -74,39 +74,58 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
+    var cached = vec4(0u);
     var through = 1.0;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
         if (c.y < 0) { through = 0.0; break; }
-        let b1 = rcB1(c);
+        // Wrap before indexing both the brick and its mask, including at a
+        // partial last brick. The cached brick also identifies a nonempty L2.
+        let wrapped = vec3(wrapX(c.x), c.y, wrapZ(c.z));
+        let b1 = wrapped >> vec3(2u);
         if (any(b1 != known)) {
-            if ((rcPlantBits(c, true) & BIT_SUN) == 0u) {
+            if (any((b1 >> vec3(2u)) != (known >> vec3(2u))) && (rcPlantBits(c, true) & BIT_SUN) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 16);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
                 continue;
             }
-            if ((rcPlantBits(c, false) & BIT_SUN) == 0u) {
-                cur = rcSkip(p, L, rcp, st, c, 4);
-                tMax = rcBounds(p, L, rcp, st, cur.c);
-                continue;
-            }
+            cached = textureLoad(brick1, b1, 0);
             known = b1;
         }
-        let v = at(c.x, c.y, c.z);
-        let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-        if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-            through *= 1.0 - rcPlantSize(c);
-            if (through <= 0.0) { through = 0.0; break; }
+        if ((cached.r & BIT_SUN) == 0u) {
+            cur = rcSkip(p, L, rcp, st, c, 4);
+            tMax = rcBounds(p, L, rcp, st, cur.c);
+            continue;
         }
-        if (tMax.x < tMax.y && tMax.x < tMax.z) {
-            cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
-        } else if (tMax.y < tMax.z) {
-            cur.t = tMax.y; cur.c.y += st.y; tMax.y += tDelta.y;
-        } else {
-            cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
+
+        let local = wrapped & vec3(3);
+        let k = u32(local.x + 4 * local.y + 16 * local.z);
+        let bit = 1u << (k & 31u);
+        if ((select(cached.g, cached.b, k >= 32u) & bit) != 0u) {
+            // Alpha folds the two halves together. Even a plain trunk can
+            // land here if its paired cell is a cord, log or animal.
+            var plant = true;
+            if ((cached.a & bit) != 0u) {
+                let v = at(c.x, c.y, c.z);
+                plant = mrStops(v, c);
+                if (plant && (partOf(v) == LOG || partOf(v) == ANIMAL_INTERIM)) {
+                    through = 0.0;
+                    break;
+                }
+            }
+            if (plant) {
+                through *= 1.0 - rcPlantSize(c);
+                if (through <= 0.0) { through = 0.0; break; }
+            }
         }
+        // Take one axis even on ties, in z, y, x order.
+        let x = tMax.x < tMax.y && tMax.x < tMax.z;
+        let y = !x && tMax.y < tMax.z;
+        let advance = vec3(x, y, !(x || y));
+        cur.t = min(tMax.x, min(tMax.y, tMax.z));
+        cur.c += select(vec3(0), st, advance);
+        tMax = select(tMax, tMax + tDelta, advance);
     }
     return through;
 }

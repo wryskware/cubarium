@@ -533,7 +533,7 @@ fn a_hidden_cell_comes_back_with_its_shadow_and_hiding_leaves_the_bricks() {
                 }
                 core.set_hidden_cells(&rig.gpu, if hide { &cells } else { &[] }).unwrap();
                 let shot = rig.shot(core, &v, look);
-                let bricks = (read_raw(&rig.gpu, &core.bricks.l1.texture, 4), read_raw(&rig.gpu, &core.bricks.l2.texture, 4));
+                let bricks = (read_raw(&rig.gpu, &core.bricks.l1.texture, 16), read_raw(&rig.gpu, &core.bricks.l2.texture, 4));
                 (shot, bricks)
             };
             let (shown, b0) = frame(&rig, &mut core, false);

@@ -270,7 +270,7 @@ impl Planes {
     fn new(gpu: &Gpu, d: Dims) -> Self {
         Self {
             volume: texture(gpu, d, wgpu::TextureFormat::Rgba8Uint),
-            l1: texture(gpu, reduced(d, 4), wgpu::TextureFormat::R32Uint),
+            l1: texture(gpu, reduced(d, 4), crate::wgpu_backend::render_core::BRICK1_FORMAT),
             l2: texture(gpu, reduced(d, 16), wgpu::TextureFormat::R32Uint),
             roof: texture(gpu, d, wgpu::TextureFormat::R8Uint),
         }
@@ -730,7 +730,7 @@ fn rf_world_empty_pipeline_preserves_every_resource() {
     });
     // Sentinels differ from recomputed values: catch accidental rewrites, even if semantically equal.
     let v = vec![VoxelTexel([0x51; 4]); n(d)];
-    let a = vec![0x7132_449au32; n(reduced(d, 4))];
+    let a = vec![[0x7132_449au32; 4]; n(reduced(d, 4))];
     let b = vec![0xe01a_895cu32; n(reduced(d, 16))];
     let r = vec![0x8b; n(d)];
     write(&gpu, &p.volume, (0, 0, 0), d, bytemuck::cast_slice(&v), 4);
@@ -740,7 +740,7 @@ fn rf_world_empty_pipeline_preserves_every_resource() {
         (0, 0, 0),
         reduced(d, 4),
         bytemuck::cast_slice(&a),
-        4,
+        16,
     );
     write(
         &gpu,
@@ -763,7 +763,7 @@ fn rf_world_empty_pipeline_preserves_every_resource() {
     assert_eq!(f.read_marks(&gpu).unwrap(), m);
     assert!(dirty(&f, &gpu).is_empty());
     assert_eq!(f.read_volume(&gpu, &p.volume).unwrap(), v);
-    assert_eq!(f.read_bricks(&gpu, &p.l1).unwrap(), a);
+    assert_eq!(f.read_texture(&gpu, &p.l1, 16).unwrap(), bytemuck::cast_slice::<_, u8>(&a));
     assert_eq!(f.read_bricks(&gpu, &p.l2).unwrap(), b);
     assert_eq!(f.read_roof(&gpu, &p.roof).unwrap(), r);
 }

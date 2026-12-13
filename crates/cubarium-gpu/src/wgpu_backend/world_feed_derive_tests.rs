@@ -97,16 +97,16 @@ fn dims1((w, h, d): (u32, u32, u32)) -> (u32, u32, u32) {
 fn levels(gpu: &Gpu, dims: (u32, u32, u32)) -> (wgpu::Texture, wgpu::Texture) {
     let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
     let n1 = dims1(dims);
-    let l1 = texture(gpu, "test l1", n1, wgpu::TextureFormat::R32Uint, usage);
+    let l1 = texture(gpu, "test l1", n1, crate::wgpu_backend::render_core::BRICK1_FORMAT, usage);
     let l2 = texture(gpu, "test l2", dims1(n1), wgpu::TextureFormat::R32Uint, usage);
     sentinel_levels(gpu, &l1, &l2);
     (l1, l2)
 }
 
 fn sentinel_levels(gpu: &Gpu, l1: &wgpu::Texture, l2: &wgpu::Texture) {
-    for t in [l1, l2] {
+    for (t, width) in [(l1, 4), (l2, 1)] {
         let n = t.width() * t.height() * t.depth_or_array_layers();
-        fill(gpu, t, 4, bytemuck::cast_slice(&vec![SENTINEL; n as usize]));
+        fill(gpu, t, width * 4, bytemuck::cast_slice(&vec![SENTINEL; (n * width) as usize]));
     }
 }
 
@@ -128,13 +128,28 @@ fn bits(t: VoxelTexel) -> u32 {
         | if r & 3 == 0 && g != 0 { 8 } else { 0 }
 }
 
-fn level1(vol: &[VoxelTexel], (w, h, d): (u32, u32, u32)) -> Vec<u32> {
+fn level1(vol: &[VoxelTexel], dims: (u32, u32, u32)) -> Vec<u32> {
+    level1_texels(vol, dims).iter().map(|b| b[0]).collect()
+}
+
+fn level1_texels(vol: &[VoxelTexel], (w, h, d): (u32, u32, u32)) -> Vec<[u32; 4]> {
     let n1 = dims1((w, h, d));
-    let mut out = vec![0; (n1.0 * n1.1 * n1.2) as usize];
+    let mut out = vec![[0; 4]; (n1.0 * n1.1 * n1.2) as usize];
     for z in 0..d {
         for y in 0..h {
             for x in 0..w {
-                out[((z / 4 * n1.1 + y / 4) * n1.0 + x / 4) as usize] |= bits(vol[((z * h + y) * w + x) as usize]);
+                let b = &mut out[((z / 4 * n1.1 + y / 4) * n1.0 + x / 4) as usize];
+                let v = vol[((z * h + y) * w + x) as usize];
+                b[0] |= bits(v);
+                let part = v.part();
+                if !matches!(part, 1 | 2 | 3 | 5 | 6) { continue; }
+                if matches!(part, 2 | 3) {
+                    let h = crate::cord::cell_hash(x as i32, y as i32, z as i32, 32) & 65535;
+                    if h * 15 < u32::from(v.0[2] >> 4) * 65536 { continue; }
+                }
+                let k = x % 4 + 4 * (y % 4) + 16 * (z % 4);
+                b[1 + (k / 32) as usize] |= 1 << (k % 32);
+                if matches!(part, 2 | 5 | 6) { b[3] |= 1 << (k % 32); }
             }
         }
     }
@@ -221,8 +236,10 @@ fn apply_cpu(terrain: &mut [u32], marks: &mut [u32], lanes: &LaneLists, m: &Mark
 
 fn assert_levels(gpu: &Gpu, feed: &WorldFeed, vol: &wgpu::Texture, l1: &wgpu::Texture, l2: &wgpu::Texture, what: &str) {
     let dims = feed.dims();
-    let want1 = level1(&feed.read_volume(gpu, vol).unwrap(), dims);
-    assert_eq!(feed.read_bricks(gpu, l1).unwrap(), want1, "{what}: level 1");
+    let expected = level1_texels(&feed.read_volume(gpu, vol).unwrap(), dims);
+    let got: Vec<[u32; 4]> = bytemuck::pod_collect_to_vec(&feed.read_texture(gpu, l1, 16).unwrap());
+    assert_eq!(got, expected, "{what}: level 1 classes and masks");
+    let want1: Vec<_> = expected.iter().map(|b| b[0]).collect();
     assert_eq!(feed.read_bricks(gpu, l2).unwrap(), level2(&want1, dims1(dims)), "{what}: level 2");
 }
 
@@ -260,7 +277,7 @@ fn hierarchy_from_the_list_equals_a_whole_rebuild() {
             let (w1, w2) = levels(&gpu, dims);
             let (wv1, wv2) = views(&w1, &w2);
             frame(&gpu, |e, up| feed.record_hierarchy(&gpu, e, up, &vol, (&wv1, &wv2), true).expect("whole"));
-            assert_eq!(feed.read_bricks(&gpu, &w1).unwrap(), feed.read_bricks(&gpu, &l1).unwrap(), "{dims:?} whole level 1");
+            assert_eq!(feed.read_texture(&gpu, &w1, 16).unwrap(), feed.read_texture(&gpu, &l1, 16).unwrap(), "{dims:?} whole level 1");
             assert_eq!(feed.read_bricks(&gpu, &w2).unwrap(), feed.read_bricks(&gpu, &l2).unwrap(), "{dims:?} whole level 2");
         }
     }

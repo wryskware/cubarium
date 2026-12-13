@@ -226,7 +226,7 @@ fn feed_timestamps() {
     let volume = tex("bench volume", dims, wgpu::TextureFormat::Rgba8Uint, VOLUME_USAGE);
     let q = |(w, h, d): (u32, u32, u32)| (w.div_ceil(4), h.div_ceil(4), d.div_ceil(4));
     let lusage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
-    let l1 = tex("bench l1", q(dims), wgpu::TextureFormat::R32Uint, lusage);
+    let l1 = tex("bench l1", q(dims), crate::wgpu_backend::render_core::BRICK1_FORMAT, lusage);
     let l2 = tex("bench l2", q(q(dims)), wgpu::TextureFormat::R32Uint, lusage);
     let (v1, v2) = (l1.create_view(&Default::default()), l2.create_view(&Default::default()));
     let roof_ok = roof_storage_ok(&gpu);
