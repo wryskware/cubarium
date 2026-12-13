@@ -146,17 +146,32 @@ pub fn take_creation_labels() -> std::collections::BTreeMap<String, u64> {
 /// generated shaders that was three fifths of a warm render test's CPU time, half a second per
 /// water pipeline. It also adds ray-query debug prints and the debug-utils extension. A release
 /// build never has it, so test devices now compile the same SPIR-V the app does.
-pub fn instance_flags(flags: wgpu::InstanceFlags, wgpu_debug: Option<&str>) -> wgpu::InstanceFlags {
+///
+/// VEG-3070 (2026-12-13): also without wgpu's check of indirect draw arguments
+/// (`VALIDATION_INDIRECT_CALL`, on in every build by default) unless
+/// `WGPU_VALIDATION_INDIRECT_CALL` names it. Under it wgpu records every indirect draw in a batch
+/// and runs a compute pass over the arguments before the draw may read them, so that a web page
+/// cannot draw past a buffer. The renderer writes its own arguments (27 thousand indirect draws
+/// a picture in the mature forest), and the check cost the picture thread 1.4 ms of every picture
+/// on the RTX 3070 machine. The water device already opens without it (`cubarium-water-gpu`).
+pub fn instance_flags(flags: wgpu::InstanceFlags, wgpu_debug: Option<&str>, indirect_check: Option<&str>) -> wgpu::InstanceFlags {
     let mut flags = flags;
     if wgpu_debug.is_none() {
         flags.remove(wgpu::InstanceFlags::DEBUG);
     }
+    if indirect_check.is_none() {
+        flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
     flags
 }
 
-/// [`instance_flags`] with this process's `WGPU_DEBUG`.
+/// [`instance_flags`] with this process's `WGPU_DEBUG` and `WGPU_VALIDATION_INDIRECT_CALL`.
 fn device_instance_flags(flags: wgpu::InstanceFlags) -> wgpu::InstanceFlags {
-    instance_flags(flags, std::env::var("WGPU_DEBUG").ok().as_deref())
+    instance_flags(
+        flags,
+        std::env::var("WGPU_DEBUG").ok().as_deref(),
+        std::env::var("WGPU_VALIDATION_INDIRECT_CALL").ok().as_deref(),
+    )
 }
 
 #[derive(Default)]
@@ -1645,6 +1660,7 @@ mod ray_query_tests {
 mod present_drain_independent;
 
 /// RENDER-PAR: a device opens without wgpu's shader debug info unless `WGPU_DEBUG` asks.
+/// VEG-3070: and without wgpu's indirect-argument check unless `WGPU_VALIDATION_INDIRECT_CALL` asks.
 #[cfg(test)]
 mod instance_flags_tests {
     use super::instance_flags;
@@ -1653,10 +1669,23 @@ mod instance_flags_tests {
     #[test]
     fn debug_is_dropped_unless_wgpu_debug_names_it_and_the_rest_is_kept() {
         let debugging = F::DEBUG | F::VALIDATION | F::VALIDATION_INDIRECT_CALL;
-        assert_eq!(instance_flags(debugging, None), F::VALIDATION | F::VALIDATION_INDIRECT_CALL);
-        assert_eq!(instance_flags(F::VALIDATION_INDIRECT_CALL, None), F::VALIDATION_INDIRECT_CALL);
+        // The indirect check is named here, so only `DEBUG` is in question.
+        assert_eq!(instance_flags(debugging, None, Some("1")), F::VALIDATION | F::VALIDATION_INDIRECT_CALL);
         // WGPU_DEBUG set: wgpu's own `with_env` already applied it; the flags stand as given.
-        assert_eq!(instance_flags(debugging, Some("1")), debugging);
-        assert_eq!(instance_flags(F::VALIDATION, Some("0")), F::VALIDATION);
+        assert_eq!(instance_flags(debugging, Some("1"), Some("1")), debugging);
+        assert_eq!(instance_flags(F::VALIDATION, Some("0"), Some("1")), F::VALIDATION);
+    }
+
+    #[test]
+    fn the_indirect_check_is_dropped_unless_its_variable_names_it() {
+        let release = F::VALIDATION_INDIRECT_CALL;
+        // Not named: a device opens without it, whatever else is set.
+        assert_eq!(instance_flags(release, None, None), F::empty());
+        assert_eq!(instance_flags(F::VALIDATION | release, Some("1"), None), F::VALIDATION);
+        // Named: wgpu's own `with_env` already applied the value, on or off; the flags stand.
+        assert_eq!(instance_flags(release, None, Some("1")), release);
+        assert_eq!(instance_flags(F::empty(), None, Some("0")), F::empty());
+        // It never adds the check.
+        assert_eq!(instance_flags(F::VALIDATION, None, None), F::VALIDATION);
     }
 }

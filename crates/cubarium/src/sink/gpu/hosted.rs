@@ -3203,6 +3203,13 @@ impl Shared {
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), vines) {
                     m.extend(v);
                 }
+                // VINE-CHURN: bakes of a mesh let go before and of a changed brick, meshes taken
+                // back from the spares, and the spares held.
+                let churn = serde_json::json!({"vine_rebakes":bakes.rebakes,"vine_revised_bakes":bakes.revised_bakes,
+                    "vine_reused":bakes.reused,"vine_spare_meshes":st.sink.vine_presenter.counts.spare_meshes,"vine_spare_bytes":st.sink.vine_presenter.counts.spare_bytes});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), churn) {
+                    m.extend(v);
+                }
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
                 // and the bytes the fine pass uploaded.
                 let moved = serde_json::json!({"fine_rows_made":c.fine.map(|f| f.rows_made),"fine_cover_walked":c.fine.map(|f| f.cover_walked),

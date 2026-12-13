@@ -538,16 +538,31 @@ impl LiveGrid {
     /// Bring the grid up to the world, the plant layer and the bodies as they stand, with
     /// the body flavours a stage will read (`flat`, `volume`) laid and the others cleared:
     /// a [`LiveView`] of a flavour not laid by the last refresh reads no bodies.
+    #[cfg(test)]
     pub(crate) fn refresh(
         &mut self,
         view: &VoxelView<'_>,
         fv: &FloraView<'_>,
         fauna: &crate::FaunaView<'_>,
         threads: usize,
+        laid: (bool, bool),
+    ) {
+        self.refresh_on(view, fv, fauna.config, fauna.animals, threads, laid);
+    }
+
+    /// [`LiveGrid::refresh`] from the two things of the layer it reads, its `config` and its
+    /// `animals` (ANIMAL-WARM: the controller stage refreshes it beside a write to the layer's
+    /// route caches, so it cannot hold a view of the whole layer).
+    pub(crate) fn refresh_on(
+        &mut self,
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        config: &crate::FaunaConfig,
+        animals: &[crate::Animal],
+        threads: usize,
         (flat, volume): (bool, bool),
     ) {
         let c = view.config;
-        let _ = fauna;
         let flora = fv.config;
         // The grid lays stands, ground pools and bodies and reads no terrain (`lay_disc_in`,
         // `Band::lay_pool_runs`, `build_occupancy_as` alike), so a terrain edit dirties none
@@ -574,7 +589,7 @@ impl LiveGrid {
         );
         #[cfg(feature = "profile")]
         let mut tm = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindowRead);
-        let plant_clock = fauna.config.maps.plant_clock;
+        let plant_clock = config.maps.plant_clock;
         if !self.built || self.shape != shape || !self.patch(view, fv, threads, plant_clock) {
             #[cfg(feature = "profile")]
             let _reader_timer = (self.built && self.shape.0 != shape.0).then(|| {
@@ -607,7 +622,7 @@ impl LiveGrid {
         tm.next(cubarium_voxel::profile::Phase::FaunaWindowLay);
         for (flavour, wanted) in [(Flavour::Flat, flat), (Flavour::Volume, volume)] {
             if wanted {
-                self.lay_bodies(view, fauna, flavour);
+                self.lay_bodies(view, config, animals, flavour);
             } else {
                 self.clear_bodies(view.config, flavour);
             }
@@ -1304,7 +1319,7 @@ impl LiveGrid {
     /// Bring one flavour's bodies up to the animals, as [`Band::lay_bodies`] lays them
     /// over a whole grid: a body whose slab is the one laid stays, and only the others
     /// are taken away and laid again.
-    fn lay_bodies(&mut self, view: &VoxelView<'_>, fauna: &crate::FaunaView<'_>, flavour: Flavour) {
+    fn lay_bodies(&mut self, view: &VoxelView<'_>, config: &crate::FaunaConfig, animals: &[crate::Animal], flavour: Flavour) {
         let c = view.config;
         let v = c.voxel_m;
         let bits = flavour.bits();
@@ -1315,12 +1330,12 @@ impl LiveGrid {
         let mut next = std::mem::take(&mut bodies.next);
         next.clear();
         let height = i64::from(c.height);
-        for a in fauna.animals {
+        for a in animals {
             let Some((ax, az)) = a.pose.column(v, c.depth) else {
                 continue;
             };
             let first = i64::from(a.sense_layer(v)) + 1;
-            let geometry = if flavour == Flavour::Volume { crate::body_of(fauna.config, a) } else { None };
+            let geometry = if flavour == Flavour::Volume { crate::body_of(config, a) } else { None };
             let (radius, tall) = match geometry {
                 Some(b) => (
                     b.footprint_radius(),

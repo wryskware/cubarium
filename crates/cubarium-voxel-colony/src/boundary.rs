@@ -254,6 +254,12 @@ impl Frozen<'_> {
 }
 
 impl ColonyParam<'_, '_> {
+    /// The protected cistern interiors ([`crate::cistern_cells_in`]) for a tick system that
+    /// already holds the colony through this parameter.
+    pub fn cistern_cells(&self, world: &cubarium_voxel::VoxelView<'_>, config: &cubarium_voxel_fauna::SettlementConfig) -> rustc_hash::FxHashSet<[u32; 3]> {
+        crate::cistern_cells_in(&self.state, world, config)
+    }
+
     /// A paused brush read through the same output gate as assignment. Fresh local epochs
     /// avoid depending on the previous boundary, including before the first tick and after
     /// an edit to the terrain. The colony state and bodies stay frozen throughout the read.
