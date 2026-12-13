@@ -1349,8 +1349,9 @@ impl Presenter {
         self.totals.bytes = pass.bytes;
     }
 
-    /// Keys no copy holds let go: a mesh no copy keeps leaves the CPU and the device, a cost
-    /// no copy looked at is forgotten.
+    /// A mesh no copy keeps leaves the CPU and device. Keep all learned prices for a
+    /// brick revision while a copy still considers it. Forgetting its coarse floor on
+    /// promotion gives those quads to earlier copies, undoing the promotion next frame.
     fn let_go(&mut self, out: &mut Picked) {
         for k in std::mem::take(&mut self.loose) {
             if !self.kept_by.contains_key(&k) {
@@ -1363,9 +1364,11 @@ impl Presenter {
                     out.released.push(f);
                 }
             }
-            if !self.seen_by.contains_key(&k) {
-                self.costs.remove(&k);
-                self.bounds.remove(&k);
+            if !(0..WORLD).any(|l| self.seen_by.contains_key(&(k.0, k.1, l))) {
+                for l in 0..WORLD {
+                    self.costs.remove(&(k.0, k.1, l));
+                    self.bounds.remove(&(k.0, k.1, l));
+                }
             }
         }
     }
@@ -1489,8 +1492,14 @@ impl Presenter {
             o.levels[k.2 as usize] += 1;
             o.drawn = Some(Drawn { origin: v.origin, lap: v.lap, ranges,
                 layers: [Some(self.ready[&k].clone()), None], weight_b: 0., sides });
-            self.book.insert(id, LodState::new(f32::from(k.2), 4));
-            o.reset = true;
+            // A budget change can select a different level without the camera
+            // asking for a fade. While that bake is missing keep the camera's
+            // choice, as on a cache hit. Resetting it to the held level starts
+            // a fade to the ideal that can crowd out the very bake we asked for.
+            if v.b.is_some() || k.1 != v.rev {
+                self.book.insert(id, LodState::new(f32::from(k.2), 4));
+                o.reset = true;
+            }
         } else {
             if b.is_some() {
                 self.book.insert(id, LodState::new(f32::from(WORLD), 4));
@@ -1763,6 +1772,56 @@ mod tests {
         assert_eq!(draws.len(), 1);
         assert!(Arc::ptr_eq(draws[0].layers[0].as_ref().unwrap(), &old));
         assert_eq!((presenter.counts.submitted_quads, presenter.counts.resident_bytes), (1, 8));
+    }
+
+    #[test]
+    fn a_cold_view_uses_bakes_for_its_budgeted_levels() {
+        let size = (320, 180);
+        let view = eye_view([128., 4., 0.], 0., 0., size);
+        let mut source = empty_source(Config { width: 256, height: 16, depth: 256, ..Default::default() });
+        for z in 3..=5 {
+            for x in 13..19 {
+                source.set_brick([x, 0, z], Some(1));
+            }
+        }
+        let source = Arc::new(source);
+        let away = eye_view([128., 4., 0.], 180., 0., size);
+        let limits = |cap| Some((cap, 1 << 20));
+        for dt in [1. / 60., 0.21] {
+            let look = LodLook { target_px: 1e-4, fade_s: 0.05, ..Default::default() };
+            let (report, done) = channel();
+            let mut p = Presenter { worker: Some(Worker { work: Arc::default(), done }), ..Default::default() };
+            // Complete every requested bake between pictures. The cap buys one
+            // quad per brick plus 16, enough to upgrade five to four quads and
+            // one to two, in priority order.
+            let picture = |p: &mut Presenter, cap, now| {
+                p.frame(Some(&source), &view, size, look, now, limits(cap), |_, _| (true, 0));
+                assert!(p.counts.submitted_quads <= u64::from(cap));
+                let mut q = p.worker.as_ref().unwrap().work.0.lock().unwrap();
+                for (key, _, generation) in q.pending.drain(..) {
+                    let n = [4, 2, 1][usize::from(key.2)];
+                    report.send((key, Arc::new(vec![[0; 2]; n]), vec![], generation)).unwrap();
+                }
+            };
+            let mut bakes = 0;
+            for frame in 0..32 {
+                picture(&mut p, 34, f64::from(frame) * dt);
+                bakes += p.counts.baked;
+                if p.settled.is_some() { break; }
+            }
+            eprintln!("cold view at dt={dt}: {bakes} bakes in {} frames", p.frames);
+            assert_eq!(p.counts.copies_by_level, [5, 1, 12, 0]);
+            assert!(p.keep(Some(&source), &view, size, look, limits(34)));
+            // One more quad buys a second middle mesh. Its old coarse mesh shows
+            // while the bake is in flight. The new mesh must win once it lands.
+            picture(&mut p, 35, 8.);
+            assert_eq!(p.counts.copies_by_level, [5, 1, 12, 0]);
+            picture(&mut p, 35, 8. + dt);
+            assert_eq!(p.counts.copies_by_level, [5, 2, 11, 0]);
+            assert!(p.keep(Some(&source), &view, size, look, limits(35)));
+            p.frame(Some(&source), &away, size, look, 9., limits(35), |_, _| unreachable!());
+            assert!(p.ready.is_empty() && p.costs.is_empty() && p.bounds.is_empty());
+        }
     }
 
     /// VINE-GRID: a quad cap the finest levels overrun goes to the nearest copies first, but
