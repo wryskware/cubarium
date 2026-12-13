@@ -9,7 +9,7 @@ fn a_neighbours_shadow_crosses_the_seam_and_follows_its_edits() {
     let Some(gpu) = ray_gpu() else { return };
     let p = VoxelParams {
         width: 56, height: 52, depth: 148, raster_w: 56 * 4, wrap_z: true,
-        // A bright, matte wall makes the shadow clear even at this very low sun.
+        // The same matte wall faces the sun throughout the edits.
         soil: [0.8; 3], sun: [0.0, 0.05, -1.0], reflect_cells: 64, ..params()
     };
     let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
@@ -61,14 +61,14 @@ fn a_neighbours_shadow_crosses_the_seam_and_follows_its_edits() {
                     continue;
                 }
                 assert_eq!(shot.surface[i][0], s[0], "{what}: lost the wall at x={x}");
-                let light = |s: &Shot| (0..3).map(|c| i32::from(s.rgba[4 * i + c])).sum::<i32>();
-                assert!(step(&shot.rgba, &walked.rgba, i) <= 1,
-                    "{what}: x={x}, pixel {i}, open {}, march {}, traced {}", light(&open), light(&walked), light(&shot));
-                let loss = light(&open) - light(&shot);
-                // Ignore a few sRGB steps of rounding. Blocking direct sun on
-                // this nearly sun-facing wall costs much more than that.
-                assert!(if shaded { loss > 12 } else { loss.abs() <= 12 },
-                    "{what}: x={x}, pixel {i}, expected shaded={shaded}, RGB sum fell by {loss}");
+                // At grazing angles the shadow can change hue and actually
+                // raise the RGB sum. Check the footprint in the ordinary march
+                // independently, then require the traced colour to follow it.
+                let change = step(&open.rgba, &walked.rgba, i);
+                assert!(if shaded { change > 2 } else { change <= 1 },
+                    "{what}: x={x}, pixel {i}, expected shaded={shaded}, march changed by {change}");
+                let error = step(&shot.rgba, &walked.rgba, i);
+                assert!(error <= 1, "{what}: x={x}, pixel {i}, traced differs from march by {error}");
                 seen += 1;
             }
             assert!(seen >= 10, "{what}: only {seen} wall pixels at x={x}");
