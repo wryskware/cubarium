@@ -129,9 +129,10 @@ pub fn hidden_words(hidden: &[HiddenPlant]) -> Vec<u32> {
     words
 }
 
-/// FAR-COVER-2: the cull's source: `life_cull.wgsl` and the far level's handover rule.
+/// The cell and fine plant culls share the view, wind tips and terrain depth tiles.
 pub(crate) fn cull_source() -> String {
-    format!("{}\n{}", include_str!("../../shaders/life_cull.wgsl"), include_str!("render_core/plant_far_rule.wgsl"))
+    format!("{}\n{}\n{}", include_str!("../../shaders/life_cull.wgsl"),
+        include_str!("render_core/plant_far_rule.wgsl"), include_str!("../../shaders/life_fine_cull.wgsl"))
 }
 
 /// FAR-COVER-2: what the cull needs of the far level this frame
@@ -182,6 +183,7 @@ struct CullGroups {
 #[derive(Clone)]
 pub(crate) struct CullPipelines {
     depth_tiles: wgpu::ComputePipeline,
+    fine: wgpu::ComputePipeline,
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     order: wgpu::ComputePipeline,
@@ -194,6 +196,12 @@ struct DepthTiles {
     buffer: wgpu::Buffer,
     dims: [u32; 2],
     params: [f32; 4],
+}
+
+struct FineCull {
+    args: wgpu::Buffer,
+    inputs: [wgpu::Buffer; 5],
+    group: wgpu::BindGroup,
 }
 
 fn depth_tiles(size: (u32, u32)) -> [u32; 2] {
@@ -235,6 +243,7 @@ pub struct LifeCull {
     far_none: wgpu::Buffer,
     depth_cull: bool,
     depth: Option<DepthTiles>,
+    fine: Option<FineCull>,
 }
 
 impl CullPipelines {
@@ -266,6 +275,7 @@ impl CullPipelines {
         };
         Self {
             depth_tiles: make(&cull, "depth_tiles"),
+            fine: make(&cull, "cull_fine_draws"),
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
             order: make(&cull, "order_chunks"),
@@ -322,6 +332,7 @@ impl LifeCull {
             far_none: storage(gpu, "life cull without far blocks", 16, wgpu::BufferUsages::empty()),
             depth_cull: false,
             depth: None,
+            fine: None,
         }
     }
 
@@ -343,6 +354,50 @@ impl LifeCull {
 
     pub(crate) fn release_depth(&mut self) {
         if self.depth.take().is_some() { self.groups = None; }
+        self.release_fine();
+    }
+
+    pub(crate) fn release_fine(&mut self) {
+        self.fine = None;
+    }
+
+    pub(crate) fn fine_bytes(&self) -> u64 {
+        self.fine.as_ref().map_or(0, |f| f.args.size())
+    }
+
+    /// Only after a successful camera cull in this encoder. The CPU's indirect
+    /// buffer can survive a camera frame and also carries the other layers and
+    /// sun draws. Write a fresh copy of just its plant prefix every picture.
+    pub(crate) fn record_fine(
+        &mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, draw: &LifeDraw,
+        (records, [source, arena, copies]): (u32, [&wgpu::Buffer; 3]),
+    ) -> Option<(&wgpu::Buffer, u64)> {
+        let depth = &self.depth.as_ref()?.buffer;
+        // One group per record, up to the portable dispatch limit.
+        if records == 0 || records > 65535 { return None; }
+        let bytes = 20 * u64::from(records);
+        let inputs = [source, arena, copies, &draw.slots, depth];
+        if self.fine.as_ref().is_none_or(|f| bytes > f.args.size() || f.inputs.each_ref() != inputs) {
+            if source.size() > u64::from(gpu.device.limits().max_storage_buffer_binding_size) { return None; }
+            let args = match self.fine.take() {
+                Some(f) if bytes <= f.args.size() => f.args,
+                _ => storage(gpu, "visible fine plant draws", 20 * u64::from(records.next_power_of_two()),
+                    wgpu::BufferUsages::INDIRECT),
+            };
+            let group = bind(gpu, &self.pipes.fine, "fine plant depth cull", &[
+                (0, &self.params), (2, &draw.slots), (15, depth), (18, source),
+                (19, arena), (20, copies), (21, &args),
+            ]);
+            self.fine = Some(FineCull { args, inputs: inputs.map(Clone::clone), group });
+        }
+        let f = self.fine.as_ref()?;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fine plant depth cull"), timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipes.fine);
+        pass.set_bind_group(0, &f.group, &[]);
+        pass.dispatch_workgroups(records, 1, 1);
+        Some((&f.args, bytes))
     }
 
     /// Use the same resolved view depth and bias as the shade's plantGroups.

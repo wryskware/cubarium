@@ -174,37 +174,83 @@ impl Fill {
     /// How much cloud stands over frame point `q` (x, z), 0..1: the share of the slab its
     /// cloud fills. About `cover` of the columns carry some.
     pub fn field(&self, q: [f32; 2]) -> f32 {
+        self.weather().map_or(0.0, |weather| weather.field(self.noise(q)))
+    }
+
+    /// The cover quantile and the storm are the same for every column. Use the actual
+    /// weather here, as before: quantisation only decides *when* to refill.
+    fn weather(&self) -> Option<Weather> {
         let cover = self.cover.clamp(0.0, 1.0);
         if cover <= 0.0 {
-            return 0.0;
+            return None;
         }
         let storm = self.storm.clamp(0.0, 1.0);
-        let n = self.noise(q);
         let p = (1.0 - cover).clamp(0.002, 0.998);
         let z = 4.91 * (p.powf(0.14) - (1.0 - p).powf(0.14));
-        let thr = 0.51 + 0.122 * z - 0.03 - 0.1 * storm;
-        let mut t = smoothstep(thr, thr + 0.18, n) * smoothstep(0.0, 0.1, cover);
-        // The cover's relief (high cover's gaps and thin stretches). A storm no longer deepens
-        // it: that lowered the field, so a storm thinned high cover (CLOUD-VOXELS-TESTS'
-        // finding); a storm only adds cloud (the lower threshold above, the lumps under the
-        // floor in `span`).
-        let relief = smoothstep(0.5, 1.0, cover) * 0.6;
-        t *= mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), relief);
-        t
+        Some(Weather {
+            threshold: 0.51 + 0.122 * z - 0.03 - 0.1 * storm,
+            strength: smoothstep(0.0, 0.1, cover),
+            relief: smoothstep(0.5, 1.0, cover) * 0.6,
+            storm,
+        })
+    }
+}
+
+struct Weather {
+    threshold: f32,
+    strength: f32,
+    relief: f32,
+    storm: f32,
+}
+
+impl Weather {
+    fn field(&self, n: f32) -> f32 {
+        let t = smoothstep(self.threshold, self.threshold + 0.18, n) * self.strength;
+        // High cover's gaps and thin stretches. A storm must only add cloud, so it lowers
+        // the threshold and hangs lumps under the floor without deepening the relief.
+        t * mix(1.0, 0.2 + 0.8 * smoothstep(0.35, 0.65, n), self.relief)
     }
 
     /// A column's cloud floor and roof (world y) for field `f`, over a slab from `floor`
     /// `h` thick: a nearly flat floor and a domed roof, meeting at a fifth of the slab as the
     /// field thins; a storm's floor hangs in lumps below it (down to the slab's floor), so a
     /// storm only adds cloud cells (it lifted the floor, which thinned high cover).
-    fn span(&self, q: [f32; 2], f: f32, floor: f32, h: f32) -> (f32, f32) {
+    fn span(&self, bump: f32, f: f32, floor: f32, h: f32) -> (f32, f32) {
         let mut lo = floor + h * 0.2 * (1.0 - f);
-        let storm = self.storm.clamp(0.0, 1.0);
-        if storm > 0.0 {
-            let bump = vnoise(q, 3.0 / self.size.max(1.0), 5, SALT + 2, self.map, self.wrap_z);
-            lo = (lo - h * 0.3 * storm * smoothstep(0.35, 0.75, bump) * f).max(floor);
+        if self.storm > 0.0 {
+            lo = (lo - h * 0.3 * self.storm * bump * f).max(floor);
         }
         (lo, floor + h * (0.2 + 0.8 * f))
+    }
+}
+
+/// The noise and storm-floor bump at each column centre in the drifting frame.
+/// Neither depends on the weather or the choice of blocky clouds versus decks.
+#[derive(Debug)]
+struct CloudField {
+    frame: Frame,
+    map: [u32; 3],
+    wrap_z: bool,
+    size_bits: u32,
+    samples: Vec<[f32; 2]>,
+}
+
+impl CloudField {
+    fn matches(&self, fill: &Fill, frame: Frame) -> bool {
+        self.frame == frame && self.map == fill.map && self.wrap_z == fill.wrap_z && self.size_bits == fill.size.to_bits()
+    }
+
+    fn new(fill: &Fill, frame: Frame) -> Self {
+        let [nx, _, nz] = frame.n;
+        let mut samples = Vec::with_capacity((nx * nz) as usize);
+        for j in 0..nz {
+            for i in 0..nx {
+                let q = [(i as f32 + 0.5) * frame.cs[0], (j as f32 + 0.5) * frame.cs[2]];
+                let bump = vnoise(q, 3.0 / fill.size.max(1.0), 5, SALT + 2, fill.map, fill.wrap_z);
+                samples.push([fill.noise(q), smoothstep(0.35, 0.75, bump)]);
+            }
+        }
+        Self { frame, map: fill.map, wrap_z: fill.wrap_z, size_bits: fill.size.to_bits(), samples }
     }
 }
 
@@ -213,40 +259,47 @@ impl CloudGrid {
     /// cloud is (`decks`: two layers, at three and eight tenths of the slab; the upper only
     /// where the field passes a half).
     pub fn fill(fill: &Fill) -> CloudGrid {
+        Self::fill_cached(fill, &mut None)
+    }
+
+    fn fill_cached(fill: &Fill, cache: &mut Option<CloudField>) -> CloudGrid {
         let frame = Frame::of(fill.map, fill.base, fill.thickness, fill.cell);
-        let [nx, layers, nz] = frame.n;
+        if cache.as_ref().is_some_and(|field| !field.matches(fill, frame)) {
+            *cache = None;
+        }
+        let mut grid = Self::empty(frame, fill.wrap_z);
+        let Some(weather) = fill.weather() else {
+            return grid;
+        };
+        let field = cache.get_or_insert_with(|| CloudField::new(fill, frame));
+        let layers = frame.n[1];
+        let stride = grid.columns.len();
         let h = frame.top() - frame.floor;
-        let mut cells = vec![0u8; (nx * layers * nz) as usize];
-        let mut columns = vec![[0.0f32; 2]; (nx * nz) as usize];
         let row = |share: f32| ((share * layers as f32).floor() as u32).min(layers - 1);
         let decks = [row(0.3), row(0.8)];
-        for j in 0..nz {
-            for i in 0..nx {
-                let q = [(i as f32 + 0.5) * frame.cs[0], (j as f32 + 0.5) * frame.cs[2]];
-                let f = fill.field(q);
-                let col = (j * nx + i) as usize;
-                columns[col][0] = f;
-                if f <= 0.002 {
-                    continue;
-                }
-                let density = ((f * 255.0).round() as u8).max(1);
-                let (lo, hi) = fill.span(q, f, frame.floor, h);
-                let mut filled = 0.0;
-                for k in 0..layers {
-                    let y = frame.floor + (k as f32 + 0.5) * frame.cs[1];
-                    let on = match fill.look {
-                        CloudLook::Decks => (k == decks[0] && f > 0.04) || (k == decks[1] && f > 0.5),
-                        _ => y >= lo && y <= hi,
-                    };
-                    if on {
-                        cells[((k * nz + j) * nx + i) as usize] = density;
-                        filled += 1.0;
-                    }
-                }
-                columns[col][1] = filled;
+        for (col, &[noise, bump]) in field.samples.iter().enumerate() {
+            let f = weather.field(noise);
+            grid.columns[col][0] = f;
+            if f <= 0.002 {
+                continue;
             }
+            let density = ((f * 255.0).round() as u8).max(1);
+            let (lo, hi) = weather.span(bump, f, frame.floor, h);
+            let mut filled = 0.0;
+            for k in 0..layers {
+                let y = frame.floor + (k as f32 + 0.5) * frame.cs[1];
+                let on = match fill.look {
+                    CloudLook::Decks => (k == decks[0] && f > 0.04) || (k == decks[1] && f > 0.5),
+                    _ => y >= lo && y <= hi,
+                };
+                if on {
+                    grid.cells[k as usize * stride + col] = density;
+                    filled += 1.0;
+                }
+            }
+            grid.columns[col][1] = filled;
         }
-        CloudGrid { frame, wrap_z: fill.wrap_z, cells, columns }
+        grid
     }
 
     /// An empty grid in `frame` (for a sim or a test to fill with [`Self::set`]).
@@ -310,6 +363,23 @@ impl CloudGrid {
 /// The deepest a cell is counted toward the sun ([`sun_depth`]).
 pub const DEPTH_MAX: u8 = 31;
 
+const SUN_STEPS: usize = 64;
+
+/// Horizontal cell indices along the sun walk, shared by all rays starting at the same
+/// coordinate. Add from each cell's own centre: f32 rounding at a boundary can depend on it.
+fn sun_axis(size: i32, step: f32, wrap: bool) -> Vec<[i32; SUN_STEPS]> {
+    (0..size)
+        .map(|start| {
+            let mut p = start as f32 + 0.5;
+            std::array::from_fn(|_| {
+                p += step;
+                let cell = p.floor() as i32;
+                if wrap { cell.rem_euclid(size) } else { cell }
+            })
+        })
+        .collect()
+}
+
 /// CLOUD-VOXELS (Wrysk, 2026-12-07, on sunset glow: "some glow with color all teh way
 /// through"): per cell of `grid`, how many cloud cells lie between it and the sun, walking from
 /// its middle toward the sun (unit `toward`, world) a cell at a time along the walk's longest
@@ -325,24 +395,48 @@ pub fn sun_depth(grid: &CloudGrid, toward: [f32; 3]) -> Vec<u8> {
         return out;
     }
     let step = dir.map(|d| d / longest);
+    let xs = sun_axis(nx, step[0], true);
+    let zs = sun_axis(nz, step[2], grid.wrap_z);
     for k in 0..layers {
-        for j in 0..nz {
-            for i in 0..nx {
-                if grid.at(i, k, j) == 0 {
+        // Every ray in this layer leaves the slab on the same step.
+        let mut y = k as f32 + 0.5;
+        let mut layer_offsets = [0; SUN_STEPS];
+        let mut steps = 0;
+        for offset in &mut layer_offsets {
+            y += step[1];
+            if y < 0.0 || y >= layers as f32 {
+                break;
+            }
+            *offset = y as i32 * nz * nx;
+            steps += 1;
+        }
+        for (j, z) in zs.iter().enumerate() {
+            // All x starts visit the same rows. Once off a ring's strip the ray stays clear.
+            let mut rows = [0; SUN_STEPS];
+            let mut count = 0;
+            for (&offset, &cell_z) in layer_offsets[..steps].iter().zip(z) {
+                if !(0..nz).contains(&cell_z) {
+                    break;
+                }
+                rows[count] = offset + cell_z * nx;
+                count += 1;
+            }
+            if count == 0 {
+                continue;
+            }
+            let row = ((k * nz + j as i32) * nx) as usize;
+            for (i, x) in xs.iter().enumerate() {
+                if grid.cells[row + i] == 0 {
                     continue;
                 }
-                let mut p = [i as f32 + 0.5, k as f32 + 0.5, j as f32 + 0.5];
                 let mut n = 0u8;
-                for _ in 0..64 {
-                    p = [p[0] + step[0], p[1] + step[1], p[2] + step[2]];
-                    if p[1] < 0.0 || p[1] >= layers as f32 || n >= DEPTH_MAX {
+                for (&offset, &cell_x) in rows[..count].iter().zip(x) {
+                    n += u8::from(grid.cells[(offset + cell_x) as usize] > 0);
+                    if n == DEPTH_MAX {
                         break;
                     }
-                    if grid.at(p[0].floor() as i32, p[1] as i32, p[2].floor() as i32) > 0 {
-                        n += 1;
-                    }
                 }
-                out[((k * nz + j) * nx + i) as usize] = n;
+                out[row + i] = n;
             }
         }
     }
@@ -458,31 +552,41 @@ pub fn mesh(grid: &CloudGrid) -> Vec<Quad> {
 pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> {
     let [nx, layers, nz] = grid.frame.n.map(|n| n as usize);
     let mut out = Vec::new();
-    let d = |i: i32, k: i32, j: i32| grid.at(i, k, j);
-    // A cell's depths (clear or off the grid: none).
-    let deep = |i: i32, k: i32, j: i32| -> [u8; 2] {
-        match depths {
-            Some((a, b)) if grid.at(i, k, j) > 0 => {
-                let (nx, nz) = (nx as i32, nz as i32);
-                let at = ((k * nz + j.rem_euclid(nz)) * nx + i.rem_euclid(nx)) as usize;
-                [a[at], b[at]]
-            }
-            _ => [0, 0],
+    let cells = &grid.cells;
+    if cells.is_empty() {
+        return out;
+    }
+    // Resolve wrapping once per plane. Both cells and depths use the same flat index.
+    let deep = |at: usize| depths.map_or([0, 0], |(a, b)| [a[at], b[at]]);
+    let face = |a: usize, b: usize, horizontal: bool| match (cells[a], cells[b]) {
+        (0, 0) => 0,
+        (d, 0) => key(1, d, deep(a)),
+        (0, d) => key(-1, d, deep(b)),
+        (lo, hi) if horizontal => {
+            let (x, y) = (deep(a), deep(b));
+            key(0, lo.max(hi), [x[0].min(y[0]), x[1].min(y[1])])
+        }
+        _ => 0,
+    };
+    // At the slab's top and bottom and the two ends of a ring, the other side is air.
+    let edge = |mask: &mut [u32], start: usize, sign: i8| {
+        for (i, m) in mask.iter_mut().enumerate() {
+            let d = cells[start + i];
+            *m = if d == 0 { 0 } else { key(sign, d, deep(start + i)) };
         }
     };
-    let both = |x: [u8; 2], y: [u8; 2]| [x[0].min(y[0]), x[1].min(y[1])];
     // Horizontal planes 0..=layers: a face where either cell beside it holds cloud.
-    let mut mask = vec![0u32; nx * nz];
-    for p in 0..=layers as i32 {
-        for j in 0..nz as i32 {
-            for i in 0..nx as i32 {
-                let (below, above) = (d(i, p - 1, j), d(i, p, j));
-                mask[j as usize * nx + i as usize] = match (below > 0, above > 0) {
-                    (false, false) => 0,
-                    (true, false) => key(1, below, deep(i, p - 1, j)),
-                    (false, true) => key(-1, above, deep(i, p, j)),
-                    (true, true) => key(0, below.max(above), both(deep(i, p - 1, j), deep(i, p, j))),
-                };
+    let area = nx * nz;
+    let mut mask = vec![0u32; area];
+    for p in 0..=layers {
+        let above = p * area;
+        if p == 0 {
+            edge(&mut mask, 0, -1);
+        } else if p == layers {
+            edge(&mut mask, above - area, 1);
+        } else {
+            for (i, m) in mask.iter_mut().enumerate() {
+                *m = face(above - area + i, above + i, true);
             }
         }
         rects(&mut mask, nx, nz, |u, v, du, dv, k| {
@@ -492,17 +596,11 @@ pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> 
     }
     // Upright planes: a face where exactly one cell beside it holds cloud. x wraps; z wraps on
     // a torus, and a ring's strip has a plane at each end.
-    let side = |a: u8, b: u8, da: [u8; 2], db: [u8; 2]| match (a > 0, b > 0) {
-        (true, false) => key(1, a, da),
-        (false, true) => key(-1, b, db),
-        _ => 0,
-    };
-    let mut mask = vec![0u32; nz * layers];
-    for p in 0..nx as i32 {
-        for k in 0..layers as i32 {
-            for j in 0..nz as i32 {
-                mask[k as usize * nz + j as usize] = side(d(p - 1, k, j), d(p, k, j), deep(p - 1, k, j), deep(p, k, j));
-            }
+    mask.resize(nz * layers, 0);
+    for p in 0..nx {
+        let prev = if p == 0 { nx - 1 } else { p - 1 };
+        for (row, m) in mask.iter_mut().enumerate() {
+            *m = face(row * nx + prev, row * nx + p, false);
         }
         rects(&mut mask, nz, layers, |u, v, du, dv, k| {
             let (sign, bucket, depth) = unkey(k);
@@ -510,11 +608,19 @@ pub fn mesh_with(grid: &CloudGrid, depths: Option<(&[u8], &[u8])>) -> Vec<Quad> 
         });
     }
     let planes_z = if grid.wrap_z { nz } else { nz + 1 };
-    let mut mask = vec![0u32; nx * layers];
-    for p in 0..planes_z as i32 {
-        for k in 0..layers as i32 {
-            for i in 0..nx as i32 {
-                mask[k as usize * nx + i as usize] = side(d(i, k, p - 1), d(i, k, p), deep(i, k, p - 1), deep(i, k, p));
+    mask.resize(nx * layers, 0);
+    for p in 0..planes_z {
+        let prev = if p == 0 { nz - 1 } else { p - 1 };
+        for (k, row) in mask.chunks_exact_mut(nx).enumerate() {
+            let (a, b) = (k * area + prev * nx, k * area + p * nx);
+            if p == 0 && !grid.wrap_z {
+                edge(row, b, -1);
+            } else if p == nz {
+                edge(row, a, 1);
+            } else {
+                for (i, m) in row.iter_mut().enumerate() {
+                    *m = face(a + i, b + i, false);
+                }
             }
         }
         rects(&mut mask, nx, layers, |u, v, du, dv, k| {
@@ -561,29 +667,53 @@ impl Quad {
 /// `quads` ordered by the chunk their corner `at` lies in (chunks of [`CHUNK_VOXELS`] over
 /// the ground, rows of z, x fastest; the order within a chunk kept), and the chunks that hold
 /// any, each with its faces' box.
-pub fn chunked(frame: &Frame, mut quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
+pub fn chunked(frame: &Frame, quads: Vec<Quad>) -> (Vec<Quad>, Vec<Chunk>) {
+    if quads.is_empty() {
+        return (quads, Vec::new());
+    }
     let side = |cs: f32, n: u32| ((CHUNK_VOXELS / cs.max(1e-3)).round() as u32).clamp(1, n.max(1));
     let (cx, cz) = (side(frame.cs[0], frame.n[0]), side(frame.cs[2], frame.n[2]));
     let (wide, deep) = (frame.n[0].div_ceil(cx), frame.n[2].div_ceil(cz));
     // A ring's strip has a plane at its far end (z = n): the last row's.
-    let of = |q: &Quad| (u32::from(q.at[2]) / cz).min(deep - 1) * wide + (u32::from(q.at[0]) / cx).min(wide - 1);
-    quads.sort_by_key(of);
-    let mut chunks: Vec<(u32, Chunk)> = Vec::new();
-    for (n, q) in quads.iter().enumerate() {
+    let of = |q: &Quad| {
+        let x = (u32::from(q.at[0]) / cx).min(wide - 1);
+        let z = (u32::from(q.at[2]) / cz).min(deep - 1);
+        (z * wide + x) as usize
+    };
+    // Count each chunk's faces and find its box, then assign contiguous runs in map order.
+    let mut chunks = vec![Chunk { first: 0, count: 0, lo: [0.0; 3], hi: [0.0; 3] }; (wide * deep) as usize];
+    for q in &quads {
+        let ch = &mut chunks[of(q)];
         let (lo, hi) = q.bounds(frame);
-        let c = of(q);
-        match chunks.last_mut() {
-            Some((at, ch)) if *at == c => {
-                ch.count += 1;
-                for a in 0..3 {
-                    ch.lo[a] = ch.lo[a].min(lo[a]);
-                    ch.hi[a] = ch.hi[a].max(hi[a]);
-                }
+        if ch.count == 0 {
+            ch.lo = lo;
+            ch.hi = hi;
+        } else {
+            for a in 0..3 {
+                ch.lo[a] = ch.lo[a].min(lo[a]);
+                ch.hi[a] = ch.hi[a].max(hi[a]);
             }
-            _ => chunks.push((c, Chunk { first: n as u32, count: 1, lo, hi })),
         }
+        ch.count += 1;
     }
-    (quads, chunks.into_iter().map(|(_, c)| c).collect())
+    if chunks.len() == 1 {
+        return (quads, chunks);
+    }
+    let mut first = 0;
+    for ch in &mut chunks {
+        ch.first = first;
+        first += ch.count;
+        ch.count = 0;
+    }
+    // Append to each run in mesh order, preserving the order of translucent faces.
+    let mut ordered = quads.clone();
+    for q in quads {
+        let ch = &mut chunks[of(&q)];
+        ordered[(ch.first + ch.count) as usize] = q;
+        ch.count += 1;
+    }
+    chunks.retain(|ch| ch.count != 0);
+    (ordered, chunks)
 }
 
 // --- the state -----------------------------------------------------------------------------
@@ -631,6 +761,7 @@ impl SunStep {
 pub struct CloudCells {
     key: Option<Key>,
     grid: Option<CloudGrid>,
+    field: Option<CloudField>,
     /// The sun's steps the depths were taken at (from, to), and the depths.
     steps: Option<(SunStep, SunStep)>,
     depth_from: Vec<u8>,
@@ -660,7 +791,7 @@ impl CloudCells {
         let mut columns_only = false;
         if self.key != Some(key) {
             self.key = Some(key);
-            let grid = CloudGrid::fill(fill);
+            let grid = CloudGrid::fill_cached(fill, &mut self.field);
             self.fills += 1;
             let same = self.grid.as_ref().is_some_and(|g| g.same_cells(&grid));
             self.grid = Some(grid);
@@ -737,6 +868,10 @@ impl CloudCells {
         &self.chunks
     }
 }
+
+#[cfg(test)]
+#[path = "cloud_cells_independent.rs"]
+mod independent;
 
 #[cfg(test)]
 mod tests {
