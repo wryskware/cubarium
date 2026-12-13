@@ -187,6 +187,33 @@ fn completed_rows_exclude_all_remaining_pages_including_partial_slabs() {
 }
 
 #[test]
+fn raised_page_wraps_to_one_opposite_corner_even_at_low_sun() {
+    // One voxel per tile. This page spans x=0..8, y=8..16, z=120..128.
+    // At unit slopes it lands at x=-16..0 and z=128..144. Neither edge
+    // touches an unwrapped tile. Lowering the sun stretches both intervals.
+    let dims = (128, 128, 128);
+    let side = MAP / 128;
+    let brick = 16 + 15 * 16 * 16;
+    for (sun, cached, xs, zs) in [
+        ([1., 1., -1.], true, 112..128, 0..16),
+        ([4., 1., -2.], false, 64..104, 8..32),
+    ] {
+        let frame = Frame::new(SunPath::FILTERED_MAP, dims, true, sun).unwrap();
+        let band = CasterRange::new(frame.window.unwrap(), dims.1, 0.);
+        let grid = PageGrid::build(&frame, band, side, dims);
+        assert_eq!(grid.is_some(), cached);
+        let mut expected: BTreeSet<usize> = zs
+            .flat_map(|z| xs.clone().map(move |x| z * 128 + x))
+            .collect();
+        for (tile, member) in Epoch::page_tiles(&frame, band, side, 128, brick, dims, grid.as_deref()) {
+            assert_eq!(member, (brick, 1, -1));
+            assert!(expected.remove(&tile), "unexpected or duplicate tile {tile} at {sun:?}");
+        }
+        assert!(expected.is_empty(), "missing tile {:?} at {sun:?}", expected.first());
+    }
+}
+
+#[test]
 fn caster_range_includes_the_swept_tiles_across_both_seams() {
     let dims: Dims = (33, 19, 39);
     let (w, h, d) = dims;
