@@ -239,8 +239,14 @@ pub struct FineCpu {
     pub live_finish_ms: f64,
     /// FINE-PREP: the prepare's stages, µs: setup (books, order, tiles), the instance walk,
     /// keep-nearest and sort, draws and entries, the sun's casts, uploads and bind group,
-    /// the plants without fine replacements, the indirect plan.
+    /// the plants without fine replacements, final indirect upload and sun plan.
     pub stage_us: [u32; 8],
+    /// Parts of the instance walk in µs. Helper projections, ordered
+    /// resolution before the cover run, then the cover run itself.
+    pub walk_us: [u32; 3],
+    /// Parts of draws and entries in µs. Resident patch refresh, plant
+    /// rows, other copy references, then facing tests and camera commands.
+    pub draws_us: [u32; 4],
     /// FINE-PREP: the frame was the last one again (nothing it is made from changed).
     pub reused: bool,
     /// FINE-MOVE: cover bricks' rows made again this frame (their place or model changed),
@@ -3277,6 +3283,7 @@ impl FinePass {
             let t = std::time::Instant::now();
             cpu.stage_us[i] += (t - stage_at).as_micros() as u32;
             stage_at = t;
+            t
         };
         let (frame, _, _) = renderer.life_inputs();
         let (w, h, d) = (p.width, p.height, p.depth);
@@ -3376,7 +3383,7 @@ impl FinePass {
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), self.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
         let tile_seen = grid.seen(view, &lap_shifts);
-        stage(&mut cpu, 0);
+        let walk_at = stage(&mut cpu, 0);
         let side = view_side(view);
         // FINE-MOVE: the settled cover bricks walked first, in runs on the helpers: each one's
         // laps in view, levels and candidates, into its run's lists; the walk below takes them
@@ -3450,8 +3457,11 @@ impl FinePass {
                 crate::wgpu_backend::mesh_core::in_view_of(view, lo, hi)
             })
         };
+        let projected_at = std::time::Instant::now();
+        let mut cover_at = None;
         let mut cursor = (0usize, 0usize);
         for (at, &index) in order.iter().enumerate() {
+            if at == start { cover_at = Some(std::time::Instant::now()); }
             // The instance cap includes grown plants, even though they use no figure row.
             let full = self.picks.len() >= room;
             let out = if let Some(offset) = at.checked_sub(start) {
@@ -3996,16 +4006,19 @@ impl FinePass {
         stats.instances = self.picks.len() as u32;
         self.lap_buf = lap_buf;
         self.cover_chunks = chunks;
-        stage(&mut cpu, 1);
+        let walked_at = stage(&mut cpu, 1);
+        let cover_at = cover_at.unwrap_or(walked_at);
+        cpu.walk_us = [projected_at - walk_at, cover_at - projected_at, walked_at - cover_at]
+            .map(|d| d.as_micros() as u32);
         // FINE-PREP: the nearest entries past the room, by key, as (key, candidate) pairs; the
         // entries are not expanded until we know which copies survive.
         let mut order = std::mem::take(&mut self.order_buf);
         stats.candidates = keyed.key.len() as u32;
         let mut plant_buf = Vec::new();
         keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order);
-        stage(&mut cpu, 2);
+        let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
-        {
+        let (patches_at, plants_at) = {
             // Admission and draw order stay logical. A plant sample names the
             // physical row, always inside the same 14-bit prefix.
             let look = CoverLook {
@@ -4025,11 +4038,15 @@ impl FinePass {
             }
             self.cover_data.begin(&look);
             let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+            let patches_at = std::time::Instant::now();
             self.cover_data.plants(&order[..plants], &keyed, &look, entries, &mut cpu);
+            let plants_at = std::time::Instant::now();
             for &(_, c) in &order[plants..] {
                 self.cover_data.push(keyed.src[c as usize], grid.first, &lap_shifts, entries, || keyed.entry_at(c, &look));
             }
-        }
+            (patches_at, plants_at)
+        };
+        let copies_at = std::time::Instant::now();
         let cover_count = order.len() - entries.len();
         // Count and mark the selected plants before splitting runs by facing.
         // A plant beyond either cap, or with no faces, keeps its coarse cells.
@@ -4077,7 +4094,9 @@ impl FinePass {
         self.order_buf = order;
         self.cands = keyed;
         self.plant_copies = plant_copies;
-        stage(&mut cpu, 3);
+        let draws_at = stage(&mut cpu, 3);
+        cpu.draws_us = [patches_at - rows_at, plants_at - patches_at, copies_at - plants_at, draws_at - copies_at]
+            .map(|d| d.as_micros() as u32);
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
