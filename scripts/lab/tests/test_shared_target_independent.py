@@ -6,7 +6,10 @@
    crate and its dependants are;
 3. one job at a time builds and runs out of a shared target; a second waits without touching the
    target or its tree's mtimes, and proceeds when the first ends, also when the first is killed;
-4. a missing or unreadable record of the last tree rebuilds everything.
+4. a missing or unreadable record of the last tree rebuilds everything;
+5. (LABD-CHECKOUT) every job in a shared target runs from that target's one checkout,
+   <root>/checkouts/<target>, so a reused binary's compile-time CARGO_MANIFEST_DIR names a live tree
+   holding the current commit's files.
 
 Every job runs snaprun.py as a remote cargo-test does (--source-tar, --trees, --target-dir). The
 trees are tar files whose members all carry one date, as `git archive` stamps the commit time.
@@ -106,8 +109,12 @@ class Scratch(unittest.TestCase):
                 "--source-tar", str(tar), "--profile", "debug", "--out", str(self.root / "out" / sha[:16]),
                 "--target-dir", str(self.target), "--", *command]
 
-    def tree_mtimes(self, sha):
-        tree = self.trees / sha[:16]
+    def checkout(self):
+        return self.root / "checkouts" / "target"
+
+    def tree_mtimes(self, sha=None):
+        """The mtimes of the first shared target's checkout (`sha`: what it should hold, unchecked)."""
+        tree = self.checkout()
         return {str(p.relative_to(tree)): p.stat().st_mtime_ns
                 for p in tree.rglob("*") if p.is_file() and "target" not in p.relative_to(tree).parts}
 
@@ -215,7 +222,9 @@ class UnreadableRecord(Scratch):
             "not json": lambda d: "{not json",
             "truncated": lambda d: json.dumps(dict(version=1, files={"lib/src/lib.rs": [d, 1]}))[:-7],
             "a list": lambda d: json.dumps([["lib/src/lib.rs", d, 1]]),
-            "another version": lambda d: json.dumps(dict(version=2, files={"lib/src/lib.rs": [d, 1]})),
+            # Version 1 was written by per-commit trees, whose binaries name pruned trees.
+            "an older version": lambda d: json.dumps(dict(version=1, files={"lib/src/lib.rs": [d, 1]})),
+            "a newer version": lambda d: json.dumps(dict(version=3, files={"lib/src/lib.rs": [d, 1]})),
             "empty": lambda d: "",
         }
         for name, record in cases.items():
@@ -224,11 +233,11 @@ class UnreadableRecord(Scratch):
                 self.present_twice(record)
 
     def test_well_formed_json_of_the_wrong_shape_stamps_every_file(self):
-        """Version 1 with entries of the wrong shape: still unreadable, never a crash that fails every
-        later job on the host until someone deletes the record."""
+        """The current version with entries of the wrong shape: still unreadable, never a crash that
+        fails every later job on the host until someone deletes the record."""
         cases = {
-            "files as a list": lambda d: json.dumps(dict(version=1, files=[["lib/src/lib.rs", [d, 1]]])),
-            "mtime not a number": lambda d: json.dumps(dict(version=1, files={"lib/src/lib.rs": [d, "x"]})),
+            "files as a list": lambda d: json.dumps(dict(version=2, files=[["lib/src/lib.rs", [d, 1]]])),
+            "mtime not a number": lambda d: json.dumps(dict(version=2, files={"lib/src/lib.rs": [d, "x"]})),
         }
         for name, record in cases.items():
             with self.subTest(record=name):
@@ -276,12 +285,14 @@ class OneJobAtATime(Scratch):
         self.assertIn("A running", said, read_until(a.stderr, "\0", 1))
         command_a = int(said.split("A running", 1)[1].split()[0])
         before = target_state(self.target)
+        checkout_before = self.tree_mtimes()   # A's: the one checkout of the one target
 
         b = self.start(self.job_argv(sha_b, tar_b, [sys.executable, "-c", "print('B running', flush=True)"]))
         waiting = read_until(b.stderr, "waiting", 60)
         self.assertIn("waiting", waiting, f"B did not wait for the target; its stdout: {read_until(b.stdout, chr(0), 1)!r}")
         self.assertIsNone(b.poll())
-        self.assertEqual(set(self.tree_mtimes(sha_b).values()), {archive_s * 10**9}, "B's tree touched while waiting")
+        self.assertEqual(self.tree_mtimes(), checkout_before, "the checkout A runs from was touched while B waited")
+        self.assertEqual((self.checkout() / "src/lib.rs").read_text(), "a\n", "B refreshed A's checkout while waiting")
         self.assertEqual(target_state(self.target), before, "the target changed while B waited")
 
         # Kill A's snaprun alone. Its command still runs from A's tree and still holds the target.
@@ -303,6 +314,7 @@ class OneJobAtATime(Scratch):
         self.assertEqual(b.returncode, 0)
         self.assertTrue(all(m > archive_s * 10**9 for m in self.tree_mtimes(sha_b).values()),
                         "B's tree was not presented once it held the target")
+        self.assertEqual((self.checkout() / "src/lib.rs").read_text(), "b\n", "B ran in a checkout of A's commit")
 
 
 if __name__ == "__main__":

@@ -22,9 +22,12 @@ its tree's lock to its end, so a second job of the commit on the host takes the 
 <commit16>-2 and on (pick_tree), rather than waiting for the first job's run. labd's janitor
 deletes a pruned tree's target with `btrfs subvolume delete` (delete_tree). Nothing goes
 under /tmp (tmpfs).
-With --target-dir (a remote host's shared target) the job holds that target, or the host's next one
-while it is held (shared_targets), from before cargo to the end of its command, and the tree's mtimes are set against it first (present_tree, "the
-host's shared target" below): never another tree's units.
+With --target-dir (a remote host's shared target; --source-tar required) the job holds that target,
+or the host's next one while it is held (shared_targets), from before cargo to the end of its
+command. Its tree is then not a per-commit tree under --trees but the held target's own checkout,
+<target's parent>/checkouts/<target's name>, refreshed to SHA (refresh_checkout), and the tree's
+mtimes are set against the target (present_tree, "the host's shared target" below): never another
+tree's units.
 Artifacts are copied to OUT/artifact/NAME with meta.json beside them.
 Jobs that read source trees after building must wrap their entire command with --lease-tree
 for each commit. Shared lease locks outlive builds; the job inherits them so killing just the
@@ -279,9 +282,9 @@ def tree_lock(trees, name, mode=fcntl.LOCK_EX):
 # seed or the shared target's presentation, the build and the run), so a second job of the same
 # commit on one host used to wait silently for the first one's whole run: three hours behind a
 # grow job, 1210-102519-opening-world-seed-6-8478. A second job now takes its own copy of the
-# source, as a second checkout would: <commit16>-2, -3 ... (pick_tree). The trees cannot be
-# shared: each job's tree/target links to the shared target that job holds, and each presents the
-# tree's mtimes against its own target.
+# source, as a second checkout would: <commit16>-2, -3 ... (pick_tree). Since LABD-CHECKOUT a job
+# with a shared --target-dir runs in that target's checkout instead (run_in_checkout); these trees
+# are labd's local ones with [build] slots = 0.
 TREE_COPIES = 8   # most trees of one commit on a host; past them a job waits for one (wait note)
 
 
@@ -472,10 +475,24 @@ def link_target(tree, target_dir):
 # other file now (newer than every unit built so far, so its crate and its dependants rebuild).
 # A warm job rebuilds just the crates whose files differ from the tree before it, as a checkout
 # in one worktree would. remote_prune deletes only unit dirs under the profile dirs, never these.
+#
+# One checkout per shared target (LABD-CHECKOUT, 2026-12-13). Cargo judges a unit fresh without
+# its tree's path, so a test binary of a crate no commit since has changed is reused as built, and
+# it carries env!("CARGO_MANIFEST_DIR") of the tree it was built in. With a tree per commit under
+# trees/ that path pointed at a tree the janitor had since pruned, and a test reading a fixture
+# through it failed with NotFound (cubarium-voxel's dry_soil map test: 1213-175251-birth-hitches-suite-
+# c7dc on eidolon, 1213-181125-birth-hitches2-suite-ec2a on vesper). Every job in a target now builds
+# and runs from one fixed path, <target's parent>/checkouts/<target's name>, refreshed to its commit
+# while it holds the target, as a developer's one checkout per target dir would be: every binary in
+# the target names a live tree, holding the files of the commit being tested.
 
 HOLD_LOCK = ".labd-hold.lock"
 HOLDER = ".labd-holder.json"
 SOURCES = ".labd-sources.json"
+# 2: trees are the target's checkout. A record of version 1 was made by per-commit trees, whose
+# binaries name trees the janitor prunes: it counts as no record, so each target rebuilds once.
+RECORD_VERSION = 2
+CHECKOUTS = "checkouts"
 
 
 def file_sha1(path):
@@ -493,7 +510,7 @@ def present_tree(target, tree):
     target, tree = Path(target), Path(tree)
     try:
         recorded = json.loads((target / SOURCES).read_text())
-        last = recorded["files"] if recorded.get("version") == 1 else {}
+        last = recorded["files"] if recorded.get("version") == RECORD_VERSION else {}
         if not isinstance(last, dict):
             last = {}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -518,7 +535,7 @@ def present_tree(target, tree):
     # Written after every mtime is set; a path this tree lacks leaves the record, so a tree that
     # brings it back stamps it now. A crash before this line leaves the old record, still true.
     temporary = target / f".{SOURCES}.{os.getpid()}"
-    temporary.write_text(json.dumps(dict(version=1, tree=str(tree), files=files)) + "\n")
+    temporary.write_text(json.dumps(dict(version=RECORD_VERSION, tree=str(tree), files=files)) + "\n")
     os.replace(temporary, target / SOURCES)
     return kept, stamped
 
@@ -536,10 +553,11 @@ def shared_targets(base):
     return [base] + [base.with_name(f"{base.name}-{k}") for k in range(2, count + 1)]
 
 
-def hold_target(target, tree, log, poll_s=5.0):
+def hold_target(target, commit, log, poll_s=5.0):
     """Hold one of the host's shared targets (shared_targets(target): the first free one; while all
-    are held, wait for any) exclusively for `tree`, and present the tree to it. Returns (the open
-    lock file: closing every copy releases it, a note, the target held)."""
+    are held, wait for any) exclusively for a job of `commit`, and name it the holder (HOLDER).
+    Returns (the open lock file: closing every copy releases it, the target held). The caller then
+    refreshes the target's checkout and presents it (refresh_checkout, present_tree)."""
     targets = shared_targets(target)
     stream, waited = None, False
     while stream is None:
@@ -562,10 +580,11 @@ def hold_target(target, tree, log, poll_s=5.0):
                     except (OSError, ValueError):
                         holder = {}
                     holder = holder if isinstance(holder, dict) else {}
-                    log.write(f"waiting for a shared target: {candidate} held by {holder.get('tree', '?')} "
-                              f"(pid {holder.get('pid', '?')}); one tree builds and runs in each at a time\n")
-                    holders.append(f"{candidate.name}: {Path(str(holder.get('tree', '?'))).name} "
-                                   f"(pid {holder.get('pid', '?')})")
+                    # An older snaprun named only its per-commit tree, <commit16>.
+                    held_by = str(holder.get("commit") or Path(str(holder.get("tree", "?"))).name)[:16]
+                    log.write(f"waiting for a shared target: {candidate} held by a job of {held_by} "
+                              f"(pid {holder.get('pid', '?')}); one job builds and runs in each at a time\n")
+                    holders.append(f"{candidate.name}: {held_by} (pid {holder.get('pid', '?')})")
                 log.flush()
                 write_wait("a shared target", "; ".join(holders))
                 waited = True
@@ -573,14 +592,74 @@ def hold_target(target, tree, log, poll_s=5.0):
     if waited:
         write_wait(None)
     try:
-        (target / HOLDER).write_text(json.dumps(dict(tree=str(tree), pid=os.getpid(), since=time.time())) + "\n")
-        started = time.monotonic()
-        kept, stamped = present_tree(target, tree)
+        (target / HOLDER).write_text(json.dumps(dict(commit=commit, tree=str(checkout_path(target)),
+                                                     pid=os.getpid(), since=time.time())) + "\n")
     except BaseException:
         stream.close()
         raise
-    return stream, (f"{target} held; mtimes: {kept} files as last presented, {stamped} stamped now "
-                    f"in {time.monotonic() - started:.1f}s"), target
+    return stream, target
+
+
+def checkout_path(target):
+    """The shared target's own source tree: <target's parent>/checkouts/<target's name>."""
+    return Path(target).parent / CHECKOUTS / Path(target).name
+
+
+def refresh_checkout(target, commit, source_tar):
+    """Make the held `target`'s checkout (checkout_path) the source of `commit`, at the same path
+    every time. A checkout already at the commit is kept; otherwise the archive is unpacked beside
+    it and swapped in, and the old one deleted. Leftovers of a job killed midway (.<name>.partial,
+    .<name>.trash) go first. The caller holds the target, so nothing else touches these paths.
+    Returns (the checkout, a note)."""
+    tree = checkout_path(target)
+    home = tree.parent
+    home.mkdir(parents=True, exist_ok=True)
+    marker = home / f"{tree.name}.commit"
+    partial, trash = home / f".{tree.name}.partial", home / f".{tree.name}.trash"
+    for leftover in (partial, trash):
+        shutil.rmtree(leftover, ignore_errors=True)
+    try:
+        at = marker.read_text().strip()
+    except OSError:
+        at = None
+    if at == commit and tree.is_dir():
+        return tree, f"checkout {tree} already at {commit[:16]}"
+    started = time.monotonic()
+    marker.unlink(missing_ok=True)   # from here until the new one is in place it claims no commit
+    partial.mkdir()
+    subprocess.run(["tar", "-x", "-f", str(source_tar), "-C", str(partial)], check=True,
+                   stdin=subprocess.DEVNULL)
+    if tree.exists() or tree.is_symlink():
+        tree.rename(trash)
+    partial.rename(tree)
+    marker.write_text(commit + "\n")
+    # rmtree never follows the old tree's target link (--link-target) into the shared target.
+    shutil.rmtree(trash, ignore_errors=True)
+    return tree, f"checkout {tree} refreshed to {commit[:16]} in {time.monotonic() - started:.1f}s"
+
+
+def run_in_checkout(args, command, out, log):
+    """A remote cargo-test or tree job (--target-dir): hold a shared target, refresh its checkout to
+    the commit, present it, and run there to the end of the command, which inherits the hold."""
+    hold, target = hold_target(Path(args.target_dir).expanduser().resolve(), args.commit, log)
+    with hold:
+        args.target_dir = str(target)   # the target cargo, the link and the collection below use
+        tree, how = refresh_checkout(target, args.commit, args.source_tar)
+        started = time.monotonic()
+        kept, stamped = present_tree(target, tree)
+        note = (f"{target} held; {how}; mtimes: {kept} files as last presented, {stamped} stamped now "
+                f"in {time.monotonic() - started:.1f}s")
+        if args.link_target:
+            seeded = link_target(tree, target)
+        else:
+            # cargo builds in the shared target (CARGO_TARGET_DIR): the checkout keeps a plain target/
+            # of its own for tests that write scratch under it.
+            (tree / "target").mkdir(exist_ok=True)
+            seeded = f"no seed: cargo builds in {target}"
+        seeded += f"; shared target {note}"
+        log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
+        log.flush()
+        return build_and_collect(args, command, tree, out, seeded, hold)
 
 
 def delete_tree_target(path):
@@ -983,6 +1062,10 @@ def main():
     use_slots = bool(args.slots and args.repo and not args.source_tar)
     if not use_slots and not args.trees:
         parser.error("give --slots with --repo, or --trees")
+    if args.target_dir and not args.source_tar:
+        parser.error("--target-dir requires --source-tar (the shared target's checkout is unpacked from it)")
+    if args.link_target and not args.target_dir:
+        parser.error("--link-target requires --target-dir")
     out = Path(args.out)
     pool = Path(args.slots if use_slots else args.trees).expanduser()
     for path in (pool, out):
@@ -994,35 +1077,17 @@ def main():
     if use_slots:
         args.slots, args.trees = str(pool), None
         return run_in_slot(args, command, out, log)
+    if args.target_dir:
+        return run_in_checkout(args, command, out, log)
     trees = pool
     tree, lock = pick_tree(trees, args.commit, log)
-    with lock, ExitStack() as held:
+    with lock:
         snapshot(args, tree)
-        hold, note = None, ""
-        if args.target_dir:
-            # One tree at a time in each shared target, with its mtimes set against it ("the host's
-            # shared target" above); the command inherits the hold, as a slot's command its lease.
-            # The target held is the one cargo, the link and the collection below use.
-            hold, note, held_target = hold_target(Path(args.target_dir).expanduser().resolve(), tree, log)
-            held.callback(hold.close)
-            args.target_dir = str(held_target)
-        if args.link_target and args.target_dir:
-            seeded = link_target(tree, args.target_dir)
-        elif args.target_dir:
-            # cargo builds in the shared --target-dir (CARGO_TARGET_DIR): a seed of tree/target would
-            # never be read. Remote cargo-test trees each carried a dead reflink copy of an older
-            # tree's target/debug, ~100 GB apparent apiece (vesper, 2026-12-07). The tree keeps a
-            # plain target/ of its own for tests that write scratch under it.
-            (tree / "target").mkdir(exist_ok=True)
-            seeded = f"no seed: cargo builds in {args.target_dir}"
-        else:
-            seeded = seed(args, tree, log)
-        if args.target_dir:
-            seeded += f"; shared target {note}"
+        seeded = seed(args, tree, log)
         log.write(f"snapshot {tree} at {args.commit}; {seeded}\n")
         log.flush()
         os.utime(tree)
-        return build_and_collect(args, command, tree, out, seeded, hold)
+        return build_and_collect(args, command, tree, out, seeded)
 
 
 if __name__ == "__main__":
