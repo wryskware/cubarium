@@ -2671,13 +2671,15 @@ impl Antialiasing {
 
 /// FSR-PORT (Wrysk, 2026-12-13, card 20261213-re2ej: trial AMD's FSR upscaler behind a switch
 /// left off): what resolves Smooth's jittered frames. Not in the settings menu.
+/// FSR-ON (Wrysk, 2026-12-13, from the films side by side): FSR becomes Smooth, with the
+/// game's own resolve where FSR cannot run on the device (the render core's fallback).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SmoothResolve {
     /// The game's own temporal resolve (TAA-2).
-    #[default]
     Own,
     /// AMD's FSR 3.1 upscaler.
+    #[default]
     Fsr,
 }
 
@@ -2830,10 +2832,13 @@ pub struct ShadeCapConfig {
     pub vine_fine_workers: u32,
     pub sun_shadows: SunShadows,
     pub antialiasing: Antialiasing,
-    /// FSR-PORT: what resolves Smooth's frames (the game's own by default).
+    /// FSR-PORT: what resolves Smooth's frames (FSR by default, FSR-ON).
     pub smooth_resolve: SmoothResolve,
     /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it, the trial's value).
     pub fsr_sharpness: f32,
+    /// FSR-ON: the reactive mask's value, 0..=1, on surfaces that may move with no motion
+    /// vector (figures, water, plants without one) while the life clock runs.
+    pub fsr_reactive: f32,
     /// PLANT-MV: what FSR's motion vectors hold (the plants' own by default).
     pub fsr_motion: FsrMotion,
     pub shadow_growth_steps: u32,
@@ -2893,8 +2898,9 @@ impl Default for ShadeCapConfig {
             vine_fine_workers: 4,
             sun_shadows: SunShadows::default(),
             antialiasing: Antialiasing::default(),
-            smooth_resolve: SmoothResolve::Own,
+            smooth_resolve: SmoothResolve::Fsr,
             fsr_sharpness: 0.0,
+            fsr_reactive: 0.5,
             fsr_motion: FsrMotion::Objects,
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
@@ -2945,9 +2951,11 @@ pub fn shade_cap() -> &'static Registry {
         Row::new("light.antialiasing", "mode (smooth, four_samples)", Range::any(),
             "free camera: temporal resolve at the selected render scale or four samples at full size"),
         Row::new("light.smooth_resolve", "mode (own, fsr)", Range::any(),
-            "free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu)"),
+            "free camera, Smooth: AMD's FSR 3.1 upscaler (the game's own temporal resolve where FSR cannot run), or the game's own (not in the settings menu)"),
         Row::new("light.fsr_sharpness", "fraction", Range::fraction(),
             "free camera, Smooth through FSR: RCAS sharpening (0 bypasses it)"),
+        Row::new("light.fsr_reactive", "fraction", Range::fraction(),
+            "free camera, Smooth through FSR: the reactive mask on figures, water and plants without motion vectors while life moves (1 trusts this frame alone)"),
         Row::new("light.fsr_motion", "mode (camera, objects)", Range::any(),
             "free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu)"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
@@ -3082,9 +3090,9 @@ mod shade_cap_tests {
         table.check(&copy).unwrap();
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
-        // fine latticevine's four, the fine-pass sun mode, the Smooth resolve's two (FSR-PORT) and
-        // FSR's motion (PLANT-MV).
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1);
+        // fine latticevine's four, the fine-pass sun mode, the Smooth resolve's two (FSR-PORT),
+        // FSR's motion (PLANT-MV) and its reactive mask (FSR-ON).
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1 + 1);
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));

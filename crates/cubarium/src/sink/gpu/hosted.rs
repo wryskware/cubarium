@@ -4576,6 +4576,14 @@ impl Hosted {
         self.shared.controls.lock().unwrap_or_else(|e| e.into_inner()).smooth_resolve
     }
 
+    /// FSR-ON: what really resolved the free camera's last Smooth frame, `"fsr"` or `"own"`:
+    /// the game's own where FSR cannot run on this device, whatever [`Self::smooth_resolve`]
+    /// asks. `None` before a Smooth frame or while the frames are not Smooth's.
+    pub fn smooth_resolve_drawn(&self) -> Option<&'static str> {
+        let sink = self.shared.sink.lock().ok()?;
+        sink.as_ref()?.sink.core.as_ref()?.0.smooth_resolve_drawn()
+    }
+
     // Keep preferences even while the free camera is away. Install both together so a
     // presenter sees one coherent look, and cut history even after a quick switch back.
     fn change_sampling(&self, mode: Option<cubarium_voxel::registry::Antialiasing>, ratio: Option<f32>) {

@@ -704,6 +704,8 @@ fn main() -> Result<()> {
     }
     let (at, s0, t0) = first.expect("measured");
     let mut whole = window(&s0, &host.stats(), at.elapsed().as_secs_f64(), tick_of(&session) - t0);
+    // FSR-ON: what really resolved the last Smooth frame (the own resolve where FSR cannot run).
+    whole["smooth_resolve_drawn"] = serde_json::json!(host.smooth_resolve_drawn());
     whole["threads"] = sched_delta(&threads0, &sched(), at.elapsed().as_secs_f64());
     if let Some(from) = &tick_from {
         whole["tick"] = tick_parts(&session, from, at.elapsed().as_secs_f64(), tick_of(&session) - t0);

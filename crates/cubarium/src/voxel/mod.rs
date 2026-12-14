@@ -1022,10 +1022,13 @@ pub struct LightConfig {
     pub vine_fine_workers: u32,
     pub sun_shadows: cubarium_voxel::registry::SunShadows,
     pub antialiasing: cubarium_voxel::registry::Antialiasing,
-    /// FSR-PORT: what resolves Smooth's frames: the game's own resolve (default) or FSR.
+    /// FSR-PORT: what resolves Smooth's frames: FSR (default, FSR-ON; the game's own resolve
+    /// where FSR cannot run) or the game's own resolve.
     pub smooth_resolve: cubarium_voxel::registry::SmoothResolve,
     /// FSR-PORT: FSR's RCAS sharpening, 0..=1 (0 bypasses it).
     pub fsr_sharpness: f32,
+    /// FSR-ON: FSR's reactive mask, 0..=1, on surfaces that may move with no motion vector.
+    pub fsr_reactive: f32,
     /// PLANT-MV: what FSR's motion vectors hold: the camera's alone, or the plants' own too.
     pub fsr_motion: cubarium_voxel::registry::FsrMotion,
     pub shadow_growth_steps: u32,
@@ -1419,7 +1422,11 @@ impl LightConfig {
     pub fn check(&self) -> Result<(), String> {
         self.horizon_config().check()?;
         self.night_light_config().check()?;
-        self.real_light_config().check()
+        self.real_light_config().check()?;
+        // FSR-ON: the reactive mask's range is the registry's row's.
+        let mut fsr = toml::Table::new();
+        fsr.insert("fsr_reactive".into(), toml::Value::Float(f64::from(self.fsr_reactive)));
+        cubarium_voxel::registry::shade_cap().check_value(&toml::Value::Table(fsr))
     }
 
     /// Apply the viewer's choice without disturbing water, shadows or other look overrides:
@@ -1461,8 +1468,15 @@ impl LightConfig {
         meters_per_voxel: f32) {
         use cubarium_gpu::wgpu_backend::render_core::temporal::FsrSettings;
         let sharpness = if self.fsr_sharpness.is_nan() { 0.0 } else { self.fsr_sharpness.clamp(0.0, 1.0) };
+        // FSR-ON: the config's check refuses a reactive value outside 0..=1; one set past it
+        // (a struct built in code) is brought inside, and one that is not a number is the default.
+        let reactive = if self.fsr_reactive.is_nan() {
+            cubarium_voxel::registry::ShadeCapConfig::default().fsr_reactive
+        } else {
+            self.fsr_reactive.clamp(0.0, 1.0)
+        };
         look.fsr = (resolve == cubarium_voxel::registry::SmoothResolve::Fsr)
-            .then(|| FsrSettings { sharpness, meters_per_voxel,
+            .then(|| FsrSettings { sharpness, reactive, meters_per_voxel,
                 object_motion: motion == cubarium_voxel::registry::FsrMotion::Objects });
     }
 
@@ -1525,6 +1539,7 @@ impl Default for LightConfig {
             antialiasing: cubarium_voxel::registry::Antialiasing::default(),
             smooth_resolve: cubarium_voxel::registry::ShadeCapConfig::default().smooth_resolve,
             fsr_sharpness: cubarium_voxel::registry::ShadeCapConfig::default().fsr_sharpness,
+            fsr_reactive: cubarium_voxel::registry::ShadeCapConfig::default().fsr_reactive,
             fsr_motion: cubarium_voxel::registry::ShadeCapConfig::default().fsr_motion,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
@@ -5189,5 +5204,44 @@ width = 64
         }
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// FSR-ON: `[light] fsr_reactive` is a fraction the config's check refuses outside 0..=1 (the
+/// registry's row), and a value inside it is the reactive mask FSR's settings carry.
+#[cfg(test)]
+mod fsr_reactive_tests {
+    use super::LightConfig;
+    use cubarium_gpu::wgpu_backend::render_core::CoreLook;
+    use cubarium_voxel::registry::{FsrMotion, SmoothResolve};
+
+    fn reactive(light: &LightConfig) -> Option<f32> {
+        let mut look = CoreLook::default();
+        light.apply_smooth_resolve(&mut look, SmoothResolve::Fsr, FsrMotion::Objects, 0.125);
+        look.fsr.map(|f| f.reactive)
+    }
+
+    #[test]
+    fn fsr_reactive_defaults_to_half_and_reaches_fsr() {
+        let light: LightConfig = toml::from_str("").unwrap();
+        assert_eq!(light.smooth_resolve, SmoothResolve::Fsr, "FSR is Smooth by default");
+        assert_eq!(reactive(&light), Some(0.5));
+        for v in [0.0f32, 0.3, 1.0] {
+            let light: LightConfig = toml::from_str(&format!("fsr_reactive = {v:?}")).unwrap();
+            light.check().unwrap();
+            assert_eq!(reactive(&light), Some(v));
+        }
+        let mut look = CoreLook::default();
+        light.apply_smooth_resolve(&mut look, SmoothResolve::Own, FsrMotion::Objects, 0.125);
+        assert_eq!(look.fsr, None, "the own resolve asked for");
+    }
+
+    #[test]
+    fn fsr_reactive_outside_0_to_1_is_refused_naming_the_key() {
+        for v in ["-0.1", "1.5", "nan"] {
+            let light: LightConfig = toml::from_str(&format!("fsr_reactive = {v}")).unwrap();
+            let err = light.check().expect_err(v);
+            assert!(err.contains("fsr_reactive"), "{v}: {err}");
+        }
     }
 }
