@@ -47,7 +47,10 @@ const JOBS_PER_WORKER: usize = 24;
 const UPLOAD_BYTES: usize = 512 * 1024;
 const UPLOAD_WRITES: u32 = 64;
 /// VINE-CHURN: the most the meshes no copy keeps may hold on the CPU ([`Presenter::spare`]).
-const SPARE_BYTES: usize = if cfg!(test) { 4096 } else { 64 * 1024 * 1024 };
+/// 256 MB (it was 64): on the RTX 3070 machine's forest orbit the 64 MB store threw away 4 meshes
+/// a picture that were asked for again at the same revision (3.4 bakes a picture, a quarter of
+/// the bakers' time); with room the store settles near 100 MB there and no mesh is baked twice.
+const SPARE_BYTES: usize = if cfg!(test) { 4096 } else { 256 * 1024 * 1024 };
 type Lap = (i32, i32);
 type CopyId = (Cell, Lap);
 
