@@ -17,6 +17,9 @@ What the player sees and clicks outside the world itself. Format and rules: desi
   Wrysk 2026-12-09 and 12-10 (cards listed in the detail). Status: the drone's screen (stage 1) is in the game since 12-10; the boot screen, the cinematic and the names
   wait on Wrysk's go.
   Detail: design/ui/drone-hud-plan-2026-12-09.md.
+- The drone's sensor view: in the drone view only, an animal hidden by plants shows in the cyber look on the spot
+  that hides it. Wrysk 2026-12-14 (a Veilhound's kill in reeds could not be seen). Status: not started; the look
+  choices are not made. Detail: design/handoffs/drone-sensor-view-2026-12-14.md.
 - Clicking an animal in the world often fails to pick it ("broken and flakey at best for a long time now").
   Wrysk 2026-12-10, card 20261210-sym9h. Status: fixed on main 12-10 (a held press lost the pick; a quick move then click read
   the previous pixel's pick; 87 of 280 test clicks hit before, 280 of 280 after). Not yet shown on Wrysk's big
