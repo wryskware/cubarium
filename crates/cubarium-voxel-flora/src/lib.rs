@@ -157,6 +157,8 @@ mod save_defaults_tests;
 #[cfg(test)]
 mod save_defaults_indep_tests;
 #[cfg(test)]
+mod clock_2x_indep_tests;
+#[cfg(test)]
 mod plant_slice_cost_indep_tests;
 #[cfg(test)]
 mod first_tick_lookup_tests;
