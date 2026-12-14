@@ -2780,3 +2780,8 @@ mod pick_tests;
 #[cfg(test)]
 #[path = "draw_sides_indep_tests.rs"]
 mod draw_sides_indep_tests;
+
+/// VINE-ASIDE: the independent pass on the guard (superset law, fit refusal).
+#[cfg(test)]
+#[path = "draw_guard_indep_tests.rs"]
+mod draw_guard_indep_tests;
