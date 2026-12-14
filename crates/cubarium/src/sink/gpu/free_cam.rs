@@ -39,11 +39,15 @@ pub const EASE_S: f32 = 0.03;
 /// The drone view keeps the ease its flight was tuned with (DRONE-FEEL, Wrysk 2026-12-09).
 pub const DRONE_EASE_S: f32 = 0.10;
 
-/// The default free-camera picture, including the viewer config's sampling defaults.
+/// The default free-camera picture, including the viewer config's sampling defaults and what
+/// resolves Smooth's frames (FSR-ON: FSR, as the app draws them, at the default world's voxel
+/// size), so a capture tool's picture is the app's.
 pub fn app_look() -> CoreLook {
-    let light = crate::voxel::LightConfig::default();
+    let cfg = crate::voxel::VoxelConfig::default();
+    let light = &cfg.light;
     let mut look = CoreLook::four_samples();
     light.apply_antialiasing(&mut look, light.antialiasing, light.taa_render_ratio);
+    light.apply_smooth_resolve(&mut look, light.smooth_resolve, light.fsr_motion, cfg.sim.world.voxel_m as f32);
     look
 }
 
