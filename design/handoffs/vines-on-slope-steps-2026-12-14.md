@@ -7,7 +7,8 @@ decision_refs: []
 # Handoff: vines on the steps of a grassy slope
 
 Written from Wrysk's note of 2026-12-14 (card 20261214-bx8w2). It is a plan, not a spec. Nothing is measured and
-no approach is chosen.
+no approach is chosen. Wrysk gave it to the plant spacing topic (card 20261214-bt5x8;
+`design/handoffs/plant-spacing-2026-12-14.md`).
 
 ## What this is, plainly
 
@@ -22,6 +23,14 @@ should carry vines, without a rule that says so.
 > know how we should handle this, just that it doesnt really make sense beacuse like the vertical face there is
 > kinda more of an artifact of the simulation resolution rather than intentionally a vertical step. but in any
 > case, i dont want to just create some hard rules to try to fix it.
+
+On the two ways below, with A suggested first (card 20261214-bt5x8):
+
+> okay do "spacing". but it feels hacky to me still.
+
+My reading, not Wrysk's words: A gets the vines off the steps by a side effect, because grass happens to stand
+in front, and the step is still treated as a wall. So A is not accepted as the answer. Work out B, and bring it
+to Wrysk before building either as the fix for this.
 
 ## Why vines take the steps today
 
@@ -46,19 +55,23 @@ Read from the code on main, `crates/cubarium-voxel-flora/src/cover.rs`:
   row is behind the grass and the vine climbs out into the light; on bare rock steps nothing stands in front
   and the vine keeps them. No height or material is written anywhere. This is the same general rule as the
   plant spacing handoff's steps 2 and 3 (`design/handoffs/plant-spacing-2026-12-14.md`), applied to vine faces.
-  It needs the vine to have a real margin too: check its income against its upkeep first. My suggestion to try
-  first.
-- **B. The world knows its real slope.** Each surface face gets the slope of the ground around it, taken over a
-  few voxels or from the height field the terrain was made from. Ground gentler than a cliff is ground whatever
-  its steps: the grass carpet covers it across the risers, in the simulation (a vine must beat the grass for
-  that face as one plant beats another) and in the drawing (grass draped over the step edges, which would also
-  soften how stepped a slope looks). This answers "an artifact of the resolution" most directly and other
-  systems could use it, but it is the larger piece of work.
+  It needs the vine to have a real margin too: check its income against its upkeep first. It may fall out of
+  the spacing work anyway, but by itself it felt hacky to Wrysk.
+- **B. The world knows its real slope.** The land is a surface that the grid stores as steps. Each open face
+  gets the real direction of the ground it is part of, taken over a few voxels or from the height field the
+  terrain was made from. From that, with no threshold written for vines:
+  - *How much real surface a face is.* A face counts for the part of the real surface that looks its way (the
+    real direction times the face's own, never below zero). The treads and risers of a stair then add up to the
+    slope's true area. A riser in a slope of one step in four is about a quarter of a face of gently tilted
+    ground; a riser in a cliff is a whole face of wall.
+  - *Who can live there.* Soil and litter hold on a slope and slide off a cliff, as in nature. Where soil
+    holds, the ground is the grass's, and its carpet runs over the real surface, risers included, in the
+    simulation and in the drawing (grass draped over the step edges, which would also soften how stepped a
+    slope looks). Where it does not hold, nothing rooted in soil grows, and that is the vine's wall.
+  This answers "an artifact of the resolution" directly, and light, water running off and footing could read
+  the same real slope. It is the larger piece of work.
 - **Not suggested:** vines on rock only, or on walls of a least height. These are the hard rules Wrysk does not
   want.
-
-A and B do not exclude each other: A first, and B if slopes still read as stairs, or if vines still take bare
-soil risers where the grass is thin.
 
 ## What it touches
 
