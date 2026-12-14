@@ -52,17 +52,20 @@ fn censusRows() -> u32 {
     return arrayLength(&censusKinds);
 }
 
-// The box a row is tested with (none: never skipped) and whether it is tested as layer A.
+// The box a row is tested with (none: never skipped) and whether it is tested as layer A. One
+// exit (rtx3070_rules.rs, rule 1: a called function that returns a struct).
 fn censusBox(row: u32) -> FineBox {
     let kind = censusKinds[row];
-    if (kind == 1u) { return finePlantBox(row); }
-    if (kind == 2u) { return fineCoverBox(row); }
-    if (kind == 3u) {
+    var box = fineNoBox();
+    if (kind == 1u) {
+        box = finePlantBox(row);
+    } else if (kind == 2u) {
+        box = fineCoverBox(row);
+    } else if (kind == 3u) {
         let s = censusSpheres[row];
-        if (!(s.w > 0.0)) { return fineNoBox(); }
-        return FineBox(s.xyz - s.w, s.xyz + s.w, true);
+        if (s.w > 0.0) { box = FineBox(s.xyz - s.w, s.xyz + s.w, true); }
     }
-    return fineNoBox();
+    return box;
 }
 
 // Every picture pixel's farthest finished depth with layer A in it: of each of layer A's samples

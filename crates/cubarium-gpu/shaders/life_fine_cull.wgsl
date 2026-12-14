@@ -31,6 +31,8 @@ fn finePlantHidden(instance: u32, lane: u32, budget: u32) -> bool {
     return b.ok && fineBoxHidden(b.lo, b.hi, lane, budget, false);
 }
 
+// One exit in each function here that returns a box or a rectangle, and no return from a loop
+// (rtx3070_rules.rs, rules 1 and 2: the RTX 3070's driver crashed compiling callers of others).
 fn finePlantBox(instance: u32) -> FineBox {
     // rcFinePlantVert follows the copy to a resident FineEntry. As in
     // pfEntry, skip 16384 candle words, then 20 vec4s per physical entry.
@@ -43,26 +45,33 @@ fn finePlantBox(instance: u32) -> FineBox {
     let origin = bitcast<vec4<f32>>(fineArena[at + 4u]).xyz;
     let sway = bitcast<vec4<f32>>(fineArena[at + 5u]);
     let dims = (vec3(fineArena[at + 19u].z) >> vec3(0u, 10u, 20u)) & vec3(1023u);
-    if (any(dims == vec3(0u)) || any(dims > vec3(512u)) || !(pos.w > 0.0)) { return fineNoBox(); }
-
-    // Growth shrinks toward the cell centre. Even merged quads fit the
-    // full level. With plant_frame's quarter turns, opposite corners give
-    // both extrema along each world axis.
-    let end = origin + vec3<f32>(dims) * pos.w;
-    let a = pos.xyz + ax * origin.x + ay * origin.y + az * origin.z;
-    let b = pos.xyz + ax * end.x + ay * end.y + az * end.z;
-    var lo = min(a, b) - 0.03125;
-    var hi = max(a, b) + 0.03125;
-    if (sway.z > 0.5) {
-        // fineCornerOf shifts x by the signed tip times a share in [0,1].
-        if (!(sway.x >= 0.0 && sway.x < f32(min(cp.slots, cp.slotCap)) &&
-              sway.y > 0.0 && sway.y <= 16777216.0 && abs(sway.w) <= 16777216.0)) { return fineNoBox(); }
-        let tip = tips[u32(sway.x)];
-        if (!(abs(tip) <= 32768.0)) { return fineNoBox(); }
-        lo.x += min(0.0, tip);
-        hi.x += max(0.0, tip);
+    var box = fineNoBox();
+    if (!(any(dims == vec3(0u)) || any(dims > vec3(512u)) || !(pos.w > 0.0))) {
+        // Growth shrinks toward the cell centre. Even merged quads fit the
+        // full level. With plant_frame's quarter turns, opposite corners give
+        // both extrema along each world axis.
+        let end = origin + vec3<f32>(dims) * pos.w;
+        let a = pos.xyz + ax * origin.x + ay * origin.y + az * origin.z;
+        let b = pos.xyz + ax * end.x + ay * end.y + az * end.z;
+        var lo = min(a, b) - 0.03125;
+        var hi = max(a, b) + 0.03125;
+        var ok = true;
+        if (sway.z > 0.5) {
+            // fineCornerOf shifts x by the signed tip times a share in [0,1].
+            ok = sway.x >= 0.0 && sway.x < f32(min(cp.slots, cp.slotCap)) &&
+                 sway.y > 0.0 && sway.y <= 16777216.0 && abs(sway.w) <= 16777216.0;
+            if (ok) {
+                let tip = tips[u32(sway.x)];
+                ok = abs(tip) <= 32768.0;
+                if (ok) {
+                    lo.x += min(0.0, tip);
+                    hi.x += max(0.0, tip);
+                }
+            }
+        }
+        if (ok) { box = FineBox(lo, hi, true); }
     }
-    return FineBox(lo, hi, true);
+    return box;
 }
 
 fn fineCoverHidden(instance: u32, lane: u32, budget: u32) -> bool {
@@ -74,44 +83,48 @@ fn fineCoverBox(instance: u32) -> FineBox {
     // fineCameraEntry: only a settled layered copy has a clear high bit.
     // A single ordinary entry keeps its entire run, including mixed runs.
     let copyRef = fineCopies[2u + instance];
-    if ((copyRef.y & 0x80000000u) != 0u) { return fineNoBox(); }
-    let params = fineCopies[1];
-    let at = params.w + 3u * copyRef.x;
-    let pos = bitcast<vec4<f32>>(fineCopies[at]);
-    let origin = bitcast<vec4<f32>>(fineCopies[at + 1u]).xyz;
-    let info = fineCopies[at + 2u];
-    let shift = bitcast<vec2<f32>>(copyRef.zw);
-    let anchor = pos.xyz + vec3(shift.x, 0.0, shift.y);
-    let s = pos.w;
-    let dims = (vec3(info.z) >> vec3(1u, 11u, 21u)) & vec3(1023u);
-    if (any(dims == vec3(0u)) || any(dims > vec3(512u)) ||
-        !(s == 0.125 || s == 0.25 || s == 0.5 || s == 1.0) ||
-        !all(abs(anchor) <= vec3(32768.0)) || !all(abs(origin) <= vec3(32768.0))) { return fineNoBox(); }
-    let focal = bitcast<f32>(params.x);
-    let farHi = bitcast<f32>(params.y);
-    if (!(focal > 0.0 && focal <= 1e12 && (farHi == 0.0 || (farHi >= 1e-6 && farHi <= 1e12)))) { return fineNoBox(); }
-
-    // rcFineVert contracts each corner toward a support. Subtracting h
-    // cancels its y corner fraction, leaving the column's root (y - tier).
-    // All level weights are in [0,1]. Far caps also shorten toward the root.
-    let retreat = f32((info.w >> 8u) & 15u);
-    let tier = f32((info.w >> 12u) & 15u);
-    let spill = vec2<f32>((vec2(info.w) >> vec2(16u, 17u)) & vec2(1u));
-    // The foot is at most half a cell from the voxel centre on an ordinary
-    // axis, or one cell with spill (the sign follows the centre's fraction).
-    // Half-cell caps may widen another half either way. The level already
-    // includes half a voxel on both sides of every centre.
-    let pad = 0.5 * (1.0 + spill - s) + select(0.0, 0.5, s == 0.5);
-    // Both wind fields have unit component bounds. The near tier slides
-    // without the slope clamp that fineMeadowBend applies to coarser levels.
-    let lean = select(0.5 * cp.ring.w, 0.0, (info.z & 1u) != 0u);
-    let t = min(tier * s, 1.0);
-    let h = min((tier + 1.0) * s * select(1.0, 0.75, s >= 1.0), 1.0);
-    let reach = pad + select(h * min(lean, 1.0), t * t * lean, s < 0.25);
-    let base = anchor + origin;
-    let lo = base - vec3(reach.x, retreat * s, reach.y) - 0.03125;
-    let hi = base + vec3<f32>(dims) * s + vec3(reach.x, 0.0, reach.y) + 0.03125;
-    return FineBox(lo, hi, true);
+    var box = fineNoBox();
+    if ((copyRef.y & 0x80000000u) == 0u) {
+        let params = fineCopies[1];
+        let at = params.w + 3u * copyRef.x;
+        let pos = bitcast<vec4<f32>>(fineCopies[at]);
+        let origin = bitcast<vec4<f32>>(fineCopies[at + 1u]).xyz;
+        let info = fineCopies[at + 2u];
+        let shift = bitcast<vec2<f32>>(copyRef.zw);
+        let anchor = pos.xyz + vec3(shift.x, 0.0, shift.y);
+        let s = pos.w;
+        let dims = (vec3(info.z) >> vec3(1u, 11u, 21u)) & vec3(1023u);
+        let focal = bitcast<f32>(params.x);
+        let farHi = bitcast<f32>(params.y);
+        let sound = !(any(dims == vec3(0u)) || any(dims > vec3(512u)) ||
+            !(s == 0.125 || s == 0.25 || s == 0.5 || s == 1.0) ||
+            !all(abs(anchor) <= vec3(32768.0)) || !all(abs(origin) <= vec3(32768.0))) &&
+            (focal > 0.0 && focal <= 1e12 && (farHi == 0.0 || (farHi >= 1e-6 && farHi <= 1e12)));
+        if (sound) {
+            // rcFineVert contracts each corner toward a support. Subtracting h
+            // cancels its y corner fraction, leaving the column's root (y - tier).
+            // All level weights are in [0,1]. Far caps also shorten toward the root.
+            let retreat = f32((info.w >> 8u) & 15u);
+            let tier = f32((info.w >> 12u) & 15u);
+            let spill = vec2<f32>((vec2(info.w) >> vec2(16u, 17u)) & vec2(1u));
+            // The foot is at most half a cell from the voxel centre on an ordinary
+            // axis, or one cell with spill (the sign follows the centre's fraction).
+            // Half-cell caps may widen another half either way. The level already
+            // includes half a voxel on both sides of every centre.
+            let pad = 0.5 * (1.0 + spill - s) + select(0.0, 0.5, s == 0.5);
+            // Both wind fields have unit component bounds. The near tier slides
+            // without the slope clamp that fineMeadowBend applies to coarser levels.
+            let lean = select(0.5 * cp.ring.w, 0.0, (info.z & 1u) != 0u);
+            let t = min(tier * s, 1.0);
+            let h = min((tier + 1.0) * s * select(1.0, 0.75, s >= 1.0), 1.0);
+            let reach = pad + select(h * min(lean, 1.0), t * t * lean, s < 0.25);
+            let base = anchor + origin;
+            let lo = base - vec3(reach.x, retreat * s, reach.y) - 0.03125;
+            let hi = base + vec3<f32>(dims) * s + vec3(reach.x, 0.0, reach.y) + 0.03125;
+            box = FineBox(lo, hi, true);
+        }
+    }
+    return box;
 }
 
 // One group per command. Each lane checks its share of all the tiles
@@ -127,22 +140,24 @@ fn fineBoxHidden(low: vec3<f32>, high: vec3<f32>, lane: u32, budget: u32, cover:
 fn fineBentBox(low: vec3<f32>, high: vec3<f32>, cover: bool) -> FineBox {
     var lo = low;
     var hi = high;
-    if (!(all(abs(lo) <= vec3(32768.0)) && all(abs(hi) <= vec3(32768.0)))) { return fineNoBox(); }
+    var ok = all(abs(lo) <= vec3(32768.0)) && all(abs(hi) <= vec3(32768.0));
 
     // The bend is monotone in ground distance. Enclose both the lowered
     // vertices (lifeCamClip) and the lowered interpolant (lifeDepth).
-    if (cp.bend.z != 0.0) {
+    if (ok && cp.bend.z != 0.0) {
         // Round the cover's radial interval out before squaring as well:
         // a steep bend can magnify an error in the ground distance.
         let margin = select(0.0, 0.03125, cover);
         let near = max(length(clamp(cp.bend.xy, lo.xz, hi.xz) - cp.bend.xy) - cp.bend.w - margin, 0.0);
         let far = max(length(max(abs(lo.xz - cp.bend.xy), abs(hi.xz - cp.bend.xy))) - cp.bend.w + margin, 0.0);
         let drop = cp.bend.z * vec2(near, far) * vec2(near, far);
-        if (cover && !all(abs(drop) <= vec2(32768.0))) { return fineNoBox(); }
+        ok = !(cover && !all(abs(drop) <= vec2(32768.0)));
         lo.y -= max(drop.x, drop.y) + 0.03125;
         hi.y -= min(drop.x, drop.y) - 0.03125;
     }
-    return FineBox(lo, hi, true);
+    var box = fineNoBox();
+    if (ok) { box = FineBox(lo, hi, true); }
+    return box;
 }
 
 // CULL-SIZE: a box's screen rectangle (render pixels, rounded out by two) and its nearest
@@ -160,22 +175,28 @@ fn fineBoxRect(lo: vec3<f32>, hi: vec3<f32>) -> FineRect {
     var lowNdc = vec2(1e30);
     var highNdc = -lowNdc;
     var nearest = 1e30;
+    var valid = true;
     for (var i = 0u; i < 8u; i++) {
         let p = select(lo, hi, (vec3(i) & vec3(1u, 2u, 4u)) != vec3(0u));
         let clip = cp.viewProj * vec4(p, 1.0);
         if (!(clip.w > 0.0 && clip.z > 0.0 && clip.z <= clip.w)) {
-            return FineRect(vec2(0.0), vec2(0.0), 0.0, false);
+            valid = false;
+            break;
         }
         let ndc = clip.xy / clip.w;
         lowNdc = min(lowNdc, ndc);
         highNdc = max(highNdc, ndc);
         nearest = min(nearest, select(clip.w, clip.z * cp.depth.z, cp.depth.z > 0.0));
     }
-    // Match the camera's current jitter and round out by two render pixels.
-    let size = cp.depth.xy;
-    let first = (vec2(lowNdc.x, -highNdc.y) + 1.0) * (0.5 * size) - 2.0;
-    let last = (vec2(highNdc.x, -lowNdc.y) + 1.0) * (0.5 * size) + 2.0;
-    return FineRect(first, last, nearest, true);
+    var rect = FineRect(vec2(0.0), vec2(0.0), 0.0, false);
+    if (valid) {
+        // Match the camera's current jitter and round out by two render pixels.
+        let size = cp.depth.xy;
+        let first = (vec2(lowNdc.x, -highNdc.y) + 1.0) * (0.5 * size) - 2.0;
+        let last = (vec2(highNdc.x, -lowNdc.y) + 1.0) * (0.5 * size) + 2.0;
+        rect = FineRect(first, last, nearest, true);
+    }
+    return rect;
 }
 
 // This lane's share of the tiles a valid rectangle touches: all behind their farthest depth.
