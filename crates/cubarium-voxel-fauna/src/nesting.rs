@@ -1545,3 +1545,7 @@ pub(crate) fn fly_out(me: &Animal, centre: (f64, f64), ring: cubarium_voxel::Wra
 #[cfg(test)]
 #[path = "nesting_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "birth_hitches_nesting_indep_tests.rs"]
+mod birth_hitches_nesting_indep_tests;

@@ -2178,3 +2178,7 @@ mod tests;
 #[cfg(test)]
 #[path = "rimling_tests.rs"]
 mod rimling_tests;
+
+#[cfg(test)]
+#[path = "birth_hitches_pods_indep_tests.rs"]
+mod birth_hitches_pods_indep_tests;

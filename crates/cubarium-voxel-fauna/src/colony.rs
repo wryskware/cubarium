@@ -2153,3 +2153,7 @@ mod tick_tail_2_reads_indep_tests;
 #[cfg(test)]
 #[path = "tick_tail_2_world_indep_tests.rs"]
 mod tick_tail_2_world_indep_tests;
+
+#[cfg(test)]
+#[path = "birth_hitches_colony_indep_tests.rs"]
+mod birth_hitches_colony_indep_tests;
