@@ -469,16 +469,139 @@ impl FineLink for SinkLink {
         {
             return (!c.is_empty()).then(|| c.clone());
         }
-        // Which stand holds each plant number, in the list's publication and now.
-        let stands = |list: &[PlantSlot]| list.iter().map(|s| (s.plant, s.stand)).collect::<FxHashMap<u32, u64>>();
-        let (a, b) = (stands(&old), stands(&new));
-        let mut changed: Vec<u32> = a.iter().filter(|(n, s)| b.get(n) != Some(s)).map(|(n, _)| *n)
-            .chain(b.keys().filter(|n| !a.contains_key(n)).copied()).collect();
-        changed.sort_unstable();
-        changed.dedup();
-        let changed: Arc<[u32]> = changed.into();
+        let changed: Arc<[u32]> = changed_slots(&old, &new).into();
         st.changed = Some((key.0, key.1, changed.clone()));
         (!changed.is_empty()).then_some(changed)
+    }
+}
+
+/// **The plant numbers that name another stand, or none, in one of two publications**
+/// (ascending, each once): what [`StaticLink::changed_stands`] hands the picture. It runs on
+/// the picture thread once a world version, over every published plant, so it makes no hash
+/// table: the rows the two lists share at their head are passed with one compare each (a
+/// publication mostly repeats the last row for row, `FineRows::publish`), and the rest is
+/// looked up in a table indexed by plant number, which the feed keeps dense (a number is a
+/// slot of its record table). Numbers too sparse for that table take the hashed compare.
+/// A number is held by one row of a list; were one held twice in `new`, it counts as changed
+/// unless every such row agrees with `old` (the hashed compare took the last row's word).
+fn changed_slots(old: &[PlantSlot], new: &[PlantSlot]) -> Vec<u32> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a.plant == b.plant && a.stand == b.stand).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    if old.is_empty() && new.is_empty() {
+        return Vec::new();
+    }
+    let top = old.iter().chain(new).map(|s| s.plant as usize + 1).max().unwrap_or(0);
+    let mut changed: Vec<u32> = if top <= 8 * (old.len() + new.len()) + 4096 {
+        // The stand each number held in `old`, and whether `new` holds the number at all.
+        let mut was: Vec<Option<u64>> = vec![None; top];
+        for s in old {
+            was[s.plant as usize] = Some(s.stand);
+        }
+        let mut kept = vec![false; top];
+        let mut changed = Vec::new();
+        for s in new {
+            kept[s.plant as usize] = true;
+            if was[s.plant as usize] != Some(s.stand) {
+                changed.push(s.plant);
+            }
+        }
+        changed.extend(old.iter().filter(|s| !kept[s.plant as usize]).map(|s| s.plant));
+        changed
+    } else {
+        let stands = |list: &[PlantSlot]| list.iter().map(|s| (s.plant, s.stand)).collect::<FxHashMap<u32, u64>>();
+        let (a, b) = (stands(old), stands(new));
+        a.iter().filter(|(n, s)| b.get(n) != Some(s)).map(|(n, _)| *n).chain(b.keys().filter(|n| !a.contains_key(n)).copied()).collect()
+    };
+    changed.sort_unstable();
+    changed.dedup();
+    changed
+}
+
+#[cfg(test)]
+mod changed_slots_tests {
+    use super::{changed_slots, PlantSlot};
+    use std::collections::BTreeMap;
+
+    fn row(plant: u32, stand: u64) -> PlantSlot {
+        PlantSlot { stand, species: cubarium_voxel_flora::Species::Bloomcrown, plant, root: [0, 1, 0], top: 1, fine: None }
+    }
+
+    /// The law, worked the slow way: every number whose stand is not the same in both lists.
+    fn law(old: &[PlantSlot], new: &[PlantSlot]) -> Vec<u32> {
+        let map = |l: &[PlantSlot]| l.iter().map(|s| (s.plant, s.stand)).collect::<BTreeMap<u32, u64>>();
+        let (a, b) = (map(old), map(new));
+        a.keys().chain(b.keys()).copied().collect::<std::collections::BTreeSet<u32>>().into_iter().filter(|n| a.get(n) != b.get(n)).collect()
+    }
+
+    /// A small generator with a fixed seed (xorshift), so a failure repeats.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % below.max(1)
+        }
+    }
+
+    #[test]
+    fn hand_worked_cases() {
+        let old = [row(0, 10), row(1, 11), row(2, 12), row(3, 13)];
+        assert_eq!(changed_slots(&old, &old), Vec::<u32>::new(), "the same publication");
+        assert_eq!(changed_slots(&[], &[]), Vec::<u32>::new());
+        assert_eq!(changed_slots(&old, &[]), vec![0, 1, 2, 3], "every plant gone");
+        assert_eq!(changed_slots(&[], &old), vec![0, 1, 2, 3], "every plant new");
+        // Number 1 now names stand 21, number 3 is gone, number 7 is new, and the order moved.
+        let new = [row(2, 12), row(0, 10), row(7, 17), row(1, 21)];
+        assert_eq!(changed_slots(&old, &new), vec![1, 3, 7]);
+        // A stand that moved to another number changes both numbers.
+        assert_eq!(changed_slots(&[row(0, 10), row(1, 11)], &[row(0, 11), row(1, 10)]), vec![0, 1]);
+        // Sparse numbers (the hashed compare's side of the switch) answer the same.
+        let far = [row(5, 1), row(4_000_000, 2), row(9, 3)];
+        let far2 = [row(5, 1), row(4_000_000, 8), row(11, 3)];
+        assert_eq!(changed_slots(&far, &far2), vec![9, 11, 4_000_000]);
+    }
+
+    #[test]
+    fn random_publications_agree_with_the_law() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for round in 0..400 {
+            let n = rng.next(60) as usize;
+            let spread = if round % 5 == 0 { 1_000_000 } else { 80 };
+            // `old`: `n` rows with distinct numbers, in any order.
+            let mut numbers: Vec<u32> = Vec::new();
+            while numbers.len() < n {
+                let k = rng.next(spread) as u32;
+                if !numbers.contains(&k) {
+                    numbers.push(k);
+                }
+            }
+            let old: Vec<PlantSlot> = numbers.iter().map(|&k| row(k, 1000 + u64::from(k))).collect();
+            // `new`: the same rows, with some dropped, some given another stand, some added, and
+            // (every third round) a stretch moved.
+            let mut new: Vec<PlantSlot> = old.clone();
+            for _ in 0..rng.next(4) {
+                if !new.is_empty() {
+                    let at = rng.next(new.len() as u64) as usize;
+                    match rng.next(3) {
+                        0 => { new.remove(at); }
+                        1 => new[at].stand += 50_000,
+                        _ => {
+                            let k = rng.next(spread) as u32;
+                            if !new.iter().any(|s| s.plant == k) {
+                                new.insert(at, row(k, 7000 + u64::from(k)));
+                            }
+                        }
+                    }
+                }
+            }
+            if round % 3 == 0 && new.len() > 2 {
+                let at = rng.next(new.len() as u64) as usize;
+                new.rotate_left(at);
+            }
+            assert_eq!(changed_slots(&old, &new), law(&old, &new), "round {round}: {old:?} -> {new:?}");
+            assert_eq!(changed_slots(&new, &old), law(&new, &old), "round {round}, the other way");
+        }
     }
 }
 
