@@ -49,6 +49,7 @@ const MapEditor := preload("res://ui/map_editor.tscn")
 const InspectPanel := preload("res://ui/inspect_panel.tscn")
 const MetricsPanel := preload("res://ui/dev/metrics_panel.gd")
 const DevPanel := preload("res://ui/dev/dev_panel.gd")
+const DotFont := preload("res://ui/neon/dot_font.gd")
 const TabbedPage := preload("res://ui/tabbed_page/tabbed_page.tscn")
 const Dialog := preload("res://ui/dialog.tscn")
 const SummonPage := preload("res://ui/summon_page.tscn")
@@ -223,6 +224,8 @@ func _ready() -> void:
 	if not hard_quit_hook.is_valid():
 		hard_quit_hook = func(): OS.kill(OS.get_process_id())
 	settings.load(settings_path)
+	# DOT-FONT: the dot font the viewer chose in the dev panel (Gridlite unless they chose ours).
+	DotFont.use(str(settings.get_value("view", "dot_font", "gridlite")))
 	_upgrade_sampling()
 	session = CubariumSession.new()
 	var table = session.query("species", null)

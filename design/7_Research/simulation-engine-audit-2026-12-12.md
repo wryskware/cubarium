@@ -120,8 +120,27 @@ The day-12 timing world reads 23.1 and 16.1 on the same commit. On Wrysk's world
 
 1. **The lanternjaws' patrol, one tick in five.** About 82 lanternjaws decide where to steer on the same one or two ticks of every five, about 145 µs a decision and 12 ms in all per five ticks, on both worlds. On Wrysk's world the decisions do not spread over the workers: the observe pass is 7.9 ms on that tick against 1.0 to 2.1 on the others, and the leg 23.1 ms against 16.1 to 16.6. On the timing world they spread about 2.4 ways on 8 threads (5.4 ms). It was one lanternjaw repeating one search, and the sixth cut (above, on main) removes it.
 2. **The colony's survey, every 200 ticks: 10 ms.** The rule `colony` reads its scene (owners 2.7 ms, reads 2.2, territories 1.0) and its budget (1.4) for 57 bodies over 178,000 faces, on one thread in the animal finish.
-3. **One tick of 53 ms** in the 480 measured: the rimling's soil egg bank. The world has no rimling bodies but its soil still holds their eggs, and the bank steps every 200 ticks on one thread in the births step. Two of the window's three steps were cheap; the third took 53 ms, which by the code is a hatch attempt: each cohort that is ready looks for the nearest leafy host in reach, and one that finds none waits and looks again at the next step. Timed with four timers on branch `births-timers` (`9495f21ec`, labd `1213-161439-sim-bench-9495f21e-9495f-4dc4`). My first reading of the code named the nesting step; the timer says otherwise.
+3. **One tick of 53 ms** in the 480 measured: the rimling pods lifting. The pods' own step runs every 40 ticks in the births step, and on that tick 19 of the world's 21 pods lifted at once. Each lift searches for hosts within 5 m and found about 2,400 candidates, 2.7 ms a search on one thread: reading the vines' faces was 41 ms of the tick and the stands 10. Timed with four timers on branch `births-timers` (`9495f21ec`, labd `1213-161439-sim-bench-9495f21e-9495f-4dc4`), then split by the worker's own runs. I named the nesting step from the code, and then the soil egg bank from the first timers; both were wrong. The egg bank's step costs 0.02 ms and does not run on that tick.
 4. **The nesting lineages' step, every 200 ticks: 7.4 ms** (the bellwings' patches; counting the flowers takes 1.4 of it), also on one thread in the births step.
+
+**Seventh cut: hitches 2 to 4 are shortened** (main `c410ce357`). Eidolon, in place, Wrysk's world, 960 ticks, old/new/old (labd `1213-174729-sim-bench-9495f21e-03bae-4b16`, without the sixth cut):
+
+| | Before, ms | After, ms |
+|---|---:|---:|
+| The pods' lift tick: births step | 53.2 | 8.2 |
+| ↳ that tick's plant-and-animal leg | 69.9 | 24.8 |
+| The colony's survey: the rule | 10.2 | 7.0 |
+| The nesting step | 7.4 | 2.5 |
+| Slowest leg of the 960 | 69.9 | 33.5 |
+| Leg, p99 | 26.9 | 25.5 |
+| Mean less water | 18.68 | 18.45 |
+
+- **Pods.** The lifts the step is sure of are searched on the pool before the loop, against the plants as the step begins, once for each distinct point. At a pod's turn its search is brought up to date by reading again only the stands and vines that feeding earlier in the step took leaf from. A vine's faces are indexed once a step. A patch of groundcover eaten, or one thread, means a search made at the turn as before.
+- **Nesting.** The flower units and each unit's patch radius are read on the pool; the pass that hands out patches stays in unit order on one thread.
+- **Colony.** The survey reads the plants once and the budget later in the same step uses those reads; the crowned-tree scans and the guard targets run on the pool.
+- **Same world.** Debug builds compare every kept or read-ahead result with a read made at the point of use (`85cf4e4e2`). The same checks forced on in a release build ran 1,080 ticks on Wrysk's world and on the day-12 world and never fired (labd `1213-175258-sim-bench-c70df65f-0f954-b7c2`, `1213-175304-sim-bench-c70df65f-0f954-d00f`); on the day-12 world only the colony's checks ran. All 56 repeatable per-tick work counters match old against new on the 960 ticks. The independent pass holds the rewritten host search to a copy of the old one, to the bit, and each of the three steps to the same world at 1, 2 and 8 threads.
+- **Short of the aim.** I asked for 2 ms a step; the pod tick is 8.2 ms (5.8 of it the searches ahead), the survey 7.0 and nesting 2.5. More for the pods needs a nearest-face lookup by cell in place of a scan of the vine's faces; more for the colony needs its territory pass on the pool and is a package of its own.
+- **The next hitch** is a rebuild of the fliers' open-air ledges, 15 ms on one tick of the 960 (`warm.open_air_ledges` in [`controllers.rs`](../../crates/cubarium-voxel-fauna/src/step/controllers.rs)).
 
 The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not show in this window: the rule clocks `pack` and `serial` are near zero. The window is 54 seconds of one midday, so two Veilhounds that did not hunt in it prove nothing about a hunt; that still needs a window with one.
 

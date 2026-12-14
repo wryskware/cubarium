@@ -882,3 +882,46 @@ fn a_bellwings_sips_are_booked_as_its_nectar() {
     let booked = l.eaten_by_founder_food[BW.index()][nectar];
     assert!((booked - l.eaten_by_food[nectar]).abs() <= 1e-12 * l.eaten_by_food[nectar].max(1.0), "its nectar row {booked} is the layer's nectar intake {}", l.eaten_by_food[nectar]);
 }
+
+/// BIRTH-HITCHES: **the free patches with every radius read ahead on the pool are the serial
+/// pass's**, disc for disc, at any split: a unit's radius reads the units alone. Three hundred
+/// units scattered over a 21 m torus by a fixed stream, two claims held, a claim of five units
+/// within 3 m, split into jobs of seven units on four threads.
+#[test]
+fn free_discs_read_ahead_on_the_pool_are_the_serial_passs() {
+    let torus = bare(Topology::Torus);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 21.0
+    };
+    let list: Vec<Unit> = (0..300).map(|_| Unit { x_m: next(), z_m: next(), stand: None }).collect();
+    let u = Units::of(&torus.view(), list, 3.0);
+    let mut t = FaunaConfig::default().founders[BW.index()].nest.expect("the bellwing nests");
+    t.patch_units = 5.0;
+    t.patch_radius_m = 3.0;
+    let held = [Disc { owner: 1, male: None, x_m: 4.0, z_m: 4.0, r_m: 2.0 }, Disc { owner: 2, male: Some(3), x_m: 15.0, z_m: 9.0, r_m: 2.5 }];
+    let ring = torus.config().wrap_m();
+    let serial = free_discs(&u, &t, &held, ring);
+    assert!(serial.len() > 3, "fixture: the pass finds free patches ({})", serial.len());
+    for threads in [2, 4] {
+        assert_eq!(free_discs_split(&u, &t, &held, ring, threads, 7), serial, "{threads} threads");
+    }
+    assert_eq!(free_discs_on(&u, &t, &held, ring, 4), serial, "the shipped split");
+}
+
+/// BIRTH-HITCHES: **the flowering units read on the pool are the serial scan's**, in stand
+/// order, at any split (six crowns in flower, jobs of one stand on three threads).
+#[test]
+fn units_read_on_the_pool_are_the_serial_scans() {
+    let mut world = plain();
+    let flora = flowers(&mut world, 6);
+    let (view, fv) = (world.view(), flora.view());
+    let serial = units(&view, &fv, 2.0);
+    assert_eq!(serial.list.len(), 6, "fixture: one unit a crown");
+    for threads in [2, 3] {
+        assert_eq!(units_split(&view, &fv, 2.0, threads, 1).list, serial.list, "{threads} threads");
+    }
+}

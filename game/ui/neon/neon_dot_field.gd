@@ -417,6 +417,12 @@ static func _glyphs(font: Font, font_size: int, text: String) -> Array:
 	return got.duplicate(true)
 
 
+## Forget every kept shaping. For a font whose glyphs change while its id stays: DotFont
+## (ui/neon/dot_font.gd) puts another base font under the theme's Gridlite roles.
+static func forget_shapes() -> void:
+	_shape_cache.clear()
+
+
 static func _shape(font: Font, font_size: int, text: String) -> Array:
 	shapes += 1
 	var ts := TextServerManager.get_primary_interface()

@@ -38,7 +38,7 @@ extends PanelContainer
 ## here is stored in the shell's settings file as the tab stores it, the tab shows it when
 ## opened (or at once, if it is open), and the tab's changes show here. Dev rows store
 ## nothing, except where the shell's settings file already holds the switch and reads it at
-## start ([view] ray_queries, frame_handoff).
+## start ([view] ray_queries, frame_handoff, dot_font).
 ##
 ## DEV-ROWS (Wrysk 2026-12-06): the renderer's hidden presentation options, each a row on its
 ## config key (`_option_row`): `WorldRenderer.set_render_option(key, value)` checks the value
@@ -49,6 +49,7 @@ extends PanelContainer
 
 const SettingsPage := preload("res://ui/settings.gd")
 const TopBarScript := preload("res://ui/top_bar.gd")
+const DotFont := preload("res://ui/neon/dot_font.gd")
 
 ## The strip's width and its gap to the screen's edges, in UI pixels (the UI is 1:1 at
 ## 1920×1080 and above, `ui/window_fit.gd`).
@@ -188,6 +189,12 @@ func declare_rows() -> Array:
 		{"section": "Settings", "name": "Fixed Camera", "type": "toggle", "mode": "live",
 			"get": shell.current_fixed_camera, "set": shell._on_fixed_camera_changed},
 
+		{"section": "Dev", "group": "Interface", "name": "Dot font", "type": "options", "mode": "live",
+			"options": [["gridlite", "Gridlite"], ["ours", "Ours"]],
+			"get": func(): return DotFont.in_force,
+			"set": func(v): _store_dot_font(v),
+			"enabled": func(): return DotFont.available(),
+			"tip": "The dot font of titles, labels and keycaps: Gridlite PE, or our own trial font (fonts/cubarium-dots.ttf, built by scripts/install-dot-font.sh; greyed while that file is missing). After a rebuild, pick Gridlite and Ours again to see the new glyphs. Stored in [view] dot_font."},
 		{"section": "Dev", "group": "World", "name": "Full weather", "type": "toggle", "mode": "live",
 			"get": func(): return shell.top_bar.full_weather if shell != null and shell.get("top_bar") != null else null,
 			"set": func(v): shell.top_bar.set_full_weather(v),
@@ -370,6 +377,12 @@ func _store_view(key: String, value, view_method: String) -> void:
 	shell.settings.save(shell.settings_path)
 	if shell.world_view != null and shell.world_view.has_method(view_method):
 		shell.world_view.call(view_method, value)
+
+
+## DOT-FONT: the dot font in force, stored for the next start ([view] dot_font, read by main.gd).
+func _store_dot_font(which: String) -> void:
+	shell.settings.set_value("view", "dot_font", DotFont.use(which))
+	shell.settings.save(shell.settings_path)
 
 
 func _add_row(row: Dictionary) -> void:

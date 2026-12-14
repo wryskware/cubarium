@@ -9,7 +9,7 @@ extends SceneTree
 ## - every Settings row changed in the panel is the value in force, is shown, and is written
 ##   to the shell's settings file; opening the Settings tab afterwards changes none of them;
 ## - no Dev row writes anything to the settings file or to the shell's settings in memory,
-##   except the two switches the header names ([view] ray_queries, frame_handoff);
+##   except the switches the header names ([view] ray_queries, frame_handoff, dot_font);
 ## - docked left or right, the open strip stays inside the window at 1280x720 and 2560x1440;
 ## - with it open, a click on one of its controls leaves the keyboard with the game: the
 ##   pause key still pauses and resumes;
@@ -21,8 +21,8 @@ const Main := preload("res://main.tscn")
 ## The implementer's doubles (an in-memory session and a renderer that records its calls).
 const Doubles := preload("res://tests/dev_panel_test.gd")
 
-## The two switches the panel's header says the settings file already holds.
-const DEV_STORED := ["view/ray_queries", "view/frame_handoff"]
+## The switches the panel's header says the settings file holds.
+const DEV_STORED := ["view/ray_queries", "view/frame_handoff", "view/dot_font"]
 
 var failures := 0
 var scratch := ""
