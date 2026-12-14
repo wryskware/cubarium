@@ -1160,6 +1160,9 @@ pub struct RenderCore {
     /// FAR-512: whether the passes count their work ([`RenderCore::set_counting`]), kept here
     /// so a mesh core made later counts too.
     counting: bool,
+    /// TRI-WHY: whether a counted frame also takes the fine lists' census
+    /// ([`RenderCore::set_census_counts`]; on unless told).
+    census_counts: bool,
     drew_water: bool,
     /// PICK-GROUND2: the last recorded frame's world is the renderer's now, so
     /// [`Self::record_pick`] may walk it (false from [`Self::rebind`] to the next frame).
@@ -2245,6 +2248,7 @@ impl RenderCore {
             water_layer,
             water_far: 7,
             counting: false,
+            census_counts: true,
             drew_water: false,
             pick_walks: false,
             water_none: false,
@@ -2942,10 +2946,19 @@ impl RenderCore {
         self.water_layer.set_counting(gpu, on);
         // TRI-WHY: the fine lists' census (its pipelines made the first time it is asked).
         if let Some(f) = self.fine.as_mut()
-            && let Err(e) = f.set_census(gpu, on)
+            && let Err(e) = f.set_census(gpu, on && self.census_counts)
         {
             eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
         }
+    }
+
+    /// TRI-WHY: **whether a counted frame also takes the fine lists' census** (on unless told).
+    /// A census picture makes its fine list afresh, and with the list made on the lister thread
+    /// the whole census comes a picture later, so a count that did not ask for one goes without:
+    /// its one counted frame is then drawn from the lists a frame nobody counted draws. Read
+    /// by the next [`Self::set_counting`].
+    pub fn set_census_counts(&mut self, on: bool) {
+        self.census_counts = on;
     }
 
     /// CULL-SIZE: the fine oracle on or off for the pass now made (a test's switch; a probe's
@@ -3126,6 +3139,7 @@ impl RenderCore {
             let mut f = fine::FinePass::new(gpu, &self.fine_pipes, scene)?;
             f.set_helpers(self.fine_helpers.clone());
             if self.counting
+                && self.census_counts
                 && let Err(e) = f.set_census(gpu, true)
             {
                 eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
