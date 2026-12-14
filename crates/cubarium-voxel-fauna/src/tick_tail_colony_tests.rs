@@ -188,3 +188,33 @@ fn the_territories_on_the_pool_are_the_ordered_walks() {
         }
     }
 }
+
+/// BIRTH-HITCHES: **the bud targets and the crowned vaulttrees read in runs on the pool are the
+/// serial reads'**, row for row in order, at any split (jobs of one stand and one vine on up to
+/// three threads); with every leafy vine big enough to guard, and with the default bar.
+#[test]
+fn the_targets_and_tree_sites_read_on_the_pool_are_the_serial_reads() {
+    let world = world();
+    let flora = flora(&world);
+    let fv = flora.view();
+    let vines = vine_leaf(&fv);
+    for big in [0.0, ColonyTable::default().big_vine_leaf] {
+        let t = ColonyTable { big_vine_leaf: big, ..ColonyTable::default() };
+        let serial = guardable(&fv, &t, &vines);
+        if big == 0.0 {
+            assert!(serial.iter().any(|r| matches!(r.0, LarvaHost::Vine(_))) && serial.iter().any(|r| matches!(r.0, LarvaHost::Stand(_))), "fixture: trees and vines to guard");
+        }
+        for (threads, stands_per, vines_per) in [(1, 1, 1), (2, 1, 1), (3, 2, 3), (3, STANDS_PER_JOB, VINES_PER_JOB)] {
+            let got = guardable_in(&fv, &t, &vines, threads, stands_per, vines_per);
+            assert_eq!(format!("{got:?}"), format!("{serial:?}"), "bar {big}, {threads} threads, jobs of {stands_per} stands, {vines_per} vines");
+        }
+    }
+    let mut serial: rustc_hash::FxHashMap<u64, Site> = rustc_hash::FxHashMap::default();
+    for s in fv.stands.iter().filter(|s| is_stand_host(s)) {
+        serial.insert(s.id, s.site);
+    }
+    assert!(serial.len() >= 2, "fixture: crowned vaulttrees");
+    for (threads, per) in [(1, 1), (3, 1), (3, 2)] {
+        assert_eq!(stand_host_sites_in(&fv, threads, per), serial, "{threads} threads, jobs of {per} stands");
+    }
+}

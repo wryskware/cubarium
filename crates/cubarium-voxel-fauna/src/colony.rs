@@ -396,6 +396,71 @@ fn guardable(fv: &FloraView<'_>, t: &ColonyTable, vines: &BTreeMap<VineId, f64>)
     out
 }
 
+/// [`guardable`] read on `threads` of the pool (BIRTH-HITCHES): runs of the stands, and of the
+/// vines, each read by one job and joined in run order, so the list is pushed in the order the
+/// serial reads push it before the same stable sort.
+fn guardable_on(fv: &FloraView<'_>, t: &ColonyTable, vines: &BTreeMap<VineId, f64>, threads: usize) -> Vec<(LarvaHost, Site, f64)> {
+    guardable_in(fv, t, vines, threads, STANDS_PER_JOB, VINES_PER_JOB)
+}
+
+/// [`guardable_on`] with at least `stands_per` stands and `vines_per` vines a job.
+fn guardable_in(fv: &FloraView<'_>, t: &ColonyTable, vines: &BTreeMap<VineId, f64>, threads: usize, stands_per: usize, vines_per: usize) -> Vec<(LarvaHost, Site, f64)> {
+    type Row = (LarvaHost, Site, f64);
+    let stands = fv.stands;
+    let jobs: Vec<crate::par::Job<'_, Vec<Row>>> = crate::par::ranges(stands.len(), threads, stands_per)
+        .into_iter()
+        .map(|run| -> crate::par::Job<'_, Vec<Row>> {
+            Box::new(move || stands.range(run).filter(|s| crate::larva::stand_hosts(fv, s)).map(|s| (LarvaHost::Stand(s.id), s.site, fv.edible_foliage(s))).collect())
+        })
+        .collect();
+    let mut out: Vec<Row> = crate::par::run(threads, jobs).into_iter().flatten().collect();
+    let big = t.big_vine_leaf.max(0.0) * full_crown_leaf(fv);
+    let leaf: Vec<(VineId, f64)> = vines.iter().map(|(&id, &l)| (id, l)).collect();
+    let leaf = &leaf;
+    let jobs: Vec<crate::par::Job<'_, Vec<Row>>> = crate::par::ranges(leaf.len(), threads, vines_per)
+        .into_iter()
+        .map(|run| -> crate::par::Job<'_, Vec<Row>> {
+            Box::new(move || {
+                let mut rows = Vec::new();
+                for &(id, leaf) in &leaf[run] {
+                    let Some(v) = fv.cover.vine(id) else { continue };
+                    if !v.dormant && leaf > 0.0 && leaf >= big {
+                        rows.push((LarvaHost::Vine(id), v.root, leaf));
+                    }
+                }
+                rows
+            })
+        })
+        .collect();
+    out.extend(crate::par::run(threads, jobs).into_iter().flatten());
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Vines per pool job of [`guardable_on`], at least (a cost shape, not a knob).
+const VINES_PER_JOB: usize = 4_096;
+
+/// **Every crowned vaulttree's id and site** (a Host slot's stand hosts, BIRTH-HITCHES): the
+/// stands read in runs on `threads` of the pool, joined in stand order, a later stand of an id
+/// setting its site as the one map built a stand at a time had it.
+fn stand_host_sites(fv: &FloraView<'_>, threads: usize) -> rustc_hash::FxHashMap<u64, Site> {
+    stand_host_sites_in(fv, threads, STANDS_PER_JOB)
+}
+
+/// [`stand_host_sites`] with at least `per_job` stands a job.
+fn stand_host_sites_in(fv: &FloraView<'_>, threads: usize, per_job: usize) -> rustc_hash::FxHashMap<u64, Site> {
+    let stands = fv.stands;
+    let jobs: Vec<crate::par::Job<'_, Vec<(u64, Site)>>> = crate::par::ranges(stands.len(), threads, per_job)
+        .into_iter()
+        .map(|run| -> crate::par::Job<'_, Vec<(u64, Site)>> { Box::new(move || stands.range(run).filter(|s| is_stand_host(s)).map(|s| (s.id, s.site)).collect()) })
+        .collect();
+    let mut out = rustc_hash::FxHashMap::default();
+    for (id, site) in crate::par::run(threads, jobs).into_iter().flatten() {
+        out.insert(id, site);
+    }
+    out
+}
+
 /// The nearest host of `targets` no colony guards, within `bud_range_m` of `from` (0:
 /// anywhere), ties to the lower host: where a bud or an abscond goes.
 fn nearest_unguarded(
@@ -794,6 +859,9 @@ struct Scene {
     held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>>,
     /// What the observations read of each host's plant ([`HostReads`]), gathered once.
     reads: HostReads,
+    /// Every vine's leaf ([`vine_leaf`], read off `reads`), for the budget's top-up after the
+    /// samples (BIRTH-HITCHES).
+    vines: BTreeMap<VineId, f64>,
 }
 
 /// **What the samples read of each host's plant, gathered in one pass** (TICK-TAIL): a vine's
@@ -1023,15 +1091,21 @@ impl Scene {
         // by a later stand of its id; a vine's root; a larva host's own where neither set one.
         // TICK-TAIL: gathered into a hash map rather than an ordered one; each colony's list is
         // put in host order below, so `held` is what the ordered map's walk gave.
-        let mut hosts: rustc_hash::FxHashMap<LarvaHost, Site> = rustc_hash::FxHashMap::default();
-        for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
-            hosts.insert(LarvaHost::Stand(s.id), s.site);
-        }
-        for vine in fv.cover.vines() {
-            hosts.insert(LarvaHost::Vine(vine.id), vine.root);
-        }
+        // BIRTH-HITCHES: the vines (each id once in the cover) pushed as they are, not hashed one
+        // by one; a larva host joins when neither set it, as the map's `or_insert` had it.
+        let stands = stand_host_sites(fv, threads);
+        let mut list: Vec<(LarvaHost, Site)> = Vec::with_capacity(stands.len() + fv.cover.vines().len());
+        list.extend(stands.iter().map(|(&id, &site)| (LarvaHost::Stand(id), site)));
+        list.extend(fv.cover.vines().iter().map(|vine| (LarvaHost::Vine(vine.id), vine.root)));
         for (k, h) in fauna.larvae.hosts() {
-            hosts.entry(*k).or_insert(h.site);
+            let set = match *k {
+                LarvaHost::Stand(id) => stands.contains_key(&id),
+                LarvaHost::Vine(id) => fv.cover.vine(id).is_some(),
+                LarvaHost::Field { .. } => false,
+            };
+            if !set {
+                list.push((*k, h.site));
+            }
         }
         let homes: Vec<(u64, LarvaHost, Site)> = fauna
             .animals
@@ -1040,12 +1114,11 @@ impl Scene {
             .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
             .collect();
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.owners");
-        let list: Vec<(LarvaHost, Site)> = hosts.into_iter().collect();
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count("colony.hosts", list.len() as u64);
         let held = held_on_pool(&homes, &list, t, v, ring, threads);
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.guardable");
-        let targets = guardable(fv, t, &vines);
+        let targets = guardable_on(fv, t, &vines, threads);
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.rest");
         Scene {
             ring,
@@ -1056,6 +1129,7 @@ impl Scene {
             nests: fauna.animals.iter().filter(|a| is_colony(a)).map(|a| (a.id, a.site)).collect(),
             held,
             reads,
+            vines,
         }
     }
 
@@ -1405,10 +1479,17 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
 
     // The hosts a colony could move to (read lazily for host loss) and the hosts guarded now.
     let mut targets: Option<Vec<(LarvaHost, Site, f64)>> = None;
+    // BIRTH-HITCHES: set when the scene's targets stand in for this read; the first use after
+    // that is checked against the read itself in a debug build.
+    let seeded = std::cell::Cell::new(false);
     let targets_of = |flora: &Flora, targets: &mut Option<Vec<(LarvaHost, Site, f64)>>| {
         if targets.is_none() {
             let fv = flora.view();
             *targets = Some(guardable(&fv, &t, &vine_leaf(&fv)));
+        } else if cfg!(debug_assertions) && seeded.replace(false) {
+            let fv = flora.view();
+            let now = guardable(&fv, &t, &vine_leaf(&fv));
+            assert!(targets.as_deref() == Some(now.as_slice()), "BIRTH-HITCHES: the scene's bud targets are the targets read at their first use");
         }
     };
     let mut guarded: BTreeSet<LarvaHost> =
@@ -1429,7 +1510,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         let stands = match host {
             LarvaHost::Stand(id) => {
                 let fv = flora.view();
-                let set = standing.get_or_insert_with(|| fv.stands.iter().filter(|s| is_stand_host(s)).map(|s| s.id).collect());
+                let set = standing.get_or_insert_with(|| stand_host_sites(&fv, fauna.pool_threads.max(1)).into_keys().collect());
                 debug_assert_eq!(set.contains(&id), host_stands(&fv, host));
                 set.contains(&id)
             }
@@ -1471,6 +1552,11 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     // 2. The samples, on the colony's controller period.
     cubarium_voxel::voxel_seq_next!(spots, "colony.samples");
     let mut released: BTreeSet<u64> = BTreeSet::new();
+    // BIRTH-HITCHES: what the scene read of the plants, kept for the budget. From the scene to
+    // the budget's loop the plants take only litter (the samples read them, defence and kills
+    // write litter and larvae), so the stands stand where they did and every vine's leaf and
+    // every bud target are what the scene read: the budget's reads of them, the same.
+    let mut kept: Option<(HostReads, BTreeMap<VineId, f64>)> = None;
     if sample_due(fauna, s) {
         let threads = fauna.pool_threads.max(1);
         let scene = cubarium_voxel::voxel_spot!("colony.scene", { Scene::of(fauna, &flora.view(), view, &t, &guarded, &lost, threads) });
@@ -1483,6 +1569,11 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 released.insert(fauna.animals[i].id);
             }
         }
+        if targets.is_none() {
+            targets = Some(scene.targets);
+            seeded.set(true);
+        }
+        kept = Some((scene.reads, scene.vines));
     }
 
     // 3. Defence's cost: `defend_cost` workers per deterred bite, pro rata to the litter.
@@ -1562,8 +1653,18 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     let swarm = -(-t.swarm_per_h.max(0.0) / 3600.0 * dt).exp_m1();
     let remember = hour_weight(dt);
     let mut firsts: Option<Vec<rustc_hash::FxHashMap<u64, (usize, bool)>>> = None;
+    let (kept_reads, kept_vines) = match kept {
+        Some((reads, vines)) => (Some(reads), Some(vines)),
+        None => (None, None),
+    };
     let vines = if fauna.animals.iter().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
-        vine_leaf(&flora.view())
+        match kept_vines {
+            Some(kept) => {
+                debug_assert!(kept == vine_leaf(&flora.view()), "BIRTH-HITCHES: every vine's leaf is what the scene read");
+                kept
+            }
+            None => vine_leaf(&flora.view()),
+        }
     } else {
         BTreeMap::new()
     };
@@ -1608,7 +1709,10 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             // adds, removes or moves a stand, so the index holds for the whole loop.
             let leaf = match home {
                 LarvaHost::Stand(id) => {
-                    let firsts = firsts.get_or_insert_with(|| stand_reads(&fv, fauna.pool_threads.max(1)));
+                    let firsts = match &kept_reads {
+                        Some(r) => &r.stands,
+                        None => firsts.get_or_insert_with(|| stand_reads(&fv, fauna.pool_threads.max(1))),
+                    };
                     let s = firsts.get((id % firsts.len().max(1) as u64) as usize).and_then(|m| m.get(&id)).map(|&(k, _)| &fv.stands[k]);
                     debug_assert!(match (s, fv.stand_by_id_near(id, None)) { (Some(a), Some(b)) => std::ptr::eq(a, b), (a, b) => a.is_none() && b.is_none() }, "TICK-TAIL-2: stand {id}'s first place");
                     s.map_or(0.0, |s| fv.edible_foliage(s))
@@ -2049,3 +2153,7 @@ mod tick_tail_2_reads_indep_tests;
 #[cfg(test)]
 #[path = "tick_tail_2_world_indep_tests.rs"]
 mod tick_tail_2_world_indep_tests;
+
+#[cfg(test)]
+#[path = "birth_hitches_colony_indep_tests.rs"]
+mod birth_hitches_colony_indep_tests;
