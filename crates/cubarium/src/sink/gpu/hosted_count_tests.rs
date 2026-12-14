@@ -96,6 +96,40 @@ fn differing_px(a: &[u8], b: &[u8]) -> usize {
     differing(a, b)
 }
 
+/// **Only a census count takes the fine lists' census, and it is answered whole.** A census
+/// picture makes its fine list afresh and, with the list made on the lister thread, the whole
+/// census comes a picture later: so a plain count (`free_count_next`) goes without one and
+/// draws its one frame, and a census count (`free_count_census`) is answered by a census that
+/// holds the static list. Rejects a census taken by every count (the extra counted frame
+/// that shifted every later picture) and a census count answered before its list was whole.
+#[test]
+fn only_a_census_count_takes_the_fine_census_and_it_is_answered_whole() {
+    let _queues = preview_queues();
+    if crate::sink::gpu::open_device().is_err() {
+        eprintln!("skipped: no GPU device");
+        return;
+    }
+    let host = free_host("count-census", terrain(&world_size()));
+    frame_at(&host, far(200.0));
+    let before = frames(&host);
+    host.free_count_next();
+    frame_at(&host, far(30.0));
+    let plain = until(&host, Duration::from_secs(10), "the plain count's counts", || host.free_take_counts());
+    assert!(plain.fine_census.is_none(), "a plain count took a fine census");
+    until(&host, Duration::from_secs(60), "the presenter settled", || settled(&host).then_some(()));
+    assert_eq!(frames(&host) - before, 1, "a plain count drew more than its one frame");
+    host.free_count_census();
+    frame_at(&host, near());
+    let census = until(&host, Duration::from_secs(10), "the census count's counts", || host.free_take_counts());
+    assert_eq!(census.fine_census.as_ref().map(|c| c.whole), Some(true), "the census count was answered without a whole census");
+    // The census was this count's alone: the next plain count goes without again.
+    host.free_count_next();
+    frame_at(&host, far(120.0));
+    let after = until(&host, Duration::from_secs(10), "the second plain count's counts", || host.free_take_counts());
+    assert!(after.fine_census.is_none(), "a plain count after a census count took a fine census");
+    host.set_free(false);
+}
+
 /// **The counted frame, the frame before it and the frame after it are the pictures a run that
 /// never asked draws.** One presenter, a paused world, the poses Z (a lead-in so each run's
 /// frames have the same predecessor), then A, B, C; three runs: never asking, asking just

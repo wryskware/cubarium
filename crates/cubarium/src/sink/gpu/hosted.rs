@@ -1658,6 +1658,8 @@ enum CountAsk {
     None,
     Next,
     Still,
+    /// TRI-WHY: the next frame, with the fine lists' census ([`Hosted::free_count_census`]).
+    Census,
 }
 
 /// VRAM-FIT-3: the shortest time between two of the renderer's error lines.
@@ -3158,6 +3160,10 @@ impl Shared {
             // core) counts; the request is answered only by a frame read back, never dropped.
             let counting = count_ask != CountAsk::None as u8;
             if counting {
+                // TRI-WHY: the fine census only for the count that asked for it: a census
+                // picture makes its list afresh and its whole census comes a picture later, so
+                // a plain count goes without and stays one frame, drawn as nobody's count.
+                st.sink.free_set_census(count_ask == CountAsk::Census as u8);
                 st.sink.free_set_counting(true);
             }
             let ticket = st.warm_ticket;
@@ -5202,6 +5208,15 @@ impl Hosted {
     /// the next frame that would already be drawn. Move the camera to count a new view.
     pub fn free_count_next(&self) {
         self.shared.count_ask.store(CountAsk::Next as u8, Ordering::SeqCst);
+    }
+
+    /// TRI-WHY, **tools only**: as [`Self::free_count_next`], and the counted frame takes the
+    /// fine lists' census too (`WorkCounts::fine_census`). With the static list made on the
+    /// lister thread the census is whole a picture or two later: the presenter goes on counting
+    /// each frame until it is (at most [`CENSUS_WAITS`] frames), so more than one frame is
+    /// counted and the answer is the last one's.
+    pub fn free_count_census(&self) {
+        self.shared.count_ask.store(CountAsk::Census as u8, Ordering::SeqCst);
     }
 
     /// Tools only: count the current view, even when the world and camera are still.
