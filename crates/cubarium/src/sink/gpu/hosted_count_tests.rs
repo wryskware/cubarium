@@ -37,12 +37,22 @@ fn held(host: &Hosted) -> [u32; 24] {
 }
 
 /// Nothing owed that would draw a frame without a change of camera (the presenter's own
-/// redraw conditions, `present_free`), and the world lit.
+/// redraw conditions, `present_free`), the world lit, and the look drawn the one asked.
+/// HOSTED-FLAKES: until the asked look's water pipelines are compiled (off the frame path,
+/// `MeshPipelines::select_water`) the presenter draws the look it had (the app's screen
+/// water), then redraws with the asked one when they land: a change of the pool's pixels at a
+/// moment set by the compile, not by the frames, so one run of poses could be drawn before it
+/// and another after.
 fn settled(host: &Hosted) -> bool {
+    let asked = host.free_look();
     let Ok(guard) = host.shared.sink.lock() else { return false };
     let Some(st) = guard.as_ref() else { return false };
     let s = &st.sink;
-    !s.mesh_work_pending() && !s.renderer.slicing() && !s.feed_owed() && !s.light_pending() && !s.light_fading() && !s.fine_animating()
+    let as_asked = match (st.free_drawn.as_ref().map(|k| k.2), asked) {
+        (Some(drawn), Some(asked)) => (drawn.water_screen, drawn.water_weather, drawn.sun) == (asked.water_screen, asked.water_weather, asked.sun),
+        _ => false,
+    };
+    as_asked && !s.mesh_work_pending() && !s.renderer.slicing() && !s.feed_owed() && !s.light_pending() && !s.light_fading() && !s.fine_animating()
 }
 
 fn frames(host: &Hosted) -> u64 {
@@ -55,11 +65,21 @@ fn frames(host: &Hosted) -> u64 {
 fn frame_at(host: &Hosted, cam: CoreCamera) -> Vec<u8> {
     until(host, Duration::from_secs(60), "the presenter settled", || settled(host).then_some(()));
     while host.take_frame().is_some() {}
-    {
+    let asked_of = {
         let mut c = host.shared.controls.lock().unwrap();
         c.free.as_mut().expect("the free camera on").rig = Some(FreeRig::new(cam));
+        host.shared.generation.load(Ordering::SeqCst)
+    };
+    // As `until`, saying on a timeout whether a new world's install took the pose back.
+    let mut deadline = Deadline::after(Duration::from_secs(30));
+    while host.free_shown_camera() != Some(cam) {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        assert!(!deadline.passed(), "not within 30s (the core's compile not counted): the pose's frame shown (world {asked_of} when asked, {} now; the asked camera still the pose: {}; {} free frames)",
+            host.shared.generation.load(Ordering::SeqCst), cameras(host).is_some_and(|(_, t)| t == cam), frames(host));
+        std::thread::sleep(Duration::from_millis(2));
     }
-    until(host, Duration::from_secs(30), "the pose's frame shown", || (host.free_shown_camera() == Some(cam)).then_some(()));
     until(host, Duration::from_secs(30), "the pose's frame handed over", || host.take_frame()).rgba
 }
 
@@ -250,9 +270,14 @@ fn a_count_request_is_answered_once_and_counting_stops_after_its_frame() {
     }
     let (flora, fauna) = bare();
     let prepared = Arc::new(Prepared { world: other, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
+    let old_world = host.shared.generation.load(Ordering::SeqCst);
     host.show_still(move || Some(prepared), 1, false);
     let loaded = until(&host, Duration::from_secs(90), "the counts across a load", || host.free_take_counts());
     assert!(loaded.main > 0, "the load's counted frame shaded no texel");
+    // HOSTED-FLAKES: the counts may be the old world's last frame's, with the new world still
+    // being staged; its install frames the free camera afresh (`install_with_poses`), which
+    // would drop a pose asked before it. The poses below are asked of the new world.
+    until(&host, Duration::from_secs(90), "the new world's first frame", || host.take_frame().filter(|f| f.generation > old_world));
     frame_at(&host, far(80.0));
     frame_at(&host, far(100.0));
     // RENDER-FAST: the counted frame may be the old world's last one (drawn before the load
