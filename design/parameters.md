@@ -2145,7 +2145,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
 | `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step below 2x play speed (also the headless default); the period flora.plant_slices is counted at |
-| `flora.step_every_2x` | 40 | ticks | [1, inf) |  | N | numerics | world ticks per plant step from 2x to below 3x play speed; its slices are flora.plant_slices scaled by this over flora.step_every |
+| `flora.step_every_2x` | 80 | ticks | [1, inf) |  | N | numerics | world ticks per plant step from 2x to below 3x play speed; its slices are flora.plant_slices scaled by this over flora.step_every |
 | `flora.step_every_3x` | 120 | ticks | [1, inf) |  | N | numerics | world ticks per plant step at 3x play speed and above; its slices are flora.plant_slices scaled by this over flora.step_every |
 | `flora.plant_slices` | 40 | slices | [1, inf) |  | N | numerics | the plant step spread at 1x: slices of the world stepped one per clock tick (1 = whole at every speed); other speeds scale it by their period over flora.step_every, so each tick carries the same share |
 | `flora.plant_slice_tile` | 16 | columns | [0, inf) |  | N | numerics | the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle |

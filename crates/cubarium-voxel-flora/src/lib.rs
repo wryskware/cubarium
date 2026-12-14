@@ -157,6 +157,8 @@ mod save_defaults_tests;
 #[cfg(test)]
 mod save_defaults_indep_tests;
 #[cfg(test)]
+mod clock_2x_indep_tests;
+#[cfg(test)]
 mod plant_slice_cost_indep_tests;
 #[cfg(test)]
 mod first_tick_lookup_tests;
@@ -3916,7 +3918,10 @@ pub struct FloraConfig {
     /// standing foliage about 2 % lower.
     pub step_every: u32,
     /// Plant period from 2x play speed up to 3x. Its slices follow it: `plant_slices` scaled
-    /// by this period over `step_every` (CLOCK-3X).
+    /// by this period over `step_every` (CLOCK-3X). **80** (Wrysk, 2026-12-13; it was 40, the
+    /// 1x period): a plant is refreshed every 2 real seconds at 2x, as at 1x and at 3x. On the
+    /// world in play the tick less the water fell from 17.5 to 14.3 ms. A saved world at the
+    /// retired 40 takes the current default.
     pub step_every_2x: u32,
     /// Plant period at 3x play speed and above. Its slices follow it as the 2x period's do.
     pub step_every_3x: u32,
@@ -4185,7 +4190,9 @@ fn default_groundcover_founder_cover() -> f64 {
 }
 
 const DEFAULT_STEP_EVERY: u32 = 40;
-/// 3x play speed: 120 ticks (Wrysk, 2026-12-03); 1x and 2x stay at 40.
+/// 2x play speed: 80 ticks (Wrysk, 2026-12-13; it stayed at 40 until then).
+const DEFAULT_STEP_EVERY_2X: u32 = 80;
+/// 3x play speed: 120 ticks (Wrysk, 2026-12-03).
 const DEFAULT_STEP_EVERY_3X: u32 = 120;
 
 impl FloraConfig {
@@ -4224,7 +4231,7 @@ impl FloraConfig {
             spoil_seeds: SpoilSeeds::Ride,
             seed_check_s: 30.0,
             step_every: DEFAULT_STEP_EVERY,
-            step_every_2x: DEFAULT_STEP_EVERY,
+            step_every_2x: DEFAULT_STEP_EVERY_2X,
             step_every_3x: DEFAULT_STEP_EVERY_3X,
             plant_slices: 40,
             plant_slice_tile: 16,
