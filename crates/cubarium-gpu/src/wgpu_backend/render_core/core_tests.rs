@@ -2302,6 +2302,8 @@ mod fine_dirs;
 mod fine_dirs_indep;
 // TRI-WHY: a counted frame's census of the fine entries, the wholly hidden among them.
 mod fine_census;
+// CULL-SIZE: the census's practical cull tests and the oracle on blocks with known answers.
+mod fine_cull_size;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;

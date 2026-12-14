@@ -853,12 +853,19 @@ fn fineCensusBehind(occluder: vec2<f32>, z: f32) -> bool {
     return z > limit + life.k.y;
 }
 
+// CULL-SIZE: with the sample's view depth too (bits of an f32), from which the census's cull
+// tests make the finished depth with layer A in it.
+struct FineCensusOut {
+    @location(0) entry: u32,
+    @location(1) depth: u32,
+}
+
 @fragment
-fn rcFineCensusFrag(f: FineCensusV) -> @location(0) u32 {
+fn rcFineCensusFrag(f: FineCensusV) -> FineCensusOut {
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     let depth = select(lifeDepth(f.vWorld), f.vCoverDepth, f.vCoverDepth >= 0.0);
     if (fineCensusBehind(textureLoad(fineOccluder, px, 0).rg, depth)) { discard; }
-    return f.vEntry + 1u;
+    return FineCensusOut(f.vEntry + 1u, bitcast<u32>(depth));
 }
 
 struct FinePlantCensusV {

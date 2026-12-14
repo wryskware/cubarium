@@ -372,6 +372,10 @@ pub struct FineStats {
     /// of the copy each plant is seen nearest on alone (what drawing only that copy fine would
     /// submit).
     pub plant_nearest_copy_faces: u64,
+    /// CULL-SIZE: the entries the oracle left out of this list ([`census::Oracle`]), and the
+    /// parts of it (static, dynamic) made while it was armed that were not the list counted.
+    pub oracle_skipped: u32,
+    pub oracle_refused: u32,
 }
 
 /// **RESOLVE-LEVELS: one instance's pick on the last frame** (diagnostics and tests): the
@@ -1031,6 +1035,58 @@ fn plan_draw(d: &Draw, i: u32, args: &mut Vec<Args>, steps: &mut Vec<Step>) -> b
     true
 }
 
+/// **CULL-SIZE: draws with the oracle's entries left out** ([`census::Oracle`]): each draw
+/// cut into the runs of its entries `skip` does not name; `None` passes them as they are.
+struct SkipRows<'s, I> {
+    draws: I,
+    skip: Option<&'s [bool]>,
+    /// The draw being cut, and its next entry.
+    at: Option<(Draw, u32)>,
+}
+
+impl<'s, I: Iterator<Item = Draw>> SkipRows<'s, I> {
+    fn new(draws: I, skip: Option<&'s [bool]>) -> Self {
+        SkipRows { draws, skip, at: None }
+    }
+}
+
+impl<I: Iterator<Item = Draw>> Iterator for SkipRows<'_, I> {
+    type Item = Draw;
+
+    fn next(&mut self) -> Option<Draw> {
+        let Some(skip) = self.skip else { return self.draws.next() };
+        let hidden = |i: u32| skip.get(i as usize).copied().unwrap_or(false);
+        loop {
+            let (d, mut i) = match self.at.take() {
+                Some(at) => at,
+                None => {
+                    let d = self.draws.next()?;
+                    (d, d.first)
+                }
+            };
+            let end = d.first + d.count;
+            while i < end && hidden(i) {
+                i += 1;
+            }
+            if i >= end {
+                continue;
+            }
+            let first = i;
+            while i < end && !hidden(i) {
+                i += 1;
+            }
+            if i < end {
+                self.at = Some((d, i));
+            }
+            return Some(Draw { first, count: i - first, ..d });
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.skip.is_none() { self.draws.size_hint() } else { (0, None) }
+    }
+}
+
 /// Direction runs arrive in camera order. Keep the draw itself only when a
 /// direct call will need it. The plant prefix and layer A can share a stream.
 /// Layer B is interleaved with A, so collect its records separately to avoid
@@ -1090,9 +1146,10 @@ impl CameraPlan {
     fn camera(mut self, order: &[(u64, u32)], plants: usize, models: &[ModelGpu],
         directions: Option<impl Fn(usize, [u32; 3]) -> u8 + Sync>, args: &mut Vec<Args>,
         scratch: &mut Vec<Args>, helper: Option<&rayon::ThreadPool>,
-        trees: impl FnOnce(&mut Self, &mut Vec<Args>)) -> (Self, [u32; 4]) {
-        let others = camera_draws(&order[plants..], models, 0, |_| false)
-            .map(|d| Draw { first: d.first + plants as u32, ..d });
+        trees: impl FnOnce(&mut Self, &mut Vec<Args>), skip: Option<&[bool]>) -> (Self, [u32; 4]) {
+        // CULL-SIZE: the oracle's rows left out (`skip`, by entry; none for every other list).
+        let others = SkipRows::new(camera_draws(&order[plants..], models, 0, |_| false)
+            .map(|d| Draw { first: d.first + plants as u32, ..d }), skip);
         let dirs = directions.as_ref();
         let Some(pool) = helper.filter(|_| self.steps.is_some() && !self.keep_all) else {
             trees(&mut self, args);
@@ -1881,6 +1938,12 @@ pub(super) struct FinePass {
     census_src: census::CensusSource,
     census_pipes: Option<Arc<census::CensusPipes>>,
     census_last: Option<CensusLast>,
+    /// CULL-SIZE: whether the oracle is asked ([`census::oracle_asked`], or a test), the
+    /// oracle the last census armed (set by [`Self::census`], read by [`Self::prepare`]), and
+    /// what it did since.
+    oracle_on: bool,
+    oracle: std::sync::Mutex<Option<Arc<census::Oracle>>>,
+    oracle_counts: census::OracleCounts,
 }
 
 /// TRI-WHY: a census picture's list, its centred camera and drawn size, and its device part.
@@ -2262,6 +2325,9 @@ pub(super) struct Job<'a> {
     /// TRI-WHY: keep the list's drawn entries for a counted frame ([`census`]): every draw
     /// kept as a direct one too (the steps as ever), and one [`census::CensusEntry`] an entry.
     pub(super) census: bool,
+    /// CULL-SIZE: the oracle armed by the last census, while the picture's camera and size are
+    /// its list's (`None` for every list but a probe's, and for a census job).
+    pub(super) oracle: Option<Arc<census::Oracle>>,
 }
 
 /// **FINE-BOOKS C4: the guard region a static list is made for**, round its camera: any eye
@@ -2798,6 +2864,7 @@ impl FineStats {
             instances, entries, draws, candidates, calls, passed, per_level, fading, faces, faces_whole, records, dropped,
             model_bytes: _, arena_bytes: _, bones, live, style_fading, casters, cast_faces, cast_faces_whole, upload_bytes,
             plant_candidates, plant_entries, plants_seen, plants_drawn, plants_cut, plant_faces, plant_nearest_copy_faces,
+            oracle_skipped, oracle_refused,
         } = *o;
         self.instances += instances;
         self.entries += entries;
@@ -2827,6 +2894,8 @@ impl FineStats {
         self.plants_cut += plants_cut;
         self.plant_faces += plant_faces;
         self.plant_nearest_copy_faces += plant_nearest_copy_faces;
+        self.oracle_skipped += oracle_skipped;
+        self.oracle_refused += oracle_refused;
     }
 }
 
@@ -4373,6 +4442,9 @@ impl FinePass {
             },
             census_pipes: None,
             census_last: None,
+            oracle_on: census::oracle_asked(),
+            oracle: std::sync::Mutex::new(None),
+            oracle_counts: census::OracleCounts::default(),
         };
         pass.set_split(std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "split"));
         Ok(pass)
@@ -4766,7 +4838,10 @@ impl FinePass {
         // FINE-ASIDE: a frame with the static list made aside is never the last one again (its
         // books may be on the lister; its list is the newest the lister made).
         // TRI-WHY: a census picture makes its list afresh (the same list, kept with its census).
-        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells && self.aside.is_none() && !self.census;
+        // CULL-SIZE: so does a picture with the oracle armed (its list leaves entries out).
+        let oracle = self.oracle_for(centred, size);
+        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells && self.aside.is_none() && !self.census
+            && oracle.is_none();
         let key = PrepKey {
             view: *centred,
             size,
@@ -4848,6 +4923,8 @@ impl FinePass {
                 guard: Guard::EXACT,
                 epoch: 0,
                 census: self.census,
+                // CULL-SIZE: never while counting; only for the counted camera and size.
+                oracle,
             };
             let aside = if self.aside.is_some() && self.split.is_some() {
                 let sway = life_draw.and_then(LifeDraw::sway_bound);
@@ -4866,7 +4943,7 @@ impl FinePass {
                 // have been on the lister when the picture began).
                 let sway_bound = life_draw.filter(|_| self.dirs_cull && self.books.has_plants && matches!(camera_toward, Toward::Eye(_)))
                     .and_then(LifeDraw::sway_bound);
-                let still = Job { picture: Picture::none(), raster: job.raster.clone(), sway_bound, ..job };
+                let still = Job { picture: Picture::none(), raster: job.raster.clone(), sway_bound, oracle: job.oracle.clone(), ..job };
                 let mut writes = Record::default();
                 let walked = self.books.walk(&still, &mut writes);
                 let animals = dynamic.walk(&job, &mut WriteNow { gpu, dev: &mut self.dev });
@@ -4895,6 +4972,7 @@ impl FinePass {
         // camera the drawn list was made for (the same value its own exact list's entries hold).
         let focal = meadow_projection_of(view, lod_size).0;
         let census_list = lists.census.take();
+        self.oracle_drawn(&lists.stats);
         let finish_at = Instant::now();
         let frame = self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms, focal);
         // ASIDE-STALL: the finish's lap in the aside meter.
@@ -4903,8 +4981,7 @@ impl FinePass {
         // drawn size, and lends the frame the device counts its entries' samples go to.
         match (frame, census_list.filter(|_| self.census)) {
             (Ok(mut frame), Some(list)) => {
-                let rows = list.entries.iter().map(|e| e.row + 1).max().unwrap_or(1);
-                let counts = self.census_pipes.clone().map(|p| Arc::new(census::CensusGpu::new(gpu, p, rows)));
+                let counts = self.census_pipes.clone().map(|p| Arc::new(census::CensusGpu::new(gpu, p, &list)));
                 frame.census = counts.clone();
                 self.census_last = Some(CensusLast { list: *list, view: *centred, size, gpu: counts });
                 Ok(frame)
@@ -4942,7 +5019,62 @@ impl FinePass {
             }
             None => None,
         };
-        Ok(Some(census::tally(&last.list, &last.view, last.size, shown.as_ref().map(|(w, m, p)| (w.as_slice(), *m, *p)))))
+        // CULL-SIZE: each row's cull-test bits, where the tests ran.
+        let tests = match &last.gpu {
+            Some(g) if g.tested.load(std::sync::atomic::Ordering::Acquire) != 0 => {
+                Some((super::super::life_feed::read_words(gpu, &g.bits, u64::from(g.rows) * 4)?, g.tested.load(std::sync::atomic::Ordering::Acquire)))
+            }
+            _ => None,
+        };
+        let mut c = census::tally(&last.list, &last.view, last.size, shown.as_ref().map(|(w, m, p)| (w.as_slice(), *m, *p)),
+            tests.as_ref().map(|(w, t)| (w.as_slice(), *t)));
+        c.oracle = census::OracleCounts { on: self.oracle_on, ..self.oracle_counts };
+        // CULL-SIZE: the oracle armed with this census's hidden entries.
+        if self.oracle_on && let Some((words, measured, per_pixel)) = &shown {
+            let oracle = census::Oracle::of(&last.list, last.view, last.size, words, *measured, *per_pixel);
+            c.oracle.hidden = oracle.hidden();
+            c.oracle.hidden_faces = oracle.hidden_faces();
+            eprintln!("cubarium fine oracle: armed with {} hidden entries ({} faces) of {}", oracle.hidden(), oracle.hidden_faces(), last.list.entries.len());
+            if let Ok(mut o) = self.oracle.lock() {
+                *o = Some(Arc::new(oracle));
+            }
+        }
+        Ok(Some(c))
+    }
+
+    /// **CULL-SIZE: the oracle on or off** (a test's switch; a probe's is
+    /// `CUBARIUM_FINE_ORACLE=1`); off forgets the armed one.
+    #[cfg(test)]
+    pub(super) fn set_oracle(&mut self, on: bool) {
+        self.oracle_on = on;
+        if !on && let Ok(o) = self.oracle.get_mut() {
+            *o = None;
+        }
+        self.oracle_counts = census::OracleCounts::default();
+    }
+
+    /// The armed oracle a list for `centred` at `size` takes (none while counting).
+    fn oracle_for(&mut self, centred: &CoreView, size: (u32, u32)) -> Option<Arc<census::Oracle>> {
+        if !self.oracle_on || self.census {
+            return None;
+        }
+        self.oracle.get_mut().ok()?.clone().filter(|o| o.size == size && same_view(&o.view, centred))
+    }
+
+    /// What the oracle did in a list drawn (`stats`).
+    fn oracle_drawn(&mut self, stats: &FineStats) {
+        if !self.oracle_on {
+            return;
+        }
+        let c = &mut self.oracle_counts;
+        if stats.oracle_refused > 0 && c.refused == 0 {
+            eprintln!("cubarium fine oracle: a list made while armed is not the list counted; that part draws whole");
+        }
+        c.refused += stats.oracle_refused;
+        if stats.oracle_skipped > 0 {
+            c.pictures += 1;
+            c.skipped_last = stats.oracle_skipped;
+        }
     }
 
     /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order
@@ -5905,6 +6037,21 @@ impl FineBooks {
             stats.upload_bytes += self.cover_data.refresh(sink, &grid, &look);
         }
         let plants = order.partition_point(|&(key, _)| Cands::is_plant(key)).min(PLANT_ENTRIES as usize);
+        // CULL-SIZE: the oracle's rows to leave out of the camera's draws, when this part is
+        // the list counted ([`census::Oracle::skips`]); none for every other list.
+        let oracle_skip = job.oracle.as_ref().and_then(|o| {
+            let skip = o.skips(row_base, row_room, order.len(), |i| {
+                let (key, c) = order[i];
+                let (model, level, b) = Cands::unpack(key);
+                let m = look.models.get(model)?;
+                let layer = if Cands::is_plant(key) { 2 } else { u8::from(b) };
+                Some((model as u32, level, layer, census::placed(&keyed, c, &look, m).0))
+            });
+            stats.oracle_refused += u32::from(skip.is_none());
+            skip
+        });
+        stats.oracle_skipped = oracle_skip.as_ref().map_or(0, |s| s.iter().filter(|&&h| h).count() as u32);
+        let skip = oracle_skip.as_deref();
         self.cover_data.begin(&look, entries, plants);
         let patches_at = Instant::now();
         for &(_, c) in &order[plants..] {
@@ -5950,14 +6097,16 @@ impl FineBooks {
             let dirs = dirs_cull.then(|| |i: usize, dims| {
                 entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
             });
-            let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES, |i| {
+            // CULL-SIZE: the oracle's rows left out after the plants are marked drawn (their
+            // coarse cells stay left out, as in the counted picture).
+            let groups = SkipRows::new(camera_draws(&order[..plants], &self.models, PLANT_ENTRIES, |i| {
                 plant_refs[i].plant_quads(plant_rows)
-            }).inspect(selected);
+            }).inspect(selected), skip);
             plan.record(groups, dirs.as_ref(), args, visible);
         };
         // TRI-WHY: a census keeps every draw as a direct one too (its own camera draws them).
         let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe || job.census)
-            .camera(&order, plants, &self.models, dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
+            .camera(&order, plants, &self.models, dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees, skip);
         entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
@@ -7326,7 +7475,7 @@ mod tests {
                     let trees = camera_draws(&order[..5], &models, PLANT_ENTRIES, |_| true)
                         .inspect(|d| selected.push((d.first, d.count)));
                     plan.record(trees, Some(&dirs), args, |d| visible.push((d.first, d.count, d.faces)));
-                });
+                }, None);
             assert_eq!(selected, [(1, 3), (4, 1)]);
             assert_eq!(visible, [(1, 2, 1), (4, 1, 6)]);
             assert_eq!(plan.layers, [true; 3]);

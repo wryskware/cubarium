@@ -227,7 +227,7 @@ fn receivers(view: &CoreView, w: World) -> Frame {
 fn job<'a>(view: CoreView, guard: Guard, w: World, raster: Option<Frame>, sw: Switches, picture: Picture<'a>) -> Job<'a> {
     Job {
         view, size: SIZE, lod_size: SIZE, world: w, now: 1.0, sun: SUN, raster, marks: true, life_tips: false, sway_bound: None,
-        switches: sw, began: Instant::now(), picture, guard, epoch: EPOCH, census: false,
+        switches: sw, began: Instant::now(), picture, guard, epoch: EPOCH, census: false, oracle: None,
     }
 }
 

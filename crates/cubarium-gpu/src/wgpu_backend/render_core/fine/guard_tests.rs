@@ -169,6 +169,7 @@ fn job(view: CoreView, guard: Guard, m: Map) -> Job<'static> {
         guard,
         epoch: 7,
         census: false,
+        oracle: None,
     }
 }
 

@@ -195,6 +195,8 @@ struct OwnedJob {
     epoch: u64,
     /// TRI-WHY: the list keeps a census ([`Job::census`]).
     census: bool,
+    /// CULL-SIZE: the oracle the list leaves hidden entries out by ([`Job::oracle`]).
+    oracle: Option<std::sync::Arc<super::census::Oracle>>,
 }
 
 impl OwnedJob {
@@ -203,6 +205,7 @@ impl OwnedJob {
             view: *centred, size: job.size, lod_size: job.lod_size, world: job.world, now: job.now, sun: job.sun,
             raster: job.raster.clone(), marks: job.marks, life_tips: job.life_tips, sway, eye, switches: job.switches, guard, epoch,
             census: job.census,
+            oracle: job.oracle.clone(),
         }
     }
 
@@ -224,6 +227,7 @@ impl OwnedJob {
             guard: self.guard,
             epoch: self.epoch,
             census: self.census,
+            oracle: self.oracle.clone(),
         }
     }
 }

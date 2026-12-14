@@ -36,6 +36,11 @@ struct Args {
     save: PathBuf,
     #[arg(long, default_value = "config/desktop/terrarium.toml")]
     config: PathBuf,
+    /// CULL-SIZE: a counted frame before the warm-up (printed `COUNTS_FIRST`), as the oracle
+    /// (`CUBARIUM_FINE_ORACLE=1`, which implies it) needs one to leave the hidden fine entries
+    /// out from; pass it to the arm without the oracle so both arms count first.
+    #[arg(long)]
+    count_first: bool,
     /// What the config's relative asset paths are relative to (the app's repository).
     #[arg(long, default_value = ".")]
     root: PathBuf,
@@ -407,6 +412,11 @@ fn perf_presenter(seconds: f64) -> Option<std::process::Child> {
         .ok()
 }
 
+/// CULL-SIZE: one practical cull test's count in the census's JSON.
+fn cull_test(t: &census::CullTest) -> serde_json::Value {
+    serde_json::json!({"skipped": t.skipped, "skipped_faces": t.skipped_faces, "misses": t.misses, "miss_faces": t.miss_faces})
+}
+
 /// VEG-3070: one counted frame's plant, model and animal work (`Hosted::free_count_next`),
 /// taken after the timed seconds with the camera still turning.
 fn counted(host: &Hosted, dps: f32) -> Result<serde_json::Value> {
@@ -467,12 +477,23 @@ fn counted(host: &Hosted, dps: f32) -> Result<serde_json::Value> {
                 "coarsest_by_voxel_px": k.coarsest_by_voxel_px.to_vec(),
                 "entries_by_extent_px": k.entries_by_extent_px.to_vec(), "faces_by_extent_px": k.faces_by_extent_px.to_vec(),
                 "measured": k.measured, "hidden": k.hidden, "hidden_faces": k.hidden_faces, "by_shown_px": k.by_shown_px.to_vec(),
+                // CULL-SIZE: the hidden by why, and what each practical test skips and misses.
+                "hidden_outside": k.hidden_outside, "hidden_outside_faces": k.hidden_outside_faces,
+                "hidden_boxed": k.hidden_boxed, "hidden_boxed_faces": k.hidden_boxed_faces,
+                "tile_terrain": cull_test(&k.tile_terrain), "tile_all": cull_test(&k.tile_all),
+                "box_drawn": cull_test(&k.box_drawn), "terrain_cull": cull_test(&k.terrain_cull),
             }))
         }).collect();
+        let o = &f.oracle;
         json!({
             "whole": f.whole, "measured_a": f.measured_a, "measured_plants": f.measured_plants, "layer_b": f.layer_b,
             "size": [f.size.0, f.size.1], "voxel_px_edges": census::VOXEL_PX.to_vec(), "extent_px_edges": census::EXTENT_PX.to_vec(),
             "shown_px_edges": census::SHOWN_PX.to_vec(), "kinds": kinds,
+            "tested_tiles": f.tested & census::TESTED_TILES != 0, "tested_terrain_cull": f.tested & census::TESTED_TERRAIN_CULL != 0,
+            "oracle": json!({
+                "on": o.on, "hidden": o.hidden, "hidden_faces": o.hidden_faces, "pictures": o.pictures,
+                "skipped_last": o.skipped_last, "refused": o.refused,
+            }),
         })
     });
     let fine = fine.map(|mut f| {
@@ -608,6 +629,11 @@ fn main() -> Result<()> {
         std::thread::sleep(Duration::from_millis(8));
     }
     eprintln!("hosted_pace: the sun as asked from {:.1} s", started.elapsed().as_secs_f64());
+    // CULL-SIZE: the oracle leaves out what a census found hidden, so a count comes first.
+    if args.count_first || std::env::var("CUBARIUM_FINE_ORACLE").is_ok_and(|v| v == "1") {
+        let counts = counted(&host, args.orbit_dps)?;
+        println!("COUNTS_FIRST {counts}");
+    }
     let mut last = Instant::now();
     let tick_of =|s: &Session| s.status().tick as f64;
     let run_until = Instant::now() + Duration::from_secs_f64(args.warm + args.seconds);

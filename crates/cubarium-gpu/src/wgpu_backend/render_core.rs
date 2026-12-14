@@ -2948,6 +2948,15 @@ impl RenderCore {
         }
     }
 
+    /// CULL-SIZE: the fine oracle on or off for the pass now made (a test's switch; a probe's
+    /// is `CUBARIUM_FINE_ORACLE=1`, read once).
+    #[cfg(test)]
+    pub(crate) fn set_fine_oracle(&mut self, on: bool) {
+        if let Some(f) = self.fine.as_mut() {
+            f.set_oracle(on);
+        }
+    }
+
     /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
     /// waits on the GPU. Counters of a pass the frame did not draw keep their last values.
     pub fn work_counts(&self, gpu: &Gpu) -> Result<WorkCounts> {

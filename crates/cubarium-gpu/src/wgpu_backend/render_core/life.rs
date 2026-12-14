@@ -2431,8 +2431,9 @@ impl Life {
         let mut culled = None;
         let mut far_frame = None;
         let why = super::plant_why::PlantWhy::get();
-        let cover = core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None
-            && !self.counts.on() && self.layer_b_study.is_none();
+        // CULL-SIZE: as a picture that is not counted takes it (a census runs the cull for its count).
+        let cover_uncounted = core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
+        let cover = cover_uncounted && !self.counts.on();
         let [plant_records, records] = fine_now.and_then(|f| f.cull_prefix(cover)).unwrap_or_default();
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
@@ -2527,6 +2528,21 @@ impl Life {
                 && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off;
             #[cfg(test)]
             let filter = filter && self.cull_fine_plants;
+            // CULL-SIZE: a census picture runs today's terrain cull as a picture that is not
+            // counted runs it (the cover's records too), for the census's count alone: what it
+            // keeps is never drawn with, and the counted picture draws every record.
+            let census_records = fine.as_ref().filter(|f| f.has_census()).and_then(|f| f.cull_prefix(cover_uncounted)).map_or(0, |r| r[1]);
+            if census_records != 0
+                && culled.is_some()
+                && why.keeps_visibility_culls()
+                && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off
+                && let Some(f) = fine.as_ref()
+                && let Some(inputs) = f.cull_sources()
+                && let Some(cull) = &mut self.life_cull
+                && let Some(kept) = cull.record_fine(gpu, encoder, ld, (census_records, inputs))
+            {
+                f.census_cull(gpu, encoder, inputs[0], kept, census_records);
+            }
             let visible = if filter && records != 0 && let Some(inputs) = fine.as_ref().and_then(|f| f.cull_sources())
                 && let Some(cull) = &mut self.life_cull
             {
@@ -3001,6 +3017,24 @@ impl Life {
                     world, cam: &self.cam_group, images: if occluded { &t.fig_images } else { &t.fig_images_core },
                 };
                 f.census_layer_a(gpu, encoder, &t.a.depth.view, t.a_origin, size, packed.figs.len() as u32, &binds);
+            }
+            // CULL-SIZE: the census picture's practical cull tests, against its finished depth
+            // (nothing unless the fine frame carries a census).
+            if let Some(f) = fine.as_ref().filter(|f| f.has_census() && why.draws_fine()) {
+                let ld = feed.as_ref().map(|(_, ld)| ld);
+                let parallel = view.view_proj[..3].iter().all(|col| col[3] == 0.0);
+                let (wf, df) = (w as f32, d as f32);
+                let tests = super::fine::census::CensusTests {
+                    view_proj: view.view_proj,
+                    slots: ld.map_or((0, 0), |ld| (ld.out.slots, ld.out.slot_cap)),
+                    tips: ld.map(|ld| &ld.slots),
+                    bend: view.bend.row(),
+                    ring: [wf, if self.wrap_z { df } else { 0.0 }, plant_records as f32, core.cover_wind.unwrap_or_default()],
+                    depth: [size.0 as f32, size.1 as f32, if parallel { view.rays.reach } else { 0.0 }, BIAS],
+                    terrain: core.depth,
+                    plants: if occluded { &t.occluder.view } else { core.depth },
+                };
+                f.census_tests(gpu, encoder, &tests);
             }
             let coverage = core.figure_coverage.map(|v| attachment(v, Some(wgpu::Color::TRANSPARENT)));
             let targets = [Some(attachment(core.colour, None)), coverage];

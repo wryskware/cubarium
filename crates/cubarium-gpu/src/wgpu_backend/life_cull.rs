@@ -77,6 +77,17 @@ struct CullParams {
     depth: [f32; 4],
 }
 
+/// **CULL-SIZE: the cull's uniform for the counted frame's census tests**
+/// (`fine_census_tests.wgsl`): the fields the fine box tests read, as [`LifeCull::record`],
+/// [`LifeCull::set_bend`], [`LifeCull::set_ring`], [`LifeCull::set_fine_prefix`] and
+/// [`LifeCull::set_depth`] write them (the view, the plants' slots, the bend, the ring with the
+/// plant commands and the cover's wind, the picture size, parallel reach and bias); the cell
+/// cull's own left zero.
+pub(crate) fn census_params(view_proj: [[f32; 4]; 4], slots: (u32, u32), bend: [f32; 4], ring: [f32; 4], depth: [f32; 4]) -> Vec<u8> {
+    let p = CullParams { view_proj, slots: slots.0, slot_cap: slots.1, bend, ring, depth, ..Zeroable::zeroed() };
+    bytemuck::bytes_of(&p).to_vec()
+}
+
 /// **NEAREST-COPY: a plant the fine pass draws, whose coarse cells the plant pass leaves out**
 /// (`slot`), and on which copy. A grown plant is drawn fine on its nearest copy round the ring
 /// alone: `at` is the x and z of that copy's anchor, and a cell of the plant is left out only
