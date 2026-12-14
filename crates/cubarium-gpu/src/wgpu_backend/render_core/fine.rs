@@ -2932,6 +2932,15 @@ impl FineBooks {
         self.bump(None);
     }
 
+    /// BOOKS-FIX: the instances taken out (to move them to other books), leaving none, with the
+    /// meadow grid's start and tiles reset to match the empty list (a start kept from the old
+    /// list would slice past the end of the next).
+    fn take_instances(&mut self) -> Vec<FineInstance> {
+        self.meadow_grid.first = 0;
+        self.grid_dirty.all = true;
+        std::mem::take(&mut self.scene.instances)
+    }
+
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
         self.keys_changed |= !instances.iter().map(|i| i.key).eq(self.scene.instances.iter().map(|i| i.key));
@@ -4310,7 +4319,7 @@ impl FinePass {
         let (look, level) = (self.books.scene.look, self.books.scene.level);
         match (on, self.split.take()) {
             (true, None) => {
-                let all = std::mem::take(&mut self.books.scene.instances);
+                let all = self.books.take_instances();
                 let poses = std::mem::take(&mut self.books.poses);
                 self.books.set_part(Part::Static);
                 self.split = Some(Box::new(FineBooks::dynamic(&self.books)));
@@ -4319,7 +4328,7 @@ impl FinePass {
             }
             (false, Some(dynamic)) => {
                 let FineBooks { scene: FineScene { instances: mut all, .. }, poses, .. } = *dynamic;
-                all.append(&mut std::mem::take(&mut self.books.scene.instances));
+                all.append(&mut self.books.take_instances());
                 self.books.set_part(Part::Whole);
                 self.books.set_instances(all, look, level);
                 self.books.set_poses(poses);
