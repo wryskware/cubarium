@@ -4413,7 +4413,7 @@ impl RenderCore {
             };
             self.particles.record(gpu, encoder, world, renderer.particle_book(), renderer.pod_book(), view, size, dims, out);
             stamp(encoder, 18);
-            self.sky.record_bloom(gpu, encoder, &sky, &params);
+            self.sky.record_bloom(gpu, encoder, &sky, &params, resolved.is_some_and(|r| r.glow().is_some()));
             stamp(encoder, 9);
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {

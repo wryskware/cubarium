@@ -55,13 +55,14 @@ fn tally(lane: u32, n: u32) {
 }
 
 // GLOW-EDGE: surface sample `s`'s glow, linear, times its glow strength (`rcore_sky.wgsl`'s
-// read of the surface word: `rcore.wgsl`'s `rcLinear` and `rcHazeOf`), alpha 1.
+// read of the surface word: `rcore.wgsl`'s `rcLinear` and `rcHazeOf`), alpha 1 where it emits
+// (resolved: the share of the pixel that is an emitter, which the bloom keeps crisp).
 fn glowOf(s: vec4<u32>) -> vec4f {
     let c = unpack4x8unorm(s.w).rgb;
     let lin = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
     let wet = (s.w >> 31u) != 0u;
     let b = (s.w >> 24u) ^ select(0u, 255u, wet);
-    return vec4f(lin * (1.0 + f32(b & 127u) / 16.0), 1.0);
+    return vec4f(lin * (1.0 + f32(b & 127u) / 16.0), select(0.0, 1.0, any(c > vec3f(0.0))));
 }
 
 // The frame's sample at scene texel `q`: its colour, or under GLOW_PASS its glow.

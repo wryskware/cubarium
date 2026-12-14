@@ -586,7 +586,15 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
     // A resolved glow is a blend of capped samples: its cap is the strongest glow strength.
     let haze = select(rcHazeOf(surface.w), 1.0 + 127.0 / RC_HAZE_STEPS, resolvedGlow);
     var emit = rcLinear(unpack4x8unorm(surface.w).rgb) * haze;
-    if (resolvedGlow) { emit = textureLoad(atGlow, p, 0).rgb; }
+    // GLOW-EDGE: under a resolve, the emitters' share of the pixel (the resolved glow's alpha)
+    // keeps the bloom's crisp emitters anti-aliased too (`rcore_bloom.wgsl`'s add); without one
+    // the add keeps its own test of the drawn emission.
+    var skEmitShare = 0.0;
+    if (resolvedGlow) {
+        let g = textureLoad(atGlow, p, 0);
+        emit = g.rgb;
+        skEmitShare = clamp(g.a, 0.0, 1.0);
+    }
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
     // The whole sky for the core's placeholder, by the pixel's sky share.
@@ -595,6 +603,7 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
         let full = skSky(q);
         rgb += share * (full.rgb - rcSkyDir(d));
         emit += vec3(share * full.a);
+        if (share * full.a > 0.0) { skEmitShare = 1.0; }
     }
     // All world passes have completed, including hardware sun and water composition.
     // Use this pixel's actual sky sample, including the horizon gradient and weather's
@@ -611,6 +620,7 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
         let horizon = skSky(q);
         rgb = mix(rgb, horizon.rgb, fullHaze);
         emit = mix(emit, vec3(horizon.a), fullHaze);
+        skEmitShare = mix(skEmitShare, select(0.0, 1.0, horizon.a > 0.0), fullHaze);
     }
     // CLOUDS: the far deck behind (over the sky, and over land as it fades into the sky), then
     // the cloud cells' faces in front of what the ray met (their own pass kept only what is in
@@ -624,6 +634,7 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
         emit *= 1.0 - k;
         rgb = rgb * (1.0 - cloud.a) + cloud.rgb;
         emit *= 1.0 - cloud.a;
+        skEmitShare *= (1.0 - k) * (1.0 - cloud.a);
     }
     if (sk.k.w > 0.5) {
         let depth = bitcast<f32>(surface.z);
@@ -631,7 +642,8 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
         rgb = rgb * (1.0 - w.a) + w.rgb;
     }
     textureStore(outLit, p, vec4(rgb, 1.0));
-    textureStore(outBloom, p, vec4(min(emit, vec3(haze)), 1.0));
+    // Alpha: what share of the halo the add gives the pixel under a resolve (1 without one).
+    textureStore(outBloom, p, vec4(min(emit, vec3(haze)), 1.0 - skEmitShare));
 }
 
 @compute @workgroup_size(8, 8)

@@ -520,7 +520,10 @@ impl CoreSky {
     }
 
     /// Record the bloom over the sky pass's picture (and the particles drawn over it).
-    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, look: &SkyLook, params: &VoxelParams) {
+    /// GLOW-EDGE: `resolved`, the sky pass sent it a temporal resolve's glow, whose alpha says how
+    /// much of the halo each pixel takes (`rcore_bloom.wgsl`'s add).
+    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, look: &SkyLook, params: &VoxelParams,
+        resolved: bool) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
         // BLOOM-SCREEN (Wrysk 12-11, card 20261211-55kvj): an ordinary game's bloom, a halo of
@@ -553,7 +556,7 @@ impl CoreSky {
             let ints = [*mode, src.0 as i32, src.1 as i32, taps, dst.0 as i32, dst.1 as i32, 0, 0];
             let o = k * SLOT as usize;
             bytes[o..o + 32].copy_from_slice(bytemuck::cast_slice(&ints));
-            let k4 = [strength, sigma_last, 0.0, 0.0];
+            let k4 = [strength, sigma_last, f32::from(u8::from(resolved)), 0.0];
             bytes[o + 32..o + 48].copy_from_slice(bytemuck::cast_slice(&k4));
         }
         gpu.queue.write_buffer(&self.bloom_buffer, 0, &bytes[..plan.len() * SLOT as usize]);
