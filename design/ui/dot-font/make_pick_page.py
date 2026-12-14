@@ -31,6 +31,8 @@ if os.path.exists(picks_path):
         if m and m.group(3) in "ABCD": start["picks"][int(m.group(1), 16)] = m.group(3)
         if m and m.group(4): start["notes"][int(m.group(1), 16)] = m.group(4)
 seeds = {}
+# a drawing of Wrysk's that was changed afterwards at their word: a browser that still stores the old one takes the new
+SUPERSEDED = {0x65: ["......."] * 5 + ["..###..", ".#...#.", "..##...", ".#.....", "..####."] + ["......."] * 3}   # e: a dot added to its back
 if os.path.exists(final_path):
     seeds = {c: rows for c, rows in read_table(final_path).items() if c in cps and start["picks"].get(c) and rows not in [tables[k].get(c) for k in "ABC"]}
 
@@ -142,7 +144,7 @@ PAGE = r"""<!DOCTYPE html>
 <script>
 const GLYPHS = __DATA__;
 const KEY = "cubarium-dot-font-picks-v1";
-const START = __START__, SEEDS = __SEEDS__;
+const START = __START__, SEEDS = __SEEDS__, OLD = __OLD__;
 const PASS = {A: "1st pass", B: "2nd pass", C: "3rd pass", D: "drawn by you"};
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const LIT = css("--lit"), UNLIT = css("--unlit");
@@ -152,6 +154,7 @@ try { stored = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) {}
 Object.assign(state, stored || START);
 state.drawn = state.drawn || {};
 // a change already made by hand for one of the notes: show it as a drawing, picked, with its note cleared
+for (const cp in OLD) if (SEEDS[cp] && state.drawn[cp] && state.drawn[cp].join("") === OLD[cp].join("")) delete state.drawn[cp];
 for (const cp in SEEDS) if (!state.drawn[cp]) { state.drawn[cp] = SEEDS[cp]; state.picks[cp] = "D"; delete state.notes[cp]; }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
 const byCh = Object.fromEntries(GLYPHS.map(g => [g.ch, g]));
@@ -382,6 +385,6 @@ filter(); drawPreview(); exportText();
 
 out = os.path.join(HERE, "pick.html")
 page = PAGE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
-page = page.replace("__START__", json.dumps(start, ensure_ascii=False).replace("</", "<\\/")).replace("__SEEDS__", json.dumps(seeds))
+page = page.replace("__START__", json.dumps(start, ensure_ascii=False).replace("</", "<\\/")).replace("__SEEDS__", json.dumps(seeds)).replace("__OLD__", json.dumps(SUPERSEDED))
 open(out, "w", encoding="utf-8").write(page)
 print("wrote", out, len(data), "glyphs; C is", os.path.relpath(c_path, HERE))
