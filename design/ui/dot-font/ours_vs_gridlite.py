@@ -1,7 +1,8 @@
 """Our dot font beside Gridlite PE, every glyph: writes a sheet with, per glyph, Gridlite's drawing, ours,
 and the two laid over each other (white: both, orange: only Gridlite, blue: only ours).
 
-Run from the repository root: python3 design/ui/dot-font/ours_vs_gridlite.py [OUT.png]
+Run from the repository root: python3 design/ui/dot-font/ours_vs_gridlite.py [--pairs] [OUT.png]
+--pairs: the plain sheet instead: each glyph large, Gridlite's on the left and ours on the right, nothing else.
 Ours is hand/glyphs.txt; a glyph Wrysk drew themselves (a D pick in hand/picks.txt) is marked.
 Needs fontTools, Pillow and the Gridlite font file (not in git). OUT defaults to ours-vs-gridlite.png
 beside this file.
@@ -14,6 +15,8 @@ exec(open(os.path.join(HERE, "overlay_sheet.py")).read().split("CHARS = [chr(i)"
 sys.path.insert(0, os.path.join(HERE, "hand")); import sheet
 from PIL import Image, ImageDraw, ImageFont
 
+PAIRS = "--pairs" in sys.argv
+if PAIRS: sys.argv.remove("--pairs")
 table = sheet.load()[0]
 chars = [chr(c) for c in sorted(table) if c != 0x20]
 ours = {chr(c): {(j - 1, 9 - i) for i, r in enumerate(rows) for j, v in enumerate(r) if v == "#"} for c, rows in table.items()}
@@ -24,10 +27,11 @@ drawn = {chr(int(cp, 16)) for cp in re.findall(r"^U\+([0-9A-F]{4})  .  D", open(
 allc = set().union(*[s for s in list(ours.values()) + [s for s in grid.values() if s]])
 C0, C1 = min(-1, min(c for c, _ in allc)), max(5, max(c for c, _ in allc))
 R0, R1 = min(-2, min(r for _, r in allc)), max(7, max(r for _, r in allc))
-P = 9
+P = 14 if PAIRS else 9
 DW, DH = (C1 - C0 + 1) * P, (R1 - R0 + 1) * P
-GAP, PAD, LAB = 10, 12, 24
-TW, TH = DW * 3 + GAP * 2 + PAD * 2, DH + LAB + PAD + 20
+GAP, PAD, LAB = (16 if PAIRS else 10), 12, 24
+TW, TH = DW * (2 if PAIRS else 3) + GAP * (1 if PAIRS else 2) + PAD * 2, DH + LAB + PAD + (8 if PAIRS else 20)
+GTINT, OTINT = (255, 196, 140), (150, 205, 255)
 PER = 8
 BG, TILE, GRIDC = (14, 12, 22), (24, 21, 36), (52, 48, 70)
 BOTH, GONLY, OONLY = (226, 224, 234), (255, 140, 40), (60, 170, 255)
@@ -63,6 +67,10 @@ def tile(dr, ox, oy, ch):
     w = dr.textlength(note, font=F); dr.text((ox + TW - 6 - PAD - w, oy + 6), note, font=F, fill=col)
     y = oy + LAB + 4
     x = ox + PAD
+    if PAIRS:
+        if g is not None: draw_cells(dr, x, y, g, lambda c, r: GTINT if (c, r) in g else None)
+        draw_cells(dr, x + DW + GAP, y, o, lambda c, r: OTINT if (c, r) in o else None)
+        return
     if g is not None: draw_cells(dr, x, y, g, lambda c, r: BOTH if (c, r) in g else None)
     draw_cells(dr, x + DW + GAP, y, o, lambda c, r: BOTH if (c, r) in o else None)
     if g is not None:
@@ -80,6 +88,7 @@ GROUPS = [("Capitals", [c for c in chars if "A" <= c <= "Z"]), ("Lower case", [c
           ("Outside ASCII", [c for c in chars if ord(c) > 127])]
 SAMPLES = ["Cubarium  Lanternjaw", "LOAD NEW WORLD 0123456789", "The quick brown fox jumps", "over the lazy dog. 12:45 #7"]
 SP = 6
+if PAIRS: SAMPLES = []
 sample_h = len(SAMPLES) * ((R1 - R0 + 1) * SP * 2 + 34)
 W = PER * TW + 24 + 6
 H = 96 + sample_h + sum(46 + -(-len(cs) // PER) * TH for _, cs in GROUPS) + 20
@@ -89,7 +98,7 @@ same = [c for c in both if grid[c] == ours[c]]
 dr.text((24, 16), "Our dot font beside Gridlite PE", font=FH, fill=INK)
 dr.text((24, 50), "%d glyphs in ours, %d also in Gridlite: %d of those are the same dot for dot. Pink outline: drawn by you (%d)." % (len(chars), len(both), len(same), len(drawn)), font=F, fill=DIM)
 x = 24
-for col, lab in ((BOTH, "in both"), (GONLY, "only Gridlite"), (OONLY, "only ours")):
+for col, lab in (((GTINT, "left: Gridlite"), (OTINT, "right: ours")) if PAIRS else ((BOTH, "in both"), (GONLY, "only Gridlite"), (OONLY, "only ours"))):
     dr.rectangle([x, 74, x + 10, 84], fill=col); dr.text((x + 16, 71), lab, font=F, fill=INK); x += 34 + int(dr.textlength(lab, font=F))
 y = 100
 for s in SAMPLES:
