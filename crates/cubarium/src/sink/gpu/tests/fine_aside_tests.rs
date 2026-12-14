@@ -451,8 +451,13 @@ fn a_late_list_after_a_small_move_is_drawn_and_no_fault() {
     assert_eq!(s.faults, (0, 0), "a late list is no fault: {s:?}");
     assert_eq!(s.lists, FineLists::Aside);
     drop(release);
-    let _ = settle(&d, "the meadow after the late list");
+    // The camera stays: the late picture owes one, so the presenter draws on unforced until
+    // the exact list for this camera is drawn.
+    let (_, pictures) = settle(&d, "the meadow after the late list");
     let s = seen(&d);
+    assert!(pictures > 0, "the late list was left on screen: no picture followed it: {s:?}");
+    let m = s.meter.expect("an aside meter");
+    assert!(!m.stale && m.guard == [0.0, 0.0], "at rest the exact list is drawn: {m:?}");
     assert_eq!((s.lists, s.faults), (FineLists::Aside, (0, 0)), "the lister kept, no fault: {s:?}");
     assert!(gpu(&d).take_errors().is_empty());
 }

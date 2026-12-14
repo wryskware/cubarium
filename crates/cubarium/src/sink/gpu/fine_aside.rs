@@ -632,6 +632,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
+    /// ASIDE-STALL: **a picture is owed** while the drawn static list is not the exact one
+    /// for a still camera: it was drawn late, or made with a guard (the exact list asked at
+    /// rest is still to come). The presenter draws on until it is, so a camera that stops
+    /// never keeps a late list on screen.
+    pub fn fine_aside_owed(&self) -> bool {
+        self.fine_aside_meter().is_some_and(|m| m.stale || m.guard != [0.0, 0.0])
+    }
+
     /// FINE-ASIDE: the last picture's static list meter (`None`: on the picture thread).
     pub fn fine_aside_meter(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::fine::aside::AsideMeter> {
         self.core.as_ref().and_then(|(core, _)| core.fine_aside_meter())

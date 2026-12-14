@@ -3082,7 +3082,9 @@ impl Shared {
             // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
             || st.sink.cover_owed()
             // QUAD-MERGE-2: a fine plant's model building or not yet put, or a hand-over under way.
-            || st.sink.fine_plants_arriving();
+            || st.sink.fine_plants_arriving()
+            // ASIDE-STALL: the fine static list drawn late or guarded (the exact one to come).
+            || st.sink.fine_aside_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
