@@ -483,6 +483,8 @@ fn main() -> Result<()> {
     host.set_core_only(true);
     // VINE-ASIDE: as the app (`CUBARIUM_VINE_LISTS=sync|aside` for the arms).
     host.free_set_vine_lists(true);
+    // FINE-ASIDE: as the app (`CUBARIUM_FINE_LISTS=sync|aside` for the arms).
+    host.free_set_fine_lists(true);
     host.free_set_size(size);
     if args.fine != "config" {
         host.set_fine_enabled(args.fine == "on");

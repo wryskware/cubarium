@@ -698,6 +698,9 @@ impl Presenter {
                 self.drop_all(&mut out);
                 *self = Self { threads: self.threads, guard: self.guard, ..Default::default() };
             }
+            // CORE-DROP: no vines drawn fine (none in the world, or the fine vine off): a
+            // forgotten device owes no request, so the presenter may go quiet.
+            self.forgotten = false;
             return out;
         };
         let scanned = self.scan(source, view, size, look, now, limits);
@@ -2275,6 +2278,25 @@ mod tests {
         }
         report.send((key, faces(), Vec::new(), 1)).unwrap();
         assert!(!frame(&mut p).is_empty(), "the bake asked again is drawn");
+    }
+
+    /// CORE-DROP: a forgotten device with no vines drawn fine (no source, or no caps: the fine
+    /// vine off) owes nothing once a frame has run: the presenter may go quiet. Rejects a
+    /// `forgotten` cleared only by a scan, which keeps a world without fine vines drawing on
+    /// for ever after a core's drop.
+    #[test]
+    fn a_forgotten_presenter_with_no_vines_drawn_owes_nothing_after_a_frame() {
+        let size = (320, 180);
+        let view = CoreCamera::perspective([4., 4., 4.], 0., 5., 45., 12.).view(size);
+        let source = Arc::new(empty_source(Config { width: 32, height: 16, depth: 32, topology: Topology::Torus, ..Default::default() }));
+        for (src, limits) in [(None, Some((1000, 1000))), (Some(&source), None), (None, None)] {
+            let mut p = Presenter::default();
+            p.forget_device();
+            assert!(p.pending(), "fixture: a forgotten presenter owes the next frame");
+            let picked = p.frame(src, &view, size, LodLook::default(), 0., limits, |_, _| (true, 0));
+            assert!(picked.changes.is_empty() && picked.released.is_empty());
+            assert!(!p.pending(), "no vines drawn fine (source {}, caps {limits:?}): nothing owed", src.is_some());
+        }
     }
 
     /// PRESENTER-LEAN: a settled choice asked again with the same inputs keeps its copies and

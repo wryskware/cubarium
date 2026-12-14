@@ -2276,6 +2276,9 @@ mod fine_books;
 mod fine_books_indep;
 // FINE-MOVE: the cover walk, its kept rows and its helpers.
 mod fine_move;
+// COVER-GUARD: a guarded static list's cover bricks drawn across its guard draw the exact
+// lists' pictures.
+mod fine_cover_guard;
 // FINE-TESTS: an independent pass over the fine pass's kept frames.
 mod fine_prep_indep;
 // MOVE-TESTS: an independent pass over the kept cover rows, the helpers, the cap and the upload.

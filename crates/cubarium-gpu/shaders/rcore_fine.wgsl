@@ -38,6 +38,8 @@ struct FinePush {
                    // the level's first skin record (-1: not skinned), 1: indexed quads
                    // (four vertices a face) or 0: six
     origin: vec4<i32>, // LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for
+                       // (xy); COVER-GUARD: z, this picture's layered focal length (f32 bits;
+                       // 0 where a draw gives none)
 }
 var<immediate> pc: FinePush;
 
@@ -486,7 +488,10 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
             let source = floor(cell.xz) + spill*select(vec2(-1.0), vec2(1.0), fract(cell.xz) > vec2(0.5));
             let foot = source + 0.5;
             meadowRoot = vec3(foot.x, q.y-h, foot.y);
-            let px = e.sway.x / max(0.0001, (life.viewProj * vec4(meadowRoot, 1.0)).w);
+            // COVER-GUARD: the picture's focal length, not the one its list was made with (a
+            // guarded list's camera's differs from this picture's by a few millionths).
+            let focal = select(e.sway.x, bitcast<f32>(pc.origin.z), pc.origin.z != 0);
+            let px = focal / max(0.0001, (life.viewProj * vec4(meadowRoot, 1.0)).w);
             let mid = smoothstep(e.sunCast.x, e.sunCast.y, px);
             let near = smoothstep(e.sunCast.z, e.sunCast.w, px);
             let farHi = e.sway.w;

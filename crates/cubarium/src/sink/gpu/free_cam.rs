@@ -1462,6 +1462,9 @@ pub struct FreeCpu {
     pub vine_apply_ms: f64,
     pub vine_plan_age_ms: f64,
     pub vine_wait_ms: f64,
+    /// FINE-ASIDE: the fine models' static list made on the lister: its age, this picture's
+    /// install, dynamic list and wait (`None`: made on this thread).
+    pub fine_aside: Option<cubarium_gpu::wgpu_backend::render_core::fine::aside::AsideMeter>,
 }
 
 /// Free-camera frames read back at once (APP-FRAME): frame N maps while N+1 draws, one
@@ -2682,6 +2685,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         #[cfg(feature = "rtx")]
         { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
         out.cpu.fine = core.fine_cpu();
+        // FINE-ASIDE: the static list's meter (made on the lister; `None` on this thread's).
+        out.cpu.fine_aside = core.fine_aside_meter();
         // A copy can finish during recording. Check before the new picks and
         // encoder finish. The older timing retires from the front, while this
         // recording owns the back even if delivery fails.
