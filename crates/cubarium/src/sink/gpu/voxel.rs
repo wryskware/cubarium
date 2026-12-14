@@ -422,10 +422,12 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     vine_aside: Option<lister::VineAside>,
     vine_aside_failed: bool,
     vine_workers: u32,
-    /// FINE-ASIDE: the fine models' static list made on the lister ([`fine_aside`]; `None`:
-    /// on this thread), and whether a fine lister failed (this sink then stays on this thread).
-    fine_aside: Option<Arc<std::sync::Mutex<fine_aside::LinkState>>>,
-    fine_aside_failed: bool,
+    /// FINE-ASIDE: the fine models' static list made on the lister ([`fine_aside`]; its link
+    /// `None`: on this thread), and ASIDE-STALL's faults, retries and cool-down.
+    pub(crate) fine_aside: fine_aside::FineAsideState,
+    /// ASIDE-STALL: the fine plants' model source, kept so a plant tracker lost with a lister
+    /// job is made afresh without reading the fine models again.
+    fine_plant_source: Option<Arc<crate::voxel::fine_plants::Source>>,
     fine_config: crate::voxel::FineConfig,
     /// Prepared during live world open, consumed by the first enabled fine pass.
     fine_assets: Option<Box<FineAssets>>,
@@ -671,8 +673,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             vine_aside: None,
             vine_aside_failed: false,
             vine_workers: cfg.light.vine_fine_workers,
-            fine_aside: None,
-            fine_aside_failed: false,
+            fine_aside: fine_aside::FineAsideState::default(),
+            fine_plant_source: None,
             fine_config: cfg.render.fine.clone(),
             fine_assets: None,
             fine_models: None,
@@ -1633,6 +1635,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.prepare_fine_with_scan(size, view, None)
     }
 
+    /// A fine plant tracker over `source` with the config's slots, threads, cache, budget and
+    /// glow (each new set of fine models, and ASIDE-STALL's tracker made afresh).
+    fn new_fine_plants(&self, source: Arc<crate::voxel::fine_plants::Source>) -> crate::voxel::fine_plants::FinePlants {
+        let c = &self.fine_config;
+        let mut fp = crate::voxel::fine_plants::FinePlants::new(source, c.plant_slots.max(1) as usize, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing);
+        fp.set_budget((f64::from(c.plant_put_mb.max(0.0)) * 1048576.0) as usize, f64::from(c.plant_first_build_s));
+        fp.set_glow_haze(crate::voxel::fine_plants::glow_haze_of(c));
+        fp
+    }
+
     fn prepare_fine_with_scan(
         &mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView, mut scan: Option<PlantScan>,
     ) -> Result<()> {
@@ -1682,6 +1694,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.fine_rigged.clear();
             self.fine_plant_model = None;
             self.fine_plants = None;
+            self.fine_plant_source = None;
             self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
             // lacks (tracked game files under assets/, so only a broken checkout) leave the
@@ -1760,16 +1773,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }).collect();
             self.fine_plant_per = source.per_world().max(1);
             if !self.fine_plant_species.is_empty() {
-                let c = &self.fine_config;
-                let slots = c.plant_slots.max(1) as usize;
+                let slots = self.fine_config.plant_slots.max(1) as usize;
                 self.fine_plant_model = Some(models.len());
                 models.extend((0..slots).map(|k| cubarium_gpu::fine::Model {
                     name: format!("plant slot {k}"), finest: 1.0, rigged: false, levels: Default::default(), palette: Vec::new(), centre: [0.0; 3], radius: 0.0, top: 0.0,
                 }));
-                let mut fp = crate::voxel::fine_plants::FinePlants::new(source, slots, c.plant_build_threads.max(1) as usize, c.plant_cache_mb as usize, self.fine_plant_timing);
-                fp.set_budget((f64::from(c.plant_put_mb.max(0.0)) * 1048576.0) as usize, f64::from(c.plant_first_build_s));
-                fp.set_glow_haze(crate::voxel::fine_plants::glow_haze_of(c));
-                self.fine_plants = Some(fp);
+                self.fine_plant_source = Some(source.clone());
+                self.fine_plants = Some(self.new_fine_plants(source));
             }
             if models.is_empty() {
                 self.fine_unavailable = Some("no fine models or rigs loaded".into());
@@ -1777,7 +1787,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 self.fine_models = Some(models);
             }
             // FINE-ASIDE: the plant tracker steps with the static list (on the lister).
-            if let Some(state) = &self.fine_aside {
+            if let Some(state) = &self.fine_aside.link {
                 state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_plants(self.fine_plants.take());
             }
         }
@@ -1788,8 +1798,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let head = animal_models + building_models;
         // FINE-ASIDE: the static list made on the lister: a fresh pass (or one made before the
         // switch) takes the link.
-        let aside = self.fine_aside.is_some();
-        self.share_lister();
+        let aside = self.fine_aside.link.is_some();
         let link = if aside && !self.core.as_ref().is_some_and(|(c, _)| c.fine_aside_on()) { self.fine_link() } else { None };
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let fresh_pass = core.fine_stats().is_none();

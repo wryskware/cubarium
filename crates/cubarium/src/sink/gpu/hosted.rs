@@ -3240,15 +3240,23 @@ impl Shared {
                 // drawn list's age (ms, pictures), whether this picture made its own (or waited
                 // for the books), its wait, the install of the lister's writes, the animals' own
                 // list, the lister's wall for the drawn list, its guard (voxels, degrees), its
-                // instances and entries, and the lister's faults so far.
+                // instances and entries. ASIDE-STALL: whether it drew the newest list late (its
+                // camera a little past the list's guard), the lister's faults this session and
+                // the times it was tried again, and the rest of the fine prepare's laps (before
+                // the list, the fit test, the static list's copy, the stand comparison, the
+                // merge, posting the next job, the frame's finish).
                 let fa = c.fine_aside;
+                let (faults, again) = st.sink.fine_aside_faults();
                 let fine_lists = serde_json::json!({"fine_lists":st.sink.fine_lists().name(),
                     "fine_list_age_ms":fa.map(|a| a.list_age_ms),"fine_list_age_pics":fa.map(|a| a.list_age_pics),
+                    "fine_list_stale":fa.map(|a| a.stale),
                     "fine_list_sync":fa.map(|a| a.sync),"fine_list_waited":fa.map(|a| a.waited),"fine_list_wait_ms":fa.map(|a| a.wait_ms),
                     "fine_install_ms":fa.map(|a| a.install_ms),"fine_dynamic_ms":fa.map(|a| a.dynamic_ms),
                     "fine_list_build_ms":fa.map(|a| a.list_build_ms),"fine_guard":fa.map(|a| a.guard),
                     "fine_list_instances":fa.map(|a| a.instances),"fine_list_entries":fa.map(|a| a.entries),
-                    "fine_list_shown_stands":fa.map(|a| a.shown_stands),"fine_list_faults":fa.map(|a| a.faults)});
+                    "fine_list_shown_stands":fa.map(|a| a.shown_stands),"fine_list_faults":faults,"fine_list_rearms":again,
+                    "fine_aside_laps":fa.map(|a| serde_json::json!({"setup":a.setup_ms,"fit":a.fit_ms,"clone":a.clone_ms,
+                        "stands":a.stands_ms,"merge":a.merge_ms,"post":a.post_ms,"finish":a.finish_ms}))});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), fine_lists) {
                     m.extend(v);
                 }

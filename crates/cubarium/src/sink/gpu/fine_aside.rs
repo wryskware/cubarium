@@ -15,9 +15,14 @@
 //!   publication, the cover and buildings instances). The answer is the recorded writes and
 //!   the list, with the books and the step home.
 //! - One job is out at a time (the books go with it), so the lister's newest-wins place never
-//!   holds two; the vines' jobs share the thread ([`super::lister::Lister`]).
+//!   holds two. ASIDE-STALL: the fine lists have a lister thread of their own
+//!   ([`Lister::spawn_fine`]), so no vine job delays one.
+//! - ASIDE-STALL: a lister that died, panicked or held a job past [`STALL`] is a fault: the
+//!   fine pass made afresh on the picture thread (the plant tracker made afresh when it was
+//!   lost with the job, the models kept), and the lister tried again after [`COOL`]; after
+//!   [`FAULTS`] faults the lists stay on the picture thread for the session, said once.
 //! - `CUBARIUM_FINE_LISTS=sync|aside` overrides the caller's choice ([`FineLists::resolve`]).
-use super::lister::{GuardTrack, Lister, ListerGone, STALL};
+use super::lister::{GuardTrack, Lister, ListerGone};
 use super::{PlantSlot, SinkTarget, VoxelGpuSink};
 use crate::voxel::fine_plants::{FinePlants, Stats, Timing};
 use cubarium_gpu::wgpu_backend::render_core::{
@@ -32,6 +37,16 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
+
+/// ASIDE-STALL: a fine job unanswered this long (from when it was asked) is a stall, a fault
+/// (the pass's bound; the vines' is the same).
+pub use cubarium_gpu::wgpu_backend::render_core::fine::aside::STALL;
+const _: () = assert!(STALL.as_millis() == super::lister::STALL.as_millis());
+/// ASIDE-STALL: after a fault the fine lists are made on the picture thread this long, then
+/// the lister is tried again.
+pub const COOL: Duration = Duration::from_secs(5);
+/// ASIDE-STALL: the faults after which the fine lists stay on the picture thread.
+pub const FAULTS: u32 = 3;
 
 /// FINE-ASIDE: **where the fine models' static list is made**: on the picture thread for
 /// each picture (`Sync`, today's, the tools' and captures'), or on the lister (`Aside`, the
@@ -217,7 +232,6 @@ struct Out {
 /// picture, never by the lister.
 pub(crate) struct LinkState {
     lister: Option<Lister>,
-    workers: u32,
     /// The step, home (`None`: out with a job, or lost with one).
     side: Option<Box<StaticSide>>,
     plants_gen: u64,
@@ -235,6 +249,9 @@ pub(crate) struct LinkState {
     /// Tests: what the jobs posted from now on do besides their work.
     #[cfg(test)]
     pub trial: Trial,
+    /// Tests: told when a picture begins to wait for an answer.
+    #[cfg(test)]
+    pub waiting: Option<std::sync::mpsc::Sender<()>>,
 }
 
 fn lock(m: &Mutex<LinkState>) -> MutexGuard<'_, LinkState> {
@@ -242,12 +259,14 @@ fn lock(m: &Mutex<LinkState>) -> MutexGuard<'_, LinkState> {
 }
 
 impl LinkState {
-    pub fn new(workers: u32) -> LinkState {
+    pub fn new() -> LinkState {
         LinkState {
-            lister: None, workers, side: Some(Box::new(StaticSide::new(None, 0))), plants_gen: 0,
+            lister: None, side: Some(Box::new(StaticSide::new(None, 0))), plants_gen: 0,
             out: None, inputs: None, guard: GuardTrack::default(), made: VecDeque::new(), changed: None, stats: None, lost: false, dropped: 0,
             #[cfg(test)]
             trial: Trial::default(),
+            #[cfg(test)]
+            waiting: None,
         }
     }
 
@@ -289,13 +308,11 @@ impl LinkState {
         self.out.is_some()
     }
 
-    pub fn lister(&self) -> Option<&Lister> {
-        self.lister.as_ref()
-    }
-
-    pub fn set_lister(&mut self, l: &Lister) {
-        if self.lister.is_none() {
-            self.lister = Some(l.clone());
+    /// The lister let go: asked to stop, its thread waited for a moment at most (one held in
+    /// a job is left to end on its own; it touches nothing of the sink).
+    fn let_go(&mut self) {
+        if let Some(mut l) = self.lister.take() {
+            l.stop(Duration::from_millis(50));
         }
     }
 
@@ -333,7 +350,8 @@ impl FineLink for SinkLink {
         }
         let lister = match st.lister.clone() {
             Some(l) => l,
-            None => match Lister::spawn(st.workers) {
+            // The fine lists' own thread, spawned here on the picture thread (its CPUs).
+            None => match Lister::spawn_fine() {
                 Ok(l) => {
                     st.lister = Some(l.clone());
                     l
@@ -364,6 +382,13 @@ impl FineLink for SinkLink {
     fn receive(&mut self, epoch: u64, bound: Duration) -> Result<Option<StaticAnswer>, LinkFault> {
         let mut st = lock(&self.0);
         let deadline = Instant::now() + bound;
+        #[cfg(test)]
+        if !bound.is_zero()
+            && st.out.is_some()
+            && let Some(w) = &st.waiting
+        {
+            let _ = w.send(());
+        }
         loop {
             let Some(asked) = st.out.as_ref().map(|o| o.at) else { return Ok(None) };
             let Some(lister) = st.lister.clone() else {
@@ -462,23 +487,35 @@ impl FineLink for SinkLink {
 impl<T: SinkTarget> VoxelGpuSink<T> {
     /// FINE-ASIDE: where this sink makes the fine models' static list (`CUBARIUM_FINE_LISTS`
     /// overrides `asked`). A change makes the fine pass afresh on the next picture (its levels
-    /// pick again, without fades); a sink whose fine lister failed stays on the picture
-    /// thread.
+    /// pick again, without fades). ASIDE-STALL: after a fault of the fine lister the lists are
+    /// made on the picture thread for [`COOL`], then the lister is tried again (the pass
+    /// kept: it takes the link at the next picture); after [`FAULTS`] faults, never again.
     pub fn set_fine_lists(&mut self, asked: FineLists) {
         let want = FineLists::resolve(asked);
-        if want == self.fine_lists() || (want == FineLists::Aside && self.fine_aside_failed) {
+        if want == self.fine_lists() {
+            return;
+        }
+        let again = want == FineLists::Aside && self.fine_aside.faults > 0;
+        if again && !self.fine_aside.may_try_again(Instant::now()) {
             return;
         }
         match want {
             FineLists::Aside => {
-                let mut st = LinkState::new(self.vine_workers);
-                st.set_plants(self.fine_plants.take());
-                if let Some(l) = self.vine_aside.as_ref().and_then(|a| a.lister_handle()) {
-                    st.set_lister(&l);
+                let mut st = LinkState::new();
+                #[cfg(test)]
+                {
+                    st.trial = self.fine_aside.trial.clone();
                 }
-                self.fine_aside = Some(Arc::new(Mutex::new(st)));
+                st.set_plants(self.fine_plants.take());
+                self.fine_aside.link = Some(Arc::new(Mutex::new(st)));
             }
             FineLists::Sync => self.fine_aside_off(),
+        }
+        if again {
+            self.fine_aside.again += 1;
+            self.fine_aside.retry_at = None;
+            eprintln!("cubarium: the fine lister is tried again (after {} fault{})", self.fine_aside.faults, if self.fine_aside.faults == 1 { "" } else { "s" });
+            return;
         }
         if let Some((core, _)) = self.core.as_mut()
             && core.fine_stats().is_some()
@@ -491,18 +528,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Tests: the fine lister's link state.
     #[cfg(test)]
     pub(crate) fn fine_aside_state(&self) -> Option<Arc<Mutex<LinkState>>> {
-        self.fine_aside.clone()
+        self.fine_aside.link.clone()
     }
 
     /// Where the fine models' static list is made now.
     pub fn fine_lists(&self) -> FineLists {
-        if self.fine_aside.is_some() { FineLists::Aside } else { FineLists::Sync }
+        if self.fine_aside.link.is_some() { FineLists::Aside } else { FineLists::Sync }
+    }
+
+    /// ASIDE-STALL: the fine lister's faults this session and the times it was tried again.
+    pub fn fine_aside_faults(&self) -> (u32, u32) {
+        (self.fine_aside.faults, self.fine_aside.again)
     }
 
     /// FINE-ASIDE: the static list made on the picture thread again (the plant tracker taken
     /// home when it is; one out with a job is made afresh with the fine models).
     fn fine_aside_off(&mut self) {
-        let Some(state) = self.fine_aside.take() else { return };
+        let Some(state) = self.fine_aside.link.take() else { return };
         if let Some((core, _)) = self.core.as_mut() {
             core.set_fine_link(&self.gpu, None);
         }
@@ -510,22 +552,45 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if plants.is_some() {
             self.fine_plants = plants;
         } else if self.fine_plant_model.is_some() {
-            // Lost or out: the fine models (and with them the plants) made afresh.
-            self.fine_models = None;
+            // Lost or out: the plant tracker made afresh.
+            self.fine_plants_afresh();
         }
     }
 
-    /// FINE-ASIDE: the fine lister given up (it failed and took the static books): the fine
-    /// pass made afresh on the picture thread from the next picture, said.
-    pub(super) fn fine_aside_given_up(&mut self, why: &str) {
-        eprintln!("cubarium: the fine lister was given up ({why}); the fine lists are made on the picture thread");
-        self.fine_aside_failed = true;
-        if let Some(state) = self.fine_aside.take() {
-            let plants = lock(&state).take_plants();
-            self.fine_plants = plants;
+    /// The plant tracker made afresh (it was lost with a job, or is held by a stalled one):
+    /// from the plants' model source the sink keeps, the models kept; without one, the fine
+    /// models (and with them the plants) are read again.
+    fn fine_plants_afresh(&mut self) {
+        match self.fine_plant_source.clone() {
+            Some(source) => self.fine_plants = Some(self.new_fine_plants(source)),
+            None => self.fine_models = None,
         }
-        if self.fine_plants.is_none() {
-            self.fine_models = None;
+    }
+
+    /// FINE-ASIDE: **the fine lister failed** (it took the static books): the fine pass made
+    /// afresh on the picture thread from the next picture, the plant tracker brought home or
+    /// made afresh. ASIDE-STALL: the lister is let go (a stalled thread is left to end on its
+    /// own) and tried again after [`COOL`]; after [`FAULTS`] faults the lists stay on the
+    /// picture thread, said once.
+    pub(super) fn fine_aside_given_up(&mut self, why: &str) {
+        let s = &mut self.fine_aside;
+        s.faults += 1;
+        let line = if s.faults >= FAULTS {
+            format!("cubarium: the fine lister failed ({why}), {} times now; the fine lists are made on the picture thread for the rest of the session", s.faults)
+        } else {
+            s.retry_at = Some(Instant::now() + s.cool);
+            format!("cubarium: the fine lister failed ({why}); the fine lists are made on the picture thread, the lister tried again in {} s", s.cool.as_secs_f32())
+        };
+        eprintln!("{line}");
+        #[cfg(test)]
+        s.said.push(line);
+        if let Some(state) = s.link.take() {
+            let mut st = lock(&state);
+            st.let_go();
+            self.fine_plants = st.take_plants();
+        }
+        if self.fine_plants.is_none() && self.fine_plant_model.is_some() {
+            self.fine_plants_afresh();
         }
         if let Some((core, _)) = self.core.as_mut()
             && let Err(e) = core.set_fine(&self.gpu, &self.renderer, None)
@@ -534,48 +599,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
-    /// FINE-ASIDE: the link for a fresh fine pass, the lister shared with the vines'.
+    /// FINE-ASIDE: the link for a fresh fine pass (the fine lists' own lister).
     pub(super) fn fine_link(&mut self) -> Option<Box<dyn FineLink>> {
-        let state = self.fine_aside.clone()?;
-        self.share_lister();
+        let state = self.fine_aside.link.clone()?;
         Some(Box::new(SinkLink(state)))
-    }
-
-    /// One lister thread for both kinds of job: whichever aside made one first lends it.
-    pub(super) fn share_lister(&mut self) {
-        let Some(state) = self.fine_aside.clone() else { return };
-        let mut st = lock(&state);
-        match (self.vine_aside.as_mut(), st.lister().cloned()) {
-            (Some(v), Some(l)) => v.adopt(&l),
-            (Some(v), None) => {
-                if let Some(l) = v.lister_handle() {
-                    st.set_lister(&l);
-                }
-            }
-            _ => {}
-        }
     }
 
     /// FINE-ASIDE: this picture's static inputs handed to the link (the newest is used).
     pub(super) fn fine_aside_inputs(&mut self, inputs: StaticInputs) {
-        if let Some(state) = &self.fine_aside {
+        if let Some(state) = &self.fine_aside.link {
             lock(state).set_inputs(inputs);
         }
     }
 
     /// FINE-ASIDE: the plant tracker's stats as of its last step on the lister.
     pub(super) fn fine_aside_plant_stats(&self) -> Option<Stats> {
-        self.fine_aside.as_ref().and_then(|s| lock(s).stats())
+        self.fine_aside.link.as_ref().and_then(|s| lock(s).stats())
     }
 
     /// FINE-ASIDE: after a picture's record: a lister that failed (and took the static books)
     /// is given up.
     pub(super) fn fine_aside_check(&mut self) {
-        if self.fine_aside.is_none() {
+        if self.fine_aside.link.is_none() {
             return;
         }
         let failed = self.core.as_ref().and_then(|(core, _)| core.fine_aside_failed());
-        let lost = self.fine_aside.as_ref().is_some_and(|s| lock(s).lost);
+        let lost = self.fine_aside.link.as_ref().is_some_and(|s| lock(s).lost);
         if let Some(fault) = failed {
             self.fine_aside_given_up(&fault.to_string());
         } else if lost {
@@ -586,5 +635,43 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// FINE-ASIDE: the last picture's static list meter (`None`: on the picture thread).
     pub fn fine_aside_meter(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::fine::aside::AsideMeter> {
         self.core.as_ref().and_then(|(core, _)| core.fine_aside_meter())
+    }
+}
+
+/// ASIDE-STALL: **the sink's fine lists aside**: the link while they are made on the lister,
+/// and the lister's faults (the session's), the times it was tried again, and when it may be
+/// tried next.
+pub(crate) struct FineAsideState {
+    pub link: Option<Arc<Mutex<LinkState>>>,
+    pub faults: u32,
+    pub again: u32,
+    pub retry_at: Option<Instant>,
+    /// The cool-down after a fault ([`COOL`]; tests shorten it).
+    pub cool: Duration,
+    /// Tests: what the jobs of every link made from now on do besides their work.
+    #[cfg(test)]
+    pub trial: Trial,
+    /// Tests: the lines the faults said.
+    #[cfg(test)]
+    pub said: Vec<String>,
+}
+
+impl Default for FineAsideState {
+    fn default() -> Self {
+        Self {
+            link: None, faults: 0, again: 0, retry_at: None, cool: COOL,
+            #[cfg(test)]
+            trial: Trial::default(),
+            #[cfg(test)]
+            said: Vec::new(),
+        }
+    }
+}
+
+impl FineAsideState {
+    /// Whether the lister may be tried again at `now` (fewer than [`FAULTS`] faults, the
+    /// cool-down over).
+    fn may_try_again(&self, now: Instant) -> bool {
+        self.faults < FAULTS && self.retry_at.is_none_or(|t| now >= t)
     }
 }

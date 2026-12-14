@@ -4827,7 +4827,11 @@ impl FinePass {
         if let Some(mask) = tiles.as_deref_mut() {
             lists.needs.iter().for_each(|&n| mask.add(n));
         }
-        self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms)
+        let finish_at = Instant::now();
+        let frame = self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms);
+        // ASIDE-STALL: the finish's lap in the aside meter.
+        self.aside_finished(finish_at.elapsed().as_secs_f64() * 1e3);
+        frame
     }
 
     /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order

@@ -14,17 +14,32 @@
 //! only its list may be passed over. What the static instances are (plants, cover bricks,
 //! buildings) is the owner's: a [`StaticStep`] it lends with the job, through a [`FineLink`].
 //!
-//! A picture whose camera the newest list does not fit (a cut, a resize, a projection, switch
-//! or epoch change, the first picture, a capped list, another sun map window) takes the books
-//! home (the job out taken back, or waited for at most [`WAIT`]) and makes its own exact list
-//! on this thread, as the synchronous path does. The traced sun keeps the synchronous build
-//! (its window is made over both lists' casters).
+//! ASIDE-STALL: **a late list is not a fault.** A picture whose camera moved only a little
+//! past the newest list's guard ([`late_fits`]: within [`SLACK`] times the guard, at least
+//! [`SLACK_FLOOR`], the same size, level look, switches, epoch, projection and sun map
+//! window) draws that list at once (`stale`, counted), its plants, cover and buildings still
+//! drawn; the newer list is installed when it comes. Anything else (a cut, a resize, a
+//! projection, look, switch or epoch change, the first picture, another sun map window) takes
+//! the books home (the job out taken back, or waited for as long as it takes, up to
+//! [`STALL`] from when it was asked) and makes its own exact list on this thread, as the
+//! synchronous path does. Only a lister that died, panicked or held a job past [`STALL`] is
+//! a fault. The traced sun keeps the synchronous build (its window is made over both lists'
+//! casters).
 use super::*;
 use std::any::Any;
 use std::time::Duration;
 
-/// The longest a picture waits for the books to come home (FINE-ASIDE; the vines' bound).
-pub const WAIT: Duration = Duration::from_millis(250);
+/// ASIDE-STALL: the longest a job may stay unanswered (from when it was asked) before the
+/// lister is a fault; a picture that needs the books waits for them at most until then. The
+/// cubarium sink's lister bound (`lister::STALL`).
+pub const STALL: Duration = Duration::from_secs(3);
+/// ASIDE-STALL: **"a little past the guard"**: a picture whose camera lies within this many
+/// times the drawn list's guard draws that list late rather than waiting.
+pub const SLACK: f32 = 4.0;
+/// ... and at least within this (eye voxels, turn radians) of the list's camera, so an exact
+/// list (a camera at rest) is drawn late for the first pictures of a move too: four times the
+/// lister's smallest moving guard (1 voxel, half a degree).
+pub const SLACK_FLOOR: (f32, f32) = (4.0, 2.0 * std::f32::consts::PI / 180.0);
 
 /// **What the owner makes a static list's instances from**: the plants it tracks, its cover
 /// bricks and buildings. Called on the lister for a job, or on the picture thread for a
@@ -247,7 +262,7 @@ impl StaticTask {
         let instances = step.step(&ask, &mut ModelPuts { books: &mut books, sink: PutSink::Rec(&mut writes) });
         books.set_instances(instances, look, None);
         let lists = books.build(&job.job(&books), &mut writes);
-        StaticAnswer { epoch, id, books, update: FineUpdate { writes, lists }, failed, made_at, elapsed: start.elapsed() }
+        StaticAnswer { epoch, id, books, update: FineUpdate { writes, lists }, failed, made_at, elapsed: start.elapsed(), look }
     }
 }
 
@@ -260,6 +275,7 @@ pub struct StaticAnswer {
     failed: Vec<usize>,
     made_at: Instant,
     elapsed: Duration,
+    look: LodLook,
 }
 
 impl StaticAnswer {
@@ -288,6 +304,9 @@ pub struct AsideMeter {
     /// pictures it has been drawn before this one.
     pub list_age_ms: f64,
     pub list_age_pics: u32,
+    /// ASIDE-STALL: this picture drew the newest list late (its camera a little past the
+    /// list's guard: [`late_fits`]), without waiting.
+    pub stale: bool,
     /// This picture made its own list (the newest did not fit).
     pub sync: bool,
     /// It waited for the books to come home, and how long, ms.
@@ -308,13 +327,26 @@ pub struct AsideMeter {
     /// since the list was made).
     pub dropped: u32,
     pub shown_stands: u32,
-    /// The lister's faults so far.
+    /// The lister's faults so far (this pass's; the sink counts the session's).
     pub faults: u32,
+    /// ASIDE-STALL, the rest of the picture thread's `prepare` with the list made aside, ms:
+    /// before the list (the prepare's key and inputs), the fit test, the static list's copy,
+    /// the stand comparison, the merge, posting the next job (its inputs cloned), and the
+    /// frame's finish (its data group, plant cells and frame).
+    pub setup_ms: f64,
+    pub fit_ms: f64,
+    pub clone_ms: f64,
+    pub stands_ms: f64,
+    pub merge_ms: f64,
+    pub post_ms: f64,
+    pub finish_ms: f64,
 }
 
 /// The newest static list installed (its writes on the device).
 struct Installed {
     lists: FineLists,
+    /// The level look it was made with.
+    look: LodLook,
     id: u64,
     made_at: Instant,
     build_ms: f64,
@@ -409,7 +441,7 @@ impl FinePass {
     /// thread again, the books brought home first). The frame is split ([`Self::set_split`]).
     pub(crate) fn set_link(&mut self, gpu: &Gpu, link: Option<Box<dyn FineLink>>) {
         if let Some(mut a) = self.aside.take() {
-            self.aside_home(&mut a, gpu, WAIT);
+            self.aside_home(&mut a, gpu);
             if a.failed.is_none() {
                 let pending = std::mem::take(&mut a.pending);
                 let mut failed = Vec::new();
@@ -448,6 +480,13 @@ impl FinePass {
         self.aside.as_ref().map(|a| a.meter)
     }
 
+    /// ASIDE-STALL: the frame's finish took `ms` (the meter's last lap).
+    pub(super) fn aside_finished(&mut self, ms: f64) {
+        if let Some(a) = &mut self.aside {
+            a.meter.finish_ms = ms;
+        }
+    }
+
     /// FINE-ASIDE: the lister failed and the books are gone (the owner turns the pass off).
     pub(crate) fn aside_failed(&self) -> Option<LinkFault> {
         self.aside.as_ref().and_then(|a| a.failed.clone())
@@ -463,7 +502,7 @@ impl FinePass {
     /// books are gone (nothing to set).
     pub(super) fn aside_whole_set(&mut self, gpu: &Gpu, n: usize) -> bool {
         let Some(mut a) = self.aside.take() else { return true };
-        self.aside_home(&mut a, gpu, WAIT);
+        self.aside_home(&mut a, gpu);
         let ok = a.failed.is_none();
         if ok {
             a.epoch = next_epoch();
@@ -476,10 +515,13 @@ impl FinePass {
         ok
     }
 
-    /// The books home (the job out taken back unstarted, else waited for at most `bound`;
-    /// its answer installed). A fault marks the link failed.
-    fn aside_home(&mut self, a: &mut Aside, gpu: &Gpu, bound: Duration) {
-        if a.lent.is_none() || a.failed.is_some() {
+    /// The books home: the job out taken back unstarted, else waited for as long as it takes,
+    /// up to [`STALL`] from when it was asked (ASIDE-STALL: a long list is not a fault, a
+    /// lister holding one past the bound is); its answer installed. A fault marks the link
+    /// failed.
+    fn aside_home(&mut self, a: &mut Aside, gpu: &Gpu) {
+        let Some((_, asked)) = a.lent else { return };
+        if a.failed.is_some() {
             return;
         }
         if let Some(task) = a.link.take_back() {
@@ -488,7 +530,7 @@ impl FinePass {
             a.pending = pending.then(std::mem::take(&mut a.pending));
             return;
         }
-        let deadline = Instant::now() + bound;
+        let deadline = asked + STALL;
         while a.lent.is_some() && a.failed.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
             self.aside_receive(a, gpu, left);
@@ -511,7 +553,7 @@ impl FinePass {
                 Ok(Some(answer)) => self.install_answer(a, gpu, answer),
                 Ok(None) => return,
                 Err(fault) => {
-                    eprintln!("cubarium: the fine lister failed ({fault}); the fine models are made again on the picture thread");
+                    // Said by the owner, which turns the pass off and tries the lister again.
                     a.failed = Some(fault);
                     a.meter.faults += 1;
                     a.lent = None;
@@ -536,12 +578,12 @@ impl FinePass {
     /// books' mirror brought up to the static books', its list the newest.
     fn install_answer(&mut self, a: &mut Aside, gpu: &Gpu, answer: StaticAnswer) {
         let at = Instant::now();
-        let StaticAnswer { id, books, update, failed, made_at, elapsed, .. } = answer;
+        let StaticAnswer { id, books, update, failed, made_at, elapsed, look, .. } = answer;
         self.books_home(a, *books);
         let FineUpdate { writes, lists } = update;
         self.apply_static(gpu, &writes);
         a.put_failures.extend(failed);
-        a.installed = Some(Installed { lists, id, made_at, build_ms: elapsed.as_secs_f64() * 1e3, pictures: 0 });
+        a.installed = Some(Installed { lists, look, id, made_at, build_ms: elapsed.as_secs_f64() * 1e3, pictures: 0 });
         a.meter.install_ms += at.elapsed().as_secs_f64() * 1e3;
     }
 
@@ -575,25 +617,39 @@ impl FinePass {
 
     fn aside_lists_with(&mut self, a: &mut Aside, gpu: &Gpu, job: &Job<'_>, centred: &CoreView, sway: Option<(u32, f32)>, eye: bool) -> Option<FineLists> {
         let picture_at = Instant::now();
+        a.meter.setup_ms = picture_at.saturating_duration_since(job.began).as_secs_f64() * 1e3;
         let window = job.raster.as_ref().and_then(|r| r.window);
         let mapped = job.raster.is_some();
         let look = self.split.as_ref().map_or(self.books.scene.look, |d| d.scene.look);
         // What has come back.
         self.aside_receive(a, gpu, Duration::ZERO);
-        // A guarded list a cap cut is no superset: not drawn (its own exact list is).
+        let fit_at = Instant::now();
+        // A guarded list a cap cut is no superset: not drawn as fitting (it may be drawn late).
         let fits = |a: &Aside| {
             mapped && a.installed.as_ref().is_some_and(|i| {
-                !(i.lists.capped() && !i.lists.guard().is_exact())
+                i.look == look
+                    && !(i.lists.capped() && !i.lists.guard().is_exact())
                     && i.lists.fits(centred, job.size, job.lod_size, job.switches, a.epoch)
                     && i.lists.fits_sun(window)
             })
         };
-        if !fits(a) && a.failed.is_none() {
+        // ASIDE-STALL: a camera a little past the list's guard: the list drawn late, at once.
+        let late = |a: &Aside| {
+            mapped && a.installed.as_ref().is_some_and(|i| {
+                i.look == look && late_fits(&i.lists, centred, job.size, job.lod_size, job.switches, a.epoch, window)
+            })
+        };
+        let fitted = fits(a);
+        if !fitted && a.failed.is_none() && late(a) {
+            a.meter.stale = true;
+        }
+        a.meter.fit_ms = fit_at.elapsed().as_secs_f64() * 1e3;
+        if !fitted && !a.meter.stale && a.failed.is_none() {
             a.meter.sync = true;
             if a.lent.is_some() {
                 let wait_at = Instant::now();
                 a.meter.waited = true;
-                self.aside_home(a, gpu, WAIT);
+                self.aside_home(a, gpu);
                 a.meter.wait_ms = wait_at.elapsed().as_secs_f64() * 1e3;
             }
             if !fits(a) && a.failed.is_none() {
@@ -604,8 +660,9 @@ impl FinePass {
                 let ask = StepAsk { view: *centred, now: job.now, models_reset };
                 let mut instances = a.link.step_now(&ask, &mut ModelPuts { books: &mut self.books, sink: PutSink::Now(WriteNow { gpu, dev: &mut self.dev }) });
                 if instances.is_none() && a.link.out() {
-                    // An older epoch's job holds the step: its answer is dropped as it comes.
-                    let _ = a.link.receive(a.epoch, WAIT);
+                    // An older epoch's job holds the step: its answer is dropped as it comes
+                    // (at most until it is a stall).
+                    let _ = a.link.receive(a.epoch, STALL);
                     instances = a.link.step_now(&ask, &mut ModelPuts { books: &mut self.books, sink: PutSink::Now(WriteNow { gpu, dev: &mut self.dev }) });
                 }
                 let Some(instances) = instances else {
@@ -631,12 +688,13 @@ impl FinePass {
                     d.mirror_models(&self.books);
                 }
                 self.arena_stats();
-                a.installed = Some(Installed { lists, id: 0, made_at: built_at, build_ms: built_at.elapsed().as_secs_f64() * 1e3, pictures: 0 });
+                a.installed = Some(Installed { lists, look, id: 0, made_at: built_at, build_ms: built_at.elapsed().as_secs_f64() * 1e3, pictures: 0 });
             }
         }
         if a.failed.is_some() {
             return Some(self.dynamic_only(gpu, a, job));
         }
+        let clone_at = Instant::now();
         let installed = a.installed.as_mut().expect("a static list fits");
         let mut still = installed.lists.clone_static();
         a.meter.list_age_ms = picture_at.saturating_duration_since(installed.made_at).as_secs_f64() * 1e3;
@@ -647,22 +705,32 @@ impl FinePass {
         a.meter.entries = still.stats.entries;
         installed.pictures += 1;
         let id = installed.id;
+        let stands_at = Instant::now();
+        a.meter.clone_ms = (stands_at - clone_at).as_secs_f64() * 1e3;
         if id != 0
             && let Some(changed) = a.link.changed_stands(id)
         {
             a.meter.shown_stands = still.show_changed_stands(|n| changed.binary_search(&n).is_ok()) as u32;
         }
-        // An exact list made for the centred view, drawn through a jittered one: its screen
-        // tiles a pixel wider each way, as a frame drawn again takes them.
-        if job.view != *centred {
+        if a.meter.stale {
+            // ASIDE-STALL: a list drawn past its guard marks the whole screen (as a guarded
+            // list does), so nothing it draws falls outside the tiles it asks for.
+            still.needs = vec![super::super::layer_b::Need::Full];
+        } else if job.view != *centred {
+            // An exact list made for the centred view, drawn through a jittered one: its screen
+            // tiles a pixel wider each way, as a frame drawn again takes them.
             for n in &mut still.needs {
                 if let super::super::layer_b::Need::Rect([x0, y0, x1, y1]) = *n {
                     *n = super::super::layer_b::Need::Rect([x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(job.size.0), (y1 + 1).min(job.size.1)]);
                 }
             }
         }
+        a.meter.stands_ms = stands_at.elapsed().as_secs_f64() * 1e3;
         let animals = self.dynamic_list(gpu, a, job);
+        let merge_at = Instant::now();
         let lists = FineLists::merge(still, animals);
+        let post_at = Instant::now();
+        a.meter.merge_ms = (post_at - merge_at).as_secs_f64() * 1e3;
         // The next list, for this camera, while this picture records.
         if a.lent.is_none() && mapped {
             let (eye_r, turn) = a.link.guard(centred, job.size);
@@ -684,6 +752,7 @@ impl FinePass {
                 }
             }
         }
+        a.meter.post_ms = post_at.elapsed().as_secs_f64() * 1e3;
         Some(lists)
     }
 
@@ -708,6 +777,25 @@ impl FinePass {
         let animals = self.dynamic_list(gpu, a, job);
         FineLists::merge(FineLists::empty(fit, job.switches.indirect), animals)
     }
+}
+
+/// **ASIDE-STALL: whether a static list may be drawn late for `view`**: made for the same
+/// target and level sizes, switches, device epoch and sun map window (casts laid out in
+/// another window would land in the wrong texels: that is a cut, not a late list), and `view`
+/// within [`SLACK`] times its guard, at least [`SLACK_FLOOR`] (the same projection, slice,
+/// haze and bend: [`Guard::admits`]). A capped list is drawn late as any other: past a cap
+/// the nearest entries are kept, so what a camera a little away misses is far, at the edge.
+pub(super) fn late_fits(lists: &FineLists, view: &CoreView, size: (u32, u32), lod_size: (u32, u32), switches: Switches, epoch: u64, window: Option<super::super::fine_sun::SunWindow>) -> bool {
+    let f = &lists.fit;
+    if size != f.size || lod_size != f.lod_size || switches != f.switches || epoch != f.epoch || f.window != window {
+        return false;
+    }
+    let g = f.guard;
+    let slack = Guard {
+        eye: (g.eye.max(0.0) * SLACK).max(SLACK_FLOOR.0),
+        turn: (g.turn.max(0.0) * SLACK).max(SLACK_FLOOR.1),
+    };
+    slack.admits(&f.view, view)
 }
 
 impl FineBooks {

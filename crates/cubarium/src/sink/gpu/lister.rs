@@ -24,8 +24,10 @@
 //!   meanwhile), and the sink chooses the vines on the picture thread from then on. No wait
 //!   anywhere is unbounded; dropping the lister joins it within [`JOIN`].
 //!
-//! Written so a second kind of job (the fine models' lists, FINE-ASIDE P3) is one more place
-//! in [`Slots`], one more [`Done`] and one more book on the thread.
+//! The fine models' lists (FINE-ASIDE P3) are the second kind of job. ASIDE-STALL: they run
+//! on a lister of their own ([`Lister::spawn_fine`], the thread `fine-lister`, also spawned
+//! from the presenter thread), so a vine job of any length never delays a fine job: one
+//! shared thread let a 118 ms vine pick hold a fine list past the picture's bound.
 use super::{SinkTarget, VoxelGpuSink};
 use crate::voxel::vine_fine::{
     draw::{self, Counts, Guard, Picked, Presenter},
@@ -151,8 +153,8 @@ fn lock(m: &Mutex<Slots>) -> MutexGuard<'_, Slots> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ListerGone;
 
-/// The lister thread, shared (FINE-ASIDE: the vines' and the fine models' asides hold the
-/// same thread); it ends when the last handle goes ([`ListerCore`]'s drop) or when stopped.
+/// A lister thread (the vines' [`Lister::spawn`], or the fine lists' [`Lister::spawn_fine`]);
+/// it ends when the last handle goes ([`ListerCore`]'s drop) or when stopped.
 #[derive(Clone)]
 pub(crate) struct Lister {
     core: Arc<ListerCore>,
@@ -187,11 +189,22 @@ impl Lister {
     /// The lister running `make()`'s jobs (made on the thread). A panicking run answers with a
     /// fault and is made afresh.
     pub fn spawn_with(make: impl Fn() -> VineRun + Send + 'static) -> std::io::Result<Lister> {
+        Self::spawn_named("lister", Some(Box::new(make)))
+    }
+
+    /// ASIDE-STALL: **the fine lists' own lister** (the thread `fine-lister`), started from the
+    /// calling thread, whose CPUs it keeps. It takes fine jobs only, so no vine job can hold
+    /// one back.
+    pub fn spawn_fine() -> std::io::Result<Lister> {
+        Self::spawn_named("fine-lister", None)
+    }
+
+    fn spawn_named(name: &str, make: Option<Box<dyn Fn() -> VineRun + Send>>) -> std::io::Result<Lister> {
         let shared = Arc::new(Shared { slots: Mutex::new(Slots::default()), bell: Condvar::new() });
         let (report, done) = mpsc::channel();
         let (fine_report, fine_done) = mpsc::channel();
         let (exit, exited) = mpsc::channel::<()>();
-        let thread = std::thread::Builder::new().name("lister".into()).spawn({
+        let thread = std::thread::Builder::new().name(name.into()).spawn({
             let shared = shared.clone();
             move || {
                 let _exit = exit;
@@ -295,11 +308,11 @@ impl Drop for ListerCore {
     }
 }
 
-fn run(shared: &Shared, report: &mpsc::Sender<Done>, fine_report: &mpsc::Sender<super::fine_aside::FineDone>, make: impl Fn() -> VineRun) {
-    let mut vines = make();
+fn run(shared: &Shared, report: &mpsc::Sender<Done>, fine_report: &mpsc::Sender<super::fine_aside::FineDone>, make: Option<Box<dyn Fn() -> VineRun + Send>>) {
+    // The vines' run, on a vines' lister (a fine lister is never given a vine job: `None`).
+    let mut vines = make.as_ref().map(|m| m());
     loop {
-        // FINE-ASIDE: a fine list first when both kinds wait (one is out at a time, so the
-        // vines run while its answer is drawn).
+        // A thread takes one kind (ASIDE-STALL); a fine list first if both ever wait.
         let (job, fine) = {
             let slots = lock(&shared.slots);
             let mut slots = shared.bell.wait_while(slots, |s| !s.stop && s.vines.is_none() && s.fine.is_none())
@@ -319,14 +332,15 @@ fn run(shared: &Shared, report: &mpsc::Sender<Done>, fine_report: &mpsc::Sender<
             continue;
         }
         let Some(job) = job else { continue };
+        let (Some(run), Some(make)) = (vines.as_mut(), make.as_ref()) else { continue };
         let epoch = job.epoch;
-        let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| vines(job))) {
+        let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| run(job))) {
             Ok(plan) => Ok(plan),
             Err(e) => {
                 let why = e.downcast_ref::<&str>().map(|s| s.to_string())
                     .or_else(|| e.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "a panic".into());
-                vines = make();
+                vines = Some(make());
                 Err(why)
             }
         };
@@ -583,18 +597,6 @@ impl VineAside {
 
     pub fn in_flight(&self) -> bool {
         self.flight.is_some()
-    }
-
-    /// FINE-ASIDE: the lister it holds (the fine models' aside shares it).
-    pub fn lister_handle(&self) -> Option<Lister> {
-        self.lister.clone()
-    }
-
-    /// FINE-ASIDE: `l` taken as its lister when it has none (one thread for both kinds).
-    pub fn adopt(&mut self, l: &Lister) {
-        if self.lister.is_none() {
-            self.lister = Some(l.clone());
-        }
     }
 
     fn lister(&mut self) -> std::io::Result<&Lister> {
