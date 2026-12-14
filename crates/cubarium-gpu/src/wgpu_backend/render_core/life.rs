@@ -2826,8 +2826,8 @@ impl Life {
                     self.upload_figures(gpu, &packed);
                 }
                 drew.figure_upload_bytes = packed.core_bytes().iter().map(|b| b.len() as u64).sum();
-                if let Some(bytes) = fine.as_ref().map(|f| f.fig_bytes()).filter(|bytes| !bytes.is_empty()) {
-                    gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64, bytes);
+                for (at, bytes) in fine.as_ref().into_iter().flat_map(|f| f.fig_parts()) {
+                    gpu.queue.write_buffer(&self.fig_buffers[1], (packed.figs.len() * 48) as u64 + at, bytes);
                     drew.figure_upload_bytes += bytes.len() as u64;
                 }
             }

@@ -583,15 +583,18 @@ impl EntryRows {
         }
     }
 
-    pub(super) fn upload(&mut self, sink: &mut impl FineSink, cpu: &mut FineCpu) -> u64 {
+    /// The changed rows into the arena's entries from row `base` (FINE-BOOKS C3: the part's
+    /// first; the candles are the plants', which only a list from row 0 holds).
+    pub(super) fn upload(&mut self, sink: &mut impl FineSink, cpu: &mut FineCpu, base: usize) -> u64 {
         let mut bytes = 0;
-        if self.candles_changed {
+        debug_assert!(base == 0 || self.plants == 0, "only a list from row 0 holds plants");
+        if self.candles_changed && base == 0 {
             bytes = self.candles.len() as u64 * 4;
             debug_assert!(bytes <= CANDLE_BYTES);
             sink.write(Dev::Arena, 0, bytemuck::cast_slice(&self.candles));
         }
         bytes + self.writes(cpu, |first, rows| {
-            sink.write(Dev::Arena, CANDLE_BYTES + first as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
+            sink.write(Dev::Arena, CANDLE_BYTES + (base + first) as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
         })
     }
 
@@ -639,13 +642,13 @@ fn plant_spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>))
 
 // A patch uses a logical copy but no physical row. Keep the two indices
 // distinct even though both suffixes start immediately after the trees.
-fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a [PatchBox], plants: usize, toward: Toward)
+fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a [PatchBox], plants: usize, base: usize, toward: Toward)
     -> impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a
 {
     move |i, dims| {
         let copy = copies[i - plants];
         if copy.local == DYNAMIC {
-            entry_dirs(&rows[copy.at as usize - plants], dims, toward)
+            entry_dirs(&rows[copy.at as usize - base - plants], dims, toward)
         } else {
             copy.dirs(boxes, toward)
         }
@@ -660,6 +663,10 @@ pub(super) struct CoverData {
     boxes: Vec<PatchBox>,
     list: Vec<CopyRef>,
     held: Vec<CopyRef>,
+    /// FINE-BOOKS C3: the part's first copy position and entry row (one number: the dynamic
+    /// list's copies and rows both take the last share), and whether it writes the header.
+    base: u32,
+    header: bool,
 }
 
 impl CoverData {
@@ -670,7 +677,24 @@ impl CoverData {
             boxes: Vec::new(),
             list: Vec::new(),
             held: Vec::new(),
+            base: 0,
+            header: true,
         }
+    }
+
+    /// FINE-BOOKS C3: the part's first copy and row, and whether it writes the list's header
+    /// (the static list's: its focal length and the patches' start).
+    pub(super) fn set_region(&mut self, base: u32, header: bool) {
+        if (base, header) != (self.base, self.header) {
+            self.held.clear();
+        }
+        (self.base, self.header) = (base, header);
+    }
+
+    /// FINE-BOOKS C3: the device's copy list is not what was last written (the buffer was made
+    /// afresh by the other list's build): the next upload writes the whole list.
+    pub(super) fn forget_held(&mut self) {
+        self.held.clear();
     }
 
     /// The first four levels of up to the frame cap of patches have resident
@@ -734,7 +758,7 @@ impl CoverData {
             let (dx, dz) = laps[lap as usize];
             self.list.push(CopyRef { at, local, shift: [dx, dz] });
         } else {
-            self.list.push(CopyRef { at: entries.len() as u32, local: DYNAMIC, shift: [0.; 2] });
+            self.list.push(CopyRef { at: self.base + entries.len() as u32, local: DYNAMIC, shift: [0.; 2] });
             entries.push(full());
         }
     }
@@ -745,13 +769,16 @@ impl CoverData {
         -> (&'a mut [CopyRef], impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a)
     {
         let (prefix, copies) = self.list[HEADER..].split_at_mut(plants);
-        (prefix, other_directions(copies, rows, &self.boxes, plants, toward))
+        (prefix, other_directions(copies, rows, &self.boxes, plants, self.base as usize, toward))
     }
 
     pub(super) fn upload(&mut self, sink: &mut impl FineSink) -> u64 {
-        let (from, to) = changed_span(&self.list, &self.held);
+        let (mut from, to) = changed_span(&self.list, &self.held);
+        if !self.header {
+            from = from.max(HEADER);
+        }
         if from < to {
-            sink.write(Dev::Cover, from as u64 * WORD, bytemuck::cast_slice(&self.list[from..to]));
+            sink.write(Dev::Cover, (from as u64 + u64::from(self.base)) * WORD, bytemuck::cast_slice(&self.list[from..to]));
         }
         std::mem::swap(&mut self.held, &mut self.list);
         ((to - from) as u64) * WORD
@@ -1252,7 +1279,7 @@ mod tests {
         let copies = [patch, CopyRef { at: 3, local: DYNAMIC, shift: [0.; 2] }];
         let rows = [EntryGpu { k: [1, 0, 0, 0], ..Default::default() }];
         let eye = Toward::Eye([1., 1., 1.]);
-        let dirs = other_directions(&copies, &rows, &boxes, 3, eye);
+        let dirs = other_directions(&copies, &rows, &boxes, 3, 0, eye);
         assert_eq!(dirs(3, [1; 3]), 0b10_10_01);
         // The posed animal is logical entry 4 but physical row 3.
         assert_eq!(dirs(4, [1; 3]), crate::fine::ALL_DIRS);

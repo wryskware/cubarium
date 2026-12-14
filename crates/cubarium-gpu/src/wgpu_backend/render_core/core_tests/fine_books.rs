@@ -91,3 +91,58 @@ fn a_recorded_and_installed_frame_is_the_frame_written_as_it_goes() {
     step(&mut rig, &mut cores, "died", &instances, &view, true);
     rig.no_errors();
 }
+
+/// FINE-BOOKS C3: a frame split into a static list (the free blocks) and a dynamic list (the
+/// posed one), each in its own regions and merged for the draw, draws what one whole list
+/// draws, through moves, a birth, a camera move, a model put that grows the arena and a death,
+/// under the sun map and the traced sun (whose window takes both lists' casters). The dynamic
+/// list's copies stay where they were while only the static list's counts change.
+#[test]
+fn a_split_frame_draws_the_whole_frame() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty());
+    let models = vec![block(&[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], 4), block(&[[0.0, 0.0, 1.0]], 3)];
+    let posed = FineInstance { key: 4, model: 1, place: FinePlace::Posed { pos: [11.0, 5.0, 2.0], heading: 0.5, first: 0, count: 2 } };
+    let mut instances = vec![posed, free(1, 0, 8.0, 5.0), free(2, 1, 13.0, 8.0), free(3, 0, 16.0, 4.0)];
+    let mut view = view_at(12.0);
+    let mut cores: Vec<RenderCore> = [false, true].into_iter().map(|split| {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: models.clone(), ..Default::default() })).unwrap();
+        core.fine.as_mut().unwrap().set_split(split);
+        core.set_fine_poses(vec![[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]; 2]);
+        core
+    }).collect();
+    let traced = CoreLook { sun: super::super::SunPath::March, ..CoreLook::default() };
+    let both = |rig: &mut Rig, cores: &mut [RenderCore], what: &str, instances: &[FineInstance], view: &CoreView| {
+        for (core_look, sun) in [(CoreLook::default(), "map"), (traced, "traced")] {
+            let pics: Vec<Vec<u8>> = cores.iter_mut().map(|core| {
+                core.set_fine_instances(instances.to_vec(), look(), None);
+                rig.shot(core, view, core_look).rgba
+            }).collect();
+            assert!(pics[0] == pics[1], "{what}, {sun} sun: the split frame draws the whole one");
+        }
+        let [whole, split] = [&cores[0], &cores[1]].map(|c| c.fine_stats().unwrap());
+        assert_eq!((whole.instances, whole.entries, whole.bones, whole.casters), (split.instances, split.entries, split.bones, split.casters), "{what}: the same counts");
+    };
+    both(&mut rig, &mut cores, "first", &instances, &view);
+    let stats = cores[1].fine_stats().unwrap();
+    assert!(stats.bones >= 2 && stats.instances == 4, "fixture: every instance drawn, the posed one's rows up ({stats:?})");
+    let (copies, base) = cores[1].fine.as_ref().unwrap().dynamic_copies().expect("split");
+    assert!(base > 0 && !copies.is_empty(), "fixture: the dynamic list holds its copies in the last share");
+    instances[1] = free(1, 0, 9.0, 5.0);
+    both(&mut rig, &mut cores, "moved", &instances, &view);
+    instances.push(free(9, 1, 15.0, 3.0));
+    both(&mut rig, &mut cores, "born", &instances, &view);
+    assert_eq!(cores[1].fine.as_ref().unwrap().dynamic_copies().unwrap().0, copies, "a static birth moves no dynamic copy");
+    view = view_at(11.0);
+    both(&mut rig, &mut cores, "camera moved", &instances, &view);
+    let put = block(&[[1.0, 1.0, 1.0]], 9);
+    for core in &mut cores {
+        assert!(core.put_fine_model(&rig.gpu, 0, put.clone()).unwrap());
+        assert!(core.fine.as_ref().unwrap().books.arena_grows > 0, "fixture: the put grows the arena");
+    }
+    both(&mut rig, &mut cores, "put", &instances, &view);
+    instances.remove(2);
+    both(&mut rig, &mut cores, "died", &instances, &view);
+    rig.no_errors();
+}

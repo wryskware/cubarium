@@ -588,6 +588,11 @@ impl ModelGpu {
     fn new(levels: Vec<LevelGpu>, (face_at, face_room, palette, palette_room): (u32, u32, u32, u32)) -> Self {
         Self { levels, cover_bounds: Default::default(), bounds: None, palette, face_at, face_room, palette_room }
     }
+
+    /// FINE-BOOKS C3: its place in the arena, for a mirror (the bounds made again there).
+    fn copy(&self) -> Self {
+        Self::new(self.levels.clone(), (self.face_at, self.face_room, self.palette, self.palette_room))
+    }
 }
 
 /// **PIC-FINE: the slots of a buffer the fine pass holds models in** (faces, or palette rows),
@@ -946,6 +951,9 @@ fn draw_direct(pass: &mut wgpu::RenderPass<'_>, d: &Draw, quads: bool, part: imp
 enum Step {
     Multi { first: u32, count: u32 },
     Direct(u32),
+    /// FINE-BOOKS C3: a multi-draw over the dynamic list's own records ([`Dev::DynArgs`]), in a
+    /// frame merged from a static and a dynamic list ([`FineLists::merge`]); never culled.
+    Dyn { first: u32, count: u32 },
 }
 
 /// One indexed draw's indirect record (`wgpu::util::DrawIndexedIndirectArgs`).
@@ -1090,6 +1098,7 @@ impl CameraPlan {
             match step {
                 Step::Multi { first, .. } => *first += args.len() as u32,
                 Step::Direct(i) => *i += self.direct.len() as u32,
+                Step::Dyn { .. } => unreachable!("a plan's steps are its own list's"),
             }
         }
         let steps = self.steps.as_mut().expect("indirect plants");
@@ -1290,10 +1299,15 @@ pub(super) struct FineFrame {
     /// grown plants'), when drawn indexed on a device that takes an indirect first instance
     /// (`None`: every draw direct).
     indirect: Option<(wgpu::Buffer, [Vec<Step>; 3])>,
+    /// FINE-BOOKS C3: the dynamic list's records ([`Step::Dyn`]), in a merged frame.
+    dyn_args: Option<wgpu::Buffer>,
     /// The composite's rows after the frame's own, excluding grown plants.
     /// Each follows `figures::FigGpu` with anchor (-, -, layer B's weight, fade),
     /// tiles (-1, -1, the followed figure's frame index or -1, layered) and k (highlight, -, -, -).
     figs: Arc<Vec<[u32; 12]>>,
+    /// FINE-BOOKS C3: a merged frame's static rows and the row they start at (past the
+    /// dynamic list's reserved prefix, which `figs` holds).
+    more_figs: Option<Arc<(u32, Vec<[u32; 12]>)>>,
     /// The frame's figures a fine instance stands in for (by frame index).
     hidden: Arc<[bool]>,
     /// Camera draws present on A, B and the plant layer. LIVE has its own batches.
@@ -1402,7 +1416,9 @@ impl FineFrame {
             draws: self.draws.clone(),
             quads: self.quads.clone(),
             indirect: self.indirect.clone(),
+            dyn_args: self.dyn_args.clone(),
             figs: self.figs.clone(),
+            more_figs: self.more_figs.clone(),
             hidden: self.hidden.clone(),
             layers: self.layers,
             b_spheres: self.b_spheres.clone(),
@@ -1472,6 +1488,11 @@ impl FineFrame {
                             pass.set_immediates(0, bytemuck::bytes_of(&push));
                             pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
                         }
+                        Step::Dyn { first, count } => {
+                            let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
+                            pass.set_immediates(0, bytemuck::bytes_of(&push));
+                            pass.multi_draw_indexed_indirect(self.dyn_args.as_ref().expect("a merged frame's records"), u64::from(first) * 20, count);
+                        }
                         Step::Direct(i) => direct(pass, &sun.draws[i as usize]),
                     }
                 }
@@ -1487,7 +1508,8 @@ impl FineFrame {
         let (_, steps) = self.indirect.as_ref()?;
         let end = |layer: usize, start: u32| {
             steps[layer].iter().try_fold(start, |at, step| match *step {
-                Step::Direct(_) => Some(at),
+                // FINE-BOOKS C3: the dynamic list's records are in a buffer of their own.
+                Step::Direct(_) | Step::Dyn { .. } => Some(at),
                 Step::Multi { first, count } if first == at => at.checked_add(count).filter(|&n| n <= 65535),
                 _ => None,
             })
@@ -1532,6 +1554,11 @@ impl FineFrame {
                             pass.set_immediates(0, bytemuck::bytes_of(&push));
                             pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
                         }
+                        Step::Dyn { first, count } => {
+                            let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
+                            pass.set_immediates(0, bytemuck::bytes_of(&push));
+                            pass.multi_draw_indexed_indirect(self.dyn_args.as_ref().expect("a merged frame's records"), u64::from(first) * 20, count);
+                        }
                         Step::Direct(i) => direct(pass, &self.draws[i as usize]),
                     }
                 }
@@ -1550,9 +1577,12 @@ impl FineFrame {
     pub(super) fn hides(&self, index: usize) -> bool {
         self.hidden.get(index).copied().unwrap_or(false)
     }
-    /// The figure records' bytes, written after the frame's `before` records.
-    pub(super) fn fig_bytes(&self) -> &[u8] {
-        bytemuck::cast_slice(self.figs.as_slice())
+    /// The figure records' bytes, written after the frame's `before` records, each run with
+    /// its byte offset from there (FINE-BOOKS C3: a merged frame's static rows start past the
+    /// dynamic list's reserved prefix; the rows between are never named).
+    pub(super) fn fig_parts(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ {
+        let more = self.more_figs.as_deref().map(|(at, rows)| (u64::from(*at) * 48, bytemuck::cast_slice(rows.as_slice())));
+        std::iter::once((0, bytemuck::cast_slice(self.figs.as_slice()))).chain(more).filter(|(_, b)| !b.is_empty())
     }
     /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
     /// after the frame's `before` figure records; the layer's texel (0, 0) is screen pixel
@@ -1591,10 +1621,14 @@ impl FineFrame {
             let args = if b { args } else { visible_a.unwrap_or(args) };
             for step in &steps[usize::from(b)] {
                 let d = match *step {
-                    Step::Multi { first, count } => {
+                    Step::Multi { first, count } | Step::Dyn { first, count } => {
                         let push = FinePush { k: [0, before as i32, -1, 1], origin: [origin.0 as i32, origin.1 as i32, 0, 0] };
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
-                        pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
+                        let records = match step {
+                            Step::Dyn { .. } => self.dyn_args.as_ref().expect("a merged frame's records"),
+                            _ => args,
+                        };
+                        pass.multi_draw_indexed_indirect(records, u64::from(first) * 20, count);
                         continue;
                     }
                     Step::Direct(i) => &self.draws[i as usize],
@@ -1793,6 +1827,12 @@ pub(super) struct FinePass {
     /// (the default).
     pub(super) record: bool,
     pub(super) books: FineBooks,
+    /// FINE-BOOKS C3: the dynamic books, when the frame is split (`CUBARIUM_FINE_BOOKS=split`,
+    /// [`Self::set_split`]): `books` then hold the static instances and build the static list,
+    /// recorded and installed whole as P3's lister's will be; these hold the animals and the
+    /// drone and build the dynamic list each picture, written as they go; the two merged for
+    /// the draw ([`FineLists::merge`]).
+    pub(super) split: Option<Box<FineBooks>>,
 }
 
 /// **FINE-BOOKS: the device buffers the books write** ([`FineSink`]'s targets).
@@ -1806,6 +1846,8 @@ pub(super) struct FineDevice {
     cover: wgpu::Buffer,
     /// PIC-FINE: the indirect records of a frame's draws (grown as a frame asks).
     args: wgpu::Buffer,
+    /// FINE-BOOKS C3: the dynamic list's records in a split frame (grown as it asks).
+    dyn_args: wgpu::Buffer,
 }
 
 /// FINE-BOOKS: a buffer the books write ([`FineSink`]).
@@ -1816,6 +1858,7 @@ pub(super) enum Dev {
     Bones,
     Sun,
     Args,
+    DynArgs,
 }
 
 /// **FINE-BOOKS: where the books' device work goes.** [`WriteNow`] does it as the books go,
@@ -1849,6 +1892,7 @@ impl FineDevice {
             Dev::Bones => &self.bones,
             Dev::Sun => &self.sun_uniform,
             Dev::Args => &self.args,
+            Dev::DynArgs => &self.dyn_args,
         }
     }
 }
@@ -1862,6 +1906,7 @@ impl FineSink for WriteNow<'_> {
         match to {
             Dev::Cover => self.dev.cover = storage(self.gpu, "core fine copies", size),
             Dev::Args => self.dev.args = indirect_args(self.gpu, size / std::mem::size_of::<Args>() as u64),
+            Dev::DynArgs => self.dev.dyn_args = indirect_args(self.gpu, size / std::mem::size_of::<Args>() as u64),
             _ => unreachable!("only the copies and the records are made afresh"),
         }
     }
@@ -1971,6 +2016,13 @@ pub(super) struct FineBooks {
     forgot: bool,
     /// FINE-PLANTS: how a grown plant's voxels change ([`FinePass::set_plant_timing`]).
     plant_timing: PlantTiming,
+    /// FINE-BOOKS C3: the share of the frame's address spaces its lists fill ([`Part`]).
+    part: Part,
+    /// FINE-BOOKS C3: each model's generation (new with each put, palette put, whole list
+    /// and repack), and the next: a dynamic books' mirror copies the models whose generation
+    /// moved ([`Self::mirror_models`]).
+    model_gens: Vec<u64>,
+    gen_next: u64,
 }
 
 const _: () = {
@@ -2005,6 +2057,91 @@ pub(super) struct World {
     pub(super) wrap_z: bool,
 }
 
+/// **FINE-BOOKS C3: the share of a frame's address spaces a build fills.** `Whole` is the
+/// single build of every instance (the default). A split frame is two builds, merged for the
+/// draw ([`FineLists::merge`]): the static books' (plants, cover bricks, buildings) and the
+/// dynamic books' (animals and the drone, [`FinePlace::Figure`] and [`FinePlace::Posed`]),
+/// each within regions of its own, so that neither list's addresses depend on the other's
+/// counts. The dynamic list takes the first [`dyn_share`] figure rows, the last [`dyn_share`]
+/// entry rows and copies (its camera copies and sun casts together, as the whole list's cap),
+/// and its records in a buffer of its own ([`Dev::DynArgs`]); the static list the rest. Past
+/// its share an animal competes by distance with the animals alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Whole,
+    Static,
+    Dynamic,
+}
+
+/// FINE-BOOKS C3: the dynamic list's reserved share of each cap ([`Part`]): a sixteenth,
+/// 4,096 figure rows, entry rows and copies of the default 65,536.
+pub(super) fn dyn_share() -> usize {
+    (max_entries() / 16).max(1)
+}
+
+impl Part {
+    /// The first figure row the part's `local`s name, and how many rows it may take.
+    fn figs(self) -> (usize, usize) {
+        let all = fine_figs();
+        let share = dyn_share().min(all);
+        match self {
+            Part::Whole => (0, all),
+            Part::Static => (share, all - share),
+            Part::Dynamic => (0, share),
+        }
+    }
+
+    /// The first entry row and copy the part fills, and how many it may take.
+    fn rows(self) -> (usize, usize) {
+        let all = max_entries();
+        let share = dyn_share().min(all);
+        match self {
+            Part::Whole => (0, all),
+            Part::Static => (0, all - share),
+            Part::Dynamic => (all - share, share),
+        }
+    }
+}
+
+/// **FINE-BOOKS C3: a walked list** ([`FineBooks::walk`]): its camera draws planned, its sun
+/// casts not yet laid out ([`FineBooks::lay`]).
+pub(super) struct Walked {
+    casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)>,
+    casters: u32,
+    cover_count: usize,
+    draws: Vec<Draw>,
+    steps: Option<[Vec<Step>; 3]>,
+    layers: [bool; 3],
+    bones: Vec<[[f32; 4]; 3]>,
+    live_rows_only: u32,
+    figs: Vec<[u32; 12]>,
+    hidden: Vec<bool>,
+    b_spheres: Vec<([f32; 3], f32)>,
+    a_spheres: Vec<([f32; 3], f32)>,
+    a_sphere_ends: Vec<usize>,
+    handing: Vec<(u32, [f32; 2])>,
+    needs: Vec<super::layer_b::Need>,
+    live: Option<super::fine_live::LiveBatch>,
+    lap_shifts: Vec<(f32, f32)>,
+    new_swap: bool,
+    stats: FineStats,
+    cpu: FineCpu,
+    stage_at: Instant,
+}
+
+/// **FINE-BOOKS C3: the sun map's window a frame's casts are laid out in**: the rasterised
+/// map's, else (the traced sun) one over the casters of every list the frame draws, so a
+/// split frame's two lists cast into the one window the whole list's casters would make.
+pub(super) fn sun_window(job: &Job<'_>, lists: &[&Walked]) -> Option<super::fine_sun::SunWindow> {
+    match &job.raster {
+        Some(r) => r.window,
+        None => {
+            let casters: Vec<([f32; 3], f32)> = lists.iter().flat_map(|l| l.casts.iter().map(|c| (c.2, c.3))).collect();
+            super::fine_sun::SunWindow::over(&casters, job.sun, job.world.width, job.world.depth, job.world.wrap_z)
+        }
+    }
+}
+
 /// **FINE-BOOKS: what one picture lends a build**, read on the picture thread: the figures it
 /// draws with their bones, the animals it left out, and LIVE's arm. A list built without them
 /// ([`Picture::none`]) owns all it reads.
@@ -2014,6 +2151,16 @@ pub(super) struct Picture<'a> {
     /// PIC-COST: where each animal left out of the figures stands, by id, ascending.
     pub(super) unposed: &'a [(u64, [f32; 3])],
     pub(super) live: Option<&'a super::fine_live::LivePass>,
+}
+
+impl Picture<'static> {
+    /// FINE-BOOKS C3: nothing lent (a static list's job: no figure, no bone, no LIVE).
+    pub(super) fn none() -> Self {
+        static EMPTY: std::sync::LazyLock<crate::figures::FigureFrame> = std::sync::LazyLock::new(|| crate::figures::FigureFrame {
+            figures: Vec::new(), palette: Vec::new(), whole_pixels: false, supersample: 1, bones: Vec::new(),
+        });
+        Picture { figures: &EMPTY, unposed: &[], live: None }
+    }
 }
 
 impl Picture<'_> {
@@ -2125,6 +2272,12 @@ pub(super) struct FineLists {
     layers: [bool; 3],
     has_cover: bool,
     figs: Vec<[u32; 12]>,
+    /// FINE-BOOKS C3: a merged list's static figure rows and the row they start at (`figs`
+    /// holds the dynamic list's, from row 0).
+    more_figs: Option<(u32, Vec<[u32; 12]>)>,
+    /// FINE-BOOKS C3: merged from a static and a dynamic list ([`Step::Dyn`] names records of
+    /// [`Dev::DynArgs`]).
+    merged: bool,
     hidden: Vec<bool>,
     b_spheres: Vec<([f32; 3], f32)>,
     a_spheres: Vec<([f32; 3], f32)>,
@@ -2145,6 +2298,150 @@ pub(super) struct FineLists {
     picks: Vec<FinePick>,
 }
 
+/// FINE-BOOKS C3: the dynamic list's records' first room ([`Dev::DynArgs`]).
+const DYN_ARGS_ROOM: u64 = 64;
+
+impl FineLists {
+    /// **FINE-BOOKS C3: one frame's list from a static list `s` and a dynamic list `d`** built
+    /// for the same picture, each in its own part ([`Part`]): the static draws first in each
+    /// layer, then the dynamic ones (their multi-draws over [`Dev::DynArgs`], their direct
+    /// draws after the static ones'); the static figure rows past the dynamic prefix; the
+    /// static picks first (a grown plant's entry keeps its pick ordinal); spheres, tiles,
+    /// casts and stats together. Where the whole list's draws met in one layer, depth decides
+    /// as it did, though their order may differ.
+    pub(super) fn merge(mut s: FineLists, d: FineLists) -> FineLists {
+        fn shifted(steps: Vec<Step>, direct: u32) -> impl Iterator<Item = Step> {
+            steps.into_iter().map(move |step| match step {
+                Step::Multi { first, count } => Step::Dyn { first, count },
+                Step::Direct(i) => Step::Direct(i + direct),
+                Step::Dyn { .. } => unreachable!("a dynamic list's own steps"),
+            })
+        }
+        let direct = s.draws.len() as u32;
+        s.steps = match (s.steps, d.steps) {
+            (Some(mut a), Some(b)) => {
+                for (a, b) in a.iter_mut().zip(b) {
+                    a.extend(shifted(b, direct));
+                }
+                Some(a)
+            }
+            (a, _) => a,
+        };
+        s.draws.extend(d.draws);
+        for (a, b) in s.layers.iter_mut().zip(d.layers) {
+            *a |= b;
+        }
+        let static_figs = std::mem::replace(&mut s.figs, d.figs);
+        s.more_figs = Some((Part::Static.figs().0 as u32, static_figs));
+        s.merged = true;
+        let mut hidden = d.hidden;
+        for (h, &o) in hidden.iter_mut().zip(&s.hidden) {
+            *h |= o;
+        }
+        s.hidden = hidden;
+        s.b_spheres.extend(d.b_spheres);
+        let before = s.a_spheres.len();
+        s.a_spheres.extend(d.a_spheres);
+        s.a_sphere_ends.extend(d.a_sphere_ends.into_iter().map(|e| e + before));
+        s.handing.extend(d.handing);
+        s.casting_plants.extend(d.casting_plants);
+        s.casting_plants.sort_unstable();
+        s.casting_plants.dedup();
+        s.hidden_plants.extend(d.hidden_plants);
+        s.sun = match (s.sun, d.sun) {
+            (Some(mut a), Some(b)) => {
+                let direct = a.draws.len() as u32;
+                a.steps = match (a.steps, b.steps) {
+                    (Some(mut x), Some(y)) => {
+                        x.extend(shifted(y, direct));
+                        Some(x)
+                    }
+                    (x, _) => x,
+                };
+                a.draws.extend(b.draws);
+                a.casters += b.casters;
+                a.faces += b.faces;
+                a.whole += b.whole;
+                Some(a)
+            }
+            (None, Some(mut b)) => {
+                b.steps = b.steps.map(|y| shifted(y, 0).collect());
+                Some(b)
+            }
+            (a, None) => a,
+        };
+        s.needs.extend(d.needs);
+        s.live = d.live;
+        s.lap_shifts = d.lap_shifts;
+        s.new_swap |= d.new_swap;
+        s.stats.add(&d.stats);
+        s.cpu.add(&d.cpu);
+        s.picks.extend(d.picks);
+        s
+    }
+}
+
+impl FineStats {
+    /// FINE-BOOKS C3: `o`'s counts added (a merged frame's); the model and arena bytes are
+    /// the static books', kept.
+    fn add(&mut self, o: &FineStats) {
+        let FineStats {
+            instances, entries, draws, candidates, calls, passed, per_level, fading, faces, faces_whole, records, dropped,
+            model_bytes: _, arena_bytes: _, bones, live, style_fading, casters, cast_faces, cast_faces_whole, upload_bytes,
+            plant_candidates, plant_entries, plants_seen, plants_drawn, plants_cut, plant_faces, plant_nearest_copy_faces,
+        } = *o;
+        self.instances += instances;
+        self.entries += entries;
+        self.draws += draws;
+        self.candidates += candidates;
+        self.calls += calls;
+        self.passed += passed;
+        for (a, b) in self.per_level.iter_mut().zip(per_level) {
+            *a += b;
+        }
+        self.fading += fading;
+        self.faces += faces;
+        self.faces_whole += faces_whole;
+        self.records += records;
+        self.dropped += dropped;
+        self.bones += bones;
+        self.live += live;
+        self.style_fading += style_fading;
+        self.casters += casters;
+        self.cast_faces += cast_faces;
+        self.cast_faces_whole += cast_faces_whole;
+        self.upload_bytes += upload_bytes;
+        self.plant_candidates += plant_candidates;
+        self.plant_entries += plant_entries;
+        self.plants_seen += plants_seen;
+        self.plants_drawn += plants_drawn;
+        self.plants_cut += plants_cut;
+        self.plant_faces += plant_faces;
+        self.plant_nearest_copy_faces += plant_nearest_copy_faces;
+    }
+}
+
+impl FineCpu {
+    /// FINE-BOOKS C3: `o`'s times and counts added (a merged frame's two builds).
+    fn add(&mut self, o: &FineCpu) {
+        let add = |a: &mut [u32], b: &[u32]| a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+        add(&mut self.stage_us, &o.stage_us);
+        add(&mut self.walk_us, &o.walk_us);
+        add(&mut self.draws_us, &o.draws_us);
+        add(&mut self.fine_helper_us, &o.fine_helper_us);
+        self.rows_made += o.rows_made;
+        self.cover_walked += o.cover_walked;
+        self.plant_rows_made += o.plant_rows_made;
+        self.plant_rows_sent += o.plant_rows_sent;
+        self.plant_writes += o.plant_writes;
+        self.plant_growth += o.plant_growth;
+        self.plant_glow += o.plant_glow;
+        self.plant_handover += o.plant_handover;
+        self.plant_rows_checked += o.plant_rows_checked;
+        self.plant_rows_verified += o.plant_rows_verified;
+    }
+}
+
 /// PIC-FINE: the most slots of `unit` bytes a model arena may hold on this device.
 fn arena_most(gpu: &Gpu, unit: u64) -> u64 {
     let limits = gpu.device.limits();
@@ -2159,6 +2456,7 @@ impl FineBooks {
         let has_plants = scene.instances.iter().any(|i| matches!(i.place, FinePlace::Plant { plant: Some(_), .. } | FinePlace::Grown { plant: Some(_), .. }));
         let has_casters = scene.instances.iter().any(|i| !matches!(i.place, FinePlace::Meadow { .. }));
         let first = MeadowGrid::start(&scene.instances);
+        let n_models = models.len();
         FineBooks {
             models,
             slots,
@@ -2200,6 +2498,69 @@ impl FineBooks {
             helpers: None,
             forgot: false,
             plant_timing: PlantTiming::default(),
+            part: Part::Whole,
+            model_gens: vec![1; n_models],
+            gen_next: 2,
+        }
+    }
+
+    /// FINE-BOOKS C3: the dynamic books beside `from` (the static books): no instance yet, its
+    /// models a mirror of `from`'s ([`Self::mirror_models`]), its lists in the dynamic part.
+    /// It puts no model and owns no arena slot: model puts are the static books'.
+    fn dynamic(from: &FineBooks) -> FineBooks {
+        let scene = FineScene { look: from.scene.look, level: from.scene.level, live: from.scene.live.clone(), ..FineScene::default() };
+        let mut books = FineBooks::new(scene, Vec::new(), Slots::new(0, 0), from.arena_size, 0, DYN_ARGS_ROOM, 0, resident::CoverData::new());
+        books.model_gens.clear();
+        books.set_part(Part::Dynamic);
+        books.mirror_models(from);
+        books
+    }
+
+    /// FINE-BOOKS C3: the part its lists fill.
+    fn set_part(&mut self, part: Part) {
+        self.part = part;
+        self.cover_data.set_region(part.rows().0 as u32, part != Part::Dynamic);
+        self.inputs += 1;
+    }
+
+    /// FINE-BOOKS C3: model `index`'s generation moved (every model's with `None`).
+    fn bump(&mut self, index: Option<usize>) {
+        self.model_gens.resize(self.models.len(), 0);
+        match index {
+            Some(i) => self.model_gens[i] = self.gen_next,
+            None => self.model_gens.fill(self.gen_next),
+        }
+        self.gen_next += 1;
+    }
+
+    /// **FINE-BOOKS C3: the dynamic books' models brought up to `from`'s**: each model whose
+    /// generation moved copied (a [`Model`] shares its levels, so a copy is its name, palette
+    /// and level table), with its place in the arena. The dynamic list names the arena's faces
+    /// and palette rows as the static books last placed them; P3's install carries these.
+    fn mirror_models(&mut self, from: &FineBooks) {
+        let n = from.models.len();
+        let mut changed = self.models.len() != n;
+        self.scene.models.truncate(n);
+        self.models.truncate(n);
+        self.model_gens.truncate(n);
+        for i in 0..n {
+            let born = from.model_gens.get(i).copied().unwrap_or(0);
+            if self.model_gens.get(i) == Some(&born) {
+                continue;
+            }
+            let (model, gpu) = (from.scene.models[i].clone(), from.models[i].copy());
+            if i < self.models.len() {
+                (self.scene.models[i], self.models[i], self.model_gens[i]) = (model, gpu, born);
+            } else {
+                self.scene.models.push(model);
+                self.models.push(gpu);
+                self.model_gens.push(born);
+            }
+            changed = true;
+        }
+        self.arena_size = from.arena_size;
+        if changed {
+            self.inputs += 1;
         }
     }
 
@@ -2215,6 +2576,7 @@ impl FineBooks {
         self.scene.models = models;
         self.grid_dirty.all = true;
         self.inputs += 1;
+        self.bump(None);
     }
 
     /// A new list of instances (and look), keeping each key's level and fade.
@@ -2285,6 +2647,7 @@ impl FineBooks {
         model.palette[first..end].copy_from_slice(colours);
         let rows = colour_rows(colours);
         sink.write(Dev::Arena, (u64::from(at.palette) + first as u64) * 32, bytemuck::cast_slice(&rows));
+        self.bump(Some(index));
         true
     }
 
@@ -2349,6 +2712,7 @@ impl FineBooks {
             self.models[index] = entry;
             self.scene.models[index] = model;
         }
+        self.bump(Some(index));
         self.shrink(sink);
         self.model_bytes = (u64::from(self.slots.cap()) - self.slots.free()) * 8 - u64::from(entry_slots()) * 8;
         self.inputs += 1;
@@ -2399,6 +2763,7 @@ impl FineBooks {
         self.grid_dirty.all = true;
         self.entry_buf.models_repacked();
         self.arena_shrinks += 1;
+        self.bump(None);
     }
 }
 
@@ -3085,12 +3450,14 @@ fn changed_span<T: bytemuck::Pod>(new: &[T], held: &[T]) -> (usize, usize) {
 }
 
 /// Every visible instance takes a pick. Only those drawn in the figure layers take
-/// a row shared by A, B and LIVE. Grown entries keep their pick ordinal for diagnostics.
-fn record_pick(picks: &mut Vec<FinePick>, figs: &mut Vec<[u32; 12]>, pick: FinePick, row: Option<[u32; 12]>) -> u32 {
+/// a row shared by A, B and LIVE, numbered from `base` (FINE-BOOKS C3: the part's first row).
+/// Grown entries keep their pick ordinal for diagnostics (no shader reads it: a merged
+/// frame's picks put the static list's first, so the ordinals hold there too).
+fn record_pick(picks: &mut Vec<FinePick>, figs: &mut Vec<[u32; 12]>, base: u32, pick: FinePick, row: Option<[u32; 12]>) -> u32 {
     let ordinal = picks.len() as u32;
     picks.push(pick);
     if let Some(row) = row {
-        let local = figs.len() as u32;
+        let local = base + figs.len() as u32;
         figs.push(row);
         local
     } else {
@@ -3538,18 +3905,19 @@ impl FinePass {
         });
         gpu.queue.write_buffer(&quads, 0, bytemuck::cast_slice(&quad_indices));
         let args = indirect_args(gpu, 1024);
+        let dyn_args = indirect_args(gpu, DYN_ARGS_ROOM);
         let indirect = gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE);
         let cover_data = resident::CoverData::new();
         let cover = storage(gpu, "core fine copies", cover_data.size());
         gpu.check_alive()?;
         let books = FineBooks::new(scene, models, slots, arena.size(), arena_most(gpu, 8), args.size() / std::mem::size_of::<Args>() as u64,
             model_bytes, cover_data);
-        Ok(FinePass {
+        let mut pass = FinePass {
             pipeline: pipes.pipeline.clone(),
             plant_pipeline: pipes.plant_pipeline.clone(),
             sun_pipeline: pipes.sun_pipeline.clone(),
             data_layout: pipes.data_layout.clone(),
-            dev: FineDevice { arena, bones, sun_uniform, cover, args },
+            dev: FineDevice { arena, bones, sun_uniform, cover, args, dyn_args },
             still_tips,
             skin: skin_buf,
             data_group: None,
@@ -3576,7 +3944,45 @@ impl FinePass {
             cover_far_px: 0.0,
             record: std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "record"),
             books,
-        })
+            split: None,
+        };
+        pass.set_split(std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "split"));
+        Ok(pass)
+    }
+
+    /// **FINE-BOOKS C3: the frame split into a static and a dynamic list** (`on`), or one
+    /// whole list. The instances move to the books that build them (the animals' and the
+    /// drone's levels and styles start afresh there); the pictures are the same.
+    pub(super) fn set_split(&mut self, on: bool) {
+        let (look, level) = (self.books.scene.look, self.books.scene.level);
+        match (on, self.split.take()) {
+            (true, None) => {
+                let all = std::mem::take(&mut self.books.scene.instances);
+                let poses = std::mem::take(&mut self.books.poses);
+                self.books.set_part(Part::Static);
+                self.split = Some(Box::new(FineBooks::dynamic(&self.books)));
+                self.set_instances(all, look, level);
+                self.set_poses(poses);
+            }
+            (false, Some(dynamic)) => {
+                let FineBooks { scene: FineScene { instances: mut all, .. }, poses, .. } = *dynamic;
+                all.append(&mut std::mem::take(&mut self.books.scene.instances));
+                self.books.set_part(Part::Whole);
+                self.books.set_instances(all, look, level);
+                self.books.set_poses(poses);
+            }
+            (_, kept) => self.split = kept,
+        }
+    }
+
+    /// FINE-BOOKS C3: the books that build the animals' list (the dynamic ones when split).
+    fn figure_books(&self) -> &FineBooks {
+        self.split.as_deref().unwrap_or(&self.books)
+    }
+
+    /// FINE-PREP: the setters' changes over every books ([`PrepKey`]).
+    fn inputs(&self) -> u64 {
+        self.books.inputs.wrapping_add(self.split.as_ref().map_or(0, |d| d.inputs))
     }
 
     /// The model bytes and arena bytes of the books, into the stats.
@@ -3599,6 +4005,11 @@ impl FinePass {
         self.dev.arena = up.arena;
         self.skin = up.skin;
         self.books.set_models(models, up.models, up.slots, self.dev.arena.size(), up.bytes);
+        if let Some(d) = &mut self.split {
+            // A fresh arena holds none of the dynamic list's rows either.
+            d.entry_buf.clear();
+            d.mirror_models(&self.books);
+        }
         self.arena_stats();
         Ok(())
     }
@@ -3635,6 +4046,13 @@ impl FinePass {
             (&self.dev.cover, a, copies), (&self.dev.cover, c, patches)]
     }
 
+    /// FINE-BOOKS C3 (tests): the dynamic list's copy references as last written, with its
+    /// first entry row (`None`: one whole list).
+    #[cfg(test)]
+    pub(super) fn dynamic_copies(&self) -> Option<(Vec<u8>, usize)> {
+        self.split.as_ref().map(|d| (d.cover_data.uploads()[0].1.to_vec(), d.part.rows().0))
+    }
+
     /// FINE-BOOKS (tests): the buffers the books write that can be read back (arena, copies,
     /// bones; the sun uniform and the indirect records cannot be copied from).
     #[cfg(test)]
@@ -3654,7 +4072,11 @@ impl FinePass {
     /// (nothing changed): no such model, or the rows pass its palette.
     pub(super) fn put_colours(&mut self, gpu: &Gpu, index: usize, first: usize, colours: &[fine::Colour]) -> bool {
         let mut sink = WriteNow { gpu, dev: &mut self.dev };
-        self.books.put_colours(&mut sink, index, first, colours)
+        let put = self.books.put_colours(&mut sink, index, first, colours);
+        if let Some(d) = &mut self.split {
+            d.mirror_models(&self.books);
+        }
+        put
     }
 
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
@@ -3670,6 +4092,9 @@ impl FinePass {
         };
         if put {
             self.arena_stats();
+            if let Some(d) = &mut self.split {
+                d.mirror_models(&self.books);
+            }
         }
         Ok(put)
     }
@@ -3679,7 +4104,7 @@ impl FinePass {
         &self.books.scene.models
     }
 
-    /// The instances and look drawn.
+    /// The instances and look drawn (FINE-BOOKS C3: split, the static books' alone).
     pub(super) fn instances(&self) -> (&[FineInstance], LodLook) {
         (&self.books.scene.instances, self.books.scene.look)
     }
@@ -3724,12 +4149,24 @@ impl FinePass {
 
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
-        self.books.set_instances(instances, look, level);
+        match &mut self.split {
+            // FINE-BOOKS C3: the animals and the drone to the dynamic books, the rest kept.
+            Some(d) => {
+                let (dynamic, still): (Vec<FineInstance>, Vec<FineInstance>) = instances.into_iter()
+                    .partition(|i| matches!(i.place, FinePlace::Figure { .. } | FinePlace::Posed { .. }));
+                d.set_instances(dynamic, look, level);
+                self.books.set_instances(still, look, level);
+            }
+            None => self.books.set_instances(instances, look, level),
+        }
     }
 
     /// The skinning rows the posed instances name this frame ([`FinePlace::Posed`]).
     pub(super) fn set_poses(&mut self, rows: Vec<[[f32; 4]; 3]>) {
-        self.books.set_poses(rows);
+        match &mut self.split {
+            Some(d) => d.set_poses(rows),
+            None => self.books.set_poses(rows),
+        }
     }
 
     /// RESOLVE-DEFAULT: whether anything this pass draws moves with its clock: a pose changed
@@ -3737,7 +4174,8 @@ impl FinePass {
     /// a building appearing, a style). A pass with nothing of the kind draws the same
     /// picture at any clock, so its clock running is no life moving.
     pub(super) fn take_moved(&mut self) -> bool {
-        std::mem::take(&mut self.books.poses_moved) || self.stats.fading > 0 || self.stats.style_fading > 0
+        let books = self.split.as_deref_mut().unwrap_or(&mut self.books);
+        std::mem::take(&mut books.poses_moved) || self.stats.fading > 0 || self.stats.style_fading > 0
     }
 
     /// How the rig's instances draw ([`FineScene::live`]; without a rig, nothing changes):
@@ -3787,11 +4225,15 @@ impl FinePass {
     pub(super) fn buffer_bytes(&self) -> u64 {
         self.stats.model_bytes + u64::from(entry_slots()) * 8 + MAX_FINE_BONES as u64 * 48 + self.quads.size()
             + self.dev.cover.size() + self.dev.args.size() + self.live.as_ref().map_or(0, |l| l.bytes())
+            + self.split.as_ref().map_or(0, |_| self.dev.dyn_args.size())
     }
 
     /// Forget every instance's level and style (the next frame picks afresh, with no fades).
     pub(super) fn forget_levels(&mut self) {
         self.books.forget_levels();
+        if let Some(d) = &mut self.split {
+            d.forget_levels();
+        }
     }
 
     /// The switches a frame is made with.
@@ -3847,9 +4289,10 @@ impl FinePass {
             size,
             lod_size,
             world: (p.width, p.height, p.depth, p.wrap_z),
-            inputs: self.books.inputs,
-            figures: self.books.has_figures.then(|| (renderer.figures_version(), renderer.unposed_version())),
-            sun: (raster.is_none() && self.shadows && self.books.has_casters).then(|| renderer.look().sun),
+            inputs: self.inputs(),
+            figures: self.figure_books().has_figures.then(|| (renderer.figures_version(), renderer.unposed_version())),
+            sun: (raster.is_none() && self.shadows && (self.books.has_casters || self.split.as_ref().is_some_and(|d| d.has_casters)))
+                .then(|| renderer.look().sun),
             map: raster.filter(|_| keeps).cloned(),
             tips: tips.clone(),
             sway_bound,
@@ -3893,11 +4336,11 @@ impl FinePass {
         let asked = crate::fine::style_to_show(self.style, true);
         if self.live.is_none()
             && !self.live_handed
-            && let Some(src) = &self.books.scene.live
-            && self.books.asks_live(asked, self.now)
+            && let Some((rig, unit_m)) = self.figure_books().scene.live.as_ref().map(|src| (src.rig.clone(), src.unit_m))
+            && self.figure_books().asks_live(asked, self.now)
         {
             let began = std::time::Instant::now();
-            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, src.rig.clone(), src.unit_m)?);
+            self.live = Some(super::fine_live::LivePass::new(gpu, renderer, rig, unit_m)?);
             live_build_ms = began.elapsed().as_secs_f64() * 1e3;
         }
         let lists = {
@@ -3916,7 +4359,26 @@ impl FinePass {
                 began: prepare_at,
                 picture: Picture { figures: renderer.life_inputs().0, unposed: renderer.unposed_figures(), live: self.live.as_ref() },
             };
-            if self.record {
+            if let Some(dynamic) = self.split.as_deref_mut() {
+                // FINE-BOOKS C3: the static list recorded (P3's lister will build it), the
+                // dynamic one written as it goes (P3's picture thread), the sun casts of both
+                // laid out in one window, the static list installed before the dynamic one
+                // writes, merged for the draw.
+                let still = Job { picture: Picture::none(), raster: job.raster.clone(), ..job };
+                let mut writes = Record::default();
+                let walked = self.books.walk(&still, &mut writes);
+                let animals = dynamic.walk(&job, &mut WriteNow { gpu, dev: &mut self.dev });
+                let window = sun_window(&job, &[&walked, &animals]);
+                let still = self.books.lay(&still, walked, window, &mut writes);
+                let copies = self.dev.cover.clone();
+                writes.apply(&mut WriteNow { gpu, dev: &mut self.dev });
+                if self.dev.cover != copies {
+                    // The copies were made afresh: the dynamic list's go up whole.
+                    dynamic.cover_data.forget_held();
+                }
+                let animals = dynamic.lay(&job, animals, window, &mut WriteNow { gpu, dev: &mut self.dev });
+                FineLists::merge(still, animals)
+            } else if self.record {
                 let update = self.books.record(&job);
                 self.install(gpu, update)
             } else {
@@ -4030,6 +4492,7 @@ impl FinePass {
             has_cover: lists.has_cover,
             casting_plants: lists.casting_plants, pipeline: self.pipeline.clone(), plant_pipeline: self.plant_pipeline.clone(), arena: self.dev.arena.clone(),
             handing: lists.handing, group, draws: Arc::new(lists.draws), quads, indirect, figs: Arc::new(lists.figs),
+            more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
             a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
         };
@@ -4057,6 +4520,16 @@ impl FineBooks {
     /// device writes made through `sink` (the entries, copies, bones, sun uniform and indirect
     /// records), the books brought up to the job's clock.
     pub(super) fn build(&mut self, job: &Job<'_>, sink: &mut impl FineSink) -> FineLists {
+        let walked = self.walk(job, sink);
+        let window = sun_window(job, &[&walked]);
+        self.lay(job, walked, window, sink)
+    }
+
+    /// **FINE-BOOKS C3: a list's walk**: pick, cull and order the books' entries for `job`'s
+    /// camera into the part's regions ([`Part`]), its camera draws planned, its sun casts kept
+    /// for the window ([`sun_window`]) that [`Self::lay`] lays them out in. Its device writes
+    /// (the resident patches) go to `sink`.
+    pub(super) fn walk(&mut self, job: &Job<'_>, sink: &mut impl FineSink) -> Walked {
         let prepare_at = job.began;
         let view = &job.view;
         let (size, lod_size) = (job.size, job.lod_size);
@@ -4083,7 +4556,10 @@ impl FineBooks {
         let now = job.now;
         let by_id: FxHashMap<u64, usize> = frame.figures.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut hidden = vec![false; frame.figures.len()];
-        let room = fine_figs();
+        // FINE-BOOKS C3: the figure rows, entry rows and copies this part may fill.
+        let (fig_base, room) = self.part.figs();
+        let fig_base = fig_base as u32;
+        let (row_base, row_room) = self.part.rows();
         let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
         // Each entry with its squared distance from the eye: past the entries' room the
         // nearest are kept ([`Cands::order`]). Each by (model, level, layer B), FINE-PLANTS-3: or
@@ -4294,7 +4770,7 @@ impl FineBooks {
                         continue;
                     }
                     let row = figure_row(0.0, 1.0, -1, true, 0.0);
-                    let local = record_pick(&mut self.picks, &mut figs, pick, Some(row));
+                    let local = record_pick(&mut self.picks, &mut figs, fig_base, pick, Some(row));
                     for &s in &chunk.spheres[s0..spheres as usize] {
                         a_spheres.push(s);
                         if project_vine_bounds { a_sphere_ends.push(a_spheres.len()); }
@@ -4340,7 +4816,7 @@ impl FineBooks {
                 if let Some(lap) = lap {
                     stats.per_level[(pick.level as usize).min(7)] += 1;
                     stats.fading += u32::from(second.is_some());
-                    local = record_pick(&mut self.picks, &mut figs, pick, None) as i32;
+                    local = record_pick(&mut self.picks, &mut figs, fig_base, pick, None) as i32;
                     if alpha > 0.0 && alpha < 1.0 && let Some(slot) = plant && slot < (1 << 24) {
                         handing.push((handover_word(slot, alpha), [at[0], at[2]]));
                     }
@@ -4621,7 +5097,7 @@ impl FineBooks {
             stats.fading += u32::from(second.is_some() || appear_w < 1.0);
             stats.style_fading += u32::from(style_b.is_some());
             let row = figure_row(weight_b, alpha, frame_index, layered, highlight);
-            let local = record_pick(&mut self.picks, &mut figs, pick, Some(row)) as i32;
+            let local = record_pick(&mut self.picks, &mut figs, fig_base, pick, Some(row)) as i32;
             let pair = [first, second.unwrap_or(first)];
             let layers = &pair[..1 + usize::from(second.is_some())];
             let drawn_skin = layers.iter().any(|l| l.3 == FineStyle::Skin);
@@ -4830,7 +5306,7 @@ impl FineBooks {
         let mut order = std::mem::take(&mut self.order_buf);
         stats.candidates = keyed.key.len() as u32;
         let mut plant_buf = Vec::new();
-        keyed.order_plants_first(max_entries(), PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order, &mut self.sort_buf);
+        keyed.order_plants_first(row_room, PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order, &mut self.sort_buf);
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
         // Admission and draw order stay logical. A plant sample names the
@@ -4908,7 +5384,13 @@ impl FineBooks {
         stats.draws = plan.draws;
         stats.faces = plan.faces;
         stats.faces_whole = plan.whole;
-        let CameraPlan { direct: draws, steps, layers, .. } = plan;
+        let CameraPlan { direct: mut draws, steps, layers, .. } = plan;
+        // FINE-BOOKS C3: the camera's draws and records name copies from the part's first.
+        if row_base > 0 {
+            let base = row_base as u32;
+            draws.iter_mut().for_each(|d| d.first += base);
+            self.arg_buf.iter_mut().for_each(|a| a[4] += base);
+        }
         stats.plant_candidates = keyed.plant.iter().filter(|&&p| p != Cands::NO_PLANT).count() as u32;
         stats.plants_cut = stats.plants_seen - stats.plants_drawn;
         handing.retain(|w| plant_copies.drawn(w.0 >> 8));
@@ -4920,12 +5402,39 @@ impl FineBooks {
         let commands = (draws_at - copies_at).saturating_sub(plant_time);
         cpu.draws_us = [patches_at - rows_at, plant_time, copies_at - patches_at, commands]
             .map(|d| d.as_micros() as u32);
+        Walked {
+            casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
+            a_sphere_ends, handing, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, stage_at: draws_at,
+        }
+    }
+
+    /// **FINE-BOOKS C3: a walked list finished**: its sun casts laid out in `window` (the map's,
+    /// or one over every list's casters: [`sun_window`]) after its camera entries, and its
+    /// entries, copies, bones, records and (unless it is the static part) the sun uniform
+    /// written through `sink`.
+    pub(super) fn lay(&mut self, job: &Job<'_>, walked: Walked, window: Option<super::fine_sun::SunWindow>, sink: &mut impl FineSink) -> FineLists {
+        let Walked {
+            mut casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
+            a_sphere_ends, mut handing, needs, live: live_batch, lap_shifts, new_swap, mut stats, mut cpu, stage_at,
+        } = walked;
+        let mut stage_at = stage_at;
+        let mut stage = |cpu: &mut FineCpu, i: usize| {
+            let t = std::time::Instant::now();
+            cpu.stage_us[i] += (t - stage_at).as_micros() as u32;
+            stage_at = t;
+            t
+        };
+        let p = job.world;
+        let (w, h, d) = (p.width, p.height, p.depth);
+        let sw = job.switches;
+        let raster = job.raster.as_ref();
+        let (row_base, row_room) = self.part.rows();
+        let entries = &mut self.entry_buf;
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
-        let window = if let Some(r) = raster { r.window } else { super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z) };
         let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
-            casts.truncate(max_entries().saturating_sub(entries.len() + cover_count));
+            casts.truncate(row_room.saturating_sub(entries.len() + cover_count));
             casts.sort_by_key(|c| c.0);
             let mut sun_draws: Vec<Draw> = Vec::new();
             let mut laps: Vec<(f32, f32)> = Vec::new();
@@ -4938,7 +5447,7 @@ impl FineBooks {
                 let faces = lg.faces;
                 for &(sx, sz) in &laps {
                     if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
-                    if entries.len() + cover_count >= max_entries() {
+                    if entries.len() + cover_count >= row_room {
                         break 'casts;
                     }
                     let mut e = *e;
@@ -4958,11 +5467,16 @@ impl FineBooks {
             // FINE-DIRS: each cast names only the directions that face the sun
             // (`rcFineSunVert`'s test: the sun's x and z over its y).
             let sun_whole: u64 = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
-            let sun_draws = if sw.dirs_cull { split_by_dirs(sun_draws, &entries.rows, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
-            let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
-            let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
-            sink.write(Dev::Sun, 0, bytemuck::cast_slice(&u));
-            stats.upload_bytes += std::mem::size_of_val(&u) as u64;
+            let mut sun_draws = if sw.dirs_cull { split_by_dirs(sun_draws, &entries.rows, Toward::Along([win.a, 1.0, win.b])) } else { sun_draws };
+            // FINE-BOOKS C3: a cast names its row from the part's first.
+            sun_draws.iter_mut().for_each(|d| d.first += row_base as u32);
+            // The window's uniform is the picture's: a static list leaves it to the dynamic one.
+            if self.part != Part::Static {
+                let map = raster.map_or(super::fine_sun::MAP, |r| r.side) as f32;
+                let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
+                sink.write(Dev::Sun, 0, bytemuck::cast_slice(&u));
+                stats.upload_bytes += std::mem::size_of_val(&u) as u64;
+            }
             let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
             SunList { window: win, draws: sun_draws, steps: None, casters, faces, whole: sun_whole }
         });
@@ -4971,8 +5485,9 @@ impl FineBooks {
         stats.entries = (entries.len() + cover_count) as u32;
         if (stats.entries > 0 || !bones.is_empty()) && super::figure_why::FigureWhy::get().uploads_fine() {
             stats.upload_bytes += self.cover_data.upload(sink);
-            stats.upload_bytes += entries.upload(sink, &mut cpu);
+            stats.upload_bytes += entries.upload(sink, &mut cpu, row_base);
             if !bones.is_empty() {
+                debug_assert!(self.part != Part::Static, "a static list poses nothing");
                 sink.write(Dev::Bones, 0, bytemuck::cast_slice(&bones));
                 stats.upload_bytes += std::mem::size_of_val(bones.as_slice()) as u64;
             }
@@ -5000,19 +5515,22 @@ impl FineBooks {
             }
             records = args.len() as u32;
             let bytes = std::mem::size_of_val(args.as_slice()) as u64;
+            // FINE-BOOKS C3: the dynamic list's records go to a buffer of their own, so neither
+            // list's records, nor that buffer growing, move the other's.
+            let to = if self.part == Part::Dynamic { Dev::DynArgs } else { Dev::Args };
             if args.len() as u64 > self.args_room {
                 self.args_room = (args.len() as u64).next_power_of_two();
-                sink.remake(Dev::Args, self.args_room * std::mem::size_of::<Args>() as u64);
+                sink.remake(to, self.args_room * std::mem::size_of::<Args>() as u64);
             }
             if !args.is_empty() {
-                sink.write(Dev::Args, 0, bytemuck::cast_slice(args));
+                sink.write(to, 0, bytemuck::cast_slice(args));
                 stats.upload_bytes += bytes;
             }
             steps
         });
         let chunks = |d: &Draw| d.chunks();
         let calls = |list: &[Step], draws: &[Draw]| list.iter().map(|s| match *s {
-            Step::Multi { .. } => 1,
+            Step::Multi { .. } | Step::Dyn { .. } => 1,
             Step::Direct(i) => chunks(&draws[i as usize]),
         }).sum::<u32>();
         stats.calls = match &steps {
@@ -5027,7 +5545,7 @@ impl FineBooks {
         handing.sort_unstable_by_key(|w| w.0);
         handing.dedup_by_key(|w| w.0 >> 8);
         FineLists {
-            draws, steps, layers, has_cover: cover_count != 0, figs, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
+            draws, steps, layers, has_cover: cover_count != 0, figs, more_figs: None, merged: false, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
             hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks),
         }
     }
@@ -5063,11 +5581,11 @@ mod tests {
         let pick = |key| FinePick { key, ..FinePick::default() };
         let cover = figure_row(0., 1., -1, true, 0.);
         let animal = figure_row(0.25, 0.5, 17, false, 0.75);
-        assert_eq!(record_pick(&mut picks, &mut figs, pick(7), None), 0);
+        assert_eq!(record_pick(&mut picks, &mut figs, 0, pick(7), None), 0);
         assert!(figs.is_empty());
-        assert_eq!(record_pick(&mut picks, &mut figs, pick(2), Some(cover)), 0);
-        assert_eq!(record_pick(&mut picks, &mut figs, pick(9), None), 2);
-        assert_eq!(record_pick(&mut picks, &mut figs, pick(3), Some(animal)), 1);
+        assert_eq!(record_pick(&mut picks, &mut figs, 0, pick(2), Some(cover)), 0);
+        assert_eq!(record_pick(&mut picks, &mut figs, 0, pick(9), None), 2);
+        assert_eq!(record_pick(&mut picks, &mut figs, 0, pick(3), Some(animal)), 1);
         assert_eq!(picks, [pick(7), pick(2), pick(9), pick(3)]);
         assert_eq!(figs, [cover, animal]);
         assert_eq!(figs[1][6], 17);
@@ -6292,6 +6810,7 @@ mod tests {
                         Step::Multi { first, count } => {
                             out.extend(args[first as usize..(first + count) as usize].iter().map(|r| r[4]));
                         }
+                        Step::Dyn { .. } => unreachable!("a plan's own steps"),
                     }
                 }
                 out
