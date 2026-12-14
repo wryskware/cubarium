@@ -258,6 +258,33 @@ fn the_guard_follows_the_cameras_speed_and_is_none_at_rest() {
     assert!(g.observe(&view(yaw), SIZE, ms(t)).is_zero(), "still for {STILL:?}");
 }
 
+/// CORE-DROP: after a restart (the core made again) the camera's travel across the gap is no
+/// motion: a camera moved while nothing was drawn and still since asks the exact pick from
+/// its first picture on, not after [`STILL`]; one that moves again is guarded at once. Without
+/// the restart the same pictures are guarded (the case it rejects).
+#[test]
+fn after_a_restart_a_still_camera_is_exact_at_once() {
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let moved = |g: &mut GuardTrack| {
+        g.observe(&view(0.), SIZE, ms(0));
+        let moving = g.observe(&view(1.), SIZE, ms(16));
+        assert!(!moving.is_zero(), "fixture: a turning camera is guarded: {moving:?}");
+    };
+    // Without a restart: the jump back across a 50 ms gap is a motion.
+    let mut kept = GuardTrack::default();
+    moved(&mut kept);
+    assert!(!kept.observe(&view(0.), SIZE, ms(66)).is_zero(), "fixture: a jump is a motion without a restart");
+    assert!(!kept.observe(&view(0.), SIZE, ms(82)).is_zero(), "fixture: and stays guarded until still for {STILL:?}");
+    let mut g = GuardTrack::default();
+    moved(&mut g);
+    g.restart();
+    assert!(g.current().is_zero(), "a restart starts at none");
+    assert!(g.observe(&view(0.), SIZE, ms(66)).is_zero(), "the first picture after a restart");
+    assert!(g.observe(&view(0.), SIZE, ms(82)).is_zero(), "a still camera after a restart");
+    assert!(!g.observe(&view(0.5), SIZE, ms(98)).is_zero(), "a camera moving after a restart is guarded at once");
+}
+
 /// A drawn pick fits a picture whose camera is within its guard and of the same size, look,
 /// caps and world; a zero guard fits only its own camera.
 #[test]

@@ -6,14 +6,13 @@ their calls.
 
 ## What is here
 
-- `hand/glyphs.txt`: the glyph table, the final so far: Wrysk's pick of each glyph from the three passes. The
-  capital C is still open (it holds the first pass's, which they picked but want better). One block per character, 13 rows of 7, `#`
-  lit and `.` unlit; the layout is in the first lines of `hand/sheet.py`. Every pass was drawn from scratch
-  by Astra (gpt-6.3-astra), told not to look at any existing font.
-- `hand/picks.txt`: Wrysk's picks as pasted (A, B or C per glyph, and notes). `apply_picks.py` builds
-  `hand/final.txt` from them (no pick takes C); the colon's lower dot was then moved down a row by hand, as
-  its note asked. `hand/c-candidates.txt`: six capital Cs by Astra for the other note ("still needs work"); Wrysk liked
-  none of them more than the first pass's and will draw their own in the page.
+- `hand/glyphs.txt`: the glyph table, the final so far: Wrysk's pick of each glyph from the three passes, and
+  15 glyphs they drew themselves in the page (# 4 7 : C D J U Y c e i l q r). One block per character, 13
+  rows of 7, `#` lit and `.` unlit; the layout is in the first lines of `hand/sheet.py`. The three passes
+  were drawn from scratch by Astra (gpt-6.3-astra), told not to look at any existing font.
+- `hand/picks.txt`: Wrysk's picks and drawings as pasted from the page. `apply_picks.py` builds
+  `hand/final.txt` from them (no pick takes C). `hand/c-candidates.txt`: six capital Cs by Astra, none
+  liked more than the first pass's; Wrysk drew their own.
 - `hand/pass1.txt`: the first pass as drawn (rounder). `hand/pass1-u.txt`: the same with its U redrawn (it
   read as a V). `hand/pass2.txt`: the second pass ("more sci-fi": squared, flat roofs, broken crossbars).
 - `hand/pass3.txt`: the third pass, kept as it was shown.
@@ -35,7 +34,7 @@ their calls.
   case, descenders two rows down.
 - The game already draws the unlit dots itself (`game/ui/neon/neon_dot_field.gd`); from the font it reads the
   lit outlines, each cell's zone and a dot's area.
-- Of 94 glyphs, the final matches Gridlite dot for dot on 21 and Doto on 31 (the third pass: 23 and 30; the
+- Of 94 glyphs, the final matches Gridlite dot for dot on 22 and Doto on 27 (the third pass: 23 and 30; the
   second: 12 and 22); Gridlite and Doto match each other on 23. None of the six candidate Cs matches either.
 
 ## Left to do if it is adopted

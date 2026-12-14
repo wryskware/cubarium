@@ -34,6 +34,7 @@
 //! draws the six (a capture's A/B).
 #![forbid(unsafe_code)]
 
+pub mod aside;
 mod cover;
 #[cfg(test)]
 mod guard_tests;
@@ -547,7 +548,8 @@ fn glow_bits(glow: f32) -> u32 {
 #[repr(C)]
 struct FinePush {
     k: [i32; 4],
-    /// LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for (x, y).
+    /// LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for (x, y); COVER-GUARD:
+    /// z, the picture's layered focal length ([`FineFrame::focal`], its `f32` bits).
     origin: [i32; 4],
 }
 
@@ -1354,6 +1356,14 @@ pub(super) struct FineFrame {
     live: Option<super::fine_live::LiveFrame>,
     /// MODELS-SHADOW: the sun map's window and draws this frame (`None`: nothing casts).
     sun: Option<Arc<SunFrame>>,
+    /// COVER-GUARD: **the layered cover's focal length for this picture's camera** (pixels a
+    /// voxel spans times clip w, [`meadow_projection_of`]), handed to the draws with which the
+    /// shader blends a cover brick's levels by the pixels a voxel spans at each blade's root.
+    /// The entries carry their list camera's, which a guarded list's picture does not share:
+    /// that value is a finite difference, the same for every camera of one projection only to
+    /// a few millionths, and those move blades by a sample. Equal, bit for bit, to what the
+    /// entries of the picture's own exact list carry.
+    focal: f32,
 }
 
 /// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
@@ -1449,6 +1459,7 @@ impl FineFrame {
             casting_plants: self.casting_plants.clone(),
             live: None,
             sun: self.sun.clone(),
+            focal: self.focal,
         }
     }
 
@@ -1603,6 +1614,11 @@ impl FineFrame {
         let more = self.more_figs.as_deref().map(|(at, rows)| (u64::from(*at) * 48, bytemuck::cast_slice(rows.as_slice())));
         std::iter::once((0, bytemuck::cast_slice(self.figs.as_slice()))).chain(more).filter(|(_, b)| !b.is_empty())
     }
+    /// A camera draw's [`FinePush::origin`]: the layer's origin, and this picture's layered focal.
+    fn push_origin(&self, origin: (u32, u32)) -> [i32; 4] {
+        [origin.0 as i32, origin.1 as i32, self.focal.to_bits() as i32, 0]
+    }
+
     /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
     /// after the frame's `before` figure records; the layer's texel (0, 0) is screen pixel
     /// `origin` (LAYER-B-RECT).
@@ -1641,7 +1657,7 @@ impl FineFrame {
             for step in &steps[usize::from(b)] {
                 let d = match *step {
                     Step::Multi { first, count } | Step::Dyn { first, count } => {
-                        let push = FinePush { k: [0, before as i32, -1, 1], origin: [origin.0 as i32, origin.1 as i32, 0, 0] };
+                        let push = FinePush { k: [0, before as i32, -1, 1], origin: self.push_origin(origin) };
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
                         let records = match step {
                             Step::Dyn { .. } => self.dyn_args.as_ref().expect("a merged frame's records"),
@@ -1654,7 +1670,7 @@ impl FineFrame {
                 };
                 let push = FinePush {
                     k: [d.first_face as i32, before as i32, d.skin, 1],
-                    origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+                    origin: self.push_origin(origin),
                 };
                 pass.set_immediates(0, bytemuck::bytes_of(&push));
                 draw_direct(pass, d, true, |n| [Some(0..n), None]);
@@ -1664,7 +1680,7 @@ impl FineFrame {
         for d in self.draws.iter().filter(|d| d.b == b && !d.plant) {
             let push = FinePush {
                 k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
-                origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+                origin: self.push_origin(origin),
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             // FIGURE-WHY: the part a probe names of each run of the directions it shows.
@@ -1852,6 +1868,8 @@ pub(super) struct FinePass {
     /// drone and build the dynamic list each picture, written as they go; the two merged for
     /// the draw ([`FineLists::merge`]).
     pub(super) split: Option<Box<FineBooks>>,
+    /// FINE-ASIDE: the static list made on the lister ([`aside`]); `None`: on this thread.
+    aside: Option<Box<aside::Aside>>,
 }
 
 /// **FINE-BOOKS: the device buffers the books write** ([`FineSink`]'s targets).
@@ -4307,6 +4325,7 @@ impl FinePass {
             record: std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "record"),
             books,
             split: None,
+            aside: None,
         };
         pass.set_split(std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "split"));
         Ok(pass)
@@ -4349,6 +4368,9 @@ impl FinePass {
 
     /// The model bytes and arena bytes of the books, into the stats.
     fn arena_stats(&mut self) {
+        if self.aside.as_ref().is_some_and(|a| a.lent.is_some()) {
+            return;
+        }
         self.stats.model_bytes = self.books.model_bytes;
         self.stats.arena_bytes = self.books.arena_size - u64::from(entry_slots()) * 8;
     }
@@ -4362,6 +4384,10 @@ impl FinePass {
 
     /// [`Self::set_models`] with `room` bytes of faces to spare for [`Self::put_model`].
     pub(super) fn set_models_with_room(&mut self, gpu: &Gpu, mut models: Vec<Model>, room: u64) -> Result<()> {
+        // FINE-ASIDE: the books home first; every list made before is void.
+        if !self.aside_whole_set(gpu, models.len()) {
+            return Ok(());
+        }
         models.iter_mut().for_each(Model::sort_by_direction);
         let up = upload_with_room(gpu, &models, room)?;
         self.dev.arena = up.arena;
@@ -4425,6 +4451,13 @@ impl FinePass {
     /// FINE-MOVE: the presenter's helpers a frame's cover walk runs on (`None`: the calling
     /// thread alone). The frame is the same either way.
     pub(super) fn set_helpers(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
+        if let Some(a) = &mut self.aside {
+            // FINE-ASIDE: the books take them at home only (never on the lister).
+            a.helpers.clone_from(&pool);
+            if a.lent.is_some() {
+                return;
+            }
+        }
         self.books.helpers = pool;
     }
 
@@ -4434,6 +4467,14 @@ impl FinePass {
     /// (nothing changed): no such model, or the rows pass its palette.
     pub(super) fn put_colours(&mut self, gpu: &Gpu, index: usize, first: usize, colours: &[fine::Colour]) -> bool {
         let mut sink = WriteNow { gpu, dev: &mut self.dev };
+        // FINE-ASIDE: the static books may be on the lister: written where the dynamic books'
+        // mirror places the model (the arena as the device holds it now; a grown or repacked
+        // arena copies these rows with the rest).
+        if self.aside.is_some()
+            && let Some(d) = &mut self.split
+        {
+            return d.put_colours(&mut sink, index, first, colours);
+        }
         let put = self.books.put_colours(&mut sink, index, first, colours);
         if let Some(d) = &mut self.split {
             d.mirror_models(&self.books);
@@ -4444,6 +4485,10 @@ impl FinePass {
     /// **COVER-WIRE: model `index` replaced by `model`** (or `model` added when `index` is
     /// the count), written into the pass's buffers in place ([`FineBooks::put_model`]).
     pub(super) fn put_model(&mut self, gpu: &Gpu, index: usize, model: Model) -> Result<bool> {
+        // FINE-ASIDE: put with the next static list (its writes ride with that list).
+        if let Some(a) = &mut self.aside {
+            return Ok(a.queue_put(index, model));
+        }
         let put = if self.record {
             let mut rec = Record::default();
             let put = self.books.put_model(&mut rec, index, model)?;
@@ -4463,7 +4508,20 @@ impl FinePass {
 
     /// The models drawn.
     pub(super) fn models(&self) -> &[Model] {
-        &self.books.scene.models
+        // FINE-ASIDE: while the books are on the lister, the dynamic books' mirror (as of the
+        // last list installed).
+        match (&self.aside, &self.split) {
+            (Some(a), Some(d)) if a.lent.is_some() => &d.scene.models,
+            _ => &self.books.scene.models,
+        }
+    }
+
+    /// FINE-ASIDE: how many models the pass holds or will once the puts asked are made.
+    pub(super) fn model_count(&self) -> usize {
+        match &self.aside {
+            Some(a) => a.expected_models,
+            None => self.books.models.len(),
+        }
     }
 
     /// The instances and look drawn (FINE-BOOKS C3: split, the static books' alone).
@@ -4473,6 +4531,10 @@ impl FinePass {
 
     /// FINE-PLANTS: how a grown plant's voxels change ([`FinePlace::Grown`]).
     pub(super) fn set_plant_timing(&mut self, timing: PlantTiming) {
+        if let Some(a) = &mut self.aside {
+            a.pending.timing = Some(timing);
+            return;
+        }
         if self.books.plant_timing != timing {
             self.books.plant_timing = timing;
             self.books.inputs += 1;
@@ -4512,6 +4574,12 @@ impl FinePass {
     /// A new list of instances (and look), keeping each key's level and fade.
     pub(super) fn set_instances(&mut self, instances: Vec<FineInstance>, look: LodLook, level: Option<u8>) {
         match &mut self.split {
+            // FINE-ASIDE: the static instances are the lister's step's; only the animals and
+            // the drone are set here.
+            Some(d) if self.aside.is_some() => {
+                let dynamic = instances.into_iter().filter(|i| matches!(i.place, FinePlace::Figure { .. } | FinePlace::Posed { .. })).collect();
+                d.set_instances(dynamic, look, level);
+            }
             // FINE-BOOKS C3: the animals and the drone to the dynamic books, the rest kept.
             Some(d) => {
                 let (dynamic, still): (Vec<FineInstance>, Vec<FineInstance>) = instances.into_iter()
@@ -4592,7 +4660,10 @@ impl FinePass {
 
     /// Forget every instance's level and style (the next frame picks afresh, with no fades).
     pub(super) fn forget_levels(&mut self) {
-        self.books.forget_levels();
+        match &mut self.aside {
+            Some(a) => a.pending.forget = true,
+            None => self.books.forget_levels(),
+        }
         if let Some(d) = &mut self.split {
             d.forget_levels();
         }
@@ -4645,7 +4716,9 @@ impl FinePass {
             .or_else(|| renderer.life_inputs().2.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
             .unwrap_or(&self.still_tips).clone();
         let own_plant_cells = self.books.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
-        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells;
+        // FINE-ASIDE: a frame with the static list made aside is never the last one again (its
+        // books may be on the lister; its list is the newest the lister made).
+        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells && self.aside.is_none();
         let key = PrepKey {
             view: *centred,
             size,
@@ -4705,6 +4778,9 @@ impl FinePass {
             self.live = Some(super::fine_live::LivePass::new(gpu, renderer, rig, unit_m)?);
             live_build_ms = began.elapsed().as_secs_f64() * 1e3;
         }
+        // FINE-ASIDE: LIVE's pass lent to the job (and back after it) so the pass can be lent
+        // to its own aside path while the job borrows it.
+        let live_pass = self.live.take();
         let lists = {
             let job = Job {
                 view: *view,
@@ -4719,17 +4795,29 @@ impl FinePass {
                 sway_bound,
                 switches: self.switches(),
                 began: prepare_at,
-                picture: Picture { figures: renderer.life_inputs().0, unposed: renderer.unposed_figures(), live: self.live.as_ref() },
+                picture: Picture { figures: renderer.life_inputs().0, unposed: renderer.unposed_figures(), live: live_pass.as_ref() },
                 // FINE-BOOKS C4: today's lists are each picture's exact ones.
                 guard: Guard::EXACT,
                 epoch: 0,
             };
-            if let Some(dynamic) = self.split.as_deref_mut() {
+            let aside = if self.aside.is_some() && self.split.is_some() {
+                let sway = life_draw.and_then(LifeDraw::sway_bound);
+                self.aside_lists(gpu, &job, centred, sway, matches!(camera_toward, Toward::Eye(_)))
+            } else {
+                None
+            };
+            if let Some(lists) = aside {
+                lists
+            } else if let Some(dynamic) = self.split.as_deref_mut() {
                 // FINE-BOOKS C3: the static list recorded (P3's lister will build it), the
                 // dynamic one written as it goes (P3's picture thread), the sun casts of both
                 // laid out in one window, the static list installed before the dynamic one
                 // writes, merged for the draw.
-                let still = Job { picture: Picture::none(), raster: job.raster.clone(), ..job };
+                // FINE-ASIDE: the sway bound as the static books now hold their plants (they may
+                // have been on the lister when the picture began).
+                let sway_bound = life_draw.filter(|_| self.dirs_cull && self.books.has_plants && matches!(camera_toward, Toward::Eye(_)))
+                    .and_then(LifeDraw::sway_bound);
+                let still = Job { picture: Picture::none(), raster: job.raster.clone(), sway_bound, ..job };
                 let mut writes = Record::default();
                 let walked = self.books.walk(&still, &mut writes);
                 let animals = dynamic.walk(&job, &mut WriteNow { gpu, dev: &mut self.dev });
@@ -4750,10 +4838,18 @@ impl FinePass {
                 self.books.build(&job, &mut WriteNow { gpu, dev: &mut self.dev })
             }
         };
+        self.live = live_pass;
         if let Some(mask) = tiles.as_deref_mut() {
             lists.needs.iter().for_each(|&n| mask.add(n));
         }
-        self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms)
+        // COVER-GUARD: the layered cover blends its levels for this picture's camera, whatever
+        // camera the drawn list was made for (the same value its own exact list's entries hold).
+        let focal = meadow_projection_of(view, lod_size).0;
+        let finish_at = Instant::now();
+        let frame = self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms, focal);
+        // ASIDE-STALL: the finish's lap in the aside meter.
+        self.aside_finished(finish_at.elapsed().as_secs_f64() * 1e3);
+        frame
     }
 
     /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order
@@ -4768,7 +4864,7 @@ impl FinePass {
     /// picture made from the same ([`PrepKey`]).
     #[allow(clippy::too_many_arguments)]
     fn finish(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, mut lists: FineLists, tips: wgpu::Buffer, life_tips: bool, key: PrepKey, keeps: bool,
-        prepare_at: Instant, live_build_ms: f64) -> Result<FineFrame> {
+        prepare_at: Instant, live_build_ms: f64, focal: f32) -> Result<FineFrame> {
         let finish_at = Instant::now();
         let mut cpu = lists.cpu;
         cpu.live_build_ms = live_build_ms;
@@ -4859,7 +4955,7 @@ impl FinePass {
             handing: lists.handing, group, draws: Arc::new(lists.draws), quads, indirect, figs: Arc::new(lists.figs),
             more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
-            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
+            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal,
         };
         cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
