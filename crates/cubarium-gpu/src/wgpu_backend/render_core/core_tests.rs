@@ -1733,6 +1733,8 @@ mod real_light;
 mod real_light_indep;
 // DUSK-SHADOW-TESTS: the independent pass: shadow lengths to the horizon, a torus's copies.
 mod dusk_shadow_indep;
+// GLOW-EDGE-TESTS: the independent pass: lit + glow on emitters, the bloom's resolved glow.
+mod glow_edge_indep;
 
 /// A still world through the app's mesh primary. The selected cell is in air in front
 /// of the camera. Compare frames produced in this run, so changing a preset needs no oracle update.
