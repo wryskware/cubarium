@@ -322,6 +322,14 @@ fn rig_with_params(p: VoxelParams) -> Option<Rig> {
     Some(Rig { gpu, r, target, key: 0 })
 }
 
+/// FSR-ON: a rig over a device the test opened itself (one without some features).
+fn rig_on(gpu: Gpu) -> Rig {
+    let p = params();
+    let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
+    let target = Headless::new(&gpu, &r).expect("headless target");
+    Rig { gpu, r, target, key: 0 }
+}
+
 struct Shot {
     rgba: Vec<u8>,
     surface: Vec<[u32; 4]>,

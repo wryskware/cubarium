@@ -41,6 +41,10 @@ use super::{CS, CoreView, Gpu, Image, SunPath, compute, entry, float2d, group, i
 pub struct FsrSettings {
     /// RCAS sharpening, 0..=1; zero bypasses RCAS.
     pub sharpness: f32,
+    /// FSR-ON (`[light] fsr_reactive`): the reactive mask's value, 0..=1, on surfaces that may
+    /// move with no motion vector (figure layers, water, plants without a velocity) while the
+    /// life clock runs.
+    pub reactive: f32,
     /// View space is in voxels; FSR judges disocclusion distances in metres.
     pub meters_per_voxel: f32,
     /// PLANT-MV (`[light] fsr_motion`): the swaying plants write where each of their pixels
@@ -319,6 +323,12 @@ impl Resolve {
     #[cfg(test)]
     pub(super) fn fsr_motion_targets(&self) -> Option<(Option<&wgpu::Texture>, &wgpu::Texture)> {
         match &self.mode { Mode::Fsr(r) => Some(r.motion_targets()), Mode::Own(_) => None }
+    }
+
+    /// FSR-ON's tests: the reactive mask FSR took (FSR's resolve only).
+    #[cfg(test)]
+    pub(super) fn fsr_reactive_target(&self) -> Option<&wgpu::Texture> {
+        match &self.mode { Mode::Fsr(r) => Some(r.reactive_target()), Mode::Own(_) => None }
     }
 
     /// PLANT-MV: clear the velocity target to "nobody wrote" (nothing without one).

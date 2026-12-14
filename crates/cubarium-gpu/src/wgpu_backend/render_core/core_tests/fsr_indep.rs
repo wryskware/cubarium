@@ -23,7 +23,7 @@ use crate::wgpu_backend::render_core::{Primary, temporal::{FsrSettings, Settings
 
 /// FSR with RCAS bypassed (the config's default sharpness) at the rig's eighth-metre voxels.
 // PLANT-MV: these tests were written for the trial's camera motion, so they keep it.
-const FSR: FsrSettings = FsrSettings { sharpness: 0., meters_per_voxel: 0.125, object_motion: false };
+const FSR: FsrSettings = FsrSettings { sharpness: 0., reactive: 0.9, meters_per_voxel: 0.125, object_motion: false };
 
 fn cam() -> CoreCamera {
     CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.)

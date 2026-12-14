@@ -6,7 +6,7 @@ use super::*;
 use super::temporal::{SETTINGS, rms};
 use crate::wgpu_backend::render_core::{Primary, temporal::{FsrSettings, Settings, scene_size}};
 
-const FSR: FsrSettings = FsrSettings { sharpness: 0., meters_per_voxel: 0.125, object_motion: false };
+const FSR: FsrSettings = FsrSettings { sharpness: 0., reactive: 0.9, meters_per_voxel: 0.125, object_motion: false };
 
 fn smooth(ratio: f32, fsr: Option<FsrSettings>) -> CoreLook {
     CoreLook { primary: Primary::Mesh { samples: 1 }, water: false, life: false,
@@ -106,5 +106,97 @@ fn switching_back_and_forth_between_frames_recovers_each_resolve() {
         assert!(rms(&b.rgba, &fsr_cold.rgba) < 0.5, "round {round}: FSR came back cold ({:.2})", rms(&b.rgba, &fsr_cold.rgba));
         assert_eq!(b.surface, fsr_cold.surface, "round {round}");
     }
+    rig.no_errors();
+}
+
+/// FSR-ON: [`sparse`] with a still pool beside the focus (water takes the reactive mask while
+/// the life clock runs).
+fn pooled() -> Scene {
+    let mut s = sparse();
+    for z in 3..9 {
+        for x in 22..30 {
+            water(&mut s, x, 2, z, 1.);
+        }
+    }
+    s
+}
+
+/// FSR-ON: on a device FSR can run on, a look asking for FSR is drawn by FSR, and the core
+/// says so; leaving Smooth, it names no resolve.
+#[test]
+fn a_device_that_can_run_fsr_draws_smooth_with_it() {
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(PIC);
+    assert_eq!(core.smooth_resolve_drawn(), None, "no frame yet");
+    rig.shot(&mut core, &view, smooth(1.5, Some(FSR)));
+    assert_eq!((core.smooth_resolve_drawn(), core.fsr_refused()), (Some("fsr"), None));
+    rig.shot(&mut core, &view, smooth(1.5, None));
+    assert_eq!(core.smooth_resolve_drawn(), Some("own"));
+    rig.shot(&mut core, &view, CoreLook { temporal: None, ..smooth(1., None) });
+    assert_eq!(core.smooth_resolve_drawn(), None, "Off names no resolve");
+    rig.no_errors();
+}
+
+/// FSR-ON: a device without FSR's features (the adapter's FLOAT32_FILTERABLE withheld)
+/// draws Smooth with the game's own resolve when the look asks for FSR: frame for frame the
+/// picture of a core asked for the own resolve, no GPU error, and one refusal kept (FSR is
+/// not tried again: its reason stays the first one).
+#[test]
+fn a_device_fsr_cannot_run_on_draws_smooth_with_the_own_resolve() {
+    let gpu = match Gpu::open_without(sp_fidelity_wgpu::core_required_features()) {
+        Ok(gpu) => gpu,
+        Err(e) => { eprintln!("skipped: no GPU device ({e})"); return; }
+    };
+    assert!(!gpu.device.features().contains(sp_fidelity_wgpu::core_required_features()), "the feature is withheld");
+    let mut rig = rig_on(gpu);
+    let scene = sparse();
+    rig.load(&scene);
+    let view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(PIC);
+    let mut own = rig.core();
+    own.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let mut asked = rig.core();
+    asked.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let mut first = None;
+    for k in 0..4 {
+        let want = rig.shot(&mut own, &view, smooth(1.5, None));
+        let got = rig.shot(&mut asked, &view, smooth(1.5, Some(FSR)));
+        assert!(want.rgba == got.rgba && want.surface == got.surface, "frame {k}: not the own resolve's picture");
+        assert_eq!(asked.smooth_resolve_drawn(), Some("own"), "frame {k}");
+        let why = asked.fsr_refused().expect("FSR refused").to_string();
+        assert!(why.contains("FLOAT32_FILTERABLE"), "the reason names the missing feature: {why}");
+        assert_eq!(first.get_or_insert(why.clone()), &why, "frame {k}: refused once, kept");
+    }
+    rig.no_errors();
+}
+
+/// FSR-ON: `FsrSettings::reactive` (`[light] fsr_reactive`) is the value of the reactive mask
+/// FSR takes: with the life clock running, the pool's pixels hold exactly it and every other
+/// pixel zero, so two values give two masks.
+#[test]
+fn the_reactive_setting_is_the_mask_fsr_takes() {
+    let Some(mut rig) = rig() else { return };
+    let scene = pooled();
+    rig.load(&scene);
+    let view = CoreCamera::perspective([18., 3., 10.], 21., 37., 47., 28.).view(PIC);
+    let mut masks = Vec::new();
+    for reactive in [0.25f32, 0.75] {
+        let mut core = rig.core();
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+        let look = CoreLook { water: true, ..smooth(1.5, Some(FsrSettings { reactive, ..FSR })) };
+        for i in 1..=3 {
+            rig.run_clock(i);
+            rig.shot(&mut core, &view, look);
+        }
+        let t = core.temporal.as_ref().unwrap();
+        let mask: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&read_raw(&rig.gpu, t.fsr_reactive_target().expect("FSR's resolve"), 4)).to_vec();
+        assert!(mask.iter().all(|&v| v == 0. || v == reactive), "{reactive}: only 0 and the setting");
+        assert!(mask.iter().any(|&v| v == reactive), "{reactive}: the pool takes the setting");
+        masks.push(mask);
+    }
+    assert_ne!(masks[0], masks[1]);
     rig.no_errors();
 }
