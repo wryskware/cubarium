@@ -6,9 +6,9 @@
 //! the entry cap), then the levels. Addresses are in 16-byte words, as read by
 //! `fineCameraEntry`. Changing the camera never moves or rewrites a level.
 
-use super::{CANDLE_BYTES, Cands, CoverLook, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FxHashMap,
-    Gpu, MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
-    glow_bits, max_entries, storage};
+use super::{CANDLE_BYTES, Cands, CoverLook, Dev, ENTRY_BYTES, EntryGpu, FineCpu, FineInstance, FinePlace, FineSink, FxHashMap,
+    MeadowGrid, Model, ModelGpu, PlantTiming, Src, Toward, band, changed_span, entry_dirs,
+    glow_bits, max_entries};
 
 const LEVELS: usize = 4;
 const HEADER: usize = 2;
@@ -121,19 +121,25 @@ impl CopyRef {
 
     // entry_dirs for the unposed, identity axes of a cover patch.
     fn dirs(self, boxes: &[PatchBox], toward: Toward) -> u8 {
-        match toward {
-            Toward::Along(d) => {
+        match toward.eye_ball() {
+            None => {
+                let Toward::Along(d) = toward else { unreachable!("only a direction has no eye") };
                 let eps = 1e-5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 direction_bits(d, [-eps; 3], [eps; 3])
             }
-            Toward::Eye(eye) => {
+            Some((eye, ball)) => {
                 let n = self.at as usize;
                 let b = &boxes[n / LEVELS];
                 let (lo, hi) = b.planes[n % LEVELS];
                 // Round the lap translation before subtracting, as in a full entry.
                 let [x, y, z] = b.pos;
                 let rel = [eye[0] - (x + self.shift[0]), eye[1] - y, eye[2] - (z + self.shift[1])];
-                direction_bits(rel, lo, hi)
+                if ball > 0.0 {
+                    // FINE-BOOKS C4: any eye in the ball (a patch's axes are the world's).
+                    direction_bits(rel, lo.map(|v| v - ball), hi.map(|v| v + ball))
+                } else {
+                    direction_bits(rel, lo, hi)
+                }
             }
         }
     }
@@ -196,11 +202,18 @@ impl PlantBox {
 // model's x axis is (u, v) and its z axis is (-v, u).
 // fineCornerOf moves each face centre only along world x by the signed tip
 // times a clamped height share. Keep both sides anywhere inside that sweep.
-fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], sway_bound: Option<(u32, f32)>) -> u8 {
+// FINE-BOOKS C4: `ball`, any eye within that radius of `eye` (zero: `eye` alone); the
+// quarter turns keep its length, so the box's sides move out by it.
+fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], ball: f32, sway_bound: Option<(u32, f32)>) -> u8 {
     let [x, y, z] = [0, 1, 2].map(|i| eye[i] - e.pos[i]);
     let [u, v] = e.ax;
     let rel = [u * x + v * z, y, -v * x + u * z];
-    let mut dirs = box_dirs(rel, e.origin, dims, e.pos[3]);
+    let mut dirs = if ball > 0.0 {
+        let (lo, hi) = box_planes([e.origin[0], e.origin[1], e.origin[2]], dims, e.pos[3]);
+        direction_bits(rel, lo.map(|v| v - ball), hi.map(|v| v + ball))
+    } else {
+        box_dirs(rel, e.origin, dims, e.pos[3])
+    };
     if !matches!(e.sway, Sway::Still) {
         // Outside ordinary f32 precision, retain the unconditional pair.
         let axis = if u != 0.0 { 0 } else { 2 };
@@ -212,7 +225,7 @@ fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], sway_bound: Optio
             // Cover rounding of local and translated centres, plus same_view's
             // 1e-6 relative eye drift while reusing a prepared frame.
             let scale = 1.0 + eye[0].abs() + e.pos[0].abs() + lo.abs() + extent + travel;
-            let pad = travel + 1e-5 * scale;
+            let pad = travel + ball + 1e-5 * scale;
             if scale <= LIMIT && (rel[axis] < lo - pad || rel[axis] > lo + extent + pad) {
                 return dirs;
             }
@@ -577,21 +590,24 @@ impl EntryRows {
 
     pub(super) fn plant_dirs(&self, copy: CopyRef, rows: &[EntryGpu], dims: [u32; 3], toward: Toward, sway_bound: Option<(u32, f32)>) -> u8 {
         let at = copy.at as usize;
-        match toward {
-            Toward::Eye(eye) => grown_eye_dirs(&self.plant_boxes[at], dims, eye, sway_bound),
-            Toward::Along(_) => entry_dirs(&rows[at], dims, toward),
+        match toward.eye_ball() {
+            Some((eye, ball)) => grown_eye_dirs(&self.plant_boxes[at], dims, eye, ball, sway_bound),
+            None => entry_dirs(&rows[at], dims, toward),
         }
     }
 
-    pub(super) fn upload(&mut self, gpu: &Gpu, arena: &wgpu::Buffer, cpu: &mut FineCpu) -> u64 {
+    /// The changed rows into the arena's entries from row `base` (FINE-BOOKS C3: the part's
+    /// first; the candles are the plants', which only a list from row 0 holds).
+    pub(super) fn upload(&mut self, sink: &mut impl FineSink, cpu: &mut FineCpu, base: usize) -> u64 {
         let mut bytes = 0;
-        if self.candles_changed {
+        debug_assert!(base == 0 || self.plants == 0, "only a list from row 0 holds plants");
+        if self.candles_changed && base == 0 {
             bytes = self.candles.len() as u64 * 4;
             debug_assert!(bytes <= CANDLE_BYTES);
-            gpu.queue.write_buffer(arena, 0, bytemuck::cast_slice(&self.candles));
+            sink.write(Dev::Arena, 0, bytemuck::cast_slice(&self.candles));
         }
         bytes + self.writes(cpu, |first, rows| {
-            gpu.queue.write_buffer(arena, CANDLE_BYTES + first as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
+            sink.write(Dev::Arena, CANDLE_BYTES + (base + first) as u64 * ENTRY_BYTES, bytemuck::cast_slice(rows));
         })
     }
 
@@ -639,42 +655,70 @@ fn plant_spans(changed: &[usize], mut write: impl FnMut(std::ops::Range<usize>))
 
 // A patch uses a logical copy but no physical row. Keep the two indices
 // distinct even though both suffixes start immediately after the trees.
-fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a [PatchBox], plants: usize, toward: Toward)
+fn other_directions<'a>(copies: &'a [CopyRef], rows: &'a [EntryGpu], boxes: &'a [PatchBox], plants: usize, base: usize, toward: Toward)
     -> impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a
 {
     move |i, dims| {
         let copy = copies[i - plants];
         if copy.local == DYNAMIC {
-            entry_dirs(&rows[copy.at as usize - plants], dims, toward)
+            entry_dirs(&rows[copy.at as usize - base - plants], dims, toward)
         } else {
             copy.dirs(boxes, toward)
         }
     }
 }
 
+/// The books of the copies' buffer ([`super::FineDevice::cover`]): the copy list, the
+/// resident patches, and the buffer's size on the device.
 pub(super) struct CoverData {
-    pub(super) buffer: wgpu::Buffer,
+    size: u64,
     patches: Vec<Patch>,
     boxes: Vec<PatchBox>,
     list: Vec<CopyRef>,
     held: Vec<CopyRef>,
+    /// FINE-BOOKS C3: the part's first copy position and entry row (one number: the dynamic
+    /// list's copies and rows both take the last share), and whether it writes the header.
+    base: u32,
+    header: bool,
 }
 
 impl CoverData {
-    pub(super) fn new(gpu: &Gpu) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            buffer: storage(gpu, "core fine copies", u64::from(first_level()) * WORD),
+            size: (u64::from(first_level()) * WORD).max(16),
             patches: Vec::new(),
             boxes: Vec::new(),
             list: Vec::new(),
             held: Vec::new(),
+            base: 0,
+            header: true,
         }
+    }
+
+    /// FINE-BOOKS C3: the part's first copy and row, and whether it writes the list's header
+    /// (the static list's: its focal length and the patches' start).
+    pub(super) fn set_region(&mut self, base: u32, header: bool) {
+        if (base, header) != (self.base, self.header) {
+            self.held.clear();
+        }
+        (self.base, self.header) = (base, header);
+    }
+
+    /// FINE-BOOKS C3: the device's copy list is not what was last written (the buffer was made
+    /// afresh by the other list's build): the next upload writes the whole list.
+    pub(super) fn forget_held(&mut self) {
+        self.held.clear();
     }
 
     /// The first four levels of up to the frame cap of patches have resident
     /// slots. Extra levels or higher grid indices use the full entry path,
     /// so neither the draw cap nor which copies can be kept changes.
-    pub(super) fn refresh(&mut self, gpu: &Gpu, grid: &MeadowGrid, look: &CoverLook<'_>) -> u64 {
+    /// The copies' buffer's size, its first making's too.
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub(super) fn refresh(&mut self, sink: &mut impl FineSink, grid: &MeadowGrid, look: &CoverLook<'_>) -> u64 {
         let limit = max_entries();
         let changed = &grid.updated[..grid.updated.partition_point(|&i| i < limit)];
         let Some(&last_index) = changed.last() else { return 0 };
@@ -689,17 +733,18 @@ impl CoverData {
         }
         let start = u64::from(first_level()) * WORD;
         let stride = size_of::<Patch>() as u64;
-        let grow = start + stride * last as u64 > self.buffer.size();
+        let grow = start + stride * last as u64 > self.size;
         if grow {
             let room = last.next_power_of_two().min(max_entries());
-            self.buffer = storage(gpu, "core fine copies", start + stride * room as u64);
+            self.size = (start + stride * room as u64).max(16);
+            sink.remake(Dev::Cover, self.size);
             self.held.clear();
         }
         let mut bytes = 0;
         let mut write = |range: std::ops::Range<usize>| {
             let offset = start + stride * range.start as u64;
             let data = bytemuck::cast_slice(&self.patches[range]);
-            gpu.queue.write_buffer(&self.buffer, offset, data);
+            sink.write(Dev::Cover, offset, data);
             bytes += data.len() as u64;
         };
         if grow {
@@ -726,7 +771,7 @@ impl CoverData {
             let (dx, dz) = laps[lap as usize];
             self.list.push(CopyRef { at, local, shift: [dx, dz] });
         } else {
-            self.list.push(CopyRef { at: entries.len() as u32, local: DYNAMIC, shift: [0.; 2] });
+            self.list.push(CopyRef { at: self.base + entries.len() as u32, local: DYNAMIC, shift: [0.; 2] });
             entries.push(full());
         }
     }
@@ -737,13 +782,16 @@ impl CoverData {
         -> (&'a mut [CopyRef], impl Fn(usize, [u32; 3]) -> u8 + Sync + 'a)
     {
         let (prefix, copies) = self.list[HEADER..].split_at_mut(plants);
-        (prefix, other_directions(copies, rows, &self.boxes, plants, toward))
+        (prefix, other_directions(copies, rows, &self.boxes, plants, self.base as usize, toward))
     }
 
-    pub(super) fn upload(&mut self, gpu: &Gpu) -> u64 {
-        let (from, to) = changed_span(&self.list, &self.held);
+    pub(super) fn upload(&mut self, sink: &mut impl FineSink) -> u64 {
+        let (mut from, to) = changed_span(&self.list, &self.held);
+        if !self.header {
+            from = from.max(HEADER);
+        }
         if from < to {
-            gpu.queue.write_buffer(&self.buffer, from as u64 * WORD, bytemuck::cast_slice(&self.list[from..to]));
+            sink.write(Dev::Cover, (from as u64 + u64::from(self.base)) * WORD, bytemuck::cast_slice(&self.list[from..to]));
         }
         std::mem::swap(&mut self.held, &mut self.list);
         ((to - from) as u64) * WORD
@@ -892,10 +940,10 @@ mod tests {
                 let (inst, level, ..) = draws[n];
                 let dims = gpu_models[list[inst as usize].model].levels[level as usize].dims;
                 let eye = [full.pos[0], full.pos[1], full.pos[2]];
-                assert_eq!(grown_eye_dirs(b, dims, eye, None), entry_dirs(&full, dims, Toward::Eye(eye)));
+                assert_eq!(grown_eye_dirs(b, dims, eye, 0.0, None), entry_dirs(&full, dims, Toward::Eye(eye)));
                 let eye = [20., 1., 5.];
                 let still = EntryGpu { sway: [0.; 4], ..full };
-                assert_eq!(grown_eye_dirs(b, dims, eye, Some((10, 1.))), entry_dirs(&still, dims, Toward::Eye(eye)));
+                assert_eq!(grown_eye_dirs(b, dims, eye, 0.0, Some((10, 1.))), entry_dirs(&still, dims, Toward::Eye(eye)));
             }
             (cpu.plant_rows_made, cpu.plant_rows_sent, refs.iter().map(|r| r.at).collect::<Vec<_>>())
         };
@@ -1194,7 +1242,7 @@ mod tests {
                     for y in [-1., 0., 1., 1.75, 2.] {
                         for z in [-2., -0.25, 0., 1., 2.] {
                             let eye = [0, 1, 2].map(|i| pos[i] + ax[i] * x + ay[i] * y + az[i] * z);
-                            assert_eq!(grown_eye_dirs(&PlantBox::of(&e), dims, eye, None), entry_dirs(&e, dims, Toward::Eye(eye)));
+                            assert_eq!(grown_eye_dirs(&PlantBox::of(&e), dims, eye, 0.0, None), entry_dirs(&e, dims, Toward::Eye(eye)));
                         }
                     }
                 }
@@ -1216,7 +1264,7 @@ mod tests {
             let pair = if quarter % 2 == 0 { 0b00_00_11 } else { 0b11_00_00 };
             for sign in [-1., 1.] {
                 let b = PlantBox::of(&e);
-                let dirs = |x: f32, bound| grown_eye_dirs(&b, [2; 3], [100. + sign * x, 9., 8.], bound);
+                let dirs = |x: f32, bound| grown_eye_dirs(&b, [2; 3], [100. + sign * x, 9., 8.], 0.0, bound);
                 let both = dirs(5., None);
                 assert_eq!(both.count_ones(), 4);
                 assert_eq!(dirs(5., Some((2, 3.))), both, "slot 2 past the written prefix");
@@ -1228,7 +1276,7 @@ mod tests {
                 assert_eq!(dirs(5., Some((3, 5.))), both, "more travel with the same row");
                 for sway in [[2., 0., 1., 2.], [2., 1., 1., f32::INFINITY]] {
                     let invalid = PlantBox::of(&EntryGpu { sway, ..e });
-                    assert_eq!(grown_eye_dirs(&invalid, [2; 3], [100. + sign * 5., 9., 8.], Some((3, 3.))), both);
+                    assert_eq!(grown_eye_dirs(&invalid, [2; 3], [100. + sign * 5., 9., 8.], 0.0, Some((3, 3.))), both);
                 }
                 assert_eq!(far | pair, both);
                 assert_eq!(far, entry_dirs(&EntryGpu { sway: [0.; 4], ..e }, [2; 3],
@@ -1244,7 +1292,7 @@ mod tests {
         let copies = [patch, CopyRef { at: 3, local: DYNAMIC, shift: [0.; 2] }];
         let rows = [EntryGpu { k: [1, 0, 0, 0], ..Default::default() }];
         let eye = Toward::Eye([1., 1., 1.]);
-        let dirs = other_directions(&copies, &rows, &boxes, 3, eye);
+        let dirs = other_directions(&copies, &rows, &boxes, 3, 0, eye);
         assert_eq!(dirs(3, [1; 3]), 0b10_10_01);
         // The posed animal is logical entry 4 but physical row 3.
         assert_eq!(dirs(4, [1; 3]), crate::fine::ALL_DIRS);

@@ -728,7 +728,7 @@ fn quad_merge_indep_a_plant_moved_by_arena_grow_and_shrink_and_put_again_names_i
     audit.core.set_fine(&audit.rig.gpu, &audit.rig.r, Some(FineScene { models: vec![empty(0), empty(1), empty(2)], instances: vec![grown(2, 1, still)], level: Some(0), ..Default::default() })).unwrap();
     let counts = |audit: &Audit| {
         let f = audit.core.fine.as_ref().expect("a fine pass");
-        (f.arena_grows, f.arena_shrinks)
+        (f.books.arena_grows, f.books.arena_shrinks)
     };
     let big = lattice(64);
     let check = |audit: &mut Audit, step: &str| {
