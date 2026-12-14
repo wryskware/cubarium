@@ -29,6 +29,9 @@ mod fsr;
 mod plant_mv;
 /// FSR-PORT-TESTS: the independent pass on FSR as Smooth's resolve (GPU).
 mod fsr_indep;
+/// FSR-ON-TESTS: the independent pass on FSR becoming Smooth: the fallback, the reactive
+/// setting, settling and cuts (GPU).
+mod fsr_on_indep;
 /// AA-SETTINGS, the independent pass: run-time changes, odd sizes, the plan view (GPU).
 mod upscale_indep;
 mod vine_detail;

@@ -551,3 +551,7 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
 /// RESOLVE-TESTS: the independent pass over the sampling choices and the fit.
 #[path = "hosted_resolve_default_independent.rs"]
 mod resolve_default_independent;
+
+/// FSR-ON-TESTS: the independent pass on FSR becoming Smooth, as a config reaches the presenter.
+#[path = "hosted_fsr_on_indep.rs"]
+mod fsr_on_indep;
