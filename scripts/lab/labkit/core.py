@@ -103,8 +103,9 @@ def validate_gpu(value, vram_gb=None, env=None, gpu_share=False):
     lane = gpu_lane(value)
     if not isinstance(gpu_share, bool):
         raise ValueError('gpu_share must be true or false')
-    if gpu_share and lane != "5090" and not remote_lane(lane):
-        raise ValueError('gpu_share requires gpu = true, "5090" or a remote lane ('
+    # A shared 5080 task runs beside others only while Wrysk is away (gpuguard DESKTOP_IDLE), alone otherwise.
+    if gpu_share and lane not in ("5090", "5080") and not remote_lane(lane):
+        raise ValueError('gpu_share requires gpu = true, "5090", "5080" or a remote lane ('
                          + ", ".join(f'"{name}"' for name in sorted(REMOTE_GPU_LANES)) + ")")
     if (lane == "5080" or remote_lane(lane) or gpu_share) and (isinstance(vram_gb, bool) or not isinstance(vram_gb, (int, float))
                            or not math.isfinite(vram_gb) or vram_gb <= 0):
