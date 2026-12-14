@@ -13,7 +13,7 @@
 //!     --save DIR [--config config/desktop/terrarium.toml] [--root REPO] [--width 2560 --height 1440] \
 //!     [--seconds 30] [--warm 20] [--speed 1] [--paused] [--orbit-dps 4] [--fine on|off|config] [--vine-fine on|off] \
 //!     [--shadows map|traced] [--aa off|smooth|four_samples] [--scale 100|67|50] [--resolve own|fsr] [--fsr-motion camera|objects] [--json OUT.json] [--png OUT.png] [--film OUT.mp4] [--stills DIR --stills-count 60] \
-//!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900]
+//!     [--mem-csv OUT.csv] [--churn SECONDS] [--first-frame-s 900] [--look-at X Y --zoom 0.3]
 //! ```
 //!
 //! VRAM-GROW: `--mem-csv` writes one row a second from the start (the allocator's live bytes,
@@ -68,6 +68,10 @@ struct Args {
     /// POSE-FAR: then zoom by this factor toward the focus (under 1 moves in), as the wheel.
     #[arg(long, default_value_t = 1.0)]
     zoom: f32,
+    /// GLOW-EDGE: before the zoom, pan so what picture point `X Y` (pixels) shows comes to
+    /// the middle, as a pan drag from there to the middle would.
+    #[arg(long, num_args = 2)]
+    look_at: Option<Vec<f32>>,
     /// Match game/main.gd's FINE_DEFAULT. Use "config" to keep the raw renderer setting.
     #[arg(long, default_value = "on", value_parser = ["on", "off", "config"])]
     fine: String,
@@ -542,6 +546,11 @@ fn main() -> Result<()> {
         let want = CoreCamera::framing(cur.focus, cur.yaw_deg, args.pitch, 35.0, args.across, size);
         host.free_orbit(0.0, want.pitch_deg - cur.pitch_deg);
         host.free_zoom(want.zoom / cur.zoom);
+    }
+    if let Some(at) = &args.look_at {
+        host.free_pan_begin((at[0], at[1]));
+        host.free_pan_to((size.0 as f32 / 2.0, size.1 as f32 / 2.0));
+        host.free_pan_end();
     }
     if args.zoom != 1.0 {
         host.free_zoom(args.zoom);
