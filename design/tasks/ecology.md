@@ -22,6 +22,14 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   decomposer roles if capgnawers stay above band, and the colonists' wild food. Plan
   /build/scratch/ECO-REBALANCE/plan/plan.md.
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
+- Plants that stand apart, from one general rule: fewer plants, spaced wider, with open ground between; the
+  spacing to emerge from light, water and room, not from a number for each species. Wrysk 2026-12-14. Status:
+  not started; the first step is a measurement on a copy of Wrysk's save. It changes what the plants make, so it
+  goes hand in hand with the rebalance. Detail: design/handoffs/plant-spacing-2026-12-14.md; design/flora.md
+  "How close plants stand".
+- Glowcaps as troops on a hidden mycelium, out of the open fields (55,665 glowcap stands in Wrysk's save, and
+  they outlast the dry season). Wrysk 2026-12-14. Status: not started; the form and the looks are not chosen.
+  Detail: design/handoffs/glowcap-troops-2026-12-14.md; design/flora.md "Glowcap and other fungi".
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
 - Turf struggles on thin soil, so the stonecushion has its own niche. Wrysk 2026-12-08: "turf should not be
