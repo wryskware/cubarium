@@ -1093,6 +1093,7 @@ impl Presenter {
             }
         };
         let judged = watch::judge(x.view, x.pose.as_ref(), lo, hi, top);
+        let (in_view, view_margin) = (judged.visible, judged.margin);
         let judged = if x.pose.is_some() && !x.guard.is_zero() { guarded(judged, x.guard) } else { judged };
         let mut margin = judged.margin;
         self.nodes[id as usize].visible = judged.visible;
@@ -1119,13 +1120,26 @@ impl Presenter {
                 if judged.visible {
                     let centre = lo.map(|v| v + SIDE as f32 * 0.5);
                     let pixels = x.projection.at(centre);
-                    let ideal = ideal_level(pixels, 0.125, x.look.target_px);
+                    // VINE-GUARD: a brick seen only through the guard (or whose centre this
+                    // camera gives no pixels) takes the level the nearest camera within the
+                    // guard could want ([`watch::Pose::guard_pixels`]), not this camera's.
+                    let near = match &x.pose {
+                        Some(p) if !x.guard.is_zero() && (!in_view || !(pixels > 0.0)) => p.guard_pixels(centre, f64::from(x.guard.travel)),
+                        _ => None,
+                    };
+                    let ideal = ideal_level(near.map_or(pixels, |(px, _)| px), 0.125, x.look.target_px);
                     let lod = self.book.entry(cid).or_insert_with(|| LodState::new(ideal, 4));
                     lod.update(ideal, 4, x.now, &x.look);
                     let fading = lod.fading(x.now, &x.look);
                     let (a, b) = lod.draw(x.now, &x.look);
-                    margin = margin.min(match (&x.pose, fading) {
-                        (Some(p), false) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
+                    margin = margin.min(match (&x.pose, fading, near) {
+                        // Tested again before it may come into this camera's view (its
+                        // level then this camera's), or its distance move it out of its band; a
+                        // brick in view whose centre has no pixels, every picture.
+                        (Some(_), false, Some((_, distance))) if !in_view => {
+                            watch::Pose::guard_level_margin(distance, ideal, lod.level(), 4, &x.look).min(view_margin)
+                        }
+                        (Some(p), false, None) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
                         _ => 0.0,
                     });
                     self.moving |= fading;
