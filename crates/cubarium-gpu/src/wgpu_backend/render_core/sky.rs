@@ -214,6 +214,9 @@ pub(super) struct SkyTargets {
     pub(super) lit: Image,
     pub(super) bloom_src: Image,
     pub(super) shown: Image,
+    /// GLOW-EDGE: what the atmosphere binds for the resolved glow when no resolve made one
+    /// (one texel: the shader then reads the glow from the surface, as before).
+    no_glow: Image,
     _levels: Vec<(Image, Image)>,
     atmos: Option<AtmosGroups>,
     down: Vec<wgpu::BindGroup>,
@@ -229,7 +232,10 @@ pub(super) struct SkyTargets {
 struct AtmosGroups {
     surface: wgpu::TextureView,
     clouds: Option<(wgpu::Buffer, wgpu::TextureView, wgpu::TextureView)>,
-    colours: [Option<(wgpu::TextureView, wgpu::BindGroup)>; 2],
+    /// Groups by the colour and the resolved glow they bind (GLOW-EDGE: under FSR the colour
+    /// stays while the glow's history alternates), and the slot the last frame used.
+    colours: [Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
+    last: usize,
 }
 
 pub(super) struct CoreSky {
@@ -272,6 +278,7 @@ impl SkyPipelines {
         let atmos_layout = layout(gpu, "core sky", &[
             entry(9, float2d(), CS),
             entry(11, super::sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(12, float2d(), CS),
             entry(13, storage(F::Rgba16Float, V::D2), CS),
             entry(14, storage(F::Rgba16Float, V::D2), CS),
             entry(15, uniform(false), CS),
@@ -283,6 +290,7 @@ impl SkyPipelines {
         let atmos_clouds_layout = layout(gpu, "core sky clouds", &[
             entry(9, float2d(), CS),
             entry(11, super::sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(12, float2d(), CS),
             entry(13, storage(F::Rgba16Float, V::D2), CS),
             entry(14, storage(F::Rgba16Float, V::D2), CS),
             entry(15, uniform(false), CS),
@@ -354,6 +362,7 @@ impl CoreSky {
         let lit = drawn("core sky lit");
         let bloom_src = drawn("core bloom source");
         let shown = img("core shown", size);
+        let no_glow = image(gpu, "core no resolved glow", (1, 1, 1), d2, F::Rgba16Float, U::TEXTURE_BINDING);
         let levels: Vec<(Image, Image)> = (0..MAX_LEVELS)
             .map(|i| (img("core bloom level", level_size(size, i)), img("core bloom blur", level_size(size, i))))
             .collect();
@@ -387,6 +396,7 @@ impl CoreSky {
             lit,
             bloom_src,
             shown,
+            no_glow,
             _levels: levels,
             atmos: None,
             down,
@@ -420,6 +430,7 @@ impl CoreSky {
         cloud_reach: f32,
         cloud_inputs: Option<super::cloud_layer::CloudInputs<'_>>,
         (colour, surface): (&wgpu::TextureView, &wgpu::TextureView),
+        glow: Option<&wgpu::TextureView>,
         params: &VoxelParams,
         jitter: [f32; 2],
         temporal: bool,
@@ -467,28 +478,34 @@ impl CoreSky {
                 surface: surface.clone(),
                 clouds: inputs.map(|(buf, accum, reveal)| (buf.clone(), accum.clone(), reveal.clone())),
                 colours: [None, None],
+                last: 0,
             });
         }
-        let colours = &mut t.atmos.as_mut().unwrap().colours;
-        let slot = usize::from(temporal && colours[0].as_ref().is_some_and(|(v, _)| v != colour));
-        if colours[slot].as_ref().is_none_or(|(v, _)| v != colour) {
+        let glow = glow.unwrap_or(&t.no_glow.view);
+        let groups = t.atmos.as_mut().unwrap();
+        let colours = &mut groups.colours;
+        let held = colours.iter().position(|c| c.as_ref().is_some_and(|(v, g, _)| v == colour && g == glow));
+        // A new pair takes the slot the last frame did not use (the pair before it).
+        let slot = held.unwrap_or(if temporal { 1 - groups.last } else { 0 });
+        groups.last = slot;
+        if held.is_none() {
             let tv = wgpu::BindingResource::TextureView;
             let bind = if let Some((columns, accum, reveal)) = inputs {
                 group(gpu, "core sky clouds", &self.atmos_clouds_layout, &[
-                    (9, tv(colour)), (11, tv(surface)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
+                    (9, tv(colour)), (11, tv(surface)), (12, tv(glow)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
                     (15, self.sky_buffer.as_entire_binding()), (16, columns.as_entire_binding()),
                     (17, tv(accum)), (18, tv(reveal)),
                 ])
             } else {
                 let label = if temporal { "core sky resolved" } else { "core sky" };
                 group(gpu, label, &self.atmos_layout, &[
-                    (9, tv(colour)), (11, tv(surface)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
+                    (9, tv(colour)), (11, tv(surface)), (12, tv(glow)), (13, tv(&t.lit.view)), (14, tv(&t.bloom_src.view)),
                     (15, self.sky_buffer.as_entire_binding()),
                 ])
             };
-            colours[slot] = Some((colour.clone(), bind));
+            colours[slot] = Some((colour.clone(), glow.clone(), bind));
         }
-        let (_, bind) = colours[slot].as_ref().unwrap();
+        let (_, _, bind) = colours[slot].as_ref().unwrap();
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("core sky"),
@@ -503,7 +520,10 @@ impl CoreSky {
     }
 
     /// Record the bloom over the sky pass's picture (and the particles drawn over it).
-    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, look: &SkyLook, params: &VoxelParams) {
+    /// GLOW-EDGE: `resolved`, the sky pass sent it a temporal resolve's glow, whose alpha says how
+    /// much of the halo each pixel takes (`rcore_bloom.wgsl`'s add).
+    pub(super) fn record_bloom(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, look: &SkyLook, params: &VoxelParams,
+        resolved: bool) {
         let t = self.targets.as_ref().expect("sky targets");
         let (w, h) = t.size;
         // BLOOM-SCREEN (Wrysk 12-11, card 20261211-55kvj): an ordinary game's bloom, a halo of
@@ -536,7 +556,7 @@ impl CoreSky {
             let ints = [*mode, src.0 as i32, src.1 as i32, taps, dst.0 as i32, dst.1 as i32, 0, 0];
             let o = k * SLOT as usize;
             bytes[o..o + 32].copy_from_slice(bytemuck::cast_slice(&ints));
-            let k4 = [strength, sigma_last, 0.0, 0.0];
+            let k4 = [strength, sigma_last, f32::from(u8::from(resolved)), 0.0];
             bytes[o + 32..o + 48].copy_from_slice(bytemuck::cast_slice(&k4));
         }
         gpu.queue.write_buffer(&self.bloom_buffer, 0, &bytes[..plan.len() * SLOT as usize]);

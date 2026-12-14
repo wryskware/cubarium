@@ -1498,6 +1498,9 @@ fn timing(what: std::fmt::Arguments<'_>) {
 struct Shared {
     warm_progress: Progress,
     warm_on_open: AtomicBool,
+    /// VINE-ASIDE: the free camera's vine copies chosen on the lister
+    /// ([`Hosted::free_set_vine_lists`]).
+    vine_aside: AtomicBool,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -3069,7 +3072,7 @@ impl Shared {
         });
         #[cfg(not(feature = "rtx"))]
         let traced_work = false;
-        let owed_work = st.sink.vine_presenter.pending() || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed()
+        let owed_work = st.sink.vine_state().2 || traced_work || shadow_work || st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed()
             // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
             || st.sink.cover_owed()
             // QUAD-MERGE-2: a fine plant's model building or not yet put, or a hand-over under way.
@@ -3122,6 +3125,8 @@ impl Shared {
             }
             let ticket = st.warm_ticket;
             let (sink, flight, mut history) = st.free_parts();
+            // VINE-ASIDE: where the vines' copies are chosen ([`Hosted::free_set_vine_lists`]).
+            sink.set_vine_lists(if self.vine_aside.load(Ordering::Relaxed) { super::VineLists::Aside } else { super::VineLists::Sync });
             let mut submit_cpu_us = [0; 8];
             let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
             let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
@@ -3165,7 +3170,8 @@ impl Shared {
                 let vine_meter = st.sink.core.as_ref().map(|(core, _)| core.vine_meter()).unwrap_or_default();
                 // A refused or withheld submit can still have the last picture's counts.
                 // Divide summed same-bake counts by summed comparisons across submitted frames.
-                let bakes = if sub.submitted { st.sink.vine_presenter.counts } else { Default::default() };
+                let (_, vc, _) = st.sink.vine_state();
+                let bakes = if sub.submitted { vc } else { Default::default() };
                 let mut meter = serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
                     "generation":st.generation,"tag":sub.submitted.then_some(sub.tag),
                     "solar_phase":st.sink.renderer.world_solar_phase(),
@@ -3179,17 +3185,17 @@ impl Shared {
                     "fine_faces":fine.map(|f| f.faces),"fine_per_level":fine.map(|f| f.per_level),
                     "buffers_created":after.buffers-before.buffers,"bind_groups_created":after.bind_groups-before.bind_groups,
                     "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits(),
-                    "vine_scanned":st.sink.vine_presenter.counts.scanned,"vine_builds":vine_builds,
+                    "vine_scanned":vc.scanned,"vine_builds":vine_builds,
                     // VINE-PICK: copies admitted, whether everything was, and the totals held.
-                    "vine_admitted":st.sink.vine_presenter.counts.admitted,"vine_full":st.sink.vine_presenter.counts.full,
-                    "vine_quads":st.sink.vine_presenter.counts.submitted_quads,"vine_demoted":st.sink.vine_presenter.counts.demoted});
+                    "vine_admitted":vc.admitted,"vine_full":vc.full,
+                    "vine_quads":vc.submitted_quads,"vine_demoted":vc.demoted});
                 // PIC-VINES: the vine part of prepare_fine (choice, set on the core), the draw
                 // calls the vine pass records, the vine buffers made so far and the set's work
                 // (a second object: one `json!` this long passes the macro's recursion limit).
-                let vines = serde_json::json!({"vine_select_ms":st.sink.vine_presenter.counts.select_ms,"vine_set_ms":st.sink.vine_presenter.counts.set_ms,"vine_scan_ms":st.sink.vine_presenter.counts.scan_ms,
-                    "vine_copies":st.sink.vine_presenter.counts.copies_by_level[..3].iter().sum::<u32>(),
-                    "vine_active":st.sink.vine_presenter.counts.active,"vine_detail":st.sink.vine_presenter.counts.detail,
-                    "vine_budgeted":st.sink.vine_presenter.counts.budgeted,
+                let vines = serde_json::json!({"vine_select_ms":vc.select_ms,"vine_set_ms":vc.set_ms,"vine_scan_ms":vc.scan_ms,
+                    "vine_copies":vc.copies_by_level[..3].iter().sum::<u32>(),
+                    "vine_active":vc.active,"vine_detail":vc.detail,
+                    "vine_budgeted":vc.budgeted,
                     "vine_calls":vine_meter.0,"vine_buffers":vine_meter.1,
                     "vine_installed":vine_meter.2.installed,"vine_weights":vine_meter.2.weights,"vine_removed":vine_meter.2.removed,
                     "vine_writes":vine_meter.2.writes,"vine_bytes":vine_meter.2.bytes,"vine_resided":vine_meter.2.sides,
@@ -3209,8 +3215,20 @@ impl Shared {
                 // VINE-CHURN: bakes of a mesh let go before and of a changed brick, meshes taken
                 // back from the spares, and the spares held.
                 let churn = serde_json::json!({"vine_rebakes":bakes.rebakes,"vine_revised_bakes":bakes.revised_bakes,
-                    "vine_reused":bakes.reused,"vine_spare_meshes":st.sink.vine_presenter.counts.spare_meshes,"vine_spare_bytes":st.sink.vine_presenter.counts.spare_bytes});
+                    "vine_reused":bakes.reused,"vine_spare_meshes":vc.spare_meshes,"vine_spare_bytes":vc.spare_bytes});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), churn) {
+                    m.extend(v);
+                }
+                // VINE-ASIDE: where the vines' copies were chosen; with the lister, applying its
+                // picks here, the drawn pick's age, this picture's wait for a pick of its own
+                // (`vine_select_ms` is then the lister's wall for the pick applied), the guard
+                // drawn (voxels, degrees) and the lister's faults so far.
+                let aside = st.sink.vine_aside_meter();
+                let lists = serde_json::json!({"vine_lists":st.sink.vine_lists().name(),
+                    "vine_apply_ms":c.vine_apply_ms,"vine_plan_age_ms":aside.map(|_| c.vine_plan_age_ms),"vine_wait_ms":c.vine_wait_ms,
+                    "vine_waited":aside.map(|a| a.0.waited),"vine_dropped":aside.map(|a| a.0.dropped),
+                    "vine_guard":aside.map(|a| [a.1.travel, a.1.turn.to_degrees()]),"vine_faults":aside.map(|a| a.2)});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), lists) {
                     m.extend(v);
                 }
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
@@ -3699,6 +3717,7 @@ impl Hosted {
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
             warm_on_open: AtomicBool::new(false),
+            vine_aside: AtomicBool::new(false),
             options,
             cfg,
             pins,
@@ -4677,6 +4696,14 @@ impl Hosted {
         self.with_free(|fs| fs.collide = collide);
     }
 
+    /// VINE-ASIDE: choose the free camera's vine copies on the lister thread (`true`: the app's,
+    /// no picture waits for the choice) or on the picture thread for each picture (`false`,
+    /// the default: tools and captures, exact for every picture). `CUBARIUM_VINE_LISTS=sync|aside`
+    /// overrides it.
+    pub fn free_set_vine_lists(&self, aside: bool) {
+        self.shared.vine_aside.store(aside, Ordering::Relaxed);
+    }
+
     /// Read each free frame back synchronously (`true`: the fallback, a frame's picture
     /// with no latency, the presenter waiting for the GPU) or through the asynchronous ring
     /// (`false`, the default).
@@ -5167,8 +5194,8 @@ impl Hosted {
     /// Counts from the last vine preparation, for headless captures.
     pub fn vine_counts(&self) -> Option<(u64, crate::voxel::vine_fine::draw::Counts)> {
         let guard = self.shared.sink.lock().ok()?;
-        let p = &guard.as_ref()?.sink.vine_presenter;
-        Some((p.frames, p.counts))
+        let (frames, counts, _) = guard.as_ref()?.sink.vine_state();
+        Some((frames, counts))
     }
 
     /// Run a headless colour comparison on one installed world at a settled pose.

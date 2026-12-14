@@ -790,10 +790,10 @@ fn fineSurface(f: FineV, given: f32) -> FigOut {
         let pe = finePal[f.vInfo.x];
         RC_DEPTH = lifeDepth(f.vWorld);
         let hz = rcHaze(f.vWorld.z);
-        if (pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0))) {
-            colour = hazed(pe.emit.rgb, hz);
-            emit = vec4(rcEmitted(colour, hz), 1.0);
-        } else {
+        // GLOW-EDGE: an emitting face is its lit face plus its glow (`rcGlyphFace`).
+        let glows = pe.base.w > 0.5 && any(pe.emit.rgb > vec3(0.0));
+        if (glows) { emit = vec4(rcEmitted(hazed(pe.emit.rgb, hz), hz), 1.0); }
+        {
             let n = select(normalize(f.vN), vec3(0.0, 1.0, 0.0), f.vInfo.y < 0);
             let du = clamp(i32(floor(f.vFace.x * f32(FV_CREASE))), 0, FV_CREASE - 1);
             let dv = clamp(i32(floor(f.vFace.y * f32(FV_CREASE))), 0, FV_CREASE - 1);
@@ -804,7 +804,7 @@ fn fineSurface(f: FineV, given: f32) -> FigOut {
             // Moving tips keep the light of their support instead of crossing a discrete
             // sky, canopy or shadow lookup boundary on the way through a wind crest.
             let lightingPoint = select(f.vWorld, f.vMeadowRoot + FINE_GRASS_OFFSET, f.vInfo.y == -2);
-            colour = hazed(fineLit(base, lightingPoint, n, ao, given), hz);
+            colour = hazed(fineLit(base, lightingPoint, n, ao, given) + select(vec3(0.0), pe.emit.rgb, glows), hz);
         }
     }
     return lifeFigSample(u32(f.vInfo.w), colour, emit);

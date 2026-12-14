@@ -8,6 +8,12 @@
 // a stationary footprint spanning surfaces); y holds the frames of history n (0: none,
 // never read as history) | the square-root luma envelope's low code << 8 | high code << 20.
 // Upsampling uses four bytes instead: n, accumulated kernel mass in sixteenths, low/high luma.
+//
+// GLOW-EDGE: the same pass, built with GLOW_PASS, resolves the glow the bloom is made from (the
+// emitters' light each surface sample carries in `ids.w`, as the atmosphere reads it) into a
+// history of its own, by the very rules the picture's colour follows: so the bloom comes from
+// the resolved glow, not the frame's jittered samples.
+override GLOW_PASS: bool = false;
 
 struct Params {
     previous: mat4x4f,
@@ -46,6 +52,23 @@ const FAR_D = 30000.0;   // a surface's depth is kept below it
 
 fn tally(lane: u32, n: u32) {
     if (counts.on != 0u) { atomicAdd(&counts.lanes[lane], n); }
+}
+
+// GLOW-EDGE: surface sample `s`'s glow, linear, times its glow strength (`rcore_sky.wgsl`'s
+// read of the surface word: `rcore.wgsl`'s `rcLinear` and `rcHazeOf`), alpha 1 where it emits
+// (resolved: the share of the pixel that is an emitter, which the bloom keeps crisp).
+fn glowOf(s: vec4<u32>) -> vec4f {
+    let c = unpack4x8unorm(s.w).rgb;
+    let lin = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+    let wet = (s.w >> 31u) != 0u;
+    let b = (s.w >> 24u) ^ select(0u, 255u, wet);
+    return vec4f(lin * (1.0 + f32(b & 127u) / 16.0), select(0.0, 1.0, any(c > vec3f(0.0))));
+}
+
+// The frame's sample at scene texel `q`: its colour, or under GLOW_PASS its glow.
+fn sceneAt(q: vec2i) -> vec4f {
+    if (GLOW_PASS) { return glowOf(textureLoad(ids, q, 0)); }
+    return textureLoad(scene, q, 0);
 }
 
 fn depthOf(s: vec4<u32>) -> f32 {
@@ -146,10 +169,10 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     // short history cannot average away the jitter of high-contrast blade edges.
     // Reconstruct this live meadow sample at the output centre before blending.
     var cur: vec4f;
-    if (meadow && lifeMoves) {
+    if (meadow && lifeMoves && !GLOW_PASS) {
         cur = textureSampleLevel(scene, linear, uv, 0.0);
     } else {
-        cur = textureLoad(scene, low, 0);
+        cur = sceneAt(low);
     }
     let animal = lifeMoves && touched;
     var plant = kind == 2u || meadow;
@@ -283,7 +306,7 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
                     for (var y = -1; y <= 1; y++) {
                         for (var x = -1; x <= 1; x++) {
                             if (x != 0 || y != 0) {
-                                let c = textureLoad(scene, clamp(low + vec2i(x, y), vec2i(0), lowSize - 1), 0).rgb;
+                                let c = sceneAt(clamp(low + vec2i(x, y), vec2i(0), lowSize - 1)).rgb;
                                 cl = min(cl, c);
                                 ch = max(ch, c);
                             }

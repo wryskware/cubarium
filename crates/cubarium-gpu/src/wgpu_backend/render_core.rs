@@ -900,6 +900,12 @@ impl Bring<'_> {
     fn display(&self) -> &wgpu::BindGroup {
         match self { Self::Temporal(t) => t.display(), Self::Upscale(u) => u.display() }
     }
+
+    /// GLOW-EDGE: the picture-sized glow the temporal resolve made for the bloom (none for the
+    /// upscale, whose frames are not jittered).
+    fn glow(&self) -> Option<&Image> {
+        match self { Self::Temporal(t) => Some(t.glow()), Self::Upscale(_) => None }
+    }
 }
 
 struct Image {
@@ -4390,7 +4396,8 @@ impl RenderCore {
                 [weather.cloud_cover, weather.drift, weather.storm], weather.sun, [params.width, params.height, params.depth],
                 self.wrap_z, colour, surface, &self.sky.sky_buffer);
             self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &look.clouds, cloud_reach,
-                cloud_inputs, (colour, surface), &params, jitter, resolved.is_some_and(|r| matches!(r, Bring::Temporal(_))));
+                cloud_inputs, (colour, surface), resolved.and_then(|r| r.glow()).map(|g| &g.view), &params, jitter,
+                resolved.is_some_and(|r| matches!(r, Bring::Temporal(_))));
             stamp(encoder, 8);
             // PARTICLE-CORE: over the sky pass's picture, before the bloom.
             let st = self.sky.targets.as_ref().unwrap();
@@ -4406,7 +4413,7 @@ impl RenderCore {
             };
             self.particles.record(gpu, encoder, world, renderer.particle_book(), renderer.pod_book(), view, size, dims, out);
             stamp(encoder, 18);
-            self.sky.record_bloom(gpu, encoder, &sky, &params);
+            self.sky.record_bloom(gpu, encoder, &sky, &params, resolved.is_some_and(|r| r.glow().is_some()));
             stamp(encoder, 9);
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {

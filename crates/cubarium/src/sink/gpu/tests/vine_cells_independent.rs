@@ -694,3 +694,7 @@ fn vine_stamp_picks_match_fresh_installs_across_fine_detail_and_reload() {
 /// VINE-VRAM: the fine vine under the free camera's video-memory fit.
 #[path = "vine_fit.rs"]
 mod vine_fit;
+
+/// VINE-ASIDE: the independent pass on the vines chosen on the lister thread.
+#[path = "vine_aside_indep_tests.rs"]
+mod vine_aside_indep;

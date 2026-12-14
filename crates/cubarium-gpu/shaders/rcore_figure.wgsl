@@ -261,13 +261,13 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     let hz = rcHaze(p.z);
     var colour: vec3f;
     var emit = vec4(0.0);
+    // GLOW-EDGE: an emitting texel is its lit body plus its glow (`rcGlyphFace`).
+    var glow = vec3(0.0);
     if ((pe.base.w > 0.5 || tone == TONE_EMIT) && any(pe.emit.rgb > vec3(0.0))) {
-        let drawn = hazed(pe.emit.rgb, hz);
-        colour = drawn;
-        emit = vec4(rcEmitted(drawn, hz), 1.0);
-    } else {
-        colour = hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top, cubeSun), hz);
+        glow = pe.emit.rgb;
+        emit = vec4(rcEmitted(hazed(glow, hz), hz), 1.0);
     }
+    colour = hazed(rcFigBody(f, base, p, n, ao, rimWorld, capAo, tone, top, cubeSun) + glow, hz);
     return lifeFigSample(f.vFig + 1u, colour, emit);
 }
 

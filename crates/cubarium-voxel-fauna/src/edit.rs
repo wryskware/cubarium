@@ -760,6 +760,7 @@ impl crate::live::Cx<'_> {
         self.side.nest_trips.remove(&id);
         self.side.hunt_paths.remove(&id);
         self.side.ambush_memo.remove(&id);
+        self.side.route_memo.remove(&id);
         self.side.place_cache.remove(&id);
     }
 
