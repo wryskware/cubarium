@@ -5,13 +5,16 @@
 //   1 blurH, 2 blurV: a separable Gaussian at the last level, `sigma` texels;
 //   3 up:    twice the size, a dual-Kawase 8-tap tent, back up the chain;
 //   4 add:   every pixel adds the first level, bilinear, times `strength`, except an
-//            emitting pixel, which stays as drawn (the emitter stays crisp).
+//            emitting pixel, which stays as drawn (the emitter stays crisp). GLOW-EDGE: under a
+//            temporal resolve (`k.z` 1) by the share the emission source's alpha gives (its
+//            pixel's resolved share that is not an emitter, `rcore_sky.wgsl`), so the crisp
+//            edge is anti-aliased and still as the picture is.
 // Every read is black past every edge: a picture is not the ring (today's wraps in x).
 
 struct Bloom {
     a: vec4<i32>,  // mode, source width, source height, taps (blur)
     b: vec4<i32>,  // target width, target height, -, -
-    k: vec4<f32>,  // strength (add), sigma (blur), -, -
+    k: vec4<f32>,  // strength (add), sigma (blur), resolved (add: 1 under a temporal resolve), -
 }
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -77,7 +80,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         out = s / 12.0;
     } else {
         out = textureLoad(litTex, p, 0).rgb;
-        if (pc.k.x > 0.0 && !any(textureLoad(emitTex, p, 0).rgb > vec3(0.0))) {
+        let e = textureLoad(emitTex, p, 0);
+        if (pc.k.x > 0.0 && pc.k.z > 0.5) {
+            out += tap(uv) * pc.k.x * clamp(e.a, 0.0, 1.0);
+        } else if (pc.k.x > 0.0 && !any(e.rgb > vec3(0.0))) {
             out += tap(uv) * pc.k.x;
         }
     }

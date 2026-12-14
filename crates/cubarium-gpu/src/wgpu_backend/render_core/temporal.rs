@@ -28,6 +28,12 @@
 //! resolved by AMD's FSR 3.1 upscaler instead (`fsr_game.rs`), from camera motion by depth and
 //! a reactive mask over plants and figures while the life clock runs; the jitter, the cuts and
 //! the slot are this module's.
+//!
+//! GLOW-EDGE (Wrysk 2026-12-13, the glow flickering under Smooth): under either resolve the
+//! glow the bloom is made from (each surface sample's emitter light) is resolved too, by this
+//! module's own pass and rules into a history of its own ([`Resolve::glow`]), as an ordinary
+//! game makes its bloom from the anti-aliased picture. The bloom took the frame's nearest
+//! jittered sample, so its halo and the crisp emitter's edge moved with the jitter.
 use super::{CS, CoreView, Gpu, Image, SunPath, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
 
 /// FSR-PORT: the inputs particular to the FSR resolve.
@@ -187,6 +193,8 @@ pub struct FrameFacts {
 #[derive(Clone)]
 pub(super) struct Pipelines {
     pipe: wgpu::ComputePipeline,
+    /// GLOW-EDGE: the same pass resolving the surface's glow (`GLOW_PASS`).
+    glow_pipe: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
     layout: wgpu::BindGroupLayout,
 }
@@ -206,6 +214,8 @@ pub(super) struct Resolve {
     pub(super) coverage: Image,
     /// The game's own resolve, or FSR's.
     mode: Mode,
+    /// GLOW-EDGE: the glow's resolve and history (the game's own, under either mode).
+    glow: Own,
     params: wgpu::Buffer,
     phase: u32,
     scene_changed: bool,
@@ -263,7 +273,8 @@ impl Pipelines {
             label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
         });
         let pipe = compute(gpu, "temporal resolve", &module, "resolve", &[Some(&layout)], &[]);
-        Self { pipe, sampler, layout }
+        let glow_pipe = compute(gpu, "temporal glow resolve", &module, "resolve", &[Some(&layout)], &[("GLOW_PASS", 1.0)]);
+        Self { pipe, glow_pipe, sampler, layout }
     }
 }
 
@@ -283,7 +294,8 @@ impl Resolve {
         });
         let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-        Ok(Self { size, coverage, mode, params, phase: 0,
+        let glow = Own::new(gpu, size, display, pipes);
+        Ok(Self { size, coverage, mode, glow, params, phase: 0,
             scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             previous_sun: None, rows: [[0.; 4]; PARAM_ROWS], lens: [0.; 2], bends: [[0.; 4]; 2] })
     }
@@ -382,6 +394,12 @@ impl Resolve {
         match &self.mode { Mode::Own(r) => &r.colour[r.read], Mode::Fsr(r) => &r.result }
     }
 
+    /// GLOW-EDGE: the glow this frame resolved (after [`Self::record`]), linear times its glow
+    /// strength: what the atmosphere sends the bloom in place of the frame's samples.
+    pub fn glow(&self) -> &Image {
+        &self.glow.colour[self.glow.read]
+    }
+
     /// The display group of [`Self::resolved`] (a picture without the atmosphere).
     pub fn display(&self) -> &wgpu::BindGroup {
         match &self.mode { Mode::Own(r) => &r.output[r.read], Mode::Fsr(r) => &r.display }
@@ -397,23 +415,43 @@ impl Resolve {
             self.still = 0;
             self.phase = 0;
         }
-        let r = match &mut self.mode {
-            Mode::Own(r) => r,
-            Mode::Fsr(r) => return r.record(gpu, encoder, src, surface, &self.rows, self.lens, self.bends, counting),
-        };
+        self.rows[15][3] = f32::from(plant_occluder.is_some());
+        gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
+        let occluder = plant_occluder.unwrap_or(&self.coverage.view);
+        let frame = Frame { src, surface, occluder, params: &self.params, coverage: &self.coverage.view, size: self.size };
+        match &mut self.mode {
+            Mode::Own(r) => r.record(gpu, encoder, &frame, false, counting),
+            Mode::Fsr(r) => r.record(gpu, encoder, src, surface, &self.rows, self.lens, self.bends, counting)?,
+        }
+        self.glow.record(gpu, encoder, &frame, true, false);
+        Ok(())
+    }
+}
+
+/// One frame's inputs to [`Own::record`].
+struct Frame<'a> {
+    src: &'a Image,
+    surface: &'a Image,
+    occluder: &'a wgpu::TextureView,
+    params: &'a wgpu::Buffer,
+    coverage: &'a wgpu::TextureView,
+    size: (u32, u32),
+}
+
+impl Own {
+    /// Resolve the frame's colour (`glow` false) or its glow into the other history.
+    fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, f: &Frame, glow: bool, counting: bool) {
+        let r = self;
         r.counts.set(gpu, counting);
         r.counts.begin(gpu);
         let write = 1 - r.read;
-        self.rows[15][3] = f32::from(plant_occluder.is_some());
-        gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         // The targets are owned by the scene, not this resolve. Replace both directions
         // together when any target changes so old images don't stay alive across a resize.
-        let occluder = plant_occluder.unwrap_or(&self.coverage.view);
-        if r.frames.as_ref().is_none_or(|f|
-            f.colour != src.view || f.surface != surface.view || f.occluder != *occluder
+        if r.frames.as_ref().is_none_or(|b|
+            b.colour != f.src.view || b.surface != f.surface.view || b.occluder != *f.occluder
         ) {
             r.frames = Some(FrameBindings {
-                colour: src.view.clone(), surface: surface.view.clone(), occluder: occluder.clone(),
+                colour: f.src.view.clone(), surface: f.surface.view.clone(), occluder: f.occluder.clone(),
                 groups: [None, None],
             });
         }
@@ -421,21 +459,21 @@ impl Resolve {
         let bind: &wgpu::BindGroup = groups[r.read].get_or_insert_with(|| {
             let tv = wgpu::BindingResource::TextureView;
             group(gpu, "temporal frame", &r.pipes.layout, &[
-                (0, tv(&src.view)), (1, tv(&surface.view)), (2, tv(&r.colour[r.read].view)),
+                (0, tv(&f.src.view)), (1, tv(&f.surface.view)), (2, tv(&r.colour[r.read].view)),
                 (3, tv(&r.meta[r.read].view)), (4, tv(&r.colour[write].view)), (5, tv(&r.meta[write].view)),
-                (6, self.params.as_entire_binding()), (7, r.counts.binding()),
-                (8, wgpu::BindingResource::Sampler(&r.pipes.sampler)), (9, tv(&self.coverage.view)),
-                (10, tv(occluder)),
+                (6, f.params.as_entire_binding()), (7, r.counts.binding()),
+                (8, wgpu::BindingResource::Sampler(&r.pipes.sampler)), (9, tv(f.coverage)),
+                (10, tv(f.occluder)),
             ])
         });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("temporal resolve"), timestamp_writes: None });
-        pass.set_pipeline(&r.pipes.pipe);
+        let label = if glow { "temporal glow resolve" } else { "temporal resolve" };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None });
+        pass.set_pipeline(if glow { &r.pipes.glow_pipe } else { &r.pipes.pipe });
         pass.set_bind_group(0, bind, &[]);
-        pass.dispatch_workgroups(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
+        pass.dispatch_workgroups(f.size.0.div_ceil(8), f.size.1.div_ceil(8), 1);
         drop(pass);
         r.counts.finish(encoder);
         r.read = write;
-        Ok(())
     }
 }
 
@@ -478,9 +516,10 @@ mod tests {
             let _ = encoder.finish();
             gpu.creation_counts().bind_groups - before.bind_groups
         };
+        // GLOW-EDGE: two passes a frame (the colour's and the glow's), each with its own group.
         for (c, s, plants) in [(0, 0, false), (1, 0, false), (1, 1, false), (1, 1, true), (1, 1, false)] {
-            assert_eq!(frame(c, s, plants, false), 1);
-            assert_eq!(frame(c, s, plants, false), 1);
+            assert_eq!(frame(c, s, plants, false), 2);
+            assert_eq!(frame(c, s, plants, false), 2);
             assert_eq!(frame(c, s, plants, true), 0);
             assert_eq!(frame(c, s, plants, true), 0);
         }

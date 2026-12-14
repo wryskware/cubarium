@@ -1341,24 +1341,24 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     let pigment = stylePigment(i32(q & 3u), v);
     var base = pigment.rgb;
     let hz = rcHaze(rcHazeZ(f, n));
+    // GLOW-EDGE (Wrysk 2026-12-13, the dark outlines round glowing parts): an emitting texel is
+    // its lit surface plus its glow, as an ordinary game's emissive surface is, so it is never
+    // darker than it would be with no glow. It drew its glow alone (with its lit pigment times
+    // `1 - on` while fading), which a sunlit lip's pigment outshone. A wholly lit emitter
+    // still draws where its texture has a hole (`rcGlyphOpaque`), in its pigment.
     var eAdd = vec3(0.0);
-    var keep = 1.0;
+    var solid = false;
     if (tone == TONE_EMIT || emitsWhole(pigment.a)) {
         var e = styleEmitOf(v);
         var on = 1.0;
         cellEmit(xw, c.y, zw, &e, &on);
         if (any(e > vec3(0.0))) {
-            if (on >= 1.0) {
-                *rgb = hazed(e, hz);
-                RC_EMIT = rcEmitted(*rgb, hz);
-                return true;
-            }
             RC_EMIT = rcEmitted(hazed(e, hz), hz);
             eAdd = e;
-            keep = 1.0 - on;
+            solid = on >= 1.0;
         }
     }
-    if (!plantTexel(xw, c.y, zw, v, top, f.du, localY, &base)) { return false; }
+    if (!plantTexel(xw, c.y, zw, v, top, f.du, localY, &base) && !solid) { return false; }
     let o = c + n;
     var cf = plantCanopy(v);
     var ct = cf;
@@ -1402,7 +1402,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     } else {
         col = select(own, mix(own, tl, u.plantA.z), rim);
     }
-    *rgb = hazed(col * keep + eAdd, hz);
+    *rgb = hazed(col + eAdd, hz);
     return true;
 }
 

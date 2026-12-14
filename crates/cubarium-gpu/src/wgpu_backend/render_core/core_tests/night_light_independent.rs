@@ -59,7 +59,8 @@ fn load_night(rig: &mut Rig, scene: &Scene) {
     rig.key += 1;
     let p = rig.r.params();
     let (gw, gh, gd) = p.glow_extent();
-    let style = VoxelStyle::new([0.3; 3], [0.3; 3], [0.3; 3]).with_emit(Some(EMIT)).emit_whole(true);
+    // GLOW-EDGE: an emitter draws its lit pigment plus its glow; a black pigment leaves the glow alone.
+    let style = VoxelStyle::new([0.0; 3], [0.0; 3], [0.0; 3]).with_emit(Some(EMIT)).emit_whole(true);
     let ok = rig.r.stage([rig.key; SLOW_PLANES], |st| {
         st.owed.mark_full();
         write_upload(&scene.cells, p.width, p.height, p.depth, st.owed, st.voxels, st.carried);
