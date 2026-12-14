@@ -111,15 +111,17 @@ fn drawn(p: &Presenter) -> FxHashMap<CopyId, u8> {
     p.outcomes.iter().filter_map(|(id, o)| o.drawn.as_ref().map(|d| (*id, d.copy().sides))).collect()
 }
 
-/// A camera `fraction` of the way to the guard's edge (or past it, above 1): its eye moved
-/// `fraction * travel` in a random direction, and turned by `fraction * turn` split at random
-/// between yaw and pitch.
-fn moved(rng: &mut Rng, eye: [f64; 3], yaw: f64, pitch: f64, guard: Guard, travel_part: f64, turn_part: f64, haze: f32) -> CoreView {
+/// A camera part of the way to the guard's edge (or past it, above 1): its eye moved
+/// `travel_part * travel` in a random direction, and turned by at most `turn_part * turn`: split
+/// at random between yaw and pitch (`one_axis` false: the turn is then at most that, as the
+/// angle of two rotations is at most the sum of theirs), or all of it about one axis (exactly
+/// that turn: a yaw about the vertical, or a tilt about the camera's right).
+fn moved(rng: &mut Rng, eye: [f64; 3], yaw: f64, pitch: f64, guard: Guard, travel_part: f64, turn_part: f64, one_axis: bool, haze: f32) -> CoreView {
     let d = rng.direction();
     let r = f64::from(guard.travel) * travel_part;
     let eye = std::array::from_fn(|i| eye[i] + d[i] * r);
     let turn = f64::from(guard.turn).to_degrees() * turn_part;
-    let share = rng.unit();
+    let share = if one_axis { (rng.next() & 1) as f64 } else { rng.unit() };
     eye_view(eye, yaw + rng.sign() * turn * share, pitch + rng.sign() * turn * (1.0 - share), haze)
 }
 
@@ -149,7 +151,7 @@ fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usi
         for k in 0..per_plan {
             // Just inside the edge for half, anywhere inside for the rest.
             let (tp, rp) = if k % 2 == 0 { (0.97, 0.97) } else { (0.97 * rng.unit().cbrt(), 0.97 * rng.unit()) };
-            let view = moved(&mut rng, eye, yaw, pitch, guard, tp, rp, haze);
+            let view = moved(&mut rng, eye, yaw, pitch, guard, tp, rp, k % 4 == 0, haze);
             assert!(guard_holds(&planned, &view, SIZE, guard),
                 "seed {seed} plan {plan} camera {k}: a camera inside the guard {guard:?} is refused by the fit");
             let mut e = Presenter::default();
@@ -165,9 +167,9 @@ fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usi
             extra += picked.len().saturating_sub(exact.len());
             checked += 1;
         }
-        // Outside the guard, by travel alone and by turn alone: refused.
+        // Outside the guard, by travel alone and by a turn about one axis alone: refused.
         for (tp, rp, what) in [(1.3, 0.0, "travel"), (0.0, 1.3, "turn")] {
-            let view = moved(&mut rng, eye, yaw, pitch, guard, tp, rp, haze);
+            let view = moved(&mut rng, eye, yaw, pitch, guard, tp, rp, true, haze);
             assert!(!guard_holds(&planned, &view, SIZE, guard),
                 "seed {seed} plan {plan}: a camera 1.3 times the guard's {what} away is not refused ({guard:?})");
         }
@@ -219,7 +221,7 @@ fn a_changing_guard_keeps_the_superset_at_every_pick() {
             continue;
         }
         for k in 0..16 {
-            let view = moved(&mut rng, eye, yaw, pitch, guard, 0.97, 0.97, haze);
+            let view = moved(&mut rng, eye, yaw, pitch, guard, 0.97, 0.97, k % 2 == 0, haze);
             let mut e = Presenter::default();
             stock(&mut e, &meshes);
             e.frame(Some(&source), &view, SIZE, look, 0., limits, |_, _| (true, 0));
