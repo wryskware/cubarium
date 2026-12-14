@@ -8,7 +8,8 @@ A = hand/pass1-u.txt (first pass, U redrawn), B = hand/pass2.txt, C = hand/pass3
 else hand/glyphs.txt. The page is one file with nothing loaded from outside it.
 
 A browser with no picks stored starts from hand/picks.txt, if it exists. A glyph of hand/final.txt that
-is none of A, B and C (a change made by hand for one of Wrysk's notes) shows as a drawing, D, already made.
+is none of A, B and C (one of Wrysk's own drawings, or a change made by hand for one of their notes) shows
+as a drawing, D, already made.
 """
 import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,7 @@ picks_path, final_path = os.path.join(HERE, "hand", "picks.txt"), os.path.join(H
 if os.path.exists(picks_path):
     for line in open(picks_path, encoding="utf-8"):
         m = re.match(r"U\+([0-9A-F]{4})  (.)  ([ABCD-])(?:  \| (.*))?$", line.rstrip("\n"))
-        if m and m.group(3) in "ABC": start["picks"][int(m.group(1), 16)] = m.group(3)
+        if m and m.group(3) in "ABCD": start["picks"][int(m.group(1), 16)] = m.group(3)
         if m and m.group(4): start["notes"][int(m.group(1), 16)] = m.group(4)
 seeds = {}
 if os.path.exists(final_path):
