@@ -168,6 +168,11 @@ mod plan_cells;
 mod lister;
 pub use lister::VineLists;
 
+/// FINE-ASIDE: the fine models' static list made on the lister.
+#[path = "fine_aside.rs"]
+mod fine_aside;
+pub use fine_aside::FineLists;
+
 /// Shader pipelines compiled in the background ahead of need.
 #[path = "warm.rs"]
 pub mod warm;
@@ -417,6 +422,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     vine_aside: Option<lister::VineAside>,
     vine_aside_failed: bool,
     vine_workers: u32,
+    /// FINE-ASIDE: the fine models' static list made on the lister ([`fine_aside`]; `None`:
+    /// on this thread), and whether a fine lister failed (this sink then stays on this thread).
+    fine_aside: Option<Arc<std::sync::Mutex<fine_aside::LinkState>>>,
+    fine_aside_failed: bool,
     fine_config: crate::voxel::FineConfig,
     /// Prepared during live world open, consumed by the first enabled fine pass.
     fine_assets: Option<Box<FineAssets>>,
@@ -662,6 +671,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             vine_aside: None,
             vine_aside_failed: false,
             vine_workers: cfg.light.vine_fine_workers,
+            fine_aside: None,
+            fine_aside_failed: false,
             fine_config: cfg.render.fine.clone(),
             fine_assets: None,
             fine_models: None,
@@ -1336,14 +1347,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     /// FINE-PLANTS: what the fine plants did on the last frame (`None`: none are drawn fine).
     pub fn fine_plant_stats(&self) -> Option<crate::voxel::fine_plants::Stats> {
-        self.fine_plants.as_ref().map(|p| p.stats)
+        self.fine_plants.as_ref().map(|p| p.stats).or_else(|| self.fine_aside_plant_stats())
     }
 
     /// QUAD-MERGE-2: whether a fine plant is on its way to being drawn as it asks (a model
     /// building or waiting for a frame's put budget, a hand-over under way): the presenter
     /// keeps drawing until none is, so they arrive on a still camera over a paused world too.
     pub fn fine_plants_arriving(&self) -> bool {
-        self.fine_plants.as_ref().is_some_and(|p| p.stats.arriving > 0)
+        self.fine_plant_stats().is_some_and(|s| s.arriving > 0)
     }
 
     /// FINE-PLANTS, for captures: this world's volume composed on the GPU as the hosted app's
@@ -1626,6 +1637,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         &mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView, mut scan: Option<PlantScan>,
     ) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
+        // FINE-ASIDE: a fine lister that failed (and took the static books) is given up; the
+        // pass is made afresh on this thread below.
+        self.fine_aside_check();
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let animals_on = self.fine_config.enabled;
         self.drone_drawn = false;
@@ -1762,20 +1776,33 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             } else {
                 self.fine_models = Some(models);
             }
+            // FINE-ASIDE: the plant tracker steps with the static list (on the lister).
+            if let Some(state) = &self.fine_aside {
+                state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set_plants(self.fine_plants.take());
+            }
         }
         // The scene's models: the animals' and the bloomcrown's (when they loaded), then every
         // building candidate. The buildings arriving later replace the pass's models in place.
         let animal_models = self.fine_models.as_ref().map_or(0, Vec::len);
         let building_models = self.buildings.lib.as_ref().map_or(0, |l| l.models.len());
         let head = animal_models + building_models;
+        // FINE-ASIDE: the static list made on the lister: a fresh pass (or one made before the
+        // switch) takes the link.
+        let aside = self.fine_aside.is_some();
+        self.share_lister();
+        let link = if aside && !self.core.as_ref().is_some_and(|(c, _)| c.fine_aside_on()) { self.fine_link() } else { None };
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         let fresh_pass = core.fine_stats().is_none();
+        // FINE-ASIDE: a cover put the lister found no room for: the whole list next.
+        if aside && !core.take_fine_put_failures().is_empty() {
+            self.cover_scene.base = None;
+        }
         // COVER-WIRE: the cover bricks' models follow the animals' and the buildings'. The
         // whole list goes up on a fresh pass, or when the models before them moved (or a put
         // did not fit); otherwise the bricks a build changed are put in place, a few megabytes
         // a frame.
         let cover_whole = cover_on && (fresh_pass || self.cover_scene.base != Some(head)
-            || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count);
+            || core.fine_model_count().unwrap_or(0) != head + self.cover_scene.count);
         let cover_models: Vec<Arc<cubarium_gpu::fine::Model>> = if cover_whole { self.cover_scene.whole(head) } else { Vec::new() };
         let cover_room = (cover_models.iter().flat_map(|m| &m.levels).map(|l| l.bytes()).sum::<usize>() as u64 / 2).max(32 << 20);
         let scene_models = || -> Vec<cubarium_gpu::fine::Model> {
@@ -1802,7 +1829,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         tick(&mut laps.ground_ms);
         // FINE-PLANTS: whether the pass's whole list went up this frame (its plant slots then
         // hold nothing until their models are put again, below).
-        let whole_set = fresh_pass || cover_whole || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count;
+        let whole_set = fresh_pass || cover_whole || core.fine_model_count().unwrap_or(0) != head + self.cover_scene.count;
         if fresh_pass {
             // With the cover on, the list goes up once, with the room its bricks' puts use.
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
@@ -1813,7 +1840,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             // A fresh pass: the next frame starts every body afresh, at rest.
             for r in &mut self.fine_rigged { r.driver.reset(); }
-        } else if cover_whole || core.fine_models().map_or(0, <[_]>::len) != head + self.cover_scene.count {
+        } else if cover_whole || core.fine_model_count().unwrap_or(0) != head + self.cover_scene.count {
             if cover_on {
                 core.set_fine_models_with_room(&self.gpu, scene_models(), cover_room)?;
             } else {
@@ -1837,6 +1864,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     break;
                 }
             }
+        }
+        if let Some(link) = link {
+            core.set_fine_link(&self.gpu, Some(link));
         }
         if laps.puts > 0 { tick(&mut laps.puts_ms) } else { tick(&mut laps.lists_ms) }
         if cover_log && (cover_whole || self.cover_scene.owed() > 0) {
@@ -1951,6 +1981,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             tick(&mut laps.plant_filter_ms);
             None
         };
+        // FINE-ASIDE: the plants step on the lister with the static list; their timing goes
+        // with it, and their publication with this picture's inputs.
+        let fed = if aside && plants_on { by_slot.and_then(|f| f.fine_plants.clone()) } else { None };
+        if aside && plants_on && let Some((core, _)) = &mut self.core {
+            core.set_fine_plant_timing(self.fine_plant_timing.pass());
+        }
         let tints = fine_tints(&self.fine_rigged, &self.packer.fine_animals, self.fine_config.pigment_override);
         let animals: Vec<_> = animals.into_iter().map(|(id, m, pose)| (id, m, pose, tints.get(&id).copied().unwrap_or(0))).collect();
         let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &[], None, self.fine_exponent);
@@ -2004,16 +2040,31 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
+        // FINE-ASIDE: the buildings and cover bricks go with the static list's inputs.
+        let mut static_buildings = Vec::new();
         if let Some(lib) = self.buildings.lib.clone() {
             let (list, hidden) = crate::voxel::buildings::instances(&self.buildings.standing, &lib, &self.buildings.config, animal_models);
             self.buildings.missing(&lib);
-            instances.extend(list);
+            if aside { static_buildings = list } else { instances.extend(list) }
             self.buildings.hidden = hidden;
         }
         tick(&mut laps.instances_ms);
         // COVER-WIRE: each cover brick, its model after the animals' and the buildings'.
-        instances.extend(cover);
+        let static_cover: Vec<_> = if aside { cover.collect() } else {
+            instances.extend(cover);
+            Vec::new()
+        };
         tick(&mut laps.cover_instances_ms);
+        if aside {
+            let p = self.renderer.params();
+            let inputs = fine_aside::StaticInputs {
+                fed, species: self.fine_plant_species.clone(), plants_on, first: self.fine_plant_model, now, view: *view, size,
+                target_px: self.fine_config.target_px(size.1), per: self.fine_plant_per, world: (p.width as f32, p.depth as f32, p.wrap_z),
+                timing: self.fine_plant_timing, exponent: self.fine_exponent, turn: self.fine_turn, candle: self.packer.candle,
+                clock_s: self.clock_s, buildings: static_buildings, cover: static_cover,
+            };
+            self.fine_aside_inputs(inputs);
+        }
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()

@@ -133,6 +133,8 @@ pub(crate) enum Done {
 #[derive(Default)]
 struct Slots {
     vines: Option<VineJob>,
+    /// FINE-ASIDE: a static fine list ([`super::fine_aside::FineJob`]).
+    fine: Option<super::fine_aside::FineJob>,
     stop: bool,
 }
 
@@ -149,12 +151,24 @@ fn lock(m: &Mutex<Slots>) -> MutexGuard<'_, Slots> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ListerGone;
 
+/// The lister thread, shared (FINE-ASIDE: the vines' and the fine models' asides hold the
+/// same thread); it ends when the last handle goes ([`ListerCore`]'s drop) or when stopped.
+#[derive(Clone)]
 pub(crate) struct Lister {
+    core: Arc<ListerCore>,
+}
+
+pub(crate) struct ListerCore {
     shared: Arc<Shared>,
-    done: mpsc::Receiver<Done>,
+    done: Mutex<mpsc::Receiver<Done>>,
+    fine_done: Mutex<mpsc::Receiver<super::fine_aside::FineDone>>,
     /// Disconnected once the thread has ended (its sender dropped, also on a panic).
-    exited: mpsc::Receiver<()>,
-    thread: Option<JoinHandle<()>>,
+    exited: Mutex<mpsc::Receiver<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What a vine job runs: the presenter's pick, or a test's stand-in.
@@ -175,32 +189,65 @@ impl Lister {
     pub fn spawn_with(make: impl Fn() -> VineRun + Send + 'static) -> std::io::Result<Lister> {
         let shared = Arc::new(Shared { slots: Mutex::new(Slots::default()), bell: Condvar::new() });
         let (report, done) = mpsc::channel();
+        let (fine_report, fine_done) = mpsc::channel();
         let (exit, exited) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new().name("lister".into()).spawn({
             let shared = shared.clone();
             move || {
                 let _exit = exit;
-                run(&shared, &report, make);
+                run(&shared, &report, &fine_report, make);
             }
         })?;
-        Ok(Lister { shared, done, exited, thread: Some(thread) })
+        Ok(Lister { core: Arc::new(ListerCore {
+            shared, done: Mutex::new(done), fine_done: Mutex::new(fine_done), exited: Mutex::new(exited), thread: Mutex::new(Some(thread)),
+        }) })
     }
 
     /// Put `job` in the vines' place; a job there not yet started is handed back (newest wins).
     pub fn put_vines(&self, job: VineJob) -> Option<VineJob> {
-        let old = lock(&self.shared.slots).vines.replace(job);
-        self.shared.bell.notify_all();
+        let old = lock(&self.core.shared.slots).vines.replace(job);
+        self.core.shared.bell.notify_all();
         old
     }
 
     /// The vine job not yet started, taken back.
     pub fn take_vines(&self) -> Option<VineJob> {
-        lock(&self.shared.slots).vines.take()
+        lock(&self.core.shared.slots).vines.take()
+    }
+
+    /// FINE-ASIDE: put `job` in the fine lists' place; a job there not yet started is handed
+    /// back (newest wins).
+    pub fn put_fine(&self, job: super::fine_aside::FineJob) -> Option<super::fine_aside::FineJob> {
+        let old = lock(&self.core.shared.slots).fine.replace(job);
+        self.core.shared.bell.notify_all();
+        old
+    }
+
+    /// FINE-ASIDE: the fine job not yet started, taken back.
+    pub fn take_fine(&self) -> Option<super::fine_aside::FineJob> {
+        lock(&self.core.shared.slots).fine.take()
+    }
+
+    /// FINE-ASIDE: the next fine answer, waiting at most `bound` (zero: what is in).
+    pub fn fine_done(&self, bound: Duration) -> Result<Option<super::fine_aside::FineDone>, ListerGone> {
+        let rx = locked(&self.core.fine_done);
+        if bound.is_zero() {
+            return match rx.try_recv() {
+                Ok(d) => Ok(Some(d)),
+                Err(mpsc::TryRecvError::Empty) => Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => Err(ListerGone),
+            };
+        }
+        match rx.recv_timeout(bound) {
+            Ok(d) => Ok(Some(d)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ListerGone),
+        }
     }
 
     /// The next answer, if one is in.
     pub fn try_done(&self) -> Result<Option<Done>, ListerGone> {
-        match self.done.try_recv() {
+        match locked(&self.core.done).try_recv() {
             Ok(d) => Ok(Some(d)),
             Err(mpsc::TryRecvError::Empty) => Ok(None),
             Err(mpsc::TryRecvError::Disconnected) => Err(ListerGone),
@@ -209,7 +256,7 @@ impl Lister {
 
     /// The next answer, waiting at most `bound`.
     pub fn wait_done(&self, bound: Duration) -> Result<Option<Done>, ListerGone> {
-        match self.done.recv_timeout(bound) {
+        match locked(&self.core.done).recv_timeout(bound) {
             Ok(d) => Ok(Some(d)),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ListerGone),
@@ -218,12 +265,18 @@ impl Lister {
 
     /// Ask the thread to stop and wait for it at most `bound`: whether it ended (joined). A
     /// thread still busy past the bound is left to end on its own (it stops at its next look
-    /// at the slots and touches nothing of the sink).
+    /// at the slots and touches nothing of the sink). Every handle's thread: it is shared.
     pub fn stop(&mut self, bound: Duration) -> bool {
+        self.core.stop(bound)
+    }
+}
+
+impl ListerCore {
+    fn stop(&self, bound: Duration) -> bool {
         lock(&self.shared.slots).stop = true;
         self.shared.bell.notify_all();
-        let Some(thread) = self.thread.take() else { return true };
-        match self.exited.recv_timeout(bound) {
+        let Some(thread) = locked(&self.thread).take() else { return true };
+        match locked(&self.exited).recv_timeout(bound) {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 eprintln!("cubarium: the lister did not end within {} ms; left to end on its own", bound.as_millis());
                 false
@@ -236,24 +289,35 @@ impl Lister {
     }
 }
 
-impl Drop for Lister {
+impl Drop for ListerCore {
     fn drop(&mut self) {
         self.stop(JOIN);
     }
 }
 
-fn run(shared: &Shared, report: &mpsc::Sender<Done>, make: impl Fn() -> VineRun) {
+fn run(shared: &Shared, report: &mpsc::Sender<Done>, fine_report: &mpsc::Sender<super::fine_aside::FineDone>, make: impl Fn() -> VineRun) {
     let mut vines = make();
     loop {
-        let job = {
+        // FINE-ASIDE: a fine list first when both kinds wait (one is out at a time, so the
+        // vines run while its answer is drawn).
+        let (job, fine) = {
             let slots = lock(&shared.slots);
-            let mut slots = shared.bell.wait_while(slots, |s| !s.stop && s.vines.is_none())
+            let mut slots = shared.bell.wait_while(slots, |s| !s.stop && s.vines.is_none() && s.fine.is_none())
                 .unwrap_or_else(PoisonError::into_inner);
             if slots.stop {
                 return;
             }
-            slots.vines.take()
+            match slots.fine.take() {
+                Some(f) => (None, Some(f)),
+                None => (slots.vines.take(), None),
+            }
         };
+        if let Some(fine) = fine {
+            if fine_report.send(fine.run_caught()).is_err() {
+                return;
+            }
+            continue;
+        }
         let Some(job) = job else { continue };
         let epoch = job.epoch;
         let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| vines(job))) {
@@ -519,6 +583,18 @@ impl VineAside {
 
     pub fn in_flight(&self) -> bool {
         self.flight.is_some()
+    }
+
+    /// FINE-ASIDE: the lister it holds (the fine models' aside shares it).
+    pub fn lister_handle(&self) -> Option<Lister> {
+        self.lister.clone()
+    }
+
+    /// FINE-ASIDE: `l` taken as its lister when it has none (one thread for both kinds).
+    pub fn adopt(&mut self, l: &Lister) {
+        if self.lister.is_none() {
+            self.lister = Some(l.clone());
+        }
     }
 
     fn lister(&mut self) -> std::io::Result<&Lister> {

@@ -1501,6 +1501,9 @@ struct Shared {
     /// VINE-ASIDE: the free camera's vine copies chosen on the lister
     /// ([`Hosted::free_set_vine_lists`]).
     vine_aside: AtomicBool,
+    /// FINE-ASIDE: the free camera's fine static list made on the lister
+    /// ([`Hosted::free_set_fine_lists`]).
+    fine_aside: AtomicBool,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -3127,6 +3130,8 @@ impl Shared {
             let (sink, flight, mut history) = st.free_parts();
             // VINE-ASIDE: where the vines' copies are chosen ([`Hosted::free_set_vine_lists`]).
             sink.set_vine_lists(if self.vine_aside.load(Ordering::Relaxed) { super::VineLists::Aside } else { super::VineLists::Sync });
+            // FINE-ASIDE: where the fine models' static list is made ([`Hosted::free_set_fine_lists`]).
+            sink.set_fine_lists(if self.fine_aside.load(Ordering::Relaxed) { super::FineLists::Aside } else { super::FineLists::Sync });
             let mut submit_cpu_us = [0; 8];
             let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
             let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
@@ -3229,6 +3234,22 @@ impl Shared {
                     "vine_waited":aside.map(|a| a.0.waited),"vine_dropped":aside.map(|a| a.0.dropped),
                     "vine_guard":aside.map(|a| [a.1.travel, a.1.turn.to_degrees()]),"vine_faults":aside.map(|a| a.2)});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), lists) {
+                    m.extend(v);
+                }
+                // FINE-ASIDE: where the fine models' static list is made; with the lister, the
+                // drawn list's age (ms, pictures), whether this picture made its own (or waited
+                // for the books), its wait, the install of the lister's writes, the animals' own
+                // list, the lister's wall for the drawn list, its guard (voxels, degrees), its
+                // instances and entries, and the lister's faults so far.
+                let fa = c.fine_aside;
+                let fine_lists = serde_json::json!({"fine_lists":st.sink.fine_lists().name(),
+                    "fine_list_age_ms":fa.map(|a| a.list_age_ms),"fine_list_age_pics":fa.map(|a| a.list_age_pics),
+                    "fine_list_sync":fa.map(|a| a.sync),"fine_list_waited":fa.map(|a| a.waited),"fine_list_wait_ms":fa.map(|a| a.wait_ms),
+                    "fine_install_ms":fa.map(|a| a.install_ms),"fine_dynamic_ms":fa.map(|a| a.dynamic_ms),
+                    "fine_list_build_ms":fa.map(|a| a.list_build_ms),"fine_guard":fa.map(|a| a.guard),
+                    "fine_list_instances":fa.map(|a| a.instances),"fine_list_entries":fa.map(|a| a.entries),
+                    "fine_list_shown_stands":fa.map(|a| a.shown_stands),"fine_list_faults":fa.map(|a| a.faults)});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), fine_lists) {
                     m.extend(v);
                 }
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
@@ -3718,6 +3739,7 @@ impl Hosted {
             warm_progress: Progress::default(),
             warm_on_open: AtomicBool::new(false),
             vine_aside: AtomicBool::new(false),
+            fine_aside: AtomicBool::new(false),
             options,
             cfg,
             pins,
@@ -4702,6 +4724,14 @@ impl Hosted {
     /// overrides it.
     pub fn free_set_vine_lists(&self, aside: bool) {
         self.shared.vine_aside.store(aside, Ordering::Relaxed);
+    }
+
+    /// FINE-ASIDE: make the free camera's fine static list (plants, cover bricks, buildings)
+    /// on the lister thread (`true`: the app's; each picture draws the newest list made for a
+    /// guard round a recent camera) or on the picture thread for each picture (`false`, the
+    /// default: tools and captures). `CUBARIUM_FINE_LISTS=sync|aside` overrides it.
+    pub fn free_set_fine_lists(&self, aside: bool) {
+        self.shared.fine_aside.store(aside, Ordering::Relaxed);
     }
 
     /// Read each free frame back synchronously (`true`: the fallback, a frame's picture

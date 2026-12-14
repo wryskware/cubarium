@@ -3160,6 +3160,40 @@ impl RenderCore {
         self.fine.as_ref().map(|f| f.models())
     }
 
+    /// FINE-ASIDE: how many models the fine pass holds, or will once the puts asked are made
+    /// (`None`: no fine pass).
+    pub fn fine_model_count(&self) -> Option<usize> {
+        self.fine.as_ref().map(|f| f.model_count())
+    }
+
+    /// **FINE-ASIDE: the fine pass's static list (plants, cover bricks, buildings) made on
+    /// `link`'s lister** from now on, or (`None`) on this thread again. Nothing without a pass.
+    pub fn set_fine_link(&mut self, gpu: &Gpu, link: Option<Box<dyn fine::aside::FineLink>>) {
+        if let Some(f) = &mut self.fine {
+            f.set_link(gpu, link);
+        }
+    }
+
+    /// FINE-ASIDE: whether the fine pass's static list is made aside.
+    pub fn fine_aside_on(&self) -> bool {
+        self.fine.as_ref().is_some_and(|f| f.aside_on())
+    }
+
+    /// FINE-ASIDE: the last picture's static list meter (`None`: made on this thread).
+    pub fn fine_aside_meter(&self) -> Option<fine::aside::AsideMeter> {
+        self.fine.as_ref().and_then(|f| f.aside_meter())
+    }
+
+    /// FINE-ASIDE: the lister failed and took the static books with it (turn the pass off).
+    pub fn fine_aside_failed(&self) -> Option<fine::aside::LinkFault> {
+        self.fine.as_ref().and_then(|f| f.aside_failed())
+    }
+
+    /// FINE-ASIDE: the model puts asked ([`Self::put_fine_model`]) that found no room.
+    pub fn take_fine_put_failures(&mut self) -> Vec<usize> {
+        self.fine.as_mut().map(|f| f.take_put_failures()).unwrap_or_default()
+    }
+
     /// The fine pass's instances and look as last set (`None`: no fine pass). LOOK-GRASS: a
     /// specimen adds its own instances to the app's and puts them back.
     pub fn fine_instances(&self) -> Option<(&[FineInstance], crate::fine::LodLook)> {

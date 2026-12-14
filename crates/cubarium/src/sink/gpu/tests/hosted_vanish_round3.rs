@@ -697,3 +697,7 @@ fn vanish_device_first_frame_of_nonfine_scene_matches_main_install_inputs() {
 
 #[path = "vine_cells_independent.rs"]
 mod vine_cells_independent;
+
+/// FINE-ASIDE: the fine models' static list made on the lister.
+#[path = "fine_aside_tests.rs"]
+mod fine_aside_tests;
