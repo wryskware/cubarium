@@ -1200,7 +1200,10 @@ pub(crate) fn free_discs(u: &Units, t: &Nesting, held: &[Disc], ring: cubarium_v
 }
 
 /// Units per pool job of [`free_discs_on`]'s radii, at least (a cost shape, not a knob).
-const UNITS_PER_JOB: usize = 512;
+const UNITS_PER_JOB: usize = 64;
+/// Pool jobs of [`free_discs_on`]'s radii a thread, at most: the units come in stand order, so a
+/// run is a strip of the world and the strips' flowers are uneven; smaller runs even the load.
+const RADII_JOBS_PER_THREAD: usize = 4;
 
 /// [`free_discs`] with every unit's disc radius read first, on `threads` of the pool (BIRTH-HITCHES:
 /// the radii were most of the nesting step's cost on the world in play). A unit's radius reads
@@ -1213,16 +1216,17 @@ pub(crate) fn free_discs_on(u: &Units, t: &Nesting, held: &[Disc], ring: cubariu
 
 /// [`free_discs_on`] with at least `per_job` units a job.
 fn free_discs_split(u: &Units, t: &Nesting, held: &[Disc], ring: cubarium_voxel::WrapM, threads: usize, per_job: usize) -> Vec<Disc> {
-    let runs = crate::par::ranges(u.list.len(), threads, per_job);
+    let runs = crate::par::ranges(u.list.len(), threads * RADII_JOBS_PER_THREAD, per_job);
     if threads <= 1 || runs.len() <= 1 {
         return free_discs(u, t, held, ring);
     }
-    let radii = unit_radii(u, t, runs, threads);
+    let radii = unit_radii(u, t, held, ring, runs, threads);
     free_discs_by(u, held, ring, |i, _| radii[i])
 }
 
-/// Each unit's disc radius in `runs` of the units ([`Units::kth_within`]), in unit order.
-fn unit_radii(u: &Units, t: &Nesting, runs: Vec<std::ops::Range<usize>>, threads: usize) -> Vec<Option<f64>> {
+/// Each unit's disc radius in `runs` of the units ([`Units::kth_within`]), in unit order; `None`
+/// for a unit inside a `held` disc, which the greedy pass passes over before it asks.
+fn unit_radii(u: &Units, t: &Nesting, held: &[Disc], ring: cubarium_voxel::WrapM, runs: Vec<std::ops::Range<usize>>, threads: usize) -> Vec<Option<f64>> {
     let k = t.patch_units.ceil().max(1.0) as usize;
     let r = t.patch_radius_m;
     let jobs: Vec<crate::par::Job<'_, Vec<Option<f64>>>> = runs
@@ -1230,7 +1234,15 @@ fn unit_radii(u: &Units, t: &Nesting, runs: Vec<std::ops::Range<usize>>, threads
         .map(|run| -> crate::par::Job<'_, Vec<Option<f64>>> {
             Box::new(move || {
                 let mut scratch = Vec::new();
-                u.list[run].iter().map(|unit| u.kth_within(unit.x_m, unit.z_m, k, r, &mut scratch)).collect()
+                u.list[run]
+                    .iter()
+                    .map(|unit| {
+                        if held.iter().any(|d| ring.dist2((unit.x_m, unit.z_m), (d.x_m, d.z_m)) <= d.r_m * d.r_m) {
+                            return None;
+                        }
+                        u.kth_within(unit.x_m, unit.z_m, k, r, &mut scratch)
+                    })
+                    .collect()
             })
         })
         .collect();
