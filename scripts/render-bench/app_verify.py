@@ -189,6 +189,19 @@ def read(out):
         sizes={k: meter.get(k) for k in ('window', 'viewport', 'view_size', 'raster')},
         first_picture_s=meter.get('first_picture_s'),
         frame_path=meter.get('frame_path'), handoff_state=meter.get('handoff_state'))
+    # The renderer's own cumulative counts at the window's edges (there with or without the log):
+    # pictures finished, card time a picture, the largest passes and the presenter's laps.
+    a, b = start.get('stats') or {}, end.get('stats') or {}
+    if a and b:
+        delta = lambda key: float(b.get(key) or 0) - float(a.get(key) or 0)
+        timed, drawn = delta('pass_free_n'), delta('free_frames')
+        result['meter_pictures_s'] = drawn / seconds
+        result['meter_gpu_ms_per_picture'] = delta('free_gpu_ms') / timed if timed else None
+        result['meter_passes_ms'] = dict(sorted(
+            ((k[5:-3], round(delta(k) / timed, 3)) for k in b if k.startswith('pass_') and k.endswith('_ms') and timed),
+            key=lambda kv: -kv[1])[:14])
+        result['meter_present_laps_ms'] = {k[12:-3]: round(delta(k) / drawn, 3) for k in b
+                                           if k.startswith('present_lap_') and drawn}
     # Godot's loop is the limit when it runs well under its 60 a second and every loop took a picture.
     shown = result['fresh_pictures_s'] if logged else result['frames_shown_s']
     result['godot_loop_limit'] = bool(result['godot_frames_s'] < 55 and shown >= 0.9 * result['godot_frames_s'])
@@ -210,6 +223,10 @@ def show(result):
           f"p95 {f(s['godot_frame_ms_p95'])} ms, Godot GPU p50 {f(s['godot_render_gpu_ms_p50'], 2)} ms; "
           f"limit: {'YES, the Godot loop held the pictures' if s['godot_loop_limit'] else 'no'}")
     print(f"handoff {s['handoff_modes']} state {s['handoff_state']!r}; bridge {f(s['bridge_ms_mean'], 2)} ms/frame")
+    if 'meter_pictures_s' in s:
+        print(f"renderer's own counts: {f(s['meter_pictures_s'])} pictures/s, card {f(s['meter_gpu_ms_per_picture'], 2)} ms a picture")
+        print(f"  passes, ms a picture: {s['meter_passes_ms']}")
+        print(f"  presenter laps, ms a picture: {s['meter_present_laps_ms']}")
 
 
 def main():

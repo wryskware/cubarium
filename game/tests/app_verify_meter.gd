@@ -50,7 +50,10 @@ func mark() -> Dictionary:
 	var status: Dictionary = main.session.status()
 	return {"t_ms": Time.get_ticks_msec(), "wall_s": Time.get_unix_time_from_system(),
 		"frames_shown": view.frames_shown, "godot_frames": Engine.get_process_frames(),
-		"frames_drawn": Engine.get_frames_drawn(), "tick": int(status.get("tick", 0))}
+		"frames_drawn": Engine.get_frames_drawn(), "tick": int(status.get("tick", 0)),
+		# The renderer's cumulative counts (card time, passes, the presenter's laps): two reads a
+		# run, so the figures need no frame log.
+		"stats": view.renderer.stats()}
 
 func orbit(seconds: float, dps: float) -> void:
 	var begin := Time.get_ticks_usec()

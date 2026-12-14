@@ -1324,6 +1324,11 @@ impl WorldRenderer {
                 d.set("walk_unskipped_steps_p99", i64::from(wd.unskipped_p99_steps));
             }
             d.set("handoff_frames", s.handoff_frames as i64);
+            // PRESENT-LAPS: the presenter's call in laps, cumulative ms (measurement only; the
+            // probe's `whole.present_laps_ms` reads the same sums).
+            for (name, ms) in ["call", "intake", "deliver", "post", "free", "free_prep", "free_submit"].iter().zip(s.present_laps_ms) {
+                d.set(format!("present_lap_{name}_ms").as_str(), ms);
+            }
             // RF-SWITCH 4b (the render feed's bench keys, plan §7): the session post and its
             // producer as cumulative means with their counts; the encoder's mean and max;
             // list records and bytes, the scrub's fixed texels (running totals); the plant
