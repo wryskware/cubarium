@@ -1,0 +1,69 @@
+DOT FONT PICKS
+A = 1st pass, B = 2nd pass, C = 3rd pass. One line per glyph: code, character, pick, note.
+
+U+0024  $  A
+U+0026  &  C
+U+0027  '  C
+U+0028  (  A
+U+0029  )  A
+U+002A  *  A
+U+002C  ,  C
+U+002D  -  C
+U+002E  .  C
+U+0030  0  B
+U+0031  1  C
+U+0032  2  B
+U+0033  3  B
+U+0036  6  B
+U+0037  7  C
+U+0039  9  C
+U+003A  :  C  | make the bottom one cell lower
+U+003B  ;  C
+U+003C  <  B
+U+003E  >  B
+U+003F  ?  A
+U+0040  @  C
+U+0041  A  C
+U+0042  B  C
+U+0043  C  A  | still needs work. its almost like the most important letter to get right.
+U+0044  D  C
+U+0045  E  C
+U+0046  F  C
+U+0047  G  A
+U+0048  H  A
+U+004A  J  C
+U+004C  L  C
+U+004F  O  C
+U+0050  P  A
+U+0051  Q  C
+U+0052  R  C
+U+0053  S  B
+U+0055  U  C
+U+0056  V  A
+U+0057  W  C
+U+005B  [  B
+U+005D  ]  B
+U+005E  ^  C
+U+0060  `  C
+U+0061  a  A
+U+0063  c  C
+U+0064  d  C
+U+0065  e  B
+U+0066  f  A
+U+0067  g  A
+U+0068  h  A
+U+0069  i  C
+U+006A  j  A
+U+006B  k  C
+U+006C  l  C
+U+006D  m  C
+U+006E  n  A
+U+006F  o  A
+U+0070  p  C
+U+0072  r  A
+U+0074  t  B
+U+0075  u  C
+U+0077  w  C
+U+0079  y  B
+
+No pick or note (40): ! " # % + / 4 5 8 = I K M N T X Y Z \ _ b q s v x z { | } ~ ° ² ³ · × – — … → −

@@ -44,6 +44,10 @@ pub struct Sides {
     eye: [f32; 3],
     perspective: bool,
     bend: super::horizon::Bend,
+    /// VINE-ASIDE: the sides an eye anywhere within `pad.0` voxels of this one (perspective),
+    /// or a camera turned by up to `pad.1` radians (parallel), could see: a pick made ahead of
+    /// the pictures that draw it ([`Self::padded`]). Zero: exactly this eye's.
+    pad: (f32, f32),
 }
 
 impl Sides {
@@ -52,12 +56,20 @@ impl Sides {
         // A parallel camera's clip w does not change with the point (`w` row `0, 0, 0, 1`).
         let w = [m[0][3], m[1][3], m[2][3]];
         let perspective = w.iter().map(|v| v * v).sum::<f32>() > 1e-12;
-        Self { eye: if perspective { view.eye } else { view.forward }, perspective, bend: view.bend }
+        Self { eye: if perspective { view.eye } else { view.forward }, perspective, bend: view.bend, pad: (0.0, 0.0) }
+    }
+
+    /// VINE-ASIDE: also the sides an eye up to `travel` voxels away, or a parallel camera
+    /// turned by up to `turn` radians (its unit direction's components move by at most that),
+    /// can see: a superset of every such eye's sides. A side facing away is rejected again by
+    /// the raster's back-face cull, so the extra sides draw nothing.
+    pub fn padded(self, travel: f32, turn: f32) -> Self {
+        Self { pad: (travel.max(0.0), turn.max(0.0)), ..self }
     }
 
     /// Every side of every brick (a parallel camera looking along no axis).
     pub fn every() -> Self {
-        Self { eye: [0.0; 3], perspective: false, bend: Default::default() }
+        Self { eye: [0.0; 3], perspective: false, bend: Default::default(), pad: (0.0, 0.0) }
     }
 
     /// The sides of the brick at `origin` that can face the eye.
@@ -71,8 +83,8 @@ impl Sides {
             for (a, neg, pos) in AXES {
                 let d = self.eye[a];
                 // The camera looks along `d`: a +a face faces it when `d < 0`.
-                if d < 1e-6 { sides |= 1 << pos; }
-                if d > -1e-6 { sides |= 1 << neg; }
+                if d < 1e-6 + self.pad.1 { sides |= 1 << pos; }
+                if d > -1e-6 - self.pad.1 { sides |= 1 << neg; }
             }
             // Under a bend a horizontal face tilts: both of them while it lowers anything.
             if !self.bend.is_flat() { sides |= 1 << 1 | 1 << 5; }
@@ -98,8 +110,8 @@ impl Sides {
         for (a, neg, pos) in AXES {
             let e = self.eye[a];
             let (l, h) = if a == 1 { (lo[a] - low, hi[a] + high) } else { (lo[a], hi[a]) };
-            if e > l - SIDE_SLACK { sides |= 1 << pos; }
-            if e < h + SIDE_SLACK { sides |= 1 << neg; }
+            if e > l - SIDE_SLACK - self.pad.0 { sides |= 1 << pos; }
+            if e < h + SIDE_SLACK + self.pad.0 { sides |= 1 << neg; }
         }
         sides
     }
