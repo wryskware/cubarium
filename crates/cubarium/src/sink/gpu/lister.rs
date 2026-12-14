@@ -486,6 +486,15 @@ impl GuardTrack {
     pub fn current(&self) -> Guard {
         self.current
     }
+
+    /// CORE-DROP: **what the picks were drawn on is gone** (a render core made again, the
+    /// vines forgotten, a fresh fine pass): the next picture asks a pick of its own, so the
+    /// camera's travel across the gap, when nothing was drawn, is no motion. The guard starts
+    /// at none (a still camera's next pick is exact at once, not after [`STILL`]); the lister's
+    /// round trip is kept.
+    pub fn restart(&mut self) {
+        *self = GuardTrack { round_s: self.round_s, ..GuardTrack::default() };
+    }
 }
 
 /// What a vine pick is asked for (a job's inputs, kept beside it and with the plan drawn).
@@ -585,10 +594,12 @@ impl VineAside {
 
     /// What the core holds of the vines is gone: every plan asked before is void, nothing is
     /// drawn from a pick, and the lister's presenter forgets its uploads with the next job.
+    /// CORE-DROP: the camera's guard starts afresh ([`GuardTrack::restart`]).
     pub fn bump(&mut self) {
         self.epoch += 1;
         self.drawn = None;
         self.settled = false;
+        self.guard.restart();
     }
 
     pub fn epoch(&self) -> u64 {

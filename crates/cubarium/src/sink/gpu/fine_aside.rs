@@ -599,9 +599,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
-    /// FINE-ASIDE: the link for a fresh fine pass (the fine lists' own lister).
+    /// FINE-ASIDE: the link for a fresh fine pass (the fine lists' own lister). CORE-DROP: the
+    /// camera's guard starts afresh ([`GuardTrack::restart`]): the pass's first picture makes
+    /// its own exact list, and a camera moved while no pass drew (a core dropped and made
+    /// again) is not a moving one.
     pub(super) fn fine_link(&mut self) -> Option<Box<dyn FineLink>> {
         let state = self.fine_aside.link.clone()?;
+        lock(&state).guard.restart();
         Some(Box::new(SinkLink(state)))
     }
 

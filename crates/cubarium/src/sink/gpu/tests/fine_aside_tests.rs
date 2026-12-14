@@ -19,6 +19,9 @@
 //! - a panicking list is a fault, the fine models come back in full, and the lister is tried
 //!   again; three faults end on the picture thread, said in one line.
 //!
+//! CORE-DROP: a core dropped while a list is out, the camera moved meanwhile, comes back with
+//! exact lists at once, its fine plants whole, and the presenter goes quiet.
+//!
 //! GPU; one test a process, as the neighbours.
 #![forbid(unsafe_code)]
 
@@ -637,5 +640,71 @@ fn three_faults_end_on_the_picture_thread_with_a_line() {
     assert!(said.last().unwrap().contains("for the rest of the session"), "the last fault says it: {said:?}");
     let (back, _) = settle(&d, "the meadow on the picture thread");
     assert!(back.is_some() && seen(&d).drawn > 0, "the fine plants are drawn on the picture thread");
+    assert!(gpu(&d).take_errors().is_empty());
+}
+
+// --- CORE-DROP ---------------------------------------------------------------------------------
+
+/// **A core dropped while a list is out, the camera moved meanwhile, comes back whole and
+/// quiet**: the meadow settled; a small turn leaves a job out (held); the render core dropped
+/// as a core fault drops it, the job let go, the camera put back where it was. Once the core is
+/// made again, every picture draws an exact list (guard none: the camera's travel across the
+/// gap, when nothing was drawn, is no motion), the held job's answer is dropped as void, the
+/// meadow settles (the presenter goes quiet) to its picture and its fine plants of before,
+/// nothing faults and nothing is owed. Rejects a guard carried over the core's drop (the
+/// presenter then draws on until the camera has been still for the lister's `STILL`).
+#[test]
+fn a_core_dropped_while_a_list_is_out_comes_back_whole_and_quiet() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    let (before, _) = settle(&d, "the lister's meadow");
+    let before = before.expect("a picture of the meadow");
+    let rest = seen(&d);
+    let rest_meter = rest.meter.expect("an aside meter");
+    assert!(rest_meter.instances > 0 && rest.drawn > 0, "fixture: the meadow shows fine plants: {rest:?}");
+    let (release, state) = hold_next_job(&d);
+    let mut turned = camera();
+    turned.orbit(1.0, 0.0);
+    d.host.free_place(turned);
+    let (s, _, _) = next_picture(&d, "a picture after a small turn");
+    assert!(s.out, "fixture: the turned picture left a job out: {s:?}");
+    state.lock().unwrap().trial = Trial::default();
+    with_state(&d, |st| {
+        let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory: a core allocation refused (label = 'core drop test')".into());
+        let sub = st.sink.free_core_fault(&mut st.free_flight, SIZE, fault, Instant::now());
+        assert!(sub.faulted && st.sink.core.is_none(), "fixture: the core was dropped");
+    });
+    drop(release);
+    d.host.free_place(camera());
+    let mut remade = false;
+    for _ in 0..12 {
+        let _ = pass(&d);
+        if with_state(&d, |st| st.sink.core.is_some()) {
+            remade = true;
+            break;
+        }
+    }
+    assert!(remade, "the core was made again within twelve presenter calls");
+    // A few pictures on, the lister given time to answer each: each draws an exact list.
+    for i in 0..4 {
+        answered();
+        force_picture(&d);
+        let (s, _, _) = next_picture(&d, "a picture of the new core");
+        let m = s.meter.expect("an aside meter");
+        assert!(m.guard == [0.0, 0.0] && !m.stale, "picture {i} of the new core drew a guarded or late list for a still camera: {m:?}");
+        assert_eq!((s.lists, s.faults), (FineLists::Aside, (0, 0)), "the lister kept, no fault: {s:?}");
+    }
+    let (back, _) = settle(&d, "the meadow after the core's drop");
+    let s = seen(&d);
+    assert!(s.dropped >= 1, "the held job's answer was not dropped as void: {s:?}");
+    assert!(!with_state(&d, |st| st.sink.fine_aside_owed()), "a picture is still owed at rest: {s:?}");
+    let m = s.meter.expect("an aside meter");
+    assert_eq!((m.instances, s.drawn), (rest_meter.instances, rest.drawn), "the fine models after the core's drop: {s:?}");
+    if let Some(back) = back {
+        same(&back, &before, "the meadow after the core's drop");
+    }
     assert!(gpu(&d).take_errors().is_empty());
 }
