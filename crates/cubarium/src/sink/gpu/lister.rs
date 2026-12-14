@@ -549,7 +549,9 @@ impl VineAside {
         let Some(lister) = self.lister.as_ref() else { return Ok(None) };
         let deadline = Instant::now() + bound;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            // No job out (none sent, or an old epoch's answer just dropped): nothing is coming,
+            // so take only what is already back.
+            let left = if self.flight.is_none() { Duration::ZERO } else { deadline.saturating_duration_since(Instant::now()) };
             let got = if left.is_zero() { lister.try_done() } else { lister.wait_done(left) };
             let done = match got {
                 Ok(Some(d)) => d,

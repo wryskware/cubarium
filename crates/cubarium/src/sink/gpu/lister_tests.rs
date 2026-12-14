@@ -55,6 +55,27 @@ fn an_old_epoch_plan_is_never_applied() {
     assert!(matches!(got, Ok(Some(Ok(_)))), "a plan of the current epoch is handed over");
 }
 
+/// VINE-GUARD: once an old epoch's answer is dropped no job is out, so the wait ends then and
+/// not at its bound (5 s here; the stand-in answers at once, so 1 s is a generous margin).
+#[test]
+fn no_wait_once_the_only_job_out_answers_for_an_old_epoch() {
+    let ran = Arc::new(AtomicU32::new(0));
+    let mut aside = VineAside::with_lister(Lister::spawn_with(answering(ran.clone())).unwrap());
+    assert!(aside.send(job(aside.epoch()), ask(Instant::now())).unwrap().is_none());
+    aside.bump();
+    let t = Instant::now();
+    let got = aside.receive(Duration::from_secs(5));
+    let took = t.elapsed();
+    assert!(matches!(got, Ok(None)), "a plan of the old epoch handed over");
+    assert_eq!(aside.meter.dropped, 1, "the old answer was not the one received");
+    assert!(!aside.in_flight());
+    assert!(took < Duration::from_secs(1), "waited {took:?} with no job out");
+    // And with no job out at all, nothing is waited for.
+    let t = Instant::now();
+    assert!(matches!(aside.receive(Duration::from_secs(5)), Ok(None)));
+    assert!(t.elapsed() < Duration::from_secs(1), "waited {:?} with no job ever out", t.elapsed());
+}
+
 /// Dropping the lister ends its thread within the bound, idle or in the middle of a long pick
 /// (then it is left to end on its own, and the drop still returns within the bound).
 #[test]
