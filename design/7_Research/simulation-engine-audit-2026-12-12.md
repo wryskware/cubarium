@@ -152,11 +152,20 @@ The step is about half as long again in the app as alone (plants 18.4 ms against
 | Wrysk's | 17.54 | 14.29 | 13.05 |
 | Day 12 | 22.00 | 16.59 | 14.85 |
 
-A world saved before the change holds 40 and takes 80 when it loads; a config that names a value keeps it. Every figure above this section that says "the 1× and 2× plant clock" or "period 40" is the old 2× clock, and is still the 1× clock. In the app the gain at 2× is not yet measured: the renderer thread's rerun of the three speeds will show it.
+A world saved before the change holds 40 and takes 80 when it loads; a config that names a value keeps it. Every figure above this section that says "the 1× and 2× plant clock" or "period 40" is the old 2× clock, and is still the 1× clock. **In the app 2× now runs at 37 to 39 ticks/s of 40 on Wrysk's world, where it ran at 28.6.** The renderer thread reran its probe on the 5090 with main `536c49ce2`, which has the 80-tick clock and the sixth cut (run folder `/build/scratch/VEG-3070/world6-5090-speeds/run`; same picture settings as the run above, labd's CPUs 8-15 and 24-31, one 30-second window an arm):
+
+| Speed | Ticks/s | Pictures/s | Tick, ms | Step, ms | Plants, ms | Animals, ms | Before: ticks/s, step |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 1 | 20.0 | 58.5 | 50.0, paced | 25.1 | 16.9 | 12.0 | 20.0, 28.2 |
+| 2 | 38.7 | 55.5 | 25.8 | 21.1 | 12.1 | 11.8 | 28.6, 30.9 |
+| 2, a second run | 36.7 | 54.4 | 27.3 | 23.2 | 13.2 | 13.2 | |
+| 3 | 44.7 | 57.0 | 22.4 | 19.3 | 9.9 | 11.5 | 43.9, 19.8 |
+
+At 2× the plants' step fell from 20.1 to 12.1 ms (the clock) and the animals' senses from 8.4 to 5.3 ms (the sixth cut). The second run at 2× was meant as a control at the old clock and is not one: the phases that follow the plant period are the same in both runs (crowns 1.0 and 1.1 ms against 2.2 at period 40, light 2.7 and 3.0 against 5.2). A period of exactly 40 set on a world saved before the change counts as the retired default and moves to 80 with it. So the two runs are two samples of the same setting, about 10 % apart. 3× barely moved: its plant clock did not change, and its step is 19.3 ms against the 16.67 it needs.
 
 ### What is left for 2× and 3×
 
-**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is lighter and fits both speeds with the simulation alone (13.2 ms on the 3× clock), but not yet in the app, where the step runs about half as long again: see "The world in play". In play the gap is 35.0 ms against 25 at 2× and 22.8 against 16.67 at 3×.
+**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is lighter and fits both speeds with the simulation alone (13.2 ms on the 3× clock), but not yet in the app, where the step runs about half as long again: see "The world in play". In play, after the 80-tick clock and the sixth cut, the tick is 25.8 to 27.3 ms against 25 at 2× (37 to 39 ticks/s of 40) and 22.4 against 16.67 at 3× (44.7 of 60): see "The plant clock at 2×".
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
