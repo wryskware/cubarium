@@ -557,6 +557,17 @@ pub(super) struct CensusSource {
     pub(super) constants: Vec<(String, f64)>,
 }
 
+/// The census's tally module, as built (the RTX 3070's shader rules check it:
+/// `single_exit_tests.rs`).
+pub(crate) fn tally_source() -> &'static str {
+    TALLY
+}
+
+/// CULL-SIZE: the census's cull tests, composed after the cull's own source, as built.
+pub(crate) fn tests_source() -> String {
+    format!("{}\n{}", crate::wgpu_backend::life_feed::cull_source(), include_str!("../../../../shaders/fine_census_tests.wgsl"))
+}
+
 const TALLY: &str = r"
 @group(0) @binding(0) var<storage, read_write> shown: array<atomic<u32>>;
 @group(0) @binding(1) var idsMs: texture_multisampled_2d<u32>;
@@ -628,7 +639,7 @@ impl CensusPipes {
             let plant = render("core fine census plants", "rcFinePlantCensusVert", "rcFinePlantCensusFrag", 1, &[id]);
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("core fine census tally"),
-                source: wgpu::ShaderSource::Wgsl(TALLY.into()),
+                source: wgpu::ShaderSource::Wgsl(tally_source().into()),
             });
             let compute = |entry: &str| crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("core fine census tally"),
@@ -641,9 +652,7 @@ impl CensusPipes {
             // CULL-SIZE: the cull tests, composed after the cull's own source.
             let tests = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("core fine census cull tests"),
-                source: wgpu::ShaderSource::Wgsl(
-                    format!("{}\n{}", crate::wgpu_backend::life_feed::cull_source(), include_str!("../../../../shaders/fine_census_tests.wgsl")).into(),
-                ),
+                source: wgpu::ShaderSource::Wgsl(tests_source().into()),
             });
             let test = |entry: &str| crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                 label: Some("core fine census cull tests"),

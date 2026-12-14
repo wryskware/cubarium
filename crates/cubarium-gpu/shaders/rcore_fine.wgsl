@@ -481,11 +481,18 @@ fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index
 }
 
 // TRI-WHY: the camera vertex as a function, so the counted frame's census draws
-// (`rcFineCensusVert`) place every corner by the same code as the picture.
+// (`rcFineCensusVert`) place every corner by the same code as the picture. One exit here and in
+// `fineCameraFacing` (rtx3070_rules.rs, rule 1: a called function that returns a struct).
 fn fineCameraV(instanceIndex: u32, vertexIndex: u32) -> FineV {
     let e = fineCameraEntry(instanceIndex);
     let fc = fineCorner(e, vertexIndex, false);
-    if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
+    var v = fineCull();
+    if (lifeFacing(fc.n, fc.mid)) { v = fineCameraFacing(e, fc); }
+    return v;
+}
+
+// The camera vertex of a corner whose face is turned to the camera.
+fn fineCameraFacing(e: FineEntry, fc: FineCorner) -> FineV {
     var q = fc.q;
     var gain = 1.0;
     var sheen = 0.0;
