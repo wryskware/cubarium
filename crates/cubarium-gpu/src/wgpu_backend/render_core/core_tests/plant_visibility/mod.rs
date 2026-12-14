@@ -81,6 +81,8 @@ mod fine_entry_cull;
 mod cover_cull;
 // HIDDEN-CULL-TESTS: the independent pass: the same picture and picks with the entry cull on and off.
 mod fine_entry_cull_indep;
+// COVER-CULL-TESTS: the independent pass: cover skipped at one sample, every picture the same.
+mod cover_cull_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
