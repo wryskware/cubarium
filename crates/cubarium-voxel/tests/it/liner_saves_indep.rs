@@ -71,8 +71,12 @@ fn a_world_save_without_a_liner_row_loads_with_the_liners_current_row() {
 
 #[test]
 fn a_map_saved_before_the_liner_loads_with_the_liners_current_row() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-session/tests/data/map-9187b737");
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(format!("{dir}/map.json")).expect("the fixture map")).unwrap();
+    // The tree this test runs in, not the one its binary was built in: a job host keeps the
+    // binary across source snapshots and prunes the old ones, so a path fixed at compile time
+    // can name a folder that is gone.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let dir = &std::path::Path::new(&manifest).join("../cubarium-session/tests/data/map-9187b737");
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("map.json")).expect("the fixture map")).unwrap();
     let rows = doc["resolved_config"]["materials"].as_object().expect("the fixture names its material rows");
     assert!(!rows.contains_key("liner"), "fixture: the old map names no liner row");
     let (meta, world) = map::load_map(dir).expect("the old map loads");

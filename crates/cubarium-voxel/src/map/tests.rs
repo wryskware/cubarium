@@ -657,8 +657,12 @@ fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_
 
 #[test]
 fn dry_soil_the_archived_schema_1_map_loads_its_water_and_steps_with_the_soil_drying() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../cubarium-session/tests/data/map-9187b737");
-    let raw = zstd::decode_all(fs::read(Path::new(dir).join("water.bin")).unwrap().as_slice()).unwrap();
+    // The tree this test runs in, not the one its binary was built in: a job host keeps the
+    // binary across source snapshots and prunes the old ones, so a path fixed at compile time
+    // can name a folder that is gone.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let dir = &Path::new(&manifest).join("../cubarium-session/tests/data/map-9187b737");
+    let raw = zstd::decode_all(fs::read(dir.join("water.bin")).unwrap().as_slice()).unwrap();
     assert_eq!(raw[0], 1, "fixture: the archived map's water.bin is schema 1");
     let (meta, dry) = load_map(dir).unwrap();
     let mut back = load_water_why(dir, &meta, &dry).expect("the schema-1 water.bin loads").expect("and is used");
