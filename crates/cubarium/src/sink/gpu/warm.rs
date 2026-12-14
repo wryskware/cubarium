@@ -373,11 +373,14 @@ pub(super) fn start_with_hint(key: String, cfg: &VoxelConfig, screen: (u32, u32)
     true
 }
 
-/// The nice value [`lower_priority`] puts a compile thread at.
+/// The nice value [`lower_priority`] puts a compile thread at. (Linux only, as every use of it
+/// is: elsewhere no thread is lowered, and an unused item fails the build.)
+#[cfg(target_os = "linux")]
 const LOWERED_NICE: i32 = 19;
 
 /// BLANK-START: a world has waited on a compile at the lowered priority ([`hurry`]): from then
 /// on no compile thread is lowered.
+#[cfg(target_os = "linux")]
 static HURRIED: AtomicBool = AtomicBool::new(false);
 
 /// The warm-up's thread, and the compile threads and driver threads it starts from now on
@@ -401,8 +404,10 @@ fn lower_priority() {
 }
 
 /// The last [`hurry`] scan, for its rate bound.
+#[cfg(target_os = "linux")]
 static HURRY_SCAN: Mutex<Option<Instant>> = Mutex::new(None);
 /// The shortest time between two [`hurry`] scans of the process's threads.
+#[cfg(target_os = "linux")]
 const HURRY_EVERY: Duration = Duration::from_secs(1);
 
 /// **BLANK-START: a world waits on a compile, so no compile stays at the lowered priority.**
