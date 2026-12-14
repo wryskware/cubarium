@@ -77,7 +77,9 @@ fn an_old_save_at_a_retired_2x_period_loads_at_todays_and_any_other_period_is_ke
 #[test]
 fn a_table_naming_a_retired_2x_period_keeps_it_through_a_save_in_todays_format() {
     let now = FloraConfig::default().step_every_2x;
-    for old in retired_2x_periods().into_iter().filter(|&v| v != now) {
+    let retired: Vec<u32> = retired_2x_periods().into_iter().filter(|&v| v != now).collect();
+    assert!(!retired.is_empty(), "the 2x row declares a retired default other than today's");
+    for old in retired {
         let config: FloraConfig = toml::from_str(&format!("step_every_2x = {old}\n")).expect("a flora table");
         // (An empty table is not quite `FloraConfig::default()`: some film knobs' table
         // defaults differ. That is outside this change, so compare with the empty table.)
