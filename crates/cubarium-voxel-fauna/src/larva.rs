@@ -357,15 +357,25 @@ pub(crate) fn patch_cells_of(fv: &FloraView<'_>, anchor: Site, species: Plant, n
 /// **A leafy stand** (RS-RIMLING): a plant (not the fungal place) of a photosynthetic species
 /// holding edible leaf. Every such stand hosts a lineage with [`Larva::any_leafy_host`].
 pub fn leafy_stand(fv: &FloraView<'_>, s: &Stand) -> bool {
-    s.place != FaceLayer::Fungus
-        && fv.config.species(s.species).trophic == cubarium_voxel_flora::Trophic::Photo
-        && fv.edible_foliage(s) > 0.0
+    leafy_kind(fv, s) && fv.edible_foliage(s) > 0.0
+}
+
+/// [`leafy_stand`] but for its leaf: a plant (not the fungal place) of a photosynthetic species.
+fn leafy_kind(fv: &FloraView<'_>, s: &Stand) -> bool {
+    s.place != FaceLayer::Fungus && fv.config.species(s.species).trophic == cubarium_voxel_flora::Trophic::Photo
 }
 
 /// **Whether stand `s` hosts table `t`'s young**: any leafy stand ([`leafy_stand`]) for a table
 /// with [`Larva::any_leafy_host`], else a crowned vaulttree with leaves ([`stand_hosts`]).
 pub fn hosts_stand(t: &Larva, fv: &FloraView<'_>, s: &Stand) -> bool {
     if t.any_leafy_host { leafy_stand(fv, s) } else { stand_hosts(fv, s) }
+}
+
+/// [`hosts_stand`] but for its leaf: whether stand `s` is of a kind that hosts table `t`'s
+/// young, so that it does when it holds edible leaf (BIRTH-HITCHES: a caller that reads the
+/// leaf itself).
+pub(crate) fn hosts_stand_kind(t: &Larva, fv: &FloraView<'_>, s: &Stand) -> bool {
+    if t.any_leafy_host { leafy_kind(fv, s) } else { crowned_kind(s) }
 }
 
 /// The stand species larvae live on (his decision 1: latticevine and vaulttree).
@@ -714,7 +724,12 @@ fn growth_rate(t: &Larva, egg: f64, target: f64) -> f64 {
 /// **A stand is a larva host** when it is a crowned vaulttree ([`STAND_HOST`],
 /// `profile_stage >= 1`) holding edible foliage.
 pub fn stand_hosts(fv: &FloraView<'_>, s: &Stand) -> bool {
-    s.species == STAND_HOST && s.profile_stage >= 1 && fv.edible_foliage(s) > 0.0
+    crowned_kind(s) && fv.edible_foliage(s) > 0.0
+}
+
+/// [`stand_hosts`] but for its leaf: a crowned vaulttree.
+fn crowned_kind(s: &Stand) -> bool {
+    s.species == STAND_HOST && s.profile_stage >= 1
 }
 
 /// **May this plant hold larvae an eater cannot see from where it is?** LARVA's part of the
@@ -742,9 +757,14 @@ fn host_stand<'a>(fv: &FloraView<'a>, site: Site, id: u64) -> Option<&'a Stand> 
 
 /// A crown's lowest foliage bottom and its top, metres above the world floor.
 pub(crate) fn crown_band(fv: &FloraView<'_>, s: &Stand) -> Option<(f64, f64)> {
+    crown_band_of(fv.layers(s))
+}
+
+/// [`crown_band`] of a stand's foliage layers `layers`.
+pub(crate) fn crown_band_of(layers: impl IntoIterator<Item = cubarium_voxel_flora::StandLayer>) -> Option<(f64, f64)> {
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
-    for l in fv.layers(s) {
+    for l in layers {
         if l.stock > 0.0 {
             low = low.min(l.band_m[0]);
             high = high.max(l.band_m[1]);
@@ -1089,6 +1109,50 @@ pub(crate) fn vine_faces_near(view: &VoxelView<'_>, fv: &FloraView<'_>, id: Vine
                     }
                 }
             }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+/// [`vine_faces_near`] read from `faces`, vine `id`'s covered faces (BIRTH-HITCHES:
+/// [`crate::pods::VineFaces`]), not from the voxels round `at`: each face kept that the box scan
+/// would find (its voxel in the box and solid, the face covered by `id` with leaf, within
+/// `reach`), so the same faces with the same leaf, in face order.
+pub(crate) fn vine_faces_near_of(view: &VoxelView<'_>, fv: &FloraView<'_>, id: VineId, at: VineFace, reach: f64, faces: &[VineFace]) -> Vec<(VineFace, f64)> {
+    let mut out = Vec::new();
+    let c = view.config;
+    let v = c.voxel_m;
+    if !(reach >= 0.0) || !reach.is_finite() || !(v > 0.0) || fv.cover.face_count() == 0 {
+        return out;
+    }
+    let leaf_mass = fv.config.latticevine.leaf_mass;
+    let ring = c.wrap_m();
+    let wrap = c.wrap();
+    let k = (reach / v).ceil() as i64 + 1;
+    let p = face_centre(at, v);
+    let (ax, ay, az) = (i64::from(at.x), i64::from(at.y), i64::from(at.z));
+    let kx = k.min((i64::from(c.width) - 1) / 2).max(0);
+    let kz = k.min((i64::from(c.depth) - 1) / 2).max(0);
+    let ys = (ay - k).max(0)..=(ay + k).min(i64::from(c.height) - 1);
+    for &face in faces {
+        // The box scan's voxel loops, as membership tests.
+        if !ys.contains(&i64::from(face.y))
+            || !(-kz..=kz).any(|dz| wrap.z(az + dz) == Some(face.z))
+            || !(-kx..=kx).any(|dx| wrap.x(ax + dx) == face.x)
+            || !view.is_solid(i64::from(face.x), face.y, face.z)
+        {
+            continue;
+        }
+        let Some(cf) = fv.cover.face(face) else { continue };
+        if cf.owner != id || !(cf.leafiness > 0.0) {
+            continue;
+        }
+        let q = face_centre(face, v);
+        let d2 = ring.dist2((p.0, p.2), (q.0, q.2)) + (q.1 - p.1) * (q.1 - p.1);
+        if d2 <= reach * reach + 1e-12 {
+            out.push((face, cf.leafiness * leaf_mass));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));

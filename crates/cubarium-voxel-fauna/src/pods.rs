@@ -758,18 +758,9 @@ fn centre(site: Site, v: f64) -> (f64, f64) {
 pub(crate) fn host_point(view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, key: LarvaHost, site: Site, anchor: Option<VineFace>) -> [f64; 3] {
     let v = view.config.voxel_m;
     let (x, z) = centre(site, v);
-    let g = crate::surface_m(site.y, v);
-    let (lo, hi) = (g + cfg.band_min_m.max(0.0), g + cfg.band_max_m.max(cfg.band_min_m.max(0.0)));
+    let lo = crate::surface_m(site.y, v) + cfg.band_min_m.max(0.0);
     match key {
-        LarvaHost::Stand(id) => {
-            let y = fv
-                .stands_on(site)
-                .iter()
-                .find(|s| s.id == id)
-                .and_then(|s| crate::larva::crown_band(fv, s))
-                .map_or(lo, |(a, b)| 0.5 * (a + b));
-            [x, y.clamp(lo, hi), z]
-        }
+        LarvaHost::Stand(id) => stand_point(view, cfg, site, fv.stands_on(site).iter().find(|s| s.id == id).and_then(|s| crate::larva::crown_band(fv, s))),
         LarvaHost::Vine(_) => match anchor {
             Some(f) => {
                 let (dx, dy, dz) = f.dir.offset();
@@ -803,44 +794,111 @@ pub(crate) struct Cand {
 /// stands of the columns in reach (the stand list is in site order), the vines' wall cells and
 /// the field's column windows; `work` counts the candidates read.
 pub(crate) fn hosts_near(view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, t: &Larva, p: [f64; 3], reach: f64, work: &mut u64) -> Vec<Cand> {
-    let mut out: Vec<Cand> = Vec::new();
-    let c = view.config;
-    let v = c.voxel_m;
-    if !(reach >= 0.0) || !reach.is_finite() || !(v > 0.0) || c.width == 0 || c.depth == 0 {
-        return out;
-    }
-    let ring = c.wrap_m();
-    let wrap = c.wrap();
-    let r_cols = (reach / v).ceil() as u32 + 1;
-    let cx = wrap.x((p[0] / v).floor() as i64);
-    let Some(cz) = wrap.z(((p[2] / v).floor() as i64).clamp(0, i64::from(c.depth) - 1)) else { return out };
-    let xs = wrap.x_span(cx, r_cols);
-    let zs = wrap.z_span(cz, r_cols);
-    let r2 = reach * reach;
-    let dist = |q: [f64; 3]| (ring.dist2((p[0], p[2]), (q[0], q[2])) + (q[1] - p[1]) * (q[1] - p[1])).sqrt();
-    // Stands: the stand list is in site order, so the columns in reach are runs of it.
-    for run in xs.runs() {
-        if run.is_empty() {
-            continue;
-        }
-        let lo = fv.stands.partition_point(|s| s.site.x < run.start);
-        let hi = fv.stands.partition_point(|s| s.site.x < run.end);
-        for s in fv.stands.range(lo..hi) {
-            *work += 1;
-            if s.place == FaceLayer::Fungus || !zs.contains(s.site.z) {
-                continue;
+    let found = Found::search(view, fv, cfg, t, p, reach, None);
+    *work += found.work;
+    found.into_cands()
+}
+
+/// **Every vine's covered faces, every direction** (BIRTH-HITCHES), in shares by `id mod`
+/// their count: what a pod step's lift searches read a vine's faces near a face from
+/// ([`crate::larva::vine_faces_near_of`]) instead of the voxels round it, and a vine's nearest
+/// face from when its leaf changed ([`Found::refresh`]). Built from the cover as it stands; a
+/// pod step crops leaf but never adds, removes or re-owns a covered face, so each list holds
+/// every face its vine owns for the whole step (each face's leaf is read live).
+pub(crate) struct VineFaces {
+    shares: Vec<rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, Vec<VineFace>>>,
+}
+
+/// Covered faces per pool job of [`VineFaces::of`], at least (a cost shape, not a knob).
+const FACES_PER_JOB: usize = 16_384;
+
+impl VineFaces {
+    /// The cover's faces by vine, read on `threads` of the pool: runs of the faces in storage
+    /// order sorted into one list per share, then each share's map built from its lists.
+    pub(crate) fn of(fv: &FloraView<'_>, threads: usize) -> VineFaces {
+        type Pair = (cubarium_voxel_flora::VineId, VineFace);
+        let cover = fv.cover;
+        let runs = crate::par::ranges(cover.face_count(), threads, FACES_PER_JOB);
+        let parts = runs.len().max(1);
+        let sort: Vec<crate::par::Job<'_, Vec<Vec<Pair>>>> = runs
+            .into_iter()
+            .map(|run| -> crate::par::Job<'_, Vec<Vec<Pair>>> {
+                Box::new(move || {
+                    let mut shares: Vec<Vec<Pair>> = vec![Vec::with_capacity(run.len() / parts + 1); parts];
+                    for slot in run {
+                        if let Some(f) = cover.in_slot(slot) {
+                            shares[(f.owner % parts as u64) as usize].push((f.owner, f.face));
+                        }
+                    }
+                    shares
+                })
+            })
+            .collect();
+        let mut shares: Vec<Vec<Vec<Pair>>> = (0..parts).map(|_| Vec::new()).collect();
+        for run in crate::par::run(threads, sort) {
+            for (k, list) in run.into_iter().enumerate() {
+                shares[k].push(list);
             }
-            let (sx, sz) = centre(s.site, v);
-            if ring.dist2((p[0], p[2]), (sx, sz)) > r2 || !crate::larva::hosts_stand(t, fv, s) {
-                continue;
-            }
-            let key = LarvaHost::Stand(s.id);
-            let at = host_point(view, fv, cfg, key, s.site, None);
-            out.push(Cand { host: key, site: s.site, anchor: None, at, d: dist(at), leaf: fv.edible_foliage(s) });
         }
+        type Map = rustc_hash::FxHashMap<cubarium_voxel_flora::VineId, Vec<VineFace>>;
+        let build: Vec<crate::par::Job<'_, Map>> = shares
+            .into_iter()
+            .map(|lists| -> crate::par::Job<'_, Map> {
+                Box::new(move || {
+                    let mut map = Map::default();
+                    for (owner, face) in lists.into_iter().flatten() {
+                        map.entry(owner).or_default().push(face);
+                    }
+                    map
+                })
+            })
+            .collect();
+        VineFaces { shares: crate::par::run(threads, build) }
     }
-    // Vines: each vine's nearest leafy wall face in reach.
-    if fv.cover.face_count() > 0 {
+
+    /// Vine `id`'s covered faces.
+    pub(crate) fn of_vine(&self, id: cubarium_voxel_flora::VineId) -> &[VineFace] {
+        self.shares.get((id % self.shares.len().max(1) as u64) as usize).and_then(|m| m.get(&id)).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Where a candidate stands in the order a search finds it: the stands in run, then stand
+/// order, then the vines in id order, then the patches in key order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Stand(usize, usize),
+    Vine(cubarium_voxel_flora::VineId),
+    Field(usize),
+}
+
+/// What a search round `p` reads: the columns and rows in reach and the vines' wall cells over
+/// them ([`hosts_near`]'s prologue).
+struct Reach {
+    p: [f64; 3],
+    reach: f64,
+    r2: f64,
+    v: f64,
+    ring: cubarium_voxel::WrapM,
+    xs: cubarium_voxel::Span,
+    zs: cubarium_voxel::Span,
+    /// The wall cells over the columns in reach, sorted, each once.
+    cells: Vec<(u32, u32)>,
+}
+
+impl Reach {
+    /// `None` for a reach that reads nothing (negative or not finite, or an empty world).
+    fn of(view: &VoxelView<'_>, p: [f64; 3], reach: f64) -> Option<Reach> {
+        let c = view.config;
+        let v = c.voxel_m;
+        if !(reach >= 0.0) || !reach.is_finite() || !(v > 0.0) || c.width == 0 || c.depth == 0 {
+            return None;
+        }
+        let wrap = c.wrap();
+        let r_cols = (reach / v).ceil() as u32 + 1;
+        let cx = wrap.x((p[0] / v).floor() as i64);
+        let cz = wrap.z(((p[2] / v).floor() as i64).clamp(0, i64::from(c.depth) - 1))?;
+        let xs = wrap.x_span(cx, r_cols);
+        let zs = wrap.z_span(cz, r_cols);
         let wc = cubarium_voxel_flora::WALL_CELL.max(1);
         let mut cells: Vec<(u32, u32)> = Vec::new();
         for xr in xs.runs() {
@@ -857,76 +915,318 @@ pub(crate) fn hosts_near(view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &Rimling
         }
         cells.sort_unstable();
         cells.dedup();
-        let mut best: std::collections::BTreeMap<cubarium_voxel_flora::VineId, (f64, VineFace)> = std::collections::BTreeMap::new();
-        for (gx, gz) in cells {
-            for cf in fv.cover.wall_covered_in_cell(gx, gz) {
-                *work += 1;
-                if !(cf.leafiness > 0.0) {
-                    continue;
-                }
-                let q = crate::larva::face_centre(cf.face, v);
-                let d = dist([q.0, q.1, q.2]);
-                if d > reach {
-                    continue;
-                }
-                let e = best.entry(cf.owner).or_insert((d, cf.face));
-                if (d, cf.face) < (e.0, e.1) {
-                    *e = (d, cf.face);
-                }
-            }
+        Some(Reach { p, reach, r2: reach * reach, v, ring: c.wrap_m(), xs, zs, cells })
+    }
+
+    /// From the query point to `q`, metres (3D, the plane wrapped).
+    fn dist(&self, q: [f64; 3]) -> f64 {
+        let p = self.p;
+        (self.ring.dist2((p[0], p[2]), (q[0], q[2])) + (q[1] - p[1]) * (q[1] - p[1])).sqrt()
+    }
+
+    /// Stand `s`'s candidate, `first` the first stand on its site with its id (whose crown the
+    /// landing point reads, [`host_point`]): a leafy host whose site is in reach. Its layers are
+    /// read once for its leaf, its hosting and, when it is that first stand, its crown band.
+    #[allow(clippy::too_many_arguments)]
+    fn stand(&self, view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, t: &Larva, s: &cubarium_voxel_flora::Stand, first: &cubarium_voxel_flora::Stand) -> Option<Cand> {
+        if s.place == FaceLayer::Fungus || !self.zs.contains(s.site.z) {
+            return None;
         }
-        let near_m = if t.vine_reach_m > 0.0 { t.vine_reach_m } else { v };
-        for (id, (_, face)) in best {
-            let Some(vine) = fv.cover.vine(id) else { continue };
-            if vine.dormant {
+        let (sx, sz) = centre(s.site, self.v);
+        if self.ring.dist2((self.p[0], self.p[2]), (sx, sz)) > self.r2 || !crate::larva::hosts_stand_kind(t, fv, s) {
+            return None;
+        }
+        let layers: smallvec::SmallVec<[cubarium_voxel_flora::StandLayer; 8]> = fv.layers(s).collect();
+        // `FloraView::edible_foliage`, on the layers read.
+        let leaf = if !(s.foliage > 0.0) { 0.0 } else { layers.iter().map(|l| l.edible()).sum() };
+        if !(leaf > 0.0) {
+            return None;
+        }
+        let band = if std::ptr::eq(first, s) { crate::larva::crown_band_of(layers.iter().copied()) } else { crate::larva::crown_band(fv, first) };
+        let key = LarvaHost::Stand(s.id);
+        let at = stand_point(view, cfg, s.site, band);
+        Some(Cand { host: key, site: s.site, anchor: None, at, d: self.dist(at), leaf })
+    }
+
+    /// Vine `id`'s candidate at its nearest leafy face `face`: none for a vine gone or dormant.
+    /// Its leaf near the face is read from `faces` when given, else from the voxels round it.
+    #[allow(clippy::too_many_arguments)]
+    fn vine(&self, view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, t: &Larva, id: cubarium_voxel_flora::VineId, face: VineFace, faces: Option<&VineFaces>) -> Option<Cand> {
+        let vine = fv.cover.vine(id)?;
+        if vine.dormant {
+            return None;
+        }
+        let near_m = if t.vine_reach_m > 0.0 { t.vine_reach_m } else { self.v };
+        let near = match faces {
+            Some(f) => crate::larva::vine_faces_near_of(view, fv, id, face, near_m, f.of_vine(id)),
+            None => crate::larva::vine_faces_near(view, fv, id, face, near_m),
+        };
+        let leaf: f64 = near.iter().map(|(_, l)| *l).sum();
+        let key = LarvaHost::Vine(id);
+        let at = host_point(view, fv, cfg, key, vine.root, Some(face));
+        Some(Cand { host: key, site: vine.root, anchor: Some(face), at, d: self.dist(at), leaf })
+    }
+
+    /// Vine `id`'s nearest leafy wall face in reach, by distance then face, read from its own
+    /// faces: what the search's pass over the wall cells keeps for it.
+    fn nearest_face(&self, fv: &FloraView<'_>, id: cubarium_voxel_flora::VineId, faces: &VineFaces) -> Option<VineFace> {
+        let wc = cubarium_voxel_flora::WALL_CELL.max(1);
+        let mut best: Option<(f64, VineFace)> = None;
+        for &face in faces.of_vine(id) {
+            if face.dir.is_underside() || self.cells.binary_search(&(face.x / wc, face.z / wc)).is_err() {
                 continue;
             }
-            let leaf: f64 = crate::larva::vine_faces_near(view, fv, id, face, near_m).iter().map(|(_, l)| *l).sum();
-            let key = LarvaHost::Vine(id);
-            let at = host_point(view, fv, cfg, key, vine.root, Some(face));
-            out.push(Cand { host: key, site: vine.root, anchor: Some(face), at, d: dist(at), leaf });
+            let Some(cf) = fv.cover.face(face) else { continue };
+            if cf.owner != id || !(cf.leafiness > 0.0) {
+                continue;
+            }
+            let q = crate::larva::face_centre(face, self.v);
+            let d = self.dist([q.0, q.1, q.2]);
+            if d > self.reach {
+                continue;
+            }
+            if best.is_none_or(|b| (d, face) < b) {
+                best = Some((d, face));
+            }
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// A stand's landing point: its crown band's middle over `site` (the band's floor without a
+/// crown), within the band ([`host_point`]'s stand).
+fn stand_point(view: &VoxelView<'_>, cfg: &RimlingConfig, site: Site, band: Option<(f64, f64)>) -> [f64; 3] {
+    let v = view.config.voxel_m;
+    let (x, z) = centre(site, v);
+    let g = crate::surface_m(site.y, v);
+    let (lo, hi) = (g + cfg.band_min_m.max(0.0), g + cfg.band_max_m.max(cfg.band_min_m.max(0.0)));
+    let y = band.map_or(lo, |(a, b)| 0.5 * (a + b));
+    [x, y.clamp(lo, hi), z]
+}
+
+/// The order of a search's list: distance, then host, then [`Rank`] (the order found, which
+/// the stable sort of the found list keeps among equals).
+fn found_order(a: &(Rank, Cand), b: &(Rank, Cand)) -> std::cmp::Ordering {
+    a.1.d.total_cmp(&b.1.d).then(a.1.host.cmp(&b.1.host)).then(a.0.cmp(&b.0))
+}
+
+/// **One search's candidates, each with its [`Rank`]** (BIRTH-HITCHES), in [`hosts_near`]'s
+/// order, with the candidates it read (`work`). A host's candidate depends on that host and
+/// the query alone, so one can be read again as the plants stand now and put back in its place
+/// ([`Found::refresh`]): what lets a pod step read its lifts ahead on the pool.
+#[derive(Clone)]
+pub(crate) struct Found {
+    p: [f64; 3],
+    reach: f64,
+    list: Vec<(Rank, Cand)>,
+    work: u64,
+}
+
+/// **The hosts a pod step's feeding has eaten from so far** (BIRTH-HITCHES): the sites of the
+/// stands, the vines, and whether any patch. A take only lowers leaf; it never adds, removes or
+/// moves a stand, a covered face or a field cell.
+#[derive(Default)]
+pub(crate) struct Written {
+    sites: Vec<Site>,
+    vines: Vec<cubarium_voxel_flora::VineId>,
+    fields: bool,
+}
+
+impl Written {
+    /// `offer` is about to be eaten from.
+    pub(crate) fn note(&mut self, fv: &FloraView<'_>, offer: &crate::larva::Offer) {
+        match offer {
+            crate::larva::Offer::Stand(site, _) => self.sites.push(*site),
+            crate::larva::Offer::Vine(faces) => {
+                for (face, _) in faces {
+                    if let Some(cf) = fv.cover.face(*face) {
+                        self.vines.push(cf.owner);
+                    }
+                }
+            }
+            crate::larva::Offer::Field(..) => self.fields = true,
         }
     }
-    // Ground-cover patches: each (patch, species) with a cell in reach.
-    let n = crate::larva::patch_cells(t, v);
-    if n > 0 && !fv.field.is_empty() {
-        let mut keys: std::collections::BTreeMap<(Site, cubarium_voxel_flora::Species), f64> = std::collections::BTreeMap::new();
-        for xr in xs.runs() {
-            for x in xr {
-                for zr in zs.runs() {
-                    if zr.is_empty() {
+}
+
+impl Found {
+    /// [`hosts_near`]'s search, before the sort is let go of; a vine's leaf read from `faces`
+    /// when given.
+    pub(crate) fn search(view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, t: &Larva, p: [f64; 3], reach: f64, faces: Option<&VineFaces>) -> Found {
+        let mut found = Found { p, reach, list: Vec::new(), work: 0 };
+        let Some(r) = Reach::of(view, p, reach) else { return found };
+        let v = r.v;
+        let out = &mut found.list;
+        let work = &mut found.work;
+        // Stands: the stand list is in site order, so the columns in reach are runs of it.
+        for (k_run, run) in r.xs.runs().into_iter().enumerate() {
+            if run.is_empty() {
+                continue;
+            }
+            let lo = fv.stands.partition_point(|s| s.site.x < run.start);
+            let hi = fv.stands.partition_point(|s| s.site.x < run.end);
+            // The stands so far on the current site: `FloraView::stands_on` is that run.
+            let mut on: smallvec::SmallVec<[&cubarium_voxel_flora::Stand; 4]> = smallvec::SmallVec::new();
+            for (k, s) in (lo..hi).zip(fv.stands.range(lo..hi)) {
+                *work += 1;
+                if on.first().is_some_and(|o| o.site != s.site) {
+                    on.clear();
+                }
+                on.push(s);
+                // The first stand on its site with its id.
+                let first = on.iter().copied().find(|o| o.id == s.id).unwrap_or(s);
+                if let Some(c) = r.stand(view, fv, cfg, t, s, first) {
+                    out.push((Rank::Stand(k_run, k), c));
+                }
+            }
+        }
+        // Vines: each vine's nearest leafy wall face in reach.
+        if fv.cover.face_count() > 0 {
+            let mut best: std::collections::BTreeMap<cubarium_voxel_flora::VineId, (f64, VineFace)> = std::collections::BTreeMap::new();
+            for &(gx, gz) in &r.cells {
+                for cf in fv.cover.wall_covered_in_cell(gx, gz) {
+                    *work += 1;
+                    if !(cf.leafiness > 0.0) {
                         continue;
                     }
-                    for cell in fv.field.column_window(x, zr.start, zr.end - 1) {
-                        *work += 1;
-                        let (sx, sz) = centre(cell.site, v);
-                        let q = [sx, crate::surface_m(cell.site.y, v), sz];
-                        let d = dist(q);
-                        if d > reach {
+                    let q = crate::larva::face_centre(cf.face, v);
+                    let d = r.dist([q.0, q.1, q.2]);
+                    if d > reach {
+                        continue;
+                    }
+                    let e = best.entry(cf.owner).or_insert((d, cf.face));
+                    if (d, cf.face) < (e.0, e.1) {
+                        *e = (d, cf.face);
+                    }
+                }
+            }
+            for (id, (_, face)) in best {
+                if let Some(c) = r.vine(view, fv, cfg, t, id, face, faces) {
+                    out.push((Rank::Vine(id), c));
+                }
+            }
+        }
+        // Ground-cover patches: each (patch, species) with a cell in reach.
+        let n = crate::larva::patch_cells(t, v);
+        if n > 0 && !fv.field.is_empty() {
+            let mut keys: std::collections::BTreeMap<(Site, cubarium_voxel_flora::Species), f64> = std::collections::BTreeMap::new();
+            for xr in r.xs.runs() {
+                for x in xr {
+                    for zr in r.zs.runs() {
+                        if zr.is_empty() {
                             continue;
                         }
-                        for st in &cell.stocks {
-                            if st.cover > 0.0 && st.foliage > 0.0 {
-                                let e = keys.entry((crate::larva::patch_anchor(cell.site, n), st.species)).or_insert(d);
-                                *e = e.min(d);
+                        for cell in fv.field.column_window(x, zr.start, zr.end - 1) {
+                            *work += 1;
+                            let (sx, sz) = centre(cell.site, v);
+                            let q = [sx, crate::surface_m(cell.site.y, v), sz];
+                            let d = r.dist(q);
+                            if d > reach {
+                                continue;
+                            }
+                            for st in &cell.stocks {
+                                if st.cover > 0.0 && st.foliage > 0.0 {
+                                    let e = keys.entry((crate::larva::patch_anchor(cell.site, n), st.species)).or_insert(d);
+                                    *e = e.min(d);
+                                }
                             }
                         }
                     }
                 }
             }
+            for (k, ((anchor, species), d)) in keys.into_iter().enumerate() {
+                let cells = crate::larva::patch_cells_of(fv, anchor, species, n);
+                *work += cells.len() as u64;
+                let leaf: f64 = cells.iter().map(|c| c.edible).sum();
+                let Some(top) = cells.iter().max_by(|a, b| a.edible.total_cmp(&b.edible).then(b.site.cmp(&a.site))) else { continue };
+                let key = LarvaHost::Field { anchor, species };
+                let at = host_point(view, fv, cfg, key, top.site, None);
+                out.push((Rank::Field(k), Cand { host: key, site: top.site, anchor: None, at, d, leaf }));
+            }
         }
-        for ((anchor, species), d) in keys {
-            let cells = crate::larva::patch_cells_of(fv, anchor, species, n);
-            *work += cells.len() as u64;
-            let leaf: f64 = cells.iter().map(|c| c.edible).sum();
-            let Some(top) = cells.iter().max_by(|a, b| a.edible.total_cmp(&b.edible).then(b.site.cmp(&a.site))) else { continue };
-            let key = LarvaHost::Field { anchor, species };
-            let at = host_point(view, fv, cfg, key, top.site, None);
-            out.push(Cand { host: key, site: top.site, anchor: None, at, d, leaf });
-        }
+        out.sort_by(found_order);
+        found
     }
-    out.sort_by(|a, b| a.d.total_cmp(&b.d).then(a.host.cmp(&b.host)));
-    out
+
+    /// Whether it was searched round `p` within `reach`.
+    pub(crate) fn is_at(&self, p: [f64; 3], reach: f64) -> bool {
+        self.p == p && self.reach == reach
+    }
+
+    /// The candidates it read.
+    pub(crate) fn work(&self) -> u64 {
+        self.work
+    }
+
+    /// **Read again the candidates of the hosts `written` names, as the plants stand now**
+    /// (BIRTH-HITCHES): each stand on a written site and each written vine dropped and read
+    /// again ([`Reach::stand`], [`Reach::nearest_face`], [`Reach::vine`]), and put in its place.
+    /// Every other candidate depends on its own host and the query alone, which no take
+    /// changed, so the list is then the one a search now would find, with the same `work` (a
+    /// take moves nothing the search counts). `false` when a patch was eaten: a patch's
+    /// candidate reads its cells whole, and the caller searches afresh.
+    pub(crate) fn refresh(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &RimlingConfig, t: &Larva, faces: &VineFaces, written: &Written) -> bool {
+        if written.fields {
+            return false;
+        }
+        let Some(r) = Reach::of(view, self.p, self.reach) else { return true };
+        let mut sites = written.sites.clone();
+        sites.sort_unstable();
+        sites.dedup();
+        let mut vines = written.vines.clone();
+        vines.sort_unstable();
+        vines.dedup();
+        // Each written host's candidate read again ...
+        let mut fresh: Vec<(Rank, Cand)> = Vec::new();
+        for &site in &sites {
+            let Some(k_run) = r.xs.runs().iter().position(|run| run.contains(&site.x)) else { continue };
+            let on = fv.stands_on(site);
+            let base = fv.stands.partition_point(|s| s.site < site);
+            for (j, s) in on.iter().enumerate() {
+                let first = on[..=j].iter().find(|o| o.id == s.id).unwrap_or(s);
+                if let Some(c) = r.stand(view, fv, cfg, t, s, first) {
+                    fresh.push((Rank::Stand(k_run, base + j), c));
+                }
+            }
+        }
+        if fv.cover.face_count() > 0 {
+            for &id in &vines {
+                if let Some(face) = r.nearest_face(fv, id, faces)
+                    && let Some(c) = r.vine(view, fv, cfg, t, id, face, Some(faces))
+                {
+                    fresh.push((Rank::Vine(id), c));
+                }
+            }
+        }
+        // ... in place of the one read ahead: the old dropped, the new merged in in order.
+        self.list.retain(|(rank, c)| match rank {
+            Rank::Stand(..) => sites.binary_search(&c.site).is_err(),
+            Rank::Vine(id) => vines.binary_search(id).is_err(),
+            Rank::Field(_) => true,
+        });
+        if !fresh.is_empty() {
+            fresh.sort_by(found_order);
+            let old = std::mem::take(&mut self.list);
+            self.list.reserve(old.len() + fresh.len());
+            let (mut a, mut b) = (old.into_iter().peekable(), fresh.into_iter().peekable());
+            loop {
+                let take_a = match (a.peek(), b.peek()) {
+                    (Some(x), Some(y)) => found_order(x, y) != std::cmp::Ordering::Greater,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                let e = if take_a { a.next() } else { b.next() };
+                self.list.extend(e);
+            }
+        }
+        true
+    }
+
+    /// Its candidates in order.
+    pub(crate) fn into_cands(self) -> Vec<Cand> {
+        self.list.into_iter().map(|(_, c)| c).collect()
+    }
 }
 
 /// The heads a host's leaf holds for a pod's stay: its leaf over `lift_leaf_s` of one head's
@@ -1133,6 +1433,16 @@ fn burn(fauna: &mut crate::live::Cx<'_>, p: &mut RimlingPod, o: f64, litter: &mu
     (from_body, (o - paid).max(0.0))
 }
 
+/// Whether pod `p` lifts at a step of `dt` whatever its feeding: its stay runs out (settled,
+/// `hop_s`; flying, `drift_s`), as [`step_ecology`] tests it.
+fn sure_to_lift(cfg: &RimlingConfig, p: &RimlingPod, dt: f64) -> bool {
+    let stay = p.trip.stay_s + dt;
+    match p.state {
+        PodState::Settled { .. } => stay >= cfg.hop_s.max(0.0),
+        PodState::Flying { .. } => stay >= cfg.drift_s.max(0.0),
+    }
+}
+
 /// Heads out of `p` by bin (`per_bin`), dead of `cause`, to `litter`.
 fn deaths(fauna: &mut crate::live::Cx<'_>, p: &mut RimlingPod, per_bin: &[u32], cause: usize, litter: &mut Taken) {
     let (n, share) = take_heads(p, per_bin);
@@ -1172,6 +1482,49 @@ pub(crate) fn step_ecology(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
             *on_host.entry(host).or_default() += p.count;
         }
     }
+    // BIRTH-HITCHES: the lifts this step is sure of (a stay run out) searched ahead on the pool,
+    // on the plants as the step begins; each is brought up to date at its turn with the hosts
+    // the feeding before it ate from ([`Found::refresh`]), so it is the search it would make then.
+    let threads = fauna.pool_threads.max(1);
+    let mut faces: Option<VineFaces> = None;
+    let mut ahead: rustc_hash::FxHashMap<u64, Found> = rustc_hash::FxHashMap::default();
+    if threads > 1 {
+        let sure: Vec<(u64, [f64; 3])> = pods
+            .iter()
+            .filter(|p| p.count > 0 && sure_to_lift(&cfg, p, dt))
+            .map(|p| (p.id, p.pos))
+            .collect();
+        if sure.len() > 1 {
+            cubarium_voxel::voxel_spot!("rimling.lifts_ahead", {
+                let fv = flora.view();
+                let vf = cubarium_voxel::voxel_spot!("rimling.lifts_ahead.faces", { VineFaces::of(&fv, threads) });
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("rimling.lifts_ahead.pods", sure.len() as u64);
+                // Pods on one host stand at one point: one search for each point.
+                let bits = |p: [f64; 3]| p.map(f64::to_bits);
+                let mut points: Vec<[u64; 3]> = sure.iter().map(|&(_, at)| bits(at)).collect();
+                points.sort_unstable();
+                points.dedup();
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::spot::count("rimling.lifts_ahead.points", points.len() as u64);
+                let found = {
+                    let (fv, vf, cfg, t) = (&fv, &vf, &cfg, &t);
+                    let jobs: Vec<crate::par::Job<'_, Found>> = points
+                        .iter()
+                        .map(|&at| -> crate::par::Job<'_, Found> { Box::new(move || Found::search(view, fv, cfg, t, at.map(f64::from_bits), cfg.sense_m, Some(vf))) })
+                        .collect();
+                    crate::par::run(threads, jobs)
+                };
+                for &(id, at) in &sure {
+                    if let Ok(k) = points.binary_search(&bits(at)) {
+                        ahead.insert(id, found[k].clone());
+                    }
+                }
+                faces = Some(vf);
+            });
+        }
+    }
+    let mut written = Written::default();
     let mut born: Vec<RimlingPod> = Vec::new();
     for p in pods.iter_mut() {
         let mut litter = Taken::default();
@@ -1222,7 +1575,10 @@ pub(crate) fn step_ecology(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
                     let room = (cfg.reserve_max.max(0.0) * p.body - p.reserve).max(0.0);
                     let want = (cfg.eat_per_head_s.max(0.0) * f64::from(p.count) * dt).min(if y > 0.0 { (u + room) / y } else { 0.0 });
                     let leaf = match &now_host.offer {
-                        Some(o) if want > 0.0 => crate::larva::take_leaf(flora, o, want),
+                        Some(o) if want > 0.0 => {
+                            written.note(&flora.view(), o);
+                            crate::larva::take_leaf(flora, o, want)
+                        }
                         _ => Taken::default(),
                     };
                     leaf_left = (leaf_before - leaf.organic).max(0.0);
@@ -1306,14 +1662,28 @@ pub(crate) fn step_ecology(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
             }
         };
         if let Some(from) = lift {
-            let cands = {
+            let cands = cubarium_voxel::voxel_spot!("rimling.lift_search", {
                 let fv = flora.view();
-                let mut work = 0u64;
-                let mut c = hosts_near(view, &fv, &cfg, &t, p.pos, cfg.sense_m, &mut work);
-                fauna.ledger_mut().rimling.work_candidates += work;
+                let mut ready = ahead.remove(&p.id).filter(|f| f.is_at(p.pos, cfg.sense_m));
+                let current = match (ready.as_mut(), faces.as_ref()) {
+                    (Some(f), Some(vf)) => f.refresh(view, &fv, &cfg, &t, vf, &written),
+                    _ => false,
+                };
+                let found = match ready {
+                    Some(f) if current => f,
+                    _ => {
+                        #[cfg(feature = "profile")]
+                        cubarium_voxel::profile::spot::count("rimling.lift_search.fresh", 1);
+                        // On the pool, a vine's faces read once for the step's searches.
+                        let vf = (threads > 1).then(|| &*faces.get_or_insert_with(|| VineFaces::of(&fv, threads)));
+                        Found::search(view, &fv, &cfg, &t, p.pos, cfg.sense_m, vf)
+                    }
+                };
+                fauna.ledger_mut().rimling.work_candidates += found.work();
+                let mut c = found.into_cands();
                 c.retain(|c| Some(c.host) != from);
                 c
-            };
+            });
             if from.is_some() {
                 fauna.ledger_mut().rimling.lifts += 1;
             }
