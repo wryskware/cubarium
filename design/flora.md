@@ -86,6 +86,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   three faces a side, and the pattern may restart on each face. The fix: a moss-style field over the world drives
   the leaves' colour and density, and the pattern runs on across faces and planes, with no bevel at each step. In
   the pictures of that change Wrysk objected to stripey, blocky sections.
+- **Not on the steps of a grassy slope** (Wrysk 2026-12-14). Vines grow on the vertical faces between the grassy
+  levels of a rolling slope, which makes little sense: that face is "kinda more of an artifact of the simulation
+  resolution rather than intentionally a vertical step". How to handle it is open, and Wrysk does not want hard
+  rules made to fix it. Why it happens, and two ways: `design/handoffs/vines-on-slope-steps-2026-12-14.md`.
 - **Flowers and fruit in bunches.** Flowers and berries on a grid ruin the effect. They come in fewer, bigger
   bunches, about two per 4x4 voxels, and the simulation pools fruit per bloom to match. Scattered clusters would be
   more detail than needed, and too many single berries to simulate. The simulation changes to match the look, which
