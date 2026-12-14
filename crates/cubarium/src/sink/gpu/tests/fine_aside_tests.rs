@@ -7,15 +7,25 @@
 //! - after a cut the first picture draws a list made for its own camera;
 //! - a list asked by a pass since dropped is never installed in the next one;
 //! - a stalled or panicking lister is a fine fault within the bound, the lists made on the
-//!   picture thread from then on;
+//!   picture thread then;
 //! - dropping the sink ends the lister's thread.
+//!
+//! ASIDE-STALL (a late list is not a fault):
+//! - a picture a little past the list's guard while the books are out draws that list at
+//!   once (its plants too), late, and no fault is counted;
+//! - a cut while the books are out waits for them past the old 250 ms bound and draws its own
+//!   exact list, no fault;
+//! - a vine job held by a gate does not delay a fine job (the fine lists' own thread);
+//! - a panicking list is a fault, the fine models come back in full, and the lister is tried
+//!   again; three faults end on the picture thread, said in one line.
 //!
 //! GPU; one test a process, as the neighbours.
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::sink::gpu::voxel::fine_aside::{FineLists, Trial};
-use crate::sink::gpu::voxel::lister::{JOIN, STALL, WAIT};
+use crate::sink::gpu::voxel::fine_aside::{FineLists, Trial, FAULTS};
+use crate::sink::gpu::voxel::lister::{JOIN, Lister, STALL, VineAside, VineJob, VinePlan, VineRun, WAIT};
+use crate::voxel::vine_fine::draw::{Counts, Picked};
 use cubarium_gpu::wgpu_backend::render_core::fine::aside::AsideMeter;
 use std::sync::mpsc;
 
@@ -75,6 +85,8 @@ struct Seen {
     dropped: u32,
     drawn: usize,
     arriving: usize,
+    /// The fine lister's faults this session and the times it was tried again.
+    faults: (u32, u32),
 }
 
 fn seen(d: &Driver) -> Seen {
@@ -85,7 +97,7 @@ fn seen(d: &Driver) -> Seen {
             (l.job_out(), l.dropped)
         });
         let stats = st.sink.fine_plant_stats().unwrap_or_default();
-        Seen { lists: st.sink.fine_lists(), meter: st.sink.fine_aside_meter(), out, dropped, drawn: stats.drawn, arriving: stats.arriving }
+        Seen { lists: st.sink.fine_lists(), meter: st.sink.fine_aside_meter(), out, dropped, drawn: stats.drawn, arriving: stats.arriving, faults: st.sink.fine_aside_faults() }
     })
 }
 
@@ -148,13 +160,18 @@ fn answered() {
     std::thread::sleep(Duration::from_millis(40));
 }
 
-/// The process's threads named `lister`.
-fn listers() -> usize {
+/// The process's threads named `name`.
+fn threads(name: &str) -> usize {
     std::fs::read_dir("/proc/self/task").map_or(0, |dir| {
         dir.filter_map(Result::ok)
-            .filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "lister"))
+            .filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name))
             .count()
     })
+}
+
+/// The process's fine lister threads (ASIDE-STALL: the fine lists' own, `fine-lister`).
+fn listers() -> usize {
+    threads("fine-lister")
 }
 
 fn gpu(d: &Driver) -> Arc<cubarium_gpu::Gpu> {
@@ -290,6 +307,8 @@ fn a_list_of_a_dropped_pass_is_never_installed() {
 }
 
 /// A picture that needs the books a held job has: the bound, then the lists on this thread.
+/// ASIDE-STALL: the bound is [`STALL`] from when the job was asked (it was [`WAIT`], and a
+/// longer wait was a fault; now a list may take as long as it needs up to a stall).
 fn faulting(trial: impl FnOnce(&mut Trial), what: &str) {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
@@ -303,7 +322,7 @@ fn faulting(trial: impl FnOnce(&mut Trial), what: &str) {
     let _ = next_picture(&d, "a picture posting the failing job");
     // A cut: the list does not fit, so the picture needs the books.
     d.host.free_place(CoreCamera::perspective([15.0, 4.0, 6.5], 200.0, -30.0, 45.0, 9.0));
-    let bound = WAIT + Duration::from_secs(2);
+    let bound = STALL + Duration::from_secs(2);
     let start = Instant::now();
     let mut given_up = false;
     for i in 0..20 {
@@ -360,7 +379,7 @@ fn dropping_the_sink_lets_the_lister_go(busy: bool) {
     force_picture(&d);
     let _ = next_picture(&d, "a picture posting a job");
     wait_start.recv_timeout(Duration::from_secs(5)).expect("fixture: the lister started a list");
-    assert_eq!(listers(), 1, "fixture: one lister thread, shared");
+    assert_eq!(listers(), 1, "fixture: one fine lister thread");
     drop(state);
     let taken = d.host.shared.sink.lock().unwrap().take();
     let at = Instant::now();
@@ -387,4 +406,236 @@ fn dropping_the_sink_lets_an_idle_lister_go() {
 #[test]
 fn dropping_the_sink_lets_a_busy_lister_go() {
     dropping_the_sink_lets_the_lister_go(true);
+}
+
+// --- ASIDE-STALL ---------------------------------------------------------------------------
+
+/// The link's job out held until `release` drops (the books stay out).
+fn hold_next_job(d: &Driver) -> (mpsc::Sender<()>, Arc<Mutex<LinkState>>) {
+    let (release, held) = mpsc::channel::<()>();
+    let state = with_state(d, |st| st.sink.fine_aside_state()).expect("the lister's link");
+    state.lock().unwrap().trial = Trial { hold: Some(Arc::new(Mutex::new(held))), ..Trial::default() };
+    (release, state)
+}
+
+use crate::sink::gpu::voxel::fine_aside::LinkState;
+
+/// **A late list is not a fault**: the meadow settled, the next job held (the books out); the
+/// camera turned a quarter of a degree (well inside "a little": [`SLACK_FLOOR`] for a list at
+/// rest). That picture draws the list it has at once (late, not its own, not waited for),
+/// its plants still drawn, and no fault is counted; once the job is let go the newer lists
+/// come in and the meadow settles with no fault.
+///
+/// [`SLACK_FLOOR`]: cubarium_gpu::wgpu_backend::render_core::fine::aside::SLACK_FLOOR
+#[test]
+fn a_late_list_after_a_small_move_is_drawn_and_no_fault() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    let _ = settle(&d, "the lister's meadow");
+    let (release, state) = hold_next_job(&d);
+    force_picture(&d);
+    let (s, _, _) = next_picture(&d, "a picture leaving a job out");
+    assert!(s.out, "fixture: a job is out");
+    state.lock().unwrap().trial = Trial::default();
+    let mut cam = camera();
+    cam.orbit(0.25, 0.0);
+    d.host.free_place(cam);
+    let (s, picture, _) = next_picture(&d, "a picture a little past the list");
+    let m = s.meter.expect("an aside meter");
+    assert!(m.stale && !m.sync && !m.waited, "the picture drew the list it had, late, without waiting: {m:?}");
+    assert!(s.out, "the job is still out: the picture did not wait for it: {s:?}");
+    assert!(m.instances > 0 && picture.is_some(), "the late list's plants are drawn, not the animals alone: {m:?}");
+    assert_eq!(s.faults, (0, 0), "a late list is no fault: {s:?}");
+    assert_eq!(s.lists, FineLists::Aside);
+    drop(release);
+    // The camera stays: the late picture owes one, so the presenter draws on unforced until
+    // the exact list for this camera is drawn.
+    let (_, pictures) = settle(&d, "the meadow after the late list");
+    let s = seen(&d);
+    assert!(pictures > 0, "the late list was left on screen: no picture followed it: {s:?}");
+    let m = s.meter.expect("an aside meter");
+    assert!(!m.stale && m.guard == [0.0, 0.0], "at rest the exact list is drawn: {m:?}");
+    assert_eq!((s.lists, s.faults), (FineLists::Aside, (0, 0)), "the lister kept, no fault: {s:?}");
+    assert!(gpu(&d).take_errors().is_empty());
+}
+
+/// **A cut while the books are out waits for them and draws its own exact list**: the job
+/// held, a cut half way round; the job let go only once the picture waits, and a little past
+/// the old bound ([`WAIT`], 250 ms, past which a wait was a fault). The picture waited that
+/// long, drew a list made for its own camera (exact), and no fault is counted.
+#[test]
+fn a_cut_while_the_books_are_out_waits_and_draws_its_own_list() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    let _ = settle(&d, "the lister's meadow");
+    let (release, state) = hold_next_job(&d);
+    force_picture(&d);
+    let (s, _, _) = next_picture(&d, "a picture leaving a job out");
+    assert!(s.out, "fixture: a job is out");
+    let (waiting, picture_waits) = mpsc::channel::<()>();
+    {
+        let mut st = state.lock().unwrap();
+        st.trial = Trial::default();
+        st.waiting = Some(waiting);
+    }
+    let late = WAIT + Duration::from_millis(100);
+    let opener = std::thread::spawn(move || {
+        if picture_waits.recv_timeout(Duration::from_secs(60)).is_ok() {
+            std::thread::sleep(late);
+        }
+        drop(release);
+    });
+    d.host.free_place(CoreCamera::perspective([15.0, 4.0, 6.5], 200.0, -30.0, 45.0, 9.0));
+    let (s, _, _) = next_picture(&d, "the cut's first picture");
+    opener.join().unwrap();
+    state.lock().unwrap().waiting = None;
+    let m = s.meter.expect("an aside meter");
+    assert!(m.sync && m.waited && !m.stale, "the cut waited for the books and made its own list: {m:?}");
+    assert!(m.wait_ms >= late.as_secs_f64() * 1e3, "fixture: the picture waited past the old bound: {m:?}");
+    assert_eq!(m.guard, [0.0, 0.0], "the cut's own list is exact: {m:?}");
+    assert!(m.instances > 0, "fixture: the cut sees fine plants: {m:?}");
+    assert_eq!((s.lists, s.faults), (FineLists::Aside, (0, 0)), "a long list is no fault: {s:?}");
+    assert!(gpu(&d).take_errors().is_empty());
+}
+
+fn empty_plan(job: VineJob) -> VinePlan {
+    VinePlan { made_at: job.made_at, picked: Some(Picked::default()), uploads: job.uploads, counts: Counts::default(),
+        frames: 1, pending: false, settled: true, elapsed: Duration::ZERO }
+}
+
+/// **A vine job held by a gate does not delay a fine job**: the vines chosen on the lister,
+/// its pick held (it has begun and holds its thread); a fine job asked meanwhile begins at
+/// once, on the fine lists' own thread. (On one shared thread it would wait for the gate.)
+#[test]
+fn a_held_vine_job_does_not_delay_a_fine_job() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    d.host.free_set_vine_lists(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    // (The vines' lister keeps asking, so the presenter never settles: a few pictures.)
+    for _ in 0..4 {
+        force_picture(&d);
+        let _ = next_picture(&d, "the lister's meadow");
+        answered();
+    }
+    let (vine_release, vine_held) = mpsc::channel::<()>();
+    let vine_held = Arc::new(Mutex::new(vine_held));
+    let (vine_began, vine_started) = mpsc::channel::<()>();
+    let lister = Lister::spawn_with(move || -> VineRun {
+        let (held, began) = (vine_held.clone(), vine_began.clone());
+        Box::new(move |job| {
+            let _ = began.send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            empty_plan(job)
+        })
+    }).unwrap();
+    with_state(&d, |st| st.sink.vine_aside = Some(VineAside::with_lister(lister)));
+    force_picture(&d);
+    let _ = next_picture(&d, "a picture asking a vine pick");
+    vine_started.recv_timeout(Duration::from_secs(30)).expect("fixture: the vine pick began and is held");
+    let (fine_began, fine_started) = mpsc::channel::<()>();
+    let state = with_state(&d, |st| st.sink.fine_aside_state()).expect("the lister's link");
+    state.lock().unwrap().trial = Trial { started: Some(fine_began), ..Trial::default() };
+    let mut began = false;
+    for _ in 0..8 {
+        force_picture(&d);
+        let _ = next_picture(&d, "a picture asking a fine list");
+        if fine_started.recv_timeout(Duration::from_secs(1)).is_ok() {
+            began = true;
+            break;
+        }
+    }
+    assert!(began, "no fine list began while a vine pick was held");
+    assert_eq!((threads("lister"), threads("fine-lister")), (1, 1), "the vines' lister and the fine lists' own");
+    assert_eq!(seen(&d).faults, (0, 0));
+    state.lock().unwrap().trial = Trial::default();
+    drop(vine_release);
+    assert!(gpu(&d).take_errors().is_empty());
+}
+
+/// Present until `done` holds for what is seen (at most `n` pictures); what was seen.
+fn until(d: &Driver, n: usize, what: &str, done: impl Fn(&Seen) -> bool) -> Seen {
+    for _ in 0..n {
+        force_picture(d);
+        let (s, _, _) = next_picture(d, what);
+        if done(&s) {
+            return s;
+        }
+    }
+    panic!("{what}: not seen in {n} pictures: {:?}", seen(d));
+}
+
+/// **A panicking list is a fault; the fine models come back in full; the lister is tried
+/// again**: the meadow settled, the cool-down made nought (the lister tried again at the next
+/// picture), the next job panics. The fault is counted once, the lists go to the picture
+/// thread and come back to the lister, and the meadow settles to its picture of before.
+#[test]
+fn a_panicking_list_is_a_fault_and_the_lister_is_tried_again() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    let (before, _) = settle(&d, "the lister's meadow");
+    with_state(&d, |st| st.sink.fine_aside.cool = Duration::ZERO);
+    let state = with_state(&d, |st| st.sink.fine_aside_state()).expect("the lister's link");
+    state.lock().unwrap().trial = Trial { panic: true, ..Trial::default() };
+    drop(state);
+    let s = until(&d, 20, "the panic's fault", |s| s.faults.0 > 0);
+    assert_eq!(s.faults, (1, 0), "one fault: {s:?}");
+    let s = until(&d, 20, "the lister tried again", |s| s.faults.1 > 0 && s.lists == FineLists::Aside);
+    assert_eq!(s.faults, (1, 1), "one fault, tried again once: {s:?}");
+    let (after, _) = settle(&d, "the meadow after the fault");
+    let s = seen(&d);
+    assert_eq!((s.lists, s.faults), (FineLists::Aside, (1, 1)), "on the lister again, no further fault: {s:?}");
+    let m = s.meter.expect("an aside meter");
+    assert!(m.instances > 0 && s.drawn > 0, "the fine plants are drawn again: {s:?}");
+    if let (Some(a), Some(b)) = (after, before) {
+        same(&a, &b, "the meadow after the fault");
+    }
+    assert!(gpu(&d).take_errors().is_empty());
+}
+
+/// **Three faults end on the picture thread, said in one line**: every list panics, the
+/// cool-down nought. After [`FAULTS`] faults (tried again twice between) the lists stay on
+/// the picture thread whatever is asked, the last fault's line says so, and the meadow's
+/// fine plants are drawn there.
+#[test]
+fn three_faults_end_on_the_picture_thread_with_a_line() {
+    let _queues = crate::sink::gpu::light::preview_queues();
+    let _device = crate::sink::gpu::GpuShutdownGuard;
+    let mut d = driver(true);
+    let live = meadow();
+    let _ = start(&mut d, &live);
+    let _ = settle(&d, "the lister's meadow");
+    let state = with_state(&d, |st| {
+        st.sink.fine_aside.cool = Duration::ZERO;
+        st.sink.fine_aside.trial = Trial { panic: true, ..Trial::default() };
+        st.sink.fine_aside_state()
+    }).expect("the lister's link");
+    state.lock().unwrap().trial = Trial { panic: true, ..Trial::default() };
+    drop(state);
+    let s = until(&d, 80, "three faults", |s| s.faults.0 >= FAULTS);
+    assert_eq!(s.faults, (FAULTS, FAULTS - 1), "three faults, tried again twice: {s:?}");
+    for _ in 0..6 {
+        force_picture(&d);
+        let (s, _, _) = next_picture(&d, "a picture after the third fault");
+        assert_eq!((s.lists, s.faults), (FineLists::Sync, (FAULTS, FAULTS - 1)), "never tried again: {s:?}");
+    }
+    let said = with_state(&d, |st| std::mem::take(&mut st.sink.fine_aside.said));
+    assert_eq!(said.len(), FAULTS as usize, "a line a fault: {said:?}");
+    let session: Vec<_> = said.iter().filter(|l| l.contains("for the rest of the session")).collect();
+    assert_eq!(session.len(), 1, "one line says the lists stay on the picture thread: {said:?}");
+    assert!(said.last().unwrap().contains("for the rest of the session"), "the last fault says it: {said:?}");
+    let (back, _) = settle(&d, "the meadow on the picture thread");
+    assert!(back.is_some() && seen(&d).drawn > 0, "the fine plants are drawn on the picture thread");
+    assert!(gpu(&d).take_errors().is_empty());
 }

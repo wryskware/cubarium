@@ -1504,6 +1504,9 @@ struct Shared {
     /// FINE-ASIDE: the free camera's fine static list made on the lister
     /// ([`Hosted::free_set_fine_lists`]).
     fine_aside: AtomicBool,
+    /// ASIDE-STALL: what the presenter's passes did and waited for since the last picture
+    /// began (the `free_submit` row's `pace_*` fields; written and read on the presenter).
+    pace_meter: PaceMeter,
     options: HostedOptions,
     cfg: VoxelConfig,
     /// The live figure settings the environment named at startup.
@@ -3079,7 +3082,9 @@ impl Shared {
             // COVER-PAUSED: a cover build running, or its bricks and paint not yet in.
             || st.sink.cover_owed()
             // QUAD-MERGE-2: a fine plant's model building or not yet put, or a hand-over under way.
-            || st.sink.fine_plants_arriving();
+            || st.sink.fine_plants_arriving()
+            // ASIDE-STALL: the fine static list drawn late or guarded (the exact one to come).
+            || st.sink.fine_aside_owed();
         let count_ask = self.count_ask.load(Ordering::SeqCst);
         let mut tried = pace::Try::Idle;
         if st.free_drawn != Some(key) || fine_fading || owed_work || fs.look.temporal.is_some() || count_ask == CountAsk::Still as u8 {
@@ -3240,16 +3245,29 @@ impl Shared {
                 // drawn list's age (ms, pictures), whether this picture made its own (or waited
                 // for the books), its wait, the install of the lister's writes, the animals' own
                 // list, the lister's wall for the drawn list, its guard (voxels, degrees), its
-                // instances and entries, and the lister's faults so far.
+                // instances and entries. ASIDE-STALL: whether it drew the newest list late (its
+                // camera a little past the list's guard), the lister's faults this session and
+                // the times it was tried again, and the rest of the fine prepare's laps (before
+                // the list, the fit test, the static list's copy, the stand comparison, the
+                // merge, posting the next job, the frame's finish).
                 let fa = c.fine_aside;
+                let (faults, again) = st.sink.fine_aside_faults();
                 let fine_lists = serde_json::json!({"fine_lists":st.sink.fine_lists().name(),
                     "fine_list_age_ms":fa.map(|a| a.list_age_ms),"fine_list_age_pics":fa.map(|a| a.list_age_pics),
+                    "fine_list_stale":fa.map(|a| a.stale),
                     "fine_list_sync":fa.map(|a| a.sync),"fine_list_waited":fa.map(|a| a.waited),"fine_list_wait_ms":fa.map(|a| a.wait_ms),
                     "fine_install_ms":fa.map(|a| a.install_ms),"fine_dynamic_ms":fa.map(|a| a.dynamic_ms),
                     "fine_list_build_ms":fa.map(|a| a.list_build_ms),"fine_guard":fa.map(|a| a.guard),
                     "fine_list_instances":fa.map(|a| a.instances),"fine_list_entries":fa.map(|a| a.entries),
-                    "fine_list_shown_stands":fa.map(|a| a.shown_stands),"fine_list_faults":fa.map(|a| a.faults)});
+                    "fine_list_shown_stands":fa.map(|a| a.shown_stands),"fine_list_faults":faults,"fine_list_rearms":again,
+                    "fine_aside_laps":fa.map(|a| serde_json::json!({"setup":a.setup_ms,"fit":a.fit_ms,"clone":a.clone_ms,
+                        "stands":a.stands_ms,"merge":a.merge_ms,"post":a.post_ms,"finish":a.finish_ms}))});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), fine_lists) {
+                    m.extend(v);
+                }
+                // ASIDE-STALL: what the presenter's passes did and waited for since the last
+                // picture began, before this one.
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), self.pace_meter.row()) {
                     m.extend(v);
                 }
                 // FINE-MOVE: the cover bricks' rows made again, the bricks the cover walk took,
@@ -3594,6 +3612,7 @@ fn presenter_main(shared: Arc<Shared>) {
         let tried = due.then(|| pass.tried.unwrap_or(pace::Try::Idle));
         if let Some(t) = tried {
             pace.tried(at, t);
+            shared.pace_meter.tried(t);
         }
         // The render core's pipelines the presenter claimed, compiled beside it (RCG-WARM).
         if let Some((gpu, layout, params)) = shared.core_job.lock().ok().and_then(|mut j| j.take()) {
@@ -3612,12 +3631,64 @@ fn presenter_main(shared: Arc<Shared>) {
         if let (pace::Wait::Frame { tag, until }, Some((_, submission, gpu))) = (wait, pass.oldest) {
             // The GPU's own wait (its callbacks run here, as a poll's would). Finished: the
             // next pass hands it back. A deadline, or a device lost: the bell, to the deadline.
-            if let Ok(true) = gpu.wait_until(submission, until) {
+            let card_at = Instant::now();
+            let finished = matches!(gpu.wait_until(submission, until), Ok(true));
+            PaceMeter::add(&shared.pace_meter.card_us, card_at);
+            if finished {
                 pace.finished(tag);
                 continue;
             }
         }
+        let bell_at = Instant::now();
         shared.bell.wait_past(seen, wait.until());
+        PaceMeter::add(&shared.pace_meter.bell_us, bell_at);
+    }
+}
+
+/// ASIDE-STALL: **what set a picture's start**: the pace's outcomes of the passes since the
+/// last picture began (refused for a handoff slot, the flight full, nothing to draw), and the
+/// presenter's waits meanwhile (on the card's oldest frame, on the bell), µs. The presenter
+/// alone writes and reads them; atomics so `Shared` stays shared.
+#[derive(Default)]
+struct PaceMeter {
+    refused: std::sync::atomic::AtomicU32,
+    flight_full: std::sync::atomic::AtomicU32,
+    idle: std::sync::atomic::AtomicU32,
+    card_us: AtomicU64,
+    bell_us: AtomicU64,
+}
+
+impl PaceMeter {
+    /// A due pass did `t`: counted, or (a picture began, its row written) all cleared.
+    fn tried(&self, t: pace::Try) {
+        let n = match t {
+            pace::Try::Began => {
+                for c in [&self.refused, &self.flight_full, &self.idle] {
+                    c.store(0, Ordering::Relaxed);
+                }
+                self.card_us.store(0, Ordering::Relaxed);
+                self.bell_us.store(0, Ordering::Relaxed);
+                return;
+            }
+            pace::Try::Refused => &self.refused,
+            pace::Try::FlightFull => &self.flight_full,
+            pace::Try::Idle => &self.idle,
+        };
+        n.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn add(to: &AtomicU64, since: Instant) {
+        to.fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// The row's fields.
+    fn row(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pace_refused":self.refused.load(Ordering::Relaxed),"pace_flight_full":self.flight_full.load(Ordering::Relaxed),
+            "pace_idle":self.idle.load(Ordering::Relaxed),
+            "pace_card_wait_ms":self.card_us.load(Ordering::Relaxed) as f64 * 1e-3,
+            "pace_bell_wait_ms":self.bell_us.load(Ordering::Relaxed) as f64 * 1e-3,
+        })
     }
 }
 
@@ -3740,6 +3811,7 @@ impl Hosted {
             warm_on_open: AtomicBool::new(false),
             vine_aside: AtomicBool::new(false),
             fine_aside: AtomicBool::new(false),
+            pace_meter: PaceMeter::default(),
             options,
             cfg,
             pins,
