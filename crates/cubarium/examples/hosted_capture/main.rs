@@ -64,6 +64,7 @@ mod clouds_cost;
 mod view_cost;
 mod cloud_sheet;
 mod light;
+mod sensor;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -309,6 +310,9 @@ struct Args {
     /// REAL-LIGHT: lean, real and lean again timed at the first `--cost-sizes` ([`light::cost`]).
     #[arg(long)]
     light_cost: bool,
+    /// SENSOR: stills of the drone's sensor view round these animals (fauna ids; [`sensor`]).
+    #[arg(long, value_delimiter = ',')]
+    sensor_animals: Vec<u64>,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -1381,6 +1385,9 @@ fn main() -> Result<()> {
     }
     if args.light_cost {
         light::cost(&args, &mut live, out, opening, &world_config)?;
+    }
+    if !args.sensor_animals.is_empty() {
+        sensor::sheet(&args, &mut live, out, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;

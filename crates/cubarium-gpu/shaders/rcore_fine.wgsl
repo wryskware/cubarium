@@ -67,7 +67,7 @@ struct FineEntry {
     grown: array<vec4<u32>, 11>,
     // FINE-PLANTS-3: x, the entry's level's first face in `fineFaces` (a grown plant's sample in
     // the plant pass names its face from there); QUAD-MERGE: y, 1 when the plant layer draws the
-    // level's quads (`rcFinePlantVert`).
+    // level's quads (`rcFinePlantVert`); SENSOR: w, 1 for an animal (`FinePlace::Figure`).
     face: vec4<u32>,
 }
 
@@ -566,7 +566,9 @@ fn fineCameraFacing(e: FineEntry, fc: FineCorner) -> FineV {
     out.vCoverDepth = select(-1.0, z, e.sway.z < -1.5);
     out.vWorld = q;
     out.vFace = vec2(ab.x, 1.0 - ab.y);
-    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face, pc.k.y + e.k.y + 1);
+    // SENSOR: z carries bit 3 for an animal's entry (`face.w`), whose hidden fragments the
+    // sensor view keeps.
+    out.vInfo = vec4(e.k.z + i32(w.y & 4095u), i32((w.y >> 18u) & 255u), fc.face | select(0, 8, e.face.w == 1u), pc.k.y + e.k.y + 1);
     out.vN = fc.n;
     if (e.sway.z < -0.5 && !(e.sway.z < -1.5 && e.sway.y > 0.5)) {
         // A meadow face is lit as the ground it grows from; x carries its sheen.
@@ -811,7 +813,12 @@ fn fineVisibility(f: FineV) {
     let px = vec2<i32>(f.position.xy) + pc.origin.xy;
     let occluder = textureLoad(fineOccluder, px, 0).rg;
     let depth = select(lifeDepth(f.vWorld), f.vCoverDepth, f.vCoverDepth >= 0.0);
-    if (lifeFigureHidden(occluder, px, depth)) { discard; }
+    let hidden = lifeFigureHidden(occluder, px, depth);
+    // SENSOR: an animal's fragment is kept for the sensor view, hidden or not.
+    if ((f.vInfo.z & 8) != 0 && lifeSensorOn()) {
+        lifeSensorRecord(px, depth, u32(f.vInfo.w), finePal[f.vInfo.x].base.rgb, f.vN, hidden);
+    }
+    if (hidden) { discard; }
 }
 
 fn fineSurface(f: FineV, given: f32) -> FigOut {

@@ -3004,6 +3004,10 @@ impl Shared {
             let mut frame = *fs;
             frame.look.vine_limits = (*vine_fine && !fs.locked).then_some((self.cfg.light.vine_fine_quads, self.cfg.light.vine_fine_bytes));
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
+            // SENSOR: the drone's sensor view takes the plan view's solid look as configured;
+            // its switch (`frame.look.sensor.show`) stays off here. Stage 2 turns it on while
+            // the drone mode is on, beside the drone's own look.
+            frame.look.sensor.style = self.cfg.plan.style(cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment::Solid);
             frame
         };
         // Keep the requested look in the controls. The draw and the paused

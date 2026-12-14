@@ -1,0 +1,285 @@
+//! **SENSOR, stage 1: the drone's sensor view** (`design/handoffs/drone-sensor-view-2026-12-14.md`).
+//! In the drone camera, where plants hide an animal, that spot of the picture is drawn in the
+//! plan view's cyber look, as if the drone had switched to another sensor there. An ordinary
+//! game draws the hidden unit a second time in an x-ray style; here there is no second draw:
+//! the animal passes already rasterise every animal fragment a plant hides before they drop it
+//! (`rcore_life.wgsl`'s `lifeFigureHidden`), and with the sensor on they keep each pixel's
+//! nearest animal fragment in a record first (`rcore_sensor_record.wgsl`). One compute pass
+//! after the life and water passes, before the temporal resolve or the upscale, draws the
+//! option asked for over the frame's colour, so the frame's bloom and resolve apply to it
+//! (`rcore_sensor.wgsl`, with the plan view's own look, `rcore_plan.wgsl`'s `planInk`).
+//!
+//! Stage 1 makes pictures of three options ([`SensorShow`]) for Wrysk to pick from, simply:
+//! full-frame record, copies and pass while on. Off (the default) allocates nothing, records
+//! nothing and adds no pass; the animal passes then bind a 16-byte placeholder in the record's
+//! place and the camera's frames are today's.
+//!
+//! Not in this stage: which animals (every recorded one shows), the drone mode's wiring in
+//! the hosted renderer (`sink/gpu/hosted.rs`'s `present_free` sets the style, a note says where
+//! the switch goes), easing, the patch's edge and colours (the plain feather and the plan
+//! palette), rect-sized targets.
+use super::plan::{PlanLook, PlanStyle, PlanTreatment};
+use super::{CS, Gpu, Image, Targets, compute, entry, float2d, group, image, layout, sampled, storage, storage_buffer, uniform};
+use anyhow::{Context, Result};
+use wgpu::{BindingResource as R, TextureFormat as F, TextureUsages as U, TextureViewDimension as V};
+
+/// What the sensor view shows where plants hide an animal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SensorShow {
+    /// Nothing: today's picture (the default).
+    #[default]
+    Off,
+    /// (a) Only the hidden animal pixels, in the cyber look, through the leaves.
+    Animal,
+    /// (b) A patch round each hidden animal: the ground behind the plants and the animal
+    /// (hidden and visible parts) in the cyber look, the plants as cyber outlines only.
+    PatchOutlines,
+    /// (c) As [`Self::PatchOutlines`] with the plants left out.
+    Patch,
+}
+
+impl SensorShow {
+    fn code(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Animal => 1,
+            Self::PatchOutlines => 2,
+            Self::Patch => 3,
+        }
+    }
+
+    /// Whether the option draws patches (the ground behind the plants is then copied).
+    pub fn patch(self) -> bool {
+        matches!(self, Self::PatchOutlines | Self::Patch)
+    }
+}
+
+/// The sensor view's switch and its look: the plan view's solid treatment as configured
+/// (`[plan.solid]`, its volumetric shading included).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SensorLook {
+    pub show: SensorShow,
+    pub style: PlanStyle,
+}
+
+impl SensorLook {
+    pub const OFF: Self = Self { show: SensorShow::Off, style: PlanTreatment::Solid.style() };
+
+    pub fn on(self) -> bool {
+        self.show != SensorShow::Off
+    }
+}
+
+impl Default for SensorLook {
+    fn default() -> Self {
+        Self::OFF
+    }
+}
+
+/// The record's words before its two per-pixel planes (`rcore_sensor_record.wgsl`).
+pub const HEAD_WORDS: u64 = 464;
+/// Box slots in the record (63: a pixel's slot 63 is none).
+pub const SLOTS: usize = 63;
+const BOXES: usize = 64;
+const HIDDEN_FRAGMENTS: usize = 320;
+const HIDDEN_PIXELS: usize = 384;
+const COUNT_PATCH: usize = 448;
+const COUNT_HIDDEN: usize = 449;
+const COUNT_VISIBLE: usize = 450;
+const COUNT_NO_SLOT: usize = 451;
+
+/// The record's bytes for a picture of `size`.
+pub fn record_bytes(size: (u32, u32)) -> u64 {
+    4 * (HEAD_WORDS + 2 * u64::from(size.0) * u64::from(size.1))
+}
+
+/// The composite's WGSL: the plan view's module, then `rcore_sensor.wgsl`.
+pub fn source() -> String {
+    format!("{}\n{}", super::plan_pass::SOURCE, include_str!("../../../shaders/rcore_sensor.wgsl"))
+}
+
+/// One animal the last frame recorded: its figure id (the composite's numbering, from 1),
+/// its box (first and last pixel, inclusive), its hidden fragments and hidden pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SensorSlot {
+    pub figure: u32,
+    pub first: [u32; 2],
+    pub last: [u32; 2],
+    pub hidden_fragments: u32,
+    pub hidden_pixels: u32,
+}
+
+/// What the last frame's sensor view recorded and drew.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct SensorCounts {
+    /// Pixels whose nearest animal fragment the plants hide, and those it is visible at.
+    pub hidden_pixels: u64,
+    pub visible_pixels: u64,
+    /// Pixels a patch covers (any share; 0 in the animal option).
+    pub patch_pixels: u64,
+    /// Animal fragments that found no slot (more than 63 animals).
+    pub no_slot_fragments: u64,
+    pub slots: Vec<SensorSlot>,
+    /// The bytes the sensor holds while on, and the passes it adds a frame (clears and copies
+    /// counted).
+    pub bytes: u64,
+    pub dispatches: u32,
+}
+
+pub(super) struct SensorPass {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    style: wgpu::Buffer,
+    params: wgpu::Buffer,
+    targets: Option<SensorTargets>,
+}
+
+struct SensorTargets {
+    generation: u64,
+    size: (u32, u32),
+    patch: bool,
+    record: wgpu::Buffer,
+    /// The surface as the terrain alone left it (the patch options only).
+    ground: Option<Image>,
+    /// The frame's colour before the pass.
+    before: Image,
+    groups: [wgpu::BindGroup; 2],
+}
+
+impl SensorPass {
+    pub fn new(gpu: &Gpu) -> Self {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("drone sensor view"), source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let layout = layout(gpu, "drone sensor view inputs", &[
+            entry(0, uniform(false), CS), entry(1, uniform(false), CS),
+            entry(2, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(3, float2d(), CS), entry(4, float2d(), CS), entry(5, storage(F::Rgba16Float, V::D2), CS),
+            entry(12, sampled(wgpu::TextureSampleType::Uint, V::D2), CS),
+            entry(13, storage_buffer(false), CS), entry(14, uniform(false), CS),
+        ]);
+        let pipeline = compute(gpu, "drone sensor view", &module, "sensor", &[Some(&layout)], &[]);
+        let buffer = |label, size| gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        Self { layout, pipeline, style: buffer("drone sensor style", 7 * 16), params: buffer("drone sensor option", 16), targets: None }
+    }
+
+    /// Drop the record and copies (the sensor is off, or the core's targets went).
+    pub fn release(&mut self) {
+        self.targets = None;
+    }
+
+    /// The record the animal passes write this frame (after [`Self::prepare`]).
+    pub fn record(&self) -> Option<&wgpu::Buffer> {
+        self.targets.as_ref().map(|t| &t.record)
+    }
+
+    /// Fit the record and copies to the core's targets `t` and write the look's uniforms.
+    pub fn prepare(&mut self, gpu: &Gpu, t: &Targets, camera: &wgpu::Buffer, look: SensorLook) {
+        let patch = look.show.patch();
+        if self.targets.as_ref().is_none_or(|s| s.generation != t.generation || s.size != t.size || s.patch != patch) {
+            self.targets = None;
+            let (w, h) = t.size;
+            let record = gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("drone sensor record"), size: record_bytes(t.size),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let ground = patch.then(|| image(gpu, "drone sensor ground", (w, h, 1), wgpu::TextureDimension::D2,
+                F::Rgba32Uint, U::TEXTURE_BINDING | U::COPY_DST));
+            let before = image(gpu, "drone sensor colour before", (w, h, 1), wgpu::TextureDimension::D2,
+                F::Rgba16Float, U::TEXTURE_BINDING | U::COPY_DST);
+            let groups = [false, true].map(|water| group(gpu, "drone sensor view inputs", &self.layout, &[
+                (0, self.style.as_entire_binding()), (1, camera.as_entire_binding()),
+                (2, R::TextureView(&t.surface.view)), (3, R::TextureView(&t.water.view)),
+                (4, R::TextureView(&before.view)), (5, R::TextureView(&t.final_colour(water).view)),
+                (12, R::TextureView(&ground.as_ref().unwrap_or(&t.surface).view)),
+                (13, record.as_entire_binding()), (14, self.params.as_entire_binding()),
+            ]));
+            self.targets = Some(SensorTargets { generation: t.generation, size: t.size, patch, record, ground, before, groups });
+        }
+        let plan = PlanLook { amount: 1.0, treatment: PlanTreatment::Solid, style: look.style };
+        gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&super::plan_pass::style_block(plan)));
+        gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[look.show.code(), 0, 0, 0]));
+    }
+
+    /// Clear the record before the animal passes write it.
+    pub fn begin(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(s) = &self.targets {
+            encoder.clear_buffer(&s.record, 0, None);
+        }
+    }
+
+    /// The surface as the terrain alone left it, before the life passes draw into it.
+    pub fn snapshot(&self, encoder: &mut wgpu::CommandEncoder, t: &Targets) {
+        if let Some(ground) = self.targets.as_ref().and_then(|s| s.ground.as_ref()) {
+            encoder.copy_texture_to_texture(t.surface.texture.as_image_copy(), ground.texture.as_image_copy(), ground.texture.size());
+        }
+    }
+
+    /// Draw the option over the frame's colour (`water`: the colour the water wrote).
+    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, t: &Targets, water: bool) {
+        let Some(s) = &self.targets else { return };
+        encoder.copy_texture_to_texture(t.final_colour(water).texture.as_image_copy(), s.before.texture.as_image_copy(), s.before.texture.size());
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor view"), timestamp_writes: None });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &s.groups[usize::from(water)], &[]);
+        pass.dispatch_workgroups(s.size.0.div_ceil(8), s.size.1.div_ceil(8), 1);
+    }
+
+    /// The bytes held and the passes added a frame (clear, copies, the dispatch).
+    pub fn cost(&self) -> (u64, u32) {
+        self.targets.as_ref().map_or((0, 0), |s| {
+            let (w, h) = (u64::from(s.size.0), u64::from(s.size.1));
+            let ground = if s.patch { 16 * w * h } else { 0 };
+            (s.record.size() + ground + 8 * w * h + 7 * 16 + 16, 3 + u32::from(s.patch))
+        })
+    }
+
+    /// The last frame's counts (waits on the device).
+    pub fn read_counts(&self, gpu: &Gpu) -> Result<SensorCounts> {
+        let s = self.targets.as_ref().context("the sensor view is off")?;
+        let bytes = 4 * HEAD_WORDS;
+        let read = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("drone sensor counts"), size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        let mut encoder = gpu.encoder("drone sensor counts");
+        encoder.copy_buffer_to_buffer(&s.record, 0, &read, 0, bytes);
+        let submission = gpu.queue.submit([encoder.finish()]);
+        let slice = read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
+        let words: Vec<u32> = {
+            let bytes = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("sensor counts readback: {e:?}"))?;
+            bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+        };
+        read.unmap();
+        let (bytes, dispatches) = self.cost();
+        Ok(counts_of(&words, bytes, dispatches))
+    }
+}
+
+/// The counts in a record's head `words`.
+fn counts_of(words: &[u32], bytes: u64, dispatches: u32) -> SensorCounts {
+    let slots = (0..SLOTS).filter(|&k| words[k] != 0).map(|k| {
+        let b = &words[BOXES + 4 * k..BOXES + 4 * k + 4];
+        SensorSlot {
+            figure: words[k],
+            first: [65535 - b[0], 65535 - b[1]],
+            last: [b[2].saturating_sub(1), b[3].saturating_sub(1)],
+            hidden_fragments: words[HIDDEN_FRAGMENTS + k],
+            hidden_pixels: words[HIDDEN_PIXELS + k],
+        }
+    }).collect();
+    SensorCounts {
+        hidden_pixels: u64::from(words[COUNT_HIDDEN]),
+        visible_pixels: u64::from(words[COUNT_VISIBLE]),
+        patch_pixels: u64::from(words[COUNT_PATCH]),
+        no_slot_fragments: u64::from(words[COUNT_NO_SLOT]),
+        slots,
+        bytes,
+        dispatches,
+    }
+}

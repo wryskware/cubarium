@@ -1665,3 +1665,71 @@ fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
     }
     rig.no_errors();
 }
+
+// --- SENSOR: the drone's sensor view ------------------------------------------------------------
+
+fn sensor(show: super::super::sensor::SensorShow) -> CoreLook {
+    CoreLook { sensor: super::super::sensor::SensorLook { show, ..super::super::sensor::SensorLook::OFF }, ..life() }
+}
+
+/// **SENSOR: an animal under a plant is recorded; one under a roof is not; off draws today's
+/// picture.** The plant scene of [`an_animal_under_a_plant_is_hidden`]: with the sensor on
+/// (each option) the record holds hidden pixels for one animal and the picture differs from
+/// the sensor off; the frame with it off again equals a core that never had it on, and holds
+/// nothing. Then the animal under a roof of terrain (no plant): no hidden pixel is recorded.
+#[test]
+fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
+    use super::super::sensor::SensorShow;
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 11..14 {
+        for x in 19..22 {
+            scene.part(x, 6, z, PART_TRUNK);
+            cells.push(pack_cell([x, 6, z], 0, 0.0, false, SETTLED, 0));
+        }
+    }
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 8.0).view(PIC);
+    load_plants(&mut rig, &scene, cells);
+    let mut fresh = rig.core();
+    let never = rig.shot(&mut fresh, &view, life());
+    let mut core = rig.core();
+    let before = rig.shot(&mut core, &view, life());
+    assert!(before.rgba == never.rgba && before.surface == never.surface);
+    for show in [SensorShow::Animal, SensorShow::PatchOutlines, SensorShow::Patch] {
+        let on = rig.shot(&mut core, &view, sensor(show));
+        let n = core.sensor_counts(&rig.gpu).expect("counts");
+        eprintln!("{show:?}: {n:?}");
+        assert!(n.hidden_pixels >= 9, "{show:?}: {} hidden pixels recorded", n.hidden_pixels);
+        assert_eq!(n.slots.len(), 1, "{show:?}: {:?}", n.slots);
+        assert!(n.slots[0].hidden_pixels >= 9 && n.slots[0].hidden_fragments >= n.slots[0].hidden_pixels, "{:?}", n.slots);
+        assert_eq!(n.no_slot_fragments, 0);
+        assert!(n.bytes > 0 && n.dispatches > 0);
+        assert_eq!(n.patch_pixels > 0, show.patch(), "{show:?}: {} patch pixels", n.patch_pixels);
+        assert!(on.rgba != never.rgba, "{show:?} leaves the picture as it was");
+        assert!(on.surface == never.surface, "{show:?} changes the surface");
+    }
+    let off = rig.shot(&mut core, &view, life());
+    assert!(off.rgba == never.rgba && off.surface == never.surface, "the frame after the sensor is off differs");
+    assert!(core.sensor_counts(&rig.gpu).is_err(), "the sensor holds its record while off");
+
+    let mut roofed = Scene::empty().floor();
+    for z in 10..16 {
+        for x in 17..24 {
+            roofed.solid(x, 8, z, 2);
+        }
+    }
+    load_plants(&mut rig, &roofed, vec![]);
+    let mut core = rig.core();
+    let shot = rig.shot(&mut core, &view, sensor(SensorShow::Animal));
+    assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the roof hides the animal");
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert_eq!((n.hidden_pixels, n.visible_pixels), (0, 0), "an animal under terrain is recorded: {n:?}");
+    rig.no_errors();
+}

@@ -67,9 +67,9 @@ use crate::frig::Rig;
 const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
 
 /// The pass's WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes'), the shared
-/// block, then `rcore_fine.wgsl`.
+/// block, SENSOR's record (`rcore_sensor_record.wgsl`), then `rcore_fine.wgsl`.
 pub fn fine_source() -> Result<String> {
-    let source = format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, FINE);
+    let source = format!("{}\n{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, life::SENSOR_RECORD, FINE);
     // FIGURE-WHY: a probe's edits (none unless `CUBARIUM_FIGURE_WHY` names one).
     super::figure_why::FigureWhy::get().edit_fine(source)
 }
@@ -6128,6 +6128,9 @@ impl FineBooks {
                     let (pal, words, face) = metadata(lm, &self.models[m], level);
                     let debug = if sw.debug_levels { i32::from(level) + 1 } else { 0 };
                     let mut entry = entry_of(lm, level, at, axes, sway, bone_base, local, pal, debug, [0.0; 4], words, face);
+                    // SENSOR: an animal's entry (one following a figure), whose fragments the
+                    // sensor view keeps (`rcore_fine.wgsl`'s `fineVisibility`).
+                    entry.face[3] = u32::from(frame_index >= 0);
                     // HIDDEN-CULL: the sphere it was tested in view by, on this lap, for the card.
                     entry_sphere(&mut entry, [centre[0] + dx, centre[1], centre[2] + dz], r, axes);
                     keyed.push_key(Cands::pack((m, level, layer_b)), entry, dist);

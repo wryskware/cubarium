@@ -62,6 +62,7 @@ pub use plant_replay::PlantReplay;
 pub mod plan;
 pub mod plan_marks;
 pub(crate) mod plan_pass;
+pub mod sensor;
 pub mod screen_water;
 pub mod sky;
 pub mod horizon;
@@ -176,6 +177,9 @@ mod haze_cull_tests {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreLook {
     pub plan: plan::PlanLook,
+    /// SENSOR: the drone's sensor view where plants hide an animal ([`sensor`]); off (the
+    /// default) draws today's picture and allocates nothing. Not drawn in the plan view.
+    pub sensor: sensor::SensorLook,
     /// What finds each pixel's surface; `Ray` by default.
     pub primary: Primary,
     pub edges: EdgeRules,
@@ -419,6 +423,7 @@ impl CoreLook {
     pub const fn defaults() -> Self {
         Self {
             plan: plan::PlanLook::NORMAL,
+            sensor: sensor::SensorLook::OFF,
             primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
@@ -1012,6 +1017,8 @@ impl Pick {
 pub struct RenderCore {
     plan_marks: plan_marks::PlanMarkLayer,
     plan_pass: Option<plan_pass::PlanPass>,
+    /// SENSOR: the sensor view's pass, made the first frame it is on; its targets only while on.
+    sensor_pass: Option<sensor::SensorPass>,
     drew_plan: bool,
     world_size: (u32, u32, u32),
     /// WRAP-RENDER: the world wraps in z too (a torus; [`Self::wrap_z`]).
@@ -2139,6 +2146,7 @@ impl RenderCore {
         let mut core = Self {
             plan_marks: Default::default(),
             plan_pass: None,
+            sensor_pass: None,
             drew_plan: false,
             world_size,
             wrap_z: p.wrap_z,
@@ -3666,6 +3674,7 @@ impl RenderCore {
         self.targets = None;
         self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
+        if let Some(s) = &mut self.sensor_pass { s.release(); }
         self.drew_plan = false;
         self.sky.targets = None;
         self.life.release_targets();
@@ -4210,6 +4219,17 @@ impl RenderCore {
         stamp(encoder, 25);
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
+        // SENSOR: the sensor view's record cleared before the animal passes write it (not in
+        // the plan view); off, its targets go.
+        let sensor_on = look.sensor.on() && look.life && !plan_on;
+        if sensor_on {
+            let t = self.targets.as_ref().unwrap();
+            let pass = self.sensor_pass.get_or_insert_with(|| sensor::SensorPass::new(gpu));
+            pass.prepare(gpu, t, &self.cam_buffer, look.sensor);
+            pass.begin(encoder);
+        } else if let Some(s) = &mut self.sensor_pass {
+            s.release();
+        }
         let t = self.targets.as_ref().unwrap();
         let plan_at = std::time::Instant::now();
         let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut(), sun_pose));
@@ -4290,6 +4310,10 @@ impl RenderCore {
             pass.dispatch_workgroups_indirect(&t.ray.as_ref().unwrap().list, 0);
         }
         stamp(encoder, 3);
+        // SENSOR: the ground behind the plants, as the terrain alone left the surface.
+        if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
+            s.snapshot(encoder, t);
+        }
         // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
         // then the sky. With the water on, the life passes draw into a layer of their own (it
         // starts clear) that the water composes: under the surface where they are behind it.
@@ -4339,6 +4363,7 @@ impl RenderCore {
                 depth: &t.depth.view,
                 surface: &t.surface.view,
                 generation: t.generation,
+                sensor: self.sensor_pass.as_ref().filter(|_| sensor_on).and_then(|s| s.record()),
             };
             self.life.set_plant_lod(eff_cap.plants_under_px);
             self.life.set_lod_size(if self.levels_by_render_px { size } else { output_size });
@@ -4487,6 +4512,10 @@ impl RenderCore {
         self.targets.as_mut().unwrap().surface_jitter = temporal.as_ref().map_or([0.; 2], |(r, _)| r.jitter());
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
+        // SENSOR: the sensor view over the frame's colour, before the resolve and the bloom.
+        if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
+            s.composite(encoder, t, look.water);
+        }
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here
         // on the camera is the centred one (the block copied over the camera's), so the sky,
         // weather, particles and bloom are drawn unjittered and never enter history.
@@ -4675,6 +4704,12 @@ impl RenderCore {
 impl RenderCore {
     /// The surface output read back (`[cell, info, depth bits, emission]` a pixel, rows top to
     /// bottom): what a picking tool asks for the cell under the cursor.
+    /// SENSOR: what the last frame's sensor view recorded and drew, and what it holds (waits
+    /// on the device; an error while the sensor is off).
+    pub fn sensor_counts(&self, gpu: &Gpu) -> Result<sensor::SensorCounts> {
+        self.sensor_pass.as_ref().context("the sensor view has not drawn")?.read_counts(gpu)
+    }
+
     pub fn read_surface(&self, gpu: &Gpu) -> Result<Vec<[u32; 4]>> {
         let t = self.targets.as_ref().context("nothing drawn yet")?;
         let (w, h) = t.size;
