@@ -106,6 +106,13 @@ fn stock(p: &mut Presenter, meshes: &[(Key, Faces)]) {
     }
 }
 
+/// The clip w (the view depth, voxels) of brick `b`'s centre: positive in front of the eye.
+fn clip_w(view: &CoreView, b: Cell) -> f32 {
+    let m = &view.view_proj;
+    let c = b.map(|v| (v * 8 + 4) as f32);
+    m[0][3] * c[0] + m[1][3] * c[1] + m[2][3] * c[2] + m[3][3]
+}
+
 /// Every copy drawn and the sides it draws.
 fn drawn(p: &Presenter) -> FxHashMap<CopyId, u8> {
     p.outcomes.iter().filter_map(|(id, o)| o.drawn.as_ref().map(|d| (*id, d.copy().sides))).collect()
@@ -126,8 +133,10 @@ fn moved(rng: &mut Rng, eye: [f64; 3], yaw: f64, pitch: f64, guard: Guard, trave
 }
 
 /// The law over a walk of `plans` planned cameras with `guard`, `per_plan` cameras inside the
-/// guard each (half at its edge). Returns the cameras checked and the copies the guard added.
-fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usize, usize) {
+/// guard each (half at its edge). Returns the cameras checked, the copies the guard added, and
+/// every copy an exact pick drew that the guarded pick did not (with its sides), and whether the
+/// guarded pick judged that copy seen at all (it then chose its level).
+fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usize, usize, Vec<(bool, String)>) {
     let (source, meshes) = field(10);
     let look = LodLook { target_px: 0.01, ..Default::default() };
     let limits = Some((1 << 22, 1 << 30));
@@ -136,7 +145,7 @@ fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usi
     let mut g = Presenter::default();
     g.set_guard(guard);
     let (mut eye, mut yaw, mut pitch) = ([40.0, 22.0, 40.0], 360.0 * rng.unit(), 25.0 + 20.0 * rng.unit());
-    let (mut checked, mut extra) = (0, 0);
+    let (mut checked, mut extra, mut missing) = (0, 0, Vec::new());
     for plan in 0..plans {
         // The walk: steps well past the guard, so the incremental margins are exercised.
         let step = rng.direction();
@@ -160,9 +169,13 @@ fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usi
             let exact = drawn(&e);
             for (id, sides) in &exact {
                 let got = picked.get(id).copied();
-                assert!(got.is_some_and(|s| s & sides == *sides),
-                    "seed {seed} plan {plan} camera {k} (guard {guard:?}): copy {id:?} drawn with sides {sides:#08b} by the exact pick, \
-                     the guarded pick has {got:?}");
+                if !got.is_some_and(|s| s & sides == *sides) {
+                    missing.push((g.book.contains_key(id), format!(
+                        "seed {seed} plan {plan} camera {k} (guard {guard:?}): copy {id:?} drawn with sides {sides:#08b} by the exact pick, \
+                         the guarded pick has {got:?} (its level there {:?}; the brick centre's clip w for the planned camera {:.2}, \
+                         for this one {:.2}; planned eye {:?}, this eye {:?})",
+                        g.book.get(id).map(LodState::level), clip_w(&planned, id.0), clip_w(&view, id.0), planned.eye, view.eye)));
+                }
             }
             extra += picked.len().saturating_sub(exact.len());
             checked += 1;
@@ -174,21 +187,28 @@ fn superset_walk(seed: u64, guard: Guard, plans: usize, per_plan: usize) -> (usi
                 "seed {seed} plan {plan}: a camera 1.3 times the guard's {what} away is not refused ({guard:?})");
         }
     }
-    (checked, extra)
+    (checked, extra, missing)
 }
 
 #[test]
 fn a_guarded_pick_is_a_superset_for_every_camera_inside_the_guard() {
+    let mut failures = Vec::new();
     for (seed, guard) in [
         (0x5EED_0001, Guard { travel: 4.0, turn: 3f32.to_radians() }),
         // Travel dominant, and turn dominant.
         (0x5EED_0002, Guard { travel: 8.0, turn: 0.5f32.to_radians() }),
         (0x5EED_0003, Guard { travel: 1.0, turn: 10f32.to_radians() }),
     ] {
-        let (checked, extra) = superset_walk(seed, guard, 30, 8);
+        let (checked, extra, missing) = superset_walk(seed, guard, 30, 8);
         assert_eq!(checked, 240, "seed {seed}");
         assert!(extra > 0, "seed {seed}: the guard draws copies just out of view ({extra})");
+        if !missing.is_empty() {
+            let judged_seen = missing.iter().filter(|m| m.0).count();
+            failures.push(format!("seed {seed:#x}, guard {guard:?}: {} copies missing over {checked} cameras ({judged_seen} of them \
+                judged seen by the guarded pick, at a level that draws nothing); the first: {}", missing.len(), missing[0].1));
+        }
     }
+    assert!(failures.is_empty(), "the guarded pick is not a superset:\n{}", failures.join("\n"));
 }
 
 /// A pick asked again with another guard is made for that guard: the presenter told a larger

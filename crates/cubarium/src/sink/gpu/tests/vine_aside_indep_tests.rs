@@ -59,9 +59,9 @@ fn two_vines() -> Live {
     live
 }
 
-/// The same focus turned to look along -z, away from the wall: no vine face in view.
-fn away() -> CoreCamera {
-    CoreCamera::orthographic([12.5, 4.5, 5.5], 180.0, 0.0, 14.0)
+/// A tight view (two voxels tall) of the wall's far end, away from the vine.
+fn tight() -> CoreCamera {
+    CoreCamera::orthographic([21.5, 6.5, 5.5], 0.0, 0.0, 2.0)
 }
 
 fn with_state<R>(d: &Driver, f: impl FnOnce(&mut SinkState) -> R) -> R {
@@ -199,35 +199,41 @@ fn at_rest_the_lister_draws_what_the_picture_thread_draws() {
 }
 
 /// **Requirement 2: a cut, a load of another world and a resize each make that very picture
-/// draw a pick made for it.** The camera at rest looking away from the wall (no copy in view);
-/// cut to the wall: the first picture waited and the pick drawn sees the wall's copies (as the
-/// settled pick there does). The world loaded again with a second vine in view: the first
-/// picture of it waited and draws the new world's copies. A resize: the first picture of the
-/// new size waited and drew a pick that tested every brick again (a pick of the new size; at
-/// rest before it nothing was tested). Rejects drawing the earlier pick in that picture (its
-/// copies, or no pick applied at all) and asking for the new pick only after the picture.
+/// draw a pick made for it.** The wall settled (its copies counted), then a cut to a tight view
+/// of the wall's far end (fewer copies), settled; cut back to the wall: the first picture
+/// waited, and the pick drawn holds at least the wall's copies (a pick made for the wall's
+/// camera, perhaps with a guard; the earlier pick has fewer). The world loaded again with a
+/// second vine in view: the first picture of it waited and draws the new world's copies. A
+/// resize: the first picture of the new size waited and drew a pick that tested every brick
+/// again (a pick of the new size; at rest before it nothing was tested). Rejects drawing the
+/// earlier pick in that picture (its copies, or no pick applied at all) and asking for the new
+/// pick only after the picture.
 #[test]
 fn a_cut_a_load_and_a_resize_each_draw_their_own_pick_at_once() {
     let _queues = crate::sink::gpu::light::preview_queues();
     let _device = crate::sink::gpu::GpuShutdownGuard;
     let mut d = driver(true);
     let live = wall();
-    let _ = first(&mut d, &live, away());
-    let _ = settle(&d, "looking away");
-    let rest = seen(&d);
-    assert!(rest.aside && !rest.in_flight, "fixture: the lister's path at rest: {rest:?}");
-    assert_eq!(rest.counts.active, 0, "fixture: no vine copy in view looking away");
-
-    // The cut: half a turn.
-    d.host.free_place(camera());
-    let (cut, took) = next_picture(&d, "the cut");
-    eprintln!("the cut's picture: {took:?}, {cut:?}");
+    let _ = first(&mut d, &live, camera());
     let _ = settle(&d, "at the wall");
     let wall_active = seen(&d).counts.active;
     assert!(wall_active > 0, "fixture: the wall's copies in view");
+    d.host.free_place(tight());
+    let _ = settle(&d, "the wall's far end");
+    let rest = seen(&d);
+    assert!(rest.aside && !rest.in_flight, "fixture: the lister's path at rest: {rest:?}");
+    assert!(rest.counts.active < wall_active, "fixture: fewer copies in the tight view ({} against {wall_active})", rest.counts.active);
+
+    // The cut back to the wall.
+    d.host.free_place(camera());
+    let (cut, took) = next_picture(&d, "the cut");
+    let guard = with_state(&d, |st| st.sink.vine_aside_meter().map(|m| m.1));
+    eprintln!("the cut's picture: {took:?}, guard {guard:?}, {cut:?}");
     assert!(cut.waited, "the cut's picture waited for a pick of its own camera: {cut:?}");
-    assert_eq!(cut.counts.active, wall_active,
-        "the cut's picture drew a pick of its own camera (the earlier pick saw no copy): {cut:?}");
+    assert!(cut.counts.active >= wall_active,
+        "the cut's picture drew a pick of its own camera ({wall_active} copies at least; the earlier pick had {}): {cut:?}",
+        rest.counts.active);
+    let _ = settle(&d, "at the wall again");
 
     // Another world: the wall with a second vine.
     let other = two_vines();
@@ -306,8 +312,8 @@ fn at_rest_no_job_is_sent_however_many_pictures_are_drawn() {
 }
 
 /// **Requirement 3: a job out when the render core is dropped comes back void.** The wall
-/// settled; a small move (its picture waits for its own pick and asks the next one, which is
-/// still out after it); the core dropped as every core guard drops it. When the core is made
+/// settled; a small move, and pictures until one leaves a job out (its plan not yet taken); the
+/// core dropped as every core guard drops it. When the core is made
 /// again, the plan that job returns is dropped unapplied (counted), and the wall settles to the
 /// picture, accounting and device memory of before (nothing of the dropped core's records
 /// written into the new one). Rejects an epoch not moved by the core's drop.
@@ -325,8 +331,18 @@ fn a_job_out_when_the_core_is_dropped_is_never_applied() {
     let fresh_packed = packed(&d);
     let moved = CoreCamera::orthographic([13.0, 4.5, 5.5], 0.0, 0.0, 14.0);
     d.host.free_place(moved);
-    let (after_move, _) = next_picture(&d, "the move");
-    assert!(after_move.in_flight, "fixture: a job is out after the moved picture: {after_move:?}");
+    // A camera that has just stopped is drawn with a guard until it has been still a while,
+    // then asks for its exact pick: present until a picture leaves a job out.
+    let mut out = None;
+    for _ in 0..PASSES {
+        let (drew, _, _) = pass(&d);
+        let s = seen(&d);
+        if drew && s.in_flight {
+            out = Some(s);
+            break;
+        }
+    }
+    assert!(out.is_some(), "fixture: no picture after the move left a job out in {PASSES} presenter calls: {:?}", seen(&d));
     with_state(&d, |st| {
         let fault = cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory: a core allocation refused (label = 'core test')".into());
         let sub = st.sink.free_core_fault(&mut st.free_flight, SIZE, fault, Instant::now());
