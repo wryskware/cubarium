@@ -336,7 +336,7 @@ fn glow_edge_indep_a_whole_emitter_draws_through_its_texture_holes_in_its_pigmen
 #[test]
 fn glow_edge_indep_the_bloom_takes_the_glow_alone_and_a_lit_surface_adds_nothing() {
     const P: [f32; 3] = [0.6, 0.55, 0.5];
-    const E: [f32; 3] = [0.30, 0.15, 0.05];
+    const E: [f32; 3] = [0.8, 0.4, 0.1];
     let Some(mut rig) = glow_rig(LightModel::Lean) else { return };
     let scene = block();
     let view = steep();
@@ -417,6 +417,7 @@ fn glow_edge_indep_a_glowing_animal_is_its_lit_body_plus_its_glow() {
         let mut shoot = |emit: Option<[f32; 3]>| {
             rig.r.set_figures(animal(at, P, emit));
             rig.load(&scene);
+            rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
             let shot = rig.shot(&mut fresh(&rig, &scene, None), &view, look);
             rig.no_errors();
             shot
