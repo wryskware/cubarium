@@ -16,8 +16,8 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
   same job's three-cut control read 25.9) and 18.3 ms on the 3x clock. Wrysk's own world (fixture
   `runs/sim-bench/fixtures/world6-day8-103347`) is a fifth lighter on Eidolon but has three animal hitches: the
-  lanternjaws' patrol one tick in five (being cut), the colony's survey every 200 ticks (10 ms), and one 53 ms
-  tick, probably the nesting step. In play 1x holds on the desktop only: the 3070 machine runs 8.5-12 ticks/s, and 15 with every render helper off
+  lanternjaws' patrol one tick in five (being cut), the colony's survey every 200 ticks (10 ms), the nesting step every 200
+  ticks (7.4 ms), and a 53 ms tick when the rimling's soil eggs try to hatch (timed). In play 1x holds on the desktop only: the 3070 machine runs 8.5-12 ticks/s, and 15 with every render helper off
   (step 53.7 ms in the app, 38.5 less water in the probe at four threads), so the step itself must lose about a
   quarter there. The hunter waypoint rebuild (8-13 ms) is still unmeasured: the day-12 world has no
   Veilhounds, and the two on Wrysk's world did not hunt in the window timed; wrap_join corner roll unfixed. Time plant and animal changes with
