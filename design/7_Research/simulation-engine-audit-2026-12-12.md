@@ -123,9 +123,27 @@ The day-12 timing world reads 23.1 and 16.1 on the same commit. On Wrysk's world
 
 The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not show in this window: the rule clocks `pack` and `serial` are near zero. The window is 54 seconds of one midday, so two Veilhounds that did not hunt in it prove nothing about a hunt; that still needs a window with one.
 
+**On the 5090 with GPU water the simulation alone fits both speeds on this world.** Labd `1213-160028-sim-bench-gpu-8a42c571-f-7502`, exclusive timing phase, ten threads, 600 warm ticks, desktop load 15 to 23:
+
+| Arm | Mean | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| Main `8a42c5718`, period 40, two controls | 18.75, 19.64 | 17.68, 18.49 | 24.97, 26.48 | 27.39, 28.90 | 75.0, 91.8 |
+| With the sixth cut, period 40 | 17.43 | 16.93 | 21.43 | 25.28 | 74.5 |
+| With the sixth cut, period 120 | 13.17 | 12.70 | 17.52 | 23.19 | 68.6 |
+
+**In the app it does not yet: 28.6 ticks/s of 40 at 2× and 43.9 of 60 at 3×.** The renderer thread ran its in-app probe on the same world and card (labd `1213-161402-world6-5090-speeds-1196`, main without the sixth cut, 2560×1440, Smooth at 100%, the camera orbiting, 30-second windows):
+
+| Speed | Ticks/s | Pictures/s | Tick, ms | Step, ms | Copy for the renderer, ms |
+|---|---:|---:|---:|---:|---:|
+| 1 | 20.0 | 56.1 | 50.0, paced | 28.2 | 4.1 |
+| 2 | 28.6 | 51.2 | 35.0 | 30.9 | 3.1 |
+| 3 | 43.9 | 57.7 | 22.8 | 19.8 | 2.0 |
+
+The step is about half as long again in the app as alone (plants 18.4 ms against 12.1, animals 13.9 against 9.3 at speed 1), in every phase alike. There the simulation's pool has twelve threads on six cores and shares them with the picture side's helpers; alone it had ten threads on eight cores. So a millisecond cut from the step alone is worth about one and a half in the app, and the rest of the gap is the shared cores, which the renderer thread is working on (the fine models' and vines' lists move off the simulation's cores).
+
 ### What is left for 2× and 3×
 
-**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is about a fifth lighter on Eidolon (see "The world in play"), so it may already fit; it has not been timed on the 5090.
+**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is lighter and fits both speeds with the simulation alone (13.2 ms on the 3× clock), but not yet in the app, where the step runs about half as long again: see "The world in play". In play the gap is 35.0 ms against 25 at 2× and 22.8 against 16.67 at 3×.
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 
