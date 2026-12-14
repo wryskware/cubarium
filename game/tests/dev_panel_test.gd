@@ -529,7 +529,7 @@ func run() -> void:
 	var unreached := []
 	var unshown := []
 	for row in dev_rows:
-		if row["name"] in ["Ray queries", "GPU frame handoff"]:
+		if row["name"] in ["Ray queries", "GPU frame handoff", "Dot font"]:
 			continue  # stored in the shell's settings file, checked by DEV-PANEL's own rows
 		var now = panel.shown(row["name"])
 		var next = _another(row, now)

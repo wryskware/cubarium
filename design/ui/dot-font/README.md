@@ -1,6 +1,8 @@
 # Our own dot font (a backup for Gridlite)
 
-Status: a trial, not adopted. The game still uses Gridlite PE. Wrysk asked for this on 2026-12-13 in case
+Status: a trial behind a switch. The game uses Gridlite PE unless the dev panel's "Dot font" row is set to
+Ours (`game/ui/neon/dot_font.gd`; `scripts/install-dot-font.sh` builds the table into
+`game/fonts/cubarium-dots.ttf`, which is not committed). Wrysk asked for this on 2026-12-13 in case
 Rosetta's licence for Gridlite is a bad deal; which drawing goes forward, and whether it replaces Gridlite, are
 their calls.
 
@@ -39,5 +41,5 @@ their calls.
 
 ## Left to do if it is adopted
 
-- A name for the font, a home for the table and the generator outside `design/`, the built file installed
-  under `game/fonts/` with an `.import` like Gridlite's, and the six `game/ui/neon/fonts/*.tres` pointed at it.
+- A name for the font ("Cubarium Dots" is a working name), a home for the table and the generator outside
+  `design/`, the built file imported like Gridlite's, and the six `game/ui/neon/fonts/*.tres` pointed at it.

@@ -7,6 +7,14 @@ The neon UI (`game/ui/neon/`) uses two fonts. The font files are never committed
 | `PixelifySans[wght].ttf` | Pixelify Sans (variable weight), OFL | https://github.com/google/fonts/tree/main/ofl/pixelifysans | antialiasing gray, hinting light |
 | `gridlite-pe-vf-all.ttf` | Gridlite PE variable (the full font, v1.004), Rosetta Type | Wrysk's copy from their Adobe Fonts subscription (2026-12-07), put here by hand; `scripts/fetch-ui-fonts.sh` only reports whether it is present | antialiasing gray, hinting light (matches the browser mockups; none renders dimmer and blurrier), subpixel positioning off, no mipmaps, no MSDF |
 
+Our own dot font, a trial beside Gridlite (2026-12-13):
+
+| File | Font | Source | Import |
+|---|---|---|---|
+| `cubarium-dots.ttf` | Cubarium Dots (a working name): our own dot font with Gridlite's lattice, metrics and four axes | built by `scripts/install-dot-font.sh` from the glyph table `design/ui/dot-font/hand/glyphs.txt` (about 7 s) | none: `game/ui/neon/dot_font.gd` reads the file directly and sets Gridlite's import settings on it |
+
+The game uses it only when the dev panel's "Dot font" row is set to Ours (stored in the settings file, `[view] dot_font`); otherwise, and wherever the file is missing, the dot text is Gridlite. After changing the table, run the script again and set the row to Gridlite and back to Ours.
+
 Trial fonts for the chrome-dots comparison (2026-10-11, `game/tests/font_trial_shots.gd`). Nothing in the game uses them; `scripts/fetch-ui-fonts.sh` doesn't fetch them. The trial loads each file directly with gray antialiasing, hinting none and subpixel positioning off, so they need no `.import` file.
 
 | File | Font | Source | Licence |
