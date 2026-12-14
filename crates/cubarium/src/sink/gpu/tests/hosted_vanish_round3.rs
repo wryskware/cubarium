@@ -701,3 +701,7 @@ mod vine_cells_independent;
 /// FINE-ASIDE: the fine models' static list made on the lister.
 #[path = "fine_aside_tests.rs"]
 mod fine_aside_tests;
+
+/// FINE-ASIDE: the independent test pass of the fine models' static list on the lister.
+#[path = "fine_aside_indep_tests.rs"]
+mod fine_aside_indep_tests;
