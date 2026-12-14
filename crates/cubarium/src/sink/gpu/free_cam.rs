@@ -2210,6 +2210,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         self.plan_cells.apply(&mut core);
         // COUNT-LOAD: asked before the core existed (a new world's first frame): this frame counts.
+        core.set_census_counts(self.free_census);
         if self.free_counting {
             core.set_counting(&self.gpu, true);
         }
@@ -2902,6 +2903,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// STEP4-MEASURE: count the free core's work from its next frame on, or stop
     /// ([`RenderCore::set_counting`]). Asked while there is no core yet (a new world before its
     /// first frame), the core that frame makes counts it (COUNT-LOAD).
+    /// TRI-WHY: whether the free core's counted frames also take the fine lists' census
+    /// ([`RenderCore::set_census_counts`]); off unless asked. Set before
+    /// [`Self::free_set_counting`], which reads it.
+    pub fn free_set_census(&mut self, on: bool) {
+        self.free_census = on;
+        if let Some((c, _)) = self.core.as_mut() {
+            c.set_census_counts(on);
+        }
+    }
+
     pub fn free_set_counting(&mut self, on: bool) {
         self.free_counting = on;
         let gpu = &self.gpu;

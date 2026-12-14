@@ -428,11 +428,11 @@ fn cull_test(t: &census::CullTest) -> serde_json::Value {
     serde_json::json!({"skipped": t.skipped, "skipped_faces": t.skipped_faces, "misses": t.misses, "miss_faces": t.miss_faces})
 }
 
-/// VEG-3070: one counted frame's plant, model and animal work (`Hosted::free_count_next`),
-/// taken after the timed seconds with the camera still turning.
+/// VEG-3070: one counted frame's plant, model and animal work, with the fine lists' census
+/// (`Hosted::free_count_census`), taken after the timed seconds with the camera still turning.
 fn counted(host: &Hosted, dps: f32) -> Result<serde_json::Value> {
     use serde_json::json;
-    host.free_count_next();
+    host.free_count_census();
     let (start, mut last) = (Instant::now(), Instant::now());
     let c = loop {
         if let Some(c) = host.free_take_counts() {
