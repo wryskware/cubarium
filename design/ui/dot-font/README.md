@@ -6,18 +6,21 @@ their calls.
 
 ## What is here
 
-- `hand/glyphs.txt`: the glyph table, the final: Wrysk's pick of each glyph from the three passes, with the
-  capital C still open (it holds the first of six candidates). One block per character, 13 rows of 7, `#`
+- `hand/glyphs.txt`: the glyph table, the final so far: Wrysk's pick of each glyph from the three passes. The
+  capital C is still open (it holds the first pass's, which they picked but want better). One block per character, 13 rows of 7, `#`
   lit and `.` unlit; the layout is in the first lines of `hand/sheet.py`. Every pass was drawn from scratch
   by Astra (gpt-6.3-astra), told not to look at any existing font.
 - `hand/picks.txt`: Wrysk's picks as pasted (A, B or C per glyph, and notes). `apply_picks.py` builds
   `hand/final.txt` from them (no pick takes C); the colon's lower dot was then moved down a row by hand, as
-  its note asked. `hand/c-candidates.txt`: six capital Cs for the other note ("still needs work").
+  its note asked. `hand/c-candidates.txt`: six capital Cs by Astra for the other note ("still needs work"); Wrysk liked
+  none of them more than the first pass's and will draw their own in the page.
 - `hand/pass1.txt`: the first pass as drawn (rounder). `hand/pass1-u.txt`: the same with its U redrawn (it
   read as a V). `hand/pass2.txt`: the second pass ("more sci-fi": squared, flat roofs, broken crossbars).
 - `hand/pass3.txt`: the third pass, kept as it was shown.
 - `pick.html` (written by `make_pick_page.py`): the three passes glyph by glyph, with a pick (A, B or C) and
-  a note for each, a preview of words in the picked mix, and the picks as text to copy. Open it in a browser.
+  a note for each, a D tile that opens an editor to draw the glyph by hand, a preview of words in the picked
+  mix, and the picks (with the drawn glyphs' dots) as text to copy. Open it in a browser. A browser with
+  nothing stored starts from `hand/picks.txt`.
 - `hand/sheet.py`: checks a table (`--check`), prints text as dots (`--print "TEXT"`), draws `hand/sheet.png`.
 - `build_font.py TABLE OUT.ttf --name NAME`: builds the font file. It has Gridlite's lattice, metrics and four
   axes (`wght`, `BACK`, `RECT`, `ELSH`), so it takes Gridlite's place with no other change:
