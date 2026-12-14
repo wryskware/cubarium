@@ -40,7 +40,7 @@ struct FinePush {
     origin: vec4<i32>, // LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for
                        // (xy); COVER-GUARD: z, this picture's layered focal length (f32 bits;
                        // 0 where a draw gives none); HIDDEN-CULL: w 1, the draw's records are
-                       // the card's culled ones (`fineCameraInstance`)
+                       // the card's culled ones (`fineCameraRef`)
 }
 var<immediate> pc: FinePush;
 
@@ -99,19 +99,19 @@ struct FineSunU {
 // plant's reference carries its arena row and this draw's dither interval.
 @group(1) @binding(7) var<storage, read> fineCopies: array<vec4<u32>>;
 // HIDDEN-CULL: the card's camera cull (`life_fine_cull.wgsl`) keeps the entries that can show,
-// in their order, and its records draw them as instances 0, 1, ... of this list: each names the
-// camera instance (the copy) it stands for.
-@group(1) @binding(8) var<storage, read> fineRemap: array<u32>;
+// in their order, and its records draw them as instances 0, 1, ... of this list: COVER-CULL:
+// each the copy reference of the camera instance it stands for (`fineCopies[2 + instance]`).
+@group(1) @binding(8) var<storage, read> fineKeptRefs: array<vec4<u32>>;
 
-// The camera instance a draw's `instanceIndex` stands for: itself, or through the cull's list.
-fn fineCameraInstance(instanceIndex: u32) -> u32 {
-    var i = instanceIndex;
-    if (pc.origin.w != 0) { i = fineRemap[instanceIndex]; }
-    return i;
+// The copy reference a draw's `instanceIndex` stands for: the copies' own, or (the cull's
+// records) the cull's list's. One read either way.
+fn fineCameraRef(instanceIndex: u32) -> vec4<u32> {
+    if (pc.origin.w != 0) { return fineKeptRefs[instanceIndex]; }
+    return fineCopies[2u + instanceIndex];
 }
 
 fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
-    let copyRef = fineCopies[2u + instanceIndex];
+    let copyRef = fineCameraRef(instanceIndex);
     var e: FineEntry;
     if (copyRef.y == 0xffffffffu) {
         e = fineEntries[copyRef.x];
@@ -477,7 +477,7 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
-    return fineCameraV(fineCameraInstance(instanceIndex), vertexIndex);
+    return fineCameraV(instanceIndex, vertexIndex);
 }
 
 // TRI-WHY: the camera vertex as a function, so the counted frame's census draws
@@ -607,12 +607,12 @@ struct FinePlantV {
 
 @vertex
 fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantV {
-    return finePlantV(fineCameraInstance(instanceIndex), vertexIndex);
+    return finePlantV(instanceIndex, vertexIndex);
 }
 
 // TRI-WHY: the grown plant's vertex as a function (`rcFinePlantCensusVert` shares it).
 fn finePlantV(instanceIndex: u32, vertexIndex: u32) -> FinePlantV {
-    let copyRef = fineCopies[2u + instanceIndex];
+    let copyRef = fineCameraRef(instanceIndex);
     let e = fineEntries[copyRef.x];
     let per = select(6u, 4u, pc.k.w == 1);
     let at = u32(pc.k.x) + vertexIndex / per;

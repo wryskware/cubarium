@@ -799,8 +799,16 @@ struct Targets {
 
 /// What the passes draw into and read from: the core's outputs at this size.
 pub(super) struct CoreTargets<'a> {
-    /// Wind bound when the terrain path supports culling settled cover.
+    /// The cover's wind bound, where a settled cover brick's box can be made (the wind and the
+    /// view bounded): the card's cull skips a brick wholly off the picture with it.
     pub cover_wind: Option<f32>,
+    /// COVER-CULL: whether the terrain's tiles may skip a settled cover brick too (with
+    /// `cover_wind`): the mesh path at four samples, and at one under the card's cull of every
+    /// entry. At one sample a figure fragment at a vine pixel can ask for next picture's vine
+    /// tiles (`rcore_life.wgsl` `lifeFigureHidden`, under the `feedback` shade cost), and a brick
+    /// the tiles skip asks for none: it touches no tile with a vine pixel (`fineRectHidden` gives
+    /// a marked tile to the draw), and its fragments lie in the tiles it touches.
+    pub cover_terrain: bool,
     pub figure_coverage: Option<&'a wgpu::TextureView>,
     pub colour: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
@@ -2437,15 +2445,17 @@ impl Life {
         let mut far_frame = None;
         let why = super::plant_why::PlantWhy::get();
         // CULL-SIZE: as a picture that is not counted takes it (a census runs the cull for its count).
-        let cover_uncounted = core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
+        let cover_uncounted = core.cover_terrain && core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
         let cover = cover_uncounted && !self.counts.on();
         let [plant_records, records] = fine_now.and_then(|f| f.cull_prefix(cover)).unwrap_or_default();
         // HIDDEN-CULL: the cull of every entry by itself takes layer A whenever it is drawn (its
-        // cover bricks only where the cover's wind is known: without it they are kept).
+        // cover bricks only where the cover's wind is known: without it they are kept; COVER-CULL:
+        // off the picture with it, behind the terrain where `cover_terrain` says).
         let entry_cull = super::super::life_feed::entry_cull_on();
         let a_uncounted = layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
         let a_entries = a_uncounted && !self.counts.on();
         let cover_wind = core.cover_wind.is_some();
+        let cover_terrain = core.cover_terrain;
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
                 let cull = self.life_cull.get_or_insert_with(|| {
@@ -2554,7 +2564,7 @@ impl Life {
                 && why.keeps_visibility_culls()
                 && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off
                 && let Some(f) = fine.as_ref().filter(|f| f.has_census())
-                && let Some(inputs) = f.entry_inputs(a_uncounted, cover_wind)
+                && let Some(inputs) = f.entry_inputs(a_uncounted, cover_wind, cover_terrain)
                 && let Some(cull) = &mut self.life_cull
                 && let Some(kept) = cull.record_entries(gpu, encoder, ld, &inputs)
             {
@@ -2574,7 +2584,7 @@ impl Life {
             let (visible, plant_records, records) = if entry_cull {
                 // HIDDEN-CULL: the plants' records, layer A's and the dynamic list's, each entry
                 // tested by itself; the draws read the kept ones through the cull's list.
-                let run = fine.as_ref().filter(|_| filter).and_then(|f| f.entry_inputs(a_entries, cover_wind)).and_then(|inputs| {
+                let run = fine.as_ref().filter(|_| filter).and_then(|f| f.entry_inputs(a_entries, cover_wind, cover_terrain)).and_then(|inputs| {
                     let counts = (inputs.plants, inputs.records);
                     let kept = self.life_cull.as_mut()?.record_entries(gpu, encoder, ld, &inputs)?;
                     Some((kept, counts))

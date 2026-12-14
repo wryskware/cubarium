@@ -77,8 +77,12 @@ mod glow_haze_indep;
 mod glow_edge_plant_indep;
 // HIDDEN-CULL: the card's camera cull tests every fine entry by itself.
 mod fine_entry_cull;
+// COVER-CULL: ground cover is skipped by the card's cull at one sample too.
+mod cover_cull;
 // HIDDEN-CULL-TESTS: the independent pass: the same picture and picks with the entry cull on and off.
 mod fine_entry_cull_indep;
+// COVER-CULL-TESTS: the independent pass: cover skipped at one sample, every picture the same.
+mod cover_cull_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 

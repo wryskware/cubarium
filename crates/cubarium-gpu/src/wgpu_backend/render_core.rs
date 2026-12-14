@@ -4318,14 +4318,22 @@ impl RenderCore {
             _ => None,
         };
         if let Some(layers) = figure_layers {
+            // COVER-CULL: a settled cover brick's box needs the wind's bound and a bounded view
+            // (in every view: a brick wholly off the picture rasterises nothing, so it asks for
+            // nothing); the terrain's tiles may skip one on the mesh path, four samples, or one
+            // sample under the card's cull of every entry (`CoreTargets::cover_terrain`).
+            let cover_wind = self.fine_sun.cover_wind().filter(|_| view.view_proj.iter().flatten().all(|v| v.is_finite())
+                && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0));
+            let cover_samples = match mesh_samples {
+                Some(4) => true,
+                Some(1) => super::life_feed::entry_cull_on(),
+                _ => false,
+            };
             let core = life::CoreTargets {
                 motion: object_motion,
-                // Only the four-sample mesh. In particular a one-sample
-                // figure fragment can also request next frame's vine tiles.
-                cover_wind: self.fine_sun.cover_wind().filter(|_| mesh_samples == Some(4)
-                    && self.vine_depth_reference.is_none() && view.rays.reach > 0.0 && view.rays.reach.is_finite()
-                    && view.view_proj.iter().flatten().all(|v| v.is_finite())
-                    && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0)),
+                cover_wind,
+                cover_terrain: cover_wind.is_some() && cover_samples && self.vine_depth_reference.is_none()
+                    && view.rays.reach > 0.0 && view.rays.reach.is_finite(),
                 figure_coverage: temporal.as_ref().and_then(|(r, _)| r.coverage()),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,
