@@ -48,6 +48,10 @@ struct SkyCam {
 // inputs leave this pass room for two images).
 @group(2) @binding(9) var atColour: texture_2d<f32>;
 @group(2) @binding(11) var atSurface: texture_2d<u32>;
+// GLOW-EDGE: the glow the temporal resolve made for the bloom, picture-sized, linear times its
+// glow strength (`temporal.wgsl`'s GLOW_PASS); one texel where no resolve made one, and the
+// glow is then the surface sample's, as before.
+@group(2) @binding(12) var atGlow: texture_2d<f32>;
 @group(2) @binding(13) var outLit: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(14) var outBloom: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(15) var<uniform> sk: SkyCam;
@@ -578,8 +582,11 @@ fn skAtmosAt(gid: vec3<u32>, shadow: f32, cloud: vec4<f32>) {
     var rgb = c.rgb;
     let surface = textureLoad(atSurface, rcScenePixel(p, size, textureDimensions(atSurface), sk.v.zw), 0);
     // GLOW-HAZE: the emitter's light times its glow strength (1 but for a fine plant's own).
-    let haze = rcHazeOf(surface.w);
+    let resolvedGlow = all(textureDimensions(atGlow) == size);
+    // A resolved glow is a blend of capped samples: its cap is the strongest glow strength.
+    let haze = select(rcHazeOf(surface.w), 1.0 + 127.0 / RC_HAZE_STEPS, resolvedGlow);
     var emit = rcLinear(unpack4x8unorm(surface.w).rgb) * haze;
+    if (resolvedGlow) { emit = textureLoad(atGlow, p, 0).rgb; }
     let o = cam.origin.xyz + q.x * cam.originX.xyz + q.y * cam.originY.xyz;
     let d = normalize(cam.dir.xyz + q.x * cam.dirX.xyz + q.y * cam.dirY.xyz);
     // The whole sky for the core's placeholder, by the pixel's sky share.

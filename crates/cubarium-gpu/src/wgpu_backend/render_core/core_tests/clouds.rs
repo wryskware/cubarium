@@ -174,7 +174,7 @@ fn sky_groups_follow_the_bound_views() {
             [0.6, 0., 0.], params.sun, [WORLD.0, WORLD.1, WORLD.2], true, colour, surface, &core.sky.sky_buffer);
         let before = gpu.creation_counts().bind_groups;
         core.sky.record_atmos(gpu, &mut encoder, world, &core.cam_group, &view, &core.sky_look, &clouds, 0.,
-            inputs, (colour, surface), &params, [0.; 2], temporal);
+            inputs, (colour, surface), None, &params, [0.; 2], temporal);
         gpu.creation_counts().bind_groups - before
     };
     let cells = volumes(CloudLook::Blocky);
