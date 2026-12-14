@@ -2319,9 +2319,14 @@ impl Guard {
         if turned > self.turn.max(0.0) + 1e-5 {
             return false;
         }
+        // BOOKS-FIX: each entry judged against its own rounding (the sum of its terms' sizes),
+        // not the largest entry: a parallel camera's axis entries are ~2/height beside the
+        // centre's w = 1, so a scale by the largest let a zoom of a fifth through. The same
+        // projection over a moved or turned frame differs only by rounding; a zoom, a field
+        // of view or an aspect change moves an axis entry by far more than that.
         let (pa, pb) = (a.projection(list), b.projection(pic));
-        let scale = pa.iter().chain(&pb).flatten().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
-        pa.iter().flatten().zip(pb.iter().flatten()).all(|(x, y)| (x - y).abs() <= 1e-3 * scale)
+        let (ra, rb) = (a.rounding(list), b.rounding(pic));
+        (0..4).all(|c| (0..4).all(|r| (pa[c][r] - pb[c][r]).abs() <= 1e-4 * (ra[c][r] + rb[c][r]) + 1e-12))
     }
 }
 
@@ -2357,6 +2362,14 @@ impl CameraFrame {
         let [r, u, f] = self.axes;
         [transform(&view.view_proj, r, 0.0), transform(&view.view_proj, u, 0.0), transform(&view.view_proj, f, 0.0),
             transform(&view.view_proj, self.centre, 1.0)]
+    }
+
+    /// BOOKS-FIX: each [`Self::projection`] entry's size before cancellation (`|M| |v|`): the
+    /// scale its rounding is relative to.
+    fn rounding(&self, view: &CoreView) -> [[f32; 4]; 4] {
+        let m = view.view_proj.map(|c| c.map(f32::abs));
+        let [r, u, f] = self.axes.map(|a| a.map(f32::abs));
+        [transform(&m, r, 0.0), transform(&m, u, 0.0), transform(&m, f, 0.0), transform(&m, self.centre.map(f32::abs), 1.0)]
     }
 }
 
