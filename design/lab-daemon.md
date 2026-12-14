@@ -253,7 +253,8 @@ end to end with no core edit.
   `source:<commit>` archive (EC2).
 - **cargo-test**: a suite (default `cargo nextest run --workspace --exclude cubarium-gpu`)
   in a build slot (local) or snapshot tree (remote), on desktop or eidolon. Remotes use the same `source:<commit>` archive
-  provider as cross-arch builds, unpack into `<root>/trees/<sha16>`, and keep a warm
+  provider as cross-arch builds, unpack into the held shared target's one checkout
+  (`<root>/checkouts/target`, `-2`; LABD-CHECKOUT, scripts/lab/README.md "Remote disk"), and keep a warm
   `<root>/target` across commits/suites. The exit status is the verdict; logs are fetched.
   Same-arch binary builds still run locally and populate the shared artifact cache.
 - **ab**: `scripts/studies/ab.py`'s guards, imported. Each arm is pinned at submit (tree,

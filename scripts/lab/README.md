@@ -462,6 +462,18 @@ a 251 GB target and 65 GB of artifacts.
   tree. A wrapper that still waits (for a shared target, or past eight copies) writes what for to the
   task's `wait.json` (`$LABD_WAIT_FILE`); labd's poll reads it and `lab status` prints
   `WAITING ... for a shared target, held by ...` on the running task's line.
+- **One checkout per shared target (LABD-CHECKOUT, 2026-12-13).** Cargo judges a unit fresh without
+  its tree's path, so a test binary of a crate no commit since has changed is reused as built, and it
+  keeps `env!("CARGO_MANIFEST_DIR")` of the tree it was built in. Those trees were pruned, and a test
+  reading a fixture through that path failed with NotFound (cubarium-voxel's dry_soil map test,
+  1213-175251-birth-hitches-suite-c7dc on eidolon). A job with `--target-dir` (cargo-test, tree commands)
+  now runs in the held target's own checkout, `<root>/checkouts/target` (`checkouts/target-2` for the
+  second target), refreshed to its commit from the source archive while it holds the target (kept as is
+  when already at the commit; `checkouts/<target>.commit` names it). Two jobs of one commit run in the
+  two targets' checkouts; per-commit `trees/` are made only by jobs without a shared target (EC2 builds)
+  and drain through the janitor. The record's version went to 2, so each target rebuilt once from its
+  checkout. Tests: `tests/test_shared_target.py`, `tests/test_shared_target_independent.py`,
+  `tests/test_lab_twin_independent.py`.
 - Every janitor tick (600 s) labd runs `labkit/remote_prune.py` on each up remote host (its
   source goes over ssh; no bootstrap). The newest `[build] remote_keep_trees` (2) trees stay; the
   oldest other tree that no running or pending task names goes, one a tick, under snaprun's tree
@@ -596,7 +608,7 @@ timing uses `templates/timing-job.toml`:
   films (PIL is not on the other hosts). It takes the job's `done_marker`.
 On the desktop the run is the spec as written, in `tree`. Elsewhere labd ships the commit's source
 archive (the cargo-test kind's), `snaprun.py --link-target` unpacks it under the host's labd root with
-`target/` linked to the host's shared target dir, and `portrun.py` links `tree_files` into it and rewrites
+`target/` linked to the host's shared target dir (in that target's checkout, LABD-CHECKOUT), and `portrun.py` links `tree_files` into it and rewrites
 each whole literal local path in the job's scripts (the tree, `outputs`, every staged file) to its copy
 there. A script that runs `cargo` or `nextest` runs under labd's toolchain there (the needs come from the
 scripts' text). A literal `/build` or `/home` path the scripts name that none of these cover keeps the job
@@ -605,7 +617,7 @@ on the desktop, and `lab submit` names it: add it to `files`, or write under `ou
 `$LAB_FILES/NAME` (NAME its last path part), linked there on the desktop and staged there elsewhere, so a
 script names no desktop path at all (templates/capture-job.toml; LAB-PORTABLE). A spec giving `commit`
 runs that commit elsewhere (the tree's working state is not snapshotted). No host keeps a git checkout of its own (vesper's `~/cubarium` is a
-deployed copy): the commit's tree under `~/cubarium-train/lab/trees/` is the up-to-date checkout there,
+deployed copy): the held target's checkout under `~/cubarium-train/lab/checkouts/` is the up-to-date checkout there,
 built from exactly the submitted commit. Code: `labkit/kinds/command.py` (`portable`, `plan_portable`),
 `labkit/daemon.py` (`prepare`, `remote_out`), `labkit/portrun.py`, `labkit/snaprun.py` (`link_target`);
 tests: `tests/test_tree_jobs.py`.

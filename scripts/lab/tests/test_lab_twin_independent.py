@@ -139,9 +139,12 @@ class TwoJobsOfOneCommit(SnaprunCase):
                                      f"(a shared target was free): {st.read_until(b.stderr, chr(0), 1)[-2000:]}")
         self.assertIsNone(a.poll(), "A is still in its command while B runs")
 
-        base = self.sha[:16]
-        self.assertEqual((Path(first["cwd"]).name, Path(second["cwd"]).name), (base, f"{base}-2"))
-        self.assertEqual({Path(first["cwd"]).parent, Path(second["cwd"]).parent}, {self.trees.resolve()})
+        # LABD-CHECKOUT: each runs in the checkout of the target it holds, <root>/checkouts/<target>.
+        self.assertEqual({Path(first["cwd"]).name, Path(second["cwd"]).name}, {"target", "target-2"})
+        self.assertEqual({Path(first["cwd"]).parent, Path(second["cwd"]).parent},
+                         {(self.root / "checkouts").resolve()})
+        self.assertEqual(Path(first["cwd"]).name, Path(first["link"]).name, "A runs in another target's checkout")
+        self.assertEqual(Path(second["cwd"]).name, Path(second["link"]).name, "B runs in another target's checkout")
         targets = {self.target.resolve(), self.target.with_name("target-2").resolve()}
         self.assertIn(Path(first["link"]), targets)
         self.assertIn(Path(second["link"]), targets)
@@ -166,7 +169,7 @@ class WaitNote(SnaprunCase):
         data = json.loads(note.read_text())
         self.assertLessEqual({"what", "holder", "since"}, set(data))
         self.assertIn("target", data["what"])
-        # The holder is A: its tree is <commit16> (B's is <commit16>-2).
+        # The holder is A, a job of this commit.
         self.assertRegex(data["holder"], rf"{self.sha[:16]}(?!-)")
         self.assertGreaterEqual(data["since"], started - 1)
         self.assertLessEqual(data["since"], time.time() + 1)
@@ -176,7 +179,7 @@ class WaitNote(SnaprunCase):
         second = self.report(b, 30)
         self.assertIsNotNone(second, "B did not start once A ended")
         self.assertFalse(second["wait_file_present"], "the wait note outlived the wait")
-        self.assertEqual(Path(second["cwd"]).name, f"{self.sha[:16]}-2")
+        self.assertEqual(Path(second["cwd"]), (self.root / "checkouts" / "target").resolve())
         self.finish(a)
         self.finish(b)
         self.assertEqual(sorted(p.name for p in lab.iterdir()), [], "no note or temporary left behind")
