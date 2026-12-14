@@ -18,8 +18,9 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   `runs/sim-bench/fixtures/world6-day8-103347`) is lighter: sim alone on the 5090 with the sixth cut (95da1ca31,
   the lanternjaws' repeated route search) it reads 17.4 ms on the 2x clock and 13.2 on the 3x clock, so both fit
   alone. In the app on the 5090 it reaches 28.6 ticks/s of 40 at 2x and 43.9 of 60 at 3x (step 30.9 and 19.8 ms:
-  about half as long again as alone, on cores shared with the picture side's helpers). Hitches left there, all
-  in the births step (being cut, branch births-timers): the colony's survey every 200 ticks (10 ms), the nesting
+  about half as long again as alone, on cores shared with the picture side's helpers). Since then the plants
+  step every 80 ticks at 2x (Wrysk 2026-12-13, 147119d38: 17.5 to 14.3 ms alone on Eidolon; not yet re-measured
+  in the app). Hitches left there, all in the births step (being cut, branch births-timers): the colony's survey every 200 ticks (10 ms), the nesting
   step every 200 ticks (7.4 ms), and a 53 ms tick when the rimling's soil eggs try to hatch. On the 3070 machine
   1x does not hold: it runs 8.5-12 ticks/s, and 15 with every render helper off
   (step 53.7 ms in the app, 38.5 less water in the probe at four threads), so the step itself must lose about a

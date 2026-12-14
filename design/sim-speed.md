@@ -84,8 +84,9 @@ in `design/renderer-look.md`. The open work is in `design/tasks/performance.md`.
   tiles, laid out for memory; plants are stored in sized blocks, the block size from a spike (predicted from the
   L2 and L3 caches).
 - **The plant clock follows the play speed.** A slower plant clock is agreed in principle, mild at 1x, and it
-  may ramp up at faster speeds, with the rates set from measurement. At 1x and 2x the plant clock is 40 ticks; at 3x
-  it is 120 ticks, so a plant is refreshed every 2 real seconds at 3x, as at 1x. The cost Wrysk names, that the
+  may ramp up at faster speeds, with the rates set from measurement. At 1x the plant clock is 40 ticks, at 2x 80 and at 3x
+  120, so a plant is refreshed every 2 real seconds at every speed. Wrysk set 2x to 80 on 2026-12-13 (it was
+  40): in the app on the 5090 the plants were 20 of the step's 31 ms at 2x, which reached 28.6 ticks/s of 40. The cost Wrysk names, that the
   world's outcome then depends on the speed the player chose, is accepted as probably a fair tradeoff.
 - **Plant neighbour lookups**: a per-column index (about 1 to 2 MB) with stable plant ids, so that adding or
   removing a plant needs no rebuild, is worth trying, on the slow phases first, in place of per-plant neighbour

@@ -704,6 +704,16 @@ Godot app check for the 5080, the idle-exclusive SM sampling (visibility only), 
 outside CPU load (`external_load`) and live memory that placement already subtracts. `LABD_GPU_IN_USE=off`
 (or `[lab] gpu_in_use = "off"`) stops the probe; the test suite sets it.
 
+**The 5080 while Wrysk is away (2026-12-13).** Wrysk: "if my pc is idle then the 5080 is always free".
+hypridle touches `$XDG_RUNTIME_DIR/desktop-idle` (`[lab] desktop_idle_file`) after about five to ten minutes
+without input and removes it on input (`~/.config/hypr/hypridle.conf`). While that file exists and a
+`hypridle` process runs, the 5080 needs no allow marker, the Godot app does not close it, and it is shared like
+the 5090 (`Host.display_shared`: up to `gpu_share_max` shared tasks, each within the VRAM budget plus the 3 GiB
+reserve). Wrysk's own compute there (`in_use`), the watchdog and the never-a-timing rule still apply. Coming
+back stops nothing: running tasks finish and new work follows the rules below again. Events: `desktop-idle`,
+`desktop-active`. Code: `labkit/gpuguard.py` (`DESKTOP_IDLE`, `GpuGuard.desktop_idle`); tests:
+`tests/test_desktop_idle.py`.
+
 **GPU fallback (2026-12-04, widened 2026-12-06; for a task naming the 5090).** Wrysk: "labd needs to stop banning the 5080 because
 some bs from comfyui" and, on moving GPU tests there by itself, "yes, as long as the app is closed";
 LAB-UNBLOCK (2026-12-06): "we really need to stop blocking everything because the 5090 is in use". A
