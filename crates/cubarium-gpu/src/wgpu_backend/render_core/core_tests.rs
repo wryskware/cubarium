@@ -2266,6 +2266,8 @@ mod fine_pal_limit;
 mod fine_prep;
 // FINE-BOOKS: a frame recorded and installed whole is the frame written as it goes.
 mod fine_books;
+// FINE-BOOKS-TESTS: the independent pass: recorded and split frames through remakes and LIVE.
+mod fine_books_indep;
 // FINE-MOVE: the cover walk, its kept rows and its helpers.
 mod fine_move;
 // FINE-TESTS: an independent pass over the fine pass's kept frames.

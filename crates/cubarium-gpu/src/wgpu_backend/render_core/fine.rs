@@ -37,6 +37,8 @@
 mod cover;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod books_indep_tests;
 mod radix;
 mod resident;
 
