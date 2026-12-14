@@ -248,7 +248,9 @@ fn the_idioms_are_the_ones_the_heuristic_names() {
 
 #[test]
 fn no_new_z_wall_idioms_outside_the_wrap_helpers() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    // The tree this test runs in (a job host keeps the binary across source snapshots).
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let root = Path::new(&manifest).join("../..").canonicalize().unwrap();
     let found = scan(&root);
     let allowed: BTreeMap<String, usize> = ALLOWED.iter().map(|&(p, n)| (p.to_string(), n)).collect();
     if found != allowed {
