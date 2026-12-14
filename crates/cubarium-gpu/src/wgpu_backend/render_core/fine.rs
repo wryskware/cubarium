@@ -548,7 +548,8 @@ fn glow_bits(glow: f32) -> u32 {
 #[repr(C)]
 struct FinePush {
     k: [i32; 4],
-    /// LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for (x, y).
+    /// LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for (x, y); COVER-GUARD:
+    /// z, the picture's layered focal length ([`FineFrame::focal`], its `f32` bits).
     origin: [i32; 4],
 }
 
@@ -1355,6 +1356,14 @@ pub(super) struct FineFrame {
     live: Option<super::fine_live::LiveFrame>,
     /// MODELS-SHADOW: the sun map's window and draws this frame (`None`: nothing casts).
     sun: Option<Arc<SunFrame>>,
+    /// COVER-GUARD: **the layered cover's focal length for this picture's camera** (pixels a
+    /// voxel spans times clip w, [`meadow_projection_of`]), handed to the draws with which the
+    /// shader blends a cover brick's levels by the pixels a voxel spans at each blade's root.
+    /// The entries carry their list camera's, which a guarded list's picture does not share:
+    /// that value is a finite difference, the same for every camera of one projection only to
+    /// a few millionths, and those move blades by a sample. Equal, bit for bit, to what the
+    /// entries of the picture's own exact list carry.
+    focal: f32,
 }
 
 /// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
@@ -1450,6 +1459,7 @@ impl FineFrame {
             casting_plants: self.casting_plants.clone(),
             live: None,
             sun: self.sun.clone(),
+            focal: self.focal,
         }
     }
 
@@ -1604,6 +1614,11 @@ impl FineFrame {
         let more = self.more_figs.as_deref().map(|(at, rows)| (u64::from(*at) * 48, bytemuck::cast_slice(rows.as_slice())));
         std::iter::once((0, bytemuck::cast_slice(self.figs.as_slice()))).chain(more).filter(|(_, b)| !b.is_empty())
     }
+    /// A camera draw's [`FinePush::origin`]: the layer's origin, and this picture's layered focal.
+    fn push_origin(&self, origin: (u32, u32)) -> [i32; 4] {
+        [origin.0 as i32, origin.1 as i32, self.focal.to_bits() as i32, 0]
+    }
+
     /// The draws of layer B (`b`) or A into an open layer pass, the fine figures numbered
     /// after the frame's `before` figure records; the layer's texel (0, 0) is screen pixel
     /// `origin` (LAYER-B-RECT).
@@ -1642,7 +1657,7 @@ impl FineFrame {
             for step in &steps[usize::from(b)] {
                 let d = match *step {
                     Step::Multi { first, count } | Step::Dyn { first, count } => {
-                        let push = FinePush { k: [0, before as i32, -1, 1], origin: [origin.0 as i32, origin.1 as i32, 0, 0] };
+                        let push = FinePush { k: [0, before as i32, -1, 1], origin: self.push_origin(origin) };
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
                         let records = match step {
                             Step::Dyn { .. } => self.dyn_args.as_ref().expect("a merged frame's records"),
@@ -1655,7 +1670,7 @@ impl FineFrame {
                 };
                 let push = FinePush {
                     k: [d.first_face as i32, before as i32, d.skin, 1],
-                    origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+                    origin: self.push_origin(origin),
                 };
                 pass.set_immediates(0, bytemuck::bytes_of(&push));
                 draw_direct(pass, d, true, |n| [Some(0..n), None]);
@@ -1665,7 +1680,7 @@ impl FineFrame {
         for d in self.draws.iter().filter(|d| d.b == b && !d.plant) {
             let push = FinePush {
                 k: [d.first_face as i32, before as i32, d.skin, i32::from(self.quads.is_some())],
-                origin: [origin.0 as i32, origin.1 as i32, 0, 0],
+                origin: self.push_origin(origin),
             };
             pass.set_immediates(0, bytemuck::bytes_of(&push));
             // FIGURE-WHY: the part a probe names of each run of the directions it shows.
@@ -4827,7 +4842,10 @@ impl FinePass {
         if let Some(mask) = tiles.as_deref_mut() {
             lists.needs.iter().for_each(|&n| mask.add(n));
         }
-        self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms)
+        // COVER-GUARD: the layered cover blends its levels for this picture's camera, whatever
+        // camera the drawn list was made for (the same value its own exact list's entries hold).
+        let focal = meadow_projection_of(view, lod_size).0;
+        self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms, focal)
     }
 
     /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order
@@ -4842,7 +4860,7 @@ impl FinePass {
     /// picture made from the same ([`PrepKey`]).
     #[allow(clippy::too_many_arguments)]
     fn finish(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, mut lists: FineLists, tips: wgpu::Buffer, life_tips: bool, key: PrepKey, keeps: bool,
-        prepare_at: Instant, live_build_ms: f64) -> Result<FineFrame> {
+        prepare_at: Instant, live_build_ms: f64, focal: f32) -> Result<FineFrame> {
         let finish_at = Instant::now();
         let mut cpu = lists.cpu;
         cpu.live_build_ms = live_build_ms;
@@ -4933,7 +4951,7 @@ impl FinePass {
             handing: lists.handing, group, draws: Arc::new(lists.draws), quads, indirect, figs: Arc::new(lists.figs),
             more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
-            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun,
+            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal,
         };
         cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
