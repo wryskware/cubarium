@@ -335,8 +335,9 @@ impl Rig {
 
     fn load_style(&mut self, scene: &Scene, style: VoxelStyle) {
         self.key += 1;
+        let key = self.key;
         let p = self.r.params();
-        let ok = self.r.stage([self.key; SLOW_PLANES], |st| {
+        let ok = self.r.stage([key; SLOW_PLANES], |st| {
             st.owed.mark_full();
             write_upload(&scene.cells, p.width, p.height, p.depth, st.owed, st.voxels, st.carried);
             st.roof.fill(0);
@@ -345,6 +346,9 @@ impl Rig {
             st.canopy.fill(0);
             st.glow.fill(0);
             st.styles[1] = style;
+            // The style table goes up only when its key moves: without this a second style
+            // loaded in one process never reached the card.
+            *st.styles_key = key;
         });
         assert!(ok, "no staging slot free");
         self.r.force_look_for_test(crate::weather::noon(&p));
@@ -2268,6 +2272,8 @@ mod fine_pal_limit;
 mod fine_prep;
 // FINE-BOOKS: a frame recorded and installed whole is the frame written as it goes.
 mod fine_books;
+// FINE-BOOKS-TESTS: the independent pass: recorded and split frames through remakes and LIVE.
+mod fine_books_indep;
 // FINE-MOVE: the cover walk, its kept rows and its helpers.
 mod fine_move;
 // FINE-TESTS: an independent pass over the fine pass's kept frames.
