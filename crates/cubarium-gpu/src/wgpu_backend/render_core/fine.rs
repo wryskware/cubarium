@@ -978,8 +978,13 @@ enum Step {
     Multi { first: u32, count: u32 },
     Direct(u32),
     /// FINE-BOOKS C3: a multi-draw over the dynamic list's own records ([`Dev::DynArgs`]), in a
-    /// frame merged from a static and a dynamic list ([`FineLists::merge`]); never culled.
+    /// frame merged from a static and a dynamic list ([`FineLists::merge`]).
     Dyn { first: u32, count: u32 },
+    /// HIDDEN-CULL: a skinned draw of layer A as a multi-draw over its own `count` records from
+    /// `first` (of the dynamic list's records when `dynamic`), with its level's first face and
+    /// first skin record in the immediates, as its direct draw has them: so the camera's cull can
+    /// test its entries as it tests every other's ([`CameraPlan::skin_records`]).
+    Skin { first: u32, count: u32, face: u32, skin: i32, dynamic: bool },
 }
 
 /// One indexed draw's indirect record (`wgpu::util::DrawIndexedIndirectArgs`).
@@ -992,6 +997,25 @@ type Args = [u32; 5];
 fn plan_steps(draws: &[Draw], keep: impl Fn(&Draw) -> bool, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
     for (i, d) in draws.iter().enumerate().filter(|(_, d)| keep(d)) {
         plan_draw(d, i as u32, args, steps);
+    }
+}
+
+/// HIDDEN-CULL: a skinned draw's records, as its direct draw makes its calls (each run in chunks
+/// of [`QUAD_CHUNK`] faces, base vertex from the level's first face, which the immediates carry),
+/// and its step.
+fn plan_skin(d: &Draw, args: &mut Vec<Args>, steps: &mut Vec<Step>) {
+    let start = args.len() as u32;
+    for run in d.runs() {
+        let mut at = run.start;
+        while at < run.end {
+            let n = (run.end - at).min(QUAD_CHUNK);
+            args.push([n * 6, d.count, 0, 4 * at, d.first]);
+            at += n;
+        }
+    }
+    let count = args.len() as u32 - start;
+    if count > 0 {
+        steps.push(Step::Skin { first: start, count, face: d.first_face, skin: d.skin, dynamic: false });
     }
 }
 
@@ -1097,6 +1121,9 @@ struct CameraPlan {
     steps: Option<[Vec<Step>; 3]>,
     b_args: Vec<Args>,
     keep_all: bool,
+    /// HIDDEN-CULL: layer A's skinned draws as records too ([`Step::Skin`]), so the card's cull
+    /// reaches the animals ([`crate::wgpu_backend::life_feed::entry_cull_on`]).
+    skin: bool,
     draws: u32,
     faces: u64,
     whole: u64,
@@ -1106,8 +1133,14 @@ impl CameraPlan {
     fn new(indirect: bool, keep_all: bool) -> Self {
         Self {
             layers: [false; 3], direct: Vec::new(), steps: indirect.then(Default::default),
-            b_args: Vec::new(), keep_all, draws: 0, faces: 0, whole: 0,
+            b_args: Vec::new(), keep_all, skin: false, draws: 0, faces: 0, whole: 0,
         }
+    }
+
+    /// HIDDEN-CULL: layer A's skinned draws as records (`on`) or direct draws.
+    fn skin_records(mut self, on: bool) -> Self {
+        self.skin = on;
+        self
     }
 
     fn push(&mut self, d: Draw, args: &mut Vec<Args>) {
@@ -1115,7 +1148,12 @@ impl CameraPlan {
         self.layers[layer] = true;
         if let Some(steps) = &mut self.steps {
             let dest = if layer == 1 { &mut self.b_args } else { args };
-            if plan_draw(&d, self.direct.len() as u32, dest, &mut steps[layer]) && !self.keep_all {
+            if self.skin && layer == 0 && d.skin >= 0 {
+                plan_skin(&d, dest, &mut steps[layer]);
+                if !self.keep_all {
+                    return;
+                }
+            } else if plan_draw(&d, self.direct.len() as u32, dest, &mut steps[layer]) && !self.keep_all {
                 return;
             }
         }
@@ -1156,7 +1194,7 @@ impl CameraPlan {
             self.record(others, dirs, args, |_| {});
             return (self.finish(args), [0; 4]);
         };
-        let mut tail = Self::new(true, false);
+        let mut tail = Self::new(true, false).skin_records(self.skin);
         scratch.clear();
         let launch = Instant::now();
         let mut ab = [launch; 2];
@@ -1175,7 +1213,7 @@ impl CameraPlan {
         let [mut a, mut b, _] = tail.steps.expect("indirect layers");
         for step in a.iter_mut().chain(&mut b) {
             match step {
-                Step::Multi { first, .. } => *first += args.len() as u32,
+                Step::Multi { first, .. } | Step::Skin { first, .. } => *first += args.len() as u32,
                 Step::Direct(i) => *i += self.direct.len() as u32,
                 Step::Dyn { .. } => unreachable!("a plan's steps are its own list's"),
             }
@@ -1196,7 +1234,7 @@ impl CameraPlan {
     fn finish(mut self, args: &mut Vec<Args>) -> Self {
         if !self.b_args.is_empty() {
             for step in &mut self.steps.as_mut().expect("indirect layer B")[1] {
-                if let Step::Multi { first, .. } = step {
+                if let Step::Multi { first, .. } | Step::Skin { first, .. } = step {
                     *first += args.len() as u32;
                 }
             }
@@ -1424,6 +1462,11 @@ pub(super) struct FineFrame {
     focal: f32,
     /// TRI-WHY: a counted picture's census on the device (`None` for every other picture).
     census: Option<Arc<census::CensusGpu>>,
+    /// HIDDEN-CULL: the list the camera's culled records read their instances through (the data
+    /// group's binding 8, written by the card's cull), and the camera instances the camera's
+    /// records name (every record's run ends within them).
+    remap: wgpu::Buffer,
+    cull_rows: u32,
 }
 
 /// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
@@ -1521,6 +1564,8 @@ impl FineFrame {
             sun: self.sun.clone(),
             focal: self.focal,
             census: None,
+            remap: self.remap.clone(),
+            cull_rows: self.cull_rows,
         }
     }
 
@@ -1584,6 +1629,7 @@ impl FineFrame {
                             pass.set_immediates(0, bytemuck::bytes_of(&push));
                             pass.multi_draw_indexed_indirect(self.dyn_args.as_ref().expect("a merged frame's records"), u64::from(first) * 20, count);
                         }
+                        Step::Skin { .. } => unreachable!("the sun's skinned draws are direct"),
                         Step::Direct(i) => direct(pass, &sun.draws[i as usize]),
                     }
                 }
@@ -1600,14 +1646,55 @@ impl FineFrame {
         let end = |layer: usize, start: u32| {
             steps[layer].iter().try_fold(start, |at, step| match *step {
                 // FINE-BOOKS C3: the dynamic list's records are in a buffer of their own.
-                Step::Direct(_) | Step::Dyn { .. } => Some(at),
-                Step::Multi { first, count } if first == at => at.checked_add(count).filter(|&n| n <= 65535),
+                Step::Direct(_) | Step::Dyn { .. } | Step::Skin { dynamic: true, .. } => Some(at),
+                Step::Multi { first, count } | Step::Skin { first, count, dynamic: false, .. } if first == at => {
+                    at.checked_add(count).filter(|&n| n <= 65535)
+                }
                 _ => None,
             })
         };
         let plants = end(2, 0)?;
         let records = if cover && self.has_cover { end(0, plants).unwrap_or(plants) } else { plants };
         (records != 0).then_some([plants, records])
+    }
+
+    /// **HIDDEN-CULL: what the card's cull of every entry runs over** ([`LifeCull::record_entries`]):
+    /// the grown plants' records and, with `a`, layer A's after them, each a contiguous prefix of
+    /// the frame's records (as [`Self::cull_prefix`] finds them, any number of instances a record),
+    /// and a merged frame's dynamic layer-A records (from that list's first); `cover`: the cover's
+    /// wind is known. `None`: nothing to cull.
+    ///
+    /// [`LifeCull::record_entries`]: crate::wgpu_backend::life_feed::LifeCull::record_entries
+    pub(super) fn entry_inputs(&self, a: bool, cover: bool) -> Option<crate::wgpu_backend::life_feed::EntryInputs<'_>> {
+        let (args, steps) = self.indirect.as_ref()?;
+        // Contiguous runs of `dynamic`'s records from `start`; the other list's steps pass over.
+        let end = |layer: usize, start: u32, dynamic: bool| {
+            steps[layer].iter().try_fold(start, |at, step| {
+                let (first, count) = match *step {
+                    Step::Direct(_) => return Some(at),
+                    Step::Multi { first, count } => if dynamic { return Some(at) } else { (first, count) },
+                    Step::Dyn { first, count } => if dynamic { (first, count) } else { return Some(at) },
+                    Step::Skin { first, count, dynamic: d, .. } => if d == dynamic { (first, count) } else { return Some(at) },
+                };
+                (first == at).then(|| at.checked_add(count)).flatten()
+            })
+        };
+        let plants = end(2, 0, false)?;
+        let records = if a { end(0, plants, false).unwrap_or(plants) } else { plants };
+        let dyn_records = match &self.dyn_args {
+            Some(d) if a => end(0, 0, true).filter(|&n| n > 0).map(|n| (d, n)),
+            _ => None,
+        };
+        (records > 0 || dyn_records.is_some()).then_some(crate::wgpu_backend::life_feed::EntryInputs {
+            args, records, plants, dyn_args: dyn_records, rows: self.cull_rows, arena: &self.arena, copies: &self.copies,
+            remap: &self.remap, cover,
+        })
+    }
+
+    /// HIDDEN-CULL: the list the camera's culled records read their instances through.
+    #[cfg(test)]
+    pub(super) fn remap(&self) -> &wgpu::Buffer {
+        &self.remap
     }
 
     pub(super) fn cull_sources(&self) -> Option<[&wgpu::Buffer; 3]> {
@@ -1620,9 +1707,10 @@ impl FineFrame {
     }
 
     /// **FINE-PLANTS-3: the grown plants into an open plant visibility pass** (its layer and
-    /// depth, over the core's camera group `cam`).
+    /// depth, over the core's camera group `cam`), from the cull's records (`visible`; HIDDEN-CULL:
+    /// `remap`, records of the kept entries, read through the cull's list).
     pub(super) fn draw_plants(&self, pass: &mut wgpu::RenderPass<'_>, world: &wgpu::BindGroup, cam: &wgpu::BindGroup,
-        visible: Option<&wgpu::Buffer>) {
+        visible: Option<&wgpu::Buffer>, remap: bool) {
         pass.set_pipeline(&self.plant_pipeline);
         pass.set_bind_group(0, world, &[0]);
         pass.set_bind_group(1, &self.group, &[]);
@@ -1637,14 +1725,16 @@ impl FineFrame {
         };
         match &self.indirect {
             Some((args, steps)) => {
+                let through = i32::from(remap && visible.is_some());
                 let args = visible.unwrap_or(args);
                 for step in &steps[2] {
                     match *step {
                         Step::Multi { first, count } => {
-                            let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
+                            let push = FinePush { k: [0, 0, -1, 1], origin: [0, 0, 0, through] };
                             pass.set_immediates(0, bytemuck::bytes_of(&push));
                             pass.multi_draw_indexed_indirect(args, u64::from(first) * 20, count);
                         }
+                        Step::Skin { .. } => unreachable!("a grown plant is never skinned"),
                         Step::Dyn { first, count } => {
                             let push = FinePush { k: [0, 0, -1, 1], origin: [0; 4] };
                             pass.set_immediates(0, bytemuck::bytes_of(&push));
@@ -1693,6 +1783,8 @@ impl FineFrame {
         before: u32,
         origin: (u32, u32),
         visible_a: Option<&wgpu::Buffer>,
+        visible_dyn: Option<&wgpu::Buffer>,
+        remap: bool,
     ) {
         if let Some(live) = &self.live {
             live.draw(pass, b, world, cam, images, before, origin);
@@ -1714,16 +1806,30 @@ impl FineFrame {
         if let Some((args, steps)) = &self.indirect
             && why.fine_faces(2) == [Some(0..2), None]
         {
-            let args = if b { args } else { visible_a.unwrap_or(args) };
+            // Layer A's records as the cull kept them (each list's, where it ran), HIDDEN-CULL:
+            // those of the entry cull read through its list.
+            let (main, dynamic) = if b { (None, None) } else { (visible_a, visible_dyn) };
+            let dyn_args = self.dyn_args.as_ref();
+            let records = |dynamic_list: bool| {
+                let (culled, own) = if dynamic_list { (dynamic, dyn_args) } else { (main, Some(args)) };
+                let own = own.expect("a merged frame's records");
+                (culled.unwrap_or(own), i32::from(remap && culled.is_some()))
+            };
             for step in &steps[usize::from(b)] {
                 let d = match *step {
                     Step::Multi { first, count } | Step::Dyn { first, count } => {
-                        let push = FinePush { k: [0, before as i32, -1, 1], origin: self.push_origin(origin) };
+                        let (records, through) = records(matches!(step, Step::Dyn { .. }));
+                        let mut push = FinePush { k: [0, before as i32, -1, 1], origin: self.push_origin(origin) };
+                        push.origin[3] = through;
                         pass.set_immediates(0, bytemuck::bytes_of(&push));
-                        let records = match step {
-                            Step::Dyn { .. } => self.dyn_args.as_ref().expect("a merged frame's records"),
-                            _ => args,
-                        };
+                        pass.multi_draw_indexed_indirect(records, u64::from(first) * 20, count);
+                        continue;
+                    }
+                    Step::Skin { first, count, face, skin, dynamic } => {
+                        let (records, through) = records(dynamic);
+                        let mut push = FinePush { k: [face as i32, before as i32, skin, 1], origin: self.push_origin(origin) };
+                        push.origin[3] = through;
+                        pass.set_immediates(0, bytemuck::bytes_of(&push));
                         pass.multi_draw_indexed_indirect(records, u64::from(first) * 20, count);
                         continue;
                     }
@@ -1875,7 +1981,10 @@ pub(super) struct FinePass {
     /// [`Self::set_models`] and as the arena grows or shrinks; the tips are the caller's
     /// (RF-LIFE's slots, the plant pass's, or `still_tips`); `bones`, `still_tips` and
     /// `sun_uniform` are made once, keyed all the same.
-    data_group: Option<([wgpu::Buffer; 8], wgpu::BindGroup)>,
+    data_group: Option<([wgpu::Buffer; 9], wgpu::BindGroup)>,
+    /// HIDDEN-CULL: the list the camera's culled records read their instances through (a word
+    /// a camera instance; [`FineFrame::entry_inputs`]).
+    remap: wgpu::Buffer,
     quads: wgpu::Buffer,
     /// PIC-FINE: whether the device takes a first instance from indirect records (else every
     /// draw is direct).
@@ -2659,6 +2768,9 @@ pub(super) struct FineLists {
     fit: Fit,
     /// TRI-WHY: its drawn entries, when it was made for a census ([`Job::census`]).
     census: Option<Box<census::CensusList>>,
+    /// HIDDEN-CULL: the camera instances its camera records name (each record's run ends within
+    /// them; a merged list's, both lists').
+    cull_rows: u32,
 }
 
 /// FINE-BOOKS C3: the dynamic list's records' first room ([`Dev::DynArgs`]).
@@ -2676,6 +2788,7 @@ impl FineLists {
         fn shifted(steps: Vec<Step>, direct: u32) -> impl Iterator<Item = Step> {
             steps.into_iter().map(move |step| match step {
                 Step::Multi { first, count } => Step::Dyn { first, count },
+                Step::Skin { first, count, face, skin, .. } => Step::Skin { first, count, face, skin, dynamic: true },
                 Step::Direct(i) => Step::Direct(i + direct),
                 Step::Dyn { .. } => unreachable!("a dynamic list's own steps"),
             })
@@ -2734,6 +2847,7 @@ impl FineLists {
             (a, None) => a,
         };
         s.needs.extend(d.needs);
+        s.cull_rows = s.cull_rows.max(d.cull_rows);
         s.live = d.live;
         s.lap_shifts = d.lap_shifts;
         s.new_swap |= d.new_swap;
@@ -3572,6 +3686,24 @@ fn entry_of(lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32
     }
 }
 
+/// **HIDDEN-CULL: a camera entry's sphere for the card's cull** (`life_fine_cull.wgsl`'s
+/// `fineSphereBox`): the one the walk tests the instance in view by (`centre` on the entry's lap,
+/// `r` round both models while one switches, [`CULL_MARGIN`] past them), its radius widened by
+/// the axes' scale where they scale up, in the last word of the change chain (zero on every
+/// entry that is not a grown plant's; a grown plant's keeps its own and takes no sphere). An
+/// entry that sways or bends in the wind (a plant's tip, a meadow's lean) takes none: the card
+/// keeps it, as the census's own count does for the meadow.
+fn entry_sphere(e: &mut EntryGpu, centre: [f32; 3], r: f32, axes: [[f32; 3]; 3]) {
+    if e.grown[0][0] & 1 != 0 || e.sway[2] > 0.5 || e.sway[2] < -0.5 {
+        return;
+    }
+    let scale = axes.iter().map(|a| a.iter().map(|v| v * v).sum::<f32>().sqrt()).fold(1.0f32, f32::max);
+    let radius = r * scale;
+    if radius.is_finite() && radius > 0.0 && centre.iter().all(|c| c.is_finite()) {
+        e.grown[GROWN_WORDS - 1] = [centre[0].to_bits(), centre[1].to_bits(), centre[2].to_bits(), radius.to_bits()];
+    }
+}
+
 /// **FINE-PREP: a frame's candidate entries** (an instance's lap and level, or a cast), each
 /// with its draw key and its squared distance from the eye, kept between frames for their room.
 #[derive(Default)]
@@ -4268,7 +4400,8 @@ fn indirect_args(gpu: &Gpu, n: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some("core fine draws"),
         size: n * std::mem::size_of::<Args>() as u64,
-        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+        // HIDDEN-CULL: COPY_SRC so a test reads the records as listed beside the cull's.
+        usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -4289,7 +4422,8 @@ pub(super) struct FinePipelines {
 }
 
 /// All fine receivers (march, hardware and hybrid sun) use this same group.
-/// Seven storage buffers at the vertex stage, plus the world's one and the camera's two.
+/// Eight storage buffers at the vertex stage (HIDDEN-CULL: the cull's list at 8), plus the
+/// world's one and the camera's two.
 pub(super) fn fine_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
     data_entries.push(wgpu::BindGroupLayoutEntry {
@@ -4301,6 +4435,9 @@ pub(super) fn fine_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     let mut copies = life::storage_entry(7);
     copies.visibility = wgpu::ShaderStages::VERTEX;
     data_entries.push(copies);
+    let mut remap = life::storage_entry(8);
+    remap.visibility = wgpu::ShaderStages::VERTEX;
+    data_entries.push(remap);
     life::layout(gpu, "core fine data", &data_entries)
 }
 
@@ -4411,6 +4548,7 @@ impl FinePass {
             still_tips,
             skin: skin_buf,
             data_group: None,
+            remap: storage(gpu, "core fine camera remap", 4 * max_entries() as u64),
             quads,
             indirect,
             shadow_plants: false,
@@ -4558,6 +4696,13 @@ impl FinePass {
     #[cfg(test)]
     pub(super) fn dynamic_copies(&self) -> Option<(Vec<u8>, usize)> {
         self.split.as_ref().map(|d| (d.cover_data.uploads()[0].1.to_vec(), d.part.rows().0))
+    }
+
+    /// HIDDEN-CULL (tests): the camera's indirect records as the books wrote them (the cull's
+    /// source).
+    #[cfg(test)]
+    pub(super) fn camera_args(&self) -> &wgpu::Buffer {
+        &self.dev.args
     }
 
     /// FINE-BOOKS (tests): the buffers the books write that can be read back (arena, copies,
@@ -5094,7 +5239,7 @@ impl FinePass {
         let mut cpu = lists.cpu;
         cpu.live_build_ms = live_build_ms;
         // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
-        let bound = [&self.dev.arena, &self.dev.arena, &self.dev.arena, &self.dev.bones, &tips, &self.skin, &self.dev.sun_uniform, &self.dev.cover];
+        let bound = [&self.dev.arena, &self.dev.arena, &self.dev.arena, &self.dev.bones, &tips, &self.skin, &self.dev.sun_uniform, &self.dev.cover, &self.remap];
         let group = match &self.data_group {
             Some((k, group)) if k.each_ref() == bound => group.clone(),
             _ => {
@@ -5181,6 +5326,7 @@ impl FinePass {
             more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
             a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal, census: None,
+            remap: self.remap.clone(), cull_rows: lists.cull_rows,
         };
         cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
@@ -5973,7 +6119,9 @@ impl FineBooks {
                     let dist = eye_dist2(eye, at);
                     let (pal, words, face) = metadata(lm, &self.models[m], level);
                     let debug = if sw.debug_levels { i32::from(level) + 1 } else { 0 };
-                    let entry = entry_of(lm, level, at, axes, sway, bone_base, local, pal, debug, [0.0; 4], words, face);
+                    let mut entry = entry_of(lm, level, at, axes, sway, bone_base, local, pal, debug, [0.0; 4], words, face);
+                    // HIDDEN-CULL: the sphere it was tested in view by, on this lap, for the card.
+                    entry_sphere(&mut entry, [centre[0] + dx, centre[1], centre[2] + dz], r, axes);
                     keyed.push_key(Cands::pack((m, level, layer_b)), entry, dist);
                 }
             }
@@ -6106,6 +6254,7 @@ impl FineBooks {
         };
         // TRI-WHY: a census keeps every draw as a direct one too (its own camera draws them).
         let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe || job.census)
+            .skin_records(crate::wgpu_backend::life_feed::entry_cull_on())
             .camera(&order, plants, &self.models, dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees, skip);
         entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
@@ -6250,8 +6399,11 @@ impl FineBooks {
         // entries (queue writes, on the device before this frame's submission reads them).
         let mut sun = sun;
         let mut records = 0;
+        let mut cull_rows = 0;
         let args = &mut self.arg_buf;
         let steps = steps.map(|steps| {
+            // HIDDEN-CULL: the camera's records come first (the sun's name entry rows, not copies).
+            cull_rows = args.iter().map(|a| a[4].saturating_add(a[1])).max().unwrap_or(0);
             if let Some(s) = &mut sun {
                 let mut list = Vec::new();
                 plan_steps(&s.draws, |_| true, args, &mut list);
@@ -6274,7 +6426,7 @@ impl FineBooks {
         });
         let chunks = |d: &Draw| d.chunks();
         let calls = |list: &[Step], draws: &[Draw]| list.iter().map(|s| match *s {
-            Step::Multi { .. } | Step::Dyn { .. } => 1,
+            Step::Multi { .. } | Step::Dyn { .. } | Step::Skin { .. } => 1,
             Step::Direct(i) => chunks(&draws[i as usize]),
         }).sum::<u32>();
         stats.calls = match &steps {
@@ -6292,6 +6444,7 @@ impl FineBooks {
         FineLists {
             draws, steps, layers, has_cover: cover_count != 0, figs, more_figs: None, merged: false, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
             hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks), fit, census,
+            cull_rows,
         }
     }
 }
@@ -7556,7 +7709,7 @@ mod tests {
                         Step::Multi { first, count } => {
                             out.extend(args[first as usize..(first + count) as usize].iter().map(|r| r[4]));
                         }
-                        Step::Dyn { .. } => unreachable!("a plan's own steps"),
+                        Step::Dyn { .. } | Step::Skin { .. } => unreachable!("a plan's own steps, without skinned records"),
                     }
                 }
                 out

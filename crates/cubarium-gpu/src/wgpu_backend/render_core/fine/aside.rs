@@ -431,6 +431,7 @@ impl FineLists {
             picks: self.picks.clone(),
             fit: self.fit,
             census: self.census.clone(),
+            cull_rows: self.cull_rows,
         }
     }
 
@@ -441,7 +442,7 @@ impl FineLists {
             more_figs: None, merged: false, hidden: Vec::new(), b_spheres: Vec::new(), a_spheres: Vec::new(), a_sphere_ends: Vec::new(),
             handing: Vec::new(), casting_plants: Vec::new(), hidden_plants: Vec::new(), sun: None, needs: Vec::new(), live: None,
             lap_shifts: Vec::new(), new_swap: false, stats: FineStats::default(), cpu: FineCpu::default(), picks: Vec::new(), fit,
-            census: None,
+            census: None, cull_rows: 0,
         }
     }
 }

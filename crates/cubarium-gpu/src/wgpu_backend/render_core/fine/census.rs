@@ -540,6 +540,8 @@ pub(super) struct CensusPipes {
     depth_tiles: wgpu::ComputePipeline,
     tiles: wgpu::ComputePipeline,
     cull: wgpu::ComputePipeline,
+    /// HIDDEN-CULL: the cull of every entry by itself, by row.
+    entry_cull: wgpu::ComputePipeline,
     boxes: wgpu::RenderPipeline,
 }
 
@@ -669,7 +671,8 @@ impl CensusPipes {
             });
             Ok(CensusPipes {
                 a, plant, tally_ms: compute("tallyMs"), tally: compute("tally"),
-                merge: test("census_merge"), depth_tiles: test("depth_tiles"), tiles: test("census_tiles"), cull: test("census_cull"), boxes,
+                merge: test("census_merge"), depth_tiles: test("depth_tiles"), tiles: test("census_tiles"), cull: test("census_cull"),
+                entry_cull: test("census_entry_cull"), boxes,
             })
         })
     }
@@ -818,6 +821,25 @@ impl FineFrame {
         pass.set_pipeline(&p.cull);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(records.div_ceil(64), 1, 1);
+        c.tested.fetch_or(TESTED_TERRAIN_CULL, Ordering::AcqRel);
+    }
+
+    /// **HIDDEN-CULL: the terrain cull of every entry by itself, by row**: what
+    /// [`crate::wgpu_backend::life_feed::LifeCull::record_entries`] marked and kept (run for the
+    /// count alone); nothing without a census.
+    pub(crate) fn census_entry_cull(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, kept: &crate::wgpu_backend::life_feed::EntryCulled) {
+        let Some(c) = &self.census else { return };
+        let p = &c.pipes;
+        let rows = kept.rows.min(c.rows);
+        let count = uniform(gpu, "core fine census entry rows", bytemuck::cast_slice(&[rows, 0, 0, 0]));
+        let group = bind(gpu, &p.entry_cull, &[
+            (23, c.kinds.as_entire_binding()), (24, c.bits.as_entire_binding()), (35, count.as_entire_binding()),
+            (38, kept.marks.as_entire_binding()), (39, kept.kept.as_entire_binding()),
+        ]);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("core fine census entry cull"), timestamp_writes: None });
+        pass.set_pipeline(&p.entry_cull);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(rows.div_ceil(64), 1, 1);
         c.tested.fetch_or(TESTED_TERRAIN_CULL, Ordering::AcqRel);
     }
 

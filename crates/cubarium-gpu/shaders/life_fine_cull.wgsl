@@ -233,3 +233,150 @@ fn cull_fine_draws(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
         fineVisible[wg.x] = draw;
     }
 }
+
+// --- HIDDEN-CULL: every entry tested by itself ------------------------------------------------
+//
+// The camera's records (the grown plants' prefix, then layer A's; a merged frame's dynamic list
+// has records of its own) each draw a run of camera instances, and several records of one draw
+// share their run. Each entry such a record draws is tested once, by itself: skipped when its
+// box is wholly off the picture, or behind the terrain's farthest depth in every tile it
+// touches (`fineRectHidden`, one entry's budget). The entries kept are numbered in their order
+// (an exclusive sum over the instances, `life_scan.wgsl`), `fineRemapOut` names each kept one's
+// instance, and each record draws the kept part of its run: its first instance the number of
+// its run's first, its count the kept among them. The vertex reads the instance back through
+// the list (`rcore_fine.wgsl`'s `fineCameraInstance`), so every sample, pick and figure row is
+// the one the instance names, in the same order; only hidden entries are left out.
+//
+// Five passes: `cull_fine_mark` (a lane a record: its run's instances marked with its layer),
+// `cull_fine_entries` (a group of 32 lanes an instance, sharing its tiles), the scan, then
+// `cull_fine_remap` (a lane an instance) and `cull_fine_records` (a lane a record).
+
+// Each instance's mark: 0 no culled record draws it, 1 a grown plant, 2 a layer-A entry.
+@group(0) @binding(38) var<storage, read_write> fineMarks: array<u32>;
+// 1 for each instance kept (0 hidden or unmarked), scanned in place into each one's number
+// among the kept; past the last, the count kept.
+@group(0) @binding(39) var<storage, read_write> fineKept: array<u32>;
+@group(0) @binding(40) var<storage, read_write> fineRemapOut: array<u32>;
+// x: the records; y: the grown plants' records among them (the first); z: the instances tested
+// (every run's end within them); w bit 0: the cover's wind is known (else a cover brick is kept).
+@group(0) @binding(41) var<uniform> fineEntryU: vec4<u32>;
+
+@compute @workgroup_size(64)
+fn cull_fine_mark(@builtin(global_invocation_id) g: vec3<u32>) {
+    let r = g.x;
+    if (r < fineEntryU.x) {
+        let draw = fineSource[r];
+        let kind = select(2u, 1u, r < fineEntryU.y);
+        let end = min(draw.firstInstance + draw.instances, fineEntryU.z);
+        for (var i = draw.firstInstance; i < end; i++) {
+            fineMarks[i] = kind;
+        }
+    }
+}
+
+// The sphere the lister tests a layer-A entry by (its model's, `CULL_MARGIN` past it, on its
+// lap): `fine.rs`'s `entry_sphere`, in the last word of a non-grown entry's change chain.
+fn fineSphereBox(row: u32) -> FineBox {
+    let at = 4096u + 20u * row;
+    let grown = fineArena[at + 8u].x;
+    let s = bitcast<vec4<f32>>(fineArena[at + 18u]);
+    var b = fineNoBox();
+    if ((grown & 1u) == 0u && s.w > 0.0 && s.w <= 32768.0 && all(abs(s.xyz) <= vec3(32768.0))) {
+        b = FineBox(s.xyz - s.w, s.xyz + s.w, true);
+    }
+    return b;
+}
+
+// The box an instance is tested with (none: kept): a grown plant's; in layer A a settled
+// cover brick's, an ordinary entry's sphere's, none for a plant's copy.
+fn fineEntryBox(instance: u32, kind: u32) -> FineBox {
+    var b = fineNoBox();
+    if (kind == 1u) {
+        b = finePlantBox(instance);
+    } else if (kind == 2u) {
+        let copyRef = fineCopies[2u + instance];
+        if (copyRef.y == 0xffffffffu) {
+            b = fineSphereBox(copyRef.x);
+        } else if ((copyRef.y & 0x80000000u) == 0u && (fineEntryU.w & 1u) != 0u) {
+            b = fineCoverBox(instance);
+        }
+    }
+    return b;
+}
+
+// Whether all eight corners lie outside one plane of the picture: past an edge by the two
+// render pixels the tile test rounds out by, in front of the near plane or past the far one.
+// The planes are taken in clip space, so a box with corners behind the eye is outside only
+// where every corner is outside the same plane (no point drawn lies there).
+fn fineBoxOutside(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let k = vec2(1.0) + 4.0 / max(cp.depth.xy, vec2(1.0));
+    var low = vec3(true);
+    var high = vec3(true);
+    for (var i = 0u; i < 8u; i++) {
+        let p = select(lo, hi, (vec3(i) & vec3(1u, 2u, 4u)) != vec3(0u));
+        let c = cp.viewProj * vec4(p, 1.0);
+        let slack = 0.0001 * abs(c.w);
+        low = low & vec3(c.x < -k.x * c.w, c.y < -k.y * c.w, c.z < -slack);
+        high = high & vec3(c.x > k.x * c.w, c.y > k.y * c.w, c.z > c.w + slack);
+    }
+    return any(low) || any(high);
+}
+
+// This lane's verdict on an instance: hidden only when off the picture, or when its share of
+// the tiles all lie behind the terrain (every lane must agree for the entry to be skipped).
+fn fineEntryHidden(instance: u32, kind: u32, lane: u32) -> bool {
+    let b = fineEntryBox(instance, kind);
+    var hidden = false;
+    if (b.ok) {
+        let cover = kind != 1u;
+        let bent = fineBentBox(b.lo, b.hi, cover);
+        if (bent.ok) {
+            if (fineBoxOutside(bent.lo, bent.hi)) {
+                hidden = true;
+            } else {
+                let r = fineBoxRect(bent.lo, bent.hi);
+                hidden = r.valid && fineRectHidden(r, lane, 4096u, cover);
+            }
+        }
+    }
+    return hidden;
+}
+
+var<workgroup> fineEntryKeep: atomic<u32>;
+
+// One group an instance (x + 65535 y).
+@compute @workgroup_size(32)
+fn cull_fine_entries(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let row = wg.x + 65535u * wg.y;
+    if (lane == 0u) { atomicStore(&fineEntryKeep, 0u); }
+    workgroupBarrier();
+    var kind = 0u;
+    if (row < fineEntryU.z) { kind = fineMarks[row]; }
+    if (kind != 0u && !fineEntryHidden(row, kind, lane)) { atomicOr(&fineEntryKeep, 1u); }
+    workgroupBarrier();
+    if (lane == 0u && row < fineEntryU.z) {
+        fineKept[row] = select(0u, 1u, atomicLoad(&fineEntryKeep) != 0u);
+    }
+}
+
+@compute @workgroup_size(64)
+fn cull_fine_remap(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x;
+    if (i < fineEntryU.z) {
+        let at = fineKept[i];
+        if (fineKept[i + 1u] > at) { fineRemapOut[at] = i; }
+    }
+}
+
+@compute @workgroup_size(64)
+fn cull_fine_records(@builtin(global_invocation_id) g: vec3<u32>) {
+    let r = g.x;
+    if (r < fineEntryU.x) {
+        var draw = fineSource[r];
+        let first = min(draw.firstInstance, fineEntryU.z);
+        let end = min(draw.firstInstance + draw.instances, fineEntryU.z);
+        draw.firstInstance = fineKept[first];
+        draw.instances = fineKept[end] - fineKept[first];
+        fineVisible[r] = draw;
+    }
+}

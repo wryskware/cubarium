@@ -39,7 +39,8 @@ struct FinePush {
                    // (four vertices a face) or 0: six
     origin: vec4<i32>, // LAYER-B-RECT: the screen pixel the layer's texel (0, 0) stands for
                        // (xy); COVER-GUARD: z, this picture's layered focal length (f32 bits;
-                       // 0 where a draw gives none)
+                       // 0 where a draw gives none); HIDDEN-CULL: w 1, the draw's records are
+                       // the card's culled ones (`fineCameraInstance`)
 }
 var<immediate> pc: FinePush;
 
@@ -97,6 +98,17 @@ struct FineSunU {
 // the resident cover levels. The sun uses fineEntries directly. A grown
 // plant's reference carries its arena row and this draw's dither interval.
 @group(1) @binding(7) var<storage, read> fineCopies: array<vec4<u32>>;
+// HIDDEN-CULL: the card's camera cull (`life_fine_cull.wgsl`) keeps the entries that can show,
+// in their order, and its records draw them as instances 0, 1, ... of this list: each names the
+// camera instance (the copy) it stands for.
+@group(1) @binding(8) var<storage, read> fineRemap: array<u32>;
+
+// The camera instance a draw's `instanceIndex` stands for: itself, or through the cull's list.
+fn fineCameraInstance(instanceIndex: u32) -> u32 {
+    var i = instanceIndex;
+    if (pc.origin.w != 0) { i = fineRemap[instanceIndex]; }
+    return i;
+}
 
 fn fineCameraEntry(instanceIndex: u32) -> FineEntry {
     let copyRef = fineCopies[2u + instanceIndex];
@@ -465,7 +477,7 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
-    return fineCameraV(instanceIndex, vertexIndex);
+    return fineCameraV(fineCameraInstance(instanceIndex), vertexIndex);
 }
 
 // TRI-WHY: the camera vertex as a function, so the counted frame's census draws
@@ -595,7 +607,7 @@ struct FinePlantV {
 
 @vertex
 fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantV {
-    return finePlantV(instanceIndex, vertexIndex);
+    return finePlantV(fineCameraInstance(instanceIndex), vertexIndex);
 }
 
 // TRI-WHY: the grown plant's vertex as a function (`rcFinePlantCensusVert` shares it).

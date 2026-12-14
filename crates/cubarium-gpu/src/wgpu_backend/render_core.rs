@@ -3504,6 +3504,13 @@ impl RenderCore {
         self.life.culled_cover_args.as_ref().map(|(args, off, n)| (args, *off, *n))
     }
 
+    /// HIDDEN-CULL: the list the last picture's culled records read their camera instances
+    /// through (`None`: the records were not the entry cull's).
+    #[cfg(test)]
+    pub(crate) fn culled_remap(&self) -> Option<&wgpu::Buffer> {
+        self.life.culled_remap.as_ref()
+    }
+
     /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
     /// sample, up to four). The free camera uses two on allocation failure: overflow texels
     /// shade in the full-screen pass, keeping the same picture. A change drops the plant targets.
@@ -3949,6 +3956,7 @@ impl RenderCore {
         {
             self.life.culled_plant_args = None;
             self.life.culled_cover_args = None;
+            self.life.culled_remap = None;
         }
         // The atmosphere's framing is the centred camera's.
         let output_size = temporal.as_ref().map_or(size, |t| t.0.size());

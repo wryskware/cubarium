@@ -140,6 +140,17 @@ fn census_cull(@builtin(global_invocation_id) g: vec3<u32>) {
     }
 }
 
+// HIDDEN-CULL: the cull of every entry by itself (`cull_fine_entries`), by row: a row it
+// tested is culled where it was not kept, kept where it was (`censusRecords.x`: the rows tested).
+@compute @workgroup_size(64)
+fn census_entry_cull(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x;
+    if (row < censusRecords.x && row < censusRows() && fineMarks[row] != 0u) {
+        let kept = fineKept[row + 1u] > fineKept[row];
+        atomicOr(&censusBits[row], select(CENSUS_TODAY_CULLED, CENSUS_TODAY_KEPT, kept));
+    }
+}
+
 struct CensusBoxV {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,

@@ -1123,6 +1123,9 @@ pub(super) struct Life {
     pub(super) culled_plant_args: Option<(wgpu::Buffer, u64)>,
     #[cfg(test)]
     pub(super) culled_cover_args: Option<(wgpu::Buffer, u64, u64)>,
+    /// HIDDEN-CULL: the list the last picture's culled records read their instances through.
+    #[cfg(test)]
+    pub(super) culled_remap: Option<wgpu::Buffer>,
     /// FAR-COVER-2: the far level of the plant cells (made when a look first asks for it),
     /// and its draw's group 1, kept while it binds the same buffers.
     pub(super) far: Option<plant_far::FarCover>,
@@ -1696,6 +1699,8 @@ impl Life {
             culled_plant_args: None,
             #[cfg(test)]
             culled_cover_args: None,
+            #[cfg(test)]
+            culled_remap: None,
             life_groups: None,
             far: None,
             far_group: None,
@@ -2435,6 +2440,12 @@ impl Life {
         let cover_uncounted = core.cover_wind.is_some() && layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
         let cover = cover_uncounted && !self.counts.on();
         let [plant_records, records] = fine_now.and_then(|f| f.cull_prefix(cover)).unwrap_or_default();
+        // HIDDEN-CULL: the cull of every entry by itself takes layer A whenever it is drawn (its
+        // cover bricks only where the cover's wind is known: without it they are kept).
+        let entry_cull = super::super::life_feed::entry_cull_on();
+        let a_uncounted = layers.needs[0] != super::layer_b::Need::None && self.layer_b_study.is_none();
+        let a_entries = a_uncounted && !self.counts.on();
+        let cover_wind = core.cover_wind.is_some();
         let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
             Some(ld) => {
                 let cull = self.life_cull.get_or_insert_with(|| {
@@ -2521,6 +2532,10 @@ impl Life {
         let mut stats_drawn = false;
         let mut fig_stats_drawn = false;
         let mut visible_a = None;
+        // HIDDEN-CULL: the dynamic list's layer-A records as kept, and whether the draws read the
+        // kept entries through the cull's list.
+        let mut visible_dyn: Option<wgpu::Buffer> = None;
+        let mut entry_remap = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // Only this picture's successful cull can have populated depth tiles.
             // A draw probe still filters the same fine records as the ordinary frame.
@@ -2531,7 +2546,20 @@ impl Life {
             // CULL-SIZE: a census picture runs today's terrain cull as a picture that is not
             // counted runs it (the cover's records too), for the census's count alone: what it
             // keeps is never drawn with, and the counted picture draws every record.
-            let census_records = fine.as_ref().filter(|f| f.has_census()).and_then(|f| f.cull_prefix(cover_uncounted)).map_or(0, |r| r[1]);
+            let census_records = fine.as_ref().filter(|f| f.has_census() && !entry_cull).and_then(|f| f.cull_prefix(cover_uncounted)).map_or(0, |r| r[1]);
+            // HIDDEN-CULL: the census counts the cull of every entry by itself, as a picture that
+            // is not counted runs it.
+            if entry_cull
+                && culled.is_some()
+                && why.keeps_visibility_culls()
+                && super::figure_why::FigureWhy::get() == super::figure_why::FigureWhy::Off
+                && let Some(f) = fine.as_ref().filter(|f| f.has_census())
+                && let Some(inputs) = f.entry_inputs(a_uncounted, cover_wind)
+                && let Some(cull) = &mut self.life_cull
+                && let Some(kept) = cull.record_entries(gpu, encoder, ld, &inputs)
+            {
+                f.census_entry_cull(gpu, encoder, &kept);
+            }
             if census_records != 0
                 && culled.is_some()
                 && why.keeps_visibility_culls()
@@ -2543,11 +2571,31 @@ impl Life {
             {
                 f.census_cull(gpu, encoder, inputs[0], kept, census_records);
             }
-            let visible = if filter && records != 0 && let Some(inputs) = fine.as_ref().and_then(|f| f.cull_sources())
-                && let Some(cull) = &mut self.life_cull
-            {
-                cull.record_fine(gpu, encoder, ld, (records, inputs))
-            } else { None };
+            let (visible, plant_records, records) = if entry_cull {
+                // HIDDEN-CULL: the plants' records, layer A's and the dynamic list's, each entry
+                // tested by itself; the draws read the kept ones through the cull's list.
+                let run = fine.as_ref().filter(|_| filter).and_then(|f| f.entry_inputs(a_entries, cover_wind)).and_then(|inputs| {
+                    let counts = (inputs.plants, inputs.records);
+                    let kept = self.life_cull.as_mut()?.record_entries(gpu, encoder, ld, &inputs)?;
+                    Some((kept, counts))
+                });
+                match run {
+                    Some((kept, (plants, records))) => {
+                        visible_dyn = kept.dynamic.clone();
+                        entry_remap = true;
+                        (kept.main.filter(|_| records > 0), plants, records)
+                    }
+                    None => (None, 0, 0),
+                }
+            } else {
+                let visible = if filter && records != 0 && let Some(inputs) = fine.as_ref().and_then(|f| f.cull_sources())
+                    && let Some(cull) = &mut self.life_cull
+                {
+                    cull.record_fine(gpu, encoder, ld, (records, inputs)).cloned()
+                } else { None };
+                (visible, plant_records, records)
+            };
+            let visible = visible.as_ref();
             if records > plant_records {
                 visible_a = visible.cloned();
             }
@@ -2556,6 +2604,7 @@ impl Life {
                 let offset = 20 * u64::from(plant_records);
                 self.culled_plant_args = visible.filter(|_| offset > 0).map(|args| (args.clone(), offset));
                 self.culled_cover_args = visible_a.clone().map(|args| (args, offset, 20 * u64::from(records) - offset));
+                self.culled_remap = fine.as_ref().filter(|_| entry_remap).map(|f| f.remap().clone());
             }
             // RF-LIFE: every cell the expansion wrote, its count on the GPU (`LifeDraw::args`),
             // on each lap the view sees; RF-SWITCH: each lap's culled list where the cull ran.
@@ -2683,7 +2732,7 @@ impl Life {
                             ..Default::default()
                         });
                     }
-                    f.draw_plants(&mut pass, world, &self.cam_group, visible);
+                    f.draw_plants(&mut pass, world, &self.cam_group, visible, entry_remap);
                 }
             }
             // TRI-WHY: a census picture's grown plants counted over the finished plant layer and
@@ -2999,7 +3048,8 @@ impl Life {
                             None if occluded => &t.fig_images,
                             None => &t.fig_images_core,
                         };
-                        f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin, visible_a.as_ref());
+                        f.draw(&mut pass, b, world, &self.cam_group, images, packed.figs.len() as u32, origin, visible_a.as_ref(),
+                            visible_dyn.as_ref(), entry_remap);
                     }
                     if stats.is_some() {
                         pass.end_pipeline_statistics_query();

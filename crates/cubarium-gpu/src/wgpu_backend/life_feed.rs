@@ -2190,6 +2190,8 @@ pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, HiddenPlant, LifeCull,
 pub(crate) use cull::FarInput;
 // CULL-SIZE: the counted frame's census composes its cull tests after the cull's source.
 pub(crate) use cull::{census_params, cull_source};
+// HIDDEN-CULL: the cull of every entry by itself, its inputs and its switch.
+pub(crate) use cull::{EntryCulled, EntryInputs, entry_cull_on};
 pub use draw::{LifeDraw, LifeWind, ShownCell, probe_shown_cells};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 
