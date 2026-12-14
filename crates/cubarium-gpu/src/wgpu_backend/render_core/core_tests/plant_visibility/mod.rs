@@ -73,6 +73,8 @@ mod quad_merge_plants;
 mod quad_merge_indep;
 // GLOW-HAZE-TESTS: a fine plant's glow strength in the bloom, dry and under water.
 mod glow_haze_indep;
+// GLOW-EDGE-TESTS: a grown fine plant's glowing face is its lit face plus its glow.
+mod glow_edge_plant_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
