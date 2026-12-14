@@ -31,11 +31,14 @@ P = 14 if PAIRS else 9
 DW, DH = (C1 - C0 + 1) * P, (R1 - R0 + 1) * P
 GAP, PAD, LAB = (16 if PAIRS else 10), 12, 24
 TW, TH = DW * (2 if PAIRS else 3) + GAP * (1 if PAIRS else 2) + PAD * 2, DH + LAB + PAD + (8 if PAIRS else 20)
-GTINT, OTINT = (255, 196, 140), (150, 205, 255)
 PER = 8
-BG, TILE, GRIDC = (14, 12, 22), (24, 21, 36), (52, 48, 70)
-BOTH, GONLY, OONLY = (226, 224, 234), (255, 140, 40), (60, 170, 255)
-INK, DIM, SAME, MINE = (226, 224, 234), (150, 146, 170), (127, 214, 154), (255, 214, 246)
+# the neon UI's colours (design/ui/design-language.md): the panel's violets, ink, hot for Gridlite, accent for ours
+def rgb(h): return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+BG, TILE, GRIDC = rgb("100632"), rgb("1D0D50"), rgb("3D2A85")
+INK, DIM, SAME, MINE = rgb("F7F0FF"), rgb("A595D8"), rgb("FDA243"), rgb("FFD6F6")
+HOT, ACCENT = rgb("F25BDB"), rgb("42C5F8")
+BOTH, GONLY, OONLY = INK, HOT, ACCENT
+GTINT, OTINT = HOT, ACCENT
 def font(sz, bold=False):
     for p in ("/usr/share/fonts/TTF/DejaVuSans%s.ttf" % ("-Bold" if bold else ""), "/usr/share/fonts/noto/NotoSans-%s.ttf" % ("Bold" if bold else "Regular")):
         try: return ImageFont.truetype(p, sz)
@@ -78,17 +81,19 @@ def tile(dr, ox, oy, ch):
     for k, lab in enumerate(("Gridlite", "ours", "overlaid")):
         dr.text((x + (DW + GAP) * k, y + DH + 1), lab, font=FS, fill=DIM)
 
-def line(dr, ox, oy, text, src, pitch):
+def line(dr, ox, oy, text, src, pitch, col):
     for k, ch in enumerate(text):
         cells = src.get(ch) or set()
-        draw_cells(dr, ox + k * 7 * pitch, oy, cells, lambda c, r: BOTH if (c, r) in cells else None, pitch, False, -1, 5)
+        draw_cells(dr, ox + k * 7 * pitch, oy, cells, lambda c, r: col if (c, r) in cells else None, pitch, False, -1, 5)
+
+def rule(dr, x0, x1, y):   # the UI's dotted rule
+    for x in range(x0, x1, 6): dr.rectangle([x, y, x + 2, y + 2], fill=HOT)
 
 GROUPS = [("Capitals", [c for c in chars if "A" <= c <= "Z"]), ("Lower case", [c for c in chars if "a" <= c <= "z"]),
           ("Figures", [c for c in chars if "0" <= c <= "9"]), ("Punctuation and symbols", [c for c in chars if ord(c) < 127 and not c.isalnum()]),
           ("Outside ASCII", [c for c in chars if ord(c) > 127])]
 SAMPLES = ["Cubarium  Lanternjaw", "LOAD NEW WORLD 0123456789", "The quick brown fox jumps", "over the lazy dog. 12:45 #7"]
 SP = 6
-if PAIRS: SAMPLES = []
 sample_h = len(SAMPLES) * ((R1 - R0 + 1) * SP * 2 + 34)
 W = PER * TW + 24 + 6
 H = 96 + sample_h + sum(46 + -(-len(cs) // PER) * TH for _, cs in GROUPS) + 20
@@ -102,14 +107,14 @@ for col, lab in (((GTINT, "left: Gridlite"), (OTINT, "right: ours")) if PAIRS el
     dr.rectangle([x, 74, x + 10, 84], fill=col); dr.text((x + 16, 71), lab, font=F, fill=INK); x += 34 + int(dr.textlength(lab, font=F))
 y = 100
 for s in SAMPLES:
-    for lab, src in (("Gridlite", grid), ("ours", ours)):
+    for lab, src, col in (("Gridlite", grid, HOT if PAIRS else INK), ("ours", ours, ACCENT if PAIRS else INK)):
         dr.text((24, y + 30), lab, font=F, fill=DIM)
-        line(dr, 100, y, s, src, SP)
+        line(dr, 100, y, s, src, SP, col)
         y += (R1 - R0 + 1) * SP
     y += 34
 for title, cs in GROUPS:
     if not cs: continue
-    dr.text((24, y + 12), title.upper(), font=FB, fill=DIM); y += 46
+    dr.text((24, y + 8), title.upper(), font=FB, fill=DIM); rule(dr, 24, W - 30, y + 32); y += 46
     for k, ch in enumerate(cs):
         tile(dr, 24 + (k % PER) * TW, y + (k // PER) * TH, ch)
     y += -(-len(cs) // PER) * TH
