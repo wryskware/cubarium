@@ -1149,6 +1149,13 @@ impl Found {
     }
 
     /// Whether it was searched round `p` within `reach`.
+    /// Whether `other` is this search to the bit: the same hosts in the same order, each with
+    /// the same landing point, distance and leaf, and the same work counted.
+    fn is(&self, other: &Found) -> bool {
+        let bits = |c: &Cand| (c.host, c.site, c.anchor, c.at.map(f64::to_bits), c.d.to_bits(), c.leaf.to_bits());
+        self.work == other.work && self.list.len() == other.list.len() && self.list.iter().zip(&other.list).all(|(a, b)| bits(&a.1) == bits(&b.1))
+    }
+
     pub(crate) fn is_at(&self, p: [f64; 3], reach: f64) -> bool {
         self.p == p && self.reach == reach
     }
@@ -1670,7 +1677,13 @@ pub(crate) fn step_ecology(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>
                     _ => false,
                 };
                 let found = match ready {
-                    Some(f) if current => f,
+                    Some(f) if current => {
+                        if cfg!(debug_assertions) {
+                            let now = Found::search(view, &fv, &cfg, &t, p.pos, cfg.sense_m, None);
+                            assert!(f.is(&now), "BIRTH-HITCHES: pod {}'s search read ahead and brought up to date is the search made now", p.id);
+                        }
+                        f
+                    }
                     _ => {
                         #[cfg(feature = "profile")]
                         cubarium_voxel::profile::spot::count("rimling.lift_search.fresh", 1);

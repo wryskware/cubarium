@@ -1479,10 +1479,17 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
 
     // The hosts a colony could move to (read lazily for host loss) and the hosts guarded now.
     let mut targets: Option<Vec<(LarvaHost, Site, f64)>> = None;
+    // BIRTH-HITCHES: set when the scene's targets stand in for this read; the first use after
+    // that is checked against the read itself in a debug build.
+    let seeded = std::cell::Cell::new(false);
     let targets_of = |flora: &Flora, targets: &mut Option<Vec<(LarvaHost, Site, f64)>>| {
         if targets.is_none() {
             let fv = flora.view();
             *targets = Some(guardable(&fv, &t, &vine_leaf(&fv)));
+        } else if cfg!(debug_assertions) && seeded.replace(false) {
+            let fv = flora.view();
+            let now = guardable(&fv, &t, &vine_leaf(&fv));
+            assert!(targets.as_deref() == Some(now.as_slice()), "BIRTH-HITCHES: the scene's bud targets are the targets read at their first use");
         }
     };
     let mut guarded: BTreeSet<LarvaHost> =
@@ -1564,6 +1571,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         }
         if targets.is_none() {
             targets = Some(scene.targets);
+            seeded.set(true);
         }
         kept = Some((scene.reads, scene.vines));
     }
@@ -1650,7 +1658,13 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         None => (None, None),
     };
     let vines = if fauna.animals.iter().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
-        kept_vines.unwrap_or_else(|| vine_leaf(&flora.view()))
+        match kept_vines {
+            Some(kept) => {
+                debug_assert!(kept == vine_leaf(&flora.view()), "BIRTH-HITCHES: every vine's leaf is what the scene read");
+                kept
+            }
+            None => vine_leaf(&flora.view()),
+        }
     } else {
         BTreeMap::new()
     };
