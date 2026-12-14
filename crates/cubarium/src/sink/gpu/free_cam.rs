@@ -1456,6 +1456,12 @@ pub struct FreeCpu {
     pub submit_ms: f64,
     pub total_ms: f64,
     pub fine: Option<cubarium_gpu::wgpu_backend::render_core::FineCpu>,
+    /// VINE-ASIDE (the vines chosen on the lister; zero on this thread's path): within
+    /// `prepare_fine_ms`, applying the lister's picks (records, writes, copies set), the
+    /// drawn pick's age, and the wait for a pick this picture could not draw without.
+    pub vine_apply_ms: f64,
+    pub vine_plan_age_ms: f64,
+    pub vine_wait_ms: f64,
 }
 
 /// Free-camera frames read back at once (APP-FRAME): frame N maps while N+1 draws, one
@@ -2536,7 +2542,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // FINE-HOLD (a timing probe, never a look): a held picture makes no fine lists and no
         // vine frame; the core draws the last ones again.
         let held = cubarium_gpu::wgpu_backend::render_core::fine_hold::begin_picture();
-        let vines = if held { None } else { self.vine_frame(view, size, look) };
+        // VINE-ASIDE: with the lister, the newest pick applied and the next asked, before the
+        // fine models (the lister chooses while this picture records); a fault charges the fit
+        // as the vines' own do below.
+        let aside = self.vine_aside.is_some();
+        if aside && !held {
+            if let Some(fault) = self.vines_aside(view, size, look, false) {
+                return Ok(self.free_fault(flight, size, fault, at));
+            }
+            if let Some((m, _, _)) = self.vine_aside_meter() {
+                (out.cpu.vine_apply_ms, out.cpu.vine_plan_age_ms, out.cpu.vine_wait_ms) = (m.apply_ms, m.plan_age_ms, m.wait_ms);
+            }
+        }
+        let vines = if held || aside { None } else { self.vine_frame(view, size, look) };
         // VRAM-FIT-3: the fine models' buffers made in a scope of their own; a fault turns the
         // fine pass off (made again whole on the next try) and charges the fit.
         let mut models = |sink: &mut Self| {

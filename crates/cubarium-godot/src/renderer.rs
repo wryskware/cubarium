@@ -149,6 +149,8 @@ impl WorldRenderer {
         match Hosted::new(options) {
             Ok(h) => {
                 h.warm_for_view(loading);
+                // VINE-ASIDE: the free camera's vine copies chosen on the lister thread.
+                h.free_set_vine_lists(true);
                 crate::teardown::renderer(h.stopper());
                 self.hosted = Some(h);
                 GString::new()

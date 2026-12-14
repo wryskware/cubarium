@@ -163,6 +163,11 @@ pub mod hosted;
 #[path = "plan_cells.rs"]
 mod plan_cells;
 
+/// VINE-ASIDE: the lister thread, where the hosted free camera's vine copies are chosen.
+#[path = "lister.rs"]
+mod lister;
+pub use lister::VineLists;
+
 /// Shader pipelines compiled in the background ahead of need.
 #[path = "warm.rs"]
 pub mod warm;
@@ -406,6 +411,12 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// VINE-VRAM: the core's set of vine allocations the presenter last uploaded into
     /// ([`RenderCore::vine_epoch`]): when it changes, what was uploaded is gone.
     vine_epoch: Option<u64>,
+    /// VINE-ASIDE: the vines' copies chosen on the lister ([`lister::VineAside`]; `None`: on
+    /// this thread, `vine_presenter`), whether a lister was given up (this sink then stays on
+    /// this thread), and the presenter's bake workers.
+    vine_aside: Option<lister::VineAside>,
+    vine_aside_failed: bool,
+    vine_workers: u32,
     fine_config: crate::voxel::FineConfig,
     /// Prepared during live world open, consumed by the first enabled fine pass.
     fine_assets: Option<Box<FineAssets>>,
@@ -648,6 +659,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }),
             vine_presenter: crate::voxel::vine_fine::draw::Presenter::with_workers(cfg.light.vine_fine_workers),
             vine_epoch: None,
+            vine_aside: None,
+            vine_aside_failed: false,
+            vine_workers: cfg.light.vine_fine_workers,
             fine_config: cfg.render.fine.clone(),
             fine_assets: None,
             fine_models: None,
@@ -1513,6 +1527,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// the presenter forgets what it uploaded before choosing this frame's copies.
     fn prepare_vines(&mut self, view: &cubarium_gpu::wgpu_backend::render_core::CoreView,
                      size: (u32,u32), look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> Option<cubarium_gpu::wgpu_backend::memory::GpuFault> {
+        // VINE-ASIDE: with the lister, a pick of exactly this camera, waited for.
+        if self.vine_aside.is_some() {
+            return self.vines_aside(view, size, look, true);
+        }
         let frame = self.vine_frame(view, size, look)?;
         self.upload_vines(&frame, None)
     }
@@ -1594,6 +1612,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// presenter forgets them now; the next core's are new ([`RenderCore::vine_epoch`]).
     fn forget_vines(&mut self) {
         self.vine_presenter.forget_device();
+        // VINE-ASIDE: every pick asked before is void; the lister's presenter forgets with
+        // the next job.
+        if let Some(a) = &mut self.vine_aside { a.bump(); }
         self.vine_epoch = None;
     }
 
