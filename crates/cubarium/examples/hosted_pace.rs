@@ -282,6 +282,17 @@ fn window(a: &HostedStats, b: &HostedStats, dt: f64, ticks: f64) -> serde_json::
         "scrub_fixed_texels": b.scrub_fixed_texels,
         "free_latency_ms": per(b.free_latency_ms - a.free_latency_ms, free),
         "present_lock_wait_ms": per(b.present_wait_ms - a.present_wait_ms, calls),
+        // PRESENT-LAPS: the presenter's call, ms a picture: whole, intake, finished frames taken
+        // off the card, frames posted, the new picture's submit.
+        "present_laps_ms": serde_json::json!({
+            "call": per(b.present_laps_ms[0] - a.present_laps_ms[0], free),
+            "intake": per(b.present_laps_ms[1] - a.present_laps_ms[1], free),
+            "deliver": per(b.present_laps_ms[2] - a.present_laps_ms[2], free),
+            "post": per(b.present_laps_ms[3] - a.present_laps_ms[3], free),
+            "free": per(b.present_laps_ms[4] - a.present_laps_ms[4], free),
+            "free_prep": per(b.present_laps_ms[5] - a.present_laps_ms[5], free),
+            "free_submit": per(b.present_laps_ms[6] - a.present_laps_ms[6], free),
+        }),
         "adopt_ms": per(b.adopt_ms - a.adopt_ms, adopt),
         "pack_ms": per(b.pack_ms - a.pack_ms, packs),
         "pack_hold_ms": per(b.pack_hold_ms - a.pack_hold_ms, packs),
