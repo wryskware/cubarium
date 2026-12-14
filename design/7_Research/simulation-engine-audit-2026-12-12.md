@@ -143,6 +143,17 @@ The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not sh
 
 The step is about half as long again in the app as alone (plants 18.4 ms against 12.1, animals 13.9 against 9.3 at speed 1), in every phase alike. There the simulation's pool has twelve threads on six cores and shares them with the picture side's helpers; alone it had ten threads on eight cores. So a millisecond cut from the step alone is worth about one and a half in the app, and the rest of the gap is the shared cores, which the renderer thread is working on (the fine models' and vines' lists move off the simulation's cores).
 
+### The plant clock at 2×
+
+**Plants now step every 80 ticks at 2×, where they stepped every 40** (Wrysk, 13 December; main `147119d38`). The game already ran the plants every 120 ticks at 3×, so a plant was refreshed every 2 real seconds at 1× and at 3× but every second at 2×, and in the app at 2× the plants were 20 of the step's 31 ms. Eidolon, in place, main `ea8eccb03`, tick less the water leg:
+
+| World | Period 40 | Period 80 | Period 120 |
+|---|---:|---:|---:|
+| Wrysk's | 17.54 | 14.29 | 13.05 |
+| Day 12 | 22.00 | 16.59 | 14.85 |
+
+A world saved before the change holds 40 and takes 80 when it loads; a config that names a value keeps it. Every figure above this section that says "the 1× and 2× plant clock" or "period 40" is the old 2× clock, and is still the 1× clock. In the app the gain at 2× is not yet measured: the renderer thread's rerun of the three speeds will show it.
+
 ### What is left for 2× and 3×
 
 **2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is lighter and fits both speeds with the simulation alone (13.2 ms on the 3× clock), but not yet in the app, where the step runs about half as long again: see "The world in play". In play the gap is 35.0 ms against 25 at 2× and 22.8 against 16.67 at 3×.
