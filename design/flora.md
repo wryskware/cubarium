@@ -25,6 +25,14 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   a niche of its own, so that meadows are present too. The test is at least one continuous meadow patch, not a share
   number.
 
+## How close plants stand
+
+- **Plants stand too close** (Wrysk 2026-12-14): in Wrysk's grown world a Veilhound's kill could not be seen for
+  the reeds and lanternberries, and the whole world was that dense. Plants should be fewer and spaced wider, in
+  groves and beds with open moss and grass between: all the plants, not only bushes and reeds.
+- **The spacing should emerge** (a wish, "ideally"): a general mechanism that makes plants spread out, not a
+  rule tuned for each species. Why they crowd today, and a proposal: `design/handoffs/plant-spacing-2026-12-14.md`.
+
 ## Springturf
 
 - **How it spreads**: seeds on the wind, burrs carried by animals, and runners.
@@ -47,6 +55,11 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   they can pop up at night, fast, the way real fungi fruit after a wet spell. Behind it, a red dwarf's light is
   shifted far to the red, which probably changes how much light fungi can tolerate, so they may need dampness more
   than shade, or some kinds of fungi may not need shade. The test that started this: `runs/rot-eco-2026-10-26/why/report.md`.
+- **Troops, not fields** (Wrysk 2026-12-14). In Wrysk's grown world mushrooms covered an open field in their
+  thousands and lasted the dry season there; they should stand in troops. Ideas for how, none chosen: more
+  mushroom sizes; a troop as a single stand; the fungus as a kind of ground cover; or another form that keeps
+  how far the mycelium reaches, with one troop for each network, growing and spreading in its area according to
+  the network's health. Why the fields fill today, and a proposal: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
   should be edible by colonists too, Wrysk thinks.

@@ -74,6 +74,13 @@ Pictures: `art/gen/runs/ui-round8-2026-12-09/oled-85-seedporter.png`, `oled-85-l
 - **Left out on purpose:** the season, any count toward the dry season, a minimap or scanner, bars over animals,
   alarms. Each would put a dial where the world should be watched (`design/game-pillars.md`).
 
+## Seeing animals through plants (Wrysk, 2026-12-14)
+
+- **In the drone view only, an animal hidden by plants shows in the cyber look on the spot that hides it**, as
+  if the drone were using its other sensors. Not a thermal look: plants would block heat too. Not built. What
+  shows in the spot, for which animals, and its colours are not picked.
+  Handoff: `design/handoffs/drone-sensor-view-2026-12-14.md`.
+
 ## The opening, as picked
 
 Storyboard: `art/gen/runs/ui-round8-2026-12-09/opening-storyboard.png` (`#shot=open` in the mock-up page). Its
