@@ -985,14 +985,32 @@ impl RouteMemo {
     /// The ambush node remembered for `flower` under rule `rule` from start `r`; `None` when
     /// not remembered (`Some(None)`: remembered with no node in reach).
     fn pick(memo: Option<&RouteMemo>, r: &RouteStart, rule: [u64; 2], flower: FlowerAt) -> Option<Option<usize>> {
+        #[cfg(test)]
+        if route_memo_switch::OFF.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let m = memo.filter(|m| m.holds(r))?;
-        m.picks.iter().find(|p| p.0 == rule && p.1 == flower).map(|p| p.2)
+        let got = m.picks.iter().find(|p| p.0 == rule && p.1 == flower).map(|p| p.2);
+        #[cfg(test)]
+        if let Some(j) = got {
+            route_memo_switch::read(if j.is_some() { route_memo_switch::PICK_NODE } else { route_memo_switch::PICK_NONE });
+        }
+        got
     }
 
     /// The distances remembered for `nodes` from start `r`.
     fn meal(memo: Option<&RouteMemo>, r: &RouteStart, nodes: &[usize]) -> Option<Vec<Option<u32>>> {
+        #[cfg(test)]
+        if route_memo_switch::OFF.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let m = memo.filter(|m| m.holds(r))?;
-        m.meals.iter().find(|e| e.0 == nodes).map(|e| e.1.clone())
+        let got = m.meals.iter().find(|e| e.0 == nodes).map(|e| e.1.clone());
+        #[cfg(test)]
+        if got.is_some() {
+            route_memo_switch::read(route_memo_switch::MEAL);
+        }
+        got
     }
 
     /// `memo` kept under start `r` (a fresh one under another), to take `add`.
@@ -1023,6 +1041,26 @@ impl RouteMemo {
             }
             m.meals.push((nodes, found));
         })
+    }
+}
+
+/// PATROL-SPREAD-TESTS: the test switch that never reads a [`RouteMemo`] (every search runs
+/// fresh; the memory is still written), and the count of remembered answers read back, by
+/// kind (process-global: one test per process, as nextest runs them).
+#[cfg(test)]
+pub(crate) mod route_memo_switch {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    pub(crate) static OFF: AtomicBool = AtomicBool::new(false);
+    pub(crate) static HITS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    /// A flower pick remembered with a node, one remembered with none, a meal search.
+    pub(crate) const PICK_NODE: usize = 0;
+    pub(crate) const PICK_NONE: usize = 1;
+    pub(crate) const MEAL: usize = 2;
+    pub(crate) fn read(kind: usize) {
+        HITS[kind].fetch_add(1, Ordering::SeqCst);
+    }
+    pub(crate) fn hits(kind: usize) -> u64 {
+        HITS[kind].load(Ordering::SeqCst)
     }
 }
 
@@ -2029,3 +2067,7 @@ mod jaw_cache_indep_tests;
 #[cfg(test)]
 #[path = "route_memo_tests.rs"]
 mod route_memo_tests;
+
+#[cfg(test)]
+#[path = "route_memo_indep_tests.rs"]
+mod route_memo_indep_tests;
