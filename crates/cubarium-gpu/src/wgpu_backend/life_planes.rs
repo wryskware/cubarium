@@ -151,6 +151,10 @@ pub struct CanopyOut {
     pub rebuilt: bool,
     /// FEED-PACE: the changed columns this call recorded (0: no dispatch).
     pub jobs: u32,
+    /// FEED-STEP (the meter): why it recorded columns: `stale` (rebuilt whole), `fading` (a
+    /// leaving stand's shade eases on a moved clock), `owed` (a revision's deferred fades),
+    /// `columns` (records moved); empty with no dispatch.
+    pub why: &'static str,
 }
 
 /// [`LifeFeed::record_emit_table`]'s table: `cap` entries of `voxel::emit_table`'s four
@@ -644,6 +648,7 @@ impl Planes {
             words: 4 * self.dims.0 * self.dims.2,
             rebuilt: false,
             jobs: 0,
+            why: "",
         }
     }
 }
@@ -884,6 +889,7 @@ impl LifeFeed {
         if !pl.canopy_stale && pl.changed_columns.is_empty() && !fading && owed.is_none() {
             return Ok(CanopyOut { rebuilt: std::mem::take(&mut pl.copy_canopy), ..pl.canopy_out() });
         }
+        let why = if pl.canopy_stale { "stale" } else if fading { "fading" } else if owed.is_some() { "owed" } else { "columns" };
         pl.copy_canopy = false;
         if pl.canopy_stale {
             for col in pl.layers.columns() { pl.changed_columns.insert(col); }
@@ -951,7 +957,30 @@ impl LifeFeed {
         cp.set_bind_group(0,&group,&[]);
         per_item(&mut cp,jobs.len() as u32);
         drop(cp);
-        Ok(CanopyOut { rebuilt: true, jobs: jobs.len() as u32, ..pl.canopy_out() })
+        Ok(CanopyOut { rebuilt: true, jobs: jobs.len() as u32, why, ..pl.canopy_out() })
+    }
+
+    /// FEED-STEP: **[`Self::record_canopy`] at `clock` would record nothing and change
+    /// nothing** (no dispatch, no copy, no fade index work): nothing stale, no changed column,
+    /// no deferred fade owed, no copy owed, and the clock is the last build's or no fading
+    /// column is held. A caller that skips the call when this holds leaves the canopy as the
+    /// call would have.
+    pub fn canopy_idle(&self, clock: f32) -> bool {
+        let pl = &self.planes;
+        let fx = &pl.fade;
+        let built = pl.canopy_clock;
+        let deferred = fx.deferred;
+        let settles = !deferred && (clock != built || fx.owed.is_some())
+            && (fx.whole || !fx.dirty.is_empty() || fx.by_end.first().is_some_and(|&(end, _)| end < clock_key(built)));
+        let fading = clock != built && !deferred && fx.held_columns != 0;
+        let owed = !deferred && fx.owed.is_some();
+        !settles && !fading && !owed && !pl.canopy_stale && pl.changed_columns.is_empty() && !pl.copy_canopy
+    }
+
+    /// FEED-STEP: [`Self::record_plant_bytes`] would record nothing (nothing stale, no dirty
+    /// byte page, or no slot).
+    pub fn bytes_idle(&self) -> bool {
+        (!self.planes.bytes_stale && self.byte_pages.is_empty()) || self.slots == 0
     }
 
     /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every

@@ -398,6 +398,17 @@ impl WorldFeed {
         self.owed_scrub > 0
     }
 
+    /// FEED-STEP: [`Self::take_roof_owed`] would say so, not taken.
+    pub fn roof_owed(&self) -> bool {
+        self.owed_roof
+    }
+
+    /// FEED-STEP: columns noted since the last [`Self::take_columns`] (a whole slice's or
+    /// records'): a take would hand some on.
+    pub fn columns_pending(&self) -> bool {
+        self.columns.pending()
+    }
+
     /// FEED-PACE: a material record or whole material slice has marked bricks for the roof
     /// since the last take; taken (the caller records [`Self::record_roof`], which clears
     /// the marks, when it was).
