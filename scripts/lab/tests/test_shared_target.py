@@ -158,8 +158,8 @@ def test_a_job_waits_for_the_target_and_its_command_holds_it(scratch):
         said = read_until(job.stderr, "waiting for a shared target", 60)
         assert "waiting for a shared target" in said, said
         assert job.poll() is None
-        tree = scratch / "trees" / sha[:16]
-        assert (tree / "lib.rs").stat().st_mtime < time.time() - 86400   # untouched while waiting
+        tree = snaprun.checkout_path(target)
+        assert not tree.exists()                                          # untouched while waiting
         assert not any((each / snaprun.SOURCES).exists() for each in snaprun.shared_targets(target))
     finally:
         for holder in holders:   # both free at once: the job takes the first, `target`
@@ -197,7 +197,7 @@ def test_a_job_takes_the_next_shared_target_while_the_first_is_held(scratch):
     assert done.returncode == 0, done.stderr
     assert "waiting" not in done.stderr, done.stderr
     assert done.stdout.split() == ["held", "by", "the", "job", str(second.resolve())]
-    tree = scratch / "trees" / sha[:16]
+    tree = snaprun.checkout_path(second)   # the held target's own checkout
     assert (tree / "target").resolve() == second.resolve()
     assert (second / snaprun.SOURCES).exists() and not (first / snaprun.SOURCES).exists()
 

@@ -12,7 +12,9 @@ goes to the shared --target-dir), eidolon's 260 trees, a 251 GB target and 65 GB
 
 Request fields:
   root             labd's root on the host (absolute)
-  keep             per-commit trees kept, newest (mtime) first; snaprun touches a tree on every use
+  keep             per-commit trees kept, newest (mtime) first; snaprun touches a tree on every use.
+                   A shared target's checkout (<root>/checkouts/, snaprun LABD-CHECKOUT) is never
+                   pruned: the job holding the target refreshes it in place
   protect          tree names (commit[:16]) a running or pending task names: never deleted
   protect_art      artifact dir names (daemon.safe_key) a running or pending task stages: never deleted
   budget_gb        labd's whole footprint under root (apparent bytes, so reflinked data counts in
