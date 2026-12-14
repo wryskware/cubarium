@@ -79,6 +79,8 @@ mod glow_edge_plant_indep;
 mod fine_entry_cull;
 // COVER-CULL: ground cover is skipped by the card's cull at one sample too.
 mod cover_cull;
+// HIDDEN-CULL-TESTS: the independent pass: the same picture and picks with the entry cull on and off.
+mod fine_entry_cull_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
