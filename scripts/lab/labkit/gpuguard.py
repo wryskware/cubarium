@@ -702,6 +702,13 @@ FALLBACK_LANES = ("5080", "3080ti", "3070")   # in this order; eidolon's 5600xt 
 LANE_VRAM_GB = {"5080": 16, "3080ti": 16, "3070": 8}   # the cards' memory: a declared peak beyond it never moves
 REMOTE_AFTER_S = 90   # [lab] gpu_fallback_remote_after_s
 ALLOW_5080 = "/build/cubarium-tools/allow-5080"   # [lab] gpu_5080_allow_file: the 5080 is open to agents
+# Wrysk 2026-12-13: "if my pc is idle then the 5080 is always free". hypridle touches this file when the
+# desktop has had no input for 5 minutes and removes it on input (~/.config/hypr/hypridle.conf). While it
+# exists and hypridle runs, the 5080 needs no allow marker, the Godot app does not close it, and it is
+# shared like the 5090 (Host.display_shared). Wrysk's own compute there (in_use) still closes it, the
+# VRAM reserve and watchdog still apply, and a timing still never lands there. Coming back stops nothing:
+# running tasks finish, and new work follows the rules above again.
+DESKTOP_IDLE = "$XDG_RUNTIME_DIR/desktop-idle"   # [lab] desktop_idle_file
 
 
 DEFAULT_VRAM_GB = 5   # [lab] gpu_default_vram_gb: the budget of an any-card task that declared none, off the 5090
@@ -733,15 +740,17 @@ def may_move(task, job_spec=None):
                 and not task.meta.get("gpu_moved") and not in_timing_job(task, job_spec))
 
 
-def moved_task(task, why, lane="5080", vram_gb=None):
-    """The task as `lane` runs it: that lane's contract (the 5080 exclusive, a remote lane shared) and
-    selector, the original kept. `vram_gb`: the budget it runs under there when it declared none."""
+def moved_task(task, why, lane="5080", vram_gb=None, display_shared=False):
+    """The task as `lane` runs it: that lane's contract (the 5080 exclusive unless `display_shared`, Wrysk
+    being away; a remote lane shared) and selector, the original kept. `vram_gb`: the budget it runs under
+    there when it declared none."""
     select = task.env.get("MESA_VK_DEVICE_SELECT")
     # Hosted device fixtures refuse another card unless the test lane is named as well.
     env = dict(task.env, MESA_VK_DEVICE_SELECT=GPU_DEVICES[lane], CUBARIUM_TEST_GPU_LANE=lane)
     record = dict(gpu=task.gpu, gpu_share=task.gpu_share, select=select, why=why, lane=lane,
                   test_lane=task.env.get("CUBARIUM_TEST_GPU_LANE"), vram_gb=task.vram_gb)
-    return replace(task, gpu=lane, gpu_share=remote_lane(lane), env=env, vram_gb=task.vram_gb or vram_gb,
+    share = remote_lane(lane) or (lane == "5080" and display_shared and task.gpu_share)
+    return replace(task, gpu=lane, gpu_share=share, env=env, vram_gb=task.vram_gb or vram_gb,
                    meta=dict(task.meta, gpu_moved=record))
 
 
@@ -1425,7 +1434,7 @@ class GpuGuard:
                 budget -= min(self.labd_vram(host, lane), peaks)
             budget += peaks
         try:
-            if lane == "5080" and self.game_running():
+            if lane == "5080" and not host.display_shared and self.game_running():
                 return "waiting for the Godot app to exit (5080 display GPU)"
             free = self.host_free_vram(host, lane)
             if free - budget < 3:
@@ -1436,8 +1445,33 @@ class GpuGuard:
         return None
 
     def allow_5080(self):
-        """The 5080 is open to agents' GPU work only while the allow marker exists (Wrysk plays on it)."""
-        return Path(str(self.d.inv.get("gpu_5080_allow_file", ALLOW_5080))).expanduser().exists()
+        """The 5080 is open to agents' GPU work only while the allow marker exists (Wrysk plays on it),
+        or while Wrysk is away from the desktop (desktop_idle)."""
+        return Path(str(self.d.inv.get("gpu_5080_allow_file", ALLOW_5080))).expanduser().exists() \
+            or self.desktop_idle()
+
+    def desktop_idle(self):
+        """Is Wrysk away from the desktop: hypridle's idle file exists (DESKTOP_IDLE) and hypridle runs,
+        so a file a crashed hypridle left behind never opens the card."""
+        now = self.d.clock()
+        cached = getattr(self, "idle_read", None)
+        if cached and now - cached[0] < 5:
+            return cached[1]
+        self.idle_read = (now, self.read_desktop_idle())
+        return self.idle_read[1]
+
+    def read_desktop_idle(self):
+        raw = str(self.d.inv.get("desktop_idle_file", DESKTOP_IDLE))
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        if not Path(raw.replace("$XDG_RUNTIME_DIR", runtime)).expanduser().exists():
+            return False
+        for comm in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                if comm.read_text().strip() == "hypridle":
+                    return True
+            except OSError:
+                continue
+        return False
 
     def fallback_hosts(self, host, lane):
         """Where `lane` is for a task the 5090 on `host` refused: the 5080 only on that same local host,
@@ -1496,7 +1530,7 @@ class GpuGuard:
             if not targets and anywhere:
                 notes.append(f"{lane}: no host with it is up")
             for target in targets:
-                moved = moved_task(task, why, lane, budget)
+                moved = moved_task(task, why, lane, budget, display_shared=target.display_shared)
                 if not could_ever_fit(moved, target):
                     if anywhere:   # local files, a host pin, too big for the host: never there
                         notes.append(f"{lane}: {never_there(moved, target)}")
@@ -1505,7 +1539,7 @@ class GpuGuard:
                     if not self.allow_5080():
                         notes.append("5080: closed to agents (no allow-5080 marker)")
                         continue
-                    if any(gpu_lane(t.gpu) == lane for t, _ in usage[target.name].gpu_tasks):
+                    if not moved.gpu_share and any(gpu_lane(t.gpu) == lane for t, _ in usage[target.name].gpu_tasks):
                         notes.append("5080: its lane is busy")
                         continue
                 reason = self.admission(moved, target, usage[target.name])
@@ -1554,6 +1588,12 @@ class GpuGuard:
     def tick(self):
         self.remote_tick()
         local = [h for h in self.d.hosts() if h.kind == "local" and h.gpu_slots > 0]
+        idle = any("5080" in h.gpu_names for h in local) and self.desktop_idle()
+        for host in local:
+            if host.display_shared != idle:
+                host.display_shared = idle
+                self.d.log(f"desktop {'idle: the 5080 is open and shared' if idle else 'in use again: the 5080 back on its own rules'}")
+                self.d.events.emit("desktop-idle" if idle else "desktop-active", host=host.name)
         if local:
             for line in self.kernel.poll(self.d.clock()):
                 if XID.search(line):

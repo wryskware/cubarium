@@ -514,7 +514,11 @@ fn rows() -> Vec<Row> {
         r("flora.step_every", "ticks", Range::at_least(1.0), "world ticks per plant step below 2x play speed (also the headless default); the period flora.plant_slices is counted at")
             .grade("N")
             .prov("numerics"),
-        r("flora.step_every_2x", "ticks", Range::at_least(1.0), "world ticks per plant step from 2x to below 3x play speed; its slices are flora.plant_slices scaled by this over flora.step_every").grade("N").prov("numerics"),
+        r("flora.step_every_2x", "ticks", Range::at_least(1.0), "world ticks per plant step from 2x to below 3x play speed; its slices are flora.plant_slices scaled by this over flora.step_every")
+            // 2026-12-13 (Wrysk): 80, from the 1x period's 40.
+            .retired(&[40])
+            .grade("N")
+            .prov("numerics"),
         r("flora.step_every_3x", "ticks", Range::at_least(1.0), "world ticks per plant step at 3x play speed and above; its slices are flora.plant_slices scaled by this over flora.step_every").grade("N").prov("numerics"),
         r("flora.plant_slices", "slices", Range::at_least(1.0), "the plant step spread at 1x: slices of the world stepped one per clock tick (1 = whole at every speed); other speeds scale it by their period over flora.step_every, so each tick carries the same share")
             // PLANT-EVERY-TICK (branch `schedule`, 2026-11-30) moves the default from 20; until

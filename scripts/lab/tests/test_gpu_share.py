@@ -113,9 +113,11 @@ class SharedGpuTests(guard.GuardCase):
         for vram in (None, 0, -1, True, "4", float("inf"), float("nan")):
             with self.subTest(vram=vram), self.assertRaisesRegex(ValueError, "vram_gb"):
                 apply_spec(dict(gpu=True, gpu_share=True, vram_gb=vram, _gpu={}), self.d.ctx)
-        for gpu in (False, None, "5080"):
+        for gpu in (False, None):
             with self.subTest(gpu=gpu), self.assertRaisesRegex(ValueError, "gpu_share"):
                 Task("bad", ["true"], gpu=gpu, gpu_share=True, vram_gb=2)
+        # The 5080 shares while Wrysk is away (gpuguard DESKTOP_IDLE, 2026-12-13), so a shared 5080 task is valid.
+        self.assertTrue(Task("ok", ["true"], gpu="5080", gpu_share=True, vram_gb=2).gpu_share)
         with self.assertRaisesRegex(ValueError, "gpu_share"):
             Task("bad", ["true"], gpu=True, gpu_share="yes", vram_gb=2)
 

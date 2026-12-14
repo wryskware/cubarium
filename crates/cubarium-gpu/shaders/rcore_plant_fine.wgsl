@@ -165,7 +165,7 @@ fn plantFineLit(base: vec3<f32>, p: vec3<f32>, n: vec3<f32>, ao: f32) -> vec3<f3
 // crease darkens the face at the sample's place on it (bits 3-6 of `depth`'s word).
 // FINE-PLANTS-6: a glowing row lights as a coarse cell's emitting texel does (`rcGlyphFace` with
 // GLOW-EASE's `entryEmit`): the glow `e` (each glowing state's, by its share, times the candle)
-// plus the lit pigment times what the glow has not taken over (`1 - on`), where a state's glow
+// plus the lit pigment (GLOW-EDGE: all of it), where a state's glow
 // share eases in over the entry's word [2].y from its change's start, layered as the colour
 // shares are. FINE-GLOW: that is `[light] colour_fade_s`, over which the stand's coarse cells
 // blend their glow (`life_rows.wgsl`'s `blendRows`), so the two models' glows keep pace.
@@ -190,7 +190,6 @@ fn plantFineShade(cell1: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f3
     var lit = vec3(0.0);
     var litW = 0.0;
     var e = vec3(0.0);
-    var on = 0.0;
     var found = false;
     for (var k = 0u; k < n; k++) {
         let st = pfEntry(f.entry, PF_GROWN + 3u + k);
@@ -206,19 +205,18 @@ fn plantFineShade(cell1: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f3
         }
         if (glows) {
             e += ew[k] * pfPalEmit(u32(row));
-            on += ew[k];
         }
     }
     if (!found) { return false; }
     e *= f.glow;
-    on = clamp(on, 0.0, 1.0);
+    // GLOW-EDGE: the glow adds to the lit face (`rcGlyphFace`): never darker than unlit by it.
     var colour = e;
-    if (on < 1.0 && litW > 0.0) {
+    if (litW > 0.0) {
         let word = bitcast<u32>(depth);
         let du = i32((word >> 3u) & 3u);
         let dv = i32((word >> 5u) & 3u);
         let ao = modelCrease(f.crease, du, dv, vec2(4, 4));
-        colour += (1.0 - on) * plantFineLit(lit / litW, f.mid, f.n, ao);
+        colour += plantFineLit(lit / litW, f.mid, f.n, ao);
     }
     *rgb = hazed(colour, hz);
     if (any(e > vec3(0.0))) { RC_EMIT = rcEmitted(hazed(e, hz), hz); }

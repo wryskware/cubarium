@@ -133,6 +133,8 @@ class Host:
 
     gpu_lanes: list | None = None    # named devices; true asks the 5090 first (gpuguard any_card)
     gpu_share_max: int = 3           # maximum simultaneous shared tasks per device
+    display_shared: bool = False     # runtime: the 5080 shares like the 5090 while Wrysk is away
+                                     # (gpuguard.GpuGuard.desktop_idle, set each tick)
     gpu_pci_buses: dict = field(default_factory=dict)  # kernel Xid PCI addresses per named device
     tools: list | None = None        # tools tasks may need ("nextest"); None: probed locally, none remote
     probed_tools: list | None = None # labd-installed tools the remote probe found ("rust-1.98.1", "nextest")
@@ -798,7 +800,7 @@ def gpu_waiting(task, host, usage):
     held = [t for t, _ in usage.gpu_tasks if gpu_lane(t.gpu) == name]
     if name not in host.gpu_names:
         return True
-    if task.gpu_share and (name == "5090" or remote_lane(name)):
+    if task.gpu_share and (name == "5090" or remote_lane(name) or (name == "5080" and host.display_shared)):
         return (not shares_lane(host, name)
                 or len(held) >= host.gpu_share_max
                 or any(not t.gpu_share and t not in usage.gpu_joinable for t in held))

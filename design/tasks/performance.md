@@ -15,9 +15,14 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after five cuts (a9657a2de, c0ed9a338,
   68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
   same job's three-cut control read 25.9) and 18.3 ms on the 3x clock. Wrysk's own world (fixture
-  `runs/sim-bench/fixtures/world6-day8-103347`) is a fifth lighter on Eidolon but has three animal hitches: the
-  lanternjaws' patrol one tick in five (being cut), the colony's survey every 200 ticks (10 ms), and one 53 ms
-  tick, probably the nesting step. In play 1x holds on the desktop only: the 3070 machine runs 8.5-12 ticks/s, and 15 with every render helper off
+  `runs/sim-bench/fixtures/world6-day8-103347`) is lighter: sim alone on the 5090 with the sixth cut (95da1ca31,
+  the lanternjaws' repeated route search) it reads 17.4 ms on the 2x clock and 13.2 on the 3x clock, so both fit
+  alone. In the app on the 5090 it reaches 28.6 ticks/s of 40 at 2x and 43.9 of 60 at 3x (step 30.9 and 19.8 ms:
+  about half as long again as alone, on cores shared with the picture side's helpers). Since then the plants
+  step every 80 ticks at 2x (Wrysk 2026-12-13, 147119d38: 17.5 to 14.3 ms alone on Eidolon; not yet re-measured
+  in the app). Hitches left there, all in the births step (being cut, branch births-timers): the colony's survey every 200 ticks (10 ms), the nesting
+  step every 200 ticks (7.4 ms), and a 53 ms tick when the rimling's soil eggs try to hatch. On the 3070 machine
+  1x does not hold: it runs 8.5-12 ticks/s, and 15 with every render helper off
   (step 53.7 ms in the app, 38.5 less water in the probe at four threads), so the step itself must lose about a
   quarter there. The hunter waypoint rebuild (8-13 ms) is still unmeasured: the day-12 world has no
   Veilhounds, and the two on Wrysk's world did not hunt in the window timed; wrap_join corner roll unfixed. Time plant and animal changes with

@@ -110,6 +110,77 @@ pub struct Counts {
     pub spare_bytes: usize,
 }
 
+/// VINE-ASIDE: **the room a pick leaves round its camera**: every copy that any camera within
+/// `travel` voxels of the pick's eye, turned by at most `turn` radians, could see is chosen
+/// (with the sides such an eye could see), so a picture drawn with a camera that moved that
+/// much since the pick shows no copy missing. Zero (the default): exactly the pick's camera,
+/// today's pick. The bound is the watch's ([`super::watch`]): such a move shifts a point at
+/// distance `r` in the camera's frame by at most `travel + turn r`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Guard {
+    pub travel: f32,
+    pub turn: f32,
+}
+
+impl Guard {
+    pub fn is_zero(&self) -> bool {
+        self.travel <= 0.0 && self.turn <= 0.0
+    }
+
+    /// How far a point at distance `reach` from the eye may move in the camera's frame.
+    fn room(&self, reach: f64) -> f64 {
+        f64::from(self.travel) + f64::from(self.turn) * reach
+    }
+}
+
+/// VINE-ASIDE: **whether a picture drawn with `view` may show a pick made for `planned` with
+/// `guard`**: the same projection, slice and haze, and a move between them (travel, and the
+/// turn of the camera's frame) within the guard. A zero guard asks for the same camera.
+pub fn guard_holds(planned: &CoreView, view: &CoreView, size: (u32, u32), guard: Guard) -> bool {
+    if planned == view {
+        return true;
+    }
+    if planned.slice != view.slice || planned.haze_full != view.haze_full || guard.is_zero() {
+        return false;
+    }
+    let (Some(a), Some(b)) = (Pose::of(planned, size), Pose::of(view, size)) else { return false };
+    if !b.same_projection(&a) {
+        return false;
+    }
+    let (travel, turn) = b.step(&a);
+    travel <= f64::from(guard.travel) && turn <= f64::from(guard.turn)
+}
+
+/// VINE-ASIDE: whether two sources are of one world (a new version of it keeps it; a load,
+/// a new world or a new map does not).
+pub fn same_world(a: &Source, b: &Source) -> bool {
+    Arc::ptr_eq(&a.world_id, &b.world_id)
+}
+
+/// VINE-ASIDE: how far the camera moved from `from` to `to` (travel voxels, turn radians), when
+/// both have a usable frame and the same projection.
+pub fn view_step(from: &CoreView, to: &CoreView, size: (u32, u32)) -> Option<(f64, f64)> {
+    let (a, b) = (Pose::of(from, size)?, Pose::of(to, size)?);
+    b.same_projection(&a).then(|| b.step(&a))
+}
+
+impl Counts {
+    /// PRESENTER-LEAN, VINE-ASIDE: a picture that chose nothing: this picture's counts none,
+    /// the totals held kept.
+    pub fn idle(&mut self) {
+        self.scanned = 0;
+        (self.baked, self.compared_bakes, self.same_bakes, self.same_bakes_with_owners) = (0, 0, 0, 0);
+        (self.rebakes, self.revised_bakes, self.reused) = (0, 0, 0);
+        self.admitted = 0;
+        self.budgeted = 0;
+        self.full = 0;
+        self.upload_writes = 0;
+        self.upload_bytes = 0;
+        self.table_bytes = 0;
+        (self.select_ms, self.set_ms, self.scan_ms) = (0., 0., 0.);
+    }
+}
+
 /// VINE-PICK: what a frame's pick hands the core: the copies that changed, and the packed
 /// meshes no copy wants any more ([`cubarium_gpu::wgpu_backend::render_core::RenderCore::change_vine_draws`]).
 #[derive(Default)]
@@ -319,6 +390,8 @@ struct Aim {
     top: i32,
     haze_full: f32,
     limits: (u32, u32),
+    /// VINE-ASIDE: the margins below hold for the guard they were taken with.
+    guard: Guard,
 }
 
 /// A frame's inputs, for testing boxes.
@@ -332,6 +405,7 @@ struct Ctx<'a> {
     now: f64,
     top: i32,
     dims: [f32; 3],
+    guard: Guard,
 }
 
 /// CPU work up to the first admission. Finish this on the same presenter, or forget
@@ -432,6 +506,8 @@ pub struct Presenter {
     baked_revs: FxHashMap<(Cell, u8), u64>,
     pub counts: Counts,
     pub frames: u64,
+    /// VINE-ASIDE: the room the picks leave round their camera ([`Self::set_guard`]).
+    guard: Guard,
 }
 
 /// VINE-CHURN: a baked mesh no copy keeps ([`Presenter::spare`]): its revision, mesh and owner
@@ -455,6 +531,7 @@ struct Settled {
     size: (u32, u32),
     look: LodLook,
     limits: (u32, u32),
+    guard: Guard,
 }
 
 pub(super) fn surviving_ranges(source: &Source, runs: &[OwnerRun]) -> Option<Ranges> {
@@ -498,6 +575,24 @@ fn every_side() -> bool {
     *ALL.get_or_init(|| std::env::var_os("CUBARIUM_VINE_ALL_SIDES").is_some_and(|v| v == "1"))
 }
 
+/// VINE-ASIDE: a box's test widened by `guard`: seen when some camera within the guard could
+/// see it. A box out of view whose margin (at least the move that brings it into view) is
+/// within the guard's room at its reach counts as seen, and stays so until it may have moved
+/// out of that room (its margin: the room left); one beyond it waits until the room could
+/// reach it. A box in view keeps its own margin (leaving the view is sooner than leaving the
+/// room, and testing early is always safe).
+fn guarded(judged: watch::Judged, guard: Guard) -> watch::Judged {
+    if judged.visible || !judged.margin.is_finite() {
+        return judged;
+    }
+    let room = guard.room(judged.reach);
+    if judged.margin <= room {
+        watch::Judged { visible: true, margin: room - judged.margin, reach: judged.reach }
+    } else {
+        watch::Judged { visible: false, margin: judged.margin - room, reach: judged.reach }
+    }
+}
+
 fn by_priority(visible: &mut [Visible]) {
     visible.sort_unstable_by(|a, b| b.pixels.total_cmp(&a.pixels).then_with(|| a.distance2.total_cmp(&b.distance2)).then(a.origin.cmp(&b.origin)));
 }
@@ -512,6 +607,22 @@ impl Presenter {
         self.forgotten || self.counts.waiting > 0 || self.counts.fading > 0
     }
 
+    /// VINE-ASIDE: the room the following picks leave round their camera ([`Guard`]). Another
+    /// guard than the last pick's tests everything again, as another level aim does.
+    pub fn set_guard(&mut self, guard: Guard) {
+        self.guard = guard;
+    }
+
+    pub fn guard(&self) -> Guard {
+        self.guard
+    }
+
+    /// PRESENTER-LEAN: the last pick left nothing in progress: asked again for the same
+    /// inputs it is kept ([`Self::keep`]).
+    pub fn settled(&self) -> bool {
+        self.settled.is_some()
+    }
+
     /// PRESENTER-LEAN: **whether this frame keeps the copies the last one chose**, with no scan
     /// of the visible bricks: true when the last frame was settled ([`Settled`]) and this one
     /// asks for the same source (the world version's vines), view, size, level look and caps.
@@ -521,22 +632,13 @@ impl Presenter {
         let same = match (&self.settled, source, limits) {
             (Some(s), Some(source), Some(limits)) => {
                 Arc::ptr_eq(&s.source, source) && s.view == *view && s.size == size && s.look == look && s.limits == limits
+                    && s.guard == self.guard
             }
             _ => false,
         };
         if same {
             self.frames += 1;
-            let c = &mut self.counts;
-            c.scanned = 0;
-            (c.baked, c.compared_bakes, c.same_bakes, c.same_bakes_with_owners) = (0, 0, 0, 0);
-            (c.rebakes, c.revised_bakes, c.reused) = (0, 0, 0);
-            c.admitted = 0;
-            c.budgeted = 0;
-            c.full = 0;
-            c.upload_writes = 0;
-            c.upload_bytes = 0;
-            c.table_bytes = 0;
-            (c.select_ms, c.set_ms, c.scan_ms) = (0., 0., 0.);
+            self.counts.idle();
         }
         same
     }
@@ -560,6 +662,7 @@ impl Presenter {
             forgotten: true,
             settled: None,
             frames: self.frames,
+            guard: self.guard,
             ..Default::default()
         };
     }
@@ -593,7 +696,7 @@ impl Presenter {
             let mut out = Picked::default();
             if self.world_id.is_some() {
                 self.drop_all(&mut out);
-                *self = Self { threads: self.threads, ..Default::default() };
+                *self = Self { threads: self.threads, guard: self.guard, ..Default::default() };
             }
             return out;
         };
@@ -613,7 +716,7 @@ impl Presenter {
         let mut out = Picked::default();
         if self.world_id.as_ref().is_some_and(|id| !Arc::ptr_eq(id, &source.world_id)) {
             self.drop_all(&mut out);
-            *self = Self { threads: self.threads, ..Default::default() };
+            *self = Self { threads: self.threads, guard: self.guard, ..Default::default() };
         }
         self.world_id = Some(source.world_id.clone());
         self.forgotten = false;
@@ -665,7 +768,7 @@ impl Presenter {
             }
         }
         let c = &source.config;
-        let aim = Aim { size, look, top: view.visible_top(c.height), haze_full: view.haze_full, limits: (qcap, bcap) };
+        let aim = Aim { size, look, top: view.visible_top(c.height), haze_full: view.haze_full, limits: (qcap, bcap), guard: self.guard };
         let pose = Pose::of(view, size);
         let changed = self.source_changes(source);
         self.drop_stale_spares(source, changed.as_deref());
@@ -689,6 +792,7 @@ impl Presenter {
             now,
             top: aim.top,
             dims: [c.width, c.height, c.depth].map(|v| v as f32),
+            guard: self.guard,
         };
         let window = self.threads.max(1) * JOBS_PER_WORKER;
         let pass = Pass {
@@ -702,7 +806,10 @@ impl Presenter {
             reset: false,
             demoted: false,
             reserve: 0,
-            sides: if every_side() { Sides::every() } else { Sides::of(view) },
+            // VINE-ASIDE: with a guard, the sides any eye within it could see.
+            sides: if every_side() { Sides::every() } else if self.guard.is_zero() { Sides::of(view) } else {
+                Sides::of(view).padded(self.guard.travel, self.guard.turn)
+            },
         };
         let scan_at = std::time::Instant::now();
         self.dirty.clear();
@@ -824,7 +931,7 @@ impl Presenter {
         };
         if !self.pending() && !self.moving && !pass.reset {
             self.settled = Some(Settled { source: source.clone(), view: *ctx.view, size: ctx.size,
-                look: ctx.look, limits: (pass.qcap as u32, pass.bcap as u32) });
+                look: ctx.look, limits: (pass.qcap as u32, pass.bcap as u32), guard: ctx.guard });
         }
         out
     }
@@ -913,7 +1020,13 @@ impl Presenter {
     /// The laps the view can see watched: those that left the range let go, new ones tested.
     fn watch_laps(&mut self, x: &Ctx, full: bool) {
         let c = &x.source.config;
-        let laps = laps_2d(x.view, x.dims, c.topology.wraps_z(), 0.);
+        // VINE-ASIDE: with a guard, the laps any camera within it could see (the turn's room
+        // taken at the farthest the view reaches).
+        let margin = if x.guard.is_zero() { 0. } else {
+            let reach = if x.view.haze_full > 0.0 { x.view.haze_full } else { x.view.rays.reach };
+            x.guard.room(f64::from(reach.max(0.0))) as f32
+        };
+        let laps = laps_2d(x.view, x.dims, c.topology.wraps_z(), margin);
         let range = (laps.x.clone(), laps.z.clone());
         if self.lap_range.as_ref() == Some(&range) {
             return;
@@ -980,6 +1093,8 @@ impl Presenter {
             }
         };
         let judged = watch::judge(x.view, x.pose.as_ref(), lo, hi, top);
+        let (in_view, view_margin) = (judged.visible, judged.margin);
+        let judged = if x.pose.is_some() && !x.guard.is_zero() { guarded(judged, x.guard) } else { judged };
         let mut margin = judged.margin;
         self.nodes[id as usize].visible = judged.visible;
         match unit {
@@ -1005,13 +1120,26 @@ impl Presenter {
                 if judged.visible {
                     let centre = lo.map(|v| v + SIDE as f32 * 0.5);
                     let pixels = x.projection.at(centre);
-                    let ideal = ideal_level(pixels, 0.125, x.look.target_px);
+                    // VINE-GUARD: a brick seen only through the guard (or whose centre this
+                    // camera gives no pixels) takes the level the nearest camera within the
+                    // guard could want ([`watch::Pose::guard_pixels`]), not this camera's.
+                    let near = match &x.pose {
+                        Some(p) if !x.guard.is_zero() && (!in_view || !(pixels > 0.0)) => p.guard_pixels(centre, f64::from(x.guard.travel)),
+                        _ => None,
+                    };
+                    let ideal = ideal_level(near.map_or(pixels, |(px, _)| px), 0.125, x.look.target_px);
                     let lod = self.book.entry(cid).or_insert_with(|| LodState::new(ideal, 4));
                     lod.update(ideal, 4, x.now, &x.look);
                     let fading = lod.fading(x.now, &x.look);
                     let (a, b) = lod.draw(x.now, &x.look);
-                    margin = margin.min(match (&x.pose, fading) {
-                        (Some(p), false) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
+                    margin = margin.min(match (&x.pose, fading, near) {
+                        // Tested again before it may come into this camera's view (its
+                        // level then this camera's), or its distance move it out of its band; a
+                        // brick in view whose centre has no pixels, every picture.
+                        (Some(_), false, Some((_, distance))) if !in_view => {
+                            watch::Pose::guard_level_margin(distance, ideal, lod.level(), 4, &x.look).min(view_margin)
+                        }
+                        (Some(p), false, None) => p.level_margin(centre, ideal, lod.level(), 4, &x.look),
                         _ => 0.0,
                     });
                     self.moving |= fading;
@@ -2441,6 +2569,61 @@ mod tests {
         assert!(tested * 5 < everything, "tested {tested} bricks of {everything}");
     }
 
+    /// VINE-ASIDE: **a pick made with a guard draws every copy that a camera within the guard
+    /// sees**, and its incremental tests (the watch's margins taken with the guard) draw what
+    /// testing everything with the guard draws. Every brick asks for detail (a tiny pixel
+    /// aim), so a copy seen is a copy drawn. Rejects a guard that misses a copy entering the
+    /// view (an edge, a lap) and margins that hold a guarded decision too long.
+    #[test]
+    fn a_guarded_pick_draws_every_copy_a_camera_within_its_guard_sees() {
+        let (source, meshes) = field(12);
+        let size = (320, 180);
+        let look = LodLook { target_px: 0.01, ..Default::default() };
+        let limits = Some((1 << 20, 1 << 30));
+        let guard = Guard { travel: 3.0, turn: 4f32.to_radians() };
+        let copies = |p: &Presenter| -> FxHashSet<[i32; 3]> { p.drawn_now().into_iter().map(|d| d.origin).collect() };
+        let (mut g, mut r) = (Presenter::default(), Presenter::default());
+        g.set_guard(guard);
+        r.set_guard(guard);
+        let (mut checked, mut extra) = (0, 0);
+        for i in 0..60 {
+            let (yaw, x) = (i as f32 * 1.5, i as f32 * 0.2);
+            let planned = camera(yaw, x, size);
+            let now = f64::from(i) * 0.05;
+            stock(&mut g, &meshes);
+            stock(&mut r, &meshes);
+            g.frame(Some(&source), &planned, size, look, now, limits, |_, _| (true, 0));
+            r.reference = None;
+            r.frame(Some(&source), &planned, size, look, now, limits, |_, _| (true, 0));
+            assert_eq!(picture(&g), picture(&r), "frame {i}: the incremental guarded pick");
+            let drawn = copies(&g);
+            // Cameras turned and moved about the planned one; those inside the guard checked.
+            for (dy, dx) in [(-3.5, 0.0), (3.5, 0.0), (-2.0, 0.6), (2.0, -0.6), (0.0, 1.0), (1.0, 1.0)] {
+                let view = camera(yaw + dy, x + dx, size);
+                if !guard_holds(&planned, &view, size, guard) { continue; }
+                let mut e = Presenter::default();
+                stock(&mut e, &meshes);
+                e.frame(Some(&source), &view, size, look, now, limits, |_, _| (true, 0));
+                let seen = copies(&e);
+                let missing: Vec<_> = seen.difference(&drawn).collect();
+                assert!(missing.is_empty(), "frame {i}, camera turned {dy} moved {dx}: {missing:?} seen but not drawn");
+                checked += 1;
+                extra += drawn.len() - seen.len();
+            }
+        }
+        assert!(checked > 100, "{checked} cameras inside the guard checked");
+        assert!(extra > 0, "the guard draws copies just out of view ({extra})");
+        // A zero guard draws exactly its camera's copies.
+        let view = camera(10., 1., size);
+        let (mut z, mut e) = (Presenter::default(), Presenter::default());
+        z.set_guard(Guard::default());
+        stock(&mut z, &meshes);
+        stock(&mut e, &meshes);
+        z.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
+        e.frame(Some(&source), &view, size, look, 0., limits, |_, _| (true, 0));
+        assert_eq!(picture(&z), picture(&e));
+    }
+
     /// A model failure between scan and upload drops the pending changes. After the
     /// core and presenter forget together, even an unchanged eye needs a full new set.
     #[test]
@@ -2611,3 +2794,8 @@ mod pick_tests;
 #[cfg(test)]
 #[path = "draw_sides_indep_tests.rs"]
 mod draw_sides_indep_tests;
+
+/// VINE-ASIDE: the independent pass on the guard (superset law, fit refusal).
+#[cfg(test)]
+#[path = "draw_guard_indep_tests.rs"]
+mod draw_guard_indep_tests;

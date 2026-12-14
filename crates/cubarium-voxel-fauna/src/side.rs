@@ -644,6 +644,9 @@ side_table! {
         // JAW-CACHE: the flowers a hunter's ambush proved out of reach, under what the proof
         // holds on (`hunt::AmbushMemo`; a cache, proved again after a load).
         ambush_memo: crate::hunt::AmbushMemo,
+        // PATROL-SPREAD: a hunter's route searches' answers from where it stands
+        // (`hunt::RouteMemo`; a cache, searched again after a load).
+        route_memo: crate::hunt::RouteMemo,
     }
 }
 
@@ -703,7 +706,8 @@ impl SideTable {
             brain_memory,
             hunt_paths,
             bonds,
-            ambush_memo
+            ambush_memo,
+            route_memo
         );
         for value in self.kickers_seen.values() {
             r.vec(&child(p, "kickers_seen"), value);
@@ -727,7 +731,8 @@ impl cubarium_voxel::memory::HeapBytes for Sides {
             brain_memory,
             hunt_paths,
             bonds,
-            ambush_memo
+            ambush_memo,
+            route_memo
         );
         if let Some(value) = &self.kickers_seen {
             r.vec(&child(p, "kickers_seen"), value);

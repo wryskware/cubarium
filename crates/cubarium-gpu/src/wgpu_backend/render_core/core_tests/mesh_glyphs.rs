@@ -450,7 +450,8 @@ impl Rig {
     fn load_emitting(&mut self, scene: &Scene) {
         self.key += 1;
         let p = self.r.params();
-        let style = VoxelStyle::new([0.3, 0.3, 0.3], [0.3, 0.3, 0.3], [0.3, 0.3, 0.3]).with_emit(Some(EMIT)).emit_whole(true);
+        // GLOW-EDGE: an emitter draws its lit pigment plus its glow; a black pigment leaves the glow alone.
+        let style = VoxelStyle::new([0.0; 3], [0.0; 3], [0.0; 3]).with_emit(Some(EMIT)).emit_whole(true);
         let ok = self.r.stage([self.key; SLOW_PLANES], |st| {
             st.owed.mark_full();
             write_upload(&scene.cells, p.width, p.height, p.depth, st.owed, st.voxels, st.carried);

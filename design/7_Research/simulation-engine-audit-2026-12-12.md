@@ -57,7 +57,7 @@ Eidolon, main `672fa2f46`, eight threads, fine clocks on, the water held to one 
 
 Labd `1213-095705-sim-bench-f1289fa5-ca47e-bfba` and `1213-095713-sim-bench-f1289fa5-ca47e-6bf3`. At 120 the plant begin is shorter than the recheck, so the recheck now sets that stage.
 
-### Second to fifth cuts
+### Second to sixth cuts
 
 All are on main, each with an independent test pass and the full suite. Eidolon, in place, old/new/old, mean less water leg, 120 warm ticks:
 
@@ -67,11 +67,13 @@ All are on main, each with an independent test pass and the full suite. Eidolon,
 | The animals' shared caches refresh side by side | `68590026c` | 25.44 → 24.76, 0.68 ms | 19.46 → 18.67, 0.79 ms |
 | A newcomer's canopy is read only from the stands that can reach it | `01869620e` | 24.51 → 23.47, 1.04 ms | 18.69 → 17.48, 1.21 ms |
 | The drinking recheck reads its faces on the pool | `8a42c5718` | 23.47 → 23.10, 0.37 ms | 17.48 → 16.14, 1.33 ms |
+| A hunter remembers its route searches from where it stands | `95da1ca31` | 23.71 → 22.96, 0.76 ms (controls 1.06 apart) | 16.17 → 15.79, 0.38 ms |
 
 - **Spores.** A cold sky ray was about 40 of a glowcap face's 46 µs, and nine faces in ten fail on their substrate whatever the sky. Darkness only opens gates, so the face is read at its darkest first and the ray is cast only if it passes there. Verdicts and landings are unchanged: an independent sweep held 27,840 species and face pairs to the full gates. The first version saved nothing. The serial sweep reads about one planned landing in five again, after litter falls near it, and it cast the rays the plan had skipped. It now reads them the plan's way.
 - **Animal caches.** Beacons, the flowers' heads, the sight grid, and the route graphs followed by the ripple-snail's water map are four jobs on the pool, before the animals observe. `FaunaStep` fell 1.46 and 0.91 ms. The tick gained less than that: at period 40 the plant read is the longer side, and at 120 the plant read's drink rose 0.4 ms beside the new jobs. Per-tick digests of the old and the new order match, and one thread agrees with several every tick.
 - **Canopy.** A runner's search spent 16 of its 22 µs asking whether a daughter would have light under the canopy. Each ask walked about 1,280 stands in a window as wide as the widest crown; about 48 were near enough by their own species' crown. Stands beyond their own species' reach are now skipped, and whole columns through species bits kept in the column index: 42 → 6 µs an ask, the light the same to the bit against an oracle with no window. The seed bank's germinations ask the same question and gained more than the runners did. In a settled world the cut is 0.60 ms at period 40. It landed after the 5090 run below.
 - **Drinking.** Each tick about 19,900 faces near changed water are rechecked for a drinkable source, and about 550 change. The time was the reads themselves (55%) and a hash set of faces already seen (13%); a finer change record would not have helped, because most rechecked faces are real banks where the water moves. The pass now lists the unseen faces with a bitset, reads them from the frozen world on the pool, and applies the answers in the listed order: 3.13 → 1.46 ms a tick dry and 2.7 → 1.76 in steady rain, the same faces and the same field at any thread count. The gain shows where the plant begin beside it is short: 1.33 ms at period 120 dry and 0.79 in rain, 0.37 at period 40 dry and nothing in rain.
+- **Patrol.** The lanternjaws' patrol rule read as 12 ms of work every five ticks on both worlds, and looked like decisions that did not spread over the workers. It was one animal on each world repeating one search at every decision: on Wrysk's world a flower pick that grew 115,000 route nodes to settle a flower 4.4 m away (5 to 10 ms), on the day-12 world a carcass proved out of reach each time (4 to 15 ms). One decision cannot be split, so it set that tick's animal read. Each hunter now remembers up to eight flower picks and eight meal searches under its start (the route graph, the start node, the walk's steps), and a new start drops them. The heavy tick's decide pass fell from 8.0 to 3.1 ms on Wrysk's world and from 5.4 to 2.1 on the day-12 world; on Wrysk's world the leg's p95 fell from 24.2 to 20.4 ms and its mean by 1.1. The same decisions, held by an independent run with the memory against one with fresh searches.
 
 ### The timing starts cold
 
@@ -116,15 +118,45 @@ The fourth and fifth cuts take 1.7 ms off at period 40 against this job's contro
 
 The day-12 timing world reads 23.1 and 16.1 on the same commit. On Wrysk's world the animals' read is the longer of the two reads at both clocks, and the long ticks are all the animals':
 
-1. **The lanternjaws' patrol, one tick in five.** About 82 lanternjaws decide where to steer on the same one or two ticks of every five, about 145 µs a decision and 12 ms in all per five ticks, on both worlds. On Wrysk's world the decisions do not spread over the workers: the observe pass is 7.9 ms on that tick against 1.0 to 2.1 on the others, and the leg 23.1 ms against 16.1 to 16.6. On the timing world they spread about 2.4 ways on 8 threads (5.4 ms). This is the sixth cut, in progress.
+1. **The lanternjaws' patrol, one tick in five.** About 82 lanternjaws decide where to steer on the same one or two ticks of every five, about 145 µs a decision and 12 ms in all per five ticks, on both worlds. On Wrysk's world the decisions do not spread over the workers: the observe pass is 7.9 ms on that tick against 1.0 to 2.1 on the others, and the leg 23.1 ms against 16.1 to 16.6. On the timing world they spread about 2.4 ways on 8 threads (5.4 ms). It was one lanternjaw repeating one search, and the sixth cut (above, on main) removes it.
 2. **The colony's survey, every 200 ticks: 10 ms.** The rule `colony` reads its scene (owners 2.7 ms, reads 2.2, territories 1.0) and its budget (1.4) for 57 bodies over 178,000 faces, on one thread in the animal finish.
-3. **One tick of 53 ms** in the 480 measured, in the births step after the parents, with no rule clock on it. By the code and its cadence it is the nesting lineages' step (the bellwings' patches, counted over the whole world), every 600 or 1,200 ticks; no timer confirms that yet.
+3. **One tick of 53 ms** in the 480 measured: the rimling's soil egg bank. The world has no rimling bodies but its soil still holds their eggs, and the bank steps every 200 ticks on one thread in the births step. Two of the window's three steps were cheap; the third took 53 ms, which by the code is a hatch attempt: each cohort that is ready looks for the nearest leafy host in reach, and one that finds none waits and looks again at the next step. Timed with four timers on branch `births-timers` (`9495f21ec`, labd `1213-161439-sim-bench-9495f21e-9495f-4dc4`). My first reading of the code named the nesting step; the timer says otherwise.
+4. **The nesting lineages' step, every 200 ticks: 7.4 ms** (the bellwings' patches; counting the flowers takes 1.4 of it), also on one thread in the births step.
 
 The hunters' waypoint rebuild listed in `design/tasks/performance.md` did not show in this window: the rule clocks `pack` and `serial` are near zero. The window is 54 seconds of one midday, so two Veilhounds that did not hunt in it prove nothing about a hunt; that still needs a window with one.
 
+**On the 5090 with GPU water the simulation alone fits both speeds on this world.** Labd `1213-160028-sim-bench-gpu-8a42c571-f-7502`, exclusive timing phase, ten threads, 600 warm ticks, desktop load 15 to 23:
+
+| Arm | Mean | p50 | p95 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| Main `8a42c5718`, period 40, two controls | 18.75, 19.64 | 17.68, 18.49 | 24.97, 26.48 | 27.39, 28.90 | 75.0, 91.8 |
+| With the sixth cut, period 40 | 17.43 | 16.93 | 21.43 | 25.28 | 74.5 |
+| With the sixth cut, period 120 | 13.17 | 12.70 | 17.52 | 23.19 | 68.6 |
+
+**In the app it does not yet: 28.6 ticks/s of 40 at 2× and 43.9 of 60 at 3×.** The renderer thread ran its in-app probe on the same world and card (labd `1213-161402-world6-5090-speeds-1196`, main without the sixth cut, 2560×1440, Smooth at 100%, the camera orbiting, 30-second windows):
+
+| Speed | Ticks/s | Pictures/s | Tick, ms | Step, ms | Copy for the renderer, ms |
+|---|---:|---:|---:|---:|---:|
+| 1 | 20.0 | 56.1 | 50.0, paced | 28.2 | 4.1 |
+| 2 | 28.6 | 51.2 | 35.0 | 30.9 | 3.1 |
+| 3 | 43.9 | 57.7 | 22.8 | 19.8 | 2.0 |
+
+The step is about half as long again in the app as alone (plants 18.4 ms against 12.1, animals 13.9 against 9.3 at speed 1), in every phase alike. There the simulation's pool has twelve threads on six cores and shares them with the picture side's helpers; alone it had ten threads on eight cores. So a millisecond cut from the step alone is worth about one and a half in the app, and the rest of the gap is the shared cores, which the renderer thread is working on (the fine models' and vines' lists move off the simulation's cores).
+
+### The plant clock at 2×
+
+**Plants now step every 80 ticks at 2×, where they stepped every 40** (Wrysk, 13 December; main `147119d38`). The game already ran the plants every 120 ticks at 3×, so a plant was refreshed every 2 real seconds at 1× and at 3× but every second at 2×, and in the app at 2× the plants were 20 of the step's 31 ms. Eidolon, in place, main `ea8eccb03`, tick less the water leg:
+
+| World | Period 40 | Period 80 | Period 120 |
+|---|---:|---:|---:|
+| Wrysk's | 17.54 | 14.29 | 13.05 |
+| Day 12 | 22.00 | 16.59 | 14.85 |
+
+A world saved before the change holds 40 and takes 80 when it loads; a config that names a value keeps it. Every figure above this section that says "the 1× and 2× plant clock" or "period 40" is the old 2× clock, and is still the 1× clock. In the app the gain at 2× is not yet measured: the renderer thread's rerun of the three speeds will show it.
+
 ### What is left for 2× and 3×
 
-**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is about a fifth lighter on Eidolon (see "The world in play"), so it may already fit; it has not been timed on the 5090.
+**2× is met on the mean with the simulation alone: 24.1 ms against 25 on a busy desktop, 23.6 or better on a quieter one.** Its p95 is 29 ms, so one tick in ten or so still runs long. **3× is 1.6 ms away** on the timing world: 18.3 ms against 16.67. Wrysk's own world is lighter and fits both speeds with the simulation alone (13.2 ms on the 3× clock), but not yet in the app, where the step runs about half as long again: see "The world in play". In play the gap is 35.0 ms against 25 at 2× and 22.8 against 16.67 at 3×.
 
 **That is the simulation alone, on the desktop.** In the app the step shares its cores with the renderer's helpers. On 13 December the renderer thread measured the game at 8.5 to 12 ticks/s at 1× on the RTX 3070 machine (Ryzen 5 5600, the simulation on four cores) in this same forest. 1× holds in play on the desktop only.
 

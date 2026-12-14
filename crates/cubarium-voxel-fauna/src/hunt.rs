@@ -950,22 +950,171 @@ impl cubarium_voxel::memory::HeapBytes for AmbushMemo {
     }
 }
 
+/// The answers a [`RouteMemo`] holds of each kind at most; the oldest goes first. A cost
+/// bound, not a knob: an answer forgotten is only searched again.
+pub(crate) const ROUTE_MEMO_SLOTS: usize = 8;
+
+/// **A hunter's memory of its route searches from where it stands** (PATROL-SPREAD, the
+/// body's own session side entry `route_memo`, not saved): the answers of the breadth-first
+/// searches its flower ambush ([`Breadth::nearest`]) and its meal step
+/// ([`RouteGraph::distances_of`]) made from one start: the route graph (the `Arc` itself,
+/// held, so its address is never another graph's), the start node and the steps the walk
+/// takes. Each answer is a function of these and of what was asked, so one read back under
+/// the same start is the answer a fresh search finds; a new start drops them all. A hunter
+/// that stands still (waiting, or held at a wall) asked the same question every decision,
+/// and one whose answer lay past the walk's steps searched the whole field out to them each
+/// time (world 6: 115,000 nodes, 5-10 ms, for one lanternjaw's flower; day 12: 250,000 nodes'
+/// graph, 4-15 ms, for one lanternjaw's carcass out of reach).
+#[derive(Clone)]
+pub(crate) struct RouteMemo {
+    graph: Arc<RouteGraph>,
+    from: usize,
+    steps: u32,
+    /// A flower ambush's pick: (`flower_ambush_m` and the light reach as bits, the flower)
+    /// to the node [`Breadth::nearest`] took, if any.
+    picks: Vec<([u64; 2], FlowerAt, Option<usize>)>,
+    /// A meal step's search: the listed nodes to their distances.
+    meals: Vec<(Vec<usize>, Vec<Option<u32>>)>,
+}
+
+impl RouteMemo {
+    fn holds(&self, r: &RouteStart) -> bool {
+        Arc::ptr_eq(&self.graph, &r.graph) && self.from == r.from && self.steps == r.steps
+    }
+
+    /// The ambush node remembered for `flower` under rule `rule` from start `r`; `None` when
+    /// not remembered (`Some(None)`: remembered with no node in reach).
+    fn pick(memo: Option<&RouteMemo>, r: &RouteStart, rule: [u64; 2], flower: FlowerAt) -> Option<Option<usize>> {
+        #[cfg(test)]
+        if route_memo_switch::OFF.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let m = memo.filter(|m| m.holds(r))?;
+        let got = m.picks.iter().find(|p| p.0 == rule && p.1 == flower).map(|p| p.2);
+        #[cfg(test)]
+        if let Some(j) = got {
+            route_memo_switch::read(if j.is_some() { route_memo_switch::PICK_NODE } else { route_memo_switch::PICK_NONE });
+        }
+        got
+    }
+
+    /// The distances remembered for `nodes` from start `r`.
+    fn meal(memo: Option<&RouteMemo>, r: &RouteStart, nodes: &[usize]) -> Option<Vec<Option<u32>>> {
+        #[cfg(test)]
+        if route_memo_switch::OFF.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let m = memo.filter(|m| m.holds(r))?;
+        let got = m.meals.iter().find(|e| e.0 == nodes).map(|e| e.1.clone());
+        #[cfg(test)]
+        if got.is_some() {
+            route_memo_switch::read(route_memo_switch::MEAL);
+        }
+        got
+    }
+
+    /// `memo` kept under start `r` (a fresh one under another), to take `add`.
+    fn under(memo: Option<&RouteMemo>, r: &RouteStart, add: impl FnOnce(&mut RouteMemo)) -> RouteMemo {
+        let mut m = match memo.filter(|m| m.holds(r)) {
+            Some(m) => m.clone(),
+            None => RouteMemo { graph: r.graph.clone(), from: r.from, steps: r.steps, picks: Vec::new(), meals: Vec::new() },
+        };
+        add(&mut m);
+        m
+    }
+
+    fn with_pick(memo: Option<&RouteMemo>, r: &RouteStart, rule: [u64; 2], flower: FlowerAt, node: Option<usize>) -> RouteMemo {
+        RouteMemo::under(memo, r, |m| {
+            m.picks.retain(|p| !(p.0 == rule && p.1 == flower));
+            if m.picks.len() >= ROUTE_MEMO_SLOTS {
+                m.picks.drain(..=m.picks.len() - ROUTE_MEMO_SLOTS);
+            }
+            m.picks.push((rule, flower, node));
+        })
+    }
+
+    fn with_meal(memo: Option<&RouteMemo>, r: &RouteStart, nodes: Vec<usize>, found: Vec<Option<u32>>) -> RouteMemo {
+        RouteMemo::under(memo, r, |m| {
+            m.meals.retain(|e| e.0 != nodes);
+            if m.meals.len() >= ROUTE_MEMO_SLOTS {
+                m.meals.drain(..=m.meals.len() - ROUTE_MEMO_SLOTS);
+            }
+            m.meals.push((nodes, found));
+        })
+    }
+}
+
+/// PATROL-SPREAD-TESTS: the test switch that never reads a [`RouteMemo`] (every search runs
+/// fresh; the memory is still written), and the count of remembered answers read back, by
+/// kind (process-global: one test per process, as nextest runs them).
+#[cfg(test)]
+pub(crate) mod route_memo_switch {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    pub(crate) static OFF: AtomicBool = AtomicBool::new(false);
+    pub(crate) static HITS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    /// A flower pick remembered with a node, one remembered with none, a meal search.
+    pub(crate) const PICK_NODE: usize = 0;
+    pub(crate) const PICK_NONE: usize = 1;
+    pub(crate) const MEAL: usize = 2;
+    pub(crate) fn read(kind: usize) {
+        HITS[kind].fetch_add(1, Ordering::SeqCst);
+    }
+    pub(crate) fn hits(kind: usize) -> u64 {
+        HITS[kind].load(Ordering::SeqCst)
+    }
+}
+
+/// The graph by its version and size, not its address (as [`AmbushMemo`]'s).
+impl std::fmt::Debug for RouteMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RouteMemo")
+            .field("graph", &(self.graph.stamp.as_ref().map(|s| s.version), self.graph.faces.len()))
+            .field("from", &self.from)
+            .field("steps", &self.steps)
+            .field("picks", &self.picks)
+            .field("meals", &self.meals)
+            .finish()
+    }
+}
+
+impl cubarium_voxel::memory::HeapBytes for RouteMemo {
+    fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
+        r.vec(&cubarium_voxel::memory::child(p, "picks"), &self.picks);
+        r.vec(&cubarium_voxel::memory::child(p, "meals"), &self.meals);
+        for (nodes, found) in &self.meals {
+            r.vec(&cubarium_voxel::memory::child(p, "meals.nodes"), nodes);
+            r.vec(&cubarium_voxel::memory::child(p, "meals.found"), found);
+        }
+    }
+}
+
 /// **The ambush node for one flower** (JAW-CACHE): none at once when `memo` holds the flower
 /// out of reach under `key`; else [`Breadth::nearest`] over `cands` on `field` (made on first
 /// need, shared by the decision's flowers). With the write to the memory: the flower added
 /// when the field found none, the memory dropped when it was under another key, else none.
+/// The decision calls [`ambush_pick_or`], this with its search built only when it runs.
+#[cfg(test)]
 fn ambush_pick(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt, field: &mut Option<Breadth>, cands: &[(f64, usize)]) -> (Option<usize>, Option<Option<AmbushMemo>>) {
+    let (j, write, _) = ambush_pick_or(memo, key, flower, None, || field.get_or_insert_with(|| Breadth::new(&key.graph, key.from, key.steps)).nearest(&key.graph, cands));
+    (j, write)
+}
+
+/// [`ambush_pick`] with `search` for its search, or `known`, that search's answer remembered
+/// (PATROL-SPREAD, [`RouteMemo`]); with whether it searched.
+fn ambush_pick_or(memo: Option<&AmbushMemo>, key: &AmbushKey, flower: FlowerAt, known: Option<Option<usize>>, search: impl FnOnce() -> Option<usize>) -> (Option<usize>, Option<Option<AmbushMemo>>, bool) {
     if memo.is_some_and(|m| m.knows(key, flower)) {
-        return (None, None);
+        return (None, None, false);
     }
-    let field = field.get_or_insert_with(|| Breadth::new(&key.graph, key.from, key.steps));
-    let j = field.nearest(&key.graph, cands);
+    let (j, searched) = match known {
+        Some(j) => (j, false),
+        None => (search(), true),
+    };
     let write = match (j, memo) {
         (None, _) => Some(Some(AmbushMemo::with(memo, key, flower))),
         (Some(_), Some(m)) if !m.key.same(key) => Some(None),
         _ => None,
     };
-    (j, write)
+    (j, write, searched)
 }
 
 fn route_start<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>) -> Option<RouteStart> {
@@ -1199,7 +1348,19 @@ fn meal_step_among<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view:
         Some(r) => {
             let picks: Vec<(Site, usize)> = near.iter().filter_map(|&(s, _)| r.node_for(s, v).map(|j| (s, j))).collect();
             let nodes: Vec<usize> = picks.iter().map(|p| p.1).collect();
-            let found = r.graph.distances_of(r.from, r.steps, &nodes);
+            // PATROL-SPREAD: the answer of the last such search from this start, if it made one.
+            let found = match RouteMemo::meal(fauna.route_memo(a.id), r, &nodes) {
+                Some(found) => {
+                    debug_assert_eq!(found, r.graph.distances_of(r.from, r.steps, &nodes), "PATROL-SPREAD: a remembered meal search differs from a fresh one");
+                    found
+                }
+                None => {
+                    let found = r.graph.distances_of(r.from, r.steps, &nodes);
+                    let m = RouteMemo::with_meal(fauna.route_memo(a.id), r, nodes, found.clone());
+                    fauna.set_route_memo(a.id, Some(m));
+                    found
+                }
+            };
             let best = picks
                 .iter()
                 .zip(found)
@@ -1595,10 +1756,21 @@ fn flower_ambush<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &
                 (d <= radius && (b.y_m - crate::surface_m(site.y, v)).abs() <= light_m).then_some(d)
             };
             // The pick: the node nearest the flower, then nearest by route, then by key.
-            let cands: Vec<(f64, usize)> = r.graph.nodes_around((b.x, b.z), radius).filter_map(|j| near(j).map(|d| (d, j))).collect();
-            let (j, write) = ambush_pick(fauna.ambush_memo(a.id), key, flower_at(&b), &mut field, &cands);
+            // PATROL-SPREAD: the answer of the last such search from this start, if it made one.
+            let flower = flower_at(&b);
+            let rule = [radius.to_bits(), light_m.to_bits()];
+            let known = RouteMemo::pick(fauna.route_memo(a.id), r, rule, flower);
+            let search = || {
+                let cands: Vec<(f64, usize)> = r.graph.nodes_around((b.x, b.z), radius).filter_map(|j| near(j).map(|d| (d, j))).collect();
+                field.get_or_insert_with(|| Breadth::new(&key.graph, key.from, key.steps)).nearest(&key.graph, &cands)
+            };
+            let (j, write, searched) = ambush_pick_or(fauna.ambush_memo(a.id), key, flower, known, search);
             if let Some(m) = write {
                 fauna.set_ambush_memo(a.id, m);
+            }
+            if searched {
+                let m = RouteMemo::with_pick(fauna.route_memo(a.id), r, rule, flower, j);
+                fauna.set_route_memo(a.id, Some(m));
             }
             #[cfg(debug_assertions)]
             {
@@ -1891,3 +2063,11 @@ mod jaw_cache_tests;
 #[cfg(test)]
 #[path = "jaw_cache_indep_tests.rs"]
 mod jaw_cache_indep_tests;
+
+#[cfg(test)]
+#[path = "route_memo_tests.rs"]
+mod route_memo_tests;
+
+#[cfg(test)]
+#[path = "route_memo_indep_tests.rs"]
+mod route_memo_indep_tests;

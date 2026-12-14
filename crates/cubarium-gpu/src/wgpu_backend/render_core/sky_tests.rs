@@ -78,7 +78,8 @@ impl Rig {
 const EMIT: [f32; 3] = [0.8, 0.4, 0.1];
 
 fn emitter_style() -> VoxelStyle {
-    VoxelStyle::new([0.3, 0.3, 0.3], [0.3, 0.3, 0.3], [0.3, 0.3, 0.3]).with_emit(Some(EMIT)).emit_whole(true)
+    // GLOW-EDGE: an emitter draws its lit pigment plus its glow; a black pigment leaves the glow alone.
+    VoxelStyle::new([0.0; 3], [0.0; 3], [0.0; 3]).with_emit(Some(EMIT)).emit_whole(true)
 }
 
 /// The floor and a 3 x 3 x 3 block of whole-emitting stamped cells on it.

@@ -16,7 +16,7 @@ use cubarium_gpu::{
     fine::LodLook,
     wgpu_backend::{
         mesh_core::{haze_margin, haze_reach, in_view, in_view_of},
-        render_core::{CoreView, horizon::Bend},
+        render_core::{CoreView, camera::NEAR, horizon::Bend},
     },
 };
 
@@ -242,25 +242,57 @@ impl Pose {
             return f64::INFINITY;
         }
         let w = dot([self.w_row[0], self.w_row[1], self.w_row[2]], d3(centre)) + self.w_row[3];
-        let ideal = f64::from(ideal);
-        if !(w > NEAR_W) || !ideal.is_finite() {
-            return 0.0;
-        }
-        let band = 0.5 + f64::from(look.hysteresis.max(0.0)) - 0.01;
-        let last = f64::from(levels.max(1) - 1);
-        let level = f64::from(level);
-        let below = if level <= 0.0 { f64::INFINITY } else { ideal - (level - band) };
-        let above = if level >= last { f64::INFINITY } else { (level + band) - ideal };
-        if below <= 0.0 || above <= 0.0 {
-            return 0.0;
-        }
-        // w' = w 2^(ideal' - ideal): down to w 2^-below, up to w 2^above; and never down to
-        // NEAR_W, where the pixels (and so the ideal) stop following the depth.
-        let band_shrink = if below.is_finite() { w * (1.0 - (-below).exp2()) } else { f64::INFINITY };
-        let shrink = band_shrink.min(w - NEAR_W);
-        let grow = if above.is_finite() { w * (above.exp2() - 1.0) } else { f64::INFINITY };
-        shrink.min(grow) / self.w_len
+        band_margin(w, NEAR_W, ideal, level, levels, look) / self.w_len
     }
+
+    /// VINE-GUARD: **the most pixels a voxel any camera within `travel` of this eye could give
+    /// the point `centre`**, for a brick a guarded pick sees only through its guard (beside or
+    /// behind this camera, where its own projection gives it none): this projection's pixel
+    /// scale at the point's distance from the eye less `travel`, floored at the near plane
+    /// (a view depth is at most the distance, and the distance from a moved eye at least this
+    /// one's less the move). With that distance (voxels) for [`Self::guard_level_margin`].
+    /// `None` without a perspective depth (a parallel view's pixels do not follow it).
+    pub(super) fn guard_pixels(&self, centre: [f32; 3], travel: f64) -> Option<(f32, f64)> {
+        if self.w_len <= 1e-9 || !self.px_scale.is_finite() {
+            return None;
+        }
+        let c = d3(centre);
+        let distance = len([c[0] - self.eye[0], c[1] - self.eye[1], c[2] - self.eye[2]]) - travel.max(0.0);
+        let near = f64::from(NEAR);
+        let depth = distance.max(near);
+        Some(((self.px_scale / (self.w_len * depth)) as f32, distance))
+    }
+
+    /// VINE-GUARD: [`Self::level_margin`] for a level chosen by [`Self::guard_pixels`]: the
+    /// distance from the eye moves by at most the eye's travel (a turn leaves it), and the
+    /// ideal follows its log2 down to the near plane, where it stops.
+    pub(super) fn guard_level_margin(distance: f64, ideal: f32, level: u8, levels: u8, look: &LodLook) -> f64 {
+        band_margin(distance, f64::from(NEAR), ideal, level, levels, look)
+    }
+}
+
+/// The level test's margin in units of the depth `w` the ideal follows by log2 (a level a
+/// power of two of depth): how far `w` may move before the ideal leaves `level`'s band; never
+/// down to `floor`, where the pixels stop following the depth.
+fn band_margin(w: f64, floor: f64, ideal: f32, level: u8, levels: u8, look: &LodLook) -> f64 {
+    let ideal = f64::from(ideal);
+    if !(w > floor) || !ideal.is_finite() {
+        return 0.0;
+    }
+    let band = 0.5 + f64::from(look.hysteresis.max(0.0)) - 0.01;
+    let last = f64::from(levels.max(1) - 1);
+    let level = f64::from(level);
+    let below = if level <= 0.0 { f64::INFINITY } else { ideal - (level - band) };
+    let above = if level >= last { f64::INFINITY } else { (level + band) - ideal };
+    if below <= 0.0 || above <= 0.0 {
+        return 0.0;
+    }
+    // w' = w 2^(ideal' - ideal): down to w 2^-below, up to w 2^above; and never down to
+    // the floor, where the pixels (and so the ideal) stop following the depth.
+    let band_shrink = if below.is_finite() { w * (1.0 - (-below).exp2()) } else { f64::INFINITY };
+    let shrink = band_shrink.min(w - floor);
+    let grow = if above.is_finite() { w * (above.exp2() - 1.0) } else { f64::INFINITY };
+    shrink.min(grow)
 }
 
 /// A box's tests (below the cutaway `top` when given, in the frustum, within the haze) as the
