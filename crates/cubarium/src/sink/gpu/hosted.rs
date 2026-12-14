@@ -939,6 +939,13 @@ pub struct HostedStats {
     pub present_wait_ms: f64,
     pub present_wait_max_ms: f64,
     pub present_calls: u64,
+    /// PRESENT-LAPS (measurement only): the presenter's free-camera calls, cumulative ms:
+    /// the call whole (its lock wait included), the intake before the free branch (particles,
+    /// the newest world, poses, stats), finished frames taken off the card, frames posted to
+    /// the app, and the new picture's submit.
+    /// Then, inside the submit lap: the picture's preparation before the sink's submit, and
+    /// the sink's submit call itself (what is left of the lap is its tail: the meter, stats).
+    pub present_laps_ms: [f64; 7],
     pub pack_hold_ms: f64,
     pub pack_hold_max_ms: f64,
     pub pack_max_ms: f64,
@@ -2376,6 +2383,7 @@ impl Shared {
         }
         meter_event("present", wait_ms, 0.0);
         let Some(st) = guard.as_mut() else { return Ok(Pass::default()) };
+        let intake_at = Instant::now();
         self.apply_particles(&mut st.sink);
         // RB-UNTANGLE: the newest prepared world, at this frame boundary.
         self.adopt_ready(st);
@@ -2501,7 +2509,9 @@ impl Shared {
             st.highlight_drawn = None;
             // Finished frames first (every pass, due or not), then a new one when due.
             let mut frames = Vec::new();
+            let deliver_at = Instant::now();
             self.free_deliver(st, false, &mut frames)?;
+            let post_at = Instant::now();
             // PRESENT-PACE: handed over before the next frame is begun, not after it: the app
             // has them a submit sooner, and a frame they replace unseen gives its handoff slot
             // back for the frame begun now.
@@ -2509,14 +2519,26 @@ impl Shared {
             let camera = Some((st.generation, true));
             let warming_map = st.sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
             self.post_frames(std::mem::take(&mut frames), ticket, warming_map);
+            let free_at = Instant::now();
             let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
                 tried = Some(self.present_free(st, &mut frames)?);
             }
+            let freed_at = Instant::now();
             let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
             self.post_frames(frames, ticket, warming_map);
+            // PRESENT-LAPS: where this call's time went (measurement only).
+            if let Ok(mut s) = self.stats.lock() {
+                let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f64() * 1e3;
+                let done = Instant::now();
+                let laps = [ms(waiting, done), ms(intake_at, deliver_at), ms(deliver_at, post_at),
+                    ms(post_at, free_at) + ms(freed_at, done), ms(free_at, freed_at)];
+                for (sum, lap) in s.present_laps_ms.iter_mut().zip(laps) {
+                    *sum += lap;
+                }
+            }
             return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
@@ -3139,6 +3161,8 @@ impl Shared {
             sink.set_fine_lists(if self.fine_aside.load(Ordering::Relaxed) { super::FineLists::Aside } else { super::FineLists::Sync });
             let mut submit_cpu_us = [0; 8];
             let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
+            let prep_ms = now.elapsed().as_secs_f64() * 1e3;
+            let submit_at = Instant::now();
             let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
                 // Publish a prior copy as soon as either check finds it ready.
                 // Synchronous callers collect all their frames together below.
@@ -3150,6 +3174,10 @@ impl Shared {
                 }
                 Ok(())
             })?;
+            if let Ok(mut s) = self.stats.lock() {
+                s.present_laps_ms[5] += prep_ms;
+                s.present_laps_ms[6] += submit_at.elapsed().as_secs_f64() * 1e3;
+            }
             let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
             tried =if !sub.refused {
                 pace::Try::Began
