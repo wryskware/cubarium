@@ -45,6 +45,8 @@ use std::sync::mpsc;
 
 /// Presenter calls a settle may take at most (a bound, not a pace).
 const PASSES: usize = 200;
+/// The wall time a settle may take past its calls (the guard's stillness is wall time).
+const SETTLE_WALL: Duration = Duration::from_secs(3);
 /// The presenter clock's step a settling call takes (fades and appearances finish in a few).
 const SETTLE_DT: f64 = 0.25;
 /// The presenter clock's step between the pictures of a script (a 60 Hz picture).
@@ -208,8 +210,20 @@ impl Rig {
     /// moving [`SETTLE_DT`] a call; then the clock to the next checkpoint. The newest picture.
     fn settle(&mut self, what: &str) -> Option<Vec<u8>> {
         let (mut picture, mut quiet, mut last) = (None, 0, String::new());
-        for _ in 0..PASSES {
-            self.tick(SETTLE_DT);
+        // Bounded in calls and, since the fix, in time as well: a guarded list is drawn again
+        // until the guard falls still, which takes `lister::STILL` of wall time however fast the
+        // calls come. Past PASSES the presenter clock stands (the checkpoint still aligns the two
+        // runs) and each call waits a little, for SETTLE_WALL at most.
+        let began = Instant::now();
+        for pass in 0usize.. {
+            if pass >= PASSES {
+                if began.elapsed() >= SETTLE_WALL {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            } else {
+                self.tick(SETTLE_DT);
+            }
             let frame = self.d.frame().filter(|f| f.free);
             let arriving = with_state(&self.d, |st| st.sink.fine_plants_arriving() || st.sink.cover_owed());
             last = with_state(&self.d, |st| format!("frame {} plants arriving {} (stats {:?}) cover owed {} lists {:?} meter {:?} core {}",
@@ -693,6 +707,9 @@ fn fault_case(panic: bool) {
         r.shot(0.5, "the cut, settled")
     };
     let mut r = Rig::new(true, false, &live);
+    // Hook (added with the fix): the retry's cool-down is wall-clock time (5 s in play); none here,
+    // so "tried again" is judged in pictures, not in how long the machine took to draw them.
+    with_state(&r.d, |st| st.sink.fine_aside.cool = Duration::ZERO);
     let _ = r.settle("the meadow");
     let mut gate = r.hold(panic);
     r.d.host.free_place(cut_camera());
