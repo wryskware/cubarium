@@ -825,6 +825,9 @@ pub struct WorkCounts {
     /// no animal was drawn), and the fine pass's draws (`None` without fine models).
     pub figure_stats: Option<figure_why::FigureStats>,
     pub fine: Option<FineStats>,
+    /// TRI-WHY: the fine entries by kind, level and size, and those hidden (`None` without
+    /// fine models).
+    pub fine_census: Option<fine::census::FineCensus>,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -2937,6 +2940,12 @@ impl RenderCore {
         }
         self.life.set_counting(gpu, on);
         self.water_layer.set_counting(gpu, on);
+        // TRI-WHY: the fine lists' census (its pipelines made the first time it is asked).
+        if let Some(f) = self.fine.as_mut()
+            && let Err(e) = f.set_census(gpu, on)
+        {
+            eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
+        }
     }
 
     /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
@@ -3044,6 +3053,7 @@ impl RenderCore {
             figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
             figure_stats: self.life.fig_stats(gpu)?,
             fine: self.fine_stats(),
+            fine_census: match &self.fine { Some(f) => f.census(gpu)?, None => None },
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,
@@ -3106,6 +3116,11 @@ impl RenderCore {
             ensure!(self.fine_pipes.fits(renderer), "the fine pipelines were built for another world layout or effect set");
             let mut f = fine::FinePass::new(gpu, &self.fine_pipes, scene)?;
             f.set_helpers(self.fine_helpers.clone());
+            if self.counting
+                && let Err(e) = f.set_census(gpu, true)
+            {
+                eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
+            }
             Some(f)
         } else {
             None

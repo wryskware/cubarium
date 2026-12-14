@@ -168,6 +168,7 @@ fn job(view: CoreView, guard: Guard, m: Map) -> Job<'static> {
         picture: Picture::none(),
         guard,
         epoch: 7,
+        census: false,
     }
 }
 

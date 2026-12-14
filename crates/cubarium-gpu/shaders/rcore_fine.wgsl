@@ -465,6 +465,12 @@ fn fineMeadowBend(tier: f32, h: f32, size: f32, wind: f32) -> f32 {
 
 @vertex
 fn rcFineVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineV {
+    return fineCameraV(instanceIndex, vertexIndex);
+}
+
+// TRI-WHY: the camera vertex as a function, so the counted frame's census draws
+// (`rcFineCensusVert`) place every corner by the same code as the picture.
+fn fineCameraV(instanceIndex: u32, vertexIndex: u32) -> FineV {
     let e = fineCameraEntry(instanceIndex);
     let fc = fineCorner(e, vertexIndex, false);
     if (!lifeFacing(fc.n, fc.mid)) { return fineCull(); }
@@ -589,6 +595,11 @@ struct FinePlantV {
 
 @vertex
 fn rcFinePlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantV {
+    return finePlantV(instanceIndex, vertexIndex);
+}
+
+// TRI-WHY: the grown plant's vertex as a function (`rcFinePlantCensusVert` shares it).
+fn finePlantV(instanceIndex: u32, vertexIndex: u32) -> FinePlantV {
     let copyRef = fineCopies[2u + instanceIndex];
     let e = fineEntries[copyRef.x];
     let per = select(6u, 4u, pc.k.w == 1);
@@ -813,4 +824,66 @@ fn fineSurface(f: FineV, given: f32) -> FigOut {
         }
     }
     return lifeFigSample(u32(f.vInfo.w), colour, emit);
+}
+
+// --- TRI-WHY: the counted frame's census of what each entry shows (`render_core/fine/census.rs`)
+//
+// After the picture, each entry drawn again into an id target over its layer's finished depth
+// (depth test less-or-equal, no depth write): a sample keeps the id of the entry whose own
+// fragment made that depth, so an entry with no sample put nothing in the layer. Only a counted
+// frame draws these.
+
+struct FineCensusV {
+    @builtin(position) position: vec4<f32>,
+    @location(0) vWorld: vec3<f32>,
+    @location(1) @interpolate(perspective, centroid) vCoverDepth: f32,
+    @location(2) @interpolate(flat) vEntry: u32,
+}
+
+@vertex
+fn rcFineCensusVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FineCensusV {
+    let v = fineCameraV(instanceIndex, vertexIndex);
+    return FineCensusV(v.position, v.vWorld, v.vCoverDepth, instanceIndex);
+}
+
+// `lifeFigureHidden` without its vine walk and its counters: behind the occluder's limit.
+fn fineCensusBehind(occluder: vec2<f32>, z: f32) -> bool {
+    var limit = select(occluder.x, occluder.y, occluder.y > 0.0);
+    if (RC_FIGURE_WALK && occluder.y < 0.0) { limit = min(limit, -occluder.y); }
+    return z > limit + life.k.y;
+}
+
+@fragment
+fn rcFineCensusFrag(f: FineCensusV) -> @location(0) u32 {
+    let px = vec2<i32>(f.position.xy) + pc.origin.xy;
+    let depth = select(lifeDepth(f.vWorld), f.vCoverDepth, f.vCoverDepth >= 0.0);
+    if (fineCensusBehind(textureLoad(fineOccluder, px, 0).rg, depth)) { discard; }
+    return f.vEntry + 1u;
+}
+
+struct FinePlantCensusV {
+    @builtin(position) position: vec4<f32>,
+    @location(0) vWorld: vec3<f32>,
+    @location(1) @interpolate(flat) vSpan: vec2<f32>,
+    @location(2) @interpolate(flat) vEntry: u32,
+}
+
+@vertex
+fn rcFinePlantCensusVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> FinePlantCensusV {
+    let v = finePlantV(instanceIndex, vertexIndex);
+    return FinePlantCensusV(v.position, v.vWorld, v.vSpan, instanceIndex);
+}
+
+// The plant layer's sample (its dither share as `rcFinePlantVis`), tested against the core's
+// surface (`pc.origin.x`: the plant layer's samples a picture pixel along each axis).
+@fragment
+fn rcFinePlantCensusFrag(f: FinePlantCensusV) -> @location(0) u32 {
+    if (f.vSpan.x > 0.0 || f.vSpan.y < 1.0) {
+        let p = vec2<u32>(f.position.xy) & vec2(3u);
+        let t = (f32(FINE_BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+        if (t < f.vSpan.x || t >= f.vSpan.y) { discard; }
+    }
+    let px = vec2<i32>(f.position.xy) / max(pc.origin.x, 1);
+    if (fineCensusBehind(textureLoad(fineOccluder, px, 0).rg, lifeDepth(f.vWorld))) { discard; }
+    return f.vEntry + 1u;
 }

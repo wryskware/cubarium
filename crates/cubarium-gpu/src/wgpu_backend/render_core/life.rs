@@ -2670,6 +2670,12 @@ impl Life {
                     f.draw_plants(&mut pass, world, &self.cam_group, visible);
                 }
             }
+            // TRI-WHY: a census picture's grown plants counted over the finished plant layer and
+            // the core's surface (nothing unless the fine frame carries a census).
+            if let Some(f) = fine.as_ref().filter(|f| why.draws_fine() && f.has_plant_draws()) {
+                let binds = super::fine::census::CensusBinds { world, cam: &self.cam_group, images: &t.fig_images_core };
+                f.census_plants(gpu, encoder, &t.plant_depth.view, self.plant_aa, &binds);
+            }
             if counting.is_some() {
                 self.counts.indirect_instances(encoder, 12, &ld.args, 0);
                 for j in 0..laps.len().min(super::super::life_feed::CULL_LAPS) {
@@ -2987,6 +2993,14 @@ impl Life {
                     s.resolve_some(encoder, &written);
                     fig_stats_drawn = true;
                 }
+            }
+            // TRI-WHY: a census picture's layer-A entries counted over the layer's finished
+            // depth (nothing unless the fine frame carries a census).
+            if let Some(f) = fine.as_ref().filter(|_| draw_a && why.draws_fine()) {
+                let binds = super::fine::census::CensusBinds {
+                    world, cam: &self.cam_group, images: if occluded { &t.fig_images } else { &t.fig_images_core },
+                };
+                f.census_layer_a(gpu, encoder, &t.a.depth.view, t.a_origin, size, packed.figs.len() as u32, &binds);
             }
             let coverage = core.figure_coverage.map(|v| attachment(v, Some(wgpu::Color::TRANSPARENT)));
             let targets = [Some(attachment(core.colour, None)), coverage];

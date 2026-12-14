@@ -27,6 +27,7 @@ use anyhow::{Result, bail, ensure};
 use clap::Parser;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedOptions, HostedStats};
 use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
+use cubarium_gpu::wgpu_backend::render_core::fine::census;
 use cubarium_session::{LoopStage, Session, SessionOptions};
 
 #[derive(Parser)]
@@ -455,6 +456,28 @@ fn counted(host: &Hosted, dps: f32) -> Result<serde_json::Value> {
             "plant_nearest_copy_faces": f.plant_nearest_copy_faces,
         });
         json!({"drawn": drawn, "grown": grown})
+    });
+    // TRI-WHY: the fine entries by kind, level and drawn size, and those hidden (counted frame).
+    let census = c.fine_census.map(|f| {
+        let kinds: serde_json::Map<String, serde_json::Value> = census::KINDS.iter().zip(&f.kinds).map(|(name, k)| {
+            (name.to_string(), json!({
+                "models": k.models, "levels": [k.levels_min, k.levels_max], "coarsest_voxel": [k.coarsest_min, k.coarsest_max],
+                "entries": k.entries.to_vec(), "faces": k.faces.to_vec(), "faces_whole": k.faces_whole.to_vec(),
+                "entries_by_voxel_px": k.entries_by_voxel_px.to_vec(), "faces_by_voxel_px": k.faces_by_voxel_px.to_vec(),
+                "coarsest_by_voxel_px": k.coarsest_by_voxel_px.to_vec(),
+                "entries_by_extent_px": k.entries_by_extent_px.to_vec(), "faces_by_extent_px": k.faces_by_extent_px.to_vec(),
+                "measured": k.measured, "hidden": k.hidden, "hidden_faces": k.hidden_faces, "by_shown_px": k.by_shown_px.to_vec(),
+            }))
+        }).collect();
+        json!({
+            "whole": f.whole, "measured_a": f.measured_a, "measured_plants": f.measured_plants, "layer_b": f.layer_b,
+            "size": [f.size.0, f.size.1], "voxel_px_edges": census::VOXEL_PX.to_vec(), "extent_px_edges": census::EXTENT_PX.to_vec(),
+            "shown_px_edges": census::SHOWN_PX.to_vec(), "kinds": kinds,
+        })
+    });
+    let fine = fine.map(|mut f| {
+        f["census"] = census.unwrap_or(serde_json::Value::Null);
+        f
     });
     let terrain = json!({
         "main": c.main, "listed": c.listed, "shade_suns": c.shade_suns, "other": c.other, "shaded": c.shaded,

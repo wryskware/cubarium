@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aside;
+pub mod census;
 mod cover;
 #[cfg(test)]
 mod guard_tests;
@@ -1364,6 +1365,8 @@ pub(super) struct FineFrame {
     /// a few millionths, and those move blades by a sample. Equal, bit for bit, to what the
     /// entries of the picture's own exact list carry.
     focal: f32,
+    /// TRI-WHY: a counted picture's census on the device (`None` for every other picture).
+    census: Option<Arc<census::CensusGpu>>,
 }
 
 /// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
@@ -1460,6 +1463,7 @@ impl FineFrame {
             live: None,
             sun: self.sun.clone(),
             focal: self.focal,
+            census: None,
         }
     }
 
@@ -1870,6 +1874,21 @@ pub(super) struct FinePass {
     pub(super) split: Option<Box<FineBooks>>,
     /// FINE-ASIDE: the static list made on the lister ([`aside`]); `None`: on this thread.
     aside: Option<Box<aside::Aside>>,
+    /// TRI-WHY: whether the lists made carry a census ([`Self::set_census`]: a counted frame
+    /// asked), what its pipelines are made from and the pipelines once made, and the last
+    /// census picture's list with its camera, drawn size and device counts.
+    census: bool,
+    census_src: census::CensusSource,
+    census_pipes: Option<Arc<census::CensusPipes>>,
+    census_last: Option<CensusLast>,
+}
+
+/// TRI-WHY: a census picture's list, its centred camera and drawn size, and its device part.
+struct CensusLast {
+    list: census::CensusList,
+    view: CoreView,
+    size: (u32, u32),
+    gpu: Option<Arc<census::CensusGpu>>,
 }
 
 /// **FINE-BOOKS: the device buffers the books write** ([`FineSink`]'s targets).
@@ -2166,6 +2185,8 @@ pub(super) struct Walked {
     stage_at: Instant,
     /// FINE-BOOKS C4: a cap cut its instances or entries.
     capped: bool,
+    /// TRI-WHY: its drawn entries, when the job asked for a census.
+    census: Option<Box<census::CensusList>>,
 }
 
 /// **FINE-BOOKS C3: the sun map's window a frame's casts are laid out in**: the rasterised
@@ -2238,6 +2259,9 @@ pub(super) struct Job<'a> {
     /// FINE-BOOKS C4: the device epoch the list is made against ([`FineLists::fits`]); P3's
     /// lister bumps it on a fault, a forget or a whole model set. 0 today.
     pub(super) epoch: u64,
+    /// TRI-WHY: keep the list's drawn entries for a counted frame ([`census`]): every draw
+    /// kept as a direct one too (the steps as ever), and one [`census::CensusEntry`] an entry.
+    pub(super) census: bool,
 }
 
 /// **FINE-BOOKS C4: the guard region a static list is made for**, round its camera: any eye
@@ -2567,6 +2591,8 @@ pub(super) struct FineLists {
     picks: Vec<FinePick>,
     /// FINE-BOOKS C4: what it was made for (a merged list's: its static list's).
     fit: Fit,
+    /// TRI-WHY: its drawn entries, when it was made for a census ([`Job::census`]).
+    census: Option<Box<census::CensusList>>,
 }
 
 /// FINE-BOOKS C3: the dynamic list's records' first room ([`Dev::DynArgs`]).
@@ -2648,6 +2674,18 @@ impl FineLists {
         s.stats.add(&d.stats);
         s.cpu.add(&d.cpu);
         s.picks.extend(d.picks);
+        // TRI-WHY: the static list's census whole only when it was made with one.
+        s.census = match (s.census, d.census) {
+            (Some(mut a), Some(b)) => {
+                a.entries.extend(b.entries);
+                Some(a)
+            }
+            (None, Some(mut b)) => {
+                b.whole = false;
+                Some(b)
+            }
+            (a, None) => a,
+        };
         s
     }
 
@@ -4176,6 +4214,9 @@ pub(super) struct FinePipelines {
     pipeline: wgpu::RenderPipeline,
     plant_pipeline: wgpu::RenderPipeline,
     sun_pipeline: wgpu::RenderPipeline,
+    /// TRI-WHY: the module and its constants, for the census's pipelines (made when asked).
+    module: wgpu::ShaderModule,
+    constants: Vec<(String, f64)>,
 }
 
 /// All fine receivers (march, hardware and hybrid sun) use this same group.
@@ -4207,8 +4248,8 @@ impl FinePipelines {
             let cam_layout = life::cam_layout(gpu);
             let images_layout = life::figure_images_layout(gpu);
             let source = fine_source()?;
-            let constants = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
-            let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let owned = life::module_constants(&source, Specialization(spec_bits), wrap_z)?;
+            let constants: Vec<_> = owned.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("core fine"),
                 source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
@@ -4237,7 +4278,7 @@ impl FinePipelines {
                 true,
                 1,
             );
-            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, plant_pipeline, sun_pipeline })
+            Ok(Self { world_layout: world_layout.clone(), spec_bits, wrap_z, data_layout, pipeline, plant_pipeline, sun_pipeline, module: module.clone(), constants: owned.clone() })
         })
     }
 
@@ -4326,6 +4367,12 @@ impl FinePass {
             books,
             split: None,
             aside: None,
+            census: false,
+            census_src: census::CensusSource {
+                world_layout: pipes.world_layout.clone(), data_layout: pipes.data_layout.clone(), module: pipes.module.clone(), constants: pipes.constants.clone(),
+            },
+            census_pipes: None,
+            census_last: None,
         };
         pass.set_split(std::env::var_os("CUBARIUM_FINE_BOOKS").is_some_and(|v| v == "split"));
         Ok(pass)
@@ -4718,7 +4765,8 @@ impl FinePass {
         let own_plant_cells = self.books.has_plants && life_tips.is_none() && renderer.plant_drawn().is_some();
         // FINE-ASIDE: a frame with the static list made aside is never the last one again (its
         // books may be on the lister; its list is the newest the lister made).
-        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells && self.aside.is_none();
+        // TRI-WHY: a census picture makes its list afresh (the same list, kept with its census).
+        let keeps = raster.is_none_or(|r| r.still_plants) && self.live.is_none() && !own_plant_cells && self.aside.is_none() && !self.census;
         let key = PrepKey {
             view: *centred,
             size,
@@ -4781,7 +4829,7 @@ impl FinePass {
         // FINE-ASIDE: LIVE's pass lent to the job (and back after it) so the pass can be lent
         // to its own aside path while the job borrows it.
         let live_pass = self.live.take();
-        let lists = {
+        let mut lists = {
             let job = Job {
                 view: *view,
                 size,
@@ -4799,6 +4847,7 @@ impl FinePass {
                 // FINE-BOOKS C4: today's lists are each picture's exact ones.
                 guard: Guard::EXACT,
                 epoch: 0,
+                census: self.census,
             };
             let aside = if self.aside.is_some() && self.split.is_some() {
                 let sway = life_draw.and_then(LifeDraw::sway_bound);
@@ -4845,11 +4894,55 @@ impl FinePass {
         // COVER-GUARD: the layered cover blends its levels for this picture's camera, whatever
         // camera the drawn list was made for (the same value its own exact list's entries hold).
         let focal = meadow_projection_of(view, lod_size).0;
+        let census_list = lists.census.take();
         let finish_at = Instant::now();
         let frame = self.finish(gpu, renderer, lists, tips, life_tips.is_some(), key, keeps, prepare_at, live_build_ms, focal);
         // ASIDE-STALL: the finish's lap in the aside meter.
         self.aside_finished(finish_at.elapsed().as_secs_f64() * 1e3);
-        frame
+        // TRI-WHY: a census picture keeps its list's entries, measured with its own camera and
+        // drawn size, and lends the frame the device counts its entries' samples go to.
+        match (frame, census_list.filter(|_| self.census)) {
+            (Ok(mut frame), Some(list)) => {
+                let rows = list.entries.iter().map(|e| e.row + 1).max().unwrap_or(1);
+                let counts = self.census_pipes.clone().map(|p| Arc::new(census::CensusGpu::new(gpu, p, rows)));
+                frame.census = counts.clone();
+                self.census_last = Some(CensusLast { list: *list, view: *centred, size, gpu: counts });
+                Ok(frame)
+            }
+            (frame, _) => frame,
+        }
+    }
+
+    /// **TRI-WHY: lists made from now on carry a census** (`on`; a counted frame asked), its
+    /// pipelines made the first time; off forgets the last census.
+    pub(super) fn set_census(&mut self, gpu: &Gpu, on: bool) -> Result<()> {
+        self.census = on;
+        if !on {
+            self.census_last = None;
+            return Ok(());
+        }
+        if self.census_pipes.is_none() {
+            self.census_pipes = Some(Arc::new(census::CensusPipes::build(gpu, &self.census_src)?));
+        }
+        Ok(())
+    }
+
+    /// **TRI-WHY: the last census picture's counts** (waits on the device for its shown
+    /// samples); `None` without one.
+    pub(super) fn census(&self, gpu: &Gpu) -> Result<Option<census::FineCensus>> {
+        let Some(last) = &self.census_last else { return Ok(None) };
+        let shown = match &last.gpu {
+            Some(g) => {
+                let (measured, per_pixel) = g.layers();
+                if measured.contains(&true) {
+                    Some((super::super::life_feed::read_words(gpu, &g.shown, u64::from(g.rows) * 4)?, measured, per_pixel))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        Ok(Some(census::tally(&last.list, &last.view, last.size, shown.as_ref().map(|(w, m, p)| (w.as_slice(), *m, *p)))))
     }
 
     /// **FINE-BOOKS: one whole update applied**: its writes made on the device in the order
@@ -4955,7 +5048,7 @@ impl FinePass {
             handing: lists.handing, group, draws: Arc::new(lists.draws), quads, indirect, figs: Arc::new(lists.figs),
             more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
-            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal,
+            a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal, census: None,
         };
         cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
@@ -5862,7 +5955,8 @@ impl FineBooks {
             }).inspect(selected);
             plan.record(groups, dirs.as_ref(), args, visible);
         };
-        let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe)
+        // TRI-WHY: a census keeps every draw as a direct one too (its own camera draws them).
+        let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe || job.census)
             .camera(&order, plants, &self.models, dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
         entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
@@ -5870,6 +5964,8 @@ impl FineBooks {
         stats.faces = plan.faces;
         stats.faces_whole = plan.whole;
         let CameraPlan { direct: mut draws, steps, layers, .. } = plan;
+        // TRI-WHY: the census of the drawn entries, for a census job alone.
+        let census = job.census.then(|| Box::new(census::census_of(&draws, &order, &keyed, &look, row_base as u32)));
         // FINE-BOOKS C3: the camera's draws and records name copies from the part's first.
         if row_base > 0 {
             let base = row_base as u32;
@@ -5895,7 +5991,7 @@ impl FineBooks {
         }
         Walked {
             casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
-            a_sphere_ends, handing, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, stage_at: draws_at, capped,
+            a_sphere_ends, handing, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, stage_at: draws_at, capped, census,
         }
     }
 
@@ -5906,7 +6002,7 @@ impl FineBooks {
     pub(super) fn lay(&mut self, job: &Job<'_>, walked: Walked, window: Option<super::fine_sun::SunWindow>, sink: &mut impl FineSink) -> FineLists {
         let Walked {
             mut casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
-            a_sphere_ends, mut handing, needs, live: live_batch, lap_shifts, new_swap, mut stats, mut cpu, stage_at, mut capped,
+            a_sphere_ends, mut handing, needs, live: live_batch, lap_shifts, new_swap, mut stats, mut cpu, stage_at, mut capped, census,
         } = walked;
         let mut stage_at = stage_at;
         let mut stage = |cpu: &mut FineCpu, i: usize| {
@@ -6046,7 +6142,7 @@ impl FineBooks {
         let fit = Fit { view: job.view, size: job.size, lod_size: job.lod_size, switches: sw, epoch: job.epoch, guard, window, capped };
         FineLists {
             draws, steps, layers, has_cover: cover_count != 0, figs, more_figs: None, merged: false, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
-            hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks), fit,
+            hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks), fit, census,
         }
     }
 }

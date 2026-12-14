@@ -193,6 +193,8 @@ struct OwnedJob {
     switches: Switches,
     guard: Guard,
     epoch: u64,
+    /// TRI-WHY: the list keeps a census ([`Job::census`]).
+    census: bool,
 }
 
 impl OwnedJob {
@@ -200,6 +202,7 @@ impl OwnedJob {
         OwnedJob {
             view: *centred, size: job.size, lod_size: job.lod_size, world: job.world, now: job.now, sun: job.sun,
             raster: job.raster.clone(), marks: job.marks, life_tips: job.life_tips, sway, eye, switches: job.switches, guard, epoch,
+            census: job.census,
         }
     }
 
@@ -220,6 +223,7 @@ impl OwnedJob {
             picture: Picture::none(),
             guard: self.guard,
             epoch: self.epoch,
+            census: self.census,
         }
     }
 }
@@ -422,6 +426,7 @@ impl FineLists {
             cpu: self.cpu,
             picks: self.picks.clone(),
             fit: self.fit,
+            census: self.census.clone(),
         }
     }
 
@@ -432,6 +437,7 @@ impl FineLists {
             more_figs: None, merged: false, hidden: Vec::new(), b_spheres: Vec::new(), a_spheres: Vec::new(), a_sphere_ends: Vec::new(),
             handing: Vec::new(), casting_plants: Vec::new(), hidden_plants: Vec::new(), sun: None, needs: Vec::new(), live: None,
             lap_shifts: Vec::new(), new_swap: false, stats: FineStats::default(), cpu: FineCpu::default(), picks: Vec::new(), fit,
+            census: None,
         }
     }
 }
