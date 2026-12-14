@@ -7,13 +7,20 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   the picture thread's CPU (32.5 ms a picture; ~19 ms rebuilds the plant, cover and vine lists every picture);
   the card takes 26.6 ms at 100 % scale, 19.6 at 67 %. Both must about halve: lists off the picture thread, and a
   render scale below 100 % that does not flicker. [Measurements](../handoffs/renderer-performance-2026-12-13.md).
+  Tried with the lists simply not rebuilt (`CUBARIUM_FINE_HOLD`, a timing probe): 24 -> 36.5 pictures/s at 100 %
+  (the card's limit), 25 -> 49 at 67 %, and 12 -> 15-16 ticks/s. Being built: a lister thread that makes those
+  lists beside the picture thread (FINE-ASIDE). After it, 60 at 67 % still needs the card under ~15 ms a picture
+  (17.9 now) and the world feed's upload (4-5 ms of every picture) cut.
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
-  reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after three cuts (a9657a2de, c0ed9a338,
-  68590026c): 23.6 ms a tick on the 1x/2x plant clock (2x needs 25; was 27.2) and 19.4 ms on the 3x clock. In
-  play 1x holds on the desktop only: the 3070 machine runs 8.5-12 ticks/s, and 15 with every render helper off
+  reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after five cuts (a9657a2de, c0ed9a338,
+  68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
+  same job's three-cut control read 25.9) and 18.3 ms on the 3x clock. Wrysk's own world (fixture
+  `runs/sim-bench/fixtures/world6-day8-103347`) is a fifth lighter on Eidolon but has three animal hitches: the
+  lanternjaws' patrol one tick in five (being cut), the colony's survey every 200 ticks (10 ms), the nesting step every 200
+  ticks (7.4 ms), and a 53 ms tick when the rimling's soil eggs try to hatch (timed). In play 1x holds on the desktop only: the 3070 machine runs 8.5-12 ticks/s, and 15 with every render helper off
   (step 53.7 ms in the app, 38.5 less water in the probe at four threads), so the step itself must lose about a
-  quarter there. That world has no Veilhounds and no colonists, so the hunter waypoint rebuild (8-13 ms)
-  is still unmeasured there; wrap_join corner roll unfixed. Time plant and animal changes with
+  quarter there. The hunter waypoint rebuild (8-13 ms) is still unmeasured: the day-12 world has no
+  Veilhounds, and the two on Wrysk's world did not hunt in the window timed; wrap_join corner roll unfixed. Time plant and animal changes with
   `scripts/sim-bench/submit.py --in-place`, and warm 2,400 ticks for a figure against a budget.
   Detail: design/7_Research/simulation-engine-audit-2026-12-12.md ("Where the game stands, 13 December");
   design/7_Research/sim-3x-structural-2026-12-02.md; design/handoffs/colony-sim-perf-findings-2026-12-08.md.

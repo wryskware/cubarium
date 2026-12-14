@@ -68,6 +68,9 @@ struct Args {
     /// POSE-FAR: then zoom by this factor toward the focus (under 1 moves in), as the wheel.
     #[arg(long, default_value_t = 1.0)]
     zoom: f32,
+    /// Then turn the camera this many degrees about the focus before the run starts (the orbit's first yaw).
+    #[arg(long, default_value_t = 0.0)]
+    yaw: f32,
     /// Match game/main.gd's FINE_DEFAULT. Use "config" to keep the raw renderer setting.
     #[arg(long, default_value = "on", value_parser = ["on", "off", "config"])]
     fine: String,
@@ -548,6 +551,9 @@ fn main() -> Result<()> {
     if args.zoom != 1.0 {
         host.free_zoom(args.zoom);
     }
+    if args.yaw != 0.0 {
+        host.free_orbit(args.yaw, 0.0);
+    }
     if let Some(c) = host.free_camera() {
         eprintln!("hosted_pace: camera ({}) focus {:?} yaw {:.1} pitch {:.1} zoom {:.1} {:?}", args.view, c.focus, c.yaw_deg, c.pitch_deg, c.zoom, c.projection);
     }
@@ -576,7 +582,8 @@ fn main() -> Result<()> {
     let film_from = run_until - Duration::from_secs_f64(args.film_seconds);
     let mut film: Vec<(f64, (u32, u32, Vec<u8>))> = Vec::new();
     let mut last_frame = None;
-    let mut stills: Vec<(u64, f64, cubarium::sink::gpu::voxel::hosted::HostedFrame)> = Vec::new();
+    // Each kept picture with the free-frame count, its time in the window and the camera's yaw when it was taken.
+    let mut stills: Vec<(u64, f64, f32, cubarium::sink::gpu::voxel::hosted::HostedFrame)> = Vec::new();
     let mut sample: Option<(Instant, HostedStats, f64)> = None;
     let mut first: Option<(Instant, HostedStats, f64)> = None;
     let mut threads = sched();
@@ -649,7 +656,8 @@ fn main() -> Result<()> {
                     film.push(((now - film_from).as_secs_f64(), quarter(&f)));
                 }
                 if args.stills.is_some() && now >= measure_from && stills.len() < args.stills_count {
-                    stills.push((host.stats().free_frames, (now - measure_from).as_secs_f64(), f));
+                    let yaw = host.free_camera().map_or(f32::NAN, |c| c.yaw_deg);
+                    stills.push((host.stats().free_frames, (now - measure_from).as_secs_f64(), yaw, f));
                     continue;
                 }
                 last_frame = Some(f);
@@ -702,10 +710,10 @@ fn main() -> Result<()> {
     }
     if let Some(dir) = &args.stills {
         std::fs::create_dir_all(dir)?;
-        let mut csv = String::from("index,free_frames,t_s\n");
-        for (i, (n, t, f)) in stills.iter().enumerate() {
+        let mut csv = String::from("index,free_frames,t_s,yaw_deg\n");
+        for (i, (n, t, yaw, f)) in stills.iter().enumerate() {
             cubarium_gpu::target::write_png(&dir.join(format!("{i:03}.png")), f.width, f.height, &f.rgba)?;
-            csv.push_str(&format!("{i},{n},{t:.4}\n"));
+            csv.push_str(&format!("{i},{n},{t:.4},{yaw:.2}\n"));
         }
         std::fs::write(dir.join("frames.csv"), csv)?;
         ensure!(stills.len() == args.stills_count, "{} stills of {} (--seconds too short?)", stills.len(), args.stills_count);
