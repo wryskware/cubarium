@@ -47,6 +47,31 @@ as 0.02, starving as "about 2 game days"); trust the derived values.
 
 Wrysk's world has `flora.groundcover_field` off, so its turf and moss are still one stand a face.
 
+### Measured (2026-12-14, on copies of "World 6 kept")
+
+The explicit save (day 8, 45,007 glowcaps) and its autosave (day 10, 55,665) lie inside the first dry season,
+at its start and its end. Probe: `crates/cubarium/examples/glowcap_census.rs` (branch `glowcap-troops`); the
+per-stand tables and the reading script are in `/build/scratch/GLOWCAP-TROOPS/`. Rates read from the loaded
+save: caps regrow full in 120 s at moisture 0.7 or more, a cap lives 2.3 days, a full reserve pays upkeep for
+10.4 days, and the plant step is 2 s.
+
+1. **Confirmed.** 60 % stand in the open, 34 % under a taller plant's crown, 5 to 6 % under a roof. Two thirds
+   share their face with turf or velvetpad and a fifth stand on bare faces. Only 5 % are dark (darkness 0.5 or
+   more). The litter and wood in a stand's box is a median 80 to 120 times `establish_substrate_min` (its own
+   face's litter alone 3 to 5 times, not 25), and litter is nearly all of it.
+2. **Confirmed.** In the dry season 76 to 79 % of stands read moisture 0, yet 91 % of the day-8 stands lived to
+   day 10 with their mycelium unchanged (median ratio 1.00), paying from the reserve (median 38 % left of what
+   it held on day 8). 14,477 new stands came up meanwhile, mostly on velvetpad, bare and reed faces.
+3. **Corrected.** On open ground the caps do fade in the dry season: median caps 44 % of full on day 8 and
+   11 % on day 10, and the open-ground stands drawn fell from 81 % to 29 %. Under trees 59 % were still drawn,
+   under a roof 90 %. The mycelium is untouched, so the caps are back within minutes of the rain, and they stand
+   full wherever the ground stays damp.
+4. **Wrong** on the plant-cell path: a stand whose caps are under 5 % of full draws nothing; drawing starts
+   between 5 and 20 %. The fine-model path was not checked.
+5. **Confirmed.** The 143 capgnawers (below their band of 200 to 400) ate 1.0 kg of caps and 3.6 kg of
+   mycelium in the 2.3 days between the saves, against 13 to 16 kg of caps and 49 to 63 kg of mycelium
+   standing.
+
 ## Wrysk's direction (2026-12-14)
 
 - Mushrooms stand in troops, not across fields.
