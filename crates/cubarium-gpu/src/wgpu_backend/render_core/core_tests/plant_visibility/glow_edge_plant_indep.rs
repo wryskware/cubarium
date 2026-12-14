@@ -182,8 +182,13 @@ fn glow_edge_indep_a_grown_fine_plants_glowing_face_is_its_lit_face_plus_its_glo
             }
         }
         eprintln!("{name}: {n} glowing crown pixels, {checked} checked exactly");
-        assert!(n >= 100 && checked >= 30, "fixture, {name}: the crown glows on {n} pixels ({checked} inner)");
+        // The emission-off control carries no emitter light (the glowing shot's does: `glowing`).
+        let off_sending = off.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
+        assert_eq!(off_sending, 0, "control, {name}: the crown not glowing sends the bloom light on {off_sending} pixels");
+        assert!(n >= 100, "fixture, {name}: the crown glows on {n} pixels");
+        // Before the count of inner pixels: a darker pixel is not counted as checked.
         assert!(wrong.is_empty(), "{name}: {} of {n} crown pixels wrong, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
+        assert!(checked >= 30, "fixture, {name}: only {checked} inner crown pixels");
     }
     audit.finish();
 }

@@ -117,10 +117,29 @@ fn block() -> Scene {
     s
 }
 
-/// Stage `scene` with style 1 `style` (the core rig's `load_style`), and one more walk frame,
-/// so the style table every later core frame reads is surely this one.
+/// Stage `scene` with style 1 `style`, as the core rig's `load_style` does but naming the
+/// style table's version (`styles_key`, the stage's key): the table goes up only when its key
+/// changes, and `load_style` leaves it 0, so a second style staged through it never reached
+/// the card (the first run of these tests: the "glowing" block drew the lit style's table).
+/// One more walk frame, so the table every later core frame reads is surely this one.
 fn restyle(rig: &mut Rig, scene: &Scene, style: VoxelStyle) {
-    rig.load_style(scene, style);
+    rig.key += 1;
+    let key = rig.key;
+    let p = rig.r.params();
+    let ok = rig.r.stage([key; SLOW_PLANES], |st| {
+        st.owed.mark_full();
+        write_upload(&scene.cells, p.width, p.height, p.depth, st.owed, st.voxels, st.carried);
+        st.roof.fill(0);
+        st.glyphs.fill(0);
+        st.sky.copy_from_slice(&scene.sky);
+        st.canopy.fill(0);
+        st.glow.fill(0);
+        st.styles[1] = style;
+        *st.styles_key = key;
+    });
+    assert!(ok, "no staging slot free");
+    rig.r.force_look_for_test(crate::weather::noon(&p));
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
     rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
 }
 
@@ -133,9 +152,12 @@ fn glowing(pigment: [f32; 3], emit: [f32; 3]) -> VoxelStyle {
 }
 
 /// Steep and close over the block: no sky in the picture (so the sky's own glow never
-/// enters the bloom), the block's top and sides in view.
+/// enters the bloom), the block's top and sides in view. Worked on paper: 80 degrees down from
+/// 8 voxels, a 60-degree tall 3:2 picture, the corner rays meet the floor's top (y 2) at most
+/// 10.6 voxels from the focus, inside the world's 11.5 either side in z (x is a ring). (The
+/// first run's 70 degrees from 12 reached 17.8, past the world's edge: 65 sky pixels.)
 fn steep() -> CoreView {
-    CoreCamera::perspective([19.5, 3.0, 11.5], 20.0, 70.0, 60.0, 12.0).view(PIC)
+    CoreCamera::perspective([19.5, 3.0, 11.5], 20.0, 80.0, 60.0, 8.0).view(PIC)
 }
 
 fn still_look(primary: Primary) -> CoreLook {
@@ -231,6 +253,8 @@ fn glow_edge_indep_a_coarse_emitter_is_its_lit_surface_plus_its_glow_in_sun_and_
                 let glow = |p: usize| kind(on.surface[p]) == 2;
                 let sending = |s: &Shot| s.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
                 eprintln!("{what}: pixels whose word carries emitter light: {} emitting, {} emission off", sending(&on), sending(&off));
+                assert!(sending(&on) >= 60, "{what}: control: the emitting shot carries emitter light on only {} pixels", sending(&on));
+                assert_eq!(sending(&off), 0, "{what}: control: the emission-off shot carries emitter light");
                 let spilt = (0..on.surface.len()).filter(|&p| !glow(p) && rgb(&on.rgba, p) != rgb(&off.rgba, p)).count();
                 assert_eq!(spilt, 0, "{what}: the emission changed {spilt} pixels that are not emitters");
                 let (n, checked, wrong) = added_light(&on, &off, &glow, &|_| emit, exact);
@@ -305,6 +329,8 @@ fn glow_edge_indep_a_whole_emitter_draws_through_its_texture_holes_in_its_pigmen
         let shows = |s: &Shot| (0..s.surface.len()).filter(|&q| kind(s.surface[q]) == 2).count();
         let what = format!("{primary:?}");
         assert!(shows(&control) >= 60, "{what}: fixture: the control shows the block on {} pixels", shows(&control));
+        let sending = |s: &Shot| s.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
+        assert_eq!(sending(&control), 0, "{what}: control: the block not emitting sends the bloom light");
         assert_eq!(shows(&holes), 0, "{what}: a non-emitter all hole still draws {} block pixels", shows(&holes));
         let lost: Vec<usize> = (0..control.surface.len())
             .filter(|&q| kind(control.surface[q]) == 2 && kind(lit_holes.surface[q]) != 2)
@@ -313,8 +339,8 @@ fn glow_edge_indep_a_whole_emitter_draws_through_its_texture_holes_in_its_pigmen
             lost.len(), shows(&control), &lost[..lost.len().min(6)]);
         let glow = |q: usize| kind(control.surface[q]) == 2 && kind(lit_holes.surface[q]) == 2;
         let (n, checked, wrong) = added_light(&lit_holes, &control, &glow, &|_| E, true);
-        assert!(checked >= 20, "{what}: only {checked} inner pixels checked");
         assert!(wrong.is_empty(), "{what}: {} of {n} holed emitter pixels are not pigment + glow, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
+        assert!(checked >= 20, "{what}: only {checked} inner pixels checked");
         let bad = (0..lit_holes.surface.len())
             .filter(|&q| glow(q) && (0..3).any(|c| (((lit_holes.surface[q][3] >> (8 * c)) & 0xFF) as u8).abs_diff(srgb8(E[c])) > 2))
             .count();
@@ -352,6 +378,8 @@ fn glow_edge_indep_the_bloom_takes_the_glow_alone_and_a_lit_surface_adds_nothing
     let lit_bloom = draw(lit_style(P), true);
     let sky = lit_plain.surface.iter().filter(|s| face(**s) == 7).count();
     assert_eq!(sky, 0, "fixture: the steep view shows {sky} sky pixels");
+    let sending = lit_bloom.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
+    assert_eq!(sending, 0, "control: the block not emitting sends the bloom light on {sending} pixels");
     let changed = (0..lit_plain.surface.len()).filter(|&q| rgb(&lit_plain.rgba, q) != rgb(&lit_bloom.rgba, q)).count();
     assert_eq!(changed, 0, "a lit block that does not emit: the bloom changed {changed} pixels");
 
@@ -428,12 +456,23 @@ fn glow_edge_indep_a_glowing_animal_is_its_lit_body_plus_its_glow() {
         let mismatched = (0..on.surface.len()).filter(|&p| (kind(on.surface[p]) == 3) != (kind(off.surface[p]) == 3)).count();
         assert_eq!(mismatched, 0, "yaw {yaw}: the glow moved {mismatched} animal pixels");
         let (n, checked, wrong) = added_light(&on, &off, &body, &|_| E, true);
-        assert!(n >= 60 && checked >= 20, "yaw {yaw}: fixture: the animal shows on {n} pixels ({checked} inner)");
+        assert!(n >= 60, "yaw {yaw}: fixture: the animal shows on {n} pixels");
         assert!(wrong.is_empty(), "yaw {yaw}: {} of {n} animal pixels wrong, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
-        let bad = (0..on.surface.len())
-            .filter(|&p| body(p) && light(on.surface[p][3]).iter().zip(E).any(|(l, e)| (l - e).abs() > 0.01))
-            .count();
-        assert_eq!(bad, 0, "yaw {yaw}: {bad} of {n} animal pixels send the bloom other than the glow alone");
+        assert!(checked >= 20, "yaw {yaw}: fixture: only {checked} inner animal pixels");
+        let sending = |s: &Shot| s.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
+        assert!(sending(&on) >= 60, "yaw {yaw}: control: the glowing animal's words carry emitter light on only {} pixels", sending(&on));
+        assert_eq!(sending(&off), 0, "yaw {yaw}: control: the animal with its emission off sends the bloom light");
+        // The figure pass writes a pixel's word from the mean of its samples
+        // (`rcore_figure.wgsl` `figComposite`): an edge pixel half covered sends half the glow.
+        // So the glow exactly inside the animal, and at its edge never more than the glow.
+        let bad: Vec<(usize, [f32; 3])> = (0..on.surface.len())
+            .filter(|&p| body(p) && {
+                let l = light(on.surface[p][3]);
+                if inside(p, body) { l.iter().zip(E).any(|(l, e)| (l - e).abs() > 0.01) } else { l.iter().zip(E).any(|(l, e)| *l > e + 0.01) }
+            })
+            .map(|p| (p, light(on.surface[p][3])))
+            .collect();
+        assert!(bad.is_empty(), "yaw {yaw}: {} of {n} animal pixels send the bloom other than the glow alone {E:?}, e.g. {:?}", bad.len(), &bad[..bad.len().min(6)]);
         eprintln!("yaw {yaw}: {n} animal pixels, {checked} checked exactly");
     }
 }
@@ -461,7 +500,8 @@ fn glow_edge_indep_a_glowing_fine_model_is_its_lit_face_plus_its_glow() {
     };
     let at = FineInstance { key: 7, model: 0, place: FinePlace::Free { pos: [19.0, 2.0, 11.0], heading: 0.0 } };
     let view = CoreCamera::perspective([19.5, 2.5, 11.5], 30.0, 30.0, 60.0, 5.0).view(PIC);
-    let look = still_look(Primary::Ray);
+    // Fine models are drawn by the life pass: with `life` off (the first run) none is drawn.
+    let look = CoreLook { life: true, ..still_look(Primary::Ray) };
     let shoot = |model: Option<Model>| {
         let mut core = fresh(&rig, &scene, None);
         if let Some(m) = model {
@@ -478,14 +518,23 @@ fn glow_edge_indep_a_glowing_fine_model_is_its_lit_face_plus_its_glow() {
     let model = |p: usize| rgb(&empty.rgba, p) != rgb(&off.rgba, p) && on.surface[p][3] & 0xFF_FFFF != 0;
     let shown = (0..empty.surface.len()).filter(|&p| rgb(&empty.rgba, p) != rgb(&off.rgba, p)).count();
     let (n, checked, wrong) = added_light(&on, &off, &model, &|_| E, true);
-    eprintln!("the fine model shows on {shown} pixels, glows on {n}, {checked} checked exactly");
+    let sending = |s: &Shot| s.surface.iter().filter(|w| w[3] & 0xFF_FFFF != 0).count();
+    eprintln!("the fine model shows on {shown} pixels, glows on {n}, {checked} checked exactly; words carrying light: {} emitting, {} off",
+        sending(&on), sending(&off));
+    assert_eq!(sending(&off), 0, "control: the fine model with its emission off sends the bloom light");
     assert!(n >= 60, "fixture: the model changes {shown} pixels and glows on {n}");
-    assert!(checked >= 20, "fixture: only {checked} inner model pixels");
     assert!(wrong.is_empty(), "{} of {n} fine model pixels wrong, e.g. {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
-    let bad = (0..on.surface.len())
-        .filter(|&p| model(p) && light(on.surface[p][3]).iter().zip(E).any(|(l, e)| (l - e).abs() > 0.01))
-        .count();
-    assert_eq!(bad, 0, "{bad} of {n} fine model pixels send the bloom other than the glow alone");
+    assert!(checked >= 20, "fixture: only {checked} inner model pixels");
+    // Fine models' words come from the figure pass's mean of samples (`figComposite`), as an
+    // animal's do: the glow exactly inside the model, at its edge never more than the glow.
+    let bad: Vec<(usize, [f32; 3])> = (0..on.surface.len())
+        .filter(|&p| model(p) && {
+            let l = light(on.surface[p][3]);
+            if inside(p, model) { l.iter().zip(E).any(|(l, e)| (l - e).abs() > 0.01) } else { l.iter().zip(E).any(|(l, e)| *l > e + 0.01) }
+        })
+        .map(|p| (p, light(on.surface[p][3])))
+        .collect();
+    assert!(bad.is_empty(), "{} of {n} fine model pixels send the bloom other than the glow alone {E:?}, e.g. {:?}", bad.len(), &bad[..bad.len().min(6)]);
 }
 
 // --- fix 2: the bloom's emission under Smooth -------------------------------------------------
@@ -513,26 +562,36 @@ fn glowing_block(rig: &mut Rig) -> Scene {
     scene
 }
 
-/// Sum of a picture's bloom source, rgb.
-fn energy(b: &[[f32; 4]]) -> f64 {
-    b.iter().map(|t| f64::from(t[0] + t[1] + t[2])).sum()
+/// Each pixel's bloom source energy (rgb summed).
+fn energy(b: &[[f32; 4]]) -> Vec<f64> {
+    b.iter().map(|t| f64::from(t[0] + t[1] + t[2])).collect()
 }
 
-/// Sum of the emitter light the frame's (jittered) surface words carry: the old source.
-fn sample_energy(surface: &[[u32; 4]]) -> f64 {
-    surface.iter().map(|s| light(s[3]).iter().map(|&v| f64::from(v)).sum::<f64>()).sum()
+/// Each pixel's emitter light the frame's (jittered) surface word carries: the old source.
+fn sample_energy(surface: &[[u32; 4]]) -> Vec<f64> {
+    surface.iter().map(|s| light(s[3]).iter().map(|&v| f64::from(v)).sum::<f64>()).collect()
+}
+
+/// How much a picture's energy moved between two frames, region by region (each pixel a fixed
+/// region): the sum of each pixel's change over the frame's total.
+fn moved(a: &[f64], b: &[f64]) -> f64 {
+    let change: f64 = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum();
+    change / b.iter().sum::<f64>().max(1e-9)
 }
 
 /// **On a still camera the bloom's source settles; the jittered sample does not.** The
 /// glowing block, steep (no sky), a still world, the own resolve at 100 % and 67 % and FSR at
-/// 67 %. After two jitter cycles, over one more cycle, the bloom source's total changes from
-/// frame to frame by at most 0.5 % and by at most an eighth of the control's mean change.
-/// The control is the old source, read each frame from the jittered surface's emitter light:
-/// it must move by at least 1 % a frame on average (so the scene does exercise the jitter,
-/// and a source taken from the sample, as before fix 2, fails the bound). Why the bound
-/// holds for a resolved source: once a cycle is in, a still pixel moves by its new sample's
-/// distance from its average over `still_frames` (64), a sixty-fourth of what the sample
-/// alone moves; an eighth leaves the resolve's own rounding and envelope a wide margin.
+/// 67 %. After eight jitter cycles (64 frames, one `still_frames` of history), over one more
+/// cycle, the energy of each fixed region (a pixel) of the bloom source changes from frame to
+/// frame by at most 0.5 % of the picture's total and by at most an eighth of the control's
+/// mean change. The control is the old source, read each frame from the jittered surface's
+/// emitter light: it must move by at least 1 % a frame on average (so the scene does exercise
+/// the jitter, and a source taken from the sample, as before fix 2, fails the bound). Why the
+/// bound holds for a resolved source: once a cycle is in, a still pixel moves by its new
+/// sample's distance from its average over `still_frames` (64), a sixty-fourth of what the
+/// sample alone moves; an eighth leaves the resolve's own rounding and envelope a wide margin.
+/// (The first pass summed the whole picture into one region: a sub-pixel shift moves an
+/// emitter wholly in view without changing its total, so its control could not hold, 0.3 %.)
 #[test]
 fn glow_edge_indep_on_a_still_camera_the_blooms_source_settles_where_the_jittered_sample_does_not() {
     let Some(mut rig) = glow_rig(LightModel::Real) else { return };
@@ -543,7 +602,7 @@ fn glow_edge_indep_on_a_still_camera_the_blooms_source_settles_where_the_jittere
         let mut core = fresh(&rig, &scene, Some(true));
         let look = smooth(ratio, fsr);
         let phases = Settings { render_ratio: ratio, ..TAA }.phases() as usize;
-        let (warm, watch) = (2 * phases, phases);
+        let (warm, watch) = (8 * phases, phases);
         let (mut e, mut c) = (Vec::new(), Vec::new());
         let mut skipped = false;
         for k in 0..=warm + watch {
@@ -568,12 +627,13 @@ fn glow_edge_indep_on_a_still_camera_the_blooms_source_settles_where_the_jittere
             assert_eq!(core.temporal.as_ref().and_then(|t| t.fsr()), Some(FSR), "{what}: FSR resolved the frames");
         }
         rig.no_errors();
-        let rel = |v: &[f64]| v.windows(2).map(|w| (w[1] - w[0]).abs() / w[1].abs().max(1e-9)).collect::<Vec<f64>>();
+        let rel = |v: &[Vec<f64>]| v.windows(2).map(|w| moved(&w[0], &w[1])).collect::<Vec<f64>>();
         let (re, rc) = (rel(&e), rel(&c));
         let worst = re.iter().copied().fold(0.0, f64::max);
         let control = rc.iter().sum::<f64>() / rc.len() as f64;
-        eprintln!("{what}: bloom source {:.3}, worst change a frame {:.5}; jittered sample's mean change {:.5}", e[0], worst, control);
-        assert!(e[0] > 1.0, "{what}: fixture: the bloom source holds the glow ({:.3})", e[0]);
+        let total = e[0].iter().sum::<f64>();
+        eprintln!("{what}: bloom source {total:.3}, worst change a frame {worst:.5}; jittered sample's mean change {control:.5}");
+        assert!(total > 1.0, "{what}: fixture: the bloom source holds the glow ({total:.3})");
         assert!(control >= 0.01, "{what}: control: the jittered sample's emitter light moves only {control:.5} a frame");
         assert!(worst <= 0.005 && worst <= control / 8.0,
             "{what}: the bloom's source still moves {worst:.5} a frame on a still camera (the jittered sample's: {control:.5})");
