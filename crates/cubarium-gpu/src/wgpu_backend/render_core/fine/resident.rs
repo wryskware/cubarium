@@ -121,19 +121,25 @@ impl CopyRef {
 
     // entry_dirs for the unposed, identity axes of a cover patch.
     fn dirs(self, boxes: &[PatchBox], toward: Toward) -> u8 {
-        match toward {
-            Toward::Along(d) => {
+        match toward.eye_ball() {
+            None => {
+                let Toward::Along(d) = toward else { unreachable!("only a direction has no eye") };
                 let eps = 1e-5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
                 direction_bits(d, [-eps; 3], [eps; 3])
             }
-            Toward::Eye(eye) => {
+            Some((eye, ball)) => {
                 let n = self.at as usize;
                 let b = &boxes[n / LEVELS];
                 let (lo, hi) = b.planes[n % LEVELS];
                 // Round the lap translation before subtracting, as in a full entry.
                 let [x, y, z] = b.pos;
                 let rel = [eye[0] - (x + self.shift[0]), eye[1] - y, eye[2] - (z + self.shift[1])];
-                direction_bits(rel, lo, hi)
+                if ball > 0.0 {
+                    // FINE-BOOKS C4: any eye in the ball (a patch's axes are the world's).
+                    direction_bits(rel, lo.map(|v| v - ball), hi.map(|v| v + ball))
+                } else {
+                    direction_bits(rel, lo, hi)
+                }
             }
         }
     }
@@ -196,11 +202,18 @@ impl PlantBox {
 // model's x axis is (u, v) and its z axis is (-v, u).
 // fineCornerOf moves each face centre only along world x by the signed tip
 // times a clamped height share. Keep both sides anywhere inside that sweep.
-fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], sway_bound: Option<(u32, f32)>) -> u8 {
+// FINE-BOOKS C4: `ball`, any eye within that radius of `eye` (zero: `eye` alone); the
+// quarter turns keep its length, so the box's sides move out by it.
+fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], ball: f32, sway_bound: Option<(u32, f32)>) -> u8 {
     let [x, y, z] = [0, 1, 2].map(|i| eye[i] - e.pos[i]);
     let [u, v] = e.ax;
     let rel = [u * x + v * z, y, -v * x + u * z];
-    let mut dirs = box_dirs(rel, e.origin, dims, e.pos[3]);
+    let mut dirs = if ball > 0.0 {
+        let (lo, hi) = box_planes([e.origin[0], e.origin[1], e.origin[2]], dims, e.pos[3]);
+        direction_bits(rel, lo.map(|v| v - ball), hi.map(|v| v + ball))
+    } else {
+        box_dirs(rel, e.origin, dims, e.pos[3])
+    };
     if !matches!(e.sway, Sway::Still) {
         // Outside ordinary f32 precision, retain the unconditional pair.
         let axis = if u != 0.0 { 0 } else { 2 };
@@ -212,7 +225,7 @@ fn grown_eye_dirs(e: &PlantBox, dims: [u32; 3], eye: [f32; 3], sway_bound: Optio
             // Cover rounding of local and translated centres, plus same_view's
             // 1e-6 relative eye drift while reusing a prepared frame.
             let scale = 1.0 + eye[0].abs() + e.pos[0].abs() + lo.abs() + extent + travel;
-            let pad = travel + 1e-5 * scale;
+            let pad = travel + ball + 1e-5 * scale;
             if scale <= LIMIT && (rel[axis] < lo - pad || rel[axis] > lo + extent + pad) {
                 return dirs;
             }
@@ -577,9 +590,9 @@ impl EntryRows {
 
     pub(super) fn plant_dirs(&self, copy: CopyRef, rows: &[EntryGpu], dims: [u32; 3], toward: Toward, sway_bound: Option<(u32, f32)>) -> u8 {
         let at = copy.at as usize;
-        match toward {
-            Toward::Eye(eye) => grown_eye_dirs(&self.plant_boxes[at], dims, eye, sway_bound),
-            Toward::Along(_) => entry_dirs(&rows[at], dims, toward),
+        match toward.eye_ball() {
+            Some((eye, ball)) => grown_eye_dirs(&self.plant_boxes[at], dims, eye, ball, sway_bound),
+            None => entry_dirs(&rows[at], dims, toward),
         }
     }
 
@@ -927,10 +940,10 @@ mod tests {
                 let (inst, level, ..) = draws[n];
                 let dims = gpu_models[list[inst as usize].model].levels[level as usize].dims;
                 let eye = [full.pos[0], full.pos[1], full.pos[2]];
-                assert_eq!(grown_eye_dirs(b, dims, eye, None), entry_dirs(&full, dims, Toward::Eye(eye)));
+                assert_eq!(grown_eye_dirs(b, dims, eye, 0.0, None), entry_dirs(&full, dims, Toward::Eye(eye)));
                 let eye = [20., 1., 5.];
                 let still = EntryGpu { sway: [0.; 4], ..full };
-                assert_eq!(grown_eye_dirs(b, dims, eye, Some((10, 1.))), entry_dirs(&still, dims, Toward::Eye(eye)));
+                assert_eq!(grown_eye_dirs(b, dims, eye, 0.0, Some((10, 1.))), entry_dirs(&still, dims, Toward::Eye(eye)));
             }
             (cpu.plant_rows_made, cpu.plant_rows_sent, refs.iter().map(|r| r.at).collect::<Vec<_>>())
         };
@@ -1229,7 +1242,7 @@ mod tests {
                     for y in [-1., 0., 1., 1.75, 2.] {
                         for z in [-2., -0.25, 0., 1., 2.] {
                             let eye = [0, 1, 2].map(|i| pos[i] + ax[i] * x + ay[i] * y + az[i] * z);
-                            assert_eq!(grown_eye_dirs(&PlantBox::of(&e), dims, eye, None), entry_dirs(&e, dims, Toward::Eye(eye)));
+                            assert_eq!(grown_eye_dirs(&PlantBox::of(&e), dims, eye, 0.0, None), entry_dirs(&e, dims, Toward::Eye(eye)));
                         }
                     }
                 }
@@ -1251,7 +1264,7 @@ mod tests {
             let pair = if quarter % 2 == 0 { 0b00_00_11 } else { 0b11_00_00 };
             for sign in [-1., 1.] {
                 let b = PlantBox::of(&e);
-                let dirs = |x: f32, bound| grown_eye_dirs(&b, [2; 3], [100. + sign * x, 9., 8.], bound);
+                let dirs = |x: f32, bound| grown_eye_dirs(&b, [2; 3], [100. + sign * x, 9., 8.], 0.0, bound);
                 let both = dirs(5., None);
                 assert_eq!(both.count_ones(), 4);
                 assert_eq!(dirs(5., Some((2, 3.))), both, "slot 2 past the written prefix");
@@ -1263,7 +1276,7 @@ mod tests {
                 assert_eq!(dirs(5., Some((3, 5.))), both, "more travel with the same row");
                 for sway in [[2., 0., 1., 2.], [2., 1., 1., f32::INFINITY]] {
                     let invalid = PlantBox::of(&EntryGpu { sway, ..e });
-                    assert_eq!(grown_eye_dirs(&invalid, [2; 3], [100. + sign * 5., 9., 8.], Some((3, 3.))), both);
+                    assert_eq!(grown_eye_dirs(&invalid, [2; 3], [100. + sign * 5., 9., 8.], 0.0, Some((3, 3.))), both);
                 }
                 assert_eq!(far | pair, both);
                 assert_eq!(far, entry_dirs(&EntryGpu { sway: [0.; 4], ..e }, [2; 3],

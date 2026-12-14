@@ -35,6 +35,8 @@
 #![forbid(unsafe_code)]
 
 mod cover;
+#[cfg(test)]
+mod guard_tests;
 mod radix;
 mod resident;
 
@@ -807,9 +809,20 @@ fn camera_draws<'a>(order: &'a [(u64, u32)], models: &'a [ModelGpu], plant_room:
 enum Toward {
     Eye([f32; 3]),
     Along([f32; 3]),
+    /// FINE-BOOKS C4: any eye within the radius of the point (a guarded list's, [`Guard`]).
+    Ball([f32; 3], f32),
 }
 
 impl Toward {
+    /// The eye and the ball's radius round it (an exact eye's: zero), toward a point.
+    fn eye_ball(self) -> Option<([f32; 3], f32)> {
+        match self {
+            Toward::Eye(eye) => Some((eye, 0.0)),
+            Toward::Ball(eye, r) => Some((eye, r)),
+            Toward::Along(_) => None,
+        }
+    }
+
     /// The camera's, as `life.rs`'s `life_block` gives it to `lifeFacing`.
     fn camera(view: &CoreView) -> Toward {
         let m = view.view_proj;
@@ -846,8 +859,9 @@ fn entry_dirs(e: &EntryGpu, dims: [u32; 3], toward: Toward) -> u8 {
         return fine::ALL_DIRS;
     }
     let mut dirs = 0u8;
-    match toward {
-        Toward::Along(d) => {
+    match toward.eye_ball() {
+        None => {
+            let Toward::Along(d) = toward else { unreachable!("only a direction has no eye") };
             let eps = 1e-5 * (dot(d, d) * s2).sqrt();
             for (i, a) in axes.iter().enumerate() {
                 let l = dot(*a, d);
@@ -859,18 +873,21 @@ fn entry_dirs(e: &EntryGpu, dims: [u32; 3], toward: Toward) -> u8 {
                 }
             }
         }
-        Toward::Eye(eye) => {
+        Some((eye, ball)) => {
             let rel = [eye[0] - e.pos[0], eye[1] - e.pos[1], eye[2] - e.pos[2]];
             let sway = e.sway[2] > 0.5;
+            // FINE-BOOKS C4: an eye anywhere in the ball: its distance along an axis moves by
+            // the radius, in the model's units the radius over the axes' scale.
+            let pad = if ball > 0.0 { ball / s2.sqrt() } else { 0.0 };
             for (i, a) in axes.iter().enumerate() {
                 let l = dot(*a, rel) / s2;
                 let lo = e.origin[i];
                 let hi = lo + dims[i] as f32 * e.pos[3];
                 let free = sway && a[0] != 0.0;
-                if free || l > lo {
+                if free || l + pad > lo {
                     dirs |= 2 << (2 * i);
                 }
-                if free || l < hi {
+                if free || l - pad < hi {
                     dirs |= 1 << (2 * i);
                 }
             }
@@ -1266,7 +1283,7 @@ impl MeadowGrid {
     /// the 64th always set), drawn under the view's HORIZON bend (as the instances' own test,
     /// `ViewPlanes::in_view`). FINE-PREP: an instance of the tile is tested on those laps alone (a box
     /// inside one out of view is out of view too).
-    fn seen(&self, planes: &ViewPlanes<'_>, shifts: &[(f32, f32)]) -> Vec<u64> {
+    fn seen(&self, planes: &GuardPlanes<'_>, shifts: &[(f32, f32)]) -> Vec<u64> {
         self.boxes.iter().map(|&(lo, hi)| shifts.iter().enumerate().fold(0u64, |m, (i, &(x, z))| {
             let seen = i >= 64 || planes.in_view([lo[0] + x, lo[1], lo[2] + z], [hi[0] + x, hi[1], hi[2] + z]);
             m | u64::from(seen) << i.min(63)
@@ -2127,6 +2144,8 @@ pub(super) struct Walked {
     stats: FineStats,
     cpu: FineCpu,
     stage_at: Instant,
+    /// FINE-BOOKS C4: a cap cut its instances or entries.
+    capped: bool,
 }
 
 /// **FINE-BOOKS C3: the sun map's window a frame's casts are laid out in**: the rasterised
@@ -2193,6 +2212,223 @@ pub(super) struct Job<'a> {
     /// When the picture began asking (its stages' clock).
     pub(super) began: Instant,
     pub(super) picture: Picture<'a>,
+    /// FINE-BOOKS C4: the region round `view` a static list is made for ([`Guard`]); the
+    /// dynamic list ignores it. [`Guard::EXACT`] everywhere today.
+    pub(super) guard: Guard,
+    /// FINE-BOOKS C4: the device epoch the list is made against ([`FineLists::fits`]); P3's
+    /// lister bumps it on a fault, a forget or a whole model set. 0 today.
+    pub(super) epoch: u64,
+}
+
+/// **FINE-BOOKS C4: the guard region a static list is made for**, round its camera: any eye
+/// within `eye` voxels of the list's, the camera turned by at most `turn` radians (about any
+/// axis, roll too), the same projection ([`FineLists::fits`]). A list made with a guard holds
+/// everything such a camera's exact list draws: its frustum tests take every box out by the
+/// most a camera plane can move against it, its facing tests keep what any eye in the ball can
+/// see, its layered cover keeps the levels any depth in reach shows, its mapped sun keeps the
+/// casters any receiver tile in reach asks, and its screen tiles are the whole screen. Its
+/// level picks, plant copies and fades stay the list camera's (a change still cross-fades).
+/// [`Guard::EXACT`] (zero) is the list for its own camera alone, byte for byte today's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Guard {
+    /// The eye ball's radius, voxels.
+    pub(super) eye: f32,
+    /// The turn angle, radians.
+    pub(super) turn: f32,
+}
+
+impl Guard {
+    pub(super) const EXACT: Guard = Guard { eye: 0.0, turn: 0.0 };
+
+    /// Whether it is the list for its own camera alone.
+    pub(super) fn is_exact(self) -> bool {
+        !(self.eye > 0.0) && !(self.turn > 0.0)
+    }
+
+    fn eye(self) -> f32 {
+        if self.eye > 0.0 { self.eye } else { 0.0 }
+    }
+
+    /// The most a unit vector moves under a turn of at most `turn`: `2 sin(turn / 2)`.
+    fn chord(self) -> f32 {
+        if self.turn > 0.0 { 2.0 * (0.5 * self.turn).min(std::f32::consts::FRAC_PI_2).sin() } else { 0.0 }
+    }
+
+    /// The most HORIZON's bend point (rigid with the camera, `bend.at`) moves under the guard,
+    /// voxels; zero when flat.
+    fn bend_pad(self, view: &CoreView) -> f32 {
+        if view.bend.is_flat() {
+            return 0.0;
+        }
+        let [ax, az] = view.bend.at;
+        let d = (view.eye[0] - ax).hypot(view.eye[2] - az).hypot(view.eye[1]);
+        self.eye() + self.chord() * (d + self.eye())
+    }
+
+    /// **The lap margin's widening**: laps are the copies of the world (widened 48 and this)
+    /// the frustum cut by the slab meets. Every point of a guard camera's frustum lies within
+    /// `R + chord (reach)` of the point with the same camera coordinates in the list camera's,
+    /// so the list's laps widened by that hold the guard camera's ([`super::super::mesh_core::
+    /// laps`]); on a torus a lap is kept by its box ([`GuardPlanes::in_view`]'s law), whose
+    /// farthest corner grows with the margin itself, so the margin is solved for that.
+    fn lap_pad(self, view: &CoreView, (w, h, d): (u32, u32, u32), base: f32) -> f32 {
+        if self.is_exact() {
+            return 0.0;
+        }
+        let (r, s) = (self.eye(), self.chord());
+        let reach = if view.rays.reach.is_finite() { view.rays.reach } else { 1.0e6 };
+        let side = |n: u32| n as f32 + 2.0 * base;
+        let diag = (side(w).powi(2) + side(h).powi(2) + side(d).powi(2)).sqrt();
+        let shrink = (1.0 - 2.0 * 3f32.sqrt() * s).max(0.25);
+        (r + s * (reach + base + diag + r) + self.bend_pad(view)) / shrink + 1.0
+    }
+
+    /// **The facing tests' eye**: any eye in the ball round the camera's (a parallel camera
+    /// turned has no direction to test: `None`, every direction kept).
+    fn toward(self, toward: Toward) -> Option<Toward> {
+        match toward {
+            Toward::Eye(eye) if self.eye > 0.0 => Some(Toward::Ball(eye, self.eye * (1.0 + 1e-5) + 1e-4)),
+            Toward::Along(_) if self.turn > 0.0 => None,
+            t => Some(t),
+        }
+    }
+
+    /// **Whether `pic` lies inside this guard round `list`**: the same slice, haze and bend
+    /// (but for its point, which moves with the camera and must stay within the bend's pad),
+    /// its eye within `eye`, its turn within `turn`, and its projection the same (the
+    /// view-projection over the camera's own frame).
+    fn admits(self, list: &CoreView, pic: &CoreView) -> bool {
+        if pic.slice != list.slice || pic.haze_full.to_bits() != list.haze_full.to_bits()
+            || horizon_bend(pic.bend, list.bend.at) != list.bend
+        {
+            return false;
+        }
+        let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        if !list.bend.is_flat() && gap(pic.bend.at, list.bend.at) > self.bend_pad(list) {
+            return false;
+        }
+        let (a, b) = (CameraFrame::of(list), CameraFrame::of(pic));
+        if a.parallel != b.parallel || dist(a.centre, b.centre) > self.eye() * (1.0 + 1e-6) + 1e-6 {
+            return false;
+        }
+        // A turn by φ moves the frame by |Qa - Qb| = 2 √2 sin(φ / 2).
+        let frob = (0..3).map(|i| dist(a.axes[i], b.axes[i]).powi(2)).sum::<f32>().sqrt();
+        let turned = 2.0 * (frob / (2.0 * 2f32.sqrt())).min(1.0).asin();
+        if turned > self.turn.max(0.0) + 1e-5 {
+            return false;
+        }
+        let (pa, pb) = (a.projection(list), b.projection(pic));
+        let scale = pa.iter().chain(&pb).flatten().fold(0f32, |m, v| m.max(v.abs())).max(1e-6);
+        pa.iter().flatten().zip(pb.iter().flatten()).all(|(x, y)| (x - y).abs() <= 1e-3 * scale)
+    }
+}
+
+fn horizon_bend(b: super::horizon::Bend, at: [f32; 2]) -> super::horizon::Bend {
+    super::horizon::Bend { at, ..b }
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    eye_dist2(a, b).sqrt()
+}
+
+/// FINE-BOOKS C4: a camera's own frame: its centre (the perspective eye, a parallel camera's
+/// middle) and orthonormal right, up and forward.
+struct CameraFrame {
+    centre: [f32; 3],
+    axes: [[f32; 3]; 3],
+    parallel: bool,
+}
+
+impl CameraFrame {
+    fn of(view: &CoreView) -> CameraFrame {
+        let m = view.view_proj;
+        let parallel = m[0][3] == 0.0 && m[1][3] == 0.0 && m[2][3] == 0.0;
+        let f = unit(view.forward).unwrap_or([0.0, 0.0, 1.0]);
+        let step = if parallel { view.rays.origin_x } else { view.rays.dir_x };
+        let along = step[0] * f[0] + step[1] * f[1] + step[2] * f[2];
+        let r = unit(sub(step, [f[0] * along, f[1] * along, f[2] * along])).unwrap_or_else(|| view_side(view));
+        CameraFrame { centre: view.eye, axes: [r, cross(f, r), f], parallel }
+    }
+
+    /// The view-projection over the frame (its columns: the axes' and the centre's clip).
+    fn projection(&self, view: &CoreView) -> [[f32; 4]; 4] {
+        let [r, u, f] = self.axes;
+        [transform(&view.view_proj, r, 0.0), transform(&view.view_proj, u, 0.0), transform(&view.view_proj, f, 0.0),
+            transform(&view.view_proj, self.centre, 1.0)]
+    }
+}
+
+/// **FINE-BOOKS C4: a list's frustum tests**: the view's planes ([`ViewPlanes`]), each box
+/// taken out first by the most any camera plane can move against it under the [`Guard`]. A
+/// guard camera's plane is the list camera's moved rigidly: for unit normals `n'` (the turned
+/// `n`) and a point `p`, `n.(p - e) >= n'.(p - e') - |n - n'| |p - e'| - |e - e'|`, so a box
+/// any of whose corners passes `n'` passes `n` once every corner moves out by `R + chord
+/// (d + R)` (`d` the box's farthest corner from the list's eye): each corner of the widened
+/// box moves at least that far along any unit normal. A HORIZON bend adds the most its point
+/// moves. Exact (no widening at all) with [`Guard::EXACT`].
+pub(super) struct GuardPlanes<'a> {
+    pub(super) view: &'a CoreView,
+    planes: ViewPlanes<'a>,
+    /// The list's eye, the margin at it, and the margin's growth a voxel of distance.
+    pad: Option<([f32; 3], f32, f32)>,
+}
+
+impl<'a> GuardPlanes<'a> {
+    pub(super) fn new(view: &'a CoreView, guard: Guard) -> Self {
+        let pad = (!guard.is_exact()).then(|| {
+            let (r, s) = (guard.eye(), guard.chord());
+            // Room for rounding: the list's planes and a guard camera's are each rounded.
+            let slack = 1e-4 * (1.0 + view.eye.iter().map(|v| v.abs()).sum::<f32>());
+            (view.eye, r + s * r + guard.bend_pad(view) + slack, s + 1e-5)
+        });
+        GuardPlanes { view, planes: ViewPlanes::new(view), pad }
+    }
+
+    /// The view's own planes, unwidened.
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn exact(view: &'a CoreView) -> Self {
+        GuardPlanes::new(view, Guard::EXACT)
+    }
+
+    /// The margin a box `lo..hi` moves out by (zero exact).
+    fn margin(&self, lo: [f32; 3], hi: [f32; 3]) -> f32 {
+        let Some((e, base, slope)) = self.pad else { return 0.0 };
+        let far = (0..3).map(|k| (lo[k] - e[k]).abs().max((hi[k] - e[k]).abs()).powi(2)).sum::<f32>().sqrt();
+        base + slope * far
+    }
+
+    /// **The margin round a sphere** (centre `c`, radius `r`): how far a guard camera's depth
+    /// or plane can move against any of its points (zero exact).
+    pub(super) fn sphere_pad(&self, c: [f32; 3], r: f32) -> f32 {
+        let Some((e, base, slope)) = self.pad else { return 0.0 };
+        base + slope * (dist(c, e) + r)
+    }
+
+    /// Whether the box may be in view of any camera of the guard ([`ViewPlanes::in_view`]).
+    #[inline]
+    pub(super) fn in_view(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        if self.pad.is_none() {
+            return self.planes.in_view(lo, hi);
+        }
+        let m = self.margin(lo, hi);
+        self.planes.in_view(lo.map(|v| v - m), hi.map(|v| v + m))
+    }
+}
+
+/// **FINE-BOOKS C4: what a list was made for** ([`FineLists::fits`]).
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    view: CoreView,
+    size: (u32, u32),
+    lod_size: (u32, u32),
+    switches: Switches,
+    epoch: u64,
+    guard: Guard,
+    /// The sun map's window its casts were laid out in.
+    window: Option<super::fine_sun::SunWindow>,
+    /// A cap (the instances', the entries' or the casts' room) cut it: it holds the nearest
+    /// for its own camera, nothing more, so it fits its own view alone.
+    capped: bool,
 }
 
 /// FINE-BOOKS: one device step a build recorded ([`Record`]).
@@ -2296,6 +2532,8 @@ pub(super) struct FineLists {
     stats: FineStats,
     cpu: FineCpu,
     picks: Vec<FinePick>,
+    /// FINE-BOOKS C4: what it was made for (a merged list's: its static list's).
+    fit: Fit,
 }
 
 /// FINE-BOOKS C3: the dynamic list's records' first room ([`Dev::DynArgs`]).
@@ -2379,6 +2617,106 @@ impl FineLists {
         s.picks.extend(d.picks);
         s
     }
+
+    /// **FINE-BOOKS C4: whether this list may be drawn for `view`** (the picture's centred
+    /// view, as the reuse key takes it): made for the same target and level sizes, switches
+    /// and device epoch, and `view` inside its guard ([`Guard`]: the eye within its radius,
+    /// the turn within its angle, the same projection, slice, haze and bend). An exact list
+    /// fits its own view alone, as does a list a cap cut ([`Self::capped`]). A cut, a resize, a
+    /// switch or an epoch change is refused.
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn fits(&self, view: &CoreView, size: (u32, u32), lod_size: (u32, u32), switches: Switches, epoch: u64) -> bool {
+        let f = &self.fit;
+        if size != f.size || lod_size != f.lod_size || switches != f.switches || epoch != f.epoch {
+            return false;
+        }
+        if f.guard.is_exact() || f.capped {
+            return *view == f.view;
+        }
+        f.guard.admits(&f.view, view)
+    }
+
+    /// FINE-BOOKS C4: whether its sun casts were laid out in `window` (the picture's sun map
+    /// window: a static list's casts drawn into another window would land in the wrong texels).
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn fits_sun(&self, window: Option<super::fine_sun::SunWindow>) -> bool {
+        self.fit.window == window
+    }
+
+    /// The guard it was made with.
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn guard(&self) -> Guard {
+        self.fit.guard
+    }
+
+    /// FINE-BOOKS C4: a cap cut it (it fits its own view alone): P3's lister then narrows its
+    /// guard or builds for the picture's camera.
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn capped(&self) -> bool {
+        self.fit.capped
+    }
+
+    /// **FINE-BOOKS C4, for P3's install: every plant whose stand `changed` since the
+    /// publication the list was built from is shown coarse again**: its slot leaves the hidden
+    /// plants (the core's plant pass then draws its cells), the handovers and the plants whose
+    /// coarse shadow the fine casts stand in for. A slot is the plant's number in the plant
+    /// pass's list (`FinePlace::{Plant, Grown}::plant`, the feed's `PlantSlot::plant`), so a
+    /// number now naming another stand, or none, is changed. How many slots were shown.
+    #[cfg_attr(not(test), allow(dead_code))] // FINE-BOOKS C4: P3's interface (its lister calls it)
+    pub(super) fn show_changed_stands(&mut self, changed: impl Fn(u32) -> bool) -> usize {
+        let before = self.hidden_plants.len();
+        self.hidden_plants.retain(|h| !changed(h.slot));
+        self.handing.retain(|w| !changed(w.0 >> 8));
+        self.casting_plants.retain(|&slot| !changed(slot));
+        before - self.hidden_plants.len()
+    }
+}
+
+/// **FINE-BOOKS C4: the sun map's receiver tiles a guard camera can ask**. `shadow_tiles`
+/// asks the tiles under the view's frustum cut by the slab (y in -1..h + 1), projected along
+/// the sun. Every point of a guard camera's frustum lies within `g = R + chord (reach + R)` of
+/// the point with the same camera coordinates in the list camera's, which lies in the list
+/// camera's frustum cut by the slab widened by `g`; projected along the sun it moves by at
+/// most `g (1 + |slope|)`. So: `frame`'s own tiles a tile each way (round the map), and every
+/// tile under the list camera's frustum cut by the widened slab, widened by that. Unchanged
+/// without receiver tiles.
+fn widen_receivers(frame: &super::life::raster_sun::Frame, view: &CoreView, guard: Guard, world: World) -> super::life::raster_sun::Frame {
+    let mut out = frame.clone();
+    let (Some(win), Some((xs, zs))) = (frame.window, out.receiver_axes.as_mut()) else { return out };
+    let reach = if view.rays.reach.is_finite() { view.rays.reach } else { 1.0e6 };
+    let g = guard.eye() + guard.chord() * (reach + guard.eye()) + guard.bend_pad(view) + 1.0;
+    // A tile each way round the map.
+    let dilate = |active: &mut Vec<bool>| {
+        let n = active.len();
+        if n > 0 {
+            let was = active.clone();
+            for (i, v) in active.iter_mut().enumerate() {
+                *v = was[(i + n - 1) % n] || was[i] || was[(i + 1) % n];
+            }
+        }
+    };
+    dilate(xs);
+    dilate(zs);
+    // The tiles over `lo..hi` voxels (`origin`, `scale` texels a voxel), round the map.
+    let mark = |active: &mut Vec<bool>, lo: f64, hi: f64, origin: f32, scale: f32| {
+        let n = active.len() as i64;
+        if n == 0 {
+            return;
+        }
+        let a_voxel = f64::from(scale) * n as f64 / f64::from(frame.side);
+        let first = ((lo - f64::from(origin)) * a_voxel).floor().clamp(-1e12, 1e12) as i64;
+        let end = ((hi - f64::from(origin)) * a_voxel).ceil().clamp(-1e12, 1e12) as i64;
+        for i in first..end.min(first + n) {
+            active[i.rem_euclid(n) as usize] = true;
+        }
+    };
+    let (h, d) = (world.height as f32, world.depth as f32);
+    if let Some((ex, ez)) = super::super::mesh_core::projected_extents(view, h, (!world.wrap_z).then_some(d), 1.0 + g, [win.a, win.b]) {
+        let (mx, mz) = (f64::from(g * (1.0 + win.a.abs())) + 1.0, f64::from(g * (1.0 + win.b.abs())) + 1.0);
+        mark(xs, ex[0] - mx, ex[1] + mx, win.x0, win.kx);
+        mark(zs, ez[0] - mz, ez[1] + mz, win.z0, win.kz);
+    }
+    out
 }
 
 impl FineStats {
@@ -3502,7 +3840,7 @@ fn shadow_span(layer_b: bool, fading: bool, weight_b: f32, share: f32) -> [f32; 
 /// A grown plant changes voxel by voxel. It has one model, a single
 /// camera copy and at most two levels, even while handing over from coarse.
 struct PlantCamera<'a> {
-    planes: &'a ViewPlanes<'a>,
+    planes: &'a GuardPlanes<'a>,
     size: (u32, u32),
     side: [f32; 3],
     eye: [f32; 3],
@@ -4358,6 +4696,9 @@ impl FinePass {
                 switches: self.switches(),
                 began: prepare_at,
                 picture: Picture { figures: renderer.life_inputs().0, unposed: renderer.unposed_figures(), live: self.live.as_ref() },
+                // FINE-BOOKS C4: today's lists are each picture's exact ones.
+                guard: Guard::EXACT,
+                epoch: 0,
             };
             if let Some(dynamic) = self.split.as_deref_mut() {
                 // FINE-BOOKS C3: the static list recorded (P3's lister will build it), the
@@ -4536,7 +4877,13 @@ impl FineBooks {
         let p = job.world;
         let sw = job.switches;
         let raster = job.raster.as_ref();
-        let camera_toward = Toward::camera(view);
+        // FINE-BOOKS C4: a static list is made for its guard round the camera ([`Guard`]); the
+        // dynamic one for the picture's camera alone.
+        let guard = if self.part == Part::Dynamic { Guard::EXACT } else { job.guard };
+        let (camera_toward, dirs_cull) = match guard.toward(Toward::camera(view)) {
+            Some(t) => (t, sw.dirs_cull),
+            None => (Toward::camera(view), false),
+        };
         let sway_bound = job.sway_bound;
         let live = job.picture.live;
         self.picks = std::mem::take(&mut self.spare_picks);
@@ -4560,7 +4907,7 @@ impl FineBooks {
         let (fig_base, room) = self.part.figs();
         let fig_base = fig_base as u32;
         let (row_base, row_room) = self.part.rows();
-        let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0);
+        let laps = life::life_laps(view, (w, h, d), p.wrap_z, 48.0 + guard.lap_pad(view, (w, h, d), 48.0));
         // Each entry with its squared distance from the eye: past the entries' room the
         // nearest are kept ([`Cands::order`]). Each by (model, level, layer B), FINE-PLANTS-3: or
         // a grown plant's ([`Cands::pack_plant`]).
@@ -4637,7 +4984,7 @@ impl FineBooks {
         let made_before = grid.made;
         grid.refresh(&self.scene.instances, &self.scene.models, (wf, d as f32), sw.tile, &mut self.grid_dirty);
         cpu.rows_made = (grid.made - made_before) as u32;
-        let planes = ViewPlanes::new(view);
+        let planes = GuardPlanes::new(view, guard);
         let tile_seen = grid.seen(&planes, &lap_shifts);
         let walk_at = stage(&mut cpu, 0);
         let side = view_side(view);
@@ -4995,7 +5342,20 @@ impl FineBooks {
                 super::meadow::relief(px)
             };
             if matches!(inst.place, FinePlace::Meadow { layered: false, .. }) {
-                in_laps.retain(|&(_, dx, dz)| meadow_scale(dx, dz) > 0.0);
+                // FINE-BOOKS C4: kept while a guard camera's relief can be more than none:
+                // nearer by the guard's pad (zero exact), turned by its chord. Its relief, a
+                // pick, stays the list camera's.
+                in_laps.retain(|&(_, dx, dz)| {
+                    let c = [centre[0] + dx, centre[1], centre[2] + dz];
+                    let pad = planes.sphere_pad(c, r);
+                    if pad == 0.0 {
+                        return meadow_scale(dx, dz) > 0.0;
+                    }
+                    let depth = transform(&view.view_proj, c, 1.0)[3];
+                    let near = (depth - pad * depth_scale).max(1e-5 * depth.abs().max(1.0));
+                    let px = px_per_voxel(view, lod_size, c) * (depth / near).max(1.0) * (1.0 + 2.0 * guard.chord());
+                    super::meadow::relief(px) > 0.0
+                });
             }
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             // FINE-SEAM: seen on the copy the viewer sees nearest (the lap in view with the most
@@ -5245,7 +5605,9 @@ impl FineBooks {
                     let p = [centre[0]+dx, centre[1], centre[2]+dz];
                     let depth = transform(&view.view_proj, p, 1.0)[3];
                     // For either an orthographic or perspective view px * clip.w is constant.
-                    let span = r * depth_scale;
+                    // FINE-BOOKS C4: every depth a guard camera can see it at (zero exact).
+                    let pad = planes.sphere_pad(p, r);
+                    let span = if pad == 0.0 { r * depth_scale } else { (r + pad) * depth_scale };
                     let min_px = focal / (depth + span).max(1e-5);
                     let max_px = focal / (depth - span).max(1e-5);
                     let model = &self.scene.models[inst.model];
@@ -5307,6 +5669,9 @@ impl FineBooks {
         stats.candidates = keyed.key.len() as u32;
         let mut plant_buf = Vec::new();
         keyed.order_plants_first(row_room, PLANT_ENTRIES as usize, &mut self.near_buf, &mut plant_buf, &mut order, &mut self.sort_buf);
+        // FINE-BOOKS C4: past a cap the nearest are kept, so a list cut by one holds nothing
+        // for another camera ([`Fit::capped`]).
+        let capped = order.len() < keyed.key.len() || stats.dropped > 0;
         let rows_at = stage(&mut cpu, 2);
         let entries = &mut self.entry_buf;
         // Admission and draw order stay logical. A plant sample names the
@@ -5369,7 +5734,7 @@ impl FineBooks {
             let start = Instant::now();
             entries.plants(&order[..plants], &keyed, &look, plant_rows, plant_refs, &mut cpu);
             plant_time = start.elapsed();
-            let dirs = sw.dirs_cull.then(|| |i: usize, dims| {
+            let dirs = dirs_cull.then(|| |i: usize, dims| {
                 entries.plant_dirs(plant_refs[i], plant_rows, dims, camera_toward, sway_bound)
             });
             let groups = camera_draws(&order[..plants], &self.models, PLANT_ENTRIES, |i| {
@@ -5378,7 +5743,7 @@ impl FineBooks {
             plan.record(groups, dirs.as_ref(), args, visible);
         };
         let (plan, camera_us) = CameraPlan::new(sw.indexed && sw.indirect, probe)
-            .camera(&order, plants, &self.models, sw.dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
+            .camera(&order, plants, &self.models, dirs_cull.then_some(other_dirs), args, &mut self.layer_args, helper, trees);
         entries.rows = rows;
         cpu.fine_helper_us[4..].copy_from_slice(&camera_us);
         stats.draws = plan.draws;
@@ -5402,9 +5767,15 @@ impl FineBooks {
         let commands = (draws_at - copies_at).saturating_sub(plant_time);
         cpu.draws_us = [patches_at - rows_at, plant_time, copies_at - patches_at, commands]
             .map(|d| d.as_micros() as u32);
+        // FINE-BOOKS C4: a guarded list's screen tiles are the whole screen (a guard camera's
+        // rectangles are not the list camera's; the mask only bounds work, never the picture).
+        if job.marks && !guard.is_exact() && (!needs.is_empty() || !self.picks.is_empty()) {
+            needs.clear();
+            needs.push(super::layer_b::Need::Full);
+        }
         Walked {
             casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
-            a_sphere_ends, handing, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, stage_at: draws_at,
+            a_sphere_ends, handing, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, stage_at: draws_at, capped,
         }
     }
 
@@ -5415,7 +5786,7 @@ impl FineBooks {
     pub(super) fn lay(&mut self, job: &Job<'_>, walked: Walked, window: Option<super::fine_sun::SunWindow>, sink: &mut impl FineSink) -> FineLists {
         let Walked {
             mut casts, casters, cover_count, draws, steps, layers, bones, live_rows_only, figs, hidden, b_spheres, a_spheres,
-            a_sphere_ends, mut handing, needs, live: live_batch, lap_shifts, new_swap, mut stats, mut cpu, stage_at,
+            a_sphere_ends, mut handing, needs, live: live_batch, lap_shifts, new_swap, mut stats, mut cpu, stage_at, mut capped,
         } = walked;
         let mut stage_at = stage_at;
         let mut stage = |cpu: &mut FineCpu, i: usize| {
@@ -5428,13 +5799,20 @@ impl FineBooks {
         let (w, h, d) = (p.width, p.height, p.depth);
         let sw = job.switches;
         let raster = job.raster.as_ref();
+        // FINE-BOOKS C4: a guarded list keeps the casters whose shadow reaches a receiver tile
+        // a guard camera can ask ([`widen_receivers`]).
+        let guard = if self.part == Part::Dynamic { Guard::EXACT } else { job.guard };
+        let widened = raster.filter(|_| !guard.is_exact()).map(|r| widen_receivers(r, &job.view, guard, p));
+        let receivers = widened.as_ref().or(raster);
         let (row_base, row_room) = self.part.rows();
         let entries = &mut self.entry_buf;
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
-            casts.truncate(row_room.saturating_sub(entries.len() + cover_count));
+            let room = row_room.saturating_sub(entries.len() + cover_count);
+            capped |= casts.len() > room;
+            casts.truncate(room);
             casts.sort_by_key(|c| c.0);
             let mut sun_draws: Vec<Draw> = Vec::new();
             let mut laps: Vec<(f32, f32)> = Vec::new();
@@ -5446,8 +5824,9 @@ impl FineBooks {
                 let lg = self.models[*m].levels[*level as usize];
                 let faces = lg.faces;
                 for &(sx, sz) in &laps {
-                    if raster.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
+                    if receivers.is_some_and(|map| !map.sphere_reaches(*c,*r,sx,sz)) { continue; }
                     if entries.len() + cover_count >= row_room {
+                        capped = true;
                         break 'casts;
                     }
                     let mut e = *e;
@@ -5544,9 +5923,10 @@ impl FineBooks {
         casting_plants.dedup();
         handing.sort_unstable_by_key(|w| w.0);
         handing.dedup_by_key(|w| w.0 >> 8);
+        let fit = Fit { view: job.view, size: job.size, lod_size: job.lod_size, switches: sw, epoch: job.epoch, guard, window, capped };
         FineLists {
             draws, steps, layers, has_cover: cover_count != 0, figs, more_figs: None, merged: false, hidden, b_spheres, a_spheres, a_sphere_ends, handing, casting_plants,
-            hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks),
+            hidden_plants, sun, needs, live: live_batch, lap_shifts, new_swap, stats, cpu, picks: std::mem::take(&mut self.picks), fit,
         }
     }
 }
@@ -5630,7 +6010,7 @@ mod tests {
         let size = (800, 600);
         let view = CoreCamera::perspective([18., 0., 0.5], 0., 15., 60., 32.).view(size);
         let camera = PlantCamera {
-            planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: view.eye,
+            planes: &GuardPlanes::exact(&view), size, side: view_side(&view), eye: view.eye,
             period: (32., 32.), wrap_z: false, laps: &[(1, 0)], hold: 2f32.powf(0.25),
             look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now: 1.,
         };
@@ -5719,7 +6099,7 @@ mod tests {
         let px = px_per_voxel(&view, size, focus);
         let laps = [(0, 0), (-1, -1)];
         let mut camera = PlantCamera {
-            planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: [view.eye[0], view.eye[1], view.eye[2]],
+            planes: &GuardPlanes::exact(&view), size, side: view_side(&view), eye: [view.eye[0], view.eye[1], view.eye[2]],
             period: (256., 256.), wrap_z: true, laps: &laps, hold: 1.,
             look: LodLook { target_px: px * model.finest, hysteresis: 0., fade_s: 2. }, level: None, now: 0.,
         };
@@ -5755,7 +6135,7 @@ mod tests {
             let view = CoreCamera::perspective([x, 0., 0.5], 0., 15., 60., distance).view(size);
             // At 32 units a quarter voxel covers about four pixels. At 64 it covers two.
             let camera = PlantCamera {
-                planes: &ViewPlanes::new(&view), size, side: view_side(&view), eye: view.eye,
+                planes: &GuardPlanes::exact(&view), size, side: view_side(&view), eye: view.eye,
                 period: (32., 32.), wrap_z: false, laps: &[(0, 0), (1, 0)], hold: 2f32.powf(0.25),
                 look: LodLook { target_px: 4., hysteresis: 0.25, fade_s: 2. }, level: None, now,
             };
@@ -6344,7 +6724,7 @@ mod tests {
         // visible, but its tile was omitted from this test's mask.
         let walk = cover::CoverWalk {
             instances: &instances, models: &models, grid: &grid,
-            tile_seen: &[0b101], tiles: true, planes: &ViewPlanes::new(&view), size, lod_size: size,
+            tile_seen: &[0b101], tiles: true, planes: &GuardPlanes::exact(&view), size, lod_size: size,
             shifts: &[(0., 32.), (0., 16.), (0., 0.)], target_px: 2., eye: view.eye,
             focal, depth_scale, side: view_side(&view), needs: true, on: true, cover_far_px: 0.,
         };
@@ -6375,7 +6755,7 @@ mod tests {
         grid.refresh(&instances, &models, (16., 16.), 8., &mut GridDirty::default());
         let walk = cover::CoverWalk {
             instances: &instances, models: &models, grid: &grid, tile_seen: &[0], tiles: true,
-            planes: &ViewPlanes::new(&view), size, lod_size: size, shifts: &[(0., 0.)],
+            planes: &GuardPlanes::exact(&view), size, lod_size: size, shifts: &[(0., 0.)],
             target_px: 2., eye: view.eye, focal: 1., depth_scale: 1., side: view_side(&view),
             needs: false, on: true, cover_far_px: 0.,
         };
@@ -6509,6 +6889,7 @@ mod tests {
         match toward {
             Toward::Eye(eye) => dot(n, [eye[0] - mid[0], eye[1] - mid[1], eye[2] - mid[2]]) > 0.0,
             Toward::Along(d) => dot(n, d) > 0.0,
+            Toward::Ball(..) => unreachable!("the shader faces one eye"),
         }
     }
 
@@ -6944,7 +7325,7 @@ mod tests {
                 grid: &grid,
                 tile_seen: &tile_seen,
                 tiles: false,
-                planes: &ViewPlanes::new(&view),
+                planes: &GuardPlanes::exact(&view),
                 size,
                 lod_size: size,
                 shifts: &[(0.0, 0.0)],

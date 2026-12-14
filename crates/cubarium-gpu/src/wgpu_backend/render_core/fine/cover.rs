@@ -124,7 +124,8 @@ pub(super) struct CoverWalk<'a> {
     pub(super) tile_seen: &'a [u64],
     /// Whether tiles out of view are passed over ([`super::FinePass::tiles`]).
     pub(super) tiles: bool,
-    pub(super) planes: &'a super::ViewPlanes<'a>,
+    /// FINE-BOOKS C4: the view's planes, widened by the list's guard ([`super::GuardPlanes`]).
+    pub(super) planes: &'a super::GuardPlanes<'a>,
     pub(super) size: (u32, u32),
     pub(super) lod_size: (u32, u32),
     /// Every patch admitted by MeadowGrid lies in the base lap. It can
@@ -193,6 +194,8 @@ impl CoverWalk<'_> {
         }
         let row = &self.grid.rows[index - self.grid.first];
         let (centre, r) = (row.centre, row.r);
+        // FINE-BOOKS C4: a guard camera's depth of any point of the sphere is within the
+        // guard's pad of the list camera's (zero exact), so its band of levels is within this.
         let span = r * self.depth_scale;
         let mut bands = [0u32; 4];
         let mut nearest = None;
@@ -222,6 +225,8 @@ impl CoverWalk<'_> {
             }
             let p = [x, y, z];
             let depth = transform(&view.view_proj, p, 1.0)[3];
+            let pad = self.planes.sphere_pad(p, r);
+            let span = if pad == 0.0 { span } else { span + pad * self.depth_scale };
             let min_px = self.focal / (depth + span).max(1e-5);
             let max_px = self.focal / (depth - span).max(1e-5);
             let dist = super::eye_dist2(self.eye, p);
