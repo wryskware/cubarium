@@ -176,6 +176,9 @@ const RESTAGE_EVERY: Duration = Duration::from_millis(50);
 /// behind other previews' included, before that picture is left as the last one and its
 /// renderer let go. Generous: four wide previews bake in turn well inside it.
 const STATIC_LIGHT_WAIT: Duration = Duration::from_secs(120);
+/// TRI-WHY: the most counted frames a tool's count waits for a fine census with the static list
+/// (the lister's lists come a picture or two apart).
+const CENSUS_WAITS: u32 = 60;
 
 /// The process's still-world stagers take turns ([`StageTurns`]).
 static STAGE_TURNS: StageTurns = StageTurns::new(STATIC_STAGERS);
@@ -1614,6 +1617,10 @@ struct Shared {
     /// and the counts of the last one ([`Hosted::free_take_counts`]). Nothing is counted,
     /// read or kept while no one asks.
     count_ask: std::sync::atomic::AtomicU8,
+    /// TRI-WHY: counted frames read whose fine census lacked the static list (made on the
+    /// lister before the census was asked); the count waits for a whole one, at most
+    /// [`CENSUS_WAITS`] frames.
+    census_waits: std::sync::atomic::AtomicU32,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
@@ -3186,10 +3193,14 @@ impl Shared {
             } else {
                 pace::Try::Refused
             };
+            // TRI-WHY: a census whose static list was made before it was asked waits for the
+            // lister's next list (each picture asks one), counting each picture meanwhile.
             if counting
                 && sub.submitted
                 && let Some(counts) = st.sink.free_work_counts()?
+                && (counts.fine_census.is_none_or(|c| c.whole) || self.census_waits.fetch_add(1, Ordering::SeqCst) >= CENSUS_WAITS)
             {
+                self.census_waits.store(0, Ordering::SeqCst);
                 st.sink.free_set_counting(false);
                 self.count_ask.store(CountAsk::None as u8, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
@@ -3889,6 +3900,7 @@ impl Hosted {
             pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
             count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
+            census_waits: std::sync::atomic::AtomicU32::new(0),
             counts: Mutex::new(None),
             bell: Arc::default(),
             live: Mutex::new(None),

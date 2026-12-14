@@ -77,6 +77,17 @@ struct CullParams {
     depth: [f32; 4],
 }
 
+/// **CULL-SIZE: the cull's uniform for the counted frame's census tests**
+/// (`fine_census_tests.wgsl`): the fields the fine box tests read, as [`LifeCull::record`],
+/// [`LifeCull::set_bend`], [`LifeCull::set_ring`], [`LifeCull::set_fine_prefix`] and
+/// [`LifeCull::set_depth`] write them (the view, the plants' slots, the bend, the ring with the
+/// plant commands and the cover's wind, the picture size, parallel reach and bias); the cell
+/// cull's own left zero.
+pub(crate) fn census_params(view_proj: [[f32; 4]; 4], slots: (u32, u32), bend: [f32; 4], ring: [f32; 4], depth: [f32; 4]) -> Vec<u8> {
+    let p = CullParams { view_proj, slots: slots.0, slot_cap: slots.1, bend, ring, depth, ..Zeroable::zeroed() };
+    bytemuck::bytes_of(&p).to_vec()
+}
+
 /// **NEAREST-COPY: a plant the fine pass draws, whose coarse cells the plant pass leaves out**
 /// (`slot`), and on which copy. A grown plant is drawn fine on its nearest copy round the ring
 /// alone: `at` is the x and z of that copy's anchor, and a cell of the plant is left out only
@@ -183,6 +194,8 @@ struct CullGroups {
 pub(crate) struct CullPipelines {
     depth_tiles: wgpu::ComputePipeline,
     fine: wgpu::ComputePipeline,
+    /// HIDDEN-CULL: the cull of every entry by itself (`life_fine_cull.wgsl`).
+    entry: [wgpu::ComputePipeline; 4],
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     order: wgpu::ComputePipeline,
@@ -201,6 +214,66 @@ struct FineCull {
     args: wgpu::Buffer,
     inputs: [wgpu::Buffer; 5],
     group: wgpu::BindGroup,
+}
+
+/// **HIDDEN-CULL: what the cull of every entry by itself is run over** (`life_fine_cull.wgsl`'s
+/// `cull_fine_entries`): the camera's culled prefix of records (`records` of `args`, the first
+/// `plants` of them the grown plants'), a merged frame's dynamic layer-A records (that list's
+/// own, from its first), the camera instances they draw (`rows`: every run ends within them), the
+/// arena and copies the boxes are read from, the list the vertex reads the kept instances
+/// through (`remap`, the fine data group's), and whether a cover brick's box can be made (the
+/// cover's wind is known: else a brick is kept).
+pub(crate) struct EntryInputs<'a> {
+    pub(crate) args: &'a wgpu::Buffer,
+    pub(crate) records: u32,
+    pub(crate) plants: u32,
+    pub(crate) dyn_args: Option<(&'a wgpu::Buffer, u32)>,
+    pub(crate) rows: u32,
+    pub(crate) arena: &'a wgpu::Buffer,
+    pub(crate) copies: &'a wgpu::Buffer,
+    pub(crate) remap: &'a wgpu::Buffer,
+    pub(crate) cover: bool,
+}
+
+/// **HIDDEN-CULL: what the cull of every entry gives the draws**: each list's records as kept
+/// (the main list's, `None` with none culled; the dynamic list's), and by instance its mark and
+/// its number among those kept (`life_fine_cull.wgsl`'s `fineMarks` and `fineKept`, which a
+/// census counts by), over `rows` instances.
+#[derive(Clone)]
+pub(crate) struct EntryCulled {
+    pub(crate) main: Option<wgpu::Buffer>,
+    pub(crate) dynamic: Option<wgpu::Buffer>,
+    pub(crate) marks: wgpu::Buffer,
+    pub(crate) kept: wgpu::Buffer,
+    pub(crate) rows: u32,
+}
+
+/// HIDDEN-CULL: the entry cull's buffers and groups, made again when an input buffer changes or
+/// the instances or records outgrow them.
+struct EntryCull {
+    inputs: Vec<wgpu::Buffer>,
+    rows_cap: u32,
+    records_cap: [u32; 2],
+    marks: wgpu::Buffer,
+    kept: wgpu::Buffer,
+    sums: wgpu::Buffer,
+    scan_params: wgpu::Buffer,
+    /// The main list's uniform (`fineEntryU`) and the dynamic list's.
+    uniforms: [wgpu::Buffer; 2],
+    visible: [wgpu::Buffer; 2],
+    mark: [Option<wgpu::BindGroup>; 2],
+    records: [Option<wgpu::BindGroup>; 2],
+    test: wgpu::BindGroup,
+    remap: wgpu::BindGroup,
+    scans: [wgpu::BindGroup; 3],
+}
+
+/// **HIDDEN-CULL: the switch**, read once: `CUBARIUM_FINE_ENTRY_CULL=0` keeps today's cull of
+/// whole records (a record of up to 16 instances, emptied only when all are behind the
+/// terrain); unset or anything else, every entry is tested by itself, off the picture too.
+pub(crate) fn entry_cull_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CUBARIUM_FINE_ENTRY_CULL").map_or(true, |v| v != "0"))
 }
 
 fn depth_tiles(size: (u32, u32)) -> [u32; 2] {
@@ -243,6 +316,7 @@ pub struct LifeCull {
     depth_cull: bool,
     depth: Option<DepthTiles>,
     fine: Option<FineCull>,
+    entry: Option<EntryCull>,
 }
 
 impl CullPipelines {
@@ -275,6 +349,7 @@ impl CullPipelines {
         Self {
             depth_tiles: make(&cull, "depth_tiles"),
             fine: make(&cull, "cull_fine_draws"),
+            entry: ["cull_fine_mark", "cull_fine_entries", "cull_fine_remap", "cull_fine_records"].map(|e| make(&cull, e)),
             count: make(&cull, "cull_count"),
             write: make(&cull, "cull_write"),
             order: make(&cull, "order_chunks"),
@@ -339,6 +414,7 @@ impl LifeCull {
             depth_cull: false,
             depth: None,
             fine: None,
+            entry: None,
         }
     }
 
@@ -365,10 +441,112 @@ impl LifeCull {
 
     pub(crate) fn release_fine(&mut self) {
         self.fine = None;
+        self.entry = None;
     }
 
     pub(crate) fn fine_bytes(&self) -> u64 {
         self.fine.as_ref().map_or(0, |f| f.args.size())
+            + self.entry.as_ref().map_or(0, |e| e.visible.iter().chain([&e.marks, &e.kept, &e.sums]).map(wgpu::Buffer::size).sum())
+    }
+
+    /// **HIDDEN-CULL: every entry the camera's culled records draw, tested by itself** (the
+    /// module's `cull_fine_entries`) against this picture's view and terrain tiles, and the
+    /// records written again to draw the kept ones through `inputs.remap`. Only after a
+    /// successful camera cull in this encoder (its depth tiles); `None` without them or records.
+    /// Dispatches: a lane a record twice (mark, write), a group of 32 lanes an instance, a lane
+    /// an instance, and the scan's blocks of 1,024 instances.
+    pub(crate) fn record_entries(
+        &mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, draw: &LifeDraw, inputs: &EntryInputs<'_>,
+    ) -> Option<EntryCulled> {
+        let depth = self.depth.as_ref()?.buffer.clone();
+        let dyn_records = inputs.dyn_args.map_or(0, |d| d.1);
+        let counts = [inputs.records, dyn_records];
+        if counts == [0, 0] || inputs.rows == 0 || u64::from(inputs.rows) > 65535 * 65535 {
+            return None;
+        }
+        let mut key = vec![inputs.args.clone(), inputs.arena.clone(), inputs.copies.clone(), inputs.remap.clone(), draw.slots.clone(), depth.clone()];
+        key.extend(inputs.dyn_args.map(|d| d.0.clone()));
+        let fits = self.entry.as_ref().is_some_and(|e| e.inputs == key && inputs.rows <= e.rows_cap
+            && counts[0] <= e.records_cap[0] && counts[1] <= e.records_cap[1] && e.mark[1].is_some() == inputs.dyn_args.is_some());
+        if !fits {
+            let old = self.entry.take();
+            let grow = |n: u32, had: u32| n.max(had).max(1).next_power_of_two();
+            let rows_cap = grow(inputs.rows, old.as_ref().map_or(0, |e| e.rows_cap));
+            let records_cap = [0, 1].map(|i| grow(counts[i], old.as_ref().map_or(0, |e| e.records_cap[i])));
+            let words = |label: &str, n: u32| storage(gpu, label, 4 * u64::from(n), wgpu::BufferUsages::empty());
+            let marks = words("fine entry cull marks", rows_cap);
+            let kept = words("fine entry cull kept", rows_cap + 1);
+            let sums = words("fine entry cull sums", rows_cap.div_ceil(SCAN_BLOCK).max(1));
+            let scan_params = uniform(gpu, "fine entry cull scan params", std::mem::size_of::<ScanParams>() as u64);
+            let uniforms = [0, 1].map(|_| uniform(gpu, "fine entry cull records", 16));
+            let visible = [0, 1].map(|i| storage(gpu, "visible fine camera entries", 20 * u64::from(records_cap[i]), wgpu::BufferUsages::INDIRECT));
+            let p = &self.pipes.entry;
+            let sources = [Some(inputs.args), inputs.dyn_args.map(|d| d.0)];
+            let mark = [0, 1].map(|i| sources[i].map(|src| bind(gpu, &p[0], "fine entry cull marks", &[
+                (18, src), (38, &marks), (41, &uniforms[i]),
+            ])));
+            let records = [0, 1].map(|i| sources[i].map(|src| bind(gpu, &p[3], "fine entry cull records", &[
+                (18, src), (21, &visible[i]), (39, &kept), (41, &uniforms[i]),
+            ])));
+            let test = bind(gpu, &p[1], "fine entry cull tests", &[
+                (0, &self.params), (2, &draw.slots), (15, &depth), (19, inputs.arena), (20, inputs.copies),
+                (38, &marks), (39, &kept), (41, &uniforms[0]),
+            ]);
+            let remap = bind(gpu, &p[2], "fine entry cull remap", &[(39, &kept), (40, inputs.remap), (41, &uniforms[0])]);
+            let scans = self.pipes.scan.each_ref().map(|s| bind(gpu, s, "fine entry cull scan", &[(0, &scan_params), (1, &kept), (2, &sums)]));
+            self.entry = Some(EntryCull { inputs: key, rows_cap, records_cap, marks, kept, sums, scan_params, uniforms, visible, mark, records, test, remap, scans });
+        }
+        let e = self.entry.as_ref()?;
+        let rows = inputs.rows;
+        let scan = ScanParams { n: rows, blocks: rows.div_ceil(SCAN_BLOCK), _pad: [0; 2] };
+        let cover = u32::from(inputs.cover);
+        let mut staging = Staging::default();
+        staging.put(bytemuck::bytes_of(&scan), &e.scan_params);
+        staging.put(bytemuck::cast_slice(&[inputs.records, inputs.plants.min(inputs.records), rows, cover]), &e.uniforms[0]);
+        staging.put(bytemuck::cast_slice(&[dyn_records, 0, rows, cover]), &e.uniforms[1]);
+        staging.record(gpu, encoder).ok()?;
+        encoder.clear_buffer(&e.marks, 0, Some(4 * u64::from(rows)));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("fine camera entry cull"), timestamp_writes: None,
+        });
+        let p = &self.pipes.entry;
+        for (i, &n) in counts.iter().enumerate() {
+            if let Some(group) = e.mark[i].as_ref().filter(|_| n > 0) {
+                pass.set_pipeline(&p[0]);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+            }
+        }
+        pass.set_pipeline(&p[1]);
+        pass.set_bind_group(0, &e.test, &[]);
+        pass.dispatch_workgroups(rows.min(65535), rows.div_ceil(65535), 1);
+        pass.set_pipeline(&self.pipes.scan[0]);
+        pass.set_bind_group(0, &e.scans[0], &[]);
+        pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        pass.set_pipeline(&self.pipes.scan[1]);
+        pass.set_bind_group(0, &e.scans[1], &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&self.pipes.scan[2]);
+        pass.set_bind_group(0, &e.scans[2], &[]);
+        pass.dispatch_workgroups(scan.blocks.max(1), 1, 1);
+        pass.set_pipeline(&p[2]);
+        pass.set_bind_group(0, &e.remap, &[]);
+        pass.dispatch_workgroups(rows.div_ceil(64), 1, 1);
+        for (i, &n) in counts.iter().enumerate() {
+            if let Some(group) = e.records[i].as_ref().filter(|_| n > 0) {
+                pass.set_pipeline(&p[3]);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+            }
+        }
+        drop(pass);
+        Some(EntryCulled {
+            main: (inputs.records > 0).then(|| e.visible[0].clone()),
+            dynamic: (dyn_records > 0).then(|| e.visible[1].clone()),
+            marks: e.marks.clone(),
+            kept: e.kept.clone(),
+            rows,
+        })
     }
 
     /// Only after a successful camera cull in this encoder. The CPU's indirect

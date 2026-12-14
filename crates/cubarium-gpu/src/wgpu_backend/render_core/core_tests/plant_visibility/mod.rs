@@ -75,6 +75,10 @@ mod quad_merge_indep;
 mod glow_haze_indep;
 // GLOW-EDGE-TESTS: a grown fine plant's glowing face is its lit face plus its glow.
 mod glow_edge_plant_indep;
+// HIDDEN-CULL: the card's camera cull tests every fine entry by itself.
+mod fine_entry_cull;
+// HIDDEN-CULL-TESTS: the independent pass: the same picture and picks with the entry cull on and off.
+mod fine_entry_cull_indep;
 
 type Visibility = (wgpu::RenderPipeline, Option<LifeCull>);
 
