@@ -242,10 +242,12 @@ fn cull_fine_draws(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
 // box is wholly off the picture, or behind the terrain's farthest depth in every tile it
 // touches (`fineRectHidden`, one entry's budget). The entries kept are numbered in their order
 // (an exclusive sum over the instances, `life_scan.wgsl`), `fineRemapOut` names each kept one's
-// instance, and each record draws the kept part of its run: its first instance the number of
-// its run's first, its count the kept among them. The vertex reads the instance back through
-// the list (`rcore_fine.wgsl`'s `fineCameraInstance`), so every sample, pick and figure row is
-// the one the instance names, in the same order; only hidden entries are left out.
+// instance and `fineRefsOut` holds its copy reference (COVER-CULL), and each record draws the
+// kept part of its run: its first instance the number of its run's first, its count the kept
+// among them. The vertex reads the kept instance's reference from that list in place of the
+// copies' (`rcore_fine.wgsl`'s `fineCameraRef`: one read, as without the cull), so every
+// sample, pick and figure row is the one the instance names, in the same order; only hidden
+// entries are left out.
 //
 // Five passes: `cull_fine_mark` (a lane a record: its run's instances marked with its layer),
 // `cull_fine_entries` (a group of 32 lanes an instance, sharing its tiles), the scan, then
@@ -258,8 +260,13 @@ fn cull_fine_draws(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocati
 @group(0) @binding(39) var<storage, read_write> fineKept: array<u32>;
 @group(0) @binding(40) var<storage, read_write> fineRemapOut: array<u32>;
 // x: the records; y: the grown plants' records among them (the first); z: the instances tested
-// (every run's end within them); w bit 0: the cover's wind is known (else a cover brick is kept).
+// (every run's end within them); w bit 0: the cover's wind is known (a settled cover brick has a
+// box: else it is kept), bit 1 (COVER-CULL): the terrain's tiles may skip a cover brick (else
+// only a box wholly off the picture is).
 @group(0) @binding(41) var<uniform> fineEntryU: vec4<u32>;
+// COVER-CULL: each kept instance's copy reference (`fineCopies[2 + instance]`), in the kept
+// order: what the camera vertex reads (the fine data group's binding 8).
+@group(0) @binding(42) var<storage, read_write> fineRefsOut: array<vec4<u32>>;
 
 @compute @workgroup_size(64)
 fn cull_fine_mark(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -322,6 +329,13 @@ fn fineBoxOutside(lo: vec3<f32>, hi: vec3<f32>) -> bool {
     return any(low) || any(high);
 }
 
+// COVER-CULL: whether the terrain's tiles may skip an instance: a grown plant and a layer-A
+// entry tested by its sphere always, a settled cover brick where the cover's terrain test is on
+// (`fineEntryU.w` bit 1). Off the picture is tested whatever this says.
+fn fineEntryTerrain(instance: u32, kind: u32) -> bool {
+    return kind != 2u || fineCopies[2u + instance].y == 0xffffffffu || (fineEntryU.w & 2u) != 0u;
+}
+
 // This lane's verdict on an instance: hidden only when off the picture, or when its share of
 // the tiles all lie behind the terrain (every lane must agree for the entry to be skipped).
 fn fineEntryHidden(instance: u32, kind: u32, lane: u32) -> bool {
@@ -333,7 +347,7 @@ fn fineEntryHidden(instance: u32, kind: u32, lane: u32) -> bool {
         if (bent.ok) {
             if (fineBoxOutside(bent.lo, bent.hi)) {
                 hidden = true;
-            } else {
+            } else if (fineEntryTerrain(instance, kind)) {
                 let r = fineBoxRect(bent.lo, bent.hi);
                 hidden = r.valid && fineRectHidden(r, lane, 4096u, cover);
             }
@@ -364,7 +378,10 @@ fn cull_fine_remap(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = g.x;
     if (i < fineEntryU.z) {
         let at = fineKept[i];
-        if (fineKept[i + 1u] > at) { fineRemapOut[at] = i; }
+        if (fineKept[i + 1u] > at) {
+            fineRemapOut[at] = i;
+            fineRefsOut[at] = fineCopies[2u + i];
+        }
     }
 }
 

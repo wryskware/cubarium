@@ -1462,10 +1462,12 @@ pub(super) struct FineFrame {
     focal: f32,
     /// TRI-WHY: a counted picture's census on the device (`None` for every other picture).
     census: Option<Arc<census::CensusGpu>>,
-    /// HIDDEN-CULL: the list the camera's culled records read their instances through (the data
-    /// group's binding 8, written by the card's cull), and the camera instances the camera's
-    /// records name (every record's run ends within them).
+    /// HIDDEN-CULL: the kept instances' numbers, as the card's cull lists them, and the camera
+    /// instances the camera's records name (every record's run ends within them); COVER-CULL: the
+    /// kept instances' copy references, what the camera's culled records read (the data group's
+    /// binding 8).
     remap: wgpu::Buffer,
+    refs: wgpu::Buffer,
     cull_rows: u32,
 }
 
@@ -1565,6 +1567,7 @@ impl FineFrame {
             focal: self.focal,
             census: None,
             remap: self.remap.clone(),
+            refs: self.refs.clone(),
             cull_rows: self.cull_rows,
         }
     }
@@ -1662,10 +1665,11 @@ impl FineFrame {
     /// the grown plants' records and, with `a`, layer A's after them, each a contiguous prefix of
     /// the frame's records (as [`Self::cull_prefix`] finds them, any number of instances a record),
     /// and a merged frame's dynamic layer-A records (from that list's first); `cover`: the cover's
-    /// wind is known. `None`: nothing to cull.
+    /// wind is known; `cover_terrain` (COVER-CULL): the terrain's tiles may skip a cover brick.
+    /// `None`: nothing to cull.
     ///
     /// [`LifeCull::record_entries`]: crate::wgpu_backend::life_feed::LifeCull::record_entries
-    pub(super) fn entry_inputs(&self, a: bool, cover: bool) -> Option<crate::wgpu_backend::life_feed::EntryInputs<'_>> {
+    pub(super) fn entry_inputs(&self, a: bool, cover: bool, cover_terrain: bool) -> Option<crate::wgpu_backend::life_feed::EntryInputs<'_>> {
         let (args, steps) = self.indirect.as_ref()?;
         // Contiguous runs of `dynamic`'s records from `start`; the other list's steps pass over.
         let end = |layer: usize, start: u32, dynamic: bool| {
@@ -1687,7 +1691,7 @@ impl FineFrame {
         };
         (records > 0 || dyn_records.is_some()).then_some(crate::wgpu_backend::life_feed::EntryInputs {
             args, records, plants, dyn_args: dyn_records, rows: self.cull_rows, arena: &self.arena, copies: &self.copies,
-            remap: &self.remap, cover,
+            remap: &self.remap, refs: &self.refs, cover, cover_terrain,
         })
     }
 
@@ -1982,9 +1986,11 @@ pub(super) struct FinePass {
     /// (RF-LIFE's slots, the plant pass's, or `still_tips`); `bones`, `still_tips` and
     /// `sun_uniform` are made once, keyed all the same.
     data_group: Option<([wgpu::Buffer; 9], wgpu::BindGroup)>,
-    /// HIDDEN-CULL: the list the camera's culled records read their instances through (a word
-    /// a camera instance; [`FineFrame::entry_inputs`]).
+    /// HIDDEN-CULL: the card's cull's list of the kept camera instances (a word each), and
+    /// (COVER-CULL) their copy references (four words each), which the culled records' vertex
+    /// reads ([`FineFrame::entry_inputs`]).
     remap: wgpu::Buffer,
+    refs: wgpu::Buffer,
     quads: wgpu::Buffer,
     /// PIC-FINE: whether the device takes a first instance from indirect records (else every
     /// draw is direct).
@@ -4422,7 +4428,8 @@ pub(super) struct FinePipelines {
 }
 
 /// All fine receivers (march, hardware and hybrid sun) use this same group.
-/// Eight storage buffers at the vertex stage (HIDDEN-CULL: the cull's list at 8), plus the
+/// Eight storage buffers at the vertex stage (HIDDEN-CULL: the cull's list at 8, COVER-CULL:
+/// the kept instances' copy references), plus the
 /// world's one and the camera's two.
 pub(super) fn fine_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
@@ -4435,9 +4442,9 @@ pub(super) fn fine_data_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
     let mut copies = life::storage_entry(7);
     copies.visibility = wgpu::ShaderStages::VERTEX;
     data_entries.push(copies);
-    let mut remap = life::storage_entry(8);
-    remap.visibility = wgpu::ShaderStages::VERTEX;
-    data_entries.push(remap);
+    let mut refs = life::storage_entry(8);
+    refs.visibility = wgpu::ShaderStages::VERTEX;
+    data_entries.push(refs);
     life::layout(gpu, "core fine data", &data_entries)
 }
 
@@ -4549,6 +4556,7 @@ impl FinePass {
             skin: skin_buf,
             data_group: None,
             remap: storage(gpu, "core fine camera remap", 4 * max_entries() as u64),
+            refs: storage(gpu, "core fine camera kept refs", 16 * max_entries() as u64),
             quads,
             indirect,
             shadow_plants: false,
@@ -5239,7 +5247,7 @@ impl FinePass {
         let mut cpu = lists.cpu;
         cpu.live_build_ms = live_build_ms;
         // FINE-PLANTS-6: the arena as the faces (0), the entries' range (1) and the palette (2).
-        let bound = [&self.dev.arena, &self.dev.arena, &self.dev.arena, &self.dev.bones, &tips, &self.skin, &self.dev.sun_uniform, &self.dev.cover, &self.remap];
+        let bound = [&self.dev.arena, &self.dev.arena, &self.dev.arena, &self.dev.bones, &tips, &self.skin, &self.dev.sun_uniform, &self.dev.cover, &self.refs];
         let group = match &self.data_group {
             Some((k, group)) if k.each_ref() == bound => group.clone(),
             _ => {
@@ -5326,7 +5334,7 @@ impl FinePass {
             more_figs: lists.more_figs.map(Arc::new), dyn_args: lists.merged.then(|| self.dev.dyn_args.clone()),
             hidden: lists.hidden.into(), layers: lists.layers, b_spheres: lists.b_spheres.into(), a_spheres: lists.a_spheres.into(),
             a_sphere_ends: lists.a_sphere_ends.into(), plant_cells, plant_cuts, hidden_plants, live, sun, focal, census: None,
-            remap: self.remap.clone(), cull_rows: lists.cull_rows,
+            remap: self.remap.clone(), refs: self.refs.clone(), cull_rows: lists.cull_rows,
         };
         cpu.stage_us[7] += stage_at.elapsed().as_micros() as u32;
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;

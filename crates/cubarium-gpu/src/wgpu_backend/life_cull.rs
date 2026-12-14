@@ -220,9 +220,11 @@ struct FineCull {
 /// `cull_fine_entries`): the camera's culled prefix of records (`records` of `args`, the first
 /// `plants` of them the grown plants'), a merged frame's dynamic layer-A records (that list's
 /// own, from its first), the camera instances they draw (`rows`: every run ends within them), the
-/// arena and copies the boxes are read from, the list the vertex reads the kept instances
-/// through (`remap`, the fine data group's), and whether a cover brick's box can be made (the
-/// cover's wind is known: else a brick is kept).
+/// arena and copies the boxes are read from, the kept instances' numbers (`remap`, a word each)
+/// and copy references (`refs`, COVER-CULL: four words each, the fine data group's binding 8,
+/// what the vertex reads), whether a cover brick's box can be made (`cover`: the cover's wind is
+/// known; else a brick is kept), and (COVER-CULL) whether the terrain's tiles may skip a brick
+/// (`cover_terrain`; else only a brick wholly off the picture is skipped).
 pub(crate) struct EntryInputs<'a> {
     pub(crate) args: &'a wgpu::Buffer,
     pub(crate) records: u32,
@@ -232,7 +234,9 @@ pub(crate) struct EntryInputs<'a> {
     pub(crate) arena: &'a wgpu::Buffer,
     pub(crate) copies: &'a wgpu::Buffer,
     pub(crate) remap: &'a wgpu::Buffer,
+    pub(crate) refs: &'a wgpu::Buffer,
     pub(crate) cover: bool,
+    pub(crate) cover_terrain: bool,
 }
 
 /// **HIDDEN-CULL: what the cull of every entry gives the draws**: each list's records as kept
@@ -461,10 +465,12 @@ impl LifeCull {
         let depth = self.depth.as_ref()?.buffer.clone();
         let dyn_records = inputs.dyn_args.map_or(0, |d| d.1);
         let counts = [inputs.records, dyn_records];
-        if counts == [0, 0] || inputs.rows == 0 || u64::from(inputs.rows) > 65535 * 65535 {
+        // COVER-CULL: every kept instance must find its room in both lists (else nothing is culled).
+        let room = (inputs.remap.size() / 4).min(inputs.refs.size() / 16);
+        if counts == [0, 0] || inputs.rows == 0 || u64::from(inputs.rows) > 65535 * 65535 || u64::from(inputs.rows) > room {
             return None;
         }
-        let mut key = vec![inputs.args.clone(), inputs.arena.clone(), inputs.copies.clone(), inputs.remap.clone(), draw.slots.clone(), depth.clone()];
+        let mut key = vec![inputs.args.clone(), inputs.arena.clone(), inputs.copies.clone(), inputs.remap.clone(), inputs.refs.clone(), draw.slots.clone(), depth.clone()];
         key.extend(inputs.dyn_args.map(|d| d.0.clone()));
         let fits = self.entry.as_ref().is_some_and(|e| e.inputs == key && inputs.rows <= e.rows_cap
             && counts[0] <= e.records_cap[0] && counts[1] <= e.records_cap[1] && e.mark[1].is_some() == inputs.dyn_args.is_some());
@@ -492,14 +498,16 @@ impl LifeCull {
                 (0, &self.params), (2, &draw.slots), (15, &depth), (19, inputs.arena), (20, inputs.copies),
                 (38, &marks), (39, &kept), (41, &uniforms[0]),
             ]);
-            let remap = bind(gpu, &p[2], "fine entry cull remap", &[(39, &kept), (40, inputs.remap), (41, &uniforms[0])]);
+            let remap = bind(gpu, &p[2], "fine entry cull remap", &[
+                (20, inputs.copies), (39, &kept), (40, inputs.remap), (41, &uniforms[0]), (42, inputs.refs),
+            ]);
             let scans = self.pipes.scan.each_ref().map(|s| bind(gpu, s, "fine entry cull scan", &[(0, &scan_params), (1, &kept), (2, &sums)]));
             self.entry = Some(EntryCull { inputs: key, rows_cap, records_cap, marks, kept, sums, scan_params, uniforms, visible, mark, records, test, remap, scans });
         }
         let e = self.entry.as_ref()?;
         let rows = inputs.rows;
         let scan = ScanParams { n: rows, blocks: rows.div_ceil(SCAN_BLOCK), _pad: [0; 2] };
-        let cover = u32::from(inputs.cover);
+        let cover = u32::from(inputs.cover) | (u32::from(inputs.cover && inputs.cover_terrain) << 1);
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&scan), &e.scan_params);
         staging.put(bytemuck::cast_slice(&[inputs.records, inputs.plants.min(inputs.records), rows, cover]), &e.uniforms[0]);
