@@ -216,6 +216,9 @@ struct DeviceExtras {
     features: wgpu::Features,
     experimental: wgpu::ExperimentalFeatures,
     acceleration_structures: bool,
+    /// FSR-ON's tests: features the device does not ask for even where the adapter has them
+    /// ([`Gpu::open_without`]); empty everywhere else.
+    withheld: wgpu::Features,
 }
 
 static PREFERRED_DEVICE: Mutex<Option<String>> = Mutex::new(None);
@@ -256,6 +259,7 @@ fn app_extras(adapter: &wgpu::Adapter) -> DeviceExtras {
             features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             experimental: crate::rtx_token::experimental_features(),
             acceleration_structures: true,
+            withheld: wgpu::Features::empty(),
         };
     }
     let _ = adapter;
@@ -354,6 +358,18 @@ impl Gpu {
         Ok((gpu, surface))
     }
 
+    /// FSR-ON's tests: a device like [`Gpu::open`]'s that does not ask for `withheld` (to
+    /// stand for an adapter without them, such as one FSR cannot run on).
+    #[cfg(test)]
+    pub(crate) fn open_without(withheld: wgpu::Features) -> Result<Self> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        descriptor.flags = device_instance_flags(descriptor.flags);
+        let backends = descriptor.backends;
+        let directory = std::env::var_os("CUBARIUM_PIPELINE_CACHE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        let extras = DeviceExtras { withheld, ..DeviceExtras::default() };
+        pollster::block_on(Self::open_instance(wgpu::Instance::new(descriptor), backends, None, directory, extras))
+    }
+
     async fn open_async(directory: Option<std::path::PathBuf>) -> Result<Self> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         descriptor.flags = device_instance_flags(descriptor.flags);
@@ -376,6 +392,7 @@ impl Gpu {
             features: wgpu::Features::EXPERIMENTAL_RAY_QUERY,
             experimental: crate::rtx_token::experimental_features(),
             acceleration_structures: true,
+            withheld: wgpu::Features::empty(),
         };
         pollster::block_on(Self::open_instance(wgpu::Instance::new(descriptor), backends, None, None, extras))
     }
@@ -416,7 +433,7 @@ impl Gpu {
         // the adapter has them; if the driver then refuses the device, it is asked for again
         // without them (the march draws the sun).
         let asked_app = extras.features.is_empty() && !extras.acceleration_structures;
-        let extras = if asked_app { app_extras(&adapter) } else { extras };
+        let extras = if asked_app { DeviceExtras { withheld: extras.withheld, ..app_extras(&adapter) } } else { extras };
         let opened = Self::request(&adapter, &name, &extras).await;
         let (device, queue) = match opened {
             Err(e) if asked_app && extras.acceleration_structures => {
@@ -468,7 +485,7 @@ impl Gpu {
         } else {
             sp_fidelity_wgpu::features_for(adapter.features()).unwrap_or_default()
         };
-        let required_features = required_features | fsr | extras.features;
+        let required_features = (required_features | fsr | extras.features) - extras.withheld;
         // Portable defaults cover our 4096x2048 figure atlas, <=4 MiB storage
         // records, <=4 KiB uniforms, six storage buffers and four attachments.
         // Figure composites add four images to the world's seventeen; plants

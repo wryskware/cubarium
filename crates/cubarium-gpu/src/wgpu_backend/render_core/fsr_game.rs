@@ -72,17 +72,6 @@ impl Drop for Owner {
 /// finite vector never makes it).
 pub(super) const NO_VELOCITY: u32 = u32::MAX;
 
-/// FSR-LOOK (a trial's dial, not a setting): the reactive mask's value on surfaces that may move
-/// with no motion vector (figure layers, water, plants without a velocity) while the life clock
-/// runs: 0.9, the trial's, unless `CUBARIUM_FSR_REACTIVE` gives another in 0..=1. `Params::blend.x`
-/// carries it (the game's own resolve's row, unused by FSR's passes).
-fn reactive_strength() -> f32 {
-    static VALUE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *VALUE.get_or_init(|| {
-        std::env::var("CUBARIUM_FSR_REACTIVE").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(0.9)
-    })
-}
-
 /// PLANT-MV: with object motion on, the velocity target (scene size; previous minus current
 /// UV, y down, no jitter, as two f16 in one R32Uint word: Rg16Float's bits, in a format every
 /// device can write from the plant shade) and the inputs pass that reads it.
@@ -116,6 +105,7 @@ impl GameResolve {
     pub fn new(gpu: &Gpu, scene: (u32,u32), size: (u32,u32), display: &wgpu::BindGroupLayout, settings: FsrSettings) -> Result<Self> {
         use wgpu::{TextureFormat as F, TextureViewDimension::D2};
         ensure!((0.0..=1.0).contains(&settings.sharpness), "FSR sharpness must be in 0..=1");
+        ensure!((0.0..=1.0).contains(&settings.reactive), "FSR's reactive mask must be in 0..=1");
         ensure!(settings.meters_per_voxel.is_finite() && settings.meters_per_voxel > 0., "FSR requires positive metres per voxel");
         let owner = Owner::new(gpu.device.clone(), scene, size)?;
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -171,6 +161,12 @@ impl GameResolve {
         (self.objects.as_ref().map(|o| &o.velocity.texture), &self.motion.texture)
     }
 
+    /// FSR-ON's tests: the reactive mask FSR took.
+    #[cfg(test)]
+    pub fn reactive_target(&self) -> &wgpu::Texture {
+        &self.reactive.texture
+    }
+
     /// PLANT-MV: the velocity target, with object motion on.
     pub fn velocity(&self) -> Option<&wgpu::TextureView> {
         self.objects.as_ref().map(|o| &o.velocity.view)
@@ -210,7 +206,10 @@ impl GameResolve {
         rows[9][3] = self.result.texture.height() as f32;
         rows[15][2] = lens[0];
         rows[15][3] = lens[1];
-        rows[13][0] = reactive_strength();
+        // FSR-ON: the reactive mask's value (`[light] fsr_reactive`) where something may move
+        // with no motion vector; `Params::blend.x` carries it (the game's own resolve's row,
+        // unused by FSR's passes).
+        rows[13][0] = self.settings.reactive;
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&rows[..]));
         let params = &self.params;
         let tv = wgpu::BindingResource::TextureView;

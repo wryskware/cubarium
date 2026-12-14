@@ -27,7 +27,7 @@ fn shape() -> Vec<ShapeCell> {
 }
 
 fn fsr(object_motion: bool) -> FsrSettings {
-    FsrSettings { sharpness: 0., meters_per_voxel: 0.125, object_motion }
+    FsrSettings { sharpness: 0., reactive: 0.9, meters_per_voxel: 0.125, object_motion }
 }
 
 fn smooth(ratio: f32, fsr: Option<FsrSettings>) -> CoreLook {

@@ -1067,7 +1067,8 @@ rig = "off"
         for (name, ratio) in [("highlight-67", 1.5f32), ("highlight-50", 2.0)] {
             // Paced at the presenter's most: settling takes a few hundred frames.
             let (host, id) = fixture_paced(name, true, Topology::Ring,
-                &format!("antialiasing = \"smooth\"\ntaa_render_ratio = {ratio:.1}"), 1000.0);
+                // FSR-ON: the own resolve's settling (`temporal.wgsl`), asked for now FSR is the default.
+                &format!("antialiasing = \"smooth\"\nsmooth_resolve = \"own\"\ntaa_render_ratio = {ratio:.1}"), 1000.0);
             let look = host.free_look().expect("the core path");
             let settings = look.temporal.expect("Smooth draws through the resolve");
             assert_eq!(settings.render_ratio, ratio, "{name}: the asked scale");

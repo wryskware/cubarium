@@ -1063,6 +1063,9 @@ pub struct RenderCore {
     temporal_pipes: temporal::Pipelines,
     fit_plant_cap: Option<u32>,
     temporal: Option<temporal::Resolve>,
+    /// FSR-ON: why FSR cannot run on this device, once a resolve for it could not be made
+    /// ([`Self::fsr_refused`]): Smooth is then drawn by the game's own resolve.
+    fsr_refused: Option<String>,
     /// AA-SETTINGS: the bilinear upscale's pipeline and its picture-sized colour, while a
     /// frame without the temporal resolve draws scaled.
     upscale_pipes: upscale::Pipelines,
@@ -2178,6 +2181,7 @@ impl RenderCore {
             temporal_pipes,
             fit_plant_cap: None,
             temporal: None,
+            fsr_refused: None,
             upscale_pipes,
             upscale: None,
             image_aa_pipes,
@@ -3547,6 +3551,39 @@ impl RenderCore {
         self.temporal.as_ref().and_then(|t| t.fsr()).is_some_and(|f| f.object_motion)
     }
 
+    /// FSR-ON: what resolved the last Smooth frame, `"fsr"` or `"own"` (the game's own); `None`
+    /// while the frames are not Smooth's. Where FSR cannot run ([`Self::fsr_refused`]) a look
+    /// asking for FSR is drawn by the own resolve, and this says so.
+    pub fn smooth_resolve_drawn(&self) -> Option<&'static str> {
+        self.temporal.as_ref().map(|t| if t.fsr().is_some() { "fsr" } else { "own" })
+    }
+
+    /// FSR-ON: why FSR's resolve could not be made on this device (it is not tried again), or
+    /// `None` while it has not failed.
+    pub fn fsr_refused(&self) -> Option<&str> {
+        self.fsr_refused.as_deref()
+    }
+
+    /// FSR-ON: the one place the resolve for Smooth's frames is chosen and made. FSR where
+    /// the look asks for it and the device can run it; the game's own resolve otherwise. The
+    /// first FSR resolve that cannot be made (the device lacks FSR's features or limits, or
+    /// its context fails) is logged once and remembered, so each later frame takes the own
+    /// resolve without trying again or erring.
+    fn make_resolve(&mut self, gpu: &Gpu, size: (u32, u32), scene: (u32, u32), fsr: Option<temporal::FsrSettings>)
+        -> Result<temporal::Resolve> {
+        if fsr.is_some() && self.fsr_refused.is_none() {
+            match temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes, fsr) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    eprintln!("cubarium: FSR cannot run on this device ({why}); Smooth is drawn by the game's own resolve");
+                    self.fsr_refused = Some(why);
+                }
+            }
+        }
+        temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes, None)
+    }
+
     fn drop_temporal(&mut self) {
         if self.temporal.take().is_some() {
             self.sky.clear_atmos();
@@ -3794,13 +3831,15 @@ impl RenderCore {
         ensure!(look.primary == (Primary::Mesh { samples: 1 }), "temporal resolve needs the one-sample mesh");
         let scene = temporal::scene_size(size, settings.render_ratio);
         // FSR-PORT: a change between the game's resolve and FSR (or of FSR's settings) makes
-        // the resolve afresh, as a resize does: its history starts cold.
+        // the resolve afresh, as a resize does: its history starts cold. FSR-ON: on a device
+        // where FSR cannot run, a look asking for it keeps the own resolve ([`Self::make_resolve`]).
+        let fsr = look.fsr.filter(|_| self.fsr_refused.is_none());
         let mut taa = match self.temporal.take().filter(|t| t.size == size &&
-            (t.coverage.texture.width(), t.coverage.texture.height()) == scene && t.fsr() == look.fsr) {
+            (t.coverage.texture.width(), t.coverage.texture.height()) == scene && t.fsr() == fsr) {
             Some(taa) => taa,
             None => {
                 self.sky.clear_atmos();
-                temporal::Resolve::new(gpu, size, scene, &self.resolve_layout, &self.temporal_pipes, look.fsr)?
+                self.make_resolve(gpu, size, scene, fsr)?
             }
         };
         // The life clock: animals, plant sway and water move only when it moves. The fine

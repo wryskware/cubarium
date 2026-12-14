@@ -11002,6 +11002,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `light.fsr_reactive` | 0.5 | fraction | [0, 1] | free camera, Smooth through FSR: the reactive mask on figures, water and plants without motion vectors while life moves (1 trusts this frame alone) |
 | `light.fsr_sharpness` | 0.0 | fraction | [0, 1] | free camera, Smooth through FSR: RCAS sharpening (0 bypasses it) |
 | `light.image_aa` | 0 | mode | [0, 3] | Development single-frame antialiasing of the displayed picture: 0 off, 1 FXAA, 2 SMAA (luma edges), 3 SMAA (surface edges) |
 | `light.one_light_full_px` | 0.800000011920929 | px | [0, 1] | one light: the texel size in target pixels at and under which a terrain pixel takes one light; from it up to 1 px the two rules blend (needs shade_cap_texels = 1) |
@@ -11031,7 +11032,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.one_light_anchor` | "face" | mode (face, texel) | (-inf, inf) | one light: the texel whose light a pixel takes on its most-covered sun-facing face: its central texel (face) or the texel under the pixel's centre (texel) |
 | `light.vine_fine` | true | bool | [0, 1] | Draw sub-voxel latticevine in the free camera. |
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
-| `light.smooth_resolve` | "own" | mode (own, fsr) | (-inf, inf) | free camera, Smooth: the game's own temporal resolve, or AMD's FSR 3.1 upscaler (a trial; not in the settings menu) |
+| `light.smooth_resolve` | "fsr" | mode (own, fsr) | (-inf, inf) | free camera, Smooth: AMD's FSR 3.1 upscaler (the game's own temporal resolve where FSR cannot run), or the game's own (not in the settings menu) |
 | `light.fsr_motion` | "objects" | mode (camera, objects) | (-inf, inf) | free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu) |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |

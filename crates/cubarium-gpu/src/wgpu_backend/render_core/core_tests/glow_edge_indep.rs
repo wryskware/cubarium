@@ -549,7 +549,7 @@ const TAA: Settings = Settings {
 };
 
 /// FSR with RCAS bypassed at the rig's eighth-metre voxels, the trial's camera motion.
-const FSR: FsrSettings = FsrSettings { sharpness: 0., meters_per_voxel: 0.125, object_motion: false };
+const FSR: FsrSettings = FsrSettings { sharpness: 0., reactive: 0.9, meters_per_voxel: 0.125, object_motion: false };
 
 fn smooth(ratio: f32, fsr: Option<FsrSettings>) -> CoreLook {
     CoreLook { temporal: Some(Settings { render_ratio: ratio, ..TAA }), fsr, ..still_look(Primary::Mesh { samples: 1 }) }

@@ -150,7 +150,7 @@ fn every_antialiasing_choice_draws_at_every_render_scale() {
     assert!(h.error().is_none(), "a renderer error: {:?}", h.error());
 }
 
-/// FSR-PORT: `light.smooth_resolve` (the game's own resolve unless set) and the run-time
+/// FSR-PORT: `light.smooth_resolve` (FSR unless set, FSR-ON) and the run-time
 /// switch reach the free camera's look, FSR's with the config's sharpness and the drawn world's
 /// voxel size; through FSR, Smooth draws the picture's size over the scaled scene at 100, 67
 /// and 50 % (the scene sizes hand-worked as in the test above), and switching back and forth
@@ -161,7 +161,13 @@ fn the_smooth_resolve_switch_reaches_the_look_and_fsr_draws_at_every_render_scal
     let _queues = preview_queues();
     let h = host_configured("fsr-default", "antialiasing = 'smooth'\n");
     h.set_free(true);
-    assert_eq!(h.smooth_resolve(), Own, "the game's own resolve by default");
+    assert_eq!(h.smooth_resolve(), Fsr, "FSR by default (FSR-ON)");
+    assert_eq!(h.free_look().unwrap().fsr.map(|f| (f.sharpness, f.reactive)), Some((0.0, 0.5)),
+        "the config's default sharpness and reactive mask");
+    drop(h);
+    let h = host_configured("fsr-own", "antialiasing = 'smooth'\nsmooth_resolve = 'own'\n");
+    h.set_free(true);
+    assert_eq!(h.smooth_resolve(), Own, "the config asked for the own resolve");
     assert_eq!(h.free_look().unwrap().fsr, None);
     drop(h);
     let h = paused_with("fsr-switch", "smooth_resolve = 'fsr'\nfsr_sharpness = 0.25\n", 2);
@@ -545,3 +551,7 @@ fn warmed_host_creates_no_pipelines_on_frame_boundaries() {
 /// RESOLVE-TESTS: the independent pass over the sampling choices and the fit.
 #[path = "hosted_resolve_default_independent.rs"]
 mod resolve_default_independent;
+
+/// FSR-ON-TESTS: the independent pass on FSR becoming Smooth, as a config reaches the presenter.
+#[path = "hosted_fsr_on_indep.rs"]
+mod fsr_on_indep;

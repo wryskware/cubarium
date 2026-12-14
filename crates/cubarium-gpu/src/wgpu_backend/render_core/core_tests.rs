@@ -29,6 +29,9 @@ mod fsr;
 mod plant_mv;
 /// FSR-PORT-TESTS: the independent pass on FSR as Smooth's resolve (GPU).
 mod fsr_indep;
+/// FSR-ON-TESTS: the independent pass on FSR becoming Smooth: the fallback, the reactive
+/// setting, settling and cuts (GPU).
+mod fsr_on_indep;
 /// AA-SETTINGS, the independent pass: run-time changes, odd sizes, the plan view (GPU).
 mod upscale_indep;
 mod vine_detail;
@@ -320,6 +323,14 @@ fn rig_with_params(p: VoxelParams) -> Option<Rig> {
     let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
     let target = Headless::new(&gpu, &r).expect("headless target");
     Some(Rig { gpu, r, target, key: 0 })
+}
+
+/// FSR-ON: a rig over a device the test opened itself (one without some features).
+fn rig_on(gpu: Gpu) -> Rig {
+    let p = params();
+    let r = VoxelRenderer::new(&gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
+    let target = Headless::new(&gpu, &r).expect("headless target");
+    Rig { gpu, r, target, key: 0 }
 }
 
 struct Shot {

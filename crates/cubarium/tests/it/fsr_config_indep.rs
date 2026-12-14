@@ -17,10 +17,11 @@ fn write(name: &str, text: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn smooth_resolve_is_own_unless_set_and_refuses_anything_but_own_or_fsr() {
-    assert_eq!(VoxelConfig::default().light.smooth_resolve, SmoothResolve::Own);
+fn smooth_resolve_is_fsr_unless_set_and_refuses_anything_but_own_or_fsr() {
+    // The default is FSR since the owner's pick of 2026-12-13 (it was the own resolve during the trial).
+    assert_eq!(VoxelConfig::default().light.smooth_resolve, SmoothResolve::Fsr);
     for (name, text, want) in [
-        ("unset.toml", "[light]\n", SmoothResolve::Own),
+        ("unset.toml", "[light]\n", SmoothResolve::Fsr),
         ("own.toml", "[light]\nsmooth_resolve = \"own\"\n", SmoothResolve::Own),
         ("fsr.toml", "[light]\nsmooth_resolve = \"fsr\"\n", SmoothResolve::Fsr),
     ] {
