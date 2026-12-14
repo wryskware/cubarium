@@ -6,10 +6,13 @@ their calls.
 
 ## What is here
 
-- `hand/glyphs.txt`: the glyph table, the third pass: one face re-imagined from the first two, with wider
-  narrow letters (i, l, j, f, t, r, 1) and ten characters outside ASCII. One block per character, 13 rows of
-  7, `#` lit and `.` unlit; the layout is in the first lines of `hand/sheet.py`. Every pass was drawn from
-  scratch by Astra (gpt-6.3-astra), told not to look at any existing font.
+- `hand/glyphs.txt`: the glyph table, the final: Wrysk's pick of each glyph from the three passes, with the
+  capital C still open (it holds the first of six candidates). One block per character, 13 rows of 7, `#`
+  lit and `.` unlit; the layout is in the first lines of `hand/sheet.py`. Every pass was drawn from scratch
+  by Astra (gpt-6.3-astra), told not to look at any existing font.
+- `hand/picks.txt`: Wrysk's picks as pasted (A, B or C per glyph, and notes). `apply_picks.py` builds
+  `hand/final.txt` from them (no pick takes C); the colon's lower dot was then moved down a row by hand, as
+  its note asked. `hand/c-candidates.txt`: six capital Cs for the other note ("still needs work").
 - `hand/pass1.txt`: the first pass as drawn (rounder). `hand/pass1-u.txt`: the same with its U redrawn (it
   read as a V). `hand/pass2.txt`: the second pass ("more sci-fi": squared, flat roofs, broken crossbars).
 - `hand/pass3.txt`: the third pass, kept as it was shown.
@@ -29,8 +32,8 @@ their calls.
   case, descenders two rows down.
 - The game already draws the unlit dots itself (`game/ui/neon/neon_dot_field.gd`); from the font it reads the
   lit outlines, each cell's zone and a dot's area.
-- Of 94 glyphs, the third pass matches Gridlite dot for dot on 23 and Doto on 30 (the second pass: 12 and
-  22); Gridlite and Doto match each other on 23.
+- Of 94 glyphs, the final matches Gridlite dot for dot on 21 and Doto on 31 (the third pass: 23 and 30; the
+  second: 12 and 22); Gridlite and Doto match each other on 23. None of the six candidate Cs matches either.
 
 ## Left to do if it is adopted
 
