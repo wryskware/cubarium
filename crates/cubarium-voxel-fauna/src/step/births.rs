@@ -119,13 +119,13 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     cubarium_voxel::voxel_seq_next!(spots, "births.after_parents");
     timed!(BirthHatch, hatch(fauna, view, &mut newborns));
     // BELLWING-LIFE: the nesting lineages' patches, nests and fledglings.
-    crate::nesting::step(fauna, view, flora, &mut newborns);
+    cubarium_voxel::voxel_spot!("births.nesting", { crate::nesting::step(fauna, view, flora, &mut newborns) });
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
     // RS-SEAMS: the rimling's stocks, beside the larva field: the flying pods' motion (every
     // `rimling.pod_move_s`), the pods' ecology and the soil egg bank, each on its own phase.
     // No bodies are born of them (a counted lineage has none).
-    rimling_steps(fauna, view, flora);
+    cubarium_voxel::voxel_spot!("births.rimling", { rimling_steps(fauna, view, flora) });
     // COLONY C1: the anchored bodies return, aged a tick, for their own phase, which runs on
     // the larva field's clock right after it (colony plan §3), and for the deaths.
     timed!(BirthColony, {

@@ -836,7 +836,7 @@ pub(crate) fn lose_nest(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, j: u
 /// failure and fledging. Fledglings go into `newborns`.
 pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, newborns: &mut Vec<Animal>) {
     // RS-SKEWGAZE: the skewgaze's pairs, grounds and nests, on their own clock.
-    crate::skewgaze::step(fauna, view, flora, newborns);
+    cubarium_voxel::voxel_spot!("nesting.skewgaze", { crate::skewgaze::step(fauna, view, flora, newborns) });
     let tick = fauna.tick;
     // One table per lineage that nests; the bellwing's in practice.
     let lineages: Vec<(Founder, Nesting)> =
@@ -857,7 +857,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
             continue;
         }
         let fv = flora.view();
-        let u = units(view, &fv, t.patch_radius_m);
+        let u = cubarium_voxel::voxel_spot!("nesting.units", { units(view, &fv, t.patch_radius_m) });
         let mut scratch = Vec::new();
         let k = t.patch_units.ceil().max(1.0) as usize;
         // The frozen claims at the step's start.
