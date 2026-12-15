@@ -54,6 +54,7 @@ fn world_on(topology: Topology, wall: bool) -> World {
         topology,
         seed: 3,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {

@@ -1174,7 +1174,7 @@ fn colony_session() -> Session {
 }
 
 fn colony_session_with(setup: impl FnOnce(&mut cubarium_voxel::World, &mut cubarium_voxel_flora::Flora, &mut cubarium_voxel_fauna::Fauna)) -> Session {
-    let config = cubarium_voxel::Config { width: 32, height: 16, depth: 12, voxel_m: 0.25, ..Default::default() };
+    let config = cubarium_voxel::Config { width: 32, height: 16, depth: 12, voxel_m: 0.25, soil_hold_deg: 0.0, ..Default::default() };
     colony_session_on(config, setup)
 }
 

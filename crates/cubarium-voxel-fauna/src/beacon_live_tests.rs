@@ -57,6 +57,7 @@ pub(super) fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World,
         topology,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {
@@ -367,7 +368,7 @@ fn local_light_readings_equal_roster_scan_at_seams_edges_and_after_changes() {
     use cubarium_voxel::Topology;
     for topology in [Topology::Ring, Topology::Torus] {
         let mut world = World::empty(VoxelConfig { width: 35, height: 16, depth: 19,
-            voxel_m: V, topology, ..VoxelConfig::default() });
+            voxel_m: V, topology, soil_hold_deg: 0.0, ..VoxelConfig::default() });
         for x in 0..35 {
             for z in 0..19 {
                 for y in 1..=SURFACE_Y {

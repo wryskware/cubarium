@@ -42,6 +42,7 @@ fn flat_world(width: u32) -> World {
         depth: DEPTH,
         voxel_m: V,
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..DEPTH {
@@ -315,6 +316,7 @@ fn fruiting() -> (World, Flora, Site, f64) {
         voxel_m: V,
         seed: 5,
         day: cubarium_voxel::weather::DayClock { start_hour: 12.0, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

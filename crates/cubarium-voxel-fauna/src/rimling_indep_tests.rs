@@ -37,6 +37,7 @@ fn soil_world(wet: bool, height: u32, topology: Topology) -> World {
         topology,
         seed: 5,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

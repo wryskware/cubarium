@@ -187,7 +187,7 @@ fn sparse_film_matches_the_full_walk_through_edits_removals_and_quiet_frames() {
 /// A soil strip `width × depth` at `voxel_m`, two voxels deep, row `z` wetted to `pore(z)` of
 /// its capacity, and a rock wall across `z = 6` (`x` 14..=22, `y` 3..=5).
 fn plot(width: u32, depth: u32, voxel_m: f64, pore: impl Fn(u32) -> f64) -> World {
-    let config = WorldConfig { width, height: 10, depth, voxel_m, seed: 11, rain_m_per_s: 0.0, ..WorldConfig::default() };
+    let config = WorldConfig { width, height: 10, depth, voxel_m, seed: 11, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..WorldConfig::default() };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..depth {

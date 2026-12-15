@@ -932,7 +932,7 @@ mod tests {
     fn sparse_publication_keeps_distant_pages_and_the_readers_picture() {
         use cubarium_voxel::{CellEdit, Material, World};
         use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
-        let c = Config { width: 96, height: 16, depth: 32, ..Config::default() };
+        let c = Config { width: 96, height: 16, depth: 32, soil_hold_deg: 0.0, ..Config::default() };
         let mut world = World::empty(c.clone());
         let mut flora = Flora::new(FloraConfig::default());
         let root = |x| Site { x, y: 3, z: 4 };
@@ -981,7 +981,7 @@ mod tests {
         for topology in [Topology::Ring, Topology::Torus] {
             // The first brick's two-voxel halo includes the whole wall. The
             // opposite bricks are partial on all axes, with open or wrapped Z.
-            let cfg = Config { width: 10, height: 10, depth: 10, topology, ..Default::default() };
+            let cfg = Config { width: 10, height: 10, depth: 10, topology, soil_hold_deg: 0.0, ..Default::default() };
             let mut inputs = Vec::new();
             for x in [0, 1, 6, 7, 8, 9] {
                 for z in [0, 1, 7, 8, 9] {
@@ -1029,7 +1029,7 @@ mod tests {
     #[test]
     fn bounded_brick_bakes_match_the_unclipped_specimen_at_all_levels() {
         let mut s = empty_source(Config { width: 24, height: 16, depth: 24,
-            topology: cubarium_voxel::Topology::Torus, ..Default::default() });
+            topology: cubarium_voxel::Topology::Torus, soil_hold_deg: 0.0, ..Default::default() });
         let mut bits = vec![0u64; (24 * 16 * 24) / 64];
         let mut inputs = Vec::new();
         for x in [0, 1, 6, 7, 8, 9, 22, 23] {
@@ -1056,7 +1056,7 @@ mod tests {
     #[test]
     fn vines_competing_across_both_seams_keep_the_winning_faces_and_picks() {
         let mut s = empty_source(Config { width: 10, height: 8, depth: 10,
-            topology: cubarium_voxel::Topology::Torus, ..Default::default() });
+            topology: cubarium_voxel::Topology::Torus, soil_hold_deg: 0.0, ..Default::default() });
         let make = |face, owner, spur| Input {
             draw: FaceDraw { face, owner, leafiness: 1., rooted: true, dormant: false, spur },
             parent: None, distance: 0, lip_root: false,
@@ -1183,6 +1183,7 @@ mod tests {
             width: 32,
             height: 16,
             depth: 32,
+            soil_hold_deg: 0.0,
             ..Default::default()
         });
         let mut bits = vec![0u64; (32 * 16 * 32) / 64];
@@ -1228,6 +1229,7 @@ mod tests {
         let canopy = make(Face::new(7, 8, 7, FaceDir::Down), 7, false);
         let runner = make(Face::new(8, 6, 7, FaceDir::NegX), 9, true);
         let mut source = empty_source(Config { width: 16, height: 16, depth: 16,
+            soil_hold_deg: 0.0,
             ..Default::default() });
         let mut bits = vec![0; 16 * 16 * 16 / 64];
         for (slot, input) in [canopy, runner].into_iter().enumerate() {

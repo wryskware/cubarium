@@ -44,6 +44,7 @@ fn world(width: u32, height: u32, depth: u32) -> World {
         voxel_m: V,
         seed: 7,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let c = w.config().clone();

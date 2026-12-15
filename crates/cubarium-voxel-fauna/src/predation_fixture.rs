@@ -45,6 +45,7 @@ pub(super) fn plain_of_height(day: DayClock, seed: u64, height: u32) -> World {
         voxel_m: VOXEL_M,
         seed,
         day,
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..depth {
