@@ -322,9 +322,10 @@ fn report_seeding(world: &World, seeded: &habitat::Seeded, no_egg_bank: bool) {
         .collect();
     eprintln!(
         "cubarium voxel: seeded the example habitat — {} stands, {} logs, \
-         {} litter tiles, founders: {} (--empty for a bare world)",
+         {} glowcap networks, {} litter tiles, founders: {} (--empty for a bare world)",
         seeded.stands,
         seeded.logs,
+        seeded.networks,
         seeded.litter_tiles,
         bodies.join(", "),
     );
