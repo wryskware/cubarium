@@ -20,6 +20,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use cubarium_gpu::wgpu_backend::TexelProbe;
+use cubarium_gpu::wgpu_backend::finish_aside::{self, FinishAside, FinishMeter, PictureFinish};
+use cubarium_gpu::wgpu_backend::memory::{FaultScope, GpuFault};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, CoreTimes, CoreView, Projection, RenderCore, TileBox, horizon::Bend};
 
 use super::super::{SinkTarget, VoxelGpuSink, warm};
@@ -1469,6 +1471,9 @@ pub struct FreeCpu {
     /// FINE-ASIDE: the fine models' static list made on the lister: its age, this picture's
     /// install, dynamic list and wait (`None`: made on this thread).
     pub fine_aside: Option<cubarium_gpu::wgpu_backend::render_core::fine::aside::AsideMeter>,
+    /// FINISH-ASIDE: the picture's encoders finished by the helpers and by this thread, this
+    /// thread's waits for the helpers, and each helper finish's duration.
+    pub finish: FinishMeter,
 }
 
 /// Free-camera frames read back at once (APP-FRAME): frame N maps while N+1 draws, one
@@ -1529,6 +1534,17 @@ pub struct FreeFlight<M> {
     pub fit: FreeFit,
     /// FRAME-HANDOFF: where its frames go instead of being read back.
     handoff: Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>,
+    /// FINISH-ASIDE: the helpers its pictures' encoders are finished on.
+    aside: Aside,
+}
+
+/// FINISH-ASIDE: a flight's finish helpers: none (`CUBARIUM_FINISH_ASIDE=0`, every finish on
+/// the picture thread as before), wanted (started by its next picture, on the picture thread,
+/// whose CPUs they keep), or running (stopped and joined when the flight is dropped).
+enum Aside {
+    Off,
+    Wanted,
+    On(FinishAside),
 }
 
 impl<M> Default for FreeFlight<M> {
@@ -1550,6 +1566,7 @@ impl<M> Default for FreeFlight<M> {
             pick_floor: 0,
             fit: FreeFit::default(),
             handoff: None,
+            aside: if finish_aside::switched_on() { Aside::Wanted } else { Aside::Off },
         }
     }
 }
@@ -1557,6 +1574,39 @@ impl<M> Default for FreeFlight<M> {
 impl<M> FreeFlight<M> {
     pub(super) fn next_tag(&self) -> u64 {
         self.next
+    }
+
+    /// FINISH-ASIDE: finish this flight's pictures' encoders on helpers (started by the next
+    /// picture) or all on the picture thread (helpers running are stopped and joined).
+    pub fn set_finish_aside(&mut self, on: bool) {
+        self.aside = if on { Aside::Wanted } else { Aside::Off };
+    }
+
+    /// FINISH-ASIDE: the helpers running for this flight (tests).
+    pub fn finish_helpers(&self) -> usize {
+        match &self.aside {
+            Aside::On(a) => a.helpers(),
+            _ => 0,
+        }
+    }
+
+    /// FINISH-ASIDE: stop this flight's helpers and join them, keeping it finishing aside:
+    /// its pictures then finish on the picture thread (as with a helper gone; tests).
+    pub fn stop_finish_helpers(&self) {
+        if let Aside::On(a) = &self.aside {
+            a.stop();
+        }
+    }
+
+    /// FINISH-ASIDE: the picture's finishing (its helpers started here, by the picture thread).
+    fn picture_finish(&mut self, gpu: &cubarium_gpu::Gpu) -> PictureFinish {
+        if matches!(self.aside, Aside::Wanted) {
+            self.aside = Aside::On(FinishAside::spawn(&gpu.device, finish_aside::HELPERS));
+        }
+        PictureFinish::new(match &self.aside {
+            Aside::On(a) => Some(a.clone()),
+            _ => None,
+        })
     }
 
     /// Frames submitted and not yet handed back.
@@ -2167,6 +2217,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let at = Instant::now();
         let waits = self.gpu.waits();
         let mut flight = FreeFlight::<()>::default();
+        // FINISH-ASIDE: one picture waited for: no helpers started for it.
+        flight.set_finish_aside(false);
         let sub = self.free_submit(&mut flight, view, look, size, upload, ())?;
         let polled = Instant::now();
         let mut out = None;
@@ -2305,6 +2357,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Ok(out);
         }
         let uploads_at = Instant::now();
+        // FINISH-ASIDE: this picture's encoders finished on the helpers (today's path without).
+        let mut pf = flight.picture_finish(&self.gpu);
         let first = self.renderer.world_inputs().is_none();
         let want = upload || first;
         let split = self.split().is_some();
@@ -2435,7 +2489,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
             encoder.on_submitted_work_done(move || flag.store(true, Ordering::Release));
-            uploads = Some(encoder.finish());
+            // FINISH-ASIDE: finished on a helper while the feed records.
+            uploads = Some(pf.finish(encoder));
             flight.upload_done = Some(done);
             // Retired at once, not waited for: the queue runs the uploads before the core's
             // frame, and the next upload-only frame waits for this one's work
@@ -2455,10 +2510,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // Submit the carried upload and the feed in order. A missing feed, a skipped
         // frame or an error before the feed can record still submits the upload.
         let feed_at = Instant::now();
-        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads, Some((view, size))) } else { Ok(None) };
+        let fed = if self.feeds() { self.feed_frame_after(took_pack, &mut uploads, Some((view, size)), &mut pf) } else { Ok(None) };
         out.cpu.feed_ms = feed_at.elapsed().as_secs_f64() * 1e3;
-        if let Some(upload) = uploads { self.gpu.queue.submit([upload]); }
-        if let Some(fault) = upload_scope.end() {
+        if let Some(upload) = uploads {
+            let upload = pf.join(upload);
+            if pf.aside.is_some() {
+                // Its own scope: its fault comes after the helper's (as raised in order).
+                let scope = FaultScope::open(&self.gpu.device);
+                self.gpu.queue.submit([upload]);
+                pf.note(scope.end());
+            } else {
+                self.gpu.queue.submit([upload]);
+            }
+        }
+        // FINISH-ASIDE: what the helpers' finishes raised is this scope's too.
+        if let Some(fault) = GpuFault::first_of([upload_scope.end(), pf.take_fault()]) {
             return Ok(self.free_core_fault(flight, size, fault, at));
         }
         let mut plant_scan = fed?;
@@ -2505,6 +2571,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 // Its terrain notes are moot: the bricks are rebuilt whole.
                 let _ = self.packer.take_core_terrain();
             }
+            out.cpu.finish = pf.meter;
             out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
             return Ok(out);
         }
@@ -2682,10 +2749,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
         let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
         out.cpu.inputs_ms = record_at.elapsed().as_secs_f64() * 1e3;
+        // FINISH-ASIDE: the core's passes recorded in parts ([`RenderCore::begin_cut`]), each
+        // finished on a helper while the next is recorded; `encoder` is the last.
+        if let Some(a) = &pf.aside {
+            core.begin_cut(a, "free camera");
+        }
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)
         });
+        let parts = core.end_cut();
         out.cpu.record_ms = record_at.elapsed().as_secs_f64() * 1e3;
         #[cfg(feature = "rtx")]
         { out.cpu.sun_ms = core.hardware_sun_frame_ms(); }
@@ -2728,8 +2801,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     }
                     _ => false,
                 };
-                flight.ring.as_mut().unwrap().0.submit_checked_timed(&self.gpu, encoder, texture, tag, stamps.as_mut(), || {
-                    fault = scope.take().and_then(|s| s.end());
+                // FINISH-ASIDE: the helpers' parts joined and submitted ahead of this one; their
+                // faults (and the last part's) are the frame scope's, after its own.
+                flight.ring.as_mut().unwrap().0.submit_parts_timed(&self.gpu, encoder, parts, Some(&mut pf.meter), texture, tag, stamps.as_mut(), |aside| {
+                    fault = GpuFault::first_of([scope.take().and_then(|s| s.end()), aside]);
                     match &fault {
                         Some(f) => Err(anyhow::anyhow!("{f}")),
                         None => Ok(()),
@@ -2767,6 +2842,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         #[cfg(feature = "rtx")]
         { out.rtx = core.hardware_sun_drawn().then(|| core.hardware_sun_build()).flatten(); }
         out.probed = probed;
+        out.cpu.finish = pf.meter;
         out.tag = tag;
         out.world_tick = self.feed_world.as_ref().map(|f| f.shown_tick);
         flight.next += 1;
