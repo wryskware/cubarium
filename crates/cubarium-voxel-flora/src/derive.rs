@@ -17,9 +17,10 @@ use cubarium_voxel::weather::EcologyClocks;
 
 use crate::{FloraConfig, Species, SpeciesConfig, VineConfig};
 
-/// Reference `P_world` anchoring biomass basal respiration, standing crop caps, and periphyton
-/// standing capacity so raising `p_world` scales photosynthetic throughput without inflating
-/// night reserve drain or standing biomass.
+/// Reference `P_world` anchoring standing crop caps and periphyton standing capacity, so raising
+/// `p_world` scales photosynthetic throughput without inflating standing biomass. A plant's
+/// basal upkeep was anchored here too until 2026-12-14; it is now derived at `p_world`
+/// ([`photo_maintenance`]).
 pub const P_BIOMASS_REF: f64 = 3.0;
 
 /// Nominal soil Monod factor `N / (N + K_N)` at default `initial_mineral = 1.0`, `nutrient_half = 0.5`.
@@ -127,24 +128,36 @@ pub fn stand_area_m2(sc: &SpeciesConfig) -> f64 {
     }
 }
 
-/// Derive photosynthetic assimilation, basal upkeep, senescence, foliage/wood growth caps,
+/// **A photosynthetic species' basal wood upkeep** (`/s` per unit wood), derived at the
+/// productivity `p`: the basal respiration share of the gross production a stand of
+/// `sc`'s footprint makes at `p`, spread over the active year and its full wood.
+///
+/// The light rule (Wrysk 2026-12-14, `design/flora.md` "How close plants stand"): a plant
+/// pays upkeep at the rate it earns, so [`apply_photo_rates`] derives it at the world's
+/// `p_world`, as income is. Until then it was derived at [`P_BIOMASS_REF`] (3), which left a
+/// plant in full light earning 15 to 24 times its upkeep; those values are a save's retired
+/// defaults (`crate::registry`). `sc` must hold its `build`, `wood_max` and crown geometry.
+pub fn photo_maintenance(sc: &SpeciesConfig, spec: PhotoSpec, clocks: EcologyClocks, p: f64) -> f64 {
+    let area = stand_area_m2(sc);
+    let gpp_resp = (p * spec.earth_npp_kg_m2_yr * area) * (1.0 + sc.build) / (1.0 - spec.basal_resp_frac);
+    (spec.basal_resp_frac * gpp_resp) / (clocks.active_year_s() * sc.wood_max)
+}
+
+/// Derive photosynthetic assimilation, basal upkeep (at `p_world`, [`photo_maintenance`]), senescence, foliage/wood growth caps,
 /// propagule/seed-bank clocks, and (when active) fruit/nectar rates for `sc` from `spec` and
 /// `clocks`. Expects `sc` to hold its `EcologyClocks::DEFAULT` timing fields on entry (as built
 /// by `SpeciesConfig::*()`).
 pub fn apply_photo_rates(sc: &mut SpeciesConfig, spec: PhotoSpec, clocks: EcologyClocks) {
     let area = stand_area_m2(sc);
     let photo_yr_s = clocks.photo_year_s();
-    let active_yr_s = clocks.active_year_s();
     let yr_scale = clocks.bio_year_s / EcologyClocks::DEFAULT.bio_year_s;
     let p_max = sc.alpha * sc.wood_max;
 
     let npp_yr = clocks.p_world * spec.earth_npp_kg_m2_yr * area;
     let gpp_yr = npp_yr * (1.0 + sc.build) / (1.0 - spec.basal_resp_frac);
-    let gpp_resp_ref =
-        (P_BIOMASS_REF * spec.earth_npp_kg_m2_yr * area) * (1.0 + sc.build) / (1.0 - spec.basal_resp_frac);
 
     sc.assimilation = gpp_yr / (NOMINAL_MONOD * photo_yr_s * p_max);
-    sc.maintenance = (spec.basal_resp_frac * gpp_resp_ref) / (active_yr_s * sc.wood_max);
+    sc.maintenance = photo_maintenance(sc, spec, clocks, clocks.p_world);
     sc.senescence = leaf_senescence(clocks, spec.leaf_life_bio_days);
     // Foliage regrowth ceiling at 2.5× steady-state NPP (1.5× over nominal monod) so grazed
     // canopies recover cleanly; wood builds at a quarter of foliage rate.
@@ -281,11 +294,13 @@ pub fn apply_film_and_decomp(fc: &mut FloraConfig, clocks: EcologyClocks) {
 mod tests {
     use super::*;
 
-    /// Doubling `p_world` doubles photosynthetic rates, film growth, latticevine growth/crops,
-    /// and glowcap regrowth while leaving basal upkeep, leaf senescence, standing masses,
-    /// carrion decay, and TURF-FIX transpiration untouched.
+    /// Doubling `p_world` doubles photosynthetic rates, a plant's basal upkeep (the light rule,
+    /// Wrysk 2026-12-14: upkeep is derived at the productivity income is), film growth,
+    /// latticevine growth/crops, and glowcap regrowth while leaving the glowcap's and the
+    /// latticevine's upkeep, leaf senescence, standing masses, carrion decay, and TURF-FIX
+    /// transpiration untouched.
     #[test]
-    fn p_world_scales_production_without_moving_upkeep_senescence_or_transpiration() {
+    fn p_world_scales_production_and_plant_upkeep_without_moving_senescence_or_transpiration() {
         let base = FloraConfig::derived(EcologyClocks::DEFAULT);
         let fast = FloraConfig::derived(EcologyClocks {
             p_world: 2.0 * EcologyClocks::DEFAULT.p_world,
@@ -298,7 +313,11 @@ mod tests {
             assert_eq!(a.wood_max, b.wood_max, "{sp:?} wood_max");
             assert_eq!(a.alpha, b.alpha, "{sp:?} alpha");
             assert_eq!(a.transpiration_m_per_s, b.transpiration_m_per_s, "{sp:?} TURF-FIX transpiration");
-            assert!((b.maintenance - a.maintenance).abs() <= 1e-12, "{sp:?} maintenance invariant");
+            if photo_spec(sp).is_some() {
+                assert!((b.maintenance / a.maintenance - 2.0).abs() <= 1e-12, "{sp:?} maintenance doubles");
+            } else {
+                assert!((b.maintenance - a.maintenance).abs() <= 1e-12, "{sp:?} glowcap maintenance invariant");
+            }
             assert!((b.senescence - a.senescence).abs() <= 1e-12, "{sp:?} senescence invariant");
             assert!((b.foliage_rate / a.foliage_rate - 2.0).abs() <= 1e-12, "{sp:?} foliage_rate doubles");
             assert!((b.wood_rate / a.wood_rate - 2.0).abs() <= 1e-12, "{sp:?} wood_rate doubles");
@@ -319,6 +338,32 @@ mod tests {
         assert!((fast.latticevine.assimilation / base.latticevine.assimilation - 2.0).abs() <= 1e-12);
         assert!((fast.latticevine.leaf_upkeep - base.latticevine.leaf_upkeep).abs() <= 1e-12);
         assert_eq!(fast.carrion_decomposition, base.carrion_decomposition);
+    }
+
+    /// **The light rule's upkeep, by hand** (Wrysk 2026-12-14): at the default clocks a
+    /// photosynthetic species' basal upkeep is derived at `p_world` = 18 where it was derived
+    /// at [`P_BIOMASS_REF`] = 3, so six times what it was. Lanternberry by hand: grown crown
+    /// radius 0.4375 m (footprint pi 0.4375^2 = 0.6013 m^2), NPP 1.2 kg/m^2/yr, basal share
+    /// 0.10, build 0.2, so its basal respiration at P is `0.10 * P * 1.2 * 0.6013 * 1.2 / 0.9`
+    /// kg/yr, over the active year `28,800 * (0.67 + 0.11 * 0.33)` s and its `wood_max` 0.069.
+    #[test]
+    fn plant_upkeep_is_derived_at_the_worlds_productivity() {
+        let clocks = EcologyClocks::DEFAULT;
+        let fc = FloraConfig::derived(clocks);
+        for sp in Species::ALL {
+            let Some(spec) = photo_spec(sp) else { continue };
+            let sc = fc.species(sp);
+            let old = photo_maintenance(sc, spec, clocks, P_BIOMASS_REF);
+            assert!((sc.maintenance / old - 6.0).abs() <= 1e-12, "{sp:?}: {} against {old}", sc.maintenance);
+            // The save's old default, retired, is that value to the bit: a save made before
+            // the rule loads at the new upkeep.
+            assert_eq!(Some(old.to_bits()), crate::registry::retired_maintenance(sp).map(f64::to_bits), "{sp:?}");
+        }
+        let sc = fc.species(Species::Lanternberry);
+        let area = std::f64::consts::PI * 0.4375 * 0.4375;
+        let by_hand = 0.10 * 18.0 * 1.2 * area * 1.2 / 0.9 / (28_800.0 * (0.67 + 0.11 * 0.33) * 0.069);
+        assert_eq!((sc.crown_radius_m[1], sc.build, sc.wood_max), (0.4375, 0.2, 0.069), "fixture: the lanternberry worked above");
+        assert!((sc.maintenance / by_hand - 1.0).abs() <= 1e-12, "{} against {by_hand}", sc.maintenance);
     }
 
     /// Doubling `bio_year_s` halves every biological-year per-second plant and decay rate while

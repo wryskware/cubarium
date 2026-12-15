@@ -71,6 +71,9 @@ fn stage(wood_fraction_max: f64, height_m_max: Option<f64>, layers: Vec<Layer>) 
 fn config_at(voxel_m: f64) -> FloraConfig {
     use LayerKind::{Drape, Foliage, Mat};
     let mut c = FloraConfig::for_voxel_size(voxel_m);
+    // The oracle's law lets the porosity through (the shade law before the light rule,
+    // 2026-12-14); this fixture tests the index against it, so it keeps that law.
+    c.porous_crowns = true;
     c.light_extinction_k = 0.5;
     c.min_layer_area_m2 = 0.02;
     let one = |kind| vec![stage(1.0, None, vec![leaf(kind, [0.0, 1.0], 1.0, 1.0)])];

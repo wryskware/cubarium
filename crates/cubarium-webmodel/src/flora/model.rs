@@ -4,7 +4,7 @@
 //! site mineral per occupant, and the dead pools. See `design/webmodel/flora.md` for each
 //! law, its `file:line`, and what its aggregation loses.
 
-use cubarium_voxel_flora::{FloraConfig, Species, Stand, Trophic};
+use cubarium_voxel_flora::{FloraConfig, Species, Stand, StandLayer, Trophic};
 
 use super::census::Face;
 use super::climate::{Clock, DayModel};
@@ -512,8 +512,20 @@ pub fn edible(config: &FloraConfig, sp: Species, wood: f64, foliage: f64) -> f64
     cubarium_voxel_flora::layers_of(config, &s, config.voxel_m).iter().map(|l| l.edible()).sum()
 }
 
+/// **A foliage layer's optical depth as the plants' light reads it** (`step::shade_layers_into`):
+/// the light rule (Wrysk 2026-12-14, [`FloraConfig::porous_crowns`] off) the whole leaf area,
+/// `k_ext · LAI`; on, the layer's own `StandLayer::optical_depth`, porosity in. The renderer's
+/// canopy light keeps the latter; every plant light the model copies reads this.
+pub fn plant_depth(config: &FloraConfig, sp: Species, l: &StandLayer) -> f64 {
+    if config.porous_crowns {
+        l.optical_depth
+    } else {
+        config.depth_per_stock_m2(config.species(sp)) * l.stock / l.area_m2
+    }
+}
+
 /// A crown's area in faces and its transmission (`step::light_per_stand`'s attenuation
-/// `exp(−optical_depth)`, `StandLayer::optical_depth`), over its foliage layers.
+/// `exp(−depth)`, [`plant_depth`]), over its foliage layers.
 pub fn crown_of(config: &FloraConfig, sp: Species, wood: f64, foliage: f64) -> (f64, f64) {
     let mut s: Stand = cubarium_voxel_flora::study::start_stand(config, sp, cubarium_voxel_flora::study::Start::Newborn);
     s.wood = wood.max(0.0);
@@ -526,7 +538,7 @@ pub fn crown_of(config: &FloraConfig, sp: Species, wood: f64, foliage: f64) -> (
             continue;
         }
         area = area.max(std::f64::consts::PI * l.radius_v * l.radius_v);
-        t *= (-l.optical_depth).exp();
+        t *= (-plant_depth(config, sp, &l)).exp();
     }
     (area.max(1.0), t)
 }

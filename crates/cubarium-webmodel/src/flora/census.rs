@@ -388,8 +388,9 @@ impl Shade {
                 if !l.kind.bears_foliage() {
                     continue;
                 }
-                // The shade model's own depth (`StandLayer::optical_depth`, SHADE-REAL).
-                let tau = l.optical_depth;
+                // The plants' shade law (`step::shade_layers_into`): the whole leaf area under
+                // the light rule, the porous depth with `porous_crowns` on.
+                let tau = super::model::plant_depth(config, s.species, &l);
                 reach = reach.max(l.radius_v);
                 cols[(s.site.x * depth + s.site.z) as usize].push((s.site, s.species.index(), l.band_v, l.radius_v, tau));
             }
