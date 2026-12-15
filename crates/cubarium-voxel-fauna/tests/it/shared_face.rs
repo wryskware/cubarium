@@ -38,17 +38,18 @@ const FACE: Site = Site { x: 2, y: 2, z: 2 };
 /// A full-grown bloomcrown and a full-grown glowcap on [`FACE`].
 fn shared_face(world: &World) -> Flora {
     let mut flora = Flora::new(FloraConfig::default());
-    for species in [Plant::Bloomcrown, Plant::Glowcap] {
-        let wood = flora.config().species(species).wood_max;
-        assert!(
-            flora.apply(world, FloraCommand::SeedOnFace { site: FACE, species, wood }),
-            "{species:?} on the shared face"
-        );
-    }
+    let species = Plant::Bloomcrown;
+    let wood = flora.config().species(species).wood_max;
+    assert!(flora.apply(world, FloraCommand::SeedOnFace { site: FACE, species, wood }));
+    let caps = flora.config().mycelium.troop_min_kg;
+    flora.seed_troop(world, FACE, caps, caps).unwrap();
     flora
 }
 
 fn foliage(flora: &Flora, species: Plant) -> f64 {
+    if species == Plant::Glowcap {
+        return flora.view().edible_caps(flora.view().ground_at(FACE).unwrap().net);
+    }
     flora
         .view()
         .stands

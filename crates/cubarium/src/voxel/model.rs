@@ -165,13 +165,22 @@ pub struct StateInfo {
     pub start: f64,
 }
 
-/// A species at every step, ascending by height.
+/// A species at every step, its growth steps ascending by height.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlantModel {
     pub steps: Vec<PlantStep>,
     /// The file's state table, state 0 first; empty for a model built by hand without
     /// states.
     pub states: Vec<StateInfo>,
+    /// MYC-DRAW: how many leading steps are the growth steps a stand's size picks among
+    /// ([`PlantModel::select`], [`PlantModel::pick_sized`]); the rest are a troop's own cap
+    /// sizes ([`PlantModel::pick_cap`]). `None`: every step grows (the manifest's `cap_steps`
+    /// names none).
+    pub grown: Option<usize>,
+    /// MYC-DRAW: each troop cap size's step, smallest first (the manifest's `cap_steps`: the
+    /// glowcap's button, its 16 and 23 cm caps, its 45 cm centrepiece); empty for a species
+    /// without troops.
+    pub cap_steps: Vec<u16>,
 }
 
 impl PlantModel {
@@ -180,8 +189,27 @@ impl PlantModel {
     /// `stand_id` picks. The variant depends on the id alone, so a growing stand keeps its
     /// phase. `None` with no steps, or a step with no variants.
     pub fn select(&self, height_m: f64, stand_id: u64) -> Option<&[ModelCell]> {
-        let step = &self.steps[nearest(self.steps.iter().map(|s| s.height_m), height_m)?];
+        let grown = self.grown_steps();
+        let step = &grown[nearest(grown.iter().map(|s| s.height_m), height_m)?];
         variant(step, stand_id)
+    }
+
+    /// The growth steps ([`PlantModel::grown`]): every step but a troop's own.
+    pub fn grown_steps(&self) -> &[PlantStep] {
+        &self.steps[..self.grown.unwrap_or(self.steps.len()).min(self.steps.len())]
+    }
+
+    /// MYC-DRAW: **the step and variant a troop's cap of model size `size` draws** (its
+    /// [`cubarium_voxel_flora::CapDraw::size`]), the variant by `cap_id` as a stand's is by its
+    /// id: the manifest's `cap_steps` entry for the size (a size past the list takes its last).
+    /// A model without `cap_steps` (a library baked before troops) gives the growth step of the
+    /// size's rank, the biggest for any past them. `None` with no steps.
+    pub fn pick_cap(&self, size: u8, cap_id: u64) -> Option<(usize, usize)> {
+        let step = match self.cap_steps.get(usize::from(size)).or(self.cap_steps.last()) {
+            Some(&s) => usize::from(s),
+            None => usize::from(size).min(self.grown_steps().len().checked_sub(1)?),
+        };
+        Some((step, variant_index(self.steps.get(step)?, cap_id)?))
     }
 
     /// [`PlantModel::select`], and among the steps at the chosen height the one whose
@@ -202,12 +230,13 @@ impl PlantModel {
     /// What [`PlantModel::select_sized`] picks, as `(step index, variant index)`, so a
     /// caller can take any of its states ([`PlantStep::cells`]).
     pub fn pick_sized(&self, height_m: f64, radius_m: f64, stand_id: u64) -> Option<(usize, usize)> {
-        let h = self.steps[nearest(self.steps.iter().map(|s| s.height_m), height_m)?].height_m;
-        // Steps ascend by height, so the ones at `h` are one run.
-        let from = self.steps.iter().position(|s| s.height_m == h)?;
-        let run = self.steps[from..].iter().take_while(|s| s.height_m == h);
+        let grown = self.grown_steps();
+        let h = grown[nearest(grown.iter().map(|s| s.height_m), height_m)?].height_m;
+        // Growth steps ascend by height, so the ones at `h` are one run.
+        let from = grown.iter().position(|s| s.height_m == h)?;
+        let run = grown[from..].iter().take_while(|s| s.height_m == h);
         let i = nearest(run.map(|s| s.radius_m), radius_m)?;
-        let v = variant_index(&self.steps[from + i], stand_id)?;
+        let v = variant_index(&grown[from + i], stand_id)?;
         Some((from + i, v))
     }
 
@@ -464,7 +493,18 @@ impl ModelLibrary {
             let bytes = std::fs::read(dir.join(file))
                 .with_context(|| format!("reading {}", dir.join(file).display()))?;
             match parse(&bytes).with_context(|| format!("parsing {file}"))? {
-                Parsed::Plant(m) => lib.insert_plant(sp, m),
+                Parsed::Plant(mut m) => {
+                    if let Some(c) = manifest.cap_steps.get(name) {
+                        let n = m.steps.len();
+                        if c.grown == 0 || c.grown > n || c.sizes.iter().any(|&s| usize::from(s) >= n) {
+                            bail!("{}: {name}'s cap_steps name steps past its {n}", manifest_path.display());
+                        }
+                        m.grown = Some(c.grown);
+                        m.cap_steps = c.sizes.clone();
+                    }
+                    check_plant_steps(&m).with_context(|| format!("parsing {file}"))?;
+                    lib.insert_plant(sp, m)
+                }
                 Parsed::Animal(_) => bail!("{file} is an animal model, listed as a species"),
             }
         }
@@ -539,6 +579,17 @@ struct Manifest {
     /// The rigs, founder or pose model name → file (FEED-RIG, FEED-ROLLOUT).
     #[serde(default)]
     rigs: std::collections::BTreeMap<String, String>,
+    /// MYC-DRAW: a species' troop cap steps, species name → [`CapSteps`].
+    #[serde(default)]
+    cap_steps: std::collections::BTreeMap<String, CapSteps>,
+}
+
+/// MYC-DRAW: the manifest's `cap_steps` entry for a species (`bake_voxel_models.py`'s
+/// `TROOP_STEPS`): how many growth steps lead its file, and each cap size's step.
+#[derive(Deserialize)]
+struct CapSteps {
+    grown: usize,
+    sizes: Vec<u16>,
 }
 
 enum Parsed {
@@ -547,6 +598,23 @@ enum Parsed {
 }
 
 /// Read one `.cvm` file (the module header has the layout).
+/// A plant model's growth steps ascend by height ([`PlantModel::pick_sized`] picks the nearest),
+/// and so do a troop's cap sizes' steps ([`PlantModel::pick_cap`], smallest first). The steps
+/// after the growth steps (MYC-DRAW: a troop's button and centrepiece) may sit anywhere.
+fn check_plant_steps(m: &PlantModel) -> Result<()> {
+    let ascending = |v: &mut dyn Iterator<Item = f64>| {
+        let v: Vec<f64> = v.collect();
+        v.windows(2).all(|w| w[0] <= w[1])
+    };
+    if !ascending(&mut m.grown_steps().iter().map(|s| s.height_m)) {
+        bail!("plant steps are not ascending by height");
+    }
+    if !ascending(&mut m.cap_steps.iter().map(|&s| m.steps[usize::from(s)].height_m)) {
+        bail!("a troop's cap steps are not ascending by height");
+    }
+    Ok(())
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed> {
     let mut r = Reader { bytes, at: 0 };
     if r.take(4)? != b"CVM2" {
@@ -622,13 +690,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     }
     let ascending = |v: &[f64]| v.windows(2).all(|w| w[0] <= w[1]);
     Ok(match kind {
-        0 => {
-            let h: Vec<f64> = steps.iter().map(|s| s.height_m).collect();
-            if !ascending(&h) {
-                bail!("plant steps are not ascending by height");
-            }
-            Parsed::Plant(PlantModel { steps, states })
-        }
+        // A plant's growth steps ascend by height; which those are is the manifest's
+        // (`cap_steps`: a troop's own steps follow them), so the loader checks it
+        // ([`check_plant_steps`]).
+        0 => Parsed::Plant(PlantModel { steps, states, ..PlantModel::default() }),
         1 => {
             let bins: Vec<AnimalBin> = steps
                 .into_iter()
@@ -1619,7 +1684,7 @@ mod tests {
 cubarium_voxel::heap_struct!(ModelCell {});
 cubarium_voxel::heap_struct!(StateInfo { name });
 cubarium_voxel::heap_struct!(PlantStep { variants, states });
-cubarium_voxel::heap_struct!(PlantModel { steps, states });
+cubarium_voxel::heap_struct!(PlantModel { steps, states, cap_steps });
 cubarium_voxel::heap_struct!(AnimalBin { cells });
 cubarium_voxel::heap_struct!(AnimalModel { bins });
 cubarium_voxel::heap_struct!(ModelLibrary { plants, animals, specimens, rigs });

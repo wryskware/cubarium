@@ -538,54 +538,22 @@ fn shore_soil_grows_land_film_only_inside_the_configured_band() {
 
 #[test]
 fn partly_cropped_caps_offer_only_the_remaining_removable_tissue() {
-    use cubarium_voxel_flora::{Command as FC, Species};
     let w = plain(48, 16, 24);
-    let mut c = FloraConfig {
-        voxel_m: V,
-        ..Default::default()
-    };
-    c.glowcap.graze_refuge = 0.4;
-    let wood = c.glowcap.wood_max;
+    let mut c = FloraConfig { voxel_m: V, ..Default::default() };
+    c.mycelium.graze_fraction = 0.0;
+    let mass = c.mycelium.troop_min_kg;
     let mut flora = Flora::new(c);
-    assert!(flora.apply(
-        &w,
-        FC::Seed {
-            x: 10,
-            z: 6,
-            species: Species::Glowcap,
-            wood
-        }
-    ));
     let s = Site { x: 10, y: 2, z: 6 };
-    let st = flora.view().stands_on(s)[0].clone();
-    let full = flora.view().edible_foliage(&st);
+    let net = flora.seed_troop(&w, s, mass, mass).unwrap();
+    let full = flora.view().edible_caps(net);
     assert!(full > 0.0);
-    let part = flora
-        .take_foliage_of(s, st.place, full * 0.25, &(i64::MIN..=i64::MAX))
-        .unwrap()
-        .taken
-        .organic;
-    let cropped = flora.view().stand_in(s, st.place).unwrap().clone();
-    let offer = flora.view().edible_foliage(&cropped);
+    let part = flora.take_caps(net, full * 0.25).unwrap().organic;
+    let offer = flora.view().edible_caps(net);
     close(offer, full - part);
-    assert_eq!(
-        crate::hunt::stand_cue(&flora.view(), &cropped, crate::Food::CapTissue),
-        1.0
-    );
-    close(
-        flora
-            .take_foliage_of(s, st.place, 1e6, &(i64::MIN..=i64::MAX))
-            .unwrap()
-            .taken
-            .organic,
-        offer,
-    );
-    let empty = flora.view().stand_in(s, st.place).unwrap().clone();
-    assert!(empty.foliage > 0.0);
-    assert_eq!(
-        crate::hunt::stand_cue(&flora.view(), &empty, crate::Food::CapTissue),
-        0.0
-    );
+    assert_eq!(crate::hunt::troop_cue(&flora.view(), net, crate::Food::CapTissue), 1.0);
+    close(flora.take_caps(net, 1e6).unwrap().organic, offer);
+    assert!(flora.view().ground_at(s).unwrap().myc > 0.0);
+    assert_eq!(crate::hunt::troop_cue(&flora.view(), net, crate::Food::CapTissue), 0.0);
 }
 
 #[test]

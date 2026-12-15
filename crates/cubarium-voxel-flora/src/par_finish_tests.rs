@@ -43,7 +43,9 @@ fn the_threaded_finish_is_the_one_thread_finish_and_each_moved_pass_runs() {
             }
         }
     }
-    for k in [FinishCount::AheadUsed, FinishCount::AheadStale, FinishCount::SporeFaces, FinishCount::GrowChunksOverGaps, FinishCount::SortedInPieces] {
+    // MYC-SWITCH: no saprotroph stand casts spores any more, so `SporeFaces` has no witness
+    // here (the spore path goes in MYC-CLEAN).
+    for k in [FinishCount::AheadUsed, FinishCount::AheadStale, FinishCount::GrowChunksOverGaps, FinishCount::SortedInPieces] {
         assert!(seen[k as usize] > 0, "fixture: the threaded path {k:?} never ran ({seen:?})");
     }
 }

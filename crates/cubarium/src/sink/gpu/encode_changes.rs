@@ -112,6 +112,8 @@ pub(super) struct Track {
     /// their ids in the same order.
     fine: Vec<u32>,
     pub(super) fine_ids: Vec<u64>,
+    /// MYC-DRAW: the troop caps the fine pass draws, after the stands' (`Encoder::walk_caps`).
+    pub(super) cap_fine: Vec<u64>,
     /// Last published draw rows, evicted on upsert or slot release.
     pub(super) fine_rows: FineRows,
     /// Fades due, soonest first (entries a later record replaced are skipped when popped).
@@ -127,7 +129,7 @@ pub(super) struct Track {
 pub(super) struct FineRows {
     rows: Arc<Vec<super::super::PlantSlot>>,
     by_slot: Vec<u32>,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 impl FineRows {
@@ -156,10 +158,11 @@ impl FineRows {
         let mut made = 0;
         let mut lookups = 0;
         if self.dirty {
-            let mut out = Vec::with_capacity(enc.track.fine_ids.len());
-            let mut next = if enc.track.fine_ids.is_empty() { Vec::new() } else { vec![Self::ABSENT; enc.slots.stand.len()] };
+            let (stands, caps) = (&enc.track.fine_ids, &enc.track.cap_fine);
+            let mut out = Vec::with_capacity(stands.len() + caps.len());
+            let mut next = if stands.is_empty() && caps.is_empty() { Vec::new() } else { vec![Self::ABSENT; enc.slots.stand.len()] };
             let mut cursor = 0;
-            for &id in &enc.track.fine_ids {
+            for &id in stands.iter().chain(caps) {
                 // Only splices, hidden plants and changed slots need the ID map.
                 // Advance even past an invalidated match to keep the next run aligned.
                 let aligned = self.rows.get(cursor).filter(|r| r.stand == id);
@@ -357,6 +360,10 @@ impl Encoder {
                 continue;
             }
             let id = l.rec.stand_id();
+            // MYC-DRAW: a troop cap's fade ends when the caps are walked, every version.
+            if crate::voxel::stand::is_cap(id) {
+                continue;
+            }
             // By its site (a stand that moved place, beneath to top, is still on it).
             match on_site(stands, l.stand.site).find(|&i| stands[i].id == id) {
                 Some(i) => due_at.push(i as u32),
@@ -528,6 +535,8 @@ impl Encoder {
             self.walk_one(view, flora, stand, p, now, t0, settle || still, out);
         }
         self.pre = pre;
+        // MYC-DRAW: the troops' caps, their own range, walked whole after the stands.
+        let caps_gone = self.walk_caps(view, flora, now, t0, settle || still, out);
         pack_timer::lap!("instances: apply");
         pack_timer::count!("#glowcap draws", caps);
         pack_timer::count!("#perches reused", reused);
@@ -546,6 +555,7 @@ impl Encoder {
             unseen.extend(self.slots.get(stands[i as usize].id));
         }
         unseen.extend_from_slice(&due_leaving);
+        unseen.extend_from_slice(&caps_gone);
         unseen.sort_unstable();
         unseen.dedup();
         unseen.retain(|s| !self.seen.contains(s));

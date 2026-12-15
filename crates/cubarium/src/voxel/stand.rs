@@ -631,6 +631,82 @@ pub(crate) fn as_drawn(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand
     Drawn::As(Stand { site, wood, ..*stand })
 }
 
+/// MYC-DRAW: the two top bits every troop cap's draw id sets ([`cap_draw_id`]).
+pub const CAP_DRAW: u64 = 0b11 << 62;
+
+/// MYC-DRAW: **a troop cap's draw id**: its [`cubarium_voxel_flora::CapDraw::id`]
+/// (`1 << 63 | net << 8 | slot`) with the bit below the top set as well, so it is in a range no
+/// stand reaches (stands count up from 1) and no ground-cover tuft either (a tuft's id,
+/// [`super::tufts::tuft_id`], sets the top bit and never the next).
+pub fn cap_draw_id(cap_id: u64) -> u64 {
+    cap_id | CAP_DRAW
+}
+
+/// MYC-DRAW: whether `id` is a troop cap's draw id ([`cap_draw_id`]).
+pub fn is_cap(id: u64) -> bool {
+    id & CAP_DRAW == CAP_DRAW
+}
+
+/// MYC-DRAW: the network a troop cap's draw id belongs to ([`cap_draw_id`]); `None` for any
+/// other id.
+pub fn cap_net(id: u64) -> Option<u32> {
+    is_cap(id).then_some(((id >> 8) & u64::from(u32::MAX)) as u32)
+}
+
+/// MYC-DRAW: **a troop's cap as a draw-only glowcap** (`design/glowcap-troops-plan-2026-12-14.md`,
+/// "Drawing"): a glowcap stand on the cap's face with the cap's id, in the fungus place so a
+/// plant on its face moves it one face over ([`drawn_site`]) as it does a glowcap stand, with
+/// the cap's draw id ([`cap_draw_id`]), at its
+/// species' full wood, its foliage at the cap's `fill` (so the model thins to it and its growth
+/// fades in and out), never wilted. It is no stand of the layer's: the presenter draws it after
+/// the real stands, and its model step is the cap's size (`ModelLibrary`'s `cap_steps`), not
+/// its wood's.
+pub(crate) fn cap_stand(flora: FloraView<'_>, cap: &cubarium_voxel_flora::CapDraw) -> Stand {
+    let sc = flora.config.species(Species::Glowcap);
+    let wood = sc.wood_max.max(f64::MIN_POSITIVE);
+    let fill = f64::from(cap.fill).clamp(0.0, 1.0);
+    let mut s = Stand {
+        last_step_tick: 0,
+        last_send_tick: None,
+        id: cap_draw_id(cap.id),
+        site: cap.site,
+        species: Species::Glowcap,
+        stage: cubarium_voxel_flora::Stage::Alive,
+        wood,
+        foliage: sc.alpha * wood * fill,
+        reserve: 0.0,
+        light: 0.0,
+        moisture: 1.0,
+        water_m3: 0.0,
+        mineral: 0.0,
+        aeration_stress: 0.0,
+        parcel: 0.0,
+        layer_stock: [0.0; MAX_FOLIAGE_LAYERS],
+        profile_stage: 0,
+        defence: 0.0,
+        nectar: 0.0,
+        fruit: 0.0,
+        fruit_age_s: 0.0,
+        fruit_rest_s: 0.0,
+        crop: cubarium_voxel_flora::Crop::default(),
+        cured: false,
+        dry_s: 0.0,
+        support: None,
+        place: FaceLayer::Fungus,
+    };
+    let caps = cubarium_session::view_state::foliage_layers(&s, sc).1;
+    for (v, c) in s.layer_stock.iter_mut().zip(caps) {
+        *v = c * fill;
+    }
+    s
+}
+
+/// MYC-DRAW: a troop cap's lip: today's full (ripe) lip while it glows
+/// ([`cubarium_voxel_flora::CapDraw::lit`]), none when it does not, and none with emission off.
+pub(crate) fn cap_lip(cap: &cubarium_voxel_flora::CapDraw, emission: bool) -> colours::Lip {
+    if emission && cap.lit { colours::Lip::Ripe } else { colours::Lip::None }
+}
+
 /// The model cells of the plant **over** `stand`, when `stand` is the plant beneath on its
 /// face ([`FaceLayer::Under`]) and the top plant has a model: the trunk [`stamp_model`]
 /// draws the cover in front of ([`in_front_of_trunk`]), and the top plant's id (its turn,

@@ -73,6 +73,7 @@ fn library() -> Arc<ModelLibrary> {
                     states: vec![],
                 }],
                 states: vec![],
+                ..PlantModel::default()
             },
         );
     }

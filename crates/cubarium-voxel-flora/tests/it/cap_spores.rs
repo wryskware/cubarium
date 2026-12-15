@@ -90,6 +90,7 @@ fn spores(share: f64, grazed: bool, ticks: u32) -> (f64, f64) {
 /// at `propagule_cap_share` 1 the grazed one asks for spores at its fullness's share of the
 /// ungrazed one's; at a share of a half, halfway; at 0, the two ask alike.
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn a_grazed_glowcap_saves_spores_in_proportion_to_its_caps() {
     let ticks = 40;
     for share in [1.0, 0.5] {

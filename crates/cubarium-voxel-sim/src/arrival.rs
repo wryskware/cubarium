@@ -144,9 +144,15 @@ pub fn meter_now(flora: &Flora, at_s: f64) -> ProductionMeter {
     let l = &flora.view().ledger;
     let stands_set: f64 = l.fruit_set_by.iter().map(|s| s[0] + s[1]).sum();
     let vine_fruit = (l.fruit_set[0] + l.fruit_set[1] - stands_set).max(0.0);
+    // MYC-SWITCH: the glowcap's cap tissue is its troops' caps and the grazeable share of its
+    // mycelium's growth (`design/glowcap-troops-plan-2026-12-14.md`), no longer a stand's
+    // foliage: both are booked under the glowcap's own column.
+    let mut foliage_built = l.foliage_built;
+    let graze = flora.config().mycelium.graze_fraction.clamp(0.0, 1.0);
+    foliage_built[Species::Glowcap.index()] += l.caps_built + graze * l.myc_grown;
     ProductionMeter {
         at_s,
-        foliage_built: l.foliage_built,
+        foliage_built,
         vine_foliage_built: l.vine_foliage_built,
         litter: l.shed_organic.iter().sum::<f64>() + l.vine_litter,
         fruit: l.fruit_made.iter().sum::<f64>() + vine_fruit,
@@ -566,7 +572,10 @@ pub(crate) fn check_metered(world: &World, flora: &mut Flora, fauna: &mut Fauna,
                 let fv = flora.view();
                 let (mut foliage, mut caps) = (0.0, 0.0);
                 for s in Species::ALL {
-                    let p = production.foliage[s.index()] * shares[s.index()];
+                    // MYC-SWITCH: a troop's caps and the mycelium are eaten on the mouth's own
+                    // face ([`meter_now`]), so all of the glowcap's is inside the band.
+                    let share = if s == Species::Glowcap { 1.0 } else { shares[s.index()] };
+                    let p = production.foliage[s.index()] * share;
                     match cubarium_voxel_fauna::Food::of_stand(fv.config.species(s).trophic) {
                         Food::CapTissue => caps += p,
                         _ => foliage += p,

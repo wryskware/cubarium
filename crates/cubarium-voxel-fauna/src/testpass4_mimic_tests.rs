@@ -15,7 +15,7 @@ use crate::light::{self, BeaconKind};
 use crate::{Actions, Activity, Command, Diet, Fauna, FaunaConfig, Food, Founder, HuntMode, Hunter, MobilityMode, Pose, StartingStores};
 use cubarium_voxel::World;
 use cubarium_voxel::weather::DayClock;
-use cubarium_voxel_flora::{Command as FloraCommand, FaceLayer, Flora, FloraConfig, Site, Species};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
 const SP: Founder = Founder::Seedporter;
 const BW: Founder = Founder::Bellwing;
@@ -480,7 +480,7 @@ fn a_capgnawer_that_gave_up_a_lure_grazes_cropped_mycelium_and_the_books_close()
     let d = 0.5 * (c.light.near_m + c.founder(CAP).senses.light_m);
     let (w, _, mut fauna, id, (lx, lz)) = lure_scene(c.clone(), d);
     let mut fc = FloraConfig::default();
-    fc.glowcap.mycelium_graze_fraction = 0.5;
+    fc.mycelium.graze_fraction = 0.5;
     fc.glowcap.defence_per_bite = 0.0;
     let mut flora = Flora::new(fc);
     // Give up the lure: the far budget runs out.
@@ -496,11 +496,10 @@ fn a_capgnawer_that_gave_up_a_lure_grazes_cropped_mycelium_and_the_books_close()
     assert!(gave_up && fauna.percept(id).unwrap().marked(lx, lz, fauna.tick, c.light.mark_radius_m, w.view().config.wrap_m()), "fixture: the lure is marked");
     // A glowcap cropped to its refuge under its mouth.
     let at = animal(&fauna, id).site;
-    let wood = flora.config().glowcap.wood_max;
-    assert!(flora.apply(&w, FloraCommand::Seed { x: i64::from(at.x), z: at.z, species: Species::Glowcap, wood }));
-    let fungus = Site { x: at.x, y: SURFACE_Y, z: at.z };
-    flora.take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX)).expect("crop the caps");
-    assert!(flora.view().edible_mycelium(flora.view().fungus_at(fungus).unwrap()) > 0.0, "fixture: exposed mycelium");
+    let caps = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(&w, at, caps, caps).unwrap();
+    flora.take_caps(net, f64::MAX).expect("crop the caps");
+    assert!(flora.view().edible_mycelium_at(at) > 0.0, "fixture: exposed mycelium");
     drive(&mut fauna, id, 0.0, true);
     crate::testpass3_support::ledgers(&fauna, &flora);
     for _ in 0..20 {
@@ -512,7 +511,7 @@ fn a_capgnawer_that_gave_up_a_lure_grazes_cropped_mycelium_and_the_books_close()
     }
     let eaten = fauna.ledger.eaten_mycelium_by_founder[CAP.index()];
     assert!(eaten > 0.0, "the forager in control grazes the exposed mycelium");
-    assert!((flora.view().ledger.mycelium_taken[Species::Glowcap.index()] - eaten).abs() < 1e-12, "one transfer, seen from both layers");
+    assert!((flora.view().ledger.myc_taken - eaten).abs() < 1e-12, "one transfer, seen from both layers");
 }
 
 #[test]

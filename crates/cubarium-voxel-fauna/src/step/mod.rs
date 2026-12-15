@@ -496,6 +496,10 @@ mod colony_show_tests;
 #[cfg(test)]
 #[path = "../capgnawer_tests.rs"]
 mod capgnawer_tests;
+// MYC-PAIR-TESTS: the independent pass over capgnawers eating glowcap troops (package 2).
+#[cfg(test)]
+#[path = "../myc_eaters_indep_tests.rs"]
+mod myc_eaters_indep_tests;
 #[cfg(test)]
 #[path = "../defended_stand_tests.rs"]
 mod defended_stand_tests;

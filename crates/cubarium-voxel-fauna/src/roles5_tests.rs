@@ -128,11 +128,10 @@ fn gnawer_config() -> FaunaConfig {
 
 /// A full-grown glowcap on column `(x, z)` of the plain, holding caps.
 fn glowcap(flora: &mut cubarium_voxel_flora::Flora, world: &cubarium_voxel::World, x: i64, z: u32) -> cubarium_voxel_flora::Site {
-    use cubarium_voxel_flora::{Command, Site, Species};
-    let wood = flora.config().species(Species::Glowcap).wood_max;
-    assert!(flora.apply(world, Command::Seed { x, z, species: Species::Glowcap, wood }));
-    let site = Site { x: x as u32, y: SURFACE_Y, z };
-    assert!(flora.view().fungus_at(site).expect("a glowcap").foliage > 0.0, "fixture: caps");
+    let site = cubarium_voxel_flora::Site { x: x as u32, y: SURFACE_Y, z };
+    let caps = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(world, site, caps, caps).unwrap();
+    assert!(flora.view().edible_caps(net) > 0.0, "fixture: caps");
     site
 }
 
@@ -185,7 +184,7 @@ fn a_capgnawer_at_capped_glowcaps_gains_more_from_caps_than_from_litter() {
     let world = clock_off(53);
     let mut flora = cubarium_voxel_flora::Flora::new(cubarium_voxel_flora::FloraConfig::default());
     let site = glowcap(&mut flora, &world, 8, 6);
-    let caps_stock = flora.view().fungus_at(site).unwrap().foliage;
+    let caps_stock = flora.view().edible_caps(flora.view().troop_at(site).unwrap());
     // Beside more litter, and beside a pile far deeper than the caps (the wide world's
     // piles run several units deep): a bite saturates in stock, so the caps still win.
     for litter in [3.0 * caps_stock, 100.0 * caps_stock] {

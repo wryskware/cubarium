@@ -61,9 +61,10 @@ pub fn tuft_id(site: Site, species: Species) -> u64 {
         | species.index() as u64
 }
 
-/// Whether `id` names a tuft rather than a flora stand.
+/// Whether `id` names a tuft rather than a flora stand (or a troop cap, whose draw ids set
+/// the bit below [`TUFT_ID`] too, which no tuft's does: `stand::cap_draw_id`).
 pub fn is_tuft(id: u64) -> bool {
-    id & TUFT_ID != 0
+    id >> 62 == 0b10
 }
 
 /// Read the support face and species from a picked tuft's draw id.

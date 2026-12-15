@@ -440,8 +440,6 @@ fn wide_beacons(
     for (at, st) in fv.stands.iter().enumerate() {
         let kind = if st.nectar > 0.0 {
             BeaconKind::Flower
-        } else if st.species == Species::Glowcap && st.foliage > 0.0 {
-            BeaconKind::Glowcap
         } else {
             continue;
         };
@@ -480,6 +478,21 @@ fn wide_beacons(
             moving: false,
             body: 0,
         });
+    }
+    for (net, troop) in fv.troops() {
+        if troop.caps.organic > 0.0 {
+            let s = troop.site;
+            out.push(Beacon {
+                kind: BeaconKind::Glowcap,
+                x: (f64::from(s.x) + 0.5) * v,
+                z: (f64::from(s.z) + 0.5) * v,
+                y_m: crate::surface_m(s.y, v),
+                sky: view.sky_visibility(i64::from(s.x), s.y, s.z),
+                power: 1.0, moving: false, body: 0,
+            });
+            scent.push(0.0);
+            sources.push(Source::Troop { net });
+        }
     }
     // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
     // cluster (`VineConfig::faces_per_bloom`, `Cover::bloom_of`) — is one flower: one beacon holding the nectar of
