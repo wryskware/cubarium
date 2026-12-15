@@ -2631,11 +2631,12 @@ impl RootCoords {
         let span = depth.min(site.y + 1);
         let mut cells = Vec::new();
         if span > 0 {
-            let r = i64::from(radius);
             let width = c.width as usize;
             let xs = c.wrap().x_span(site.x, radius);
-            let west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(i64::from(site.x) - r) as usize };
-            let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+            // The span's own columns, the whole ring once when the box is wider than the ring,
+            // so no voxel is in a box twice (the ordered split keys each want by its voxel).
+            let west = xs.start as usize;
+            let row_len = xs.len as usize;
             for z in c.wrap().z_span(site.z, radius).iter() {
                 for y in site.y + 1 - span..=site.y {
                     let row = (y as usize * c.depth as usize + z as usize) * width;
@@ -2838,11 +2839,11 @@ pub(crate) fn read_root_box(
     // [`root_box_dims_into`]'s walk, reading each soil cell as it is found: the same
     // cells in the same order, one pass instead of two.
     let y_lo = site.y + 1 - span;
-    let r = rooting_radius as i64;
     let width = c.width as usize;
     let xs = c.wrap().x_span(site.x, rooting_radius);
-    let x_west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(site.x as i64 - r) as usize };
-    let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+    // The span's own columns, the whole ring once when the box is wider than the ring.
+    let x_west = xs.start as usize;
+    let row_len = xs.len as usize;
     for z in c.wrap().z_span(site.z, rooting_radius).iter() {
         for y in y_lo..=site.y {
             let row = (y as usize * c.depth as usize + z as usize) * width;
@@ -3630,14 +3631,14 @@ fn root_box_dims_into(
         return;
     }
     let y_lo = site.y + 1 - span;
-    let r = rooting_radius as i64;
     // `c.index`'s own arithmetic with the `x` wrap taken once per box rather than once per
     // voxel: row `(y, z)` starts at `(y · depth + z) · width`, and `x` steps from the box's
     // wrapped west edge, wrapping at the seam. Same voxels, same order.
     let width = c.width as usize;
     let xs = c.wrap().x_span(site.x, rooting_radius);
-    let x_west = if c.wrap().wrap_z { xs.start as usize } else { c.wrap().x(site.x as i64 - r) as usize };
-    let row_len = if c.wrap().wrap_z { xs.len as usize } else { (2 * r + 1) as usize };
+    // The span's own columns, the whole ring once when the box is wider than the ring.
+    let x_west = xs.start as usize;
+    let row_len = xs.len as usize;
     for z in c.wrap().z_span(site.z, rooting_radius).iter() {
         for y in y_lo..=site.y {
             let row = (y as usize * c.depth as usize + z as usize) * width;
@@ -7098,8 +7099,15 @@ mod tests {
                             continue;
                         }
                         for y in stand.site.y + 1 - span..=stand.site.y {
-                            for dx in -r..=r {
-                                let i = c.index(i64::from(stand.site.x) + dx, y, z as u32);
+                            // Each column once: the whole ring from column 0 when the box is
+                            // wider than the ring.
+                            let cols: Vec<i64> = if 2 * r + 1 >= i64::from(c.width) {
+                                (0..i64::from(c.width)).collect()
+                            } else {
+                                (-r..=r).map(|dx| i64::from(stand.site.x) + dx).collect()
+                            };
+                            for x in cols {
+                                let i = c.index(x, y, z as u32);
                                 if view.material[i] == Material::Soil {
                                     expected.push(i);
                                 }
@@ -8457,8 +8465,15 @@ mod tests {
                                 continue;
                             }
                             for y in site.y + 1 - span..=site.y {
-                                for dx in -r..=r {
-                                    let i = c.index(site.x as i64 + dx, y, zz as u32);
+                                // Each column once: the whole ring from column 0 when the
+                                // box is wider than the ring.
+                                let cols: Vec<i64> = if 2 * r + 1 >= i64::from(c.width) {
+                                    (0..i64::from(c.width)).collect()
+                                } else {
+                                    (-r..=r).map(|dx| site.x as i64 + dx).collect()
+                                };
+                                for x in cols {
+                                    let i = c.index(x, y, zz as u32);
                                     if view.material[i] == Material::Soil {
                                         want.push(i);
                                     }
