@@ -17,7 +17,7 @@ fn wet_slab(width: u32, height: u32, depth: u32, voxel_m: f64) -> World {
         voxel_m,
         seed: 19,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let cap = cubarium_voxel::Materials::DEFAULT.pore_capacity(Material::Soil)
         * w.config().voxel_volume();

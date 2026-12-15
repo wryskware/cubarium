@@ -147,6 +147,7 @@ fn scene(seed: u64) -> (World, Flora, Vec<Site>) {
         voxel_m: V,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

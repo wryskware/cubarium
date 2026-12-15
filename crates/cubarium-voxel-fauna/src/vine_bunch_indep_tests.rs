@@ -28,6 +28,7 @@ fn wall_in_flower() -> (World, Flora, Vec<Face>) {
         voxel_m: V,
         seed: 5,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

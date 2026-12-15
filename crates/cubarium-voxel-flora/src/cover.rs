@@ -214,12 +214,29 @@ fn front_in(c: &WorldConfig, f: Face) -> Option<(u32, u32, u32)> {
     step_voxel(c, f.x, f.y, f.z, f.dir.offset())
 }
 
-/// Whether `face` can carry cover: its voxel is solid terrain and the voxel in front of it
-/// is inside the world, air, and not flooded (free water under the world's
-/// [`cubarium_voxel::Config::standing_support_fill`]).
-/// Any solid natural material qualifies; a built wall or door never does (colony P1,
-/// MAT-BUILT: nothing establishes on a built cell).
+/// Whether `face` can carry cover: it is exposed ([`face_exposed`]) and, for a side face, the
+/// ground there is too steep for soil to hold ([`soil_cannot_hold`]).
 pub fn face_eligible(view: &VoxelView<'_>, face: Face) -> bool {
+    face_exposed(view, face) && soil_cannot_hold(view, face)
+}
+
+/// **The vine's ground** (VINE-SLOPE, Wrysk 2026-12-14): an underside always; a side face
+/// where the ground's real slope is at or above the soil's holding angle
+/// ([`cubarium_voxel::VoxelView::soil_holds`], [`cubarium_voxel::Config::soil_hold_deg`]).
+/// A gentle slope's one-voxel risers are the soil's ground and the grass's; a wall is the
+/// vine's. Any material: rock steps on a gentle slope are not the vine's either.
+pub fn soil_cannot_hold(view: &VoxelView<'_>, face: Face) -> bool {
+    face.dir.is_underside() || !view.soil_holds(face.x, face.y, face.z, face.dir.offset())
+}
+
+/// Whether `face` is **exposed**: its voxel is solid terrain and the voxel in front of it is
+/// inside the world, air, and not flooded (free water under the world's
+/// [`cubarium_voxel::Config::standing_support_fill`]). Any solid natural material
+/// qualifies; a built wall or door never does (colony P1, MAT-BUILT: nothing establishes
+/// on a built cell). The cheap half of [`face_eligible`], read first.
+pub fn face_exposed(view: &VoxelView<'_>, face: Face) -> bool {
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::VineEligible, 1);
     let c = view.config;
     if face.x >= c.width || face.y >= c.height || face.z >= c.depth {
         return false;
@@ -477,6 +494,10 @@ struct FaceExtra {
     /// Flat indices of the face's voxel and its front voxel ([`UNRESOLVED`] until read).
     voxel: u32,
     front: u32,
+    /// VINE-SLOPE: whether the ground at the face is too steep for soil
+    /// ([`soil_cannot_hold`]): [`STEEP_UNREAD`] until read, and again after a solidity
+    /// change near it ([`Cover::refresh_slopes`]).
+    steep: u8,
     /// BFS visit stamp.
     seen: u32,
     /// PLANT-SPREAD F: on a spread step, the slice the owner's root steps with and this
@@ -495,6 +516,7 @@ impl FaceExtra {
             green0: false,
             voxel: UNRESOLVED,
             front: UNRESOLVED,
+            steep: STEEP_UNREAD,
             seen: 0,
             slice: NO_SLICE,
             pos: 0,
@@ -504,6 +526,23 @@ impl FaceExtra {
 
 /// A slot filed in no slice's list.
 const NO_SLICE: u16 = u16::MAX;
+
+/// [`FaceExtra::steep`]: not read since the terrain last moved near the face.
+const STEEP_UNREAD: u8 = 0;
+/// [`FaceExtra::steep`]: soil holds there (not the vine's ground).
+const STEEP_NO: u8 = 1;
+/// [`FaceExtra::steep`]: too steep for soil (the vine's ground).
+const STEEP_YES: u8 = 2;
+
+/// The most cells changing solidity in one terrain move that [`Cover::refresh_slopes`]
+/// patches around (each clears the verdicts of the faces within the slope's reach, 7³
+/// voxels by 4 directions); a larger move drops every verdict. A cache size.
+const SLOPE_PATCH_MAX: usize = 512;
+
+/// A face's slope verdict as [`FaceExtra::steep`] stores it.
+fn steep_code(steep: bool) -> u8 {
+    if steep { STEEP_YES } else { STEEP_NO }
+}
 
 /// PLANT-THREADS: the fewest vines, and the fewest faces, a worker is handed (a vine's root
 /// box read costs a few microseconds, a face's wall read or step a tenth of one).
@@ -589,6 +628,15 @@ struct Runtime {
     roots: FxHashMap<Site, VineId>,
     /// The terrain version the lights and litter sites were read against.
     light_version: Option<u64>,
+    /// VINE-SLOPE: the slope verdicts ([`soil_cannot_hold`]) of side faces not covered that
+    /// a spread check read, kept until the terrain moves near them ([`Cover::refresh_slopes`]);
+    /// a covered face keeps its own in [`FaceExtra::steep`].
+    steep: FxHashMap<Face, bool>,
+    /// The terrain version, world identity and soil holding angle the slope verdicts were
+    /// read against.
+    slope_version: Option<u64>,
+    slope_world: Option<u64>,
+    slope_hold: Option<u64>,
     /// Vines whose path distances need a fresh walk.
     dirty: Vec<VineId>,
     stamp: u32,
@@ -1477,8 +1525,78 @@ impl Cover {
             rt.roots.insert(v.root, v.id);
         }
         rt.light_version = None;
+        rt.steep.clear();
+        rt.slope_version = None;
         rt.dirty = self.vines.iter().map(|v| v.id).collect();
         rt.built = true;
+    }
+
+    /// **Drop the slope verdicts the terrain moved under** (VINE-SLOPE): when the terrain
+    /// version moved, every cell that changed solidity since clears the verdicts of the side
+    /// faces whose slope reads it (the faces of the voxels within three of it, the slope's
+    /// reach), covered or not; with no change list to read (another world, a log that no
+    /// longer reaches back, more than [`SLOPE_PATCH_MAX`] cells) every verdict goes. The
+    /// sky cache's rule (`step::refresh_sky_cache`). A changed holding angle drops every verdict.
+    /// After [`Cover::ensure_built`].
+    fn refresh_slopes(&mut self, view: &VoxelView<'_>) {
+        let version = view.terrain_version;
+        let id = view.terrain_cache_key().map(|k| k.0);
+        let rt = &mut self.rt;
+        // The holding angle changed on a loaded world: every verdict goes.
+        let hold = view.config.soil_hold_deg.to_bits();
+        if rt.slope_hold != Some(hold) {
+            rt.slope_version = None;
+            rt.slope_hold = Some(hold);
+        }
+        if rt.slope_version != Some(version) {
+            let flips: Option<Vec<u32>> = rt
+                .slope_version
+                .filter(|_| id.is_some() && (rt.slope_world.is_none() || rt.slope_world == id))
+                .and_then(|v| view.terrain_changes_since(v))
+                .map(|edits| edits.filter(|e| e.was.is_solid() != e.now.is_solid()).map(|e| e.cell).collect());
+            match flips {
+                Some(cells) if cells.len() <= SLOPE_PATCH_MAX => {
+                    let c = view.config;
+                    let wrap = c.wrap();
+                    for cell in cells {
+                        let (x, y, z) = c.coords(cell as usize);
+                        for dz in -3..=3i64 {
+                            let Some(fz) = wrap.z(i64::from(z) + dz) else { continue };
+                            for dy in -3..=3i64 {
+                                let fy = i64::from(y) + dy;
+                                if fy < 0 || fy >= i64::from(c.height) {
+                                    continue;
+                                }
+                                for dx in -3..=3i64 {
+                                    let fx = wrap.x(i64::from(x) + dx);
+                                    for dir in FaceDir::SIDES {
+                                        let f = Face::new(fx, fy as u32, fz, dir);
+                                        rt.steep.remove(&f);
+                                        if let Some(&s) = rt.index.get(&f) {
+                                            rt.extra[s as usize].steep = STEEP_UNREAD;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    rt.steep.clear();
+                    for x in &mut rt.extra {
+                        x.steep = STEEP_UNREAD;
+                    }
+                }
+            }
+            rt.slope_version = Some(version);
+        }
+        rt.slope_world = id;
+    }
+
+    /// [`face_eligible`] through the kept slope verdicts ([`Runtime::steep`]), reading and
+    /// keeping a missing one.
+    fn eligible_kept(&mut self, view: &VoxelView<'_>, f: Face) -> bool {
+        face_exposed(view, f) && (f.dir.is_underside() || *self.rt.steep.entry(f).or_insert_with(|| soil_cannot_hold(view, f)))
     }
 
     fn mark_dirty(&mut self, id: VineId) {
@@ -2187,6 +2305,16 @@ fn litter_site(view: &VoxelView<'_>, f: Face, fallback: Site) -> Site {
     fallback
 }
 
+/// Where a covered face that stopped being eligible drops its leaf, runner, nectar and fruit
+/// (VINE-LITTER): down the column of the air voxel in front of it, as a starving vine's
+/// dropped runner's do ([`litter_site`]), else at its vine's root. Its matter stays in the
+/// world as litter: a dead vine's leaves and stems fall to the ground.
+fn lost_face_litter(vines: &[Vine], view: &VoxelView<'_>, cf: &CoveredFace) -> Site {
+    let f = cf.face;
+    let root = vine_at(vines, cf.owner).map_or(Site { x: f.x, y: f.y, z: f.z }, |vi| vines[vi].root);
+    litter_site(view, f, root)
+}
+
 /// Book `organic` of vine tissue into the litter at `site`, through the one litter rule.
 fn deposit_litter(
     config: &FloraConfig,
@@ -2288,11 +2416,23 @@ fn book_respired(ledger: &mut FloraLedger, e: f64, organic: f64) {
 
 // ------------------------------------------------------------------ the tick
 
+/// The prep's slope half of a covered face's eligibility check ([`soil_cannot_hold`]):
+/// the face's kept verdict, else one a spread check kept for it, else read now; kept on the
+/// face either way.
+fn steep_kept(x: &mut FaceExtra, kept: &FxHashMap<Face, bool>, view: &VoxelView<'_>, f: Face) -> bool {
+    if x.steep == STEEP_UNREAD {
+        let steep = f.dir.is_underside() || kept.get(&f).copied().unwrap_or_else(|| soil_cannot_hold(view, f));
+        x.steep = steep_code(steep);
+    }
+    x.steep == STEEP_YES
+}
+
 /// Before the drink: terrain removals, lights, and each vine's leaf and light totals.
 pub(crate) fn prep(flora: &mut Flora, world: &World) {
     let Flora {
         config,
         cover,
+        ground,
         ledger,
         sky,
         ..
@@ -2307,6 +2447,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
     let c = view.config;
     let vc = &config.latticevine;
     let e = vc.energy_density;
+    cover.refresh_slopes(&view);
 
     if cover.rt.light_version != Some(view.terrain_version) {
         cubarium_voxel::voxel_reader!(VineLight, whole);
@@ -2339,10 +2480,13 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         ledger.vine_deaths += 1;
     }
 
-    // Faces that stopped being eligible go the same way; then the totals.
+    // Faces that stopped being eligible fall as litter ([`lost_face_litter`]); then the totals.
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
     let mut need_light: Vec<u32> = Vec::new();
+    let mut litter: Vec<(Site, f64)> = Vec::new();
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::VineEligible, cover.faces.len() as u64);
     let mut s = 0;
     while s < cover.faces.len() {
         let f = cover.faces[s].face;
@@ -2361,10 +2505,12 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
             && view.material[x.voxel as usize].is_solid()
             && !view.material[x.voxel as usize].is_built()
             && view.material[x.front as usize] == Material::Air
-            && view.free[x.front as usize] < view.config.standing_support_fill;
+            && view.free[x.front as usize] < view.config.standing_support_fill
+            && steep_kept(x, &cover.rt.steep, &view, f);
         if !ok {
+            let site = lost_face_litter(&cover.vines, &view, &cover.faces[s]);
             let cf = cover.remove_slot(s);
-            book_removed(ledger, e, cf.organic(vc));
+            litter.push((site, cf.organic(vc)));
             ledger.vine_faces_lost += 1;
             continue;
         }
@@ -2373,6 +2519,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         }
         s += 1;
     }
+    flush_litter(config, ground, ledger, &mut litter);
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
 
@@ -2449,6 +2596,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     let Flora {
         config,
         cover,
+        ground,
         ledger,
         sky,
         ..
@@ -2466,6 +2614,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     let vc = &config.latticevine;
     let e = vc.energy_density;
     let mine_vine = |v: &Vine| map.slice_of(v.root.x, v.root.z) == k;
+    cover.refresh_slopes(&view);
 
     if cover.rt.light_version != Some(view.terrain_version) {
         cubarium_voxel::voxel_reader!(VineLight, whole);
@@ -2529,13 +2678,17 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     }
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.eligible");
-    // Faces that stopped being eligible go the same way (highest slot first, so no slot
+    // Faces that stopped being eligible fall as litter (highest slot first, so no slot
     // still to clear moves). PAR-START: each face resolved and read on the compute pool,
     // the slice's slots in contiguous runs, each run writing only its own faces.
     let slots = cover.slice_slots(k);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::VineEligible, slots.len() as u64);
     let gone: Vec<usize> = {
         let Cover { faces, rt, .. } = &mut *cover;
-        for_slots(&slots, &mut rt.extra, threads, |s, x| {
+        let Runtime { extra, steep, .. } = rt;
+        let steep = &*steep;
+        for_slots(&slots, extra, threads, |s, x| {
             let f = faces[s].face;
             if x.voxel == UNRESOLVED {
                 x.voxel = if f.x < c.width && f.y < c.height && f.z < c.depth {
@@ -2551,18 +2704,22 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
                 && view.material[x.voxel as usize].is_solid()
                 && !view.material[x.voxel as usize].is_built()
                 && view.material[x.front as usize] == Material::Air
-                && view.free[x.front as usize] < view.config.standing_support_fill;
+                && view.free[x.front as usize] < view.config.standing_support_fill
+                && steep_kept(x, steep, &view, f);
             (!ok).then_some(s)
         })
         .into_iter()
         .flatten()
         .collect()
     };
+    let mut litter: Vec<(Site, f64)> = Vec::new();
     for &s in gone.iter().rev() {
+        let site = lost_face_litter(&cover.vines, &view, &cover.faces[s]);
         let cf = cover.remove_slot(s);
-        book_removed(ledger, e, cf.organic(vc));
+        litter.push((site, cf.organic(vc)));
         ledger.vine_faces_lost += 1;
     }
+    flush_litter(config, ground, ledger, &mut litter);
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.stepping");
     let mine = cover.slice_slots(k);
 
@@ -4189,7 +4346,7 @@ fn spread(
             let here = cover.faces[s as usize].face;
             neighbours(c, here, &mut nbuf);
             for &n in &nbuf {
-                if !cover.rt.index.contains_key(&n) && seen.insert(n) && face_eligible(view, n) {
+                if !cover.rt.index.contains_key(&n) && seen.insert(n) && cover.eligible_kept(view, n) {
                     targets.push((n, d, here));
                 }
             }
@@ -4231,6 +4388,9 @@ struct SpreadPlan {
     sister: Option<(Site, usize)>,
     can_spread: bool,
     targets: Vec<(Face, u32, Face)>,
+    /// VINE-SLOPE: the slope verdicts it read that the cover did not keep yet, for
+    /// [`Runtime::steep`].
+    fresh: Vec<(Face, bool)>,
 }
 
 /// [`Cover::walk`] over a cover that is only read: the same faces in the same order, the
@@ -4283,6 +4443,7 @@ fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[Vin
     let c = view.config;
     let per = due.len().div_ceil(groups);
     let (vines, faces, index, roots, aux) = (&cover.vines, &cover.faces, &cover.rt.index, &cover.rt.roots, &cover.rt.aux);
+    let kept = &cover.rt.steep;
     let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
     let plans = step::par_map(groups, threads, |g| {
         cubarium_voxel::voxel_spot!("cover.grow.spread.workers", {
@@ -4300,7 +4461,7 @@ fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[Vin
                     if !can_spread && !can_sister {
                         return None;
                     }
-                    let mut plan = SpreadPlan { walk: Vec::new(), sister: None, can_spread, targets: Vec::new() };
+                    let mut plan = SpreadPlan { walk: Vec::new(), sister: None, can_spread, targets: Vec::new(), fresh: Vec::new() };
                     // [`Cover::walk_vine`]'s start: the root face, while the vine owns it.
                     let Some(&start) = index.get(&v.root_face) else {
                         return Some(plan);
@@ -4332,7 +4493,16 @@ fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[Vin
                             let here = faces[s as usize].face;
                             neighbours(c, here, &mut nbuf);
                             for &n in &nbuf {
-                                if !index.contains_key(&n) && taken.insert(n) && face_eligible(view, n) {
+                                if !index.contains_key(&n)
+                                    && taken.insert(n)
+                                    && face_exposed(view, n)
+                                    && (n.dir.is_underside()
+                                        || kept.get(&n).copied().unwrap_or_else(|| {
+                                            let steep = soil_cannot_hold(view, n);
+                                            plan.fresh.push((n, steep));
+                                            steep
+                                        }))
+                                {
                                     plan.targets.push((n, d, here));
                                 }
                             }
@@ -4358,9 +4528,10 @@ fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[Vin
 ///   over, as [`spread`]'s own search on this turn would never have listed it. A face bare
 ///   now was bare for the plan, so nothing is missing, and the order is the walk's.
 fn spread_planned(cover: &mut Cover, view: &VoxelView<'_>, id: VineId, vc: &VineConfig, tick: u64, ledger: &mut FloraLedger, plan: Option<SpreadPlan>) {
-    let Some(plan) = plan else {
+    let Some(mut plan) = plan else {
         return;
     };
+    cover.rt.steep.extend(plan.fresh.drain(..));
     if plan.sister.is_some_and(|(site, _)| cover.rt.roots.contains_key(&site)) {
         return spread(cover, view, id, vc, tick, ledger);
     }
@@ -5287,3 +5458,11 @@ mod render_patch_tests;
 #[cfg(test)]
 #[path = "fruit_rain_vine_tests.rs"]
 mod fruit_rain_vine_tests;
+
+#[cfg(test)]
+#[path = "vine_litter_tests.rs"]
+mod vine_litter_tests;
+
+#[cfg(test)]
+#[path = "vine_slope_indep_tests.rs"]
+mod vine_slope_indep_tests;

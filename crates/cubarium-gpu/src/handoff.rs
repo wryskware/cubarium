@@ -322,11 +322,14 @@ impl HandedCopy {
     /// `done` runs once it finished on our GPU. An error: nothing was submitted (wgpu refuses
     /// a submission whole) and `done` never runs.
     pub fn submit(self, frame: wgpu::CommandBuffer, done: impl FnOnce() + Send + 'static) -> Result<wgpu::SubmissionIndex> {
-        self.submit_timed(frame, |_| {}, done)
+        self.submit_timed(Vec::new(), frame, |_| {}, done)
     }
 
+    /// [`Self::submit`], with `before` (FINISH-ASIDE: the frame's earlier parts) submitted
+    /// ahead of `frame` in the same submission.
     pub(crate) fn submit_timed(
         self,
+        before: Vec<wgpu::CommandBuffer>,
         frame: wgpu::CommandBuffer,
         mut stamp: impl FnMut(usize),
         done: impl FnOnce() + Send + 'static,
@@ -334,7 +337,7 @@ impl HandedCopy {
         let HandedCopy { device, queue, layout, copy, in_use } = self;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         stamp(0);
-        let index = queue.submit([frame, layout, copy]);
+        let index = queue.submit(before.into_iter().chain([frame, layout, copy]));
         stamp(1);
         if let Some(error) = pollster::block_on(scope.pop()) {
             bail!("the frame handoff's submission was refused: {error}");

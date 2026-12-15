@@ -144,7 +144,7 @@ fn plain(w: u32) -> World {
             start_hour: 12.0,
             ..DayClock::default()
         },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     for z in 0..w {
         for x in 0..i64::from(w) {

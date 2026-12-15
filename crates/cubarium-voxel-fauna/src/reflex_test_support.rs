@@ -12,6 +12,7 @@ pub(crate) fn flat(topology: Topology) -> World {
         depth: 25,
         voxel_m: V,
         topology,
+        soil_hold_deg: 0.0,
         ..Config::default()
     });
     for x in 0..25 {

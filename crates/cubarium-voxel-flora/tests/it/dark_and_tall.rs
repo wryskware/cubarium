@@ -20,7 +20,7 @@ fn world(width: u32, height: u32, depth: u32, voxel_m: f64, seed: u64) -> World 
         voxel_m,
         seed,
         rain_m_per_s: 0.0,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     })
 }
 

@@ -26,7 +26,7 @@ fn world(width: u32, height: u32, depth: u32, fill: f64, cells: &[((i64, u32, u3
         seed: 11,
         rain_m_per_s: 0.0,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * w.config().voxel_volume();
     // The last write per cell, then water before material: a solid laid over wet soil

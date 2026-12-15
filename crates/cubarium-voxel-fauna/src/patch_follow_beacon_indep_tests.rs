@@ -59,6 +59,7 @@ fn scene(seed: u64, step_every: u32, slices: u32) -> Scene {
         voxel_m: V,
         seed,
         day: DayClock { start_hour: 10.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

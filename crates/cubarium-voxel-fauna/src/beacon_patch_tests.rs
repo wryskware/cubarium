@@ -55,6 +55,7 @@ fn spread_scene(seed: u64, step_every: u32) -> (World, Flora, Vec<Face>, Vec<Sit
         voxel_m: V,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {

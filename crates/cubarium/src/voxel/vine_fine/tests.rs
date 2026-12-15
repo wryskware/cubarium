@@ -8,6 +8,7 @@ fn config() -> Config {
         width: 32,
         height: 16,
         depth: 32,
+        soil_hold_deg: 0.0,
         ..Config::default()
     }
 }
@@ -408,6 +409,7 @@ fn rock_edits_and_moved_roots_invalidate_only_their_old_and_new_halos() {
     use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
     let c = Config {
         width: 96,
+        soil_hold_deg: 0.0,
         ..config()
     };
     let mut world = World::empty(c.clone());
@@ -478,7 +480,7 @@ fn rock_edits_and_moved_roots_invalidate_only_their_old_and_new_halos() {
 fn pooled_publisher_matches_serial_and_fresh_whatever_the_threads() {
     use cubarium_voxel::{CellEdit, Material, World};
     use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
-    let c = Config { width: 96, ..config() };
+    let c = Config { width: 96, soil_hold_deg: 0.0, ..config() };
     let mut world = World::empty(c.clone());
     let mut flora = Flora::new(FloraConfig::default());
     let root = |x| Site { x, y: 3, z: 4 };
@@ -541,7 +543,7 @@ fn listed_slots_keep_the_source_a_fresh_build_whatever_the_threads() {
     use cubarium_voxel::{CellEdit, Material, World};
     use cubarium_voxel_flora::{Flora, FloraConfig, RenderCover, Site, VineSeed};
     use std::sync::{Arc, Weak};
-    let c = Config { width: 96, ..config() };
+    let c = Config { width: 96, soil_hold_deg: 0.0, ..config() };
     let mut world = World::empty(c.clone());
     let mut flora = Flora::new(FloraConfig::default());
     let root = |x| Site { x, y: 3, z: 4 };
@@ -763,7 +765,7 @@ fn a_stepped_side_leaves_the_other_corner_bevel_intact() {
 fn fine_picture_rock_blocks_the_vine_only_in_the_snapshot_that_contains_it() {
     use cubarium_voxel::{CellEdit, Material, World};
     use cubarium_voxel_flora::{Flora, FloraConfig, Site, VineSeed};
-    let c = Config { width: 64, depth: 64, height: 12, ..config() };
+    let c = Config { width: 64, depth: 64, height: 12, soil_hold_deg: 0.0, ..config() };
     let mut world = World::empty(c.clone());
     let mut flora = Flora::new(FloraConfig::default());
     world.apply_batch(&[

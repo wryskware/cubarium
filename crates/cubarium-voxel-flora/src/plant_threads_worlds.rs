@@ -28,7 +28,7 @@ pub(crate) fn snap(flora: &Flora, world: &World) -> Snap {
 /// Soil two voxels deep under every column (`y = 1, 2`), its pores filled to `pore` of
 /// capacity, no rain; then `rock(x, y, z)` cells set to rock, `y >= 2`.
 pub(crate) fn wet_ground(width: u32, height: u32, depth: u32, pore: f64, rock: impl Fn(u32, u32, u32) -> bool) -> World {
-    let config = VoxelConfig { width, height, depth, voxel_m: 1.0, seed: 23, rain_m_per_s: 0.0, ..VoxelConfig::default() };
+    let config = VoxelConfig { width, height, depth, voxel_m: 1.0, seed: 23, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     let mut soil = Vec::new();
