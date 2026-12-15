@@ -1,5 +1,5 @@
 //! **COVER-DRAPE: a tread's ground cover drawn down over the riser below its edge**
-//! (`[render.meadow] cover_drape`, off by default: a look nobody has chosen yet).
+//! (`[render.meadow] cover_drape`, hang by default: Wrysk's choice, 2026-12-14).
 //!
 //! A rolling hillside is one sloped surface that the grid draws as treads and one-voxel risers.
 //! Since VINE-SLOPE the risers of gentle ground carry no vine, so they show as bare stripes

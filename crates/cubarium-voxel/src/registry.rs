@@ -156,7 +156,7 @@ pub struct MeadowWindConfig {
     /// 8 since 2026-12-13 (Wrysk's pick from side-by-side sheets): it halves the ground cover's
     /// triangles in the forest and shows only with the camera pulled out.
     pub cover_far_px: f32,
-    /// COVER-DRAPE (a look nobody has chosen yet, so off: today's picture): the ground cover
+    /// COVER-DRAPE (Wrysk chose hang, 2026-12-14): the ground cover
     /// of a tread drawn down over the one-voxel riser below its edge, where soil holds at that
     /// riser (`VoxelView::soil_holds`, the latticevine's rule), so a gentle slope's steps stop
     /// reading as bare stripes. The riser takes the tread's own cover, at its density and
@@ -169,11 +169,11 @@ pub struct MeadowWindConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverDrape {
-    /// Not drawn: the risers bare, today's picture.
-    #[default]
+    /// Not drawn: the risers bare, the picture before the drape.
     Off,
-    /// The tread's blades bent over the lip, hanging down the riser to lengths set by the
+    /// **The default** (Wrysk 2026-12-14). The tread's blades bent over the lip, hanging down the riser to lengths set by the
     /// tread's own cover height (a ragged fringe; a grazed tread a short one).
+    #[default]
     Hang,
     /// The tread's cover folded down over the lip onto the riser, standing out from the face
     /// and turning up at the tips (a bank grown over).
@@ -190,7 +190,7 @@ impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
             sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
-            cover_far_px: 8.0, cover_drape: CoverDrape::Off }
+            cover_far_px: 8.0, cover_drape: CoverDrape::Hang }
     }
 }
 
