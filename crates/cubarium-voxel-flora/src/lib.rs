@@ -800,6 +800,10 @@ pub struct Ground {
     ///
     /// The **plant's** arm ([`FaceLayer::Plant`]): only the plant place runs a lottery.
     pub sprouting: Option<Species>,
+    /// Dead since MYC-CLEAN (glowcap stands no longer sprout): always `None`. Kept only so
+    /// schema 50 saves keep their positional layout; remove at the next flora schema bump.
+    #[serde(default)]
+    pub sprouting_fungus: Option<Species>,
     /// **Glassfilm** (`design/handoffs/voxel-roster-2026-10-01.md`, R2a): the living film
     /// on a shallow submerged face, organic matter. A fourth pool beside litter, dead wood
     /// and carrion, stepped by `film.rs`: it grows from light on the site's `mineral`,
@@ -860,6 +864,7 @@ impl Ground {
             carrion_energy: 0.0,
             last_landing: None,
             sprouting: None,
+            sprouting_fungus: None,
             film: 0.0,
             film_mineral: 0.0,
             film_energy: 0.0,
@@ -4518,11 +4523,21 @@ pub struct FloraLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_species")]
     pub fruit_sown: [f64; Species::COUNT],
+    /// Dead since MYC-CLEAN (the glowcap stand's substrate feed is gone): always zero. Kept
+    /// only so schema 50 saves keep their positional layout; remove at the next flora schema bump.
+    #[serde(with = "crate::keys::by_species")]
+    pub substrate_uptake: [f64; Species::COUNT],
+    /// Dead since MYC-CLEAN, as `substrate_uptake`.
+    pub substrate_by_pool: [f64; 2],
     /// Decomposition split into [litter, dead wood, carrion], organic matter respired.
     pub decomposed_by_pool: [f64; 3],
     /// Mycelium eaten by animals, a diagnostic subset of consumed_organic_out.
     #[serde(with = "crate::keys::by_species")]
     pub mycelium_taken: [f64; Species::COUNT],
+    /// Dead since MYC-CLEAN (the sun on glowcap stands is gone): always zero. Kept only so
+    /// schema 50 saves keep their positional layout; remove at the next flora schema bump.
+    #[serde(with = "crate::keys::by_species")]
+    pub sun_dried: [f64; Species::COUNT],
     /// Organic matter respired by each stand species (substrate loss and metabolism).
     #[serde(with = "crate::keys::by_species")]
     pub stand_respired: [f64; Species::COUNT],
