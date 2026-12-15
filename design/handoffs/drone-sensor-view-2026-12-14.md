@@ -30,6 +30,10 @@ replace this.
 - Only in the drone camera mode. The orbit view and the plan view do not get it.
 - It is styled as the drone using its other sensors: the cyber view, on the spots that are hidden.
 - Not a thermal look: plants would block heat too.
+- What shows in the spot (look question 1, from pictures of three options): **B**, a patch round the animal
+  in the cyber look with the ground, the animal and the plants as outlines, but with the plants faded and the
+  animal shaded a bit, and the patch fairly tight: "almost like A but without context A makes it look like
+  its floating". How the patch's edge blends into the picture is still open.
 
 ## What exists to build on
 
