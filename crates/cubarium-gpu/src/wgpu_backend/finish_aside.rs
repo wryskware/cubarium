@@ -292,3 +292,8 @@ impl FinishMeter {
 #[cfg(test)]
 #[path = "finish_aside_tests.rs"]
 mod tests;
+
+/// FINISH-ASIDE: the independent test pass.
+#[cfg(test)]
+#[path = "finish_aside_indep_tests.rs"]
+mod indep_tests;

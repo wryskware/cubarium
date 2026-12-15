@@ -41,6 +41,10 @@ mod rb3_gpu;
 #[path = "hosted_finish_aside_tests.rs"]
 mod finish_aside;
 
+/// FINISH-ASIDE: the independent test pass.
+#[path = "hosted_finish_aside_indep_tests.rs"]
+mod finish_aside_indep;
+
 /// VRAM-FIT: the presenter's fit when allocations fail for a while, end to end.
 #[path = "hosted_fit_tests.rs"]
 mod fit;
