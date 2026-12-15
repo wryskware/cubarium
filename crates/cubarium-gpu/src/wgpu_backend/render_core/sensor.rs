@@ -8,8 +8,9 @@
 //! animals' nearest fragments in a record first (`rcore_sensor_record.wgsl`). The sensor's
 //! passes then draw the patches over the frame's colour after the life and water passes, before
 //! the temporal resolve, FSR and the upscale (`rcore_sensor.wgsl`, with the plan view's own
-//! look, `rcore_plan.wgsl`'s `planInk`). [`SensorStyle`] holds the look's numbers; how the
-//! patch's edge meets the picture is still Wrysk's to pick ([`SensorEdge`]).
+//! look, `rcore_plan.wgsl`'s `planInk`). [`SensorStyle`] holds the look's numbers. The patch's
+//! edge breaks into the cyber look's own scanlines, and it eases in and out by the same rows
+//! (Wrysk's Scan, card 20261214-z6gb9).
 //!
 //! **Stage 2, the cost.** 60 pictures a second on the RTX 3070 is a requirement, so the sensor
 //! draws only the spots, never a second whole frame, and nothing extra while no animal is
@@ -56,31 +57,6 @@ pub enum SensorShow {
     /// of the ground behind the plants and of the animal (hidden and visible parts), the plants
     /// as faded outlines.
     Patch,
-}
-
-/// How the patch's outer band goes over to the normal picture (SENSOR-PROTO-3: three to show
-/// Wrysk; the two not picked go).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SensorEdge {
-    /// The cyber look fades into the normal picture.
-    #[default]
-    Fade,
-    /// The fade, with a thin dark line at the band's inner edge and a faint glow line in the
-    /// cyber blue on it.
-    Rim,
-    /// Whole rows of the cyber look give way to the normal picture across the band, more rows
-    /// toward the outside, the rows fixed to the screen.
-    Scan,
-}
-
-impl SensorEdge {
-    fn code(self) -> u32 {
-        match self {
-            Self::Fade => 0,
-            Self::Rim => 1,
-            Self::Scan => 2,
-        }
-    }
 }
 
 /// The sensor view's own numbers (the app's `[sensor]` section sets them).
@@ -150,12 +126,10 @@ impl Default for SensorAnimals {
 }
 
 /// The sensor view's switch, its animals and its look: the plan view's solid treatment as
-/// configured (`[plan.solid]`, its volumetric shading included), its own numbers and its edge,
-/// and the frame clock's step since the last frame.
+/// configured (`[plan.solid]`, its volumetric shading included), its own numbers, and the frame clock's step since the last frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SensorLook {
     pub show: SensorShow,
-    pub edge: SensorEdge,
     pub animals: SensorAnimals,
     pub style: PlanStyle,
     pub patch: SensorStyle,
@@ -166,7 +140,7 @@ pub struct SensorLook {
 
 impl SensorLook {
     pub const OFF: Self = Self {
-        show: SensorShow::Off, edge: SensorEdge::Fade, animals: SensorAnimals::NONE,
+        show: SensorShow::Off, animals: SensorAnimals::NONE,
         style: PlanTreatment::Solid.style(), patch: SensorStyle::DEFAULT, dt: f32::INFINITY,
     };
 
@@ -506,7 +480,7 @@ impl SensorPass {
         gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&super::plan_pass::style_block(plan)));
         let p = look.patch;
         let words: [u32; 12] = [
-            look.edge.code(), cell_px(t.size.1), REACH_CELLS, 0,
+            0, cell_px(t.size.1), REACH_CELLS, 0,
             p.reach.to_bits(), p.reach_least_px.to_bits(), p.band.to_bits(), p.plant_outline.to_bits(),
             p.animal_fill.to_bits(), 0, 0, 0,
         ];

@@ -16,8 +16,8 @@
 // hidden and visible; `d` a share of its box's height, a few pixels at least). Inside: the
 // model's look of the ground behind the plants, of the chosen animals over it (filled more, so
 // they read as bodies), of any other animal in sight as the plan view draws it, and the plants'
-// own outlines, faded, over all. The patch's outer band goes over to the normal picture one of
-// three ways (`SensorEdge`).
+// own outlines, faded, over all. The patch's outer band breaks into the cyber look's own
+// scanlines, and the patch eases in and out by the same rows (Wrysk's Scan).
 //
 // Stage 2, the cost: everything is in the frame's rects (see the layout), and each pass is
 // dispatched over the rects' tiles alone. A frame:
@@ -35,7 +35,7 @@
 //   the composite, eased per animal, marking its pixels for the temporal resolves.
 
 @group(0) @binding(13) var<storage, read_write> sensorRec: array<atomic<u32>>;
-// mode: x the edge (0 a fade, 1 a rim, 2 scanlines), y the cell (pixels), z the distance's
+// mode: x unused (0; it chose among the edges shown to Wrysk), y the cell (pixels), z the distance's
 // reach R (cells). tune: x the reach's share of the animal's height, y its least (pixels at
 // 1080 lines), z the edge band's share of the reach, w the plant outlines' strength. more: x
 // the animal's fill (times the solid treatment's).
@@ -433,38 +433,41 @@ fn sensorField(r: SensorRect, l: vec2<i32>) -> vec2<f32> {
     return vec2(mix(mix(a.x, b.x, f.x), mix(d.x, e.x, f.x), f.y), slot);
 }
 
-// How much of the patches covers `p` (x), for the rim its dark line (y) and its glow (z), and
-// the ease of the patch it is (w). The band is the outer `tune.z` of the reach: the fade eases
-// out across it; the rim is that fade with a dark line at the band's inner edge and a thin glow
-// in the cyber blue on it; the scanlines drop whole rows of the cyber look across it, more
-// toward the outside, in a fixed order of rows (no noise, nothing moving).
-fn sensorCover(p: vec2<i32>, dims: vec2<i32>, r: SensorRect, l: vec2<i32>) -> vec4<f32> {
+// The scanline row `p` falls in, as its share of the edge (0..1, a fixed order of 8 rows of the
+// plan view's own scan period, so neighbouring rows go far apart): the outer band keeps a row
+// while `t` (0 at the band's inside, 1 at the patch's edge) is under it, and a patch easing in
+// shows a row once its ease passes one minus it.
+fn sensorRowKeep(p: vec2<i32>, dims: vec2<i32>) -> f32 {
+    let period = max(2.0, 3.0 * f32(dims.y) / 1080.0);
+    let row = u32(floor(f32(p.y) / period)) % 8u;
+    var order = array(0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0);
+    return (order[row] + 0.5) / 8.0;
+}
+
+// Wrysk's edge, Scan (card 20261214-z6gb9): the patch breaks into the cyber look's own
+// horizontal scanlines, like a sensor feed at its border, and eases in and out the same way.
+// How much of row `keep`'s pixel a patch at `ease` shows over time: the rows come in one by one
+// across the ease (the last 1/16 of each soft, so no row snaps), all of them at ease 1.
+fn sensorRowEase(keep: f32, ease: f32) -> f32 {
+    return smoothstep(1.0 - keep - 0.0625, 1.0 - keep + 0.0625, ease);
+}
+
+// How much of the patches covers `p` (x, 0..1) and the patch's ease there for its row (w). The
+// band is the outer `tune.z` of the reach: across it whole rows of the cyber look give way to
+// the normal picture, more toward the outside, in the fixed order of rows (no noise, the rows
+// fixed to the screen like a monitor's).
+fn sensorCover(p: vec2<i32>, dims: vec2<i32>, r: SensorRect, l: vec2<i32>) -> vec2<f32> {
     let f = sensorField(r, l);
-    var out = vec4(0.0);
+    var out = vec2(0.0);
     if (f.y > 0.0 && f.x < 0.0) {
         let slot = u32(f.y) - 1u;
         let reach = sensorReachOf(slot);
-        let scale = f32(dims.y) / 1080.0;
         let band = max(sensorU.tune.z * reach, 1.0);
         let t = clamp((f.x + band) / band, 0.0, 1.0);
-        var cover = 1.0 - smoothstep(0.0, 1.0, t);
-        var line = 0.0;
-        var glow = 0.0;
-        if (sensorU.mode.x == 1u) {
-            let at = abs(f.x + band);
-            let dark = max(1.5, 3.0 * scale);
-            let thin = max(1.0, scale);
-            line = 1.0 - smoothstep(0.5 * dark - 0.5, 0.5 * dark + 0.5, at);
-            glow = 1.0 - smoothstep(0.5 * thin - 0.5, 0.5 * thin + 0.5, at);
-        } else if (sensorU.mode.x == 2u) {
-            let period = max(2.0, 3.0 * scale);
-            let row = u32(floor(f32(p.y) / period)) % 8u;
-            var order = array(0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0);
-            let keep = (order[row] + 0.5) / 8.0;
-            let soft = 0.5 / band;
-            cover = 1.0 - smoothstep(keep - soft, keep + soft, t);
-        }
-        out = vec4(cover, line, glow, select(0.0, sensorEaseOf(slot), reach > 0.0));
+        let keep = sensorRowKeep(p, dims);
+        let soft = 0.5 / band;
+        let cover = 1.0 - smoothstep(keep - soft, keep + soft, t);
+        out = vec2(cover, select(0.0, sensorRowEase(keep, sensorEaseOf(slot)), reach > 0.0));
     }
     return out;
 }
@@ -489,9 +492,9 @@ fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     var cover = sensorCover(p, dims, t.rect, t.local);
     // A patch's own animal is always inside it.
     if (a.hit.kind == 3u && a.slot < SENSOR_SLOTS && sensorReachOf(a.slot) > 0.0) {
-        cover = vec4(1.0, 0.0, 0.0, sensorEaseOf(a.slot));
+        cover = vec2(1.0, sensorRowEase(sensorRowKeep(p, dims), sensorEaseOf(a.slot)));
     }
-    if ((cover.x > 0.0 || cover.y > 0.0) && cover.w > 0.0) {
+    if (cover.x > 0.0 && cover.y > 0.0) {
         atomicAdd(&sensorRec[SENSOR_COUNT_PATCH], 1u);
         atomicOr(&sensorRec[SENSOR_HEAD + sensorCapPx() + i], SENSOR_MARK_BIT);
         let normal = sensorBefore(i);
@@ -511,8 +514,7 @@ fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             let hue = mix(own / max(max(own.r, max(own.g, own.b)), 0.006), vec3(1.0), 0.075);
             cyber = mix(cyber, look.dark.rgb + hue * look.style.y, edge * sensorU.tune.w);
         }
-        var rgb = mix(normal.rgb, cyber * planScan(p.y, u32(dims.y)), cover.x * cover.w);
-        rgb = mix(rgb, look.dark.rgb, 0.85 * cover.y * cover.w) + look.blue.rgb * 0.4 * cover.z * cover.w;
+        let rgb = mix(normal.rgb, cyber * planScan(p.y, u32(dims.y)), cover.x * cover.y);
         textureStore(sceneOut, p, vec4(rgb, normal.a));
     }
 }

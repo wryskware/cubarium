@@ -1693,7 +1693,7 @@ fn sensor_shot(rig: &Rig, core: &mut RenderCore, view: &CoreView, look: CoreLook
 /// nothing. Then the animal under a roof of terrain (no plant): no hidden pixel is recorded.
 #[test]
 fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
-    use super::super::sensor::{SensorEdge, SensorShow};
+    use super::super::sensor::SensorShow;
     let Some(mut rig) = life_rig(true) else { return };
     one_cell_model(&mut rig);
     rig.r.set_figures(FigureFrame {
@@ -1716,10 +1716,8 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
     let mut core = rig.core();
     let before = rig.shot(&mut core, &view, life());
     assert!(before.rgba == never.rgba && before.surface == never.surface);
-    for show in [SensorEdge::Fade, SensorEdge::Rim, SensorEdge::Scan] {
-        let mut look = sensor(SensorShow::Patch);
-        look.sensor.edge = show;
-        let on = sensor_shot(&rig, &mut core, &view, look);
+    for show in ["first", "again"] {
+        let on = sensor_shot(&rig, &mut core, &view, sensor(SensorShow::Patch));
         let n = core.sensor_counts(&rig.gpu).expect("counts");
         eprintln!("{show:?}: {n:?}");
         assert!(n.armed && n.drawn && n.dispatches == 8, "{show:?}: every pass runs: {n:?}");

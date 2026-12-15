@@ -6,7 +6,7 @@
 //! first half of the line from the eye to the animal (each yaw's verdict is printed); if none
 //! passes, 40, 48, 64 and 72 voxels out are tried in turn. Of the yaws that pass, the one whose
 //! frame records the most hidden pixels of the animal is kept, and drawn four ways: today's
-//! picture and Wrysk's B made tight with each of the three edges (`render_core::sensor::SensorEdge`).
+//! picture and Wrysk's B made tight, its edge Wrysk's Scan.
 //! `OUT/sensor/<name>-<id>-tight-{normal,fade,rim,scan}.png` and `OUT/sensor/sensor.json` (every
 //! yaw's counts, the kept one, the bytes held and the passes added).
 //!
@@ -14,15 +14,15 @@
 //! does), so the world is not run forward to daylight and the animals stay where the save put
 //! them.
 //!
-//! SENSOR stage 2: the stills are today's picture and the Fade edge (`<name>-<id>-stage2-fade.png`;
-//! the edge is Wrysk's to pick, the look is otherwise unchanged); `--sensor-yaws` tries only those
+//! SENSOR stage 2: the stills are today's picture and the sensor's (`<name>-<id>-stage2-scan.png`,
+//! Wrysk's Scan edge); `--sensor-yaws` tries only those
 //! yaws (the earlier stills' kept one, for the same camera). `--sensor-pan ID,...`: for each, a
 //! 3-second real-time clip under Smooth (the app's default antialiasing) of the camera sliding
 //! sideways past the animal at 2 m/s with the sensor on, from its kept camera
 //! (`<name>-<id>-stage2-pan.mp4`), to show the patch leaves no trail.
 
 use super::*;
-use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorCounts, SensorEdge, SensorShow};
+use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorCounts, SensorShow};
 use cubarium::sink::gpu::voxel::hosted::free_cam::FOV_Y_DEG;
 
 /// How far out the eye is, voxels: 7 m, then 5 to 9 m where no yaw passes at 7.
@@ -37,8 +37,8 @@ const TALL: [Species; 3] = [Species::Vaulttree, Species::Umbrellafrond, Species:
 const TALL_CLEAR_VOXELS: f32 = 12.0;
 const TRUNK_VOXELS: f32 = 3.0;
 
-fn options() -> [(SensorShow, SensorEdge, &'static str); 2] {
-    [(SensorShow::Off, SensorEdge::Fade, "stage2-normal"), (SensorShow::Patch, SensorEdge::Fade, "stage2-fade")]
+fn options() -> [(SensorShow, &'static str); 2] {
+    [(SensorShow::Off, "stage2-normal"), (SensorShow::Patch, "stage2-scan")]
 }
 
 /// The pan: seconds, frames a second, and the camera's sideways speed (voxels a second: 2 m/s).
@@ -113,12 +113,11 @@ fn aim(live: &mut Live, cam: CoreCamera, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Draw `cam` with the sensor showing `show` with `edge` (three frames, the last kept) and its
+/// Draw `cam` with the sensor showing `show` (three frames, the last kept) and its
 /// counts.
-fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow, edge: SensorEdge, id: u64) -> Result<(Vec<u8>, Option<SensorCounts>)> {
+fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow, id: u64) -> Result<(Vec<u8>, Option<SensorCounts>)> {
     live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
         look.sensor.show = show;
-        look.sensor.edge = edge;
         look.sensor.animals = SensorAnimals::of(&[id]);
         look.sensor.dt = f32::INFINITY;
         let mut rgba = Vec::new();
@@ -166,7 +165,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
                     continue;
                 }
                 aim(live, cam, &format!("{name} {id} yaw {yaw}"))?;
-                let (_, n) = draw(live, cam, size, SensorShow::Patch, SensorEdge::Fade, id)?;
+                let (_, n) = draw(live, cam, size, SensorShow::Patch, id)?;
                 let n = n.context("no counts")?;
                 let hidden = chosen_hidden(&n, id);
                 eprintln!("hosted_capture: sensor {name} {id} {:.1} m yaw {yaw}: passes, {hidden} hidden pixels of the animal; {} hidden, {} visible in all",
@@ -183,7 +182,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             for &yaw in &yaws_tried {
                 let (cam, _) = camera(&world, focus, yaw, OUT_VOXELS[0]);
                 aim(live, cam, &format!("{name} {id} yaw {yaw} (none passed)"))?;
-                let (_, n) = draw(live, cam, size, SensorShow::Patch, SensorEdge::Fade, id)?;
+                let (_, n) = draw(live, cam, size, SensorShow::Patch, id)?;
                 let n = n.context("no counts")?;
                 yaws.push((yaw, cam, chosen_hidden(&n, id), n));
             }
@@ -195,8 +194,8 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
         }
         aim(live, cam, &format!("{name} {id} kept yaw {yaw}"))?;
         let mut drawn = serde_json::Map::new();
-        for (show, edge, label) in options() {
-            let (rgba, n) = draw(live, cam, size, show, edge, id)?;
+        for (show, label) in options() {
+            let (rgba, n) = draw(live, cam, size, show, id)?;
             cubarium_gpu::target::write_png(&dir.join(format!("{name}-{id}-{label}.png")), size.0, size.1, &rgba)?;
             drawn.insert(label.to_owned(), json!(n));
         }
@@ -233,7 +232,6 @@ fn pan(live: &mut Live, dir: &Path, name: &str, id: u64, cam: CoreCamera, size: 
     let counts = live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
         anyhow::ensure!(look.temporal.is_some(), "the pan wants Smooth");
         look.sensor.show = SensorShow::Patch;
-        look.sensor.edge = SensorEdge::Fade;
         look.sensor.animals = SensorAnimals::of(&[id]);
         look.sensor.dt = 1.0 / PAN_FPS as f32;
         let mut counts = Vec::new();
