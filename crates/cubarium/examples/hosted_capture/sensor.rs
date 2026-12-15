@@ -418,9 +418,11 @@ fn spread(v: &mut [f64]) -> serde_json::Value {
 /// (`--sensor-yaws` to fix the yaw), the sensor choosing by the app's interim rule from that
 /// camera's eye; the camera with the most chosen animals hidden is kept and timed under the
 /// run's antialiasing at the run's size: sensor off, on, off, each `--cost-warm` frames then
-/// `--cost-frames` timed. Reports each arm's whole frame (the core's GPU timestamps) and the two
-/// laps the sensor's passes fall in (the arm and snapshot in `plant_cull`, the boxes, distance
-/// and composite in `temporal`), so on less off is the sensor's share; and the on arm's counts.
+/// `--cost-frames` timed. Reports each arm's whole frame and every lap (the core's GPU
+/// timestamps, [`STAMP_LAPS`]; SENSOR-TRIM: the sensor's own passes in `sensor_arm`,
+/// `sensor_field` and `sensor_composite`, its record inside the animal passes' laps, the marks'
+/// reads in `temporal`), and each lap's on less the mean of the two offs (`extra`, ms, the
+/// laps that moved by 0.005 ms or more); and the on arm's counts.
 pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Config) -> Result<()> {
     use cubarium::sink::gpu::voxel::hosted::{free_cam::Wraps, sensor_choice};
     use cubarium_gpu::wgpu_backend::render_core::STAMP_LAPS;
@@ -473,7 +475,6 @@ pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Conf
     }
     aim(live, cam, &format!("cost {id} kept"))?;
     let (warm, frames) = (args.cost_warm, args.cost_frames.max(1));
-    let lap = |name: &str| STAMP_LAPS.iter().position(|l| *l == name);
     let arms = live.host.with_frozen_free_view(cam, size, |gpu, r, core, look| {
         anyhow::ensure!(core.render(gpu, r, &cam.view(size), look, size)?.1.is_some(), "no GPU timestamps on this device");
         let mut arms = Vec::new();
@@ -491,8 +492,8 @@ pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Conf
             for _ in 0..frames {
                 if let Some(t) = core.render(gpu, r, &cam.view(size), look, size)?.1 {
                     pass.entry("frame").or_default().push(t.frame());
-                    for l in ["plant_cull", "temporal"] {
-                        if let Some(k) = lap(l) { pass.entry(l).or_default().push(t.laps[k]); }
+                    for (k, l) in STAMP_LAPS.iter().enumerate() {
+                        pass.entry(l).or_default().push(t.laps[k]);
                     }
                 }
             }
@@ -500,7 +501,15 @@ pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Conf
             let passes: std::collections::BTreeMap<&str, serde_json::Value> = pass.iter_mut().map(|(k, v)| (*k, spread(v))).collect();
             arms.push(json!({"arm": name, "frames": pass.get("frame").map_or(0, Vec::len), "passes": passes, "counts": counts}));
         }
-        Ok(json!({"adapter": gpu.name, "temporal": look.temporal.map(|t| t.render_ratio), "fsr": look.fsr.is_some(), "arms": arms}))
+        // SENSOR-TRIM: each lap's on less the mean of the two offs, the laps that moved.
+        let median = |arm: &serde_json::Value, l: &str| arm["passes"][l]["median"].as_f64();
+        let extra: serde_json::Map<String, serde_json::Value> = std::iter::once("frame").chain(STAMP_LAPS.iter().copied())
+            .filter_map(|l| {
+                let d = median(&arms[1], l)? - 0.5 * (median(&arms[0], l)? + median(&arms[2], l)?);
+                (l == "frame" || d.abs() >= 0.005).then(|| (l.to_owned(), json!((d * 1e4).round() / 1e4)))
+            }).collect();
+        eprintln!("hosted_capture: sensor cost: on less off by lap (ms): {}", serde_json::Value::Object(extra.clone()));
+        Ok(json!({"adapter": gpu.name, "temporal": look.temporal.map(|t| t.render_ratio), "fsr": look.fsr.is_some(), "arms": arms, "extra": extra}))
     })?;
     std::fs::write(dir.join("sensor-cost.json"), serde_json::to_vec_pretty(&json!({
         "size": [size.0, size.1], "tick": world.tick(), "kept": {"animal": id, "camera": {"yaw": cam.yaw_deg, "pitch": cam.pitch_deg,

@@ -460,7 +460,7 @@ impl SensorPass {
         self.targets.as_ref().map(|t| &t.record)
     }
 
-    /// Whether this frame has a rect (else no pass runs: [`Self::begin`] and
+    /// Whether this frame has a rect (else no pass runs: [`Self::begin`], [`Self::field`] and
     /// [`Self::composite`] do nothing).
     pub fn any(&self) -> bool {
         !self.plan.rects.is_empty()
@@ -634,11 +634,12 @@ impl SensorPass {
         pass.dispatch_workgroups_indirect(&self.args, 0);
     }
 
-    /// After the life and water passes: the boxes and eases, then (if drawn) the mask, the
-    /// distance and the composite over the frame's colour (`water`: the colour the water wrote).
-    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
+    /// After the life and water passes: the boxes and eases, then (if drawn) the mask and the
+    /// distance (`water`: the colour the water wrote). [`Self::composite`] follows (the core
+    /// stamps between them).
+    pub fn field(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
         let Some(s) = self.targets.as_ref().filter(|_| self.any()) else { return };
-        let [read, write] = &s.groups[usize::from(water)];
+        let read = &s.groups[usize::from(water)][0];
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor boxes"), timestamp_writes: None });
             pass.set_pipeline(&self.boxes);
@@ -646,13 +647,19 @@ impl SensorPass {
             pass.set_bind_group(1, &self.args_group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor view"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor field"), timestamp_writes: None });
         pass.set_bind_group(0, read, &[]);
         for pipe in [&self.mask, &self.rows, &self.columns] {
             pass.set_pipeline(pipe);
             pass.dispatch_workgroups_indirect(&self.args, 12);
         }
-        pass.set_bind_group(0, write, &[]);
+    }
+
+    /// After [`Self::field`]: (if drawn) the composite over the frame's colour.
+    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
+        let Some(s) = self.targets.as_ref().filter(|_| self.any()) else { return };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor view"), timestamp_writes: None });
+        pass.set_bind_group(0, &s.groups[usize::from(water)][1], &[]);
         pass.set_pipeline(&self.composite);
         pass.dispatch_workgroups_indirect(&self.args, 24);
     }
