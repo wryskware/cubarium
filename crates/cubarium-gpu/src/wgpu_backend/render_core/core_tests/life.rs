@@ -1680,12 +1680,12 @@ fn sensor_for(show: super::super::sensor::SensorShow, chosen: &[u64]) -> CoreLoo
 
 /// **SENSOR: an animal under a plant is recorded; one under a roof is not; off draws today's
 /// picture.** The plant scene of [`an_animal_under_a_plant_is_hidden`]: with the sensor on
-/// (each option) the record holds hidden pixels for one animal and the picture differs from
+/// (each edge) the record holds hidden pixels for one animal and the picture differs from
 /// the sensor off; the frame with it off again equals a core that never had it on, and holds
 /// nothing. Then the animal under a roof of terrain (no plant): no hidden pixel is recorded.
 #[test]
 fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
-    use super::super::sensor::SensorShow;
+    use super::super::sensor::{SensorEdge, SensorShow};
     let Some(mut rig) = life_rig(true) else { return };
     one_cell_model(&mut rig);
     rig.r.set_figures(FigureFrame {
@@ -1708,8 +1708,10 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
     let mut core = rig.core();
     let before = rig.shot(&mut core, &view, life());
     assert!(before.rgba == never.rgba && before.surface == never.surface);
-    for show in [SensorShow::Animal, SensorShow::PatchOutlines, SensorShow::Patch] {
-        let on = rig.shot(&mut core, &view, sensor(show));
+    for show in [SensorEdge::Fade, SensorEdge::Rim, SensorEdge::Scan] {
+        let mut look = sensor(SensorShow::Patch);
+        look.sensor.edge = show;
+        let on = rig.shot(&mut core, &view, look);
         let n = core.sensor_counts(&rig.gpu).expect("counts");
         eprintln!("{show:?}: {n:?}");
         assert!(n.hidden_pixels >= 9, "{show:?}: {} hidden pixels recorded", n.hidden_pixels);
@@ -1718,7 +1720,7 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
         assert_eq!(n.slots[0].animal, 1);
         assert_eq!(n.unchosen_hidden_fragments, 0);
         assert!(n.bytes > 0 && n.dispatches > 0);
-        assert_eq!(n.patch_pixels > 0, show.patch(), "{show:?}: {} patch pixels", n.patch_pixels);
+        assert!(n.patch_pixels > 0, "{show:?}: {} patch pixels", n.patch_pixels);
         assert!(on.rgba != never.rgba, "{show:?} leaves the picture as it was");
         assert!(on.surface == never.surface, "{show:?} changes the surface");
     }
@@ -1734,10 +1736,69 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
     }
     load_plants(&mut rig, &roofed, vec![]);
     let mut core = rig.core();
-    let shot = rig.shot(&mut core, &view, sensor(SensorShow::Animal));
+    let shot = rig.shot(&mut core, &view, sensor(SensorShow::Patch));
     assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the roof hides the animal");
     let n = core.sensor_counts(&rig.gpu).expect("counts");
     assert_eq!((n.hidden_pixels, n.visible_pixels), (0, 0), "an animal under terrain is recorded: {n:?}");
+    rig.no_errors();
+}
+
+/// **SENSOR-PROTO-3: the patch hugs the animal.** One animal wholly under a bed of plants,
+/// seen from above close enough to be about 16 pixels across. Its patch reaches
+/// d = max(a quarter of its box's height, 6 px at 1080 lines) from its pixels: a pixel one
+/// pixel outside its box is drawn in the sensor's look (differs from the sensor off), while a
+/// pixel 0.9 of the box's width from its centre, which stage 2's patch covered fully (its box
+/// grown 30 %, an ellipse through the grown corners, feathered over its outer 15 %), is now
+/// beyond the reach and stays today's picture.
+#[test]
+fn the_tight_patch_covers_beside_the_animal_and_not_far_inside_the_old_box() {
+    use super::super::sensor::SensorShow;
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 10..16 {
+        for x in 16..26 {
+            scene.part(x, 6, z, PART_TRUNK);
+            cells.push(pack_cell([x, 6, z], 0, 0.0, false, SETTLED, 0));
+        }
+    }
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 4.0).view(PIC);
+    load_plants(&mut rig, &scene, cells);
+    let mut fresh = rig.core();
+    let never = rig.shot(&mut fresh, &view, life());
+    let mut core = rig.core();
+    let on = rig.shot(&mut core, &view, sensor(SensorShow::Patch));
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert!(on.surface.iter().all(|s| kind(*s) != 3), "fixture: the plants hide the animal");
+    assert_eq!(n.slots.len(), 1, "{n:?}");
+    let b = n.slots[0];
+    let size = [(b.last[0] - b.first[0] + 1) as f32, (b.last[1] - b.first[1] + 1) as f32];
+    let centre = [(b.first[0] + b.last[0]) as f32 / 2.0, (b.first[1] + b.last[1]) as f32 / 2.0];
+    let reach = (0.25 * size[1]).max(6.0 * PIC.1 as f32 / 1080.0);
+    assert!(size[0] >= 12.0 && size[1] >= 12.0, "fixture: the animal is too small on screen: {b:?}");
+    assert_eq!(on.rgba.len(), 4 * (PIC.0 * PIC.1) as usize);
+    let px = |x: u32, y: u32| {
+        let i = 4 * (y * PIC.0 + x) as usize;
+        (&on.rgba[i..i + 4], &never.rgba[i..i + 4])
+    };
+    let row = centre[1].round() as u32;
+    let near = b.last[0] + 1;
+    let (a, z) = px(near, row);
+    assert!(a != z, "a pixel beside the animal ({near}, {row}) is not in the patch: {a:?} {b:?}");
+    // Stage 2's patch at the far pixel: an ellipse of radii 1.414 x (half the box + 30 % of it),
+    // fully covered inside 85 % of them.
+    let far = (centre[0] + 0.9 * size[0]).round();
+    let old = (far - centre[0]) / (1.41421356 * (0.5 * size[0] + (0.3 * size[0]).max(12.0 * PIC.1 as f32 / 1080.0)));
+    assert!(old < 0.85 && far < PIC.0 as f32, "fixture: the far pixel is not well inside stage 2's patch ({old})");
+    assert!(far - b.last[0] as f32 > reach + 1.0, "fixture: the far pixel is within the reach {reach}");
+    let (a, z) = px(far as u32, row);
+    assert_eq!(a, z, "a pixel {:.1} px beyond the animal's box (reach {reach:.1}) is in the patch", far - b.last[0] as f32);
     rig.no_errors();
 }
 
@@ -1768,7 +1829,7 @@ fn an_unchosen_animal_behind_a_plant_records_no_hidden_pixels() {
     load_plants(&mut rig, &scene, cells);
     let mut core = rig.core();
 
-    let shot = rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[2]));
+    let shot = rig.shot(&mut core, &view, sensor_for(SensorShow::Patch, &[2]));
     assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the plants hide both animals");
     let n = core.sensor_counts(&rig.gpu).expect("counts");
     assert_eq!(n.slots.len(), 1, "{:?}", n.slots);
@@ -1778,7 +1839,7 @@ fn an_unchosen_animal_behind_a_plant_records_no_hidden_pixels() {
     assert!(n.unchosen_hidden_fragments > 0, "fixture: the unchosen animal reached the record: {n:?}");
     // Both chosen: each its own slot and box, in the order given.
     let both = {
-        rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[2, 1]));
+        rig.shot(&mut core, &view, sensor_for(SensorShow::Patch, &[2, 1]));
         core.sensor_counts(&rig.gpu).expect("counts")
     };
     assert_eq!(both.slots.iter().map(|s| s.animal).collect::<Vec<_>>(), vec![2, 1], "{both:?}");
@@ -1787,7 +1848,7 @@ fn an_unchosen_animal_behind_a_plant_records_no_hidden_pixels() {
     assert!(a.last[0] < b.first[0] || b.last[0] < a.first[0], "the two boxes meet: {both:?}");
     assert_eq!(both.hidden_pixels, u64::from(a.hidden_pixels + b.hidden_pixels));
 
-    rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[]));
+    rig.shot(&mut core, &view, sensor_for(SensorShow::Patch, &[]));
     let none = core.sensor_counts(&rig.gpu).expect("counts");
     assert!(none.slots.is_empty() && none.hidden_pixels == 0, "{none:?}");
     rig.no_errors();

@@ -94,6 +94,13 @@ fn planNeighbour(p: vec2<i32>, i: i32, radius: i32, dims: vec2<i32>) -> vec2<i32
 // for a figure (kind 3), its neighbours' `others`. SENSOR: `rcore_sensor.wgsl` draws the
 // drone's sensor view with it.
 fn planInk(p: vec2<i32>, dims: vec2<i32>, h: Hit, n: array<Hit, 4>, own: vec3<f32>, others: array<vec3<f32>, 4>) -> vec3<f32> {
+    return planInkFilled(p, dims, h, n, own, others, 1.0);
+}
+
+// `planInk` with a living thing's (plant or figure, kind 2 or 3) fill times `lifeFill`
+// (SENSOR-PROTO-3: the sensor view fills its animal more, so it reads as a solid body; the
+// plan view passes 1 and is unchanged).
+fn planInkFilled(p: vec2<i32>, dims: vec2<i32>, h: Hit, n: array<Hit, 4>, own: vec3<f32>, others: array<vec3<f32>, 4>, lifeFill: f32) -> vec3<f32> {
     let dark = look.dark.rgb;
     let px = vec2<f32>(p) + 0.5;
     let pos = world(px, h.depth);
@@ -174,6 +181,7 @@ fn planInk(p: vec2<i32>, dims: vec2<i32>, h: Hit, n: array<Hit, 4>, own: vec3<f3
             fill += share * lift;
         }
     }
+    if (isLife && lifeFill != 1.0) { fill *= lifeFill; }
     let ink = hue * (fill + edge * look.style.y);
     return dark + ink;
 }

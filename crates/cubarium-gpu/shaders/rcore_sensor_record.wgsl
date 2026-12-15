@@ -17,6 +17,7 @@
 //   animals not chosen (dropped);
 // - 464: how many pairs follow, then (figure number, slot) pairs: the chosen animals' figures
 //   this frame (`render_core/sensor.rs`'s `write_map`, from the CPU; not cleared);
+// - 720: the patches this frame (the composite's own, `rcore_sensor.wgsl`'s `SENSOR_PATCHES`);
 // - from `SENSOR_HEAD`, a word a pixel: the nearest kept fragment's view depth (its bits
 //   inverted, atomic max: 0 is none); then a word a pixel: that fragment's unlit colour (7 bits
 //   a channel, square root, bits 0-20), its face's axis (bits 21-22: 0 a top or bottom, 1 an x
@@ -31,7 +32,7 @@ const SENSOR_BOXES = 64u;
 const SENSOR_HIDDEN_FRAGMENTS = 320u;
 const SENSOR_MAP = 464u;
 const SENSOR_MAP_PAIRS = 126u;
-const SENSOR_HEAD = 720u;
+const SENSOR_HEAD = 1232u;
 const SENSOR_COUNT_UNCHOSEN = 451u;
 
 // Whether the sensor's record is bound (else the 16-byte placeholder: the sensor is off).
