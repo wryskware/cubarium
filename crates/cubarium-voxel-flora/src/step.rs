@@ -378,6 +378,10 @@ pub struct PlantStep {
     pre: Vec<Pre>,
     film_steps: u64,
     film_sites: Vec<Site>,
+    /// MYC-FIELD: the step's mycelium faces and troop sites ([`crate::mycelium::receivers`]),
+    /// whose light the light phase reads beside the film's.
+    myc_sites: Vec<Site>,
+    myc_open: Vec<f64>,
     /// The layer's sky cache, out of it from [`prep`] to [`drink_close`].
     sky: Vec<(Site, f64)>,
     /// The layer's drink scratch, likewise.
@@ -464,6 +468,12 @@ fn prep_with_areas(
         Vec::new()
     } else {
         mine_ground.iter().map(|&gi| &flora.ground[gi as usize]).filter(|g| g.film > 0.0).map(|g| g.site).collect()
+    };
+    // MYC-FIELD: the slice's faces holding mycelium now; none while no network lives.
+    let myc_maybe: Vec<Site> = if flora.mycelium.is_empty() {
+        Vec::new()
+    } else {
+        mine_ground.iter().map(|&gi| &flora.ground[gi as usize]).filter(|g| g.myc > 0.0).map(|g| g.site).collect()
     };
     let pre: Vec<Pre> = mine_ground
         .iter()
@@ -559,6 +569,7 @@ fn prep_with_areas(
         (reads, crate::groundcover::receivers(config, field, &field_mine))
     });
     cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
+    let myc_sites = if flora.mycelium.is_empty() { Vec::new() } else { crate::mycelium::receivers(&flora.mycelium, myc_maybe, &act) };
     let field_covers = crate::groundcover_spread::receiver_covers(&flora.field, &field_mine);
     PlantStep {
         span,
@@ -567,6 +578,8 @@ fn prep_with_areas(
         pre,
         film_steps,
         film_sites,
+        myc_sites,
+        myc_open: Vec::new(),
         sky: std::mem::take(&mut flora.sky),
         scratch,
         light: Vec::new(),
@@ -589,13 +602,15 @@ impl PlantStep {
     /// totals and per-voxel bounds (the plan). Reads the layer through `&Flora` and writes
     /// only this step: the sky cache it carries and the drink scratch.
     pub(crate) fn read(&mut self, flora: &Flora, world: &World, threads: usize) {
+        // MYC-FIELD: the mycelium's faces read the film's light, in one list with the film's.
+        let merged = (!self.myc_sites.is_empty()).then(|| merge_sites(&self.film_sites, &self.myc_sites));
         let (light, film_open, field_light) = cubarium_voxel::voxel_phase!(Light, {
             light_per_stand(
                 &flora.config,
                 &flora.stands,
                 &mut self.sky,
                 world,
-                &self.film_sites,
+                merged.as_deref().unwrap_or(&self.film_sites),
                 &self.field_receivers,
                 &self.field_covers,
                 threads,
@@ -605,7 +620,13 @@ impl PlantStep {
             )
         });
         self.light = light;
-        self.film_open = film_open;
+        match &merged {
+            None => self.film_open = film_open,
+            Some(all) => {
+                self.film_open = pick_sites(all, &film_open, &self.film_sites);
+                self.myc_open = pick_sites(all, &film_open, &self.myc_sites);
+            }
+        }
         self.field_light = field_light;
         // The light rule's crown room (Wrysk 2026-12-14), for the same stands in the same
         // order, read beside the light off the same frozen crowns.
@@ -688,6 +709,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         pre,
         film_steps,
         film_sites,
+        myc_sites,
+        myc_open,
         light,
         room,
         film_open,
@@ -744,6 +767,13 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         // Timed with decomposition: the profile has no phase of its own for it.
         cubarium_voxel::voxel_phase!(Decompose, {
             cubarium_voxel::voxel_spot!("film.step", { crate::film::step(flora, world, &open, film_reads.as_ref(), climate.daylight, film_steps, &act, threads) })
+        });
+    }
+    // MYC-FIELD: the mycelium after the film, on the slice's faces with the slice's `dt`.
+    if !flora.mycelium.networks.is_empty() {
+        let open: Vec<(Site, f64)> = myc_sites.into_iter().zip(myc_open).collect();
+        cubarium_voxel::voxel_phase!(Decompose, {
+            cubarium_voxel::voxel_spot!("myc.step", { crate::mycelium::step(flora, world, &open, climate.daylight, dt, &act, threads) })
         });
     }
     // Build the configured column index inside the seed bank's time and keep it
@@ -1252,6 +1282,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
         ledger,
         field,
         spread_edits,
+        mycelium,
         ..
     } = flora;
     let view = world.view();
@@ -1289,6 +1320,8 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
             + g.film_mineral;
         ledger.removed_energy_out +=
             g.litter_energy + g.dead_wood_energy + g.carrion_energy + g.film_energy;
+        // MYC-FIELD: its mycelium, and a troop standing on it, go out with it.
+        crate::mycelium::removed_face(mycelium, ledger, g);
         // The seed bank goes out with the ground it sat on: a cohort whose support
         // face is gone has nowhere to germinate, and it is booked as removed rather
         // than dropped.
@@ -1686,6 +1719,49 @@ pub(crate) fn founder_light(config: &FloraConfig, stands: &StandStore, world: &W
 /// A spread step's light (PLANT-SPREAD) is read for its slice's stands only, shaded by the
 /// stands within [`shade_reach`] of the slice. Results follow the receivers in stand order.
 #[allow(clippy::too_many_arguments)]
+/// Two ascending site lists merged, each site once.
+fn merge_sites(a: &[Site], b: &[Site]) -> Vec<Site> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let next = match (a.get(i), b.get(j)) {
+            (Some(&x), Some(&y)) if x == y => {
+                i += 1;
+                j += 1;
+                x
+            }
+            (Some(&x), Some(&y)) if x < y => {
+                i += 1;
+                x
+            }
+            (Some(_), Some(&y)) | (None, Some(&y)) => {
+                j += 1;
+                y
+            }
+            (Some(&x), None) => {
+                i += 1;
+                x
+            }
+            (None, None) => unreachable!(),
+        };
+        out.push(next);
+    }
+    out
+}
+
+/// The values of `all` (ascending, `values` in its order) at `want` (ascending, a subset).
+fn pick_sites(all: &[Site], values: &[f64], want: &[Site]) -> Vec<f64> {
+    let mut k = 0;
+    want.iter()
+        .map(|s| {
+            while k < all.len() && all[k] < *s {
+                k += 1;
+            }
+            if k < all.len() && all[k] == *s { values[k] } else { 0.0 }
+        })
+        .collect()
+}
+
 fn light_per_stand(
     config: &FloraConfig,
     stands: &StandStore,

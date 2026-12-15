@@ -24,7 +24,7 @@ const SURFACE: f64 = 0.75;
 const HUNGRY: StartingStores = StartingStores { body: 1.0, reserve: 0.3 };
 
 fn plain(day: DayClock) -> World {
-    let mut world = World::empty(VoxelConfig { width: 16, height: 20, depth: 5, voxel_m: V, seed: 3, day, ..VoxelConfig::default() });
+    let mut world = World::empty(VoxelConfig { width: 16, height: 20, depth: 5, voxel_m: V, seed: 3, day, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * world.config().voxel_volume();
     let fc = m.field_capacity(Material::Soil);

@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (840 rows)
+**`world.*`** (841 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -65,6 +65,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.spring_offset_fraction` | 0.125 | fraction of the ring | [0, 1] | 0.05–0.5 | - | design | where the spring stands, along the ring from the lowest ground |
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
+| `world.soil_hold_deg` | 45.0 | degrees from level | [0, 90] | 30–60 | C | decision (Wrysk 2026-12-14: the ground knows its real slope; 45 to start) | soil holds on ground whose real slope (the voxel ground blurred over a ball of 3 voxels) is gentler than this and slides off steeper ground; the latticevine takes only faces where soil cannot hold (0: soil holds nowhere) |
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
 | `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage, the water table and lake floor seepage each cover this many water steps per run (1: every step) |
 | `world.water_backend` | "gpu" | mode (cpu, gpu) | (-inf, inf) |  | N | numerics | what steps the free water: gpu (the default: the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no Vulkan adapter has the 12 storage buffers a stage it binds and where the device is refused: CUBARIUM_WATER_GPU=off, as labd sets off its GPU lanes; an agent's run that names no card in CUBARIUM_GPU; a test without CUBARIUM_WATER_GPU_TESTS=1) or cpu |
@@ -849,7 +850,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1343 rows)
+**`flora.*`** (1377 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2128,6 +2129,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
 | `flora.latticevine.seep_drinker` | true | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
+| `flora.mycelium.k_litter` | 0.1 | kg mycelium per kg litter | [0, inf) | 0.01–0.2 log | - | proposed | mycelium: a face's capacity per unit of its litter |
+| `flora.mycelium.k_wood` | 0.03 | kg mycelium per kg dead wood | [0, inf) | 0.005–0.1 log | - | proposed | mycelium: a face's capacity per unit of its dead wood |
+| `flora.mycelium.dark_capacity_per_m2` | 0.02 | kg/m2 at darkness 1 | [0, inf) | 0.002–0.05 log | - | proposed | mycelium: a dark face's capacity with no food on it |
+| `flora.mycelium.growth_per_s` | 0.004 | /s at full wetness | [0, inf) |  | - | derived: doubles in a quarter day | mycelium: logistic growth toward the face's capacity |
+| `flora.mycelium.upkeep_per_s` | 0.00019999999999999998 | /s | [0, inf) |  | - | derived: 14 % a day | mycelium: upkeep, respired (paid from food first) |
+| `flora.mycelium.fruit_per_s` | 0.00035 | /s at full wetness | [0, inf) |  | - | derived: a quarter of the mass a wet day | mycelium: tissue paid into the network's fruiting store |
+| `flora.mycelium.uptake_per_s` | 0.012 | kg food per kg mycelium per s at full wetness | [0, inf) |  | - | derived | mycelium: most litter and dead wood taken |
+| `flora.mycelium.food_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | mycelium: share of the food taken that becomes tissue (the rest respired) |
+| `flora.mycelium.seep_per_s` | 0.002 | /s at darkness 1 and full wetness | [0, inf) |  | - | derived | mycelium: drip water's food in the dark, booked seep |
+| `flora.mycelium.spread_per_s` | 0.0007999999999999999 | /s at full wetness | [0, inf) |  | - | derived: a 0.37 m a day front | mycelium: sent to each poorer neighbour |
+| `flora.mycelium.dry_below` | 0.3 | wetness (0..1) | [0, 1] | 0.1–0.5 | - | placeholder | mycelium: a face drier than this loses mycelium; a network's wet spell breaks under it |
+| `flora.mycelium.dry_death_per_s` | 0.00032090147248145615 | /s on bone-dry ground | [0, inf) |  | - | derived: half in 3 days | mycelium: drying loss in shade, to litter |
+| `flora.mycelium.sun_death_per_s` | 0.003 | /s per unit sun on bone-dry ground | [0, inf) |  | - | derived: a dry meadow halves in half a day | mycelium: extra drying loss in sun, to litter |
+| `flora.mycelium.over_death_per_s` | 0.002 | /s of the excess | [0, inf) |  | - | placeholder | mycelium: loss of mycelium over its face's capacity, to litter |
+| `flora.mycelium.gone_per_m2` | 0.0005 | kg/m2 | [0, inf) | 0.0001–0.002 log | - | placeholder | mycelium: a losing face under this dies whole and its network clears |
+| `flora.mycelium.graze_fraction` | 0.5 | fraction of a face's mycelium | [0, 1] |  | - | placeholder | mycelium: what a grazer can reach |
+| `flora.mycelium.store_cap_share` | 0.75 | fraction of the network's mass | [0, inf) | 0.25–1.5 | - | placeholder | mycelium: a network's store cap and flush size (between troop_min_kg and troop_max_kg) |
+| `flora.mycelium.flush_wet` | 0.6 | wetness (0..1) | [0, 1] | 0.3–0.9 | - | placeholder | mycelium: mean wetness at which a network's wet spell grows |
+| `flora.mycelium.flush_wet_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: wet spell before a network may flush |
+| `flora.mycelium.troop_min_kg` | 0.012 | kg | [0, inf) | 0.003–0.03 log | - | placeholder | mycelium: the smallest troop (and least store cap) |
+| `flora.mycelium.troop_max_kg` | 0.1 | kg | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: the biggest troop (and most store cap) |
+| `flora.mycelium.troop_rise_s` | 120.0 | s | [0, inf) |  | - | derived: a sixth of a day | mycelium: a troop comes up from its store over this |
+| `flora.mycelium.troop_life_s` | 720.0 | s | [0, inf) |  | - | derived: a day | mycelium: a troop's life from its flush to its fade |
+| `flora.mycelium.troop_fade_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: a faded troop's caps die to the litter over this |
+| `flora.mycelium.cap_dry_factor` | 6.0 | x the mycelium's drying | [0, inf) | 1–20 log | - | placeholder | mycelium: caps on drying ground wither this much faster |
+| `flora.mycelium.spore_tries` | 4 | spores | [0, inf) | 0–16 | - | placeholder | mycelium: spores a troop casts at its peak |
+| `flora.mycelium.spore_reach_m` | 8.0 | m | [0, inf) | 2–30 | - | placeholder | mycelium: farthest a spore lands from its troop |
+| `flora.mycelium.inoculum_kg` | 0.000015 | kg | [0, inf) | 0.000005–0.0001 log | - | placeholder | mycelium: what a spore founds a network with, out of the caps |
+| `flora.mycelium.found_wet_min` | 0.3 | wetness (0..1) | [0, 1] |  | - | placeholder | mycelium: least wetness a spore founds on |
+| `flora.mycelium.found_spacing_m` | 2.0 | m | [0, inf) | 0.5–8 | - | placeholder | mycelium: least distance between a new world's networks |
+| `flora.mycelium.found_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | mycelium: radius of a new world's network at capacity |
+| `flora.mycelium.troop_radius_m.*` | 0.125, 0.6 | m | [0, inf) |  | - | decision: Wrysk 2026-12-14 | mycelium: a troop's spread [smallest, healthiest], linear in its peak |
+| `flora.mycelium.cap_mass_kg.*` | 0.0004, 0.003, 0.009, 0.067 | kg dry | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: a full cap's mass per model size, smallest first |
+| `flora.mycelium.size_counts.*` | 1, 2, 4, 4 | caps | [0, inf) |  | N | numerics | mycelium: most caps of each size from the biggest that fits down |
 | `flora.column_index` | "settle" | off / index / settle | (-inf, inf) |  | N | numerics | equivalent plant-step strategies: searches and full settling, indexed lookups, or indexed lookups and touched-face settling |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |

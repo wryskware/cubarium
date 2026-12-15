@@ -32,7 +32,7 @@ fn plain(w: u32, d: u32, cells: &[(i64, u32, u32)]) -> World {
         voxel_m: 0.25,
         seed: 5,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * world.config().voxel_volume();
@@ -357,7 +357,7 @@ fn a_bloomcrown_fills_to_its_cap_and_holds_no_more() {
 /// pattern `covered(y, z)` (rows `y` 3..=34, columns `z` 0..32; the column `z = 0` always, so
 /// the cover is one piece). No stepping: only the grouping is read.
 fn patterned_wall(target: f64, covered: impl Fn(u32, u32) -> bool) -> (Flora, Vec<Face>) {
-    let mut world = World::empty(VoxelConfig { width: 12, height: 40, depth: 34, voxel_m: 0.25, seed: 5, ..VoxelConfig::default() });
+    let mut world = World::empty(VoxelConfig { width: 12, height: 40, depth: 34, voxel_m: 0.25, seed: 5, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..34 {
         for x in 0..12 {
             for y in 1..=2 {
@@ -452,7 +452,7 @@ fn blooms_hold_about_the_target_on_a_thin_wall_and_a_full_one() {
 #[test]
 fn a_small_patch_alone_is_one_smaller_bloom() {
     let patch: Vec<Face> = (0..2).flat_map(|z| (3..=7).map(move |y| Face::new(6, y, z, FaceDir::NegX))).collect();
-    let mut world = World::empty(VoxelConfig { width: 12, height: 20, depth: 12, voxel_m: 0.25, seed: 5, ..VoxelConfig::default() });
+    let mut world = World::empty(VoxelConfig { width: 12, height: 20, depth: 12, voxel_m: 0.25, seed: 5, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..12 {
         for x in 0..12 {
             for y in 1..=2 {

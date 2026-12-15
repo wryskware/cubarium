@@ -25,6 +25,7 @@ fn world() -> World {
         voxel_m: V,
         seed: 3,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..5 {

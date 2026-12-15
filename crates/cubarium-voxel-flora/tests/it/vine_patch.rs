@@ -24,7 +24,7 @@ fn wall() -> World {
         voxel_m: 0.25,
         seed: 3,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     for z in 0..8 {
         for x in 0..16 {

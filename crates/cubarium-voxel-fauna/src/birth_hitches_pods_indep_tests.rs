@@ -214,7 +214,7 @@ fn rows(c: &[Cand]) -> Vec<Row> {
 /// day off. Rock: wall W1 at (6, 2) rows 1–12 with an overhang at (5, 12, 2); wall W2 at
 /// (26, 20) rows 1–8; wall W3 at (16, 28) rows 1–8.
 fn world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 32, height: 16, depth: 32, voxel_m: V, seed: 11, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 32, height: 16, depth: 32, voxel_m: V, seed: 11, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     let c = w.config().clone();
     let m = cubarium_voxel::Materials::DEFAULT;
     let water = m.field_capacity(Material::Soil) * m.pore_capacity(Material::Soil) * c.voxel_volume();

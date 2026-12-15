@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{
     Command, CoveredFace, DT, Face, FaceDir, Flora, FloraConfig, Site, Species, SpurPhase, Vine,
-    VineConfig, VineId, VineSeed, face_eligible, face_light, snapshot,
+    VineConfig, VineId, VineSeed, face_eligible, face_exposed, face_light, snapshot,
 };
 
 // ------------------------------------------------------------------ fixtures
@@ -37,6 +37,12 @@ struct Plan {
     height: u32,
     depth: u32,
     cells: BTreeMap<(i64, u32, u32), Material>,
+    /// The world's `soil_hold_deg`. 0 (soil holds nowhere, every open face the vine's) unless
+    /// a test sets it: these fixtures' walls are fins one voxel thick, whose foot and top
+    /// read as gentle ground at the slope's radius of 3 (VINE-SLOPE), and the rules tested
+    /// here other than the slope's are the vine's own. The slope's tests ([`Plan::held`])
+    /// build walls of the ground.
+    soil_hold_deg: f64,
 }
 
 impl Plan {
@@ -47,6 +53,7 @@ impl Plan {
             height,
             depth,
             cells: BTreeMap::new(),
+            soil_hold_deg: 0.0,
         };
         for x in 0..width as i64 {
             for z in 0..depth {
@@ -60,6 +67,26 @@ impl Plan {
 
     fn set(&mut self, x: i64, y: u32, z: u32, m: Material) {
         self.cells.insert((x, y, z), m);
+    }
+
+    /// The same plan with the soil's holding angle `deg`.
+    fn held(mut self, deg: f64) -> Plan {
+        self.soil_hold_deg = deg;
+        self
+    }
+
+    /// A cliff of rock: `x` in `at..at + thick`, `y = 1..=top`, across every `z`; ground,
+    /// not a fin.
+    fn cliff(width: u32, height: u32, depth: u32, at: i64, thick: i64, top: u32) -> Plan {
+        let mut p = Plan::new(width, height, depth);
+        for x in at..at + thick {
+            for z in 0..depth {
+                for y in 1..=top {
+                    p.set(x, y, z, Material::Rock);
+                }
+            }
+        }
+        p
     }
 
     /// A rock wall at `x = 6`, `y = 1..=top`, across every `z`.
@@ -83,6 +110,7 @@ impl Plan {
             voxel_m: 0.25,
             seed: 11,
             rain_m_per_s: if raining { 1e-6 } else { 0.0 },
+            soil_hold_deg: self.soil_hold_deg,
             ..VoxelConfig::default()
         });
         let (wp, fc) = (
@@ -1903,4 +1931,159 @@ fn t23_a_vine_with_faces_still_to_take_roots_a_sister_first() {
     assert!(sister.root.z >= 4, "at least four faces along the cover from the root: {sister:?}");
     assert_eq!(flora.view().cover.faces().len(), 6, "and no face was bought this check");
     assert_residuals(&flora, "after the sister");
+}
+
+// ------------------------------------------------------------ 24. the ground's real slope
+
+/// The soil's holding angle as the world's config ships it.
+fn default_hold() -> f64 {
+    VoxelConfig::default().soil_hold_deg
+}
+
+/// VINE-SLOPE (Wrysk 2026-12-14): a gentle slope drawn as one-voxel risers over treads two,
+/// three and four voxels deep is ground soil holds on, so no riser is the vine's: none is
+/// eligible at the shipped holding angle, a founder seeded on the bottom one is refused, and
+/// the founders and every vine they start never take one. Each riser is still an open face
+/// (solid, air in front): only the slope keeps the vine off.
+#[test]
+fn t24_a_staircase_of_one_voxel_risers_on_treads_of_two_to_four_carries_no_vine() {
+    let (dir, at, steps) = (FaceDir::NegX, 6, 5u32);
+    for tread in 2..=4 {
+        let mut plan = Plan::new(40, 16, 1).held(default_hold());
+        stair_into(&mut plan, dir, at, steps, tread);
+        let risers: Vec<Face> = (0..steps).map(|k| riser(&plan, dir, at, tread, k, 0)).collect();
+        let mut world = plan.world(1.0, false);
+        let view = world.view();
+        let hold = view.config.soil_hold_deg;
+        for &r in &risers {
+            let a = view.ground_slope_deg(r.x, r.y, r.z, r.dir.offset());
+            assert!(face_exposed(&view, r), "fixture: tread {tread}: {r:?} is an open riser");
+            assert!(
+                !face_eligible(&view, r),
+                "tread {tread}: {r:?} reads {a:?} degrees, under the holding angle {hold}: no vine"
+            );
+        }
+        let mut config = fast();
+        config.latticevine.founders = 4;
+        config.latticevine.founder_reserve = 1.0;
+        let mut flora = Flora::new(config);
+        let first = VineSeed { root: stair_foot(risers[0], &plan), first: risers[0], reserve: 1.0, lineage: None };
+        assert!(flora.seed_vine(&world, first).is_none(), "tread {tread}: a founder on the bottom riser is refused");
+        flora.seed_vine_founders(&world);
+        for _ in 0..200 {
+            flora.step(&mut world);
+        }
+        let covered: Vec<Face> = flora.view().cover.faces().iter().map(|c| c.face).filter(|f| risers.contains(f)).collect();
+        assert!(covered.is_empty(), "tread {tread}: risers covered {covered:?}");
+        assert_residuals(&flora, "a gentle staircase");
+    }
+}
+
+/// VINE-SLOPE: a wall of the ground eight voxels tall is too steep for soil from its foot to
+/// its top: every face of it is eligible at the shipped holding angle, and a founder at its
+/// foot climbs it to the top.
+#[test]
+fn t25_a_vertical_wall_eight_voxels_tall_carries_vine() {
+    let plan = Plan::cliff(24, 16, 1, 6, 10, 10).held(default_hold());
+    let mut world = plan.world(1.0, false);
+    let view = world.view();
+    let hold = view.config.soil_hold_deg;
+    let wall: Vec<Face> = (3..=10).map(|y| wf(y, 0)).collect();
+    for &f in &wall {
+        let a = view.ground_slope_deg(f.x, f.y, f.z, f.dir.offset());
+        assert!(face_eligible(&view, f), "{f:?} reads {a:?} degrees, at or above {hold}: the vine's");
+    }
+    let mut flora = Flora::new(fast());
+    let id = seed(&mut flora, &world, foot(0), wf(3, 0), 1.0);
+    let top = wf(10, 0);
+    step_until(&mut flora, &mut world, 600, |f| owner(f, top).is_some());
+    for &f in &wall {
+        assert_eq!(owner(&flora, f), Some(id), "{f:?} climbed");
+    }
+    assert_residuals(&flora, "a tall wall climbed");
+}
+
+/// VINE-SLOPE: a dig that turns a wall into a gentle step drops the vine on the face left
+/// standing, at the next step, as a face lost to a terrain edit is: its matter falls as
+/// litter on the ground (VINE-LITTER), nothing booked out of the world, the books closed. The face is still open (solid,
+/// air in front): only its slope changed. The vine's slope verdict was read before the
+/// dig, so this is also the kept verdict cleared by the edit.
+#[test]
+fn t26_digging_a_wall_into_a_gentle_slope_drops_its_vine_with_the_books_closed() {
+    let plan = Plan::cliff(24, 16, 1, 6, 10, 5).held(default_hold());
+    let mut world = plan.world(1.0, false);
+    let mut flora = Flora::new(fixed_cover());
+    let id = seed(&mut flora, &world, foot(0), wf(3, 0), 1.0);
+    cover_column(&mut flora, &world, id, 0, 4..=5);
+    flora.step(&mut world);
+    for y in 3..=5 {
+        assert_eq!(owner(&flora, wf(y, 0)), Some(id), "fixture: {:?} covered on a wall three tall", wf(y, 0));
+    }
+    assert_residuals(&flora, "before the dig");
+    let (lost0, removed0, litter0) = {
+        let l = &flora.view().ledger;
+        (l.vine_faces_lost, l.removed_organic_out, l.vine_litter)
+    };
+    let organic: f64 = {
+        let vc = &flora.config().latticevine;
+        (3..=5)
+            .map(|y| face(&flora, wf(y, 0)).expect("covered"))
+            .map(|c| c.leafiness * vc.leaf_mass + vc.runner_mass + c.nectar + c.fruit)
+            .sum()
+    };
+
+    // Dig the wall down to one voxel: a lone step on level ground.
+    for x in 6..16 {
+        for y in 4..=5 {
+            world.apply(WorldCommand::SetMaterial { x, y, z: 0, material: Material::Air });
+        }
+    }
+    let view = world.view();
+    let low = wf(3, 0);
+    assert!(face_exposed(&view, low), "the face left standing is still open");
+    assert!(
+        !face_eligible(&view, low),
+        "and gentle: {:?} degrees",
+        view.ground_slope_deg(low.x, low.y, low.z, low.dir.offset())
+    );
+    flora.step(&mut world);
+    assert_eq!(face(&flora, low), None, "the vine leaves the gentle step");
+    let l = &flora.view().ledger;
+    assert_eq!(l.vine_faces_lost - lost0, 3, "three faces lost: two with their voxels, one to the slope");
+    assert_eq!(l.removed_organic_out, removed0, "nothing booked out of the world");
+    let fell = l.vine_litter - litter0;
+    assert!(fell >= organic - 1e-12, "the three faces' matter fell as litter: {fell} of at least {organic}");
+    assert_residuals(&flora, "after the dig");
+}
+
+/// VINE-SLOPE: the holding angle is the boundary. A riser of a gentle staircase is the
+/// vine's at a holding angle equal to its slope (at or above it) and not just above it; and
+/// raising the angle on a loaded world drops a face covered under the lower one at the next
+/// step, the books closed.
+#[test]
+fn t27_the_holding_angle_moves_the_boundary() {
+    let (dir, at, steps, tread) = (FaceDir::NegX, 6, 5u32, 2u32);
+    let mut plan = Plan::new(40, 16, 1);
+    stair_into(&mut plan, dir, at, steps, tread);
+    let r = riser(&plan, dir, at, tread, 2, 0);
+    let a = plan.clone().held(default_hold()).world(1.0, false).view().ground_slope_deg(r.x, r.y, r.z, r.dir.offset()).expect("a slope");
+    assert!(a > 0.0 && a < default_hold(), "fixture: a riser gentler than the shipped angle, {a}");
+    let at_world = plan.clone().held(a).world(1.0, false);
+    assert!(face_eligible(&at_world.view(), r), "at its own slope the riser is the vine's");
+    let above = plan.clone().held(a + 0.5).world(1.0, false);
+    assert!(!face_eligible(&above.view(), r), "half a degree above it, soil holds");
+
+    let mut world = at_world;
+    let mut flora = Flora::new(fixed_cover());
+    let id = seed(&mut flora, &world, Site { x: r.x - 1, y: r.y - 1, z: 0 }, r, 1.0);
+    flora.step(&mut world);
+    assert_eq!(owner(&flora, r), Some(id), "fixture: covered at the lower angle");
+    let lost0 = flora.view().ledger.vine_faces_lost;
+    world
+        .set_loaded_knob("world.soil_hold_deg", cubarium_voxel::registry::toml::Value::Float(a + 0.5))
+        .expect("the holding angle changes on a loaded world");
+    flora.step(&mut world);
+    assert_eq!(face(&flora, r), None, "raised past its slope, the riser is soil's again");
+    assert_eq!(flora.view().ledger.vine_faces_lost - lost0, 1);
+    assert_residuals(&flora, "after the angle moved");
 }

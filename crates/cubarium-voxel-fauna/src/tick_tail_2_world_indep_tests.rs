@@ -53,7 +53,7 @@ fn tick(world: &mut World, flora: &mut Flora, fauna: &mut Fauna, threads: usize)
 
 /// fixture: soil rows 1–2 at field capacity, a rock wall at x 24 (rows 1–13), by day.
 fn world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 48, height: 16, depth: DEPTH, voxel_m: 0.25, seed: 17, day: DayClock { start_hour: 10.0, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 48, height: 16, depth: DEPTH, voxel_m: 0.25, seed: 17, day: DayClock { start_hour: 10.0, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     let c = w.config().clone();
     let m = cubarium_voxel::Materials::DEFAULT;
     let water = m.field_capacity(Material::Soil) * m.pore_capacity(Material::Soil) * c.voxel_volume();

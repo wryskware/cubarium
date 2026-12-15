@@ -25,7 +25,7 @@ fn world(width: u32, depth: u32, south_wall: bool) -> World {
             start_hour: 12.0,
             ..DayClock::default()
         },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let water = m.pore_capacity(Material::Soil)

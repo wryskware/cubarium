@@ -52,7 +52,7 @@ fn world() -> World {
         depth: D,
         voxel_m: 0.25,
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let mut set = |x: u32, y: u32, z: u32, material| w.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material });
     for z in 0..D {

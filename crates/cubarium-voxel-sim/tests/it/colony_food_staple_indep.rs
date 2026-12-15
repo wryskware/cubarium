@@ -35,6 +35,7 @@ fn world(walls: &[u32]) -> World {
         depth: D,
         voxel_m: V,
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {

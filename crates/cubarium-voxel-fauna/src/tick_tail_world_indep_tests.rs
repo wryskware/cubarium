@@ -59,6 +59,7 @@ fn world() -> World {
         voxel_m: 0.25,
         seed: 11,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let c = w.config().clone();

@@ -31,7 +31,7 @@ const TOP: u32 = 14;
 /// fixture: soil rows 1–2, a rock wall at x 30 (rows 3–14) over every row of z, and a rock
 /// pillar at x 24–25, z 60–67 (rows 3–15) in front of it.
 fn world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 48, height: 16, depth: DEPTH, voxel_m: V, seed: 5, day: DayClock { start_hour: 10.0, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 48, height: 16, depth: DEPTH, voxel_m: V, seed: 5, day: DayClock { start_hour: 10.0, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..DEPTH {
         for x in 0..48_i64 {
             for y in 1..=2 {

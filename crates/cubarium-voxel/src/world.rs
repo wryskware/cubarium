@@ -2508,6 +2508,9 @@ impl World {
             // WEATHER-TIMING: the dry season's rain multiplier, read afresh at every rain
             // draw (no state built from it), so a save holding the old default 1 follows 0.3.
             "world.climate.dry_season_rain"
+                // VINE-SLOPE: the soil's holding angle, read afresh at every eligibility
+                // check; the plants' kept slope verdicts carry the angle they were read at.
+                | "world.soil_hold_deg"
                 | "world.materials.timber_wall.pore_capacity"
                 | "world.materials.timber_wall.permeability_per_s"
                 | "world.materials.timber_wall.field_capacity"

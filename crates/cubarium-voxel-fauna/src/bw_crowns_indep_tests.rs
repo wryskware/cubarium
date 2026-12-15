@@ -22,6 +22,7 @@ fn world() -> World {
             mode: DayMode::Off,
             ..DayClock::default()
         },
+        soil_hold_deg: 0.0,
         ..Config::default()
     });
     for z in 0..8 {

@@ -33,7 +33,7 @@ fn plot(width: u32, depth: u32, pore: f64) -> World {
 
 /// [`plot`] with row `z` wetted to `pore(z)`.
 fn plot_with(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
-    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, ..VoxelConfig::default() };
+    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let mut world = World::empty(config.clone());
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..depth {

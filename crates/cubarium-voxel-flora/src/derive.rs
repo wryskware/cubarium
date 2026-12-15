@@ -209,6 +209,38 @@ pub fn apply_glowcap_rates(sc: &mut SpeciesConfig, clocks: EcologyClocks) {
     }
 }
 
+/// **The mycelium's rates and times from the world day** (MYC-FIELD,
+/// `design/glowcap-troops-plan-2026-12-14.md`, the knob table): each a share per world day
+/// over `day_s`, so a day is the same story at any day length. At the 720 s day these are
+/// the plan's per-second values.
+pub fn apply_mycelium_rates(mc: &mut crate::MyceliumConfig, clocks: EcologyClocks) {
+    let day = if clocks.day_s > 0.0 { clocks.day_s } else { EcologyClocks::DEFAULT.day_s };
+    // Doubles in 173 s (a quarter day) on wet ground: an inoculated face fills in about a day.
+    mc.growth_per_s = 2.88 / day;
+    // 14 % of the mycelium a day.
+    mc.upkeep_per_s = 0.144 / day;
+    // A wet network sends a quarter of its mass a day to its store.
+    mc.fruit_per_s = 0.252 / day;
+    // Pays upkeep, fruiting and full growth at the yield: (0.144 + 0.252 + 2.88) / 0.4, a day.
+    mc.uptake_per_s = 8.64 / day;
+    // Pays upkeep and fruiting at darkness 0.5 and wetness 0.6, with a little to spread.
+    mc.seep_per_s = 1.44 / day;
+    // A front of about 0.37 m a day on wet ground.
+    mc.spread_per_s = 0.576 / day;
+    // Bone dry in shade: half gone in 3 days (ln 2 / 3 a day).
+    mc.dry_death_per_s = std::f64::consts::LN_2 / 3.0 / day;
+    // Dry open meadow (sun 0.52): half gone in half a day with the shade rate.
+    mc.sun_death_per_s = 2.16 / day;
+    // Mycelium over its capacity follows its food down in minutes.
+    mc.over_death_per_s = 1.44 / day;
+    // Three game hours of wet ground before a flush; up within a night; one day; gone in
+    // minutes.
+    mc.flush_wet_s = day / 8.0;
+    mc.troop_rise_s = day / 6.0;
+    mc.troop_life_s = day;
+    mc.troop_fade_s = day / 8.0;
+}
+
 /// Derive latticevine face assimilation, leaf upkeep, regrowth, nectar, and fruit rates from `clocks`.
 pub fn apply_vine_rates(vc: &mut VineConfig, clocks: EcologyClocks) {
     let photo_yr_s = clocks.photo_year_s();

@@ -33,7 +33,7 @@ fn vine() -> Face {
 
 fn world() -> World {
     let day = DayClock { mode: DayMode::Off, length_min: 10.0, ..Default::default() };
-    let mut world = World::empty(VoxelConfig { width: W, height: 8, depth: D, voxel_m: V, day, ..VoxelConfig::default() });
+    let mut world = World::empty(VoxelConfig { width: W, height: 8, depth: D, voxel_m: V, day, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..D {
         for x in 0..W {
             for y in 1..=TOP {
