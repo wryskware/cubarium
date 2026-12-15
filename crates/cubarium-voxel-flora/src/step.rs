@@ -389,6 +389,8 @@ pub struct PlantStep {
     /// Light, moisture and feed results use the same order as `stand_areas`.
     /// Row `m` belongs to stand `mine[m]` until growth removes the dead.
     light: Vec<f64>,
+    /// Each grown stand's crown room ([`crate::room`]), in `light`'s order.
+    room: Vec<f64>,
     film_open: Vec<f64>,
     /// Per active stand, from the drink's close.
     moisture: Vec<Drink>,
@@ -581,6 +583,7 @@ fn prep_with_areas(
         sky: std::mem::take(&mut flora.sky),
         scratch,
         light: Vec::new(),
+        room: Vec::new(),
         film_open: Vec::new(),
         moisture: Vec::new(),
         field_reads,
@@ -625,6 +628,25 @@ impl PlantStep {
             }
         }
         self.field_light = field_light;
+        // The light rule's crown room (Wrysk 2026-12-14), for the same stands in the same
+        // order, read beside the light off the same frozen crowns.
+        self.room = cubarium_voxel::voxel_phase!(Light, {
+            cubarium_voxel::voxel_spot!("light.room", {
+                let mine = crate::spread::mine(&self.act, &flora.spread_edits, &flora.stands);
+                let c = world.config();
+                let (room, _count) = crate::room::crown_room(&flora.config, &flora.stands, c.wrap(), c.voxel_m, &mine, &flora.crowns, threads);
+                #[cfg(feature = "profile")]
+                {
+                    cubarium_voxel::profile::spot::count("n.room.receivers", _count.receivers);
+                    cubarium_voxel::profile::spot::count("n.room.columns", _count.columns);
+                    cubarium_voxel::profile::spot::count("n.room.listed", _count.listed);
+                    cubarium_voxel::profile::spot::count("n.room.rivals", _count.rivals);
+                    cubarium_voxel::profile::spot::count("n.room.disc_tests", _count.disc_tests);
+                    cubarium_voxel::profile::spot::count("n.room.fallback", _count.fallback);
+                }
+                room
+            })
+        });
         cubarium_voxel::voxel_phase!(Drink, {
             cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.stand_areas, &self.sky, world, threads, &mut self.scratch, BodyTime::Until(flora.tick), &self.act) })
         });
@@ -690,6 +712,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         myc_sites,
         myc_open,
         light,
+        room,
         film_open,
         moisture,
         field_reads,
@@ -718,7 +741,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // Runner daughters' support, out of their parents' reserves, before either grows.
     cubarium_voxel::voxel_phase!(Grow, { cubarium_voxel::voxel_spot!("grow.runners", { support_runners(flora, &light, &moisture, climate, &act) }) });
     cubarium_voxel::voxel_phase!(Grow, {
-        grow(flora, world, &light, climate, &moisture, &substrate, threads, &act)
+        grow(flora, world, &light, &room, climate, &moisture, &substrate, threads, &act)
     });
     // A bloom's start is keyed by the clock (PLANT-SPREAD F): on a spread step, the plant tick
     // of the clock's first slice, the same for every slice of one clock.
@@ -2311,7 +2334,12 @@ impl Shade {
 }
 
 /// A stand's foliage layers as the shade model sees them, appended to `out`.
+///
+/// The light rule (Wrysk 2026-12-14, [`FloraConfig::porous_crowns`] off): a layer's depth is
+/// its whole leaf area's, `k_ext · LAI`, the porosity left out; on, the layer's own
+/// [`crate::StandLayer::optical_depth`], `k_ext · (1 − porosity) · LAI`.
 fn shade_layers_into(config: &FloraConfig, stand: &Stand, voxel_m: f64, out: &mut Vec<Shade>) {
+    let whole = (!config.porous_crowns).then(|| config.depth_per_stock_m2(config.species(stand.species)));
     out.extend(
         crate::layer_iter(config, stand, voxel_m)
             .filter(|l| l.kind.bears_foliage())
@@ -2323,7 +2351,7 @@ fn shade_layers_into(config: &FloraConfig, stand: &Stand, voxel_m: f64, out: &mu
                 radius: l.radius_v,
                 stock: l.stock,
                 share: l.share,
-                depth: l.optical_depth,
+                depth: whole.map_or(l.optical_depth, |k| k * l.stock / l.area_m2),
             }),
     );
 }
@@ -4397,6 +4425,7 @@ fn grow(
     flora: &mut Flora,
     world: &World,
     light: &[f64],
+    room: &[f64],
     climate: Climate,
     drink: &[Drink],
     substrate: &[Substrate],
@@ -4495,11 +4524,12 @@ fn grow(
             for (k, stand) in stands.iter_mut().enumerate() {
                 let m = first + k;
                 let dt = span_dt(*tick - stand.last_step_tick);
-                dying[k] = grow_stand_cause(
+                dying[k] = grow_stand_room(
                     config,
                     stand,
                     &mut ground[slots[m] - base],
                     light[m],
+                    room.get(m).copied().unwrap_or(1.0),
                     Climate { dt, ..climate },
                     drink[m],
                     substrate[m],
@@ -4800,6 +4830,25 @@ pub(crate) fn grow_stand_cause(
     substrate: Substrate,
     book: &mut Booked,
 ) -> Option<DeathCause> {
+    grow_stand_room(config, stand, g, light, 1.0, climate, drink, substrate, book)
+}
+
+/// [`grow_stand_cause`] with the stand's crown room `room` ([`crate::room`], `0..=1`): its
+/// foliage capacity, and the level its reserve reflushes to, are `room` of what its wood
+/// gives (the light rule, Wrysk 2026-12-14). Its wood's upkeep is not.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn grow_stand_room(
+    config: &FloraConfig,
+    stand: &mut Stand,
+    g: &mut Ground,
+    light: f64,
+    room: f64,
+    climate: Climate,
+    drink: Drink,
+    substrate: Substrate,
+    book: &mut Booked,
+) -> Option<DeathCause> {
+    let room = if room.is_finite() { room.clamp(0.0, 1.0) } else { 1.0 };
     let Climate {
         daylight,
         upkeep,
@@ -4897,7 +4946,7 @@ pub(crate) fn grow_stand_cause(
     // a stand rich in its own mineral still fixes nothing on a bare pool: `Stand::mineral`
     // is an inventory, not a usable reserve.
     let n0 = g.mineral;
-    let p_cap = sc.alpha * w0;
+    let p_cap = sc.alpha * w0 * room;
     let q_max = sc.reserve_cap * w0;
     // Maintenance alone follows the temperature; growth respiration does not. A
     // photosynthetic stand's maintenance and senescence also follow the night rule
@@ -5010,7 +5059,8 @@ pub(crate) fn grow_stand_cause(
     // The level it reflushes below and up to is `reflush_below` of [`SpeciesConfig::reflush_cap`]:
     // `alpha · W` once the stand is established, the leaf its seed gave it while it is not,
     // so the adult foliage capacity never spends a seedling's seed reserve.
-    let flush_to = sc.reflush_below * sc.reflush_cap(w0);
+    // The light rule: `room` of that level (a stand with its whole crown reflushes as before).
+    let flush_to = sc.reflush_below * sc.reflush_cap(w0) * room;
     let dp_q = if p0 < flush_to {
         let mut want = ((d_p - dp_a) * flush_light).min((flush_to - p0 - dp_a).max(0.0));
         if let Some(left) = night_left {
@@ -6156,8 +6206,34 @@ pub(crate) fn canopy_pays(
         Ok(gi) => ground[gi].mineral,
         Err(_) => config.initial_mineral,
     };
-    config.productivity_scale.max(0.0) * break_even_cover(sc, newborn.wood, newborn.foliage, l_eff, mu, monod(sc, n))
-        >= sc.establish_light_margin
+    let prod = config.productivity_scale.max(0.0);
+    if prod * break_even_cover(sc, newborn.wood, newborn.foliage, l_eff, mu, monod(sc, n)) < sc.establish_light_margin {
+        return false;
+    }
+    if !config.establish_grown {
+        return true;
+    }
+    // **Can it grow up?** (the light rule, Wrysk 2026-12-14): the plant grown to its
+    // species' full size on this face, its crown full, in the light the crowns over that
+    // size leave it (the same band law as any stand: a crown below its layers shades
+    // nothing, one level with them half), and in the room the upright crowns that hold as
+    // much wood and reach any column of its grown crown leave it ([`crate::room`]; it is the
+    // newest stand, so it loses every tie). Its income is that of `alpha · wood_max · room`
+    // leaves; its wood's upkeep is whole.
+    let mut grown = newborn;
+    grown.wood = sc.wood_max;
+    grown.foliage = sc.alpha * sc.wood_max;
+    grown.bin_foliage(sc, config.voxel_m);
+    let l_grown = canopy_light_with(config, stands, view, visibility, &grown, cols);
+    let room = if config.crown_room && crate::room::takes_room(config, &grown) {
+        let (wrap, voxel_m) = (view.config.wrap(), view.config.voxel_m);
+        let mut rivals = Vec::new();
+        crate::room::grown_rivals(config, stands, wrap, voxel_m, &grown, &mut rivals);
+        crate::room::room_among(config, wrap, voxel_m, &grown, &rivals)
+    } else {
+        1.0
+    };
+    prod * break_even_cover(sc, grown.wood, grown.foliage * room, l_grown, mu, monod(sc, n)) >= sc.establish_light_margin
 }
 
 /// The farthest any stand's foliage can reach sideways, in whole cells of `voxel_m`: the
@@ -7472,7 +7548,9 @@ mod tests {
                 }
             }
         }
-        let mut flora = Flora::new(FloraConfig::for_voxel_size(voxel_m));
+        // The full sweep below reads each layer's own optical depth, porosity in: the law
+        // before the light rule (2026-12-14), which this fixture keeps to test the buckets.
+        let mut flora = Flora::new(FloraConfig { porous_crowns: true, ..FloraConfig::for_voxel_size(voxel_m) });
         for z in 0..depth {
             for x in 0..width as i64 {
                 if rng.unit() >= fill {
@@ -7953,7 +8031,7 @@ mod tests {
         support_runners(&mut flora, &light, &drink, climate, &act);
         assert!(flora.stands[daughter - 1].reserve < parent.reserve);
         let substrate = vec![Substrate::default(); mine.len()];
-        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, climate, &drink, &substrate, 4, &act));
+        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, &[], climate, &drink, &substrate, 4, &act));
         assert_eq!(flora.stands.len(), full.len());
         for (m, &i) in mine.iter().enumerate() {
             let s = &flora.stands[i as usize];
@@ -8085,8 +8163,8 @@ mod tests {
                 draw_key: 0,
                 dt: DT,
             };
-            grow(&mut one, &world, &light, climate, &drink, &substrate, 1, &Active::all());
-            grow(&mut split, &world, &light, climate, &drink, &substrate, threads, &Active::all());
+            grow(&mut one, &world, &light, &[], climate, &drink, &substrate, 1, &Active::all());
+            grow(&mut split, &world, &light, &[], climate, &drink, &substrate, threads, &Active::all());
             assert!(one.stands.len() < n, "some stands died");
             assert_eq!(one.stands.len(), split.stands.len());
             for (a, b) in one.stands.iter().zip(&split.stands) {
@@ -8364,6 +8442,9 @@ mod clock_tests {
 #[cfg(test)]
 #[path = "seedling_reflush_tests.rs"]
 mod seedling_reflush_tests;
+#[cfg(test)]
+#[path = "light_rule_tests.rs"]
+mod light_rule_tests;
 
 #[cfg(test)]
 #[path = "step_sky_record_tests.rs"]

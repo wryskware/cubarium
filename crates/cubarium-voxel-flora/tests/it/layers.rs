@@ -581,6 +581,9 @@ fn a_single_layer_species_shades_exactly_as_it_did_before() {
     for (shader, shaded) in [(Species::Springturf, Species::Velvetpad)] {
         for porosity in [0.0, -1.0] {
             let mut config = FloraConfig::default();
+            // The shade law before the light rule (2026-12-14), porosity in: what this
+            // test pins ("as it did before"); the rule's own law is light_rule_tests'.
+            config.porous_crowns = true;
             let shader_sc = config.species(shader).clone();
             assert_eq!(
                 shader_sc

@@ -437,7 +437,14 @@ fn vine_rows() -> Vec<Row> {
 /// - Siphonreed, REED-ROOTSTOCK (2026-12-08): its die-back and dormant upkeep.
 /// - Springturf, ECO-REBALANCE DRY-SOIL (2026-12-11): its curing delay.
 /// - Bloomcrown, FRUIT-DROP (2026-12-11): its fruit hang time and the defaults derived from the crop cycle.
+/// - Every photosynthetic species, the light rule (Wrysk 2026-12-14): its basal upkeep, derived
+///   at `p_world` since, at the default clocks ([`retired_maintenance`]).
 fn retire_species_defaults(species: Species, row: Row) -> Row {
+    if row.path.rsplit('.').next() == Some("maintenance")
+        && let Some(old) = retired_maintenance(species)
+    {
+        return row.retired(&[old]);
+    }
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
         (Species::Stonecushion, "reserve_cap") => &[0.5],
@@ -473,6 +480,25 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
         _ => return row,
     };
     row.retired(old)
+}
+
+/// **A photosynthetic species' basal upkeep before the light rule** (Wrysk 2026-12-14): derived
+/// at the biomass reference `P_BIOMASS_REF` = 3 at the default clocks, as every save before it
+/// holds it (`derive::photo_maintenance`). The light rule derives it at `p_world` (18 at the
+/// default clocks), six times these. `None` for the glowcap, whose upkeep did not move. A save
+/// made at other clocks holds other values and keeps them.
+pub(crate) fn retired_maintenance(species: Species) -> Option<f64> {
+    Some(match species {
+        Species::Bloomcrown => 0.00031752257830851516,
+        Species::Umbrellafrond => 0.00026325508310669617,
+        Species::Springturf => 0.0007315584531356865,
+        Species::Stonecushion => 3.2369626538411804e-5,
+        Species::Velvetpad => 5.725240068018416e-5,
+        Species::Vaulttree => 0.00012607151849751018,
+        Species::Lanternberry => 0.0002056441881079844,
+        Species::Siphonreed => 0.0002957530430858711,
+        Species::Glowcap => return None,
+    })
 }
 
 /// [`crate::MyceliumConfig`]'s rows, relative to `flora.mycelium` (MYC-FIELD,
@@ -637,6 +663,12 @@ fn rows() -> Vec<Row> {
             .search(0.25, 1.0),
         r("flora.productivity_scale", "x", nonneg, "explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration")
             .search(0.25, 10.0).log().prov("decision"),
+        r("flora.porous_crowns", "switch (true / false)", Range::any(), "light rule: a foliage layer's porosity lets light through the plants' shade law, exp(-k (1-porosity) LAI); false (the rule since 2026-12-14): a crown shades with its whole leaf area, exp(-k LAI)")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.crown_room", "switch (true / false)", Range::any(), "light rule: two crowns cannot hold leaves in one cell; the stand with more wood (ties to the lower id) holds it, and foliage capacity is alpha * wood * the share of its crown cells a stand holds")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.establish_grown", "switch (true / false)", Range::any(), "light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
     ]);
     rows
 }
