@@ -73,7 +73,7 @@ fn off_marks_nothing_and_reads_no_slope() {
     let world = ground(40, stair);
     let mut fs = faces(&world, 3..28, stair);
     let before = fs.clone();
-    let mut r = DrapeReader::default();
+    let mut r = DrapeReader::new(CoverDrape::Off);
     r.mark(&world.view(), &mut fs);
     assert_eq!(fs, before);
     assert_eq!(r.last, MarkCounts::default());
@@ -182,6 +182,6 @@ fn the_build_adds_cells_only_to_draped_bricks_and_never_into_the_ground() {
     assert!(voxels(&folded) > base, "the fold adds cells");
     // Marked with the drape off, the faces build exactly as before.
     let mut off = plain.clone();
-    DrapeReader::default().mark(&world.view(), &mut off);
+    DrapeReader::new(CoverDrape::Off).mark(&world.view(), &mut off);
     assert_eq!(voxels(&off), base);
 }

@@ -230,7 +230,7 @@ pub fn read(view: &VoxelView<'_>, flora: FloraView<'_>) -> CoverFaces {
 #[derive(Default)]
 pub struct CoverReader {
     faces: Option<Arc<CoverFaces>>,
-    /// COVER-DRAPE: marks each read's draped sides ([`drape::DrapeReader`]; off by default).
+    /// COVER-DRAPE: marks each read's draped sides ([`drape::DrapeReader`]; hang by default, Wrysk 2026-12-14).
     pub drape: drape::DrapeReader,
     /// The plant step, tick and world of the last read.
     step: u64,

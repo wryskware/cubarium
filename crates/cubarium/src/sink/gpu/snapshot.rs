@@ -577,8 +577,8 @@ impl SnapshotCopier {
     }
 
     /// COVER-DRAPE (`[render.meadow] cover_drape`): with the cover looks on, draw a tread's cover
-    /// down over the riser below its edge where soil holds there, this way. Off (the default),
-    /// the fills are as before.
+    /// down over the riser below its edge where soil holds there, this way (hang by default,
+    /// Wrysk 2026-12-14). Off: the fills are as before.
     pub fn set_cover_drape(&mut self, way: cubarium_voxel::registry::CoverDrape) {
         self.cover_drape = way;
         if let Some(c) = &mut self.cover && c.drape.way != way {
