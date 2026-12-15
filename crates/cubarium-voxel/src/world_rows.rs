@@ -424,6 +424,10 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(2.0, 30.0)
             .grade("C")
             .prov("ECO-REBALANCE working default"),
+        p("climate.wet_break_s", "s of sim time", nonneg, "the wet season's break: once the dry season is over the Core returns the vapour it drew to the sky, what it still owes relaxing to 0 over this (0: at once; never more than its reservoir holds); about two game hours, so the wet season opens with rain or storms")
+            .search(10.0, 360.0)
+            .grade("C")
+            .prov("Wrysk 2026-12-14, card 20261214-s5d48 (placeholder)"),
         p("climate.fog_form_rh", "RH", nonneg_inf, "fog forms at or above (visual only)").prov("visual"),
         p("climate.fog_clear_rh", "RH", nonneg_inf, "fog clears below (visual only)").prov("visual"),
         p("climate.fog_span_rh", "RH", nonneg_inf, "fog density span (visual only)").prov("visual"),

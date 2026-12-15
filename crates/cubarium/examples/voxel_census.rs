@@ -2753,6 +2753,9 @@ fn header_line(fauna_cfg: &cubarium_voxel_fauna::FaunaConfig) -> String {
     // reservoir to hold the air desert-dry (cumulative m3; also in atm_out, which less this and
     // the stream's re-entry is the rain).
     header.push_str(",core_drawn");
+    // ECO-REBALANCE WET-BREAK (2026-12-14): of that, what the Core breathed back into the sky
+    // once the dry season ended (cumulative m3). core_drawn less this is what it still owes.
+    header.push_str(",core_returned");
     // BLOOMCROWN-FRUIT (2026-10-22): the fruit lines per fruiting species (`fruit_set_*` above
     // lump them): crops set unvisited and visited, the fruit they set at, made, fallen
     // uneaten and sown from the fall (all cumulative, organic), eaten by animals (cumulative),
@@ -3725,6 +3728,7 @@ fn row_cells(
             l.core_pumped,
             l.soil_evaporation_out,
             l.core_drawn,
+            l.core_returned,
         ] {
             row.push(format!("{x:.4}"));
         }

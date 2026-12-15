@@ -25,13 +25,14 @@ pub const POPULATION_AROUND_CAPABILITY: &str = "population-around-v1";
 /// `water.bin`'s encoding ([`WaterBin::encoding`]).
 pub const WATER_BIN_ENCODING: &str = "postcard-zstd-water-v1";
 const WATER_BIN: &str = "water.bin";
-/// `water.bin`'s content schema ([`WaterState`]): 3 since DRY-SOIL added
-/// `Ledger::soil_evaporation_out` and DRY-AIR `Ledger::core_drawn` (one bump for both, on one
-/// branch); 2 since RAIN-SPELLS added the spell machine's state to
-/// `Weather`. Schema 2 wrote `Ledger` as it was before
-/// ([`crate::snapshot::v29::LedgerV29`]) and still reads ([`WaterStateV2`]); schema 1 wrote
-/// `Weather` as it was before that too ([`crate::snapshot::v29::WeatherV29`], [`WaterStateV1`]).
-const WATER_STATE_SCHEMA: u32 = 3;
+/// `water.bin`'s content schema ([`WaterState`]): 4 since WET-BREAK added
+/// `Ledger::core_returned`; 3 since DRY-SOIL added `Ledger::soil_evaporation_out` and DRY-AIR
+/// `Ledger::core_drawn` (one bump for both, on one branch); 2 since RAIN-SPELLS added the spell
+/// machine's state to `Weather`. Schema 3 wrote `Ledger` without the return ([`LedgerV3`],
+/// [`WaterStateV3`]); schema 2 wrote it as it was before DRY-SOIL
+/// ([`crate::snapshot::v29::LedgerV29`], [`WaterStateV2`]); schema 1 wrote `Weather` as it was
+/// before that too ([`crate::snapshot::v29::WeatherV29`], [`WaterStateV1`]). All still read.
+const WATER_STATE_SCHEMA: u32 = 4;
 const WATER_DIGEST_PREFIX: &[u8] = b"cubarium-map-water-v1\0";
 const AXIS_ORDER: &str = "(y*depth+z)*width+x";
 /// Reader resource limit, not a terrain tuning parameter (128 Mi cells).
@@ -916,6 +917,60 @@ struct WaterState {
     tick: u64,
 }
 
+/// `Ledger` as `water.bin` schema 3 wrote it, field for field: schema 29's ledger, then
+/// DRY-SOIL's soil term and DRY-AIR's draw, before WET-BREAK's `Ledger::core_returned` (read
+/// as 0). Postcard writes a struct's fields one after another with no framing, so the nested
+/// [`crate::snapshot::v29::LedgerV29`] reads the same bytes as its fields written inline.
+#[derive(Deserialize)]
+struct LedgerV3 {
+    v29: crate::snapshot::v29::LedgerV29,
+    soil_evaporation_out: f64,
+    core_drawn: f64,
+}
+
+impl From<LedgerV3> for crate::Ledger {
+    fn from(v: LedgerV3) -> crate::Ledger {
+        crate::Ledger { soil_evaporation_out: v.soil_evaporation_out, core_drawn: v.core_drawn, ..crate::Ledger::from(v.v29) }
+    }
+}
+
+/// `water.bin` at schema 3, read back: [`WaterState`] with the ledger as it was written before
+/// WET-BREAK's return ([`LedgerV3`]). Never written now.
+#[derive(Deserialize)]
+struct WaterStateV3 {
+    _schema: u32,
+    free: Vec<(u32, f64)>,
+    soil: crate::soil::Soil,
+    pipe_flow: crate::water::PipeFlow,
+    aquifer_m3: f64,
+    reservoir_m3: f64,
+    atmosphere_m3: f64,
+    cloud_m3: f64,
+    outlet_open: bool,
+    weather: crate::weather::Weather,
+    ledger: LedgerV3,
+    tick: u64,
+}
+
+impl From<WaterStateV3> for WaterState {
+    fn from(v: WaterStateV3) -> WaterState {
+        WaterState {
+            _schema: v._schema,
+            free: v.free,
+            soil: v.soil,
+            pipe_flow: v.pipe_flow,
+            aquifer_m3: v.aquifer_m3,
+            reservoir_m3: v.reservoir_m3,
+            atmosphere_m3: v.atmosphere_m3,
+            cloud_m3: v.cloud_m3,
+            outlet_open: v.outlet_open,
+            weather: v.weather,
+            ledger: v.ledger.into(),
+            tick: v.tick,
+        }
+    }
+}
+
 /// `water.bin` at schema 1, read back: [`WaterState`] with the weather as it was written before
 /// the spell machine (positional, so a field added to `Weather` moves every byte after it).
 /// Never written now.
@@ -1074,6 +1129,9 @@ pub fn load_water_why(
     let (schema, _) = postcard::take_from_bytes::<u32>(&raw).context("decode water.bin")?;
     let state: WaterState = match schema {
         WATER_STATE_SCHEMA => postcard::from_bytes(&raw).context("decode water.bin")?,
+        3 => postcard::from_bytes::<WaterStateV3>(&raw)
+            .context("decode water.bin (schema 3)")?
+            .into(),
         2 => postcard::from_bytes::<WaterStateV2>(&raw)
             .context("decode water.bin (schema 2)")?
             .into(),
