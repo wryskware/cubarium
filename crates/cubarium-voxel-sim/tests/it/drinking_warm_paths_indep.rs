@@ -16,11 +16,15 @@
 //! the same field, animals and water, tick for tick, both reading the tick-start water (R3).
 //!
 //! **Process-global state.** `set_overlap_in_place` is process-wide, and so is the compute pool
-//! (the first `Sim` with `threads > 1` in a process sizes it). Run these under nextest, which
-//! gives every test its own process; every test here sets the in-place switch it needs
-//! first, and never changes it mid-test. A comparison of two thread counts runs both sims
-//! in one test: the one-thread sim builds no pool and runs every phase on the calling thread
-//! (`Sim::new`), so it is an independent reference beside the several-thread sim.
+//! (the first `Sim` with `threads > 1` in a process sizes it). nextest gives every test its
+//! own process; plain `cargo test` runs them all in one, where a test that switches the
+//! in-place tick on would take the copied tick away from another test running beside it. So
+//! every test here opens with [`in_place`], which sets the switch the test needs and holds a
+//! turn until the test ends: the tests of this file run one at a time when they share a
+//! process, and the switch is off again after each. A comparison of two thread counts runs
+//! both sims in one test: the one-thread sim builds no pool and runs every phase on the
+//! calling thread (`Sim::new`), so it is an independent reference beside the several-thread
+//! sim.
 //!
 //! The world: rock floor, one rock pit holding still water (rock walls keep it in place under
 //! the live water), optionally a puddle on the open floor that spreads, so the sources move.
@@ -43,6 +47,28 @@ const PUDDLE: [u32; 3] = [22, 2, Z];
 /// Ticks: enough for a small-budget build and a grazer walking four cells to the bank.
 const BOUND: usize = 240;
 const THREADS: usize = 4;
+
+/// One test's turn with the process-wide in-place switch: set on taking it, off again when
+/// the test ends (passed or failed), and only then free for the next test.
+struct Turn {
+    _held: std::sync::MutexGuard<'static, ()>,
+}
+
+fn in_place(on: bool) -> Turn {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test that failed while it held the turn leaves nothing behind but the switch, which
+    // its `Turn` put back; the next test may go on.
+    let held = TURN.lock().unwrap_or_else(|failed| failed.into_inner());
+    set_overlap_in_place(on);
+    Turn { _held: held }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Runs before `_held` is released, so no other test of this file sees the switch on.
+        set_overlap_in_place(false);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Water {
@@ -197,25 +223,25 @@ fn grazers_find_and_drink_on(path: Path) {
 
 #[test]
 fn chained_tick_warms_the_drinkers_field() {
-    set_overlap_in_place(false);
+    let _turn = in_place(false);
     grazers_find_and_drink_on(Path::Chained);
 }
 
 #[test]
 fn copied_overlap_warms_the_drinkers_field() {
-    set_overlap_in_place(false);
+    let _turn = in_place(false);
     grazers_find_and_drink_on(Path::Copied);
 }
 
 #[test]
 fn in_place_one_thread_warms_the_drinkers_field() {
-    set_overlap_in_place(false);
+    let _turn = in_place(false);
     grazers_find_and_drink_on(Path::InPlaceOne);
 }
 
 #[test]
 fn in_place_several_threads_warms_the_drinkers_field() {
-    set_overlap_in_place(true);
+    let _turn = in_place(true);
     grazers_find_and_drink_on(Path::InPlaceMany);
 }
 
@@ -251,7 +277,7 @@ fn lockstep(a: &mut Sim, b: &mut Sim, what: &str) -> (bool, usize) {
 /// same, tick for tick, while the field is built, drunk from and repaired as a puddle spreads.
 #[test]
 fn in_place_tick_is_the_same_at_one_and_several_threads() {
-    set_overlap_in_place(true);
+    let _turn = in_place(true);
     let (mut one, _) = world_with_grazers(Path::InPlaceOne, Water::Spreading);
     let (mut many, _) = world_with_grazers(Path::InPlaceMany, Water::Spreading);
     let (drank, sets) = lockstep(&mut one, &mut many, "in place, 1 vs 4 threads");
@@ -265,7 +291,7 @@ fn in_place_tick_is_the_same_at_one_and_several_threads() {
 /// same drinking field after the same ticks.
 #[test]
 fn in_place_and_copied_show_the_same_field_on_still_water() {
-    set_overlap_in_place(false);
+    let _turn = in_place(false);
     let (mut copied, _) = world_with_grazers(Path::Copied, Water::Still);
     let (mut in_place, _) = world_with_grazers(Path::InPlaceOne, Water::Still);
     let (drank, _) = lockstep(&mut copied, &mut in_place, "copied vs in place, still water");
@@ -279,7 +305,7 @@ fn in_place_and_copied_show_the_same_field_on_still_water() {
 /// water leg would show the next tick's sources early.
 #[test]
 fn in_place_and_copied_show_the_same_field_on_spreading_water() {
-    set_overlap_in_place(false);
+    let _turn = in_place(false);
     let (mut copied, _) = world_with_grazers(Path::Copied, Water::Spreading);
     let (mut in_place, _) = world_with_grazers(Path::InPlaceOne, Water::Spreading);
     let (_, sets) = lockstep(&mut copied, &mut in_place, "copied vs in place, spreading water");

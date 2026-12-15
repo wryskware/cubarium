@@ -87,6 +87,8 @@ pub mod cpus;
 pub mod edit_log;
 pub mod editor_water;
 pub mod sculpt;
+/// The ground's real slope at a face, and whether soil holds there (VINE-SLOPE).
+pub mod slope;
 pub use sculpt::CellChange;
 pub mod erosion;
 pub mod exposed_rock;

@@ -932,7 +932,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         });
         let e = Emission::of(cfg);
         let glow = cubarium_gpu::wgpu_backend::life_feed::GlowParams { gain: if e.on { e.glow } else { 0.0 }, reach: e.reach };
-        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        let mut feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        // FEED-STEP: the clock a changing plant's look follows (`[light] life_step`).
+        feed.set_life_step(cfg.light.life_step);
         if feed.sky_resident() {
             self.packer.feed_sky();
         }

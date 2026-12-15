@@ -59,7 +59,7 @@ fn wet_world(aquifer: Aquifer, field: bool) -> (World, Flora) {
         aquifer_porosity: porosity,
         initial_aquifer_head_m: 3.4,
         slow_water_every: slow,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();

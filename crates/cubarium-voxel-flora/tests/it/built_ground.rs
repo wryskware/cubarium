@@ -16,7 +16,7 @@ fn world() -> World {
         rain_m_per_s: 0.0,
         evaporation_m_per_s: 0.0,
         initial_aquifer_head_m: 0.0,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     for z in 0..3 {
         for x in 0..8 {

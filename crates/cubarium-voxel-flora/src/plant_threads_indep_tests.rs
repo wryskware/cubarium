@@ -43,6 +43,7 @@ const CAP: Species = Species::Glowcap;
 /// rock roof at `y = 3` over the listed roofed columns.
 fn line_world(topology: Topology, width: u32, depth: u32, soil: &[(u32, u32)], roofs: &[(u32, u32)]) -> World {
     let mut c = fixture::config(width, 8, depth, topology);
+    c.soil_hold_deg = 0.0;
     c.seed = 31;
     fixture::shaped(c, |x, y, z| match y {
         1 if soil.contains(&(x, z)) => Material::Soil,

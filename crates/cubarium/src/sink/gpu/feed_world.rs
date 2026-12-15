@@ -52,6 +52,8 @@ use cubarium_gpu::wgpu_backend::world_feed::{
     COMPOSE_BUDGET, Columns, FeedMaterial, LIST_CAP, Lane, LaneList, LaneLists, MarkList, SCRUB, SKY_FRAME_STEPS, SkyResident, WholeSlice,
     WorldFeed, roof_storage_ok,
 };
+use cubarium_gpu::wgpu_backend::life_feed::LifeWind;
+use cubarium_voxel::registry::LifeStep;
 use rustc_hash::FxHashMap;
 
 use super::CoreTerrain;
@@ -243,6 +245,38 @@ pub(super) struct FeedWorld {
     drawn: Option<(u64, cubarium_gpu::wgpu_backend::life_feed::LifeWind, Vec<f32>)>,
     /// What the last frame's stages did (tests and the meter).
     last: StageWork,
+    /// FEED-STEP: `[light] life_step`: the clock a changing plant record's look follows.
+    life_step: LifeStep,
+    /// FEED-STEP (`LifeStep::Tick`): the life clock's step, taken at the first picture that
+    /// showed the newest world tick.
+    stepped: Option<Stepped>,
+    /// FEED-STEP: frames this feed submitted commands in, ever, and the last frame recorded
+    /// nothing because nothing was owed between two ticks (tests and the meter).
+    pub(super) submits: u64,
+    pub(super) idle: bool,
+    /// FEED-STEP: why the last frame was not idle ([`FeedWorld::tick_busy`]; tests, the meter).
+    pub(super) busy: &'static str,
+    /// FEED-STEP (tests): the next frame runs its stages, whatever [`FeedWorld::tick_busy`] says.
+    #[cfg(test)]
+    pub(super) no_idle: bool,
+}
+
+/// FEED-STEP: **the life clock's step** under `LifeStep::Tick`: the world tick shown, the
+/// picture clock at the first picture that showed it, and the candle gains then (the glow
+/// volume's: the light the glowcaps cast follows the tick, as the packer's does, while the
+/// caps themselves keep the picture's gains in the plant draw).
+#[derive(Clone, Debug, PartialEq)]
+struct Stepped {
+    tick: u64,
+    at: f64,
+    gains: Vec<f32>,
+}
+
+/// FEED-STEP: the plant draw's key for a breeze: its clock matters only while the breeze
+/// blows (`life_draw.rs`'s `WindUniform::of` reads `seconds` only then), so a calm breeze
+/// keys as one draw whatever the picture's clock.
+fn sway_key(w: LifeWind) -> LifeWind {
+    if w.breeze.period_s > 0.0 && w.seconds.is_finite() { w } else { LifeWind { seconds: 0.0, ..w } }
 }
 
 /// FEED-PACE: what one frame's stages did, for the `feed_cpu` meter event and the stage
@@ -264,6 +298,9 @@ struct StageWork {
     glow: bool,
     emit_cap: u32,
     draw: bool,
+    /// FEED-STEP (the meter): why each stage ([`FEED_PASS_NAMES`]) that ran ran; empty for one
+    /// that did not.
+    why: [&'static str; FEED_PASS_NAMES.len()],
 }
 
 /// RF-SWITCH 4b: **the GPU world's stages a frame, timed** ([`FeedWorld::take_times`]): the
@@ -415,7 +452,159 @@ impl FeedWorld {
             emit_at: None,
             drawn: None,
             last: StageWork::default(),
+            life_step: LifeStep::Picture,
+            stepped: None,
+            submits: 0,
+            idle: false,
+            busy: "",
+            #[cfg(test)]
+            no_idle: false,
         })
+    }
+
+    /// FEED-STEP: **the clock a changing plant record's look follows** (`[light] life_step`):
+    /// every picture's (`Picture`, today's), or the picture clock held from the first picture
+    /// that shows each new world tick (`Tick`). A change takes the next picture's clock.
+    pub(super) fn set_life_step(&mut self, step: LifeStep) {
+        if step != self.life_step {
+            self.life_step = step;
+            self.stepped = None;
+        }
+    }
+
+    /// FEED-STEP: the life clock's picture-clock second this frame, and whether this frame
+    /// shows a new world tick (always, under `Picture`). Under `Tick` the first frame that
+    /// shows a new tick takes `now` and the candle gains then; later ones hold them.
+    fn life_now(&mut self, now: f64, gains: impl FnOnce() -> Vec<f32>) -> (f64, bool) {
+        match self.life_step {
+            LifeStep::Picture => (now, true),
+            LifeStep::Tick => match &self.stepped {
+                Some(s) if s.tick == self.shown_tick => (s.at, false),
+                _ => {
+                    self.stepped = Some(Stepped { tick: self.shown_tick, at: now, gains: gains() });
+                    (now, true)
+                }
+            },
+        }
+    }
+
+    /// FEED-STEP: **a picture between two ticks with nothing arriving** (`Tick` only): it
+    /// shows the tick the last picture showed (no version carried or waiting, no load), and
+    /// every stage would record nothing at the held life clock: no revision to bring back or
+    /// step, no expansion batch, no terrain moved or columns to hand on, no canopy, plant
+    /// bytes or light page owed, no compose or roof owed, the sky idle, and the glow, the
+    /// emitter table and the plant draw held at their inputs (the same mark list and animal
+    /// emitters, the held clock and gains, the same breeze). The scrub waits for the next
+    /// tick's picture under `Tick`; the last compose's counts are left as it left them (the
+    /// next frame that records zeroes them). Such a frame records and submits nothing
+    /// ([`Self::idle_frame`]): the device is left as the stages would have left it. `None`:
+    /// such a frame; else the first thing owed (the meter's `busy`).
+    fn tick_busy(&self, carried: bool, renderer: &VoxelRenderer) -> Option<&'static str> {
+        #[cfg(test)]
+        if self.no_idle {
+            return Some("test");
+        }
+        if self.life_step != LifeStep::Tick {
+            return Some("picture");
+        }
+        let Some(step) = &self.stepped else { return Some("tick") };
+        if step.tick != self.shown_tick || carried || self.withholds() || self.world.staged() > 0 {
+            return Some("tick");
+        }
+        if self.revisions.as_ref().is_some_and(RevisionWorker::has_back) || !self.life.expansion_quiet() {
+            return Some("expand");
+        }
+        let planes = renderer.feed_planes();
+        let lit = renderer.params().lit;
+        if (planes.life && lit && self.terrain_moved) || self.terrain_pending || !matches!(self.terrain, CoreTerrain::Nothing)
+            || self.world.columns_pending()
+        {
+            return Some("terrain");
+        }
+        let clock = (step.at - self.epoch) as f32;
+        if planes.life && lit && !self.life.canopy_idle(clock) {
+            return Some("canopy");
+        }
+        if !self.life.bytes_idle() || !self.occupancy.quiet(lit) {
+            return Some("pages");
+        }
+        // The last compose's counts (`skip_compose` zeroes them on the next frame that records)
+        // stay as that compose left them: only the counters' readers (tests, tools) see them.
+        if self.world.compose_owed() || (planes.roof && self.world.roof_owed()) {
+            return Some("compose");
+        }
+        if self.sky.as_ref().is_some_and(|s| !s.idle()) {
+            return Some("sky");
+        }
+        if planes.life {
+            let at = step.at.to_bits();
+            let Some(g) = &self.glow_from else { return Some("glow") };
+            if g.clock != at || !g.same_lists(self.mark_glow.as_ref(), &self.animal_emitters) {
+                return Some("hosts");
+            }
+            if lit && !g.same_volume(0, 0, self.life.published_revision(), &step.gains) {
+                return Some("glow");
+            }
+            if self.emit_at != Some(at) {
+                return Some("emit");
+            }
+            if let Some(wind) = renderer.life_wind()
+                && (self.draw.is_none() || self.drawn.as_ref() != Some(&(at, sway_key(wind), renderer.emit_gains())))
+            {
+                return Some("draw");
+            }
+        }
+        None
+    }
+
+    /// FEED-STEP: **a frame with nothing to record** ([`Self::tick_busy`]): what the stages do
+    /// on the CPU when they record nothing (the expansion's quiet advance, the fine rows'
+    /// hand-over, the compose's countdown, the plant draw handed to the core), no command
+    /// and no submission. The revision thread still gets this frame's steps.
+    #[allow(clippy::too_many_arguments)]
+    fn idle_frame(
+        &mut self, gpu: &Arc<Gpu>, renderer: &mut VoxelRenderer, core: Option<&mut RenderCore>,
+        began: std::time::Instant, metered: bool, plants_ready: impl FnOnce(&Arc<Vec<super::PlantSlot>>),
+    ) -> FeedFrame {
+        self.life.advance_quiet();
+        if !self.life.staging_revision() && self.fine_next.is_some() {
+            self.fine_building = self.fine_next.take();
+        }
+        if !self.life.staging_revision() && self.fine_building.is_some() {
+            self.fine_plants = self.fine_building.take();
+        }
+        if !self.withholds() && let Some(rows) = &self.fine_plants {
+            plants_ready(rows);
+        }
+        renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
+        self.compose_tail = self.compose_tail.saturating_sub(1);
+        if renderer.feed_planes().life && renderer.life_wind().is_some() {
+            self.life.set_previous_tips(core.as_ref().is_some_and(|c| c.object_motion()));
+            if let Some(core) = core {
+                core.set_life_draw(self.draw.clone());
+            }
+        }
+        for skips in &mut self.stage_skips {
+            *skips += 1;
+        }
+        self.last = StageWork::default();
+        self.idle = true;
+        self.shapes_ms = 0.0;
+        self.other_ms = began.elapsed().as_secs_f64() * 1e3;
+        if metered {
+            let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_cpu","wall_s":wall_s,"wait_ms":0.0,"laps":[],
+                "recorded_ms":0.0,"ms":began.elapsed().as_secs_f64() * 1e3,"parts":{},"finish_ms":0.0,"shapes_ms":0.0,
+                "shapes":self.shapes.len(),"shape_words":self.shapes.words_len(),"glow_at_ms":0.0,"glow_reused":true,
+                "applied":0,"tick":self.shown_tick,"changing":self.life.changing(),"staging":self.life.staging_revision(),
+                "life_step":self.life_step.name(),"idle":true,"new_tick":false,
+                "work":{"ran":StageWork::default().ran.map(u8::from),"why":StageWork::default().why,"glow_terrain":false,"canopy_jobs":0,"bytes":false,
+                    "pages":0,"scrub":0,"compose":false,"resolve":false,"roof":false,"sky_groups":0,"sky_words":0,
+                    "sky_whole":self.sky.as_ref().is_some_and(SkyResident::baking_whole),"glow":false,"emit_cap":0,"draw":false,
+                    "runs":self.stage_runs,"skips":self.stage_skips}}));
+        }
+        self.hand_revision(gpu);
+        FeedFrame::default()
     }
 
     /// **A new renderer over the same world** (the fixed view's detail projection): it takes
@@ -495,6 +684,18 @@ impl FeedWorld {
     #[cfg(test)]
     pub(super) fn row_of_key(&self, key: u32) -> cubarium_gpu::voxel::VoxelStyle {
         self.life.row_of(key)
+    }
+
+    /// FEED-STEP (tests): the next frame runs its stages whatever is held: the canopy and plant
+    /// bytes rebuilt whole, the glow, the emitter table and the plant draw recorded again,
+    /// none of them skipped as idle.
+    #[cfg(test)]
+    pub(super) fn redo_held(&mut self) {
+        self.no_idle = true;
+        self.glow_from = None;
+        self.emit_at = None;
+        self.drawn = None;
+        self.life.rebuild_planes();
     }
 
     /// The life feed (tests: its glow's sources).
@@ -762,6 +963,17 @@ impl FeedWorld {
         // APP-STALL: this frame's CPU time, metered (`feed_cpu`) under CUBARIUM_FRAME_LOG.
         let metered = cpu_meter_on();
         let began = std::time::Instant::now();
+        // FEED-STEP: a picture between two ticks with nothing arriving records nothing.
+        let busy = self.tick_busy(carried, renderer);
+        if busy.is_none() {
+            return Ok(self.idle_frame(gpu, renderer, core, began, metered, plants_ready));
+        }
+        self.idle = false;
+        self.busy = busy.unwrap_or_default();
+        #[cfg(test)]
+        {
+            self.no_idle = false;
+        }
         // PRESENT-PACE: a revision the thread finished comes back before this frame's steps
         // (which publish it first); its error, if it had one, is this frame's, after the submit.
         let mut away_failed = Ok(());
@@ -844,6 +1056,7 @@ impl FeedWorld {
         let mut expand_ms = 0.0;
         let mut glow_at_ms = 0.0;
         let mut glow_reused = false;
+        let mut new_tick = true;
         let mut sw = StageWork::default();
         // A partial load or failed recording must leave no reusable texture.
         let mut glow_from = self.glow_from.take();
@@ -862,10 +1075,22 @@ impl FeedWorld {
                 out.applied = self.apply(gpu, &mut encoder, &mut up)?;
             }
             sw.ran[0] |= out.applied > 0;
+            sw.why[0] = if self.load.is_some() { "load" } else if out.applied > 0 { "apply" } else { "" };
             mark(&mut encoder);
-            // The life clock: the frame clock from the records' epoch.
-            let clock = (now - self.epoch) as f32;
-            self.life.expire(clock);
+            // The life clock: the frame clock from the records' epoch. FEED-STEP: under
+            // `[light] life_step = "tick"` the picture clock held from the first picture that
+            // showed the newest world tick (`life_now`): a changing record's cells, colours,
+            // glow and fades, the mark ramps and vine fades, and the plant draw's times follow
+            // it; the sway, the animals' emitters and everything outside the feed keep `now`.
+            let (life_now, tick) = self.life_now(now, || renderer.emit_gains());
+            new_tick = tick;
+            let tick_step = self.life_step == LifeStep::Tick;
+            let clock = (life_now - self.epoch) as f32;
+            // FEED-STEP: at a held clock with no version applied an expiry finds nothing new
+            // (it settled or queued every record due at that clock already): not scanned again.
+            if !tick_step || tick || out.applied > 0 {
+                self.life.expire(clock);
+            }
             if lanes_up && !self.life.staging_revision() && self.fine_next.is_some() {
                 self.fine_building = self.fine_next.take();
             }
@@ -873,6 +1098,7 @@ impl FeedWorld {
             self.life.set_revision_frame_budget(Some(plant_budget(self.other_ms)));
             self.life.advance_expansion(gpu, &mut encoder, None)?;
             sw.ran[1] = self.life.advanced();
+            sw.why[1] = self.life.advance_why();
             expand_ms = expand_at.elapsed().as_secs_f64() * 1e3;
             if !self.life.staging_revision() && self.fine_building.is_some() {
                 self.fine_plants = self.fine_building.take();
@@ -899,6 +1125,7 @@ impl FeedWorld {
                 }
                 let canopy = self.life.record_canopy(gpu, &mut encoder, clock, None)?;
                 sw.canopy = canopy.jobs;
+                sw.why[2] = if sw.glow_terrain { "terrain" } else { canopy.why };
                 if canopy.rebuilt {
                     let (cw, ch) = renderer.params().canopy_extent();
                     copy_plane(&mut encoder, &canopy.buffer, renderer.canopy_texture(), (cw, ch, 1), 8);
@@ -913,7 +1140,9 @@ impl FeedWorld {
             let volume = renderer.volume_texture();
             // FEED-PACE: the scrub checks a lap after the lanes last moved, and the compose runs
             // while a dirty bit may be set (the scrub's own among them); else neither.
-            if self.world.scrub_owed() {
+            // FEED-STEP: under `life_step = "tick"` the scrub steps on the pictures that show
+            // a new tick only (a lap takes as many ticks as it took pictures).
+            if self.world.scrub_owed() && new_tick {
                 self.world.record_scrub(gpu, &mut encoder, &mut up, volume, None, None, SCRUB)?;
                 sw.scrub = SCRUB;
             }
@@ -942,6 +1171,9 @@ impl FeedWorld {
                 lit, &self.life.last_plant_update().dirty_columns, whole,
                 core.as_ref().map(|c| c.bricks()), &mut up)?;
             sw.resolve = whole || self.world.composed_live() || pages > 0 || !self.life.last_plant_update().dirty_columns.is_empty();
+            sw.why[3] = if sw.bytes { "bytes" } else if pages > 0 { "pages" } else if sw.scrub > 0 { "scrub" } else if sw.compose { "dirty" } else { "" };
+            sw.why[4] = if whole { "load" } else if self.world.composed_live() { "compose" } else if pages > 0 { "pages" }
+                else if sw.resolve { "columns" } else { "" };
             if let Some(core) = core.as_mut() {
                 if !loading {
                     let cols = self.world.take_columns();
@@ -972,6 +1204,9 @@ impl FeedWorld {
             if planes.roof && !loading && (self.world.take_roof_owed() || whole) {
                 self.world.record_roof(gpu, &mut encoder, &mut up, renderer.roof_texture(), whole)?;
                 sw.roof = true;
+                if sw.why[4].is_empty() {
+                    sw.why[4] = "roof";
+                }
             }
             mark(&mut encoder);
             if let Some(sky) = self.sky.as_mut() {
@@ -984,6 +1219,7 @@ impl FeedWorld {
                     (sw.sky_groups, sw.sky_words) = (step.region_groups, step.words);
                 }
                 sw.sky_whole = sky.baking_whole();
+                sw.why[5] = if sw.sky_words > 0 { "whole" } else if sw.sky_groups > 0 { "region" } else { "" };
             }
             mark(&mut encoder);
             // The glow, the emitter table and what the plant pass draws, on the frame clock.
@@ -994,8 +1230,12 @@ impl FeedWorld {
                 // a version applied or an expansion (a batch, a revision's publish); the
                 // plant cells' glow, colours and sizes follow the frame clock only while a
                 // record is changing (`LifeFeed::changing`; a settled one draws as it stands).
-                let life_moved = out.applied > 0 || self.life.advanced();
-                let clock_same = glow_from.as_ref().is_some_and(|l| l.clock == now.to_bits());
+                // FEED-STEP: under `tick`, only an expansion that may have changed what the front
+                // draws (a batch, a publish, a replay; not a fork or a staging revision's steps)
+                // moves the life (`LifeFeed::front_moved`).
+                let life_moved = out.applied > 0 || if tick_step { self.life.front_moved() } else { self.life.advanced() };
+                let moved_why = if out.applied > 0 { "apply" } else { "expand" };
+                let clock_same = glow_from.as_ref().is_some_and(|l| l.clock == life_now.to_bits());
                 let clocked = !clock_same && self.life.changing() > 0;
                 let lists_same = glow_from.as_ref().is_some_and(|l| l.same_lists(self.mark_glow.as_ref(), &self.animal_emitters));
                 let mut hosts_moved = false;
@@ -1005,7 +1245,7 @@ impl FeedWorld {
                     let at = std::time::Instant::now();
                     let (sources, cells) = match &self.mark_glow {
                         Some(g) => {
-                            let (mut sources, cells) = g.at(now);
+                            let (mut sources, cells) = g.at(life_now);
                             sources.extend_from_slice(&self.animal_emitters);
                             (sources, cells)
                         }
@@ -1020,25 +1260,40 @@ impl FeedWorld {
                     let volume = glow_from.take().filter(|_| same).and_then(|l| l.volume);
                     glow_from = Some(GlowFrom {
                         marks: self.mark_glow.clone(), animals: self.animal_emitters.clone(),
-                        clock: now.to_bits(), volume, sources, cells,
+                        clock: life_now.to_bits(), volume, sources, cells,
                     });
                     glow_at_ms = at.elapsed().as_secs_f64() * 1e3;
                 }
+                // FEED-STEP: under `tick` the glow volume takes the candle gains of the tick's
+                // first picture (the light the glowcaps cast follows the tick).
+                let glow_gains = match (&self.stepped, tick_step) {
+                    (Some(s), true) => s.gains.clone(),
+                    _ => gains.clone(),
+                };
                 glow_reused = lit && !clocked && !life_moved
-                    && glow_from.as_ref().is_some_and(|l| l.same_volume(out.applied, pages, revision, &gains));
+                    && glow_from.as_ref().is_some_and(|l| l.same_volume(out.applied, pages, revision, &glow_gains));
                 if lit && !glow_reused {
-                    let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
+                    let glow = self.life.record_glow(gpu, &mut encoder, clock, &glow_gains)?;
                     copy_plane(&mut encoder, &glow, renderer.glow_texture(), renderer.params().glow_extent(), 4);
                     sw.glow = true;
+                    sw.why[6] = if life_moved { moved_why } else if clocked { "clock" } else if hosts_moved { "hosts" }
+                        else if pages > 0 { "pages" } else {
+                            match glow_from.as_ref().and_then(|l| l.volume.as_ref()) {
+                                None => "first",
+                                Some((r, _)) if *r != revision => "publish",
+                                Some(_) => "gains",
+                            }
+                        };
                 }
                 mark(&mut encoder);
                 // FEED-PACE: the emitter table (changing cells' sizes at the clock, the host
                 // entries) is the held one when none of those moved.
-                if life_moved || hosts_moved || self.emit_at != Some(now.to_bits()) {
+                if life_moved || hosts_moved || self.emit_at != Some(life_now.to_bits()) {
                     let emit = self.life.record_emit_table(gpu, &mut encoder, clock)?;
                     sw.emit_cap = emit.cap;
+                    sw.why[7] = if life_moved { moved_why } else if hosts_moved { "hosts" } else { "clock" };
                     renderer.feed_emit(gpu, &mut encoder, &mut up, &emit.table, emit.cap, emit.view)?;
-                    self.emit_at = Some(now.to_bits());
+                    self.emit_at = Some(life_now.to_bits());
                 }
                 mark(&mut encoder);
                 if let Some(wind) = renderer.life_wind() {
@@ -1048,8 +1303,17 @@ impl FeedWorld {
                     self.life.set_previous_tips(core.as_ref().is_some_and(|c| c.object_motion()));
                     // FEED-PACE: the slot planes (colours at the clock, the sway in the breeze,
                     // the candle gains) are the held draw's when none of those moved.
-                    let key = (now.to_bits(), wind, gains.clone());
+                    // FEED-STEP: under `tick` a calm breeze keys as one draw at any picture clock.
+                    let key = (life_now.to_bits(), if tick_step { sway_key(wind) } else { wind }, gains.clone());
                     if life_moved || self.draw.is_none() || self.drawn.as_ref() != Some(&key) {
+                        sw.why[8] = match &self.drawn {
+                            _ if life_moved => moved_why,
+                            None => "first",
+                            _ if self.draw.is_none() => "first",
+                            Some(d) if d.0 != key.0 => "clock",
+                            Some(d) if d.1 != key.1 => "sway",
+                            Some(_) => "gains",
+                        };
                         let draw = self.life.record_draw(gpu, &mut encoder, clock, &wind, &gains)?;
                         sw.draw = true;
                         self.draw = Some(draw);
@@ -1060,7 +1324,7 @@ impl FeedWorld {
                     }
                 }
                 if let Some(last) = &mut glow_from {
-                    last.volume = lit.then_some((revision, gains));
+                    last.volume = lit.then_some((revision, glow_gains));
                 }
                 self.glow_from = glow_from;
             }
@@ -1113,6 +1377,7 @@ impl FeedWorld {
             gpu.queue.submit(earlier.into_iter().chain([commands]));
             finish.note(scope.end());
         }
+        self.submits += 1;
         self.other_ms = (began.elapsed().as_secs_f64() * 1e3 - expand_ms).max(0.0);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
@@ -1124,7 +1389,8 @@ impl FeedWorld {
                 "finish_ms":finish_ms,"shapes_ms":self.shapes_ms,"shapes":self.shapes.len(),"shape_words":self.shapes.words_len(),
                 "glow_at_ms":glow_at_ms,"glow_reused":glow_reused,"applied":out.applied,"tick":self.shown_tick,
                 "changing":self.life.changing(),"staging":self.life.staging_revision(),
-                "work":{"ran":sw.ran.map(u8::from),"glow_terrain":sw.glow_terrain,"canopy_jobs":sw.canopy,"bytes":sw.bytes,
+                "life_step":self.life_step.name(),"idle":false,"busy":self.busy,"new_tick":new_tick,
+                "work":{"ran":sw.ran.map(u8::from),"why":sw.why,"glow_terrain":sw.glow_terrain,"canopy_jobs":sw.canopy,"bytes":sw.bytes,
                     "pages":sw.pages,"scrub":sw.scrub,"compose":sw.compose,"resolve":sw.resolve,"roof":sw.roof,
                     "sky_groups":sw.sky_groups,"sky_words":sw.sky_words,"sky_whole":sw.sky_whole,"glow":sw.glow,
                     "emit_cap":sw.emit_cap,"draw":sw.draw,"runs":self.stage_runs,"skips":self.stage_skips}}));
@@ -1260,6 +1526,11 @@ impl RevisionWorker {
     /// The revision, back: planned, or stopped by an error (it steps on the presenter then).
     fn take_back(&self) -> Option<(RevisionWork, Result<()>)> {
         self.lock().back.take()
+    }
+
+    /// FEED-STEP: a revision is back to take ([`Self::take_back`] would give it).
+    fn has_back(&self) -> bool {
+        self.lock().back.is_some()
     }
 }
 
