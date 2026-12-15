@@ -3968,8 +3968,8 @@ mod founding_rejection_tests {
         let world = open_plane(&params.world);
         let sets = vec![
             "fauna.founders.capgnawer.founding_count=1".to_string(),
-            // Open sky everywhere: no face is fully dark.
-            "flora.glowcap.sun_shade_max=0".to_string(),
+            // Open sky everywhere, and no dark capacity: rule 9 founds no glowcap network.
+            "flora.mycelium.dark_capacity_per_m2=0".to_string(),
         ];
         let options = SessionOptions { placement_tries: 3, ..Default::default() };
         let (session, info, installs) = found_one(world, params, sets, options);
