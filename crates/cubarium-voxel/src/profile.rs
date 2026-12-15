@@ -434,10 +434,16 @@ pub enum Count {
     HuntFieldWalked,
     /// GC-FAUNA: of those, the cells inside a scan's reach.
     HuntFieldInScan,
+    /// VINE-SLOPE: latticevine face eligibility checks (a fine count: [`add_fine`]).
+    VineEligible,
+    /// VINE-SLOPE: real-slope queries the eligibility checks computed (cache misses).
+    SlopeQueries,
+    /// VINE-SLOPE: cells those slope queries read ([`crate::slope::SLOPE_CELLS`] each).
+    SlopeCells,
 }
 
 impl Count {
-    pub const ALL: [Count; 80] = [
+    pub const ALL: [Count; 83] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -518,6 +524,9 @@ impl Count {
         Count::HuntScans,
         Count::HuntFieldWalked,
         Count::HuntFieldInScan,
+        Count::VineEligible,
+        Count::SlopeQueries,
+        Count::SlopeCells,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -607,6 +616,9 @@ impl Count {
             Count::HuntScans => "hunt: patrol scans",
             Count::HuntFieldWalked => "hunt: field cells stepped over",
             Count::HuntFieldInScan => "hunt: field cells inside the scan",
+            Count::VineEligible => "vines: face eligibility checks",
+            Count::SlopeQueries => "ground slope: queries computed",
+            Count::SlopeCells => "ground slope: cells read",
         }
     }
 }

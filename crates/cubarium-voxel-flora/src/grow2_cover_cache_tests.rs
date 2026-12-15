@@ -40,7 +40,7 @@ fn world() -> World {
         voxel_m: 0.25,
         seed: 41,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let pore = cubarium_voxel::Materials::DEFAULT.field_capacity(Material::Soil);
     let cap = w.config().materials.pore_capacity(Material::Soil) * w.config().voxel_volume();

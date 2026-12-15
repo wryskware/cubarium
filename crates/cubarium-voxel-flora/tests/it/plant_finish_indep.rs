@@ -43,7 +43,7 @@ fn pond(x: u32, z: u32) -> bool {
 /// Soil at `y = 1, 2` under every column, its pores 0.6 full, no rain; a rock wall at
 /// `z = WALL`, `y = 3..=6`; the ponds dug to `y = 1` and filled.
 fn ground() -> World {
-    let config = VoxelConfig { width: W, height: H, depth: D, voxel_m: 1.0, seed: 41, rain_m_per_s: 0.0, ..VoxelConfig::default() };
+    let config = VoxelConfig { width: W, height: H, depth: D, voxel_m: 1.0, seed: 41, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let mut world = World::empty(config);
     let cell = world.config().voxel_volume();
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * cell;

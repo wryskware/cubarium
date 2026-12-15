@@ -10977,6 +10977,7 @@ world.rock_founding.residual_fill	0.2
 world.rock_founding.spring_reach_m	1.5
 world.seed	1
 world.slow_water_every	20
+world.soil_hold_deg	45.0
 world.soil_layer_first_rows	1
 world.soil_layer_growth	2.0
 world.soil_layer_max	6
