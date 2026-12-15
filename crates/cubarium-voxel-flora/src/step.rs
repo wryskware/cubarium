@@ -5059,7 +5059,8 @@ pub(crate) fn grow_stand_room(
     // The level it reflushes below and up to is `reflush_below` of [`SpeciesConfig::reflush_cap`]:
     // `alpha · W` once the stand is established, the leaf its seed gave it while it is not,
     // so the adult foliage capacity never spends a seedling's seed reserve.
-    let flush_to = sc.reflush_below * sc.reflush_cap(w0).min(p_cap);
+    // The light rule: `room` of that level (a stand with its whole crown reflushes as before).
+    let flush_to = sc.reflush_below * sc.reflush_cap(w0) * room;
     let dp_q = if p0 < flush_to {
         let mut want = ((d_p - dp_a) * flush_light).min((flush_to - p0 - dp_a).max(0.0));
         if let Some(left) = night_left {
