@@ -2060,6 +2060,8 @@ fn a_chosen_animal_seen_close_gets_a_rect_hugging_its_box() {
         bones: vec![IDENTITY, legs],
         ..Default::default()
     });
+    // A core needs a frame the renderer has finished (loading the plants draws one).
+    load_plants(&mut rig, &Scene::empty().floor(), vec![]);
     let mut core = rig.core();
     check(&mut rig, &mut core, "cubes");
 
