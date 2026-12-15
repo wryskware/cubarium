@@ -20,7 +20,7 @@ fn plot(n: u32, d: u32, voxel_m: f64, topology: Topology, available: f64, closed
         initial_atmosphere_m3: 0.0,
         rain_m_per_s: 0.0,
         evaporation_m_per_s: 0.0,
-        ..Config::default()
+        soil_hold_deg: 0.0, ..Config::default()
     };
     grid.climate.cc_per_c = 0.0;
     let mut world = World::empty(grid);

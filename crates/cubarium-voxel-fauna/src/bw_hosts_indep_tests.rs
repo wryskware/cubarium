@@ -17,6 +17,7 @@ fn world() -> World {
     let mut world = World::empty(Config {
         width: WIDTH, depth: 8, height: 40, voxel_m: V, seed: 13,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..Config::default()
     });
     for x in 0..i64::from(WIDTH) {

@@ -24,16 +24,19 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Plants that stand apart, from one general rule: fewer plants, spaced wider, with open ground between; the
   spacing to emerge from light, water and room, not from a number for each species. Wrysk 2026-12-14. Status:
-  not started; the first step is a measurement on a copy of Wrysk's save. It changes what the plants make, so it
-  goes hand in hand with the rebalance. Detail: design/handoffs/plant-spacing-2026-12-14.md; design/flora.md
-  "How close plants stand".
+  the light rule at its natural values is chosen and being built (upkeep at the world's productivity, full crown
+  shade, crown room); root water really shared comes next. It changes what the plants make, so it goes hand in
+  hand with the rebalance. Detail: design/handoffs/plant-spacing-2026-12-14.md; design/flora.md "How close
+  plants stand".
 - Glowcaps as troops on a hidden mycelium, out of the open fields (55,665 glowcap stands in Wrysk's save, and
-  they outlast the dry season). Wrysk 2026-12-14. Status: not started; the form and the looks are not chosen.
-  Detail: design/handoffs/glowcap-troops-2026-12-14.md; design/flora.md "Glowcap and other fungi".
+  they outlast the dry season). Wrysk 2026-12-14. Status: form, food and troop shape chosen; mushroom sizes and
+  what happens to "World 6 kept" open; building. Plan: design/glowcap-troops-plan-2026-12-14.md; decisions in
+  design/flora.md "Glowcap and other fungi"; measurements in design/handoffs/glowcap-troops-2026-12-14.md.
 - Vines off the steps of grassy slopes, without a hard rule: the riser between two grass levels is the grid's
-  way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: not started, given to the plant spacing work;
-  no approach chosen (the plant in front shading the face felt hacky to Wrysk; the other way is that the world
-  knows its real slope).
+  way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: chosen (the ground knows its real slope; soil
+  holds below 45°; vines only where it cannot), merged c8c759366 (`world.soil_hold_deg`); a vine face that loses
+  its ground falls as litter. Grass draped over gentle steps is a look to show Wrysk before it ships (pictures
+  being made).
   Detail: design/handoffs/vines-on-slope-steps-2026-12-14.md; design/flora.md "Latticevine".
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".

@@ -33,7 +33,7 @@ fn wall(per_bloom: f64, square: u32) -> (World, Flora, Vec<Face>) {
         voxel_m: 0.25,
         seed: 7,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * world.config().voxel_volume();

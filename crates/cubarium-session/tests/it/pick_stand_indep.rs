@@ -33,7 +33,7 @@ const CROWN_A: [i64; 3] = [6, 5, 4];
 
 /// A soil floor at y = 1; no night (day mode off), so the colony reads a fixed noon.
 fn plain() -> World {
-    let mut config = Config { width: W, height: H, depth: D, voxel_m: VOXEL_M, ..Default::default() };
+    let mut config = Config { width: W, height: H, depth: D, voxel_m: VOXEL_M, soil_hold_deg: 0.0, ..Default::default() };
     config.day.mode = cubarium_voxel::weather::DayMode::Off;
     let mut world = World::empty(config);
     for z in 0..D {

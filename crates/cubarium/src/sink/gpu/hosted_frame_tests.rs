@@ -37,6 +37,14 @@ mod rb_untangle;
 #[path = "hosted_frame_rb3_independent_tests.rs"]
 mod rb3_gpu;
 
+/// FINISH-ASIDE: the free camera's encoders finished on helper threads.
+#[path = "hosted_finish_aside_tests.rs"]
+mod finish_aside;
+
+/// FINISH-ASIDE: the independent test pass.
+#[path = "hosted_finish_aside_indep_tests.rs"]
+mod finish_aside_indep;
+
 /// VRAM-FIT: the presenter's fit when allocations fail for a while, end to end.
 #[path = "hosted_fit_tests.rs"]
 mod fit;

@@ -10,7 +10,7 @@ use serde_json::json;
 
 pub(crate) fn world() -> World {
     let mut w =
-        World::empty(Config { width: 32, height: 12, depth: 4, voxel_m: 0.25, rain_m_per_s: 0.0, ..Config::default() });
+        World::empty(Config { width: 32, height: 12, depth: 4, voxel_m: 0.25, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..Config::default() });
     for x in 0..32 {
         for z in 0..4 {
             w.apply(WorldCommand::SetMaterial { x, y: 0, z, material: Material::Bedrock });

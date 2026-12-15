@@ -36,7 +36,7 @@ struct Layers {
 
 /// A soil floor on bedrock, 48 x 40 x 16 (the pick tests' world), open to the sky.
 fn floor() -> Layers {
-    let c = Config { width: 48, height: 40, depth: 16, ..Config::default() };
+    let c = Config { width: 48, height: 40, depth: 16, soil_hold_deg: 0.0, ..Config::default() };
     let mut world = World::empty(c.clone());
     for z in 0..c.depth {
         for x in 0..c.width {

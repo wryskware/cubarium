@@ -73,7 +73,7 @@ fn world(soil_a: f64, wall_a: f64) -> World {
         seed: 7,
         rain_m_per_s: 0.0,
         closed_water_budget: true,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let vol = w.config().voxel_volume();
     for (&(x, y), &(m, pore)) in &cells {

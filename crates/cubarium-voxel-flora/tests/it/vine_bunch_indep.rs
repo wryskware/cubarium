@@ -43,7 +43,7 @@ fn world(depth: u32, torus: bool) -> World {
         seed: 11,
         topology: if torus { Topology::Torus } else { Topology::Ring },
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * world.config().voxel_volume();
