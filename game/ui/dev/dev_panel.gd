@@ -441,6 +441,8 @@ func _update_groups() -> void:
 		g.header.text = "▾" if unfolded else "▸"
 		g.count.text = "" if unfolded else "(%d)" % g.body.get_child_count()
 		g.body.visible = unfolded and g.body.get_child_count() > 0
+		# A group whose rows are all pinned has nothing left to fold: no header.
+		g.header.visible = g.body.get_child_count() > 0
 
 
 func _layout_changed() -> void:
