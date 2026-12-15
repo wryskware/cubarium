@@ -80,7 +80,10 @@ this page.
   slows the drying; the Core draws what would push the air above that into its
   reservoir, so the land keeps parching however long the season runs. When the
   dry season ends the Core breathes it back into the sky, so the wet season
-  opens with rain or storms (Wrysk 2026-12-14, card 20261214-s5d48).
+  opens with rain or storms (Wrysk 2026-12-14, card 20261214-s5d48). It gives
+  back only what it holds over the spring's working store, so the spring keeps
+  running; what it cannot give then (an old save's earlier draws) comes back at
+  a later season's end.
 - **The lake's return** (Wrysk 2026-12-08, a direction): after the early dry
   seasons the lake rises all the way back to its old shore; later, as dry
   seasons lengthen and wet ones shorten, it comes back a little less each
