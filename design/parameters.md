@@ -851,7 +851,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1377 rows)
+**`flora.*`** (1380 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2232,6 +2232,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.porous_crowns` | false | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: a foliage layer's porosity lets light through the plants' shade law, exp(-k (1-porosity) LAI); false (the rule since 2026-12-14): a crown shades with its whole leaf area, exp(-k LAI) |
 | `flora.crown_room` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: two crowns cannot hold leaves in one cell; the stand with more wood (ties to the lower id) holds it, and foliage capacity is alpha * wood * the share of its crown cells a stand holds |
 | `flora.establish_grown` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there |
+| `flora.income_follows_drink` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | root water: a stand's moisture factor mu this step is the soil's times min(1, water got / water asked); false: the soil's wetness before anyone drank |
+| `flora.roots_grow` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | root water: an upright plant's root box is the species' box scaled by its crown radius now over its grown crown radius (radius and depth to the nearest voxel, depth at least 1); false: the species' box at every size |
+| `flora.bigger_drinks_first` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | root water: in a soil voxel two or more stands share, the stands' share goes to them by wood, most first (ties to the lower id), each taking its ask until spent; false: split in proportion to the asks |
 
 **`fauna.*`** (8520 rows)
 

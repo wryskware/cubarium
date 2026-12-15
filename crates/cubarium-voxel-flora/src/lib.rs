@@ -4218,6 +4218,31 @@ pub struct FloraConfig {
     /// stands over its site with as much wood leave its crown. Off: the newborn's test only.
     #[serde(default = "default_true")]
     pub establish_grown: bool,
+    /// **Income follows the drink** (root water, Wrysk 2026-12-14): a stand's moisture
+    /// factor `μ` for this plant step (its income, its upkeep's water term, its runners and
+    /// its curing) is the soil's `μ` times the share of the water it asked for that it
+    /// actually got, `min(1, got / asked)`. A plant whose every root voxel gave in full reads
+    /// the soil's `μ` exactly, so a plant alone on wet soil earns as before. Off: `μ` is the
+    /// soil's wetness before anyone drank, as before; what it got is only recorded.
+    #[serde(default = "default_true")]
+    pub income_follows_drink: bool,
+    /// **Roots grow with the plant** (root water, Wrysk 2026-12-14): an upright plant's root
+    /// box (`step::root_dims`) is the species' box scaled by its crown now against its
+    /// grown crown, `f = R(wood) / R(wood_max)`: radius `rooting_radius · f` and depth
+    /// `rooting_depth · f`, each to the nearest voxel, the depth at least the support row. A
+    /// seedling drinks from the soil near its stem, a grown plant from the species' whole
+    /// box. Ground cover and fungi keep the species' box. Off: every stand's box is the
+    /// species'.
+    #[serde(default = "default_true")]
+    pub roots_grow: bool,
+    /// **The bigger plant drinks first** (root water, Wrysk 2026-12-14): in a soil voxel two
+    /// or more stands' root boxes share, the stands' share of what the voxel gave goes to
+    /// them in order of wood (most first, ties to the lower id), each taking what it asked
+    /// for until the share is spent. The latticevines and the ground-cover field keep their
+    /// proportional share of the voxel. A voxel only one stand reaches is split as before.
+    /// Off: every voxel's water is split in proportion to what each asked, as before.
+    #[serde(default = "default_true")]
+    pub bigger_drinks_first: bool,
     /// **The glowcap's mycelium and troops** (MYC-FIELD, [`mycelium`]).
     #[serde(default)]
     pub mycelium: MyceliumConfig,
@@ -4362,6 +4387,9 @@ impl FloraConfig {
             porous_crowns: false,
             crown_room: true,
             establish_grown: true,
+            income_follows_drink: true,
+            roots_grow: true,
+            bigger_drinks_first: true,
             mycelium: MyceliumConfig::derived(clocks),
         };
         for sp in Species::ALL {

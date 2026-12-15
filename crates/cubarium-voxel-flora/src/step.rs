@@ -2507,6 +2507,49 @@ pub(crate) struct DrinkScratch {
     gave: Vec<f64>,
     /// Under a plan, the batch positions bounded below their plan by the live world.
     bounded: Vec<u32>,
+    /// **The bigger plant drinks first** ([`FloraConfig::bigger_drinks_first`]): per
+    /// [`DRINK_BAND`], each stand's want in a voxel two or more stands' wants share, sorted
+    /// by voxel and then by the stand's place in the drink. Ordered at the read; empty with
+    /// the knob off, which [`stand_take`] reads as the proportional split.
+    shared: Vec<Vec<Shared>>,
+}
+
+/// One stand's want in a voxel other stands' wants share ([`DrinkScratch::shared`]).
+#[derive(Clone, Copy, Debug)]
+struct Shared {
+    voxel: u32,
+    /// The stand's place among the drink's active stands (its chunk's start plus its index
+    /// in the chunk): the same at any thread count.
+    pos: u32,
+    /// The wants of the voxel's stands before it in the order (more wood, then lower id).
+    ahead: f64,
+    /// All the voxel's stands' wants, summed in that order.
+    stands: f64,
+}
+
+/// What one stand's `want` takes of a voxel that gave `got` against `total` asked, and what
+/// counts as received for its income ([`FloraConfig::income_follows_drink`]): `(take, paid)`.
+/// A voxel that gave all that was asked pays every want in full, whatever the rounding of
+/// its share; its share is today's proportional one. Otherwise a stand alone among stands
+/// takes its proportional share; stands that share it take the stands' proportional share of
+/// the voxel (the vines and the field keep theirs) in their order, each its want until that
+/// is spent.
+fn stand_take(got: f64, want: f64, total: f64, shared: Option<&Shared>) -> (f64, f64) {
+    let proportional = split_proportional(got, want, total);
+    if got >= total {
+        return (proportional, want);
+    }
+    let take = match shared {
+        None => proportional,
+        Some(s) => (split_proportional(got, s.stands, total) - s.ahead).clamp(0.0, want),
+    };
+    (take, take)
+}
+
+/// The want of the stand at `pos` in `voxel`, if stands share that voxel ([`Shared`]).
+fn shared_at(shared: &[Vec<Shared>], voxel: u32, pos: u32) -> Option<&Shared> {
+    let band = shared.get(voxel as usize / DRINK_BAND)?;
+    band.binary_search_by_key(&(voxel, pos), |e| (e.voxel, e.pos)).ok().map(|k| &band[k])
 }
 
 /// Cells per **band** of the drink's per-cell scratch: the wants are filed by band as they
@@ -2528,6 +2571,9 @@ struct DrinkChunk {
     bands: Vec<Vec<(u32, u32, f64)>>,
     drinkable: Vec<f64>,
     roots: RootGeometry,
+    /// Each stand's `[asked, paid]` over its voxels, summed in the split's order
+    /// ([`stand_take`]): what its income reads with [`FloraConfig::income_follows_drink`].
+    paid: Vec<[f64; 2]>,
 }
 
 /// Soil coordinates only, invalidated by the world's runtime identity and terrain
@@ -2546,18 +2592,37 @@ struct RootCoords {
     cells: Vec<usize>,
 }
 
+/// **A stand's root box now**, `(depth, radius)` in voxels ([`FloraConfig::roots_grow`]):
+/// for an upright plant, the species' box scaled by its crown, `f = R(wood) / R(wood_max)`
+/// ([`SpeciesConfig::crown_radius_m_at`]): radius `rooting_radius · f` and depth
+/// `rooting_depth · f`, each to the nearest voxel, the depth at least the support row. A
+/// grown plant has the species' whole box; a lanternberry seedling, whose crown is capped at
+/// 0.125 m of its grown 0.4375 m, under a third of it each way. Ground cover, fungi, a
+/// species with no crown, and every stand with the knob off: the species' box.
+pub(crate) fn root_dims(config: &FloraConfig, stand: &Stand) -> (u32, u32) {
+    let sc = config.species(stand.species);
+    let full = (sc.rooting_depth, sc.rooting_radius);
+    if !config.roots_grow || !crate::room::takes_room(config, stand) {
+        return full;
+    }
+    let grown = sc.crown_radius_m_at(sc.wood_max);
+    let f = sc.crown_radius_m_at(stand.wood) / grown;
+    if !(grown > 0.0) || !f.is_finite() {
+        return full;
+    }
+    let f = f.clamp(0.0, 1.0);
+    let nearest = |n: u32| ((f64::from(n) * f + 0.5).floor() as u32).min(n);
+    (nearest(sc.rooting_depth).max(sc.rooting_depth.min(1)), nearest(sc.rooting_radius))
+}
+
 impl RootCoords {
-    fn matches(&self, stand: &Stand, sc: &SpeciesConfig) -> bool {
-        self.site == stand.site
-            && self.depth == sc.rooting_depth
-            && self.radius == sc.rooting_radius
+    fn matches(&self, stand: &Stand, dims: (u32, u32)) -> bool {
+        self.site == stand.site && (self.depth, self.radius) == dims
     }
 
-    fn new(view: &VoxelView<'_>, stand: &Stand, sc: &SpeciesConfig) -> Self {
+    fn new(view: &VoxelView<'_>, stand: &Stand, (depth, radius): (u32, u32)) -> Self {
         let c = view.config;
         let site = stand.site;
-        let depth = sc.rooting_depth;
-        let radius = sc.rooting_radius;
         let span = depth.min(site.y + 1);
         let mut cells = Vec::new();
         if span > 0 {
@@ -2613,7 +2678,7 @@ impl RootGeometry {
                 .boxes
                 .iter()
                 .zip(stands())
-                .all(|(b, s)| b.matches(s, config.species(s.species)))
+                .all(|(b, s)| b.matches(s, root_dims(config, s)))
         {
             return;
         }
@@ -2622,17 +2687,17 @@ impl RootGeometry {
         let mut old = std::mem::take(&mut self.boxes).into_iter().peekable();
         self.boxes.reserve(mine.len());
         for stand in stands() {
-            let sc = config.species(stand.species);
+            let dims = root_dims(config, stand);
             while old.peek().is_some_and(|b| b.site < stand.site) {
                 old.next();
             }
             let reused = if old.peek().is_some_and(|b| b.site == stand.site) {
-                old.next().filter(|b| b.matches(stand, sc))
+                old.next().filter(|b| b.matches(stand, dims))
             } else {
                 None
             };
             self.boxes
-                .push(reused.unwrap_or_else(|| RootCoords::new(view, stand, sc)));
+                .push(reused.unwrap_or_else(|| RootCoords::new(view, stand, dims)));
         }
     }
 }
@@ -2694,19 +2759,19 @@ impl std::ops::IndexMut<usize> for DrinkCells {
     }
 }
 
-fn for_bands<F>(cell: &mut DrinkCells, threads: usize, f: F)
+fn for_bands<T: Send, F>(bands: &mut [Vec<T>], threads: usize, f: F)
 where
-    F: Fn(usize, &mut Vec<(usize, [f64; 2])>) + Sync,
+    F: Fn(usize, &mut Vec<T>) + Sync,
 {
     #[cfg(feature = "parallel")]
-    if threads > 1 && cell.0.len() > 1 {
+    if threads > 1 && bands.len() > 1 {
         let pool = bevy_tasks::ComputeTaskPool::get_or_init(|| {
             bevy_tasks::TaskPoolBuilder::new().num_threads(threads).build()
         });
-        let per = cell.0.len().div_ceil(4 * threads);
+        let per = bands.len().div_ceil(4 * threads);
         let f = &f;
         pool.scope(|scope| {
-            for (group, bands) in cell.0.chunks_mut(per).enumerate() {
+            for (group, bands) in bands.chunks_mut(per).enumerate() {
                 scope.spawn(async move {
                     for (b, band) in bands.iter_mut().enumerate() {
                         f(group * per + b, band);
@@ -2717,7 +2782,7 @@ where
         return;
     }
     let _ = threads;
-    for (b, band) in cell.0.iter_mut().enumerate() {
+    for (b, band) in bands.iter_mut().enumerate() {
         f(b, band);
     }
 }
@@ -2943,6 +3008,7 @@ fn drink_reads(
         used,
         vine_wants,
         field_wants,
+        shared,
         ..
     } = scratch;
     let n = mine.len();
@@ -2957,7 +3023,7 @@ fn drink_reads(
         cell.0[v as usize / DRINK_BAND].push((v as usize, [0.0; 2]));
     }
     let chunks = &chunks[..*used];
-    for_bands(cell, threads, |b, band| {
+    for_bands(&mut cell.0, threads, |b, band| {
         // The vines and field seeded the band above. Only stands can add
         // more keys, so skip both the bitmap and the sums if nobody asked.
         if band.is_empty() && chunks.iter().all(|c| c.bands[b].is_empty()) {
@@ -2996,11 +3062,83 @@ fn drink_reads(
     for &(v, _, share) in vine_wants.iter().chain(field_wants.iter()) {
         cell[v as usize][0] += share;
     }
-    for_bands(cell, threads, |_, band| {
+    for_bands(&mut cell.0, threads, |_, band| {
         for (v, totals) in band {
             totals[1] = totals[0].min(drinkable_m3(&view, *v)).max(0.0);
         }
     });
+    // The bigger plant drinks first: each shared voxel's stands put in order once, here,
+    // against the stands as read. Band by band over a fixed partition, each band's wants in
+    // stand order, the order a total key: the same at any thread count.
+    if flora.config.bigger_drinks_first {
+        let mut starts = Vec::with_capacity(chunks.len());
+        let mut at = 0u32;
+        for c in chunks {
+            starts.push(at);
+            at += c.ids.len() as u32;
+        }
+        shared.resize_with(cell.0.len(), Vec::new);
+        let stands = &flora.stands;
+        let mine = &mine;
+        for_bands(shared, threads, |b, out| {
+            out.clear();
+            let mut all: Vec<(u32, u32, f64)> = Vec::new();
+            for (c, chunk) in chunks.iter().enumerate() {
+                all.extend(chunk.bands[b].iter().map(|&(v, k, want)| (v, starts[c] + k, want)));
+            }
+            // Stable: within a voxel, the wants stay in stand order.
+            all.sort_by_key(|e| e.0);
+            let stand = |pos: u32| &stands[mine[pos as usize] as usize];
+            let mut i = 0;
+            while i < all.len() {
+                let voxel = all[i].0;
+                let j = i + all[i..].iter().take_while(|e| e.0 == voxel).count();
+                if j - i >= 2 {
+                    let group = &mut all[i..j];
+                    group.sort_by(|a, b| {
+                        let (sa, sb) = (stand(a.1), stand(b.1));
+                        sb.wood.total_cmp(&sa.wood).then(sa.id.cmp(&sb.id))
+                    });
+                    let mut sum = 0.0;
+                    for e in group.iter() {
+                        sum += e.2;
+                    }
+                    let mut ahead = 0.0;
+                    for e in group.iter() {
+                        out.push(Shared { voxel, pos: e.1, ahead, stands: sum });
+                        ahead += e.2;
+                    }
+                }
+                i = j;
+            }
+            out.sort_unstable_by_key(|e| (e.voxel, e.pos));
+        });
+    } else {
+        shared.clear();
+    }
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::fine() {
+        // ROOT-WATER's cost, in counts: stands read, their root boxes' voxels (as walked, soil
+        // or not) and soil cells, the stand-voxel wants, and the voxels stands share.
+        let (mut boxes, mut cells) = (0u64, 0u64);
+        for c in chunks {
+            for r in &c.roots.boxes {
+                boxes += u64::from(r.depth.min(r.site.y + 1)) * u64::from(2 * r.radius + 1) * u64::from(2 * r.radius + 1);
+                cells += r.cells.len() as u64;
+            }
+        }
+        let wants: usize = chunks.iter().map(|c| c.wants().count()).sum();
+        let shared_wants: usize = shared.iter().map(Vec::len).sum();
+        let shared_voxels: usize = shared.iter().map(|b| b.iter().filter(|e| e.ahead == 0.0 && e.stands > 0.0).count()).sum();
+        use cubarium_voxel::profile::spot::count;
+        count("n.root.drinks", 1);
+        count("n.root.stands", n as u64);
+        count("n.root.box_voxels", boxes);
+        count("n.root.soil_cells", cells);
+        count("n.root.wants", wants as u64);
+        count("n.root.shared_wants", shared_wants as u64);
+        count("n.root.shared_voxels", shared_voxels as u64);
+    }
 }
 
 /// The drink after [`drink_reads`]: withdrawn from the live world at once (the chained
@@ -3061,18 +3199,36 @@ fn drink_split(flora: &Flora, threads: usize, scratch: &mut DrinkScratch, planne
         field_wants,
         field_ids,
         field_got,
+        shared,
         ..
     } = scratch;
     cubarium_voxel::voxel_seq!(sp, "settle.stands");
     let read: usize = chunks.iter().take(*used).map(|c| c.ids.len()).sum();
     {
-        // The same split as the read, so each chunk's `out` is its own stands'.
-        let cell = &*cell;
-        for_chunks(read, threads, chunks, DrinkChunk::default, |_, chunk| {
-            let DrinkChunk { out, bands, .. } = chunk;
+        // The same split as the read, so each chunk's `out` is its own stands' and its
+        // range's start is its stands' place in the drink ([`Shared::pos`]).
+        let (cell, shared) = (&*cell, &*shared);
+        let follows = flora.config.income_follows_drink;
+        for_chunks(read, threads, chunks, DrinkChunk::default, |range, chunk| {
+            let DrinkChunk { out, bands, paid, .. } = chunk;
+            paid.clear();
+            paid.resize(out.len(), [0.0; 2]);
             for &(v, k, want) in bands.iter().flatten() {
                 let [total, got] = cell[v as usize];
-                out[k as usize].taken_m3 += split_proportional(got, want, total);
+                let (take, pay) = stand_take(got, want, total, shared_at(shared, v, range.start as u32 + k));
+                out[k as usize].taken_m3 += take;
+                let p = &mut paid[k as usize];
+                p[0] += want;
+                p[1] += pay;
+            }
+            // Income follows the drink: `μ` times the share of its ask a stand got. A stand
+            // every voxel paid in full keeps the soil's `μ` to the bit.
+            if follows {
+                for (d, &[asked, got]) in out.iter_mut().zip(paid.iter()) {
+                    if asked > 0.0 && got < asked {
+                        d.moisture *= (got / asked).max(0.0);
+                    }
+                }
             }
         });
     }
@@ -3361,6 +3517,7 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
         receipts,
         field_wants,
         field_ids,
+        shared,
         ..
     } = &mut scratch;
     *pending = false;
@@ -3380,9 +3537,21 @@ pub(crate) fn finish(flora: &mut Flora, plan: DrinkPlan) {
             let got = short[k].1;
             Some(split_proportional(planned, want, total) - split_proportional(got, want, total))
         };
+        // A stand's shortfall by the split that credited it ([`stand_take`]): in a voxel
+        // stands share, off the smallest first.
+        let stand_debit = |v: u32, pos: u32, want: f64| -> Option<f64> {
+            let k = short.binary_search_by_key(&v, |p| p.0).ok()?;
+            let [total, planned] = cell[v as usize];
+            let got = short[k].1;
+            let s = shared_at(shared, v, pos);
+            Some(stand_take(planned, want, total, s).0 - stand_take(got, want, total, s).0)
+        };
+        let mut start = 0u32;
         for chunk in chunks.iter().take(*used) {
+            let base = start;
+            start += chunk.ids.len() as u32;
             for &(v, k, want) in chunk.wants() {
-                let Some(d) = debit(v, want) else { continue };
+                let Some(d) = stand_debit(v, base + k, want) else { continue };
                 let (site, id) = chunk.idents[k as usize];
                 // The stand by id among the site's (a plant and a fungus may share it).
                 if let Some(j) = crate::on_site(&flora.stands, site).find(|&j| flora.stands[j].id == id) {
@@ -6913,7 +7082,7 @@ mod tests {
             assert_eq!(roots.boxes.len(), stands.len());
             for (b, stand) in roots.boxes.iter().zip(&stands) {
                 let sc = flora.config.species(stand.species);
-                assert!(b.matches(stand, sc));
+                assert!(b.matches(stand, (sc.rooting_depth, sc.rooting_radius)));
                 let span = sc.rooting_depth.min(stand.site.y + 1);
                 let r = i64::from(sc.rooting_radius);
                 let mut expected = Vec::new();
@@ -7860,6 +8029,9 @@ mod tests {
             (33, 9, 0.5, 6, 2),
         ] {
             let (mut flora, mut world) = crowded(width, depth, fill, seed);
+            // The reference is the sweep as it was: root water before 2026-12-14 (the soil's
+            // μ, species root boxes, the proportional split).
+            (flora.config.income_follows_drink, flora.config.roots_grow, flora.config.bigger_drinks_first) = (false, false, false);
             let (mut ref_flora, mut ref_world) = (flora.clone(), world.clone());
             // Twice, so the second call runs on the scratch the first one left behind.
             for round in 0..2 {
@@ -8447,6 +8619,10 @@ mod seedling_reflush_tests;
 mod light_rule_tests;
 
 #[cfg(test)]
+#[path = "root_water_tests.rs"]
+mod root_water_tests;
+
+#[cfg(test)]
 #[path = "step_sky_record_tests.rs"]
 mod sky_record_tests;
 
@@ -8471,6 +8647,10 @@ impl cubarium_voxel::memory::HeapBytes for DrinkScratch {
         r.vec(&child(p, "batch"), &self.batch);
         r.vec(&child(p, "gave"), &self.gave);
         r.vec(&child(p, "bounded"), &self.bounded);
+        r.vec(&child(p, "shared"), &self.shared);
+        for band in &self.shared {
+            r.vec(&child(p, "shared.items"), band);
+        }
         self.chunks.heap_bytes(r, &child(p, "chunks"));
     }
 }
@@ -8483,6 +8663,7 @@ impl cubarium_voxel::memory::HeapBytes for DrinkChunk {
         r.vec(&child(p, "ids"), &self.ids);
         r.vec(&child(p, "idents"), &self.idents);
         r.vec(&child(p, "drinkable"), &self.drinkable);
+        r.vec(&child(p, "paid"), &self.paid);
         self.bands.heap_bytes(r, &child(p, "bands"));
         self.roots.heap_bytes(r, &child(p, "roots"));
     }
@@ -8555,7 +8736,7 @@ mod torus_tests {
             unique.dedup();
             assert_eq!(unique.len(), got.len());
             assert!(got.contains(&world.config().index(-1, 2, depth - 1)));
-            let cached = RootCoords::new(&view, &stand, sc);
+            let cached = RootCoords::new(&view, &stand, (sc.rooting_depth, sc.rooting_radius));
             assert_eq!(cached.cells, got);
             let (mut walked, mut water) = (Vec::new(), Vec::new());
             read_root_box(&view, site, 2, radius, sc.saturated_pore, &mut walked, &mut water);

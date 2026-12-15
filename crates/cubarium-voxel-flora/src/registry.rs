@@ -669,6 +669,12 @@ fn rows() -> Vec<Row> {
             .grade("N").prov("decision: Wrysk 2026-12-14"),
         r("flora.establish_grown", "switch (true / false)", Range::any(), "light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there")
             .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.income_follows_drink", "switch (true / false)", Range::any(), "root water: a stand's moisture factor mu this step is the soil's times min(1, water got / water asked); false: the soil's wetness before anyone drank")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.roots_grow", "switch (true / false)", Range::any(), "root water: an upright plant's root box is the species' box scaled by its crown radius now over its grown crown radius (radius and depth to the nearest voxel, depth at least 1); false: the species' box at every size")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.bigger_drinks_first", "switch (true / false)", Range::any(), "root water: in a soil voxel two or more stands share, the stands' share goes to them by wood, most first (ties to the lower id), each taking its ask until spent; false: split in proportion to the asks")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
     ]);
     rows
 }
