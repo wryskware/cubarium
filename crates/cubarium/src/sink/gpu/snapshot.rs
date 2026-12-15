@@ -515,6 +515,8 @@ pub struct SnapshotCopier {
     /// COVER-WIRE: the cover looks' face reader, with `[render.meadow] cover_looks` on: the
     /// tufts of the species it draws are then left out of the stands.
     cover: Option<crate::voxel::cover_feed::CoverReader>,
+    /// COVER-DRAPE (`[render.meadow] cover_drape`): how the cover reader drapes risers.
+    cover_drape: cubarium_voxel::registry::CoverDrape,
     /// The tufts kept beside the cover looks (a buffer reused between fills).
     cover_tufts: Vec<Stand>,
     /// HOOK-MEASURE ([`crate::sink::gpu::pack_timer::hook_serial`]): the live scene's parts
@@ -551,6 +553,7 @@ impl SnapshotCopier {
             ground_keys: Vec::new(),
             render_cover: Default::default(),
             cover: None,
+            cover_drape: Default::default(),
             cover_tufts: Vec::new(),
             serial: crate::sink::gpu::pack_timer::hook_serial(),
         }
@@ -562,7 +565,23 @@ impl SnapshotCopier {
     /// the fills are as before.
     pub fn set_cover_looks(&mut self, on: bool) {
         if on != self.cover.is_some() {
-            self.cover = on.then(Default::default);
+            let way = self.cover_drape;
+            self.cover = on.then(|| {
+                let mut reader = crate::voxel::cover_feed::CoverReader::default();
+                reader.drape = crate::voxel::cover_feed::drape::DrapeReader::new(way);
+                reader
+            });
+        }
+    }
+
+    /// COVER-DRAPE (`[render.meadow] cover_drape`): with the cover looks on, draw a tread's cover
+    /// down over the riser below its edge where soil holds there, this way. Off (the default),
+    /// the fills are as before.
+    pub fn set_cover_drape(&mut self, way: cubarium_voxel::registry::CoverDrape) {
+        self.cover_drape = way;
+        if let Some(c) = &mut self.cover && c.drape.way != way {
+            c.drape = crate::voxel::cover_feed::drape::DrapeReader::new(way);
+            c.reset();
         }
     }
 

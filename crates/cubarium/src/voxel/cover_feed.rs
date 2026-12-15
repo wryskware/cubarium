@@ -36,6 +36,11 @@ use rustc_hash::{FxHashMap, FxHasher};
 use super::cover_looks::{self, Colours, CoverLook, Env, FaceIn, Level, NO_GROUND, Neighbours};
 use super::cover_looks::moss::cushions::{self, Cushions};
 use super::cover_looks::meadow::{self, Meadow};
+use cubarium_voxel::registry::CoverDrape;
+
+/// COVER-DRAPE: a tread's cover drawn down over the riser below its edge.
+#[path = "cover_drape.rs"]
+pub mod drape;
 
 /// The species this feed draws, in its look order.
 pub const SPECIES: [Species; 3] = [Species::Springturf, Species::Velvetpad, Species::Stonecushion];
@@ -61,6 +66,10 @@ pub fn drawn(species: Species) -> bool {
 /// is the voxel at `(x + dx, y + dy, z + dz)` from the support, `dx, dz` in `-1..=1`, `dy` in
 /// `0..4` (the support's row and the three above, where the cells and their contact faces
 /// fall). A voxel outside the world (past a closed `z` edge, above the top) reads solid.
+///
+/// COVER-DRAPE: above the mask's 36 bits, the sides whose riser the face's cover is drawn
+/// over (bits [`drape::SHIFT`]`..+4`, in [`drape::SIDES`] order) and how ([`drape::FOLD`]);
+/// all clear with the drape off. Kept in this word so every cache keyed on it follows them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoverFace {
     pub face: FaceIn,
@@ -75,6 +84,20 @@ impl CoverFace {
             return None;
         }
         Some((self.solid >> (dy * 9 + (dz + 1) * 3 + (dx + 1))) & 1 == 1)
+    }
+
+    /// COVER-DRAPE: the sides draped, a bit each in [`drape::SIDES`] order.
+    pub fn drape_sides(&self) -> u8 {
+        ((self.solid >> drape::SHIFT) & 15) as u8
+    }
+
+    /// COVER-DRAPE: how the draped sides are drawn.
+    pub fn drape_way(&self) -> CoverDrape {
+        match (self.drape_sides(), self.solid & drape::FOLD != 0) {
+            (0, _) => CoverDrape::Off,
+            (_, true) => CoverDrape::Fold,
+            (_, false) => CoverDrape::Hang,
+        }
     }
 }
 
@@ -207,6 +230,8 @@ pub fn read(view: &VoxelView<'_>, flora: FloraView<'_>) -> CoverFaces {
 #[derive(Default)]
 pub struct CoverReader {
     faces: Option<Arc<CoverFaces>>,
+    /// COVER-DRAPE: marks each read's draped sides ([`drape::DrapeReader`]; off by default).
+    pub drape: drape::DrapeReader,
     /// The plant step, tick and world of the last read.
     step: u64,
     tick: u64,
@@ -219,6 +244,7 @@ impl CoverReader {
     /// Forget the faces: the next fill reads again.
     pub fn reset(&mut self) {
         self.faces = None;
+        self.drape.reset();
     }
 
     /// The faces for this fill, re-read when due.
@@ -233,7 +259,9 @@ impl CoverReader {
             Some(_) => self.world != world || step != self.step || flora.tick <= self.tick,
         };
         if due {
-            self.faces = Some(Arc::new(read(view, flora)));
+            let mut faces = read(view, flora);
+            self.drape.mark(view, &mut faces.faces);
+            self.faces = Some(Arc::new(faces));
             self.reads += 1;
         }
         self.step = step;
@@ -398,6 +426,8 @@ pub struct BuildCounts {
     pub paint_bytes: usize,
     /// The whole build's wall time.
     pub wall_ms: f64,
+    /// COVER-DRAPE: the faces' draped sides.
+    pub drape_sides: usize,
 }
 
 /// What differs between a brick's last faces and its new ones, by field.
@@ -530,6 +560,9 @@ impl Built {
             let full = mine.max_by_key(|b| b.faces).map_or_else(String::new, |b|
                 format!(" fullest at ({:.0}, {:.0}, {:.0})", b.pos[0] + BRICK as f32 / 2.0, b.y + 1.0, b.pos[2] + BRICK as f32 / 2.0));
             out += &format!("; {name}: {faces} faces in {n} bricks{full}");
+        }
+        if self.counts.drape_sides > 0 {
+            out += &format!("; drape: {} sides", self.counts.drape_sides);
         }
         out + &format!("; {:.1} MB of faces", self.model_bytes() as f64 / 1e6)
     }
@@ -690,8 +723,12 @@ fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], noise: Option<&[[
     let (_, depth, wrap_z) = shape;
     let mut out = Vec::new();
     let mut levels = Vec::new();
+    // COVER-DRAPE: each draped side's near cells, from its tread's (the coarser levels' too).
+    let mut drapes: Vec<(usize, Vec<cover_looks::Cell>)> = Vec::new();
+    let mut coarse = Vec::new();
     for s in [8, 4, 2, 1] {
         let mut cells = Vec::new();
+        let mut draped = Vec::new();
         for (n, (cf, nb)) in faces.iter().enumerate() {
             let f = &cf.face;
             out.clear();
@@ -702,32 +739,74 @@ fn meadow_cells(m: &Meadow, faces: &[(CoverFace, Neighbours)], noise: Option<&[[
                 (None, false) => m.cells(f, nb, Level::Near, env, &mut out),
             }
             for cell in &out {
-                let p = [
-                    f.site.x as i32 * s + cell.at[0],
-                    (f.site.y as i32 + 1) * s + cell.at[1],
-                    f.site.z as i32 * s + cell.at[2],
-                ];
-                // Never through the ground: a cell whose world voxel is solid is dropped.
-                let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
-                let zw = if wrap_z { wz.rem_euclid(depth as i32) } else { wz };
-                if wy < 0 || zw < 0 || zw >= depth as i32 {
-                    continue;
-                }
-                if solid.at(wx, wy, wz) {
-                    continue;
-                }
+                let Some(p) = brick_cell(cf, s, cell, key, depth, wrap_z, solid) else { continue };
                 // Four bits for height, two for sickle tips crossing the support edge.
                 let mut tag = cell.at[1] as u8;
                 tag |= u8::from(!(0..s).contains(&cell.at[0])) << 4;
                 tag |= u8::from(!(0..s).contains(&cell.at[2])) << 5;
-                cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb, tag));
+                cells.push((p, cell.rgb, tag));
+            }
+            let sides = cf.drape_sides();
+            if sides == 0 {
+                continue;
+            }
+            for (side, &(dx, dz)) in drape::SIDES.iter().enumerate().filter(|(k, _)| sides & (1 << k) != 0) {
+                match s {
+                    8 => {
+                        let mut near = Vec::new();
+                        drape::near_cells(cf.drape_way(), f.site, side, &out, f.cover, &mut near);
+                        drapes.push((n, near));
+                    }
+                    // The far block: the tread's own, in front of the riser (no lean).
+                    1 => if let Some(c) = out.first() {
+                        let cell = cover_looks::Cell { at: [dx, -1, dz], rgb: c.rgb };
+                        if let Some(p) = brick_cell(cf, 1, &cell, key, depth, wrap_z, solid) {
+                            draped.push((p, cell.rgb, 0));
+                        }
+                    },
+                    _ => {}
+                }
             }
         }
+        // The drape's cells after every tread's: where they meet a lower tread's, its own win.
+        if s != 1 {
+            for (n, near) in &drapes {
+                let cf = &faces[*n].0;
+                let level: &[cover_looks::Cell] = if s == 8 {
+                    near
+                } else {
+                    coarse.clear();
+                    drape::coarsen(near, s, &mut coarse);
+                    &coarse
+                };
+                for cell in level {
+                    let Some(p) = brick_cell(cf, s, cell, key, depth, wrap_z, solid) else { continue };
+                    // Height 0 (still); off its tread's column, the edge bit leans it back
+                    // into the support as the levels blend.
+                    let tag = (u8::from(!(0..s).contains(&cell.at[0])) << 4) | (u8::from(!(0..s).contains(&cell.at[2])) << 5);
+                    draped.push((p, cell.rgb, tag));
+                }
+            }
+        }
+        cells.extend(draped);
         if !cells.is_empty() {
             levels.push((s, cells));
         }
     }
     levels
+}
+
+/// A face's cell at scale `s` as a brick's (relative to the brick's corner, `y` absolute), or
+/// `None` where its world voxel is solid or off the world: never through the ground.
+fn brick_cell(cf: &CoverFace, s: i32, cell: &cover_looks::Cell, key: BrickKey, depth: u32, wrap_z: bool, solid: &Solid) -> Option<[i32; 3]> {
+    let f = &cf.face;
+    let p = [f.site.x as i32 * s + cell.at[0], (f.site.y as i32 + 1) * s + cell.at[1], f.site.z as i32 * s + cell.at[2]];
+    let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
+    let zw = if wrap_z { wz.rem_euclid(depth as i32) } else { wz };
+    if wy < 0 || zw < 0 || zw >= depth as i32 || solid.at(wx, wy, wz) {
+        return None;
+    }
+    Some([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s])
 }
 
 /// The capture's `moss_brick` eighth cells (its coarse levels are made from them).
@@ -738,6 +817,8 @@ fn moss_cells(look: &Cushions, faces: &[(CoverFace, Neighbours)], noise: Option<
     let s = cover_looks::NEAR;
     let mut out = Vec::new();
     let mut cells = Vec::new();
+    let mut draped = Vec::new();
+    let mut near = Vec::new();
     for (n, (cf, nb)) in faces.iter().enumerate() {
         let f = &cf.face;
         out.clear();
@@ -746,14 +827,18 @@ fn moss_cells(look: &Cushions, faces: &[(CoverFace, Neighbours)], noise: Option<
             None => look.cells(f, nb, Level::Near, env, &mut out),
         }
         for cell in &out {
-            let p = [f.site.x as i32 * s + cell.at[0], (f.site.y as i32 + 1) * s + cell.at[1], f.site.z as i32 * s + cell.at[2]];
-            let (wx, wy, wz) = (p[0].div_euclid(s), p[1].div_euclid(s), p[2].div_euclid(s));
-            let zw = if wrap_z { wz.rem_euclid(depth as i32) } else { wz };
-            if wy < 0 || zw < 0 || zw >= depth as i32 { continue; }
-            if solid.at(wx, wy, wz) { continue; }
-            cells.push(([p[0] - key.x as i32 * s, p[1], p[2] - key.z as i32 * s], cell.rgb, cell.at[1].clamp(0, 15) as u8));
+            let Some(p) = brick_cell(cf, s, cell, key, depth, wrap_z, solid) else { continue };
+            cells.push((p, cell.rgb, cell.at[1].clamp(0, 15) as u8));
+        }
+        // COVER-DRAPE: the draped sides' cells (height 0), after every tread's.
+        let sides = cf.drape_sides();
+        for side in (0..4).filter(|k| sides & (1 << k) != 0) {
+            near.clear();
+            drape::near_cells(cf.drape_way(), f.site, side, &out, f.cover, &mut near);
+            draped.extend(near.iter().filter_map(|cell| brick_cell(cf, s, cell, key, depth, wrap_z, solid).map(|p| (p, cell.rgb, 0u8))));
         }
     }
+    cells.extend(draped);
     if cells.is_empty() { Vec::new() } else { vec![(s, cells)] }
 }
 
@@ -1079,7 +1164,7 @@ fn build_with(faces: &CoverFaces, cache: &mut BrickCache, reference: bool) -> Re
             l
         }
     };
-    let mut counts = BuildCounts::default();
+    let mut counts = BuildCounts { drape_sides: faces.faces.iter().map(|f| f.drape_sides().count_ones() as usize).sum(), ..BuildCounts::default() };
     let columns = Columns::of(faces);
     let mut groups: BTreeMap<BrickKey, Group> = BTreeMap::new();
     for (n, cf) in faces.faces.iter().enumerate() {

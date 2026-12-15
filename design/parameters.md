@@ -11068,6 +11068,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 
 | path | value | unit | range | what |
 | --- | --- | --- | --- | --- |
+| `render.meadow.cover_drape` | "off" | mode (off, hang, fold) | (-inf, inf) | draw a tread's ground cover down over the riser below its edge where soil holds there (off: bare risers; hang: blades hanging over the lip; fold: the cover folded onto the riser) |
 | `render.meadow.cover_far_px` | 8.0 | px | [0, inf) | output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off) |
 | `render.meadow.sheen` | 0.800000011920929 | per displacement | [0, inf) | light sheen of a bent blade per unit of its lean (a unit-strength gust crest); 0 off |
 | `render.meadow.sheen_ceiling` | 0.8999999761581421 | fraction | [0, 1] | the most sheen a lean past a unit-strength gust crest eases toward (soft knee) |
