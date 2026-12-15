@@ -66,24 +66,11 @@ fn exact(threads: usize) {
                 }
             }
         }
-        // Multiple fungal sources share a face: their floating-point fold must stay
-        // in stand order. Clone a real seeded stand so its edible tissue is valid.
-        let wood_max = flora
-            .config()
-            .species(cubarium_voxel_flora::Species::Glowcap)
-            .wood_max;
-        assert!(flora.apply(
-            &world,
-            cubarium_voxel_flora::Command::Seed {
-                x: 0,
-                z: 0,
-                species: cubarium_voxel_flora::Species::Glowcap,
-                wood: wood_max,
-            }
-        ));
-        let mut stands = flora.view().stands.to_vec();
-        assert!(!stands.is_empty());
-        stands.push(stands[0].clone());
+        // One troop and ground mycelium share a face.
+        flora.seed_troop(&world, site, 0.002, 0.001).unwrap();
+        let g = ground.iter_mut().find(|g| g.site == site).unwrap();
+        g.myc = 0.002;
+        g.net = flora.view().troop_at(site).unwrap();
         for source in [CueSource::Detritus, CueSource::Film, CueSource::Fungal] {
             for threshold in [CueConfig::default().threshold, 0.0, -0.1] {
                 let view = world.view();
@@ -113,7 +100,7 @@ fn exact(threads: usize) {
                     }
                     let fv = FloraView {
                         ground: if turn >= 3 { &[] } else { &ground },
-                        stands: if turn >= 3 { (&[]).into() } else { (&stands).into() },
+                        mycelium: if turn >= 3 { cubarium_voxel_flora::Mycelium::none() } else { flora.view().mycelium },
                         ..flora.view()
                     };
                     let a = serial.serial_update(&view, &fv);
@@ -143,7 +130,6 @@ fn exact(threads: usize) {
                 let mut split = serial.clone();
                 let fv = FloraView {
                     ground: &ground[..1],
-                    stands: (&stands).into(),
                     ..flora.view()
                 };
                 assert_eq!(
@@ -184,7 +170,7 @@ impl DetritusField {
         // Sources: for the detritus field every site holding detritus — litter or
         // carrion on the ground — that is a node; a fungal cap standing on a face is food
         // and not a source there ([`detritus_of`]). For the fungal field every stocked
-        // saprotroph stand's root face. Each is a root, with its emission noted.
+        // troop centre and every face with edible mycelium. Each is a root, with its emission noted.
         self.work.clear();
         match self.source {
             CueSource::Detritus => {
@@ -227,23 +213,19 @@ impl DetritusField {
                 }
             }
             CueSource::Fungal => {
-                // Edible caps emit first; a cropped fungus still advertises exposed
-                // mycelium when the species offers it to grazers.
-                for st in fv.stands.iter().filter(|st| {
-                    fv.config.species(st.species).trophic
-                        == cubarium_voxel_flora::Trophic::Saprotroph
-                }) {
-                    let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
+                let caps = fv.troops().map(|(_, tr)| (tr.site, tr.caps.organic));
+                let faces = fv.ground.iter().map(|g| (g.site, g.myc * fv.config.mycelium.graze_fraction.clamp(0.0, 1.0)));
+                for (site, edible) in caps.chain(faces) {
                     if !(edible > 0.0) {
                         continue;
                     }
-                    let Some(n) = graph.node(i64::from(st.site.x), st.site.y, st.site.z) else {
+                    let Some(n) = graph.node(i64::from(site.x), site.y, site.z) else {
                         continue;
                     };
                     let n = n as usize;
                     let add = edible / self.cue.emit_reference * UPDATE_S;
                     if self.seen[n] == epoch {
-                        // Two stands on one face emit as their summed stock would.
+                        // Caps and mycelium on one face emit as their summed stock would.
                         self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
                     } else {
                         self.emit[n] = add.min(UPDATE_S);

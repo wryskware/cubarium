@@ -1909,8 +1909,8 @@ pub(super) fn shore_eggs(fauna: &mut crate::live::Apply<'_>, view: &VoxelView<'_
     }
 }
 
-/// **A fungal egg site** ([`crate::EggSite::Fungus`]): whether a fungus holding cap tissue
-/// stands on a support face within `radius_m` of `site` — around the ring, across the
+/// **A fungal egg site** ([`crate::EggSite::Fungus`]): whether edible mycelium
+/// grows on a support face within `radius_m` of `site` — around the ring, across the
 /// strip, and on `site`'s own row or one up or down.
 pub(crate) fn fungus_near(view: &VoxelView<'_>, flora: &Flora, site: Site, radius_m: f64) -> bool {
     let fv = flora.view();
@@ -1933,7 +1933,7 @@ pub(crate) fn fungus_near(view: &VoxelView<'_>, flora: &Flora, site: Site, radiu
                     continue;
                 }
                 let s = Site { x: x as u32, y: y as u32, z: z as u32 };
-                if fv.fungus_at(s).is_some_and(|f| f.foliage > 0.0) {
+                if fv.edible_mycelium_at(s) > 0.0 {
                     return true;
                 }
             }

@@ -10,7 +10,7 @@
 //!   can; one short of an egg lays none. The clutch rises with the reserve up to
 //!   `clutch_max`.
 //! - **Eggs at the fungus**: with `EggSite::Fungus` a ready layer lays within
-//!   `egg_fungus_radius_m` of a glowcap holding caps and not on a face farther off.
+//!   `egg_fungus_radius_m` of edible mycelium and not on a face farther off.
 //! - **The fungal scent carries**: with a long `fungal_half_life_s` a young capgnawer metres
 //!   from a glowcap reads its `Chem(fungal)` over the forager's gate, rising toward it, where
 //!   the shared 2 s field reads nothing; under its own heuristic it walks to the caps.
@@ -120,10 +120,10 @@ fn a_fed_layer_lays_a_full_clutch_at_once_and_a_hungry_one_waits_then_lays_fewer
 
 /// A full-grown glowcap on column `(x, z)` of the plain, holding caps.
 fn glowcap(flora: &mut Flora, world: &World, x: i64, z: u32) -> Site {
-    let wood = flora.config().species(Species::Glowcap).wood_max;
-    assert!(flora.apply(world, FloraCommand::Seed { x, z, species: Species::Glowcap, wood }));
     let site = Site { x: x as u32, y: SURFACE_Y, z };
-    assert!(flora.view().fungus_at(site).expect("a glowcap").foliage > 0.0, "fixture: caps");
+    let caps = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(world, site, caps, caps).unwrap();
+    assert!(flora.view().edible_caps(net) > 0.0, "fixture: caps");
     site
 }
 
@@ -145,7 +145,10 @@ fn a_capgnawer_lays_within_the_radius_of_a_glowcap_and_not_beyond() {
         let g = introduce(&mut fauna, &world, GNAWER, StartingStores { body: 1.0, reserve: (floor + 2.5 * egg) / core.body_max });
         drive(&mut fauna, g, 0.0, false);
         let at = animal(&fauna, g).site;
-        glowcap(&mut flora, &world, i64::from(at.x) + cols, at.z);
+        let site = glowcap(&mut flora, &world, i64::from(at.x) + cols, at.z);
+        let net = flora.view().troop_at(site).unwrap();
+        flora.take_caps(net, f64::MAX).unwrap();
+        assert!(flora.view().edible_mycelium_at(site) > 0.0);
         fauna.step_with(&world, &mut flora, 1);
         assert_closes(&fauna, "after the fungal egg case");
         !fauna.clutches.is_empty()
@@ -242,17 +245,15 @@ fn a_young_capgnawer_smells_and_reaches_a_glowcap_metres_away() {
     assert_closes(&fauna, "after the walk to the caps");
 }
 
-/// A mouth accepting fungal tissue switches to the stand after caps are cropped.
+/// A mouth accepting fungal tissue switches to ground mycelium after caps are cropped.
 /// The shared plant stays untouched, and both transfer ledgers book the same bite.
 #[test]
 fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
-    use cubarium_voxel_flora::FaceLayer;
     for founder in [GNAWER, SHREDDER] {
         for cropped in [false, true] {
             let world = clock_off(89);
             let mut fc = FloraConfig::default();
-            fc.glowcap.mycelium_graze_fraction = 0.6;
-            fc.glowcap.defence_per_bite = 0.0;
+            fc.mycelium.graze_fraction = 0.6;
             let mut flora = Flora::new(fc);
             let mut c = FaunaConfig::default();
             c.founders[founder.index()].diet = crate::Diet::only(Food::CapTissue);
@@ -279,13 +280,14 @@ fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
                 }
             ));
             let plant = *flora.view().stand_at(at).unwrap();
+            let net = flora.view().troop_at(fungus).unwrap();
             if cropped {
                 flora
-                    .take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX))
+                    .take_caps(net, f64::MAX)
                     .expect("crop the edible cap tissue");
             }
-            let before = *flora.view().fungus_at(fungus).unwrap();
-            let edible_caps = flora.view().edible_foliage(&before);
+            let before = flora.view().ground_at(fungus).unwrap().myc;
+            let edible_caps = flora.view().edible_caps(net);
             assert_eq!(
                 edible_caps <= 1e-12,
                 cropped,
@@ -305,12 +307,11 @@ fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
                         crate::Diet::only(Food::CapTissue)
                     )
                     .is_some(),
-                    "fixture: caps out of mouth reach: cols={cols:?}, band={:?}, layers={:?}",
+                    "fixture: caps out of mouth reach: cols={cols:?}, band={:?}, net={net}",
                     shape.mouth_layers(a.site.y, VOXEL_M),
-                    flora.view().layers(&before).collect::<Vec<_>>()
                 );
             }
-            let cap_taken = flora.view().ledger.foliage_taken[Species::Glowcap.index()];
+            let cap_taken = flora.view().ledger.caps_taken;
             let mut ate = false;
             for _ in 0..20 {
                 fauna.step_with(&world, &mut flora, 1);
@@ -324,26 +325,26 @@ fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
                 "{} left fungal tissue uneaten (cropped={cropped})",
                 founder.name()
             );
-            let after = *flora.view().fungus_at(fungus).unwrap();
-            let lost = before.wood - after.wood;
-            let offer = flora.config().glowcap.mycelium_graze_fraction * before.wood;
+            let left = flora.view().edible_caps(net);
+            let lost = before - flora.view().ground_at(fungus).unwrap().myc;
+            let offer = flora.config().mycelium.graze_fraction * before;
             let eaten = if cropped {
                 assert!(lost > 0.0 && lost <= offer + 1e-12);
                 assert_eq!(
-                    after.foliage, before.foliage,
+                    left, edible_caps,
                     "the bite came from W rather than refuge caps"
                 );
                 assert_eq!(
-                    flora.view().ledger.foliage_taken[Species::Glowcap.index()],
+                    flora.view().ledger.caps_taken,
                     cap_taken
                 );
                 lost
             } else {
                 assert_eq!(lost, 0.0, "a reachable cap is chosen ahead of mycelium");
-                let cap_loss = before.foliage - after.foliage;
+                let cap_loss = edible_caps - left;
                 assert!(cap_loss > 0.0);
                 assert!(
-                    (flora.view().ledger.foliage_taken[Species::Glowcap.index()]
+                    (flora.view().ledger.caps_taken
                         - cap_taken
                         - cap_loss)
                         .abs()
@@ -352,7 +353,7 @@ fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
                 cap_loss
             };
             assert!(
-                (flora.view().ledger.mycelium_taken[Species::Glowcap.index()] - lost).abs() < 1e-12
+                (flora.view().ledger.myc_taken - lost).abs() < 1e-12
             );
             assert!((fauna.ledger.eaten_by_food[Food::CapTissue.index()] - eaten).abs() < 1e-12);
             assert!((fauna.ledger.eaten_mycelium_by_founder[founder.index()] - lost).abs() < 1e-12);
@@ -373,14 +374,13 @@ fn a_cropped_cap_feeds_mycelium_to_a_capgnawer_or_another_fungal_diet() {
     }
 }
 
-/// Cropped caps still advertise edible stand tissue; a zero mycelium offer is quiet.
+/// A cropped troop still advertises edible mycelium; a zero mycelium offer is quiet.
 #[test]
 fn cropped_fungal_scent_follows_the_edible_mycelium_offer() {
-    use cubarium_voxel_flora::FaceLayer;
     let world = clock_off(97);
     for fraction in [0.0, 0.5] {
         let mut fc = FloraConfig::default();
-        fc.glowcap.mycelium_graze_fraction = fraction;
+        fc.mycelium.graze_fraction = fraction;
         let mut flora = Flora::new(fc);
         let mut c = FaunaConfig::default();
         c.cue.fungal_half_life_s = 1.0;
@@ -396,11 +396,10 @@ fn cropped_fungal_scent_follows_the_edible_mycelium_offer() {
         );
         let at = animal(&fauna, id).site;
         let fungus = glowcap(&mut flora, &world, i64::from(at.x), at.z);
-        flora
-            .take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX))
+        let net = flora.view().troop_at(fungus).unwrap();
+        flora.take_caps(net, f64::MAX)
             .expect("crop the edible caps");
-        let stand = *flora.view().fungus_at(fungus).unwrap();
-        assert!(flora.view().edible_foliage(&stand) <= 1e-12);
+        assert!(flora.view().edible_caps(net) <= 1e-12);
         let mut senses = crate::Senses::with_cue(fauna.config().cue);
         for _ in 0..4 {
             senses.update(&world.view(), &flora.view());
@@ -417,10 +416,9 @@ fn cropped_fungal_scent_follows_the_edible_mycelium_offer() {
 /// Cropped mycelium is ground tissue, so raising the mouth above the face loses it.
 #[test]
 fn a_mycelium_offer_requires_a_mouth_band_touching_the_root_face() {
-    use cubarium_voxel_flora::FaceLayer;
     let world = clock_off(101);
     let mut fc = FloraConfig::default();
-    fc.glowcap.mycelium_graze_fraction = 0.5;
+    fc.mycelium.graze_fraction = 0.5;
     let mut flora = Flora::new(fc);
     let mut fauna = Fauna::new(FaunaConfig::default());
     let id = introduce(
@@ -434,8 +432,8 @@ fn a_mycelium_offer_requires_a_mouth_band_touching_the_root_face() {
     );
     let a = animal(&fauna, id);
     let fungus = glowcap(&mut flora, &world, i64::from(a.site.x), a.site.z);
-    flora
-        .take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX))
+    let net = flora.view().troop_at(fungus).unwrap();
+    flora.take_caps(net, f64::MAX)
         .expect("crop the edible caps");
     let mut low = crate::body_of(fauna.config(), &a).unwrap();
     low.mouth_floor_m = 0.0;
@@ -461,9 +459,8 @@ fn a_mycelium_offer_requires_a_mouth_band_touching_the_root_face() {
 /// A bite may finish a small regrown cap parcel and spend its remaining room on W.
 #[test]
 fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
-    use cubarium_voxel_flora::FaceLayer;
     for scarce in [false, true] {
-        let mut world = clock_off(103);
+        let world = clock_off(103);
         let mut c = FaunaConfig::default();
         let p = &mut c.founders[GNAWER.index()];
         p.diet = crate::Diet::only(Food::CapTissue);
@@ -477,23 +474,8 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
             p.gut.bite_per_body_s * p.core.body_max * GNAWER.manifest().controller_period_s;
         p.core.bite_half_stock = if scarce { 2.0 * full_bite } else { 0.0 };
         let mut fc = FloraConfig::default();
-        fc.step_every = 1;
-        fc.glowcap.mycelium_graze_fraction = 0.5;
-        fc.glowcap.defence_per_bite = 0.0;
-        fc.glowcap.maintenance = 0.0;
-        fc.glowcap.wood_rate = 0.0;
-        fc.glowcap.senescence = 0.0;
-        fc.glowcap.propagule_rate = 0.0;
-        fc.glowcap.dark_uptake_per_s = 0.0;
-        // Open sky: the fixture's arithmetic has no sun in it (GLOWCAP-2).
-        fc.glowcap.sun_cap_loss_per_s = 0.0;
-        fc.glowcap.sun_mycelium_loss_per_s = 0.0;
-        // GLOWCAP-3: caps regrow whatever the fixture's moisture; this is about bites.
-        fc.glowcap.cap_flush_wet = 0.0;
-        let wood = fc.glowcap.wood_max;
-        let reserve = fc.glowcap.reserve_cap * wood;
-        let regrown = (0.25 * full_bite).min(0.25 * reserve / (1.0 + fc.glowcap.build));
-        fc.glowcap.foliage_rate = regrown / (wood * cubarium_voxel_flora::DT);
+        fc.mycelium.graze_fraction = 0.5;
+        let regrown = 0.25 * full_bite;
         let mut flora = Flora::new(fc);
         let mut fauna = Fauna::new(c);
         let id = introduce(
@@ -507,13 +489,9 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
         );
         drive(&mut fauna, id, 0.0, true);
         let at = animal(&fauna, id).site;
-        let fungus = glowcap(&mut flora, &world, i64::from(at.x), at.z);
-        flora
-            .take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX))
-            .expect("crop caps to their refuge");
-        flora.step(&mut world);
-        let before = *flora.view().fungus_at(fungus).unwrap();
-        let fresh_caps = flora.view().edible_foliage(&before);
+        let net = flora.seed_troop(&world, at, full_bite, regrown).unwrap();
+        let before = flora.view().ground_at(at).unwrap().myc;
+        let fresh_caps = flora.view().edible_caps(net);
         assert!(
             fresh_caps > 0.0 && fresh_caps < full_bite,
             "fixture: regrowth {fresh_caps} leaves spare room in a configured bite {full_bite}"
@@ -522,7 +500,7 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
             (fresh_caps - regrown).abs() < 1e-12,
             "fixture: configured cap regrowth"
         );
-        let cap_ledger_before = flora.view().ledger.foliage_taken[Species::Glowcap.index()];
+        let cap_ledger_before = flora.view().ledger.caps_taken;
         for _ in 0..20 {
             fauna.step_with(&world, &mut flora, 1);
             if fauna.ledger.bites_by_food[Food::CapTissue.index()] > 0 {
@@ -530,9 +508,8 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
             }
         }
         assert_eq!(fauna.ledger.bites_by_food[Food::CapTissue.index()], 1);
-        let after = *flora.view().fungus_at(fungus).unwrap();
-        let cap_loss = before.foliage - after.foliage;
-        let mycelium_loss = before.wood - after.wood;
+        let cap_loss = fresh_caps - flora.view().edible_caps(net);
+        let mycelium_loss = before - flora.view().ground_at(at).unwrap().myc;
         assert!(
             (cap_loss - fresh_caps).abs() < 1e-12,
             "the bite must finish the fresh caps first"
@@ -542,14 +519,14 @@ fn one_bite_finishes_regrown_caps_then_grazes_exposed_mycelium() {
             "fresh cap regrowth kept a hungry mouth from grazing W in its spare bite room"
         );
         assert!(
-            (flora.view().ledger.foliage_taken[Species::Glowcap.index()]
+            (flora.view().ledger.caps_taken
                 - cap_ledger_before
                 - cap_loss)
                 .abs()
                 < 1e-12
         );
         assert!(
-            (flora.view().ledger.mycelium_taken[Species::Glowcap.index()] - mycelium_loss).abs()
+            (flora.view().ledger.myc_taken - mycelium_loss).abs()
                 < 1e-12
         );
         assert!(
@@ -585,48 +562,32 @@ fn glowcap3_independent_small_caps_leave_one_bite_for_mycelium() {
     p.core.bite_half_stock = 0.0;
     p.bite_spill_fraction = 0.0;
     let mut fc = FloraConfig::default();
-    let sc = &mut fc.glowcap;
-    sc.wood_max = 0.2;
-    sc.alpha = 0.05;
-    sc.reserve_cap = 0.5;
-    sc.alive_min = 0.001;
-    sc.graze_refuge = 0.0;
-    sc.mycelium_graze_fraction = 0.5;
-    sc.defence_per_bite = 0.0;
-    sc.energy_density = 4.0;
-    sc.n_tissue = 0.1;
-    sc.sun_mycelium_loss_per_s = 0.0;
-    sc.sun_cap_wet_shelter = 1.0;
-    sc.cap_flush_dry = 0.25;
-    sc.cap_flush_wet = 0.75;
-    sc.wood_max_per_substrate = 0.5;
-    sc.wood_max_ceiling = 1.0;
+    fc.mycelium.graze_fraction = 0.5;
+    fc.glowcap.energy_density = 4.0;
+    fc.glowcap.n_tissue = 0.1;
     let mut flora = Flora::new(fc);
     let mut fauna = Fauna::new(c);
     let id = introduce(&mut fauna, &world, GNAWER, StartingStores { body: 1.0, reserve: 0.0 });
     drive(&mut fauna, id, 0.0, true);
     let site = animal(&fauna, id).site;
-    assert!(flora.apply(&world, FloraCommand::SeedOnFace {
-        site, species: Species::Glowcap, wood: 0.2,
-    }));
-    let before = *flora.view().fungus_at(site).unwrap();
-    assert!((before.foliage - 0.01).abs() < 1e-12);
+    let net = flora.seed_troop(&world, site, 0.2, 0.01).unwrap();
+    let before = flora.view().ground_at(site).unwrap().myc;
+    assert!((flora.view().edible_caps(net) - 0.01).abs() < 1e-12);
     for _ in 0..20 {
         fauna.step_with(&world, &mut flora, 1);
         if fauna.ledger.bites_by_food[Food::CapTissue.index()] > 0 { break; }
     }
     assert_eq!(fauna.ledger.bites_by_food[Food::CapTissue.index()], 1);
-    let after = flora.view().fungus_at(site).unwrap();
-    assert!(after.foliage.abs() < 1e-12, "the small caps must be eaten first");
+    assert!(flora.view().edible_caps(net).abs() < 1e-12, "the small caps must be eaten first");
     // Upkeep can shrink the animal before its first bite; the configured .05
     // is an upper bound. The actual withdrawal must still combine both foods.
-    let mycelium = before.wood - after.wood;
+    let mycelium = before - flora.view().ground_at(site).unwrap().myc;
     assert!(mycelium > 0.0 && mycelium <= 0.04 + 1e-12);
     let eaten = fauna.ledger.eaten_by_food[Food::CapTissue.index()];
     assert!((eaten - 0.01 - mycelium).abs() < 1e-12);
     assert!((fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()] - mycelium).abs() < 1e-12);
-    assert!((flora.view().ledger.foliage_taken[Species::Glowcap.index()] - 0.01).abs() < 1e-12);
-    assert!((flora.view().ledger.mycelium_taken[Species::Glowcap.index()] - mycelium).abs() < 1e-12);
+    assert!((flora.view().ledger.caps_taken - 0.01).abs() < 1e-12);
+    assert!((flora.view().ledger.myc_taken - mycelium).abs() < 1e-12);
     assert_closes(&fauna, "small caps and mycelium in one bite");
     let v = flora.view();
     for (held, expected) in [
@@ -634,4 +595,80 @@ fn glowcap3_independent_small_caps_leave_one_bite_for_mycelium() {
         (v.mineral(), v.ledger.expected_mineral()),
         (v.energy(), v.ledger.expected_energy()),
     ] { assert!((held - expected).abs() < 1e-10); }
+}
+
+/// One hungry animal and one small, nearly eaten troop. No light, no other
+/// food and no forced movement. Follow the scent and finish both parts of a meal.
+#[test]
+fn scent_walk_and_fungal_intake_per_head() {
+    let world = clock_off(47);
+    let mut flora = Flora::new(FloraConfig::default());
+    let site = Site { x: 30, y: SURFACE_Y, z: 6 };
+    let mut c = FaunaConfig::default();
+    c.cue.fungal_half_life_s = 300.0;
+    c.founders[GNAWER.index()].senses.light_m = 0.0;
+    let net = flora.seed_troop(&world, site, 0.002, 0.00002).unwrap();
+    let mut fauna = Fauna::new(c);
+    let id = young(&mut fauna, &world, (f64::from(site.x) + 0.5) * VOXEL_M - 2.0);
+    let start = animal(&fauna, id).site;
+    assert_eq!(flora.view().troop_at(start), None);
+    assert_eq!(flora.view().edible_mycelium_at(start), 0.0);
+    let teachers = fauna.config().teachers;
+    assert!(fauna.set_controller(id, crate::controller::heuristic(GNAWER, teachers)));
+    let mut senses = crate::Senses::with_cue(fauna.config().cue);
+    for _ in 0..4800 {
+        senses.update(&world.view(), &flora.view());
+    }
+    assert!(chem(&fauna, id, &world, &flora, &mut senses) > teachers.chem_response_gate);
+    for tick in 1..=600 {
+        fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+        let l = &fauna.ledger;
+        let myc = l.eaten_mycelium_by_founder[GNAWER.index()];
+        if myc > 0.0 {
+            let caps = l.eaten_by_founder_food[GNAWER.index()][Food::CapTissue.index()] - myc;
+            let f = flora.view().ledger;
+            assert!(caps > 0.0);
+            assert_eq!(flora.view().edible_caps(net), 0.0);
+            crate::testpass3_support::ledgers(&fauna, &flora);
+            for (out, into) in [
+                (f.caps_taken, caps), (f.myc_taken, myc),
+                (f.consumed_organic_out, l.eaten_organic_in),
+                (f.consumed_mineral_out, l.eaten_mineral_in),
+                (f.consumed_energy_out, l.eaten_energy_in),
+            ] {
+                assert!((out - into).abs() < 1e-12, "{out} left flora, {into} entered fauna");
+            }
+            eprintln!("{tick} ticks, one head: {caps:.12} kg caps, {myc:.12} kg mycelium");
+            return;
+        }
+    }
+    panic!("no mycelium after walking from {start:?} to {:?}, target {site:?}", animal(&fauna, id).site);
+}
+
+#[test]
+fn only_drawn_caps_offer_the_shared_pool_and_only_on_their_own_ledge() {
+    let world = clock_off(71);
+    let mut flora = Flora::new(FloraConfig::default());
+    let centre = Site { x: 20, y: SURFACE_Y, z: 6 };
+    let peak = flora.config().mycelium.troop_max_kg;
+    let net = flora.seed_troop(&world, centre, peak, peak).unwrap();
+    let body = FaunaConfig::default().founder(GNAWER).adult_body();
+    let mut drawn = Vec::new();
+    flora.view().troop_caps(&mut drawn);
+    assert!(drawn.len() > 1);
+    let meal = |flora: &Flora, site: Site| {
+        crate::body::mouth_meal(&flora.view(), &world.view(), &[(i64::from(site.x), site.z)], site.y,
+            &body, crate::Diet::only(Food::CapTissue))
+    };
+    for cap in &drawn {
+        assert!(matches!(meal(&flora, cap.site), Some((crate::body::Meal::Troop { net: n }, _, _)) if n == net));
+        assert!(meal(&flora, Site { y: cap.site.y + 1, ..cap.site }).is_none());
+    }
+    let edge = drawn.last().unwrap().site;
+    flora.take_caps(net, peak * 0.99).unwrap();
+    drawn.clear();
+    flora.view().troop_caps(&mut drawn);
+    assert!(drawn.iter().all(|cap| cap.site != edge));
+    assert!(meal(&flora, edge).is_none());
+    assert!(meal(&flora, centre).is_some());
 }
