@@ -1287,13 +1287,26 @@ pub(crate) fn dug_face(m: &mut Mycelium, g: &Ground) -> Taken {
     t
 }
 
+/// **Rule 9 on bare ground**: whether [`Flora::found_mycelium`] would take `site` (a support
+/// face) on a world with no dead matter on it yet, from the face's darkness alone: an unbuilt
+/// face whose capacity with no litter and no wood is above zero. A world with one such face
+/// founds at least one network. The capgnawer's dark food gate asks it of a fresh world
+/// before anything is seeded (`cubarium-voxel-sim`, `found.rs`).
+pub fn mycelium_founds_bare(config: &FloraConfig, view: &VoxelView<'_>, site: Site) -> bool {
+    if view.material_at(i64::from(site.x), site.y, site.z).is_built() {
+        return false;
+    }
+    let dark = config.species(Species::Glowcap).darkness(view.sky_visibility(i64::from(site.x), site.y, site.z));
+    config.mycelium.capacity(0.0, 0.0, dark, view.config.voxel_m * view.config.voxel_m) > 0.0
+}
+
 // ------------------------------------------------------------------------------ the calls
 
 impl Flora {
     /// **Rule 9, a new world's networks**: on the best faces (most capacity first: logs, dark
     /// floors and deep litter), at least `found_spacing_m` apart, one network each
-    /// ([`Flora::found_network`]). Returns how many were founded. Nothing calls it on main yet
-    /// (package 4).
+    /// ([`Flora::found_network`]). Returns how many were founded. World founding calls it
+    /// (`cubarium-voxel-sim`, `habitat.rs`, the fungus stage), after the founder logs are laid.
     pub fn found_mycelium(&mut self, world: &World) -> usize {
         let view = world.view();
         let cfg = view.config;

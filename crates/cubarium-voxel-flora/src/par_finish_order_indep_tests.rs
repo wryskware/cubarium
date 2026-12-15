@@ -30,6 +30,7 @@ fn same_saved(a: &Flora, b: &Flora, label: impl std::fmt::Display) {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn dark_spore_donors_keep_their_draw_order_through_losses_and_shared_landings() {
     let mut w = floor(12, 8);
     for x in 6..12 {

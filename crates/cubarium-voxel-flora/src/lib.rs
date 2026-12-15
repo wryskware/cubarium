@@ -102,8 +102,12 @@ mod film;
 mod mycelium;
 #[cfg(test)]
 mod mycelium_tests;
+mod glowcap_retire;
+#[cfg(test)]
+mod myc_switch_tests;
+pub use glowcap_retire::Retired as RetiredGlowcaps;
 #[cfg(test)] mod mycelium_indep_tests;
-pub use mycelium::{CapDraw, Mycelium, MyceliumConfig, NetSums, Network, Troop, cap_sizes, face_wetness};
+pub use mycelium::{CapDraw, Mycelium, MyceliumConfig, NetSums, Network, Troop, cap_sizes, face_wetness, mycelium_founds_bare};
 /// Flora biophysical rate derivation from [`cubarium_voxel::weather::EcologyClocks`] (ECO-C4a).
 pub mod derive;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].

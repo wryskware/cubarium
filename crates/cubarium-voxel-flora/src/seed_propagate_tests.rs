@@ -31,7 +31,8 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
         let slot = donor.species.index();
         let build = 1.0 + sc.build;
         // A cured stand is dormant: it funds nothing and sends nothing until it wakes.
-        if donor.cured {
+        // MYC-SWITCH: the reference follows the rule: a saprotroph stand casts nothing.
+        if donor.cured || sc.trophic == crate::Trophic::Saprotroph {
             continue;
         }
 

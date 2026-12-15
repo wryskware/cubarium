@@ -108,7 +108,11 @@ use cubarium_voxel::World;
 // 49: PLANT-CLOCK (merged from main, where it was 48) — stand and vine steps require their
 //     own timestamps (`Stand::last_step_tick`, `Vine::last_step_tick`). Schema 48 and earlier
 //     worlds are refused: no conversion.
-pub const SCHEMA: u32 = 49;
+// 50: MYC-SWITCH — the glowcap is a mycelium on the ground (`Ground::{myc, net}`, the
+//     networks): its stands are no longer founded, germinate or cast spores, so a saved
+//     glowcap stand or spore bank means something no step reads. Schema 49 worlds are refused:
+//     no conversion (a one-off converter outside the game, `glowcap_convert`, made one copy).
+pub const SCHEMA: u32 = 50;
 
 #[derive(Serialize)]
 struct EnvelopeOut<'a> {

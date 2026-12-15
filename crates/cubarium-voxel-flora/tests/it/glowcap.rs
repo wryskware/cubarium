@@ -573,6 +573,7 @@ fn germination_needs_a_log_and_never_needs_light() {
 /// "a package landing out of reach of any log" cannot be arranged on this fixture at the
 /// placeholders. What bounds a grove is the log, not the hop.
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn one_spore_package_births_a_glowcap_at_exactly_alive_min_and_only_over_the_substrate() {
     let birth = |substrate_min: f64| -> (Flora, World, f64) {
         let mut world = pillars(4, &[1, 2], 0.5);
