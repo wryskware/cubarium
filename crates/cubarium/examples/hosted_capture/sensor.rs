@@ -575,13 +575,19 @@ pub fn which(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             other => format!("{other:?}").to_lowercase(),
         });
         let focus = [(a.pose.x / vm) as f32, (a.pose.y_m / vm) as f32 + MIDDLE_VOXELS, (a.pose.z / vm) as f32];
-        for &yaw in &yaws {
-            let (cam, eye) = camera(&world, focus, yaw, OUT_VOXELS[0]);
+        // 7 m out, then 5 to 9 m where no yaw passes at 7 (as the stills).
+        let mut passed_at: Option<f32> = None;
+        for (out, yaw) in OUT_VOXELS.into_iter().flat_map(|out| yaws.iter().map(move |&y| (out, y))) {
+            if passed_at.is_some_and(|at| at != out) {
+                break;
+            }
+            let (cam, eye) = camera(&world, focus, yaw, out);
             if let Some(why) = rejected(&world, &flora, eye, focus) {
-                eprintln!("hosted_capture: sensor which {name} {id} yaw {yaw}: rejected: {why}");
-                tried.push(json!({"animal": id, "yaw": yaw, "rejected": why}));
+                eprintln!("hosted_capture: sensor which {name} {id} {:.1} m yaw {yaw}: rejected: {why}", out * 0.125);
+                tried.push(json!({"animal": id, "out_m": out * 0.125, "yaw": yaw, "rejected": why}));
                 continue;
             }
+            passed_at = Some(out);
             aim(live, cam, &format!("which {name} {id} yaw {yaw}"))?;
             let eye = cam.eye();
             let shown = cam.view(size);
@@ -621,7 +627,7 @@ pub fn which(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             let c_beyond = c.iter().filter(|&&a| dist[&a] > sensor.range_m).count();
             eprintln!("hosted_capture: sensor which {name} {id} yaw {yaw}: {} in view, {} hidden; picked {picked_hidden} hidden px; B hides {b_others} others, C {c_beyond} beyond {} m",
                 in_view.len(), hidden.len(), sensor.range_m);
-            tried.push(json!({"animal": id, "yaw": yaw, "in_view": in_view.len(), "probed": in_view.len().min(BATCH * BATCHES),
+            tried.push(json!({"animal": id, "out_m": out * 0.125, "yaw": yaw, "in_view": in_view.len(), "probed": in_view.len().min(BATCH * BATCHES),
                 "hidden": hidden.iter().map(|h| json!({"animal": h.1, "m": h.0})).collect::<Vec<_>>(),
                 "picked_hidden_pixels": picked_hidden, "b_hidden_others": b_others, "c_beyond": c_beyond}));
             let score = (picked_hidden > 0 && b_others > 0 && c_beyond > 0, b_others.min(c_beyond), b_others + c_beyond, picked_hidden);
