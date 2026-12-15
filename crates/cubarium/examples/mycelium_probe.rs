@@ -160,8 +160,7 @@ fn run_small(out: Option<PathBuf>, threads: usize) -> Result<()> {
     let ticks_wet = (wet_days * day / DT).round() as u64;
     let ticks_all = ((wet_days + dry_days) * day / DT).round() as u64;
     let mut fronts: Vec<(f64, f64)> = Vec::new();
-    let sunny_site = Site { x: 54, y: 2, z: 18 };
-    let shaded_site = Site { x: 66, y: 2, z: 4 };
+    let mut fronts_txt = String::new();
     let mut loss: Vec<(&str, Site, f64, f64, Option<f64>, Option<f64>)> = Vec::new();
     let t0 = Instant::now();
     for t in 1..=ticks_all {
@@ -176,13 +175,25 @@ fn run_small(out: Option<PathBuf>, threads: usize) -> Result<()> {
                     }
                 }
             }
-            let sunny = flora.found_network(&world, sunny_site);
-            let shaded = flora.found_network(&world, shaded_site);
-            for (name, s, id) in [("sunny", sunny_site, sunny), ("shaded", shaded_site, shaded)] {
-                let id = id.context("dry founding")?;
+            // The two dry faces watched: the strip's founding face in the open and the
+            // strip network's most shaded face by the overhang that is not dark (darkness
+            // would hold it damp: rule 0's `dark_damp`). Dry, nothing grows or
+            // spreads, so each face loses on its own clock.
+            let shaded = flora
+                .view()
+                .ground
+                .iter()
+                .filter(|g| g.net == a && g.site.x >= 60 && g.site.y == 2 && g.myc >= 0.5 * c.k_litter * g.litter)
+                .map(|g| (g, view_sky(&world, g.site)))
+                .filter(|(_, sky)| sc.darkness(*sky) == 0.0)
+                .min_by(|p, q| p.1.total_cmp(&q.1))
+                .map(|(g, _)| g)
+                .map(|g| g.site)
+                .context("the strip network under the overhang")?;
+            for (name, s) in [("sunny", strip), ("shaded", shaded)] {
                 let sky = view_sky(&world, s);
                 let w = face_wetness(&world.view(), &sc, s, sc.darkness(sky));
-                writeln!(text, "dry season: founded {name} net {id} at {s:?}: sky {sky:.3} wetness {w:.3}, face {:.3} g", 1e3 * myc_at(&flora, s))?;
+                writeln!(text, "dry season at day {wet_days}: watching {name} face {s:?}: sky {sky:.3} darkness {:.2} wetness {w:.3}, {:.3} g", sc.darkness(sky), 1e3 * myc_at(&flora, s))?;
                 loss.push((name, s, myc_at(&flora, s), sky, None, None));
             }
         }
@@ -215,9 +226,14 @@ fn run_small(out: Option<PathBuf>, threads: usize) -> Result<()> {
         if t % quarter == 0 {
             let phase = if t <= ticks_wet { "wet" } else { "dry" };
             // The strip's front: the farthest face east of its founding column.
-            let front = v.ground.iter().filter(|g| g.net == a && g.x_east(strip) < 36).map(|g| g.x_east(strip)).max().map_or(0.0, |dx| dx as f64 * V);
+            let floor = c.gone_per_m2 * V * V;
+            let reach = |ok: &dyn Fn(&cubarium_voxel_flora::Ground) -> bool| {
+                v.ground.iter().filter(|g| g.net == a && ok(g) && g.site.z == strip.z && g.x_east(strip) < 27).map(|g| g.x_east(strip)).max().map_or(0.0, |dx| dx as f64 * V)
+            };
+            let front = reach(&|g| g.myc >= 0.5 * c.k_litter * g.litter);
             if t <= ticks_wet {
                 fronts.push((now / day, front));
+                writeln!(fronts_txt, "  day {:.2}: half-full front {front:.3} m, over the floor {:.3} m, any trace {:.3} m", now / day, reach(&|g| g.myc >= floor), reach(&|g| g.myc > 0.0))?;
             }
             for id in v.network_ids() {
                 let n = v.network(id).unwrap();
@@ -244,6 +260,7 @@ fn run_small(out: Option<PathBuf>, threads: usize) -> Result<()> {
     let (mx, my) = (sx / n, sy / n);
     let (num, den) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + (p.0 - mx) * (p.1 - my), a.1 + (p.0 - mx) * (p.0 - mx)));
     writeln!(text, "\nfront of the strip network: {:.3} m/day over wet days 1..{wet_days} (plan: about 0.37); at day 1 {:.3} m, day {wet_days} {:.3} m", num / den, pts.first().map_or(0.0, |p| p.1), pts.last().map_or(0.0, |p| p.1))?;
+    writeln!(text, "strip network's reach east along z = {} (litter only east to 3.4 m):\n{fronts_txt}", strip.z)?;
     writeln!(text, "\ndry faces (w = 0 after the withdrawal), loss of the founding face:")?;
     for (name, s, m0, sky, half, gone) in &loss {
         let sun = *sky; // no canopy, day clock off: sun = sky
