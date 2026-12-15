@@ -8602,7 +8602,7 @@ flora.bloomcrown.full_water	0.5
 flora.bloomcrown.graze_refuge	0.15
 flora.bloomcrown.hop	2
 flora.bloomcrown.light_half	0.8
-flora.bloomcrown.maintenance	0.00031752257830851516
+flora.bloomcrown.maintenance	0.001905135469851091
 flora.bloomcrown.mycelium_graze_fraction	0.0
 flora.bloomcrown.n_tissue	0.03
 flora.bloomcrown.nectar_between_share	0.0
@@ -8676,9 +8676,11 @@ flora.carrion_bulk_density_kg_m3	1045.0
 flora.carrion_decomposition	0.00018518518518518518
 flora.carrion_kg_per_unit	0.05778676683039584
 flora.column_index	"settle"
+flora.crown_room	true
 flora.dead_wood_bulk_density_kg_m3	400.0
 flora.dead_wood_kg_per_unit	0.42
 flora.decomposition	0.0004224537037037037
+flora.establish_grown	true
 flora.fell_dead_wood_fraction	0.2
 flora.fell_wood_fraction	0.8
 flora.film_capacity_per_m2	0.1175120563680059
@@ -8913,7 +8915,7 @@ flora.lanternberry.full_water	0.5
 flora.lanternberry.graze_refuge	0.15
 flora.lanternberry.hop	2
 flora.lanternberry.light_half	0.4
-flora.lanternberry.maintenance	0.0002056441881079844
+flora.lanternberry.maintenance	0.001233865128647906
 flora.lanternberry.mycelium_graze_fraction	0.0
 flora.lanternberry.n_tissue	0.03
 flora.lanternberry.nectar_between_share	0.0
@@ -9043,6 +9045,7 @@ flora.litter_kg_per_unit	0.0021
 flora.min_layer_area_m2	0.0625
 flora.plant_slice_tile	16
 flora.plant_slices	40
+flora.porous_crowns	false
 flora.productivity_scale	1.0
 flora.seed_check_s	30.0
 flora.seed_eddy_ratio	0.1
@@ -9114,7 +9117,7 @@ flora.siphonreed.full_water	1.5
 flora.siphonreed.graze_refuge	0.15
 flora.siphonreed.hop	6
 flora.siphonreed.light_half	0.8
-flora.siphonreed.maintenance	0.0002957530430858711
+flora.siphonreed.maintenance	0.0017745182585152267
 flora.siphonreed.mycelium_graze_fraction	0.0
 flora.siphonreed.n_tissue	0.028
 flora.siphonreed.nectar_between_share	0.0
@@ -9251,7 +9254,7 @@ flora.springturf.full_water	0.3
 flora.springturf.graze_refuge	0.4
 flora.springturf.hop	3
 flora.springturf.light_half	1.0
-flora.springturf.maintenance	0.0007315584531356865
+flora.springturf.maintenance	0.0043893507188141195
 flora.springturf.mycelium_graze_fraction	0.0
 flora.springturf.n_tissue	0.03
 flora.springturf.nectar_between_share	0.0
@@ -9390,7 +9393,7 @@ flora.stonecushion.full_water	0.2
 flora.stonecushion.graze_refuge	0.4
 flora.stonecushion.hop	1
 flora.stonecushion.light_half	1.0
-flora.stonecushion.maintenance	0.000032369626538411804
+flora.stonecushion.maintenance	0.0001942177592304709
 flora.stonecushion.mycelium_graze_fraction	0.0
 flora.stonecushion.n_tissue	0.025
 flora.stonecushion.nectar_between_share	0.0
@@ -9528,7 +9531,7 @@ flora.umbrellafrond.full_water	1.5
 flora.umbrellafrond.graze_refuge	0.15
 flora.umbrellafrond.hop	6
 flora.umbrellafrond.light_half	0.15
-flora.umbrellafrond.maintenance	0.00026325508310669617
+flora.umbrellafrond.maintenance	0.0015795304986401767
 flora.umbrellafrond.mycelium_graze_fraction	0.0
 flora.umbrellafrond.n_tissue	0.028
 flora.umbrellafrond.nectar_between_share	0.0
@@ -9665,7 +9668,7 @@ flora.vaulttree.full_water	0.5
 flora.vaulttree.graze_refuge	0.15
 flora.vaulttree.hop	4
 flora.vaulttree.light_half	0.6
-flora.vaulttree.maintenance	0.00012607151849751018
+flora.vaulttree.maintenance	0.0007564291109850611
 flora.vaulttree.mycelium_graze_fraction	0.0
 flora.vaulttree.n_tissue	0.03
 flora.vaulttree.nectar_between_share	0.0
@@ -9801,7 +9804,7 @@ flora.velvetpad.full_water	0.9
 flora.velvetpad.graze_refuge	0.3
 flora.velvetpad.hop	6
 flora.velvetpad.light_half	0.1
-flora.velvetpad.maintenance	0.00005725240068018416
+flora.velvetpad.maintenance	0.00034351440408110495
 flora.velvetpad.mycelium_graze_fraction	0.0
 flora.velvetpad.n_tissue	0.028
 flora.velvetpad.nectar_between_share	0.0
