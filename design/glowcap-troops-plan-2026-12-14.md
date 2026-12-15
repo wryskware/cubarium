@@ -16,7 +16,7 @@ Wrysk's decisions (2026-12-14) are in `design/flora.md`, "Glowcap and other fung
 
 **Chosen by Wrysk since (2026-12-14):** the troop's shape is the scattered troop (see "Drawing").
 **Open with Wrysk; each has a slot below and nothing here decides it:** the mushroom sizes and the biggest
-allowed (S2, now chosen: see "Drawing"), what happens to "World 6 kept" (S3).
+allowed (S2, now chosen: see "Drawing"), what happens to "World 6 kept" (S3, now chosen: see "Saves").
 
 ## The state
 
@@ -211,11 +211,11 @@ with `no conversion: flora schema 50 refuses 49 saves` in the commit. No loader 
 (WORKING_POLICY.md "Merge and iterate"). Save size falls: 55,665 stands and their spore cohorts leave, four
 short fields arrive on the faces that hold mycelium; package 4 reports the measured size.
 
-**S3, Wrysk's pick, for "World 6 kept":**
+**S3, "World 6 kept": Wrysk chose A, drop and grow back (2026-12-14).** The options were:
 
 | | What Wrysk sees | Cost |
 | --- | --- | --- |
-| A. Drop and found again (suggested) | The world loads with no mushrooms. The first troops come up at founder spots within a wet day or two and the networks fill in over a week. The stands' 84 kg falls as litter where it stood | A throwaway converter, about 100 lines, run once on a copy and then deleted. Mass conserved by the stands' own death path |
+| A. Drop and found again (chosen) | The world loads with no mushrooms. The first troops come up at founder spots within a wet day or two and the networks fill in over a week. The stands' 84 kg falls as litter where it stood | A throwaway converter, about 100 lines, run once on a copy and then deleted. Mass conserved by the stands' own death path |
 | B. Turn the stands into mycelium | Mycelium everywhere at three to five times the new capacity, dying back to litter over the first day; the meadow's dries off in the dry season the save is in. Network shapes come from cutting patches on a grid, not from growth | About 250 lines of throwaway code and its books. After two days it looks like A |
 | C. No conversion | The new build refuses the save and a new world is founded | None; the kept world is lost to the current game |
 
