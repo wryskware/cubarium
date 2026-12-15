@@ -39,7 +39,7 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   before (`art/gen/runs/plant-spacing-2026-12-14/plant-density-four-ways.png`). Wrysk: "even on the strongest rule
   it looks crowded still"; they will play it before any new plan. Next, already agreed: root water really shared
   (income follows the water a plant got, roots grow with the plant, the bigger drinks first), which is what should
-  open ground on dry soil.
+  open ground on dry soil. Wrysk likes roots that grow; track what the larger root zones cost the plant step.
 
 ## Springturf
 
