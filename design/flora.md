@@ -74,6 +74,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   its troops down, so a few come up there after a long wet spell and go when it dries. Caves, which hold no
   litter or wood, feed theirs on drip water. Not chosen: only wood and tree litter. Idea (Wrysk): the meadow
   may want a different fungus species of its own.
+  **The troop's shape** (Wrysk 2026-12-14): a scattered troop. Its caps spread over about half a metre, the
+  biggest in the middle and the smallest at the edges, each mushroom reading on its own; a healthier network
+  spreads wider. Not chosen: a clump from one spot, an arc at the network's edge. Mock-up:
+  `art/gen/runs/glowcap-troops-2026-12-14/troop-shapes-sheet.png`.
   Measurements and the plan: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
