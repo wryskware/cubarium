@@ -69,7 +69,7 @@ fn sample(sim: &Sim, previous: &mut Option<Counts>, out: &mut impl Write, phase:
         let sky = if sc.dark_damp > 0.0 {
             view.sky_visibility(i64::from(site.x), site.y, site.z)
         } else { 1.0 };
-        let water = establishment_gates_with_sky(&view, site, sc, sky, 0.0, 0.0).mean_water.unwrap_or(0.0);
+        let water = establishment_gates_with_sky(&view, site, sc, sky).mean_water.unwrap_or(0.0);
         p.water.push(water);
         let band = if water < sc.cure_water { 0 } else if water < sc.cure_resume_water { 1 } else { 2 };
         p.water_bands[band] += faces;

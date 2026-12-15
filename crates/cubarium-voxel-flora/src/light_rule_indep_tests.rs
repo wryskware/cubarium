@@ -14,7 +14,7 @@
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 
-use crate::step::{Booked, Climate, Drink, Establish, Substrate, with_test_pieces};
+use crate::step::{Booked, Climate, Drink, Establish, with_test_pieces};
 use crate::{Command, CrownCache, DeathCause, Flora, FloraConfig, Ground, Site, Species, SpeciesConfig};
 
 const VOXEL_M: f64 = 0.125;
@@ -273,7 +273,7 @@ fn a_stand_grows_its_leaf_to_its_room_share_of_alpha_w_and_no_further() {
         for _ in 0..2000 {
             let before = s.foliage;
             let mut book = Booked::default();
-            let died = crate::step::grow_stand_room(&flora.config, &mut s, &mut g, 1.0, room, climate, drink, Substrate::default(), &mut book);
+            let died = crate::step::grow_stand_room(&flora.config, &mut s, &mut g, 1.0, room, climate, drink, &mut book);
             assert!(died.is_none(), "fixture: the stand lives at room {room}");
             top = top.max(s.foliage);
             if s.foliage == before {

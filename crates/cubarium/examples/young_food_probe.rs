@@ -113,7 +113,7 @@ fn main() {
                 .stands
                 .iter()
                 .filter(|s| s.species == Species::Glowcap)
-                .map(|s| fv.edible_foliage(s) + fv.edible_mycelium(s))
+                .map(|s| fv.edible_foliage(s) + fv.edible_mycelium_at(s.site))
                 .collect();
             let rich = caps.iter().filter(|&&e| e > k).count();
             let total: f64 = caps.iter().sum();
@@ -375,7 +375,7 @@ fn main() {
                         if d > r {
                             continue;
                         }
-                        let e = flv.edible_foliage(st) + flv.edible_mycelium(st);
+                        let e = flv.edible_foliage(st) + flv.edible_mycelium_at(st.site);
                         best = best.max(e);
                         if e > k && rich.is_none_or(|(rd, _)| d < rd) {
                             rich = Some((d, dy));

@@ -100,7 +100,7 @@ fn physio(a: &[String]) {
     println!("probe: alive {} died_s {:?} W {:.4}->{:.4} P {:.4}->{:.4} Q {:.4}->{:.4} fixed {:.4} funded {:.4} packages {} donor_s {:?}", o.alive, o.died_s, o.wood[0], o.wood[1], o.foliage[0], o.foliage[1], o.reserve[0], o.reserve[1], o.fixed, o.funded, o.packages, o.donor_s);
     for dt in [cubarium_voxel::DT, 1.0, 5.0, 10.0, 30.0] {
         let mut st = stand::StandState { wood: s0.wood, foliage: s0.foliage, reserve: s0.reserve, ..Default::default() };
-        let site = stand::Site { light_eff: stand::light_response(sc, l), available: water, saturated: sat, mineral: n, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+        let site = stand::Site { light_eff: stand::light_response(sc, l), available: water, saturated: sat, mineral: n };
         let steps = (days * dm.day_s() / dt) as usize;
         let (mut fixed, mut pk, mut died) = (0.0, 0, None);
         for k in 0..steps {
@@ -138,7 +138,7 @@ fn fruit(a: &[String]) {
     let dm = DayModel::of(&p.world, fc.upkeep_q10);
     let s0 = start_stand(&fc, sp, Start::Adult);
     let mut st = stand::StandState { wood: s0.wood, foliage: s0.foliage, reserve: s0.reserve, ..Default::default() };
-    let site = stand::Site { light_eff: stand::light_response(sc, l), available: water, saturated: 0.0, mineral: n, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+    let site = stand::Site { light_eff: stand::light_response(sc, l), available: water, saturated: 0.0, mineral: n };
     let dt = 1.0;
     let steps = (hours * 3600.0 / dt) as usize;
     let (mut income, mut made, mut fell, mut sown, mut crops, mut died) = (0.0, 0.0, 0.0, 0.0, 0.0, None);
@@ -237,7 +237,7 @@ fn hetero(a: &[String]) {
                 4 => inp[3] = mean[*z][3],
                 _ => {}
             }
-            let site = stand::Site { light_eff: inp[0], available: inp[1], saturated: inp[2], mineral: inp[3], darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+            let site = stand::Site { light_eff: inp[0], available: inp[1], saturated: inp[2], mineral: inp[3] };
             let mut s1 = *s0;
             let dt = 10.0;
             let mut alive = true;
@@ -422,7 +422,7 @@ fn run(a: &[String]) {
     let (kern, rb) = kernel::build(&fc, dims.0, dims.1, &zs, &snaps, 3000, 7);
     eprintln!("setup {:.1} s: {} zones", t.elapsed().as_secs_f64(), zs.zones.len());
     for (i, z) in zs.zones.iter().enumerate() {
-        eprintln!("  zone {i} {} area {} sky {:.2} dark {:.2} fungal {:.2}", z.key.name(), z.area, z.sky, z.darkness, z.fungal_space);
+        eprintln!("  zone {i} {} area {} sky {:.2} dark {:.2}", z.key.name(), z.area, z.sky, z.darkness);
     }
     let mut mp = model::Params::default();
     let lk = cubarium_webmodel::flora::fit::light(&fc, &zs, &snaps);
@@ -838,20 +838,16 @@ fn run(a: &[String]) {
         // The producers' output per world day, per zone, over the run (no take after the
         // log's windows): what the animal half's detritivores and capgnawers can draw.
         let days = minutes / (m.day.day_s() / 60.0);
-        let gi = Species::Glowcap.index();
+        let fc = m.fungus_census();
         let mut tot = [0.0f64; 4];
         for (i, z) in m.zones.zones.iter().enumerate() {
             let p = m.c.prod_z[i];
             for k in 0..4 {
                 tot[k] += p[k];
             }
-            let caps_now: f64 = m.z[i].cohorts[gi].iter().map(|c| c.n * c.st.foliage).sum();
-            let gsc = m.config.species(Species::Glowcap);
-            let caps_cap: f64 = m.z[i].cohorts[gi].iter().map(|c| c.n * gsc.alpha * c.st.wood).sum();
-            // The most caps the stands could regrow in a day if grazed to nothing and funded:
-            // `foliage_rate · W` per stand (step.rs:3021), over the day.
-            let caps_pot: f64 = m.z[i].cohorts[gi].iter().map(|c| c.n * gsc.foliage_rate * c.st.wood).sum::<f64>() * m.day.day_s();
-            println!("prod,{},{},area={},litter_in={:.2},dead_wood_in={:.2},caps_built={:.3},foliage_built={:.1},litter_now={:.2},dead_wood_now={:.2},caps_now={:.2},caps_full={:.2},caps_potential={:.2},glowcap={:.0}", i, z.key.name(), z.area, p[0] / days, p[1] / days, p[2] / days, p[3] / days, m.z[i].litter, m.z[i].dead_wood, caps_now, caps_cap, caps_pot, m.z[i].count(gi));
+            let [myc, net, troops, caps_now] = fc[i];
+            let store = m.z[i].fungus.store.organic;
+            println!("prod,{},{},area={},litter_in={:.2},dead_wood_in={:.2},caps_built={:.3},foliage_built={:.1},litter_now={:.2},dead_wood_now={:.2},myc={:.3},net={:.0},troops={:.0},caps_now={:.3},store={:.3}", i, z.key.name(), z.area, p[0] / days, p[1] / days, p[2] / days, p[3] / days, m.z[i].litter, m.z[i].dead_wood, myc, net, troops, caps_now, store);
         }
         println!("prodworld,days={days:.2},litter_in={:.1},dead_wood_in={:.1},caps_built={:.2},foliage_built={:.0},film_grown={:.3},film_upkeep={:.3},film_now={:.3},film_capacity={:.3},carrion_now={:.3}", tot[0] / days, tot[1] / days, tot[2] / days, tot[3] / days, m.c.film_grown / days, m.c.film_upkeep / days, m.film, m.film_capacity, m.carrion);
     }

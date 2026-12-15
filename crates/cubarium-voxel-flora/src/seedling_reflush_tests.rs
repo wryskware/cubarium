@@ -98,9 +98,9 @@ fn held(s: &Stand, g: &Ground) -> f64 {
 fn tick(config: &FloraConfig, s: &mut Stand, g: &mut Ground, light: f64) -> Option<DeathCause> {
     let before = held(s, g);
     let mut book = Booked::default();
-    let cause = grow_stand_cause(config, s, g, light, day(), drink(), Substrate::default(), &mut book);
+    let cause = grow_stand_cause(config, s, g, light, day(), drink(), &mut book);
     let respired: f64 = book.respired[..book.respired_n as usize].iter().sum();
-    let resid = held(s, g) - (before + book.fixed + book.seep[0] - respired);
+    let resid = held(s, g) - (before + book.fixed - respired);
     assert!(resid.abs() <= 1e-12 * before.max(1.0), "organic residual {resid}");
     cause
 }

@@ -12,7 +12,7 @@
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::study::{ClimateSample, Held, Start, probe, start_stand};
-use cubarium_voxel_flora::{Command, Flora, FloraConfig, Site as FSite, Species, Trophic};
+use cubarium_voxel_flora::{Command, Flora, FloraConfig, Site as FSite, Species};
 use cubarium_webmodel::flora::census::{self, Face, PHOTO, StandRec};
 use cubarium_webmodel::flora::climate::DayModel;
 use cubarium_webmodel::flora::kernel::{Kernel, RunnerBox};
@@ -81,9 +81,6 @@ fn model_stand(fc: &FloraConfig, dm: &DayModel, sp: Species, s0: &cubarium_voxel
         available: held.water,
         saturated: held.saturated,
         mineral: held.mineral,
-        darkness: 0.0,
-        substrate_taken: 0.0,
-        substrate_gross: 0.0,
     };
     let (mut fixed, mut pk) = (0.0, 0u32);
     let steps = (secs / dt).round() as usize;
@@ -314,8 +311,13 @@ fn faces(fc: &FloraConfig, x0: u32, n: u32, sky: f64, n0: f64, occupants: &[(Spe
         for _ in 0..count {
             let w = sc.wood_max * frac;
             let rec = StandRec { wood: w, foliage: sc.alpha * w * 0.6, reserve: sc.reserve_cap * w * 0.5, light: 1.0, moisture: 1.0, ..Default::default() };
-            if sc.trophic == Trophic::Saprotroph {
-                out[i].fungus = Some(rec);
+            if sp == Species::Glowcap {
+                // A glowcap: 5 g of mycelium (times `frac`), its own network, with a troop
+                // of 1 g of caps standing on it.
+                out[i].myc = 0.005 * frac;
+                out[i].net = out[i].x + 1;
+                out[i].troops = 1;
+                out[i].caps = 0.001;
             } else {
                 out[i].plant = Some((sp, rec));
             }
@@ -331,7 +333,6 @@ fn zones_of(fc: &FloraConfig, faces: &[Face]) -> Zones {
     let r = Reading { mu: 1.0, available: 1.0, saturated: 0.0, stress_target: 0.0, gate: 1.0, mu_held: 1.0, stress_held: 0.0, available_held: 1.0 };
     for zone in &mut z.zones {
         zone.weather = vec![[r; NS]];
-        zone.fungal_space = 1.0;
     }
     z
 }
@@ -573,7 +574,7 @@ fn ledger_residuals(m: &mut Model, days: f64) -> (f64, f64) {
     let taken = k.taken.litter + k.taken.foliage.iter().sum::<f64>() + k.taken.carrion + k.taken.film + k.taken.nectar + k.taken.fruit;
     let expect = o0 + k.fixed + k.seep + k.returned - k.respired - k.decomposed - taken;
     let (a, b, c) = m.mineral();
-    let n1 = a + b + c + k.taken_mineral - k.held_in;
+    let n1 = a + b + c + k.taken_mineral - k.held_in - k.seep_mineral;
     ((m.organic() - expect) / o0, (n1 - n0) / n0)
 }
 
@@ -610,10 +611,9 @@ fn the_organic_ledger_closes_with_the_browse_lever() {
     assert!(n.abs() <= 1e-8, "mineral residual {n:e}");
 }
 
-/// **The mineral ledger with caps taken.** A grazer's take of the glowcap's caps books
-/// `n_tissue · caps` as `taken_mineral`, but the fungus's inventory is outside
-/// `Model::mineral()` (it skips the glowcap), so the ledger gains the caps' mineral from
-/// nothing.
+/// **The mineral ledger with caps taken.** A grazer's take of the glowcap's caps and
+/// mycelium books their mineral as `taken_mineral`, out of the fungus's inventory, which
+/// `Model::mineral()` counts.
 #[test]
 fn the_mineral_ledger_closes_with_caps_taken() {
     let (p, fc) = resolved();

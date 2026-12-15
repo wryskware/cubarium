@@ -692,7 +692,7 @@ fn a_whole_ground_change_finds_each_glowcap_once_after_a_shift() {
     let packet = sparse.encode_since(&world.view(), flora.view(), fauna.view(), 0.05, Some(&c));
     assert!(packet.sparse);
     assert_eq!(packet.visits.dependants, 2);
-    let cap = flora.view().fungus_at(site).unwrap().id;
+    let cap = flora.view().stand_in(site, FaceLayer::Fungus).unwrap().id;
     let r = sent(&sparse, &packet, cap).expect("the fungus perches on the new log");
     assert_eq!((r.anchor >> 12) & 1023, site.y + 2);
     same(&packet, &full.encode_since(&world.view(), flora.view(), fauna.view(), 0.05, None), "shift and log");

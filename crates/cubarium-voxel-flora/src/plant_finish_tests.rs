@@ -11,7 +11,7 @@ use cubarium_voxel::{Command as WorldCommand, Material, World};
 
 use crate::plant_threads_worlds::{Snap, big_world, lay_litter, snap, tick, wall_vines, wet_ground};
 use crate::step::{early_applied, with_late_plans};
-use crate::{Command, Deposit, DepositKind, Flora, FloraConfig, Site, Species};
+use crate::{Command, Flora, FloraConfig, Site, Species};
 
 const THREADS: [usize; 3] = [1, 2, 8];
 /// The plant clock of the finish world, in ticks.
@@ -111,7 +111,7 @@ fn between(at: u32, events: &[Between], flora: &mut Flora, world: &mut World) {
 /// `ticks` ticks of a world on `threads`, chained or overlapped, the plans early or late,
 /// with `events` between ticks: the snap after each tick, the layer at the end, and how many
 /// early plans of each kind were applied.
-fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks: u32, events: &[Between]) -> (Vec<Snap>, Flora, [u32; 3]) {
+fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks: u32, events: &[Between]) -> (Vec<Snap>, Flora, [u32; 2]) {
     let (mut world, mut flora) = (start.0.clone(), start.1.clone());
     let before = early_applied();
     let mut after = Vec::new();
@@ -123,7 +123,7 @@ fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks:
         }
     });
     let now = early_applied();
-    (after, flora, [now[0] - before[0], now[1] - before[1], now[2] - before[2]])
+    (after, flora, [now[0] - before[0], now[1] - before[1]])
 }
 
 fn assert_same(label: &str, want: &[Snap], got: &[Snap]) {
@@ -152,7 +152,6 @@ fn the_finish_world_steps_the_same_with_its_plans_made_beside_the_reads() {
             let label = format!("{slices} slices, {}", if planned { "overlapped" } else { "chained" });
             let (want, reference, _) = run(&start, planned, true, 1, 2 * E, &[]);
             let l = &reference.ledger;
-            assert!(l.substrate_uptake[Species::Glowcap.index()] > 0.0, "{label}: fixture: no fungus fed");
             assert!(l.film_produced > 0.0, "{label}: fixture: no film grew");
             assert!(film_sites(&reference) > films0, "{label}: fixture: the film spread nowhere");
             assert!(l.transpired_m3 > 0.0, "{label}: fixture: nothing drank");
@@ -162,7 +161,7 @@ fn the_finish_world_steps_the_same_with_its_plans_made_beside_the_reads() {
                 if planned {
                     assert!(applied.iter().all(|&n| n > 0), "{label}, {threads} threads: early plans applied {applied:?}");
                 } else {
-                    assert_eq!(applied, [0; 3], "{label}: the chained tick plans nothing early");
+                    assert_eq!(applied, [0; 2], "{label}: the chained tick plans nothing early");
                 }
                 assert_same(&format!("{label}, {threads} threads"), &want, &got);
             }
@@ -204,44 +203,6 @@ fn the_drink_split_ahead_of_its_book_credits_every_vine_as_in_place() {
     }
 }
 
-/// **Feed's wants under the defences' decay**: every stand browsed to a defence before each
-/// tick, so the decay that runs between feed's plan and its apply writes the very stand
-/// records the plan read (their `defence`, which it does not read).
-#[test]
-fn feed_planned_before_the_defences_decay_takes_what_it_takes_in_place() {
-    let (world, mut flora) = finish_world(4);
-    {
-        let s = flora.config.species_mut(Species::Glowcap);
-        s.defence_half_life_s = 0.5;
-    }
-    let start = (world, flora);
-    let browsed = |late: bool, threads: usize| {
-        let (mut world, mut flora) = (start.0.clone(), start.1.clone());
-        let before = early_applied();
-        let mut out = Vec::new();
-        let mut decayed = false;
-        with_late_plans(late, || {
-            for _ in 0..2 * E {
-                for s in &mut flora.stands {
-                    s.defence = 1.0;
-                }
-                tick(&mut flora, &mut world, true, threads);
-                decayed |= flora.stands.iter().any(|s| s.species == Species::Glowcap && s.defence < 1.0);
-                out.push(snap(&flora, &world));
-            }
-        });
-        (out, flora, decayed, early_applied()[1] - before[1])
-    };
-    let (want, reference, decayed, _) = browsed(true, 1);
-    assert!(decayed, "fixture: no glowcap's defence decayed");
-    assert!(reference.ledger.substrate_uptake[Species::Glowcap.index()] > 0.0, "fixture: no fungus fed");
-    for threads in THREADS {
-        let (got, _, _, fed) = browsed(false, threads);
-        assert!(fed > 0, "{threads} threads: no feed was planned ahead");
-        assert_same(&format!("browsed, {threads} threads"), &want, &got);
-    }
-}
-
 /// **The film's reads under feed, growth and decomposition**: litter on the pond's floor
 /// and fungi on its shore, so what runs between the film's reads and its step moves the
 /// ground of the film's own sites; the reads are of the world only.
@@ -256,34 +217,7 @@ fn the_film_read_ahead_steps_as_in_place_over_a_floor_that_decomposes() {
     assert!(floor(&reference) != floor(&start.1), "fixture: the film's floor never moved");
     for threads in THREADS {
         let (got, _, applied) = run(&start, true, false, threads, 2 * E, &[]);
-        assert!(applied[2] > 0, "{threads} threads: no film read was made ahead");
+        assert!(applied[1] > 0, "{threads} threads: no film read was made ahead");
         assert_same(&format!("pond, {threads} threads"), &want, &got);
     }
-}
-
-/// **The contract is load-bearing** (a control, not the schedule): a write to the ground a
-/// fungus's plan read, made between the reads and the finish, as no part of the tick may,
-/// gives early plans another result than late ones. The tick's own writers between the two
-/// (the drink's book, the colony boundary and the animals' reads, which read the layer)
-/// write none of what the plans read.
-#[test]
-fn a_write_between_the_reads_and_the_finish_is_seen_by_late_plans_only() {
-    let start = finish_world(1);
-    // The litter beside the shore glowcaps at (17, 2, 0) and (20, 2, 0).
-    let sites: Vec<Site> = start.1.ground.iter().map(|g| g.site).filter(|s| s.z <= 1 && (16..=21).contains(&s.x)).collect();
-    assert!(!sites.is_empty(), "fixture: ground beside the shore fungi");
-    let stepped = |late: bool| {
-        let (world, mut flora) = (start.0.clone(), start.1.clone());
-        with_late_plans(late, || {
-            let mut step = flora.begin_planned_clocked(&world, 1).expect("tick zero is a plant step");
-            flora.read_planned(&mut step, &world, 1);
-            for &s in &sites {
-                assert!(flora.deposit(s, Deposit { kind: DepositKind::Litter, organic: 50.0, mineral: 0.5, energy: 200.0 }));
-            }
-            flora.plan_drink(&mut step, &world, 1);
-            flora.finish_planned(step, &world, 1);
-        });
-        crate::snapshot::encode(&flora)
-    };
-    assert!(stepped(true) != stepped(false), "the write between was not read by the late plan, or the plan read nothing of it");
 }

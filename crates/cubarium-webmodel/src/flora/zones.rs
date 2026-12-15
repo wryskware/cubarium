@@ -105,10 +105,8 @@ pub struct Zone {
     pub area: f64,
     /// Mean terrain sky.
     pub sky: f64,
-    /// The glowcap's mean darkness, and the share of faces a fungus can hold (held one, or
-    /// passed its gates, in any snapshot).
+    /// The glowcap's mean darkness.
     pub darkness: f64,
-    pub fungal_space: f64,
     /// Per weather state (snapshot), per species ([`Species::ALL`] order).
     pub weather: Vec<[Reading; Species::COUNT]>,
     /// Per weather state, per photo species ([`PHOTO`] order): the newborn's faces (gates
@@ -210,7 +208,6 @@ pub fn build(config: &FloraConfig, snapshots: &[Vec<Face>]) -> Zones {
             area: 0.0,
             sky: 0.0,
             darkness: 0.0,
-            fungal_space: 0.0,
             weather: vec![[Reading::default(); Species::COUNT]; n],
             samples: vec![vec![Vec::new(); PHOTO.len()]; n],
             seeded: vec![vec![Vec::new(); PHOTO.len()]; n],
@@ -230,10 +227,6 @@ pub fn build(config: &FloraConfig, snapshots: &[Vec<Face>]) -> Zones {
         zone.area += 1.0;
         zone.sky += f.sky;
         zone.darkness += f.darkness;
-        let all = &index[&(f.x, f.y, f.z)];
-        if all.iter().any(|g| g.fungus.is_some() || g.glow_ok) {
-            zone.fungal_space += 1.0;
-        }
     }
     let mut held_n: Vec<Vec<[f64; Species::COUNT]>> = vec![vec![[0.0; Species::COUNT]; n]; zones.len()];
     let empty = || vec![vec![vec![Vec::new(); PHOTO.len()]; n]; zones.len()];
@@ -383,14 +376,15 @@ pub fn build(config: &FloraConfig, snapshots: &[Vec<Face>]) -> Zones {
                     held_n[z][si][sp.index()] += 1.0;
                 }
             }
-            // The glowcap reads its own box through its gates; the census keeps its pass,
-            // and its moisture through the cave damp is at least `dark_damp · darkness`.
+            // The glowcap's wetness (`mycelium::face_wetness`): its moisture ramp of the
+            // ground's water (the turf's root box stands in for the face voxel's), through the
+            // cave damp at least `dark_damp · darkness`; held on the faces holding mycelium.
             let r = &mut w[glow_index()];
             let a = f.turf_water.unwrap_or(0.0).max(gsc.dark_damp * f.darkness);
             r.mu += gsc.moisture_at(a);
             r.available += a;
             r.gate += f64::from(u8::from(f.glow_ok));
-            if f.fungus.is_some() {
+            if f.myc > 0.0 {
                 r.mu_held += gsc.moisture_at(a);
                 r.available_held += a;
                 held_n[z][si][glow_index()] += 1.0;
@@ -434,7 +428,6 @@ pub fn build(config: &FloraConfig, snapshots: &[Vec<Face>]) -> Zones {
         let a = zone.area.max(1.0);
         zone.sky /= a;
         zone.darkness /= a;
-        zone.fungal_space /= a;
         for (si, w) in zone.weather.iter_mut().enumerate() {
             for (k, r) in w.iter_mut().enumerate() {
                 r.mu /= a;

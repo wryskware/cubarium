@@ -8,7 +8,8 @@ use crate::step::{Establish, FinishCount, establishes, finish_counts, with_test_
 use crate::{ColumnIndex, Command, Flora, FloraConfig, Site, Species};
 
 pub(super) const FLOWER: Species = Species::Bloomcrown;
-pub(super) const FUNGUS: Species = Species::Glowcap;
+/// The later probe's seed: a species no case here otherwise touches.
+const PROBE: Species = Species::Velvetpad;
 pub(super) const TURF: Species = Species::Springturf;
 const TREE: Species = Species::Umbrellafrond;
 
@@ -45,11 +46,6 @@ pub(super) fn knobs(w: &World) -> FloraConfig {
         sc.drown_depth_m = 1.0;
         sc.rooting_depth = 1;
     }
-    let fungus = c.species_mut(FUNGUS);
-    fungus.substrate_required = true;
-    fungus.rooting_radius = 1;
-    fungus.substrate_reach_up_down = 0;
-    fungus.establish_substrate_min = 0.125;
     c
 }
 
@@ -99,7 +95,7 @@ fn later_probe(f: &mut Flora, w: &World) -> Site {
     let at = (0..4).flat_map(|i| (0..3).map(move |j| face(x + i, z - j)))
         .find(|&at| check_phase(at, 2) == 0)
         .expect("fixture needs a late check");
-    land(f, at, FUNGUS, 1.0);
+    land(f, at, PROBE, 1.0);
     at
 }
 
@@ -126,110 +122,6 @@ fn compare(f: &Flora, w: &World, act: &Active, stale: bool, reuse: bool) -> Flor
         }
     }
     plain
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn later_fungus_reads_expired_and_attrited_seed_litter_across_both_seams() {
-    let w = floor(12, 8);
-    let (source, receiver) = seam_pair(&w);
-    for expires in [true, false] {
-        let mut c = knobs(&w);
-        let sc = c.species_mut(FLOWER);
-        sc.establish_light_min = 2.0;
-        if expires {
-            sc.seed_max_age_s = 0.0;
-        } else {
-            sc.seed_attrition_per_s = 1e9;
-        }
-        let lost = package_of(sc);
-        c.species_mut(FUNGUS).establish_substrate_min = lost / 2.0;
-        let mut f = Flora::new(c);
-        land(&mut f, source, FLOWER, 1.0);
-        land(&mut f, receiver, FUNGUS, 1.0);
-        let probe = later_probe(&mut f, &w);
-        f.tick = 4;
-        assert_eq!(verdict(&f, &w, receiver, FUNGUS), Establish::Gates);
-        assert!(f.sky.is_empty());
-        let plain = compare(&f, &w, &Active::all(), true, true);
-        assert!(stand(&plain, receiver, FUNGUS));
-        assert!(!stand(&plain, probe, FUNGUS));
-        assert!(plain.sky.iter().any(|&(site, _)| site == probe));
-        assert_eq!(plain.ledger.seeds_died[FLOWER.index()], 1);
-    }
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn shower_draw_on_one_slice_sees_litter_from_the_first_tick_of_its_window() {
-    let w = floor(12, 8);
-    let act = Active::slice(crate::spread::SliceMap::new(2, 0, w.config().wrap()), 0);
-    let mut c = knobs(&w);
-    c.seed_check_s = 4.0 * DT;
-    let period = crate::seeds::check_period(&c);
-    let flower = c.species_mut(FLOWER);
-    flower.establish_light_min = 2.0;
-    flower.seed_max_age_s = 0.0;
-    let package = package_of(flower);
-    c.species_mut(FUNGUS).establish_substrate_min = package / 2.0;
-
-    // Ticks 3 and 4 visit phases 3 and 0. Only the extra draw can reach
-    // the fungus, and it needs the flower that expires after tick 3's draw.
-    let (source, receiver) = (0..4).flat_map(|x| (0..7).map(move |z| (face(x, z), face(x, z + 1))))
-        .find(|&(a, b)| check_phase(a, period) == 3 && matches!(check_phase(b, period), 1 | 2))
-        .expect("neighbour whose regular draw falls outside the window");
-    let mut base = Flora::new(c);
-    land(&mut base, source, FLOWER, 1.0);
-    land(&mut base, receiver, FUNGUS, 1.0);
-    land(&mut base, receiver, FLOWER, 1.0); // A rain-only draw must not age this seed.
-    let strip = || (4..8).flat_map(|x| (0..8).map(move |z| face(x, z)));
-    for site in strip() {
-        land(&mut base, site, TURF, 1.0);
-    }
-    base.tick = 4;
-    assert_eq!(verdict(&base, &w, receiver, FUNGUS), Establish::Gates);
-    for (end, flush) in [(2, false), (3, true), (4, true)] {
-        let run = |threads, serial| {
-            let mut f = base.clone();
-            f.shower_end = Some(end);
-            with_test_pieces(serial, 1, || seed_bank(&mut f, &w, 2, &act, None, threads));
-            f
-        };
-        let plain = run(1, true);
-        assert_eq!(stand(&plain, receiver, FUNGUS), flush);
-        assert_eq!(plain.ledger.seeds_died[FLOWER.index()], 1);
-        assert_eq!(plain.view().ground_at(receiver).unwrap().seed_organic(FLOWER), package);
-        for site in strip() {
-            let due = matches!(check_phase(site, period), 3 | 0);
-            assert_eq!(stand(&plain, site, TURF), site.x < 6 && (flush || due), "{site:?}, end {end}");
-        }
-        let saved = crate::snapshot::encode(&plain);
-        for threads in [1, 2, 8] {
-            let got = run(threads, false);
-            assert!(crate::snapshot::encode(&got) == saved, "{threads} workers, end {end}");
-            assert_eq!(got.sky, plain.sky, "{threads} workers, end {end}");
-        }
-    }
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn expired_vine_lot_feeds_a_later_fungus() {
-    let w = floor(12, 8);
-    let (source, receiver) = seam_pair(&w);
-    let mut c = knobs(&w);
-    c.latticevine.seed_max_age_s = 0.0;
-    let organic = crate::cover::vine_seed_package(&c.latticevine);
-    c.species_mut(FUNGUS).establish_substrate_min = organic / 2.0;
-    let mut f = Flora::new(c);
-    assert!(f.deposit_vine_seeds(source, organic, 0.0, 0.0));
-    land(&mut f, receiver, FUNGUS, 1.0);
-    later_probe(&mut f, &w);
-    f.tick = 4;
-    // The first sub-tick has no stand verdict. All hits and invalidations occur after it.
-    let plain = compare(&f, &w, &Active::all(), true, true);
-    assert!(stand(&plain, receiver, FUNGUS));
-    assert_eq!(plain.view().ground_at(source).unwrap().litter, organic);
 }
 
 #[test]
@@ -346,77 +238,6 @@ fn a_later_whole_seed_sees_shade_on_just_its_lower_tier_across_both_seams() {
         assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9);
         assert!((v.energy() - v.ledger.expected_energy()).abs() < 1e-9);
     }
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn replacing_a_cover_reopens_the_shade_gate_and_feeds_a_fungus() {
-    let w = floor(12, 8);
-    let (source, receiver) = seam_pair(&w);
-    let mut c = knobs(&w);
-    c.light_extinction_k = 1e6;
-    canopy_gate(&mut c);
-    let tree = c.species_mut(TREE);
-    tree.ground_cover = true;
-    tree.falls = false;
-    tree.crown_radius_m = [1.0; 2];
-    tree.crown_height_m = [1.0; 2];
-    let turf = c.species_mut(TURF);
-    turf.crown_radius_m = [0.0; 2];
-    turf.overtop_per_check = 1.0;
-    turf.overtop_covers.clear();
-    let mut f = Flora::new(c);
-    plant(&mut f, &w, source, TREE);
-    land(&mut f, source, TURF, 1.0);
-    land(&mut f, receiver, FLOWER, 1.0);
-    land(&mut f, receiver, FUNGUS, 1.0);
-    later_probe(&mut f, &w);
-    f.tick = 4;
-    assert_eq!(verdict(&f, &w, receiver, FLOWER), Establish::Canopy);
-    assert_eq!(verdict(&f, &w, receiver, FUNGUS), Establish::Gates);
-    let plain = compare(&f, &w, &Active::all(), true, true);
-    assert!(stand(&plain, receiver, FLOWER));
-    assert!(stand(&plain, receiver, FUNGUS));
-    assert_eq!(plain.ledger.overtopped[TREE.index()], 1);
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn a_cover_tree_fall_discards_verdicts_beyond_the_root_column() {
-    let w = floor(12, 8);
-    let (source, _) = seam_pair(&w);
-    let mut c = knobs(&w);
-    let tree = c.species_mut(TREE);
-    tree.ground_cover = true;
-    tree.falls = true;
-    tree.crown_radius_m = [0.625; 2];
-    let turf = c.species_mut(TURF);
-    turf.crown_radius_m = [0.0; 2];
-    turf.overtop_per_check = 1.0;
-    turf.overtop_covers.clear();
-    c.species_mut(FUNGUS).rooting_radius = 0;
-    let mut f = Flora::in_world(&w, c);
-    plant(&mut f, &w, source, TREE);
-    let line = crate::step::fall_line(&f.config, &w.view(), &f.stands[0]);
-    let shares = line.iter().map(|&(_, shares)| shares).sum::<usize>();
-    f.config.species_mut(FUNGUS).establish_substrate_min = f.stands[0].wood / (2 * shares) as f64;
-    let target = line.iter().map(|&(at, _)| at)
-        .find(|&at| check_phase(at, 2) == 0
-            && (w.config().wrap().dx(i64::from(at.x), i64::from(source.x)).abs() > 1
-                || w.config().wrap().dz(i64::from(at.z), i64::from(source.z)).abs() > 1))
-        .expect("fixture: a log share must land on a later check");
-    // Provision the line so no insertion reorders the pre-existing due indices.
-    for &(at, _) in &line {
-        crate::step::provisioned_slot(&f.config, &mut f.ground, at, &mut f.ledger);
-    }
-    land(&mut f, source, TURF, 1.0);
-    land(&mut f, target, FUNGUS, 1.0);
-    f.tick = 4;
-    assert_eq!(verdict(&f, &w, target, FUNGUS), Establish::Gates);
-    let plain = compare(&f, &w, &Active::all(), false, true);
-    assert_eq!(plain.ledger.overtopped[TREE.index()], 1);
-    assert!(plain.view().ground_at(target).unwrap().dead_wood > 0.0);
-    assert!(stand(&plain, target, FUNGUS), "fixture: {:?}", verdict(&plain, &w, target, FUNGUS));
 }
 
 fn bank_after_cover_fall(max_age_s: f64) -> (World, Flora, Site) {

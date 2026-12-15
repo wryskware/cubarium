@@ -6,7 +6,7 @@
 //! test reads a shipped coefficient, leaf area, wind or light as a number to match.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Command, FaceLayer, Flora, FloraConfig, Site, Species, shade_share};
+use cubarium_voxel_flora::{Command, Flora, FloraConfig, Site, Species, shade_share};
 
 const VOXEL_M: f64 = 0.125;
 const SUPPORT: u32 = 2;
@@ -159,40 +159,6 @@ fn the_share_is_none_below_half_level_and_all_above() {
             last = s;
         }
     }
-}
-
-/// **The fungus exception and `same_face_shades` are unchanged**: a face's fungus never
-/// shades the plant it shares the face with (the plant reads what it reads alone), while
-/// the cap's exposure still has its own face's plant over it.
-#[test]
-fn a_faces_fungus_never_shades_its_plant_and_its_plant_still_shades_the_cap() {
-    let world = plain(24);
-    let config = FloraConfig::for_voxel_size(VOXEL_M);
-    let plant = Species::Bloomcrown;
-    let cap = Species::Glowcap;
-    assert!(
-        config.species(plant).crown_height(wood_max(plant), VOXEL_M)
-            > config.species(cap).crown_height(wood_max(cap), VOXEL_M),
-        "fixture: the plant stands over the cap"
-    );
-    let make = |with_plant: bool, with_cap: bool| {
-        let mut flora = Flora::new(config.clone());
-        if with_plant {
-            assert!(flora.apply(&world, Command::SeedOnFace { site: at(8), species: plant, wood: wood_max(plant) }));
-        }
-        if with_cap {
-            assert!(flora.apply(&world, Command::SeedOnFace { site: at(8), species: cap, wood: wood_max(cap) }));
-        }
-        flora.refresh_founder_light(&world);
-        flora
-    };
-    let both = make(true, true);
-    let read = |f: &Flora, place: FaceLayer| f.view().stands.iter().find(|s| s.site == at(8) && s.place == place).unwrap().light;
-    assert_eq!(read(&both, FaceLayer::Plant), read(&make(true, false), FaceLayer::Plant), "the cap shades no plant");
-    assert!(
-        read(&both, FaceLayer::Fungus) < read(&make(false, true), FaceLayer::Fungus),
-        "the cap's exposure has its own face's plant over it"
-    );
 }
 
 /// **The vaulttree's kernel follows its crown and the wind**: from the crown, the mean

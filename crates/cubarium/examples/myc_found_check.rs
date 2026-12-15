@@ -12,8 +12,8 @@
 //! Founds a world from `CONFIG` (default `config/desktop/terrarium.toml`, 256 x 128 x 48 at
 //! 0.125 m) through the game's founding loop (`cubarium_voxel_sim::found::found`), prints the
 //! glowcap mycelium networks rule 9 founded by their home face's habitat — **dark** (the
-//! glowcap's darkness ramp above zero on the terrain sky), **shaded** (not dark, the light
-//! a cap would get under the founded crowns at most one half) or **open** — with their mycelium
+//! glowcap's darkness ramp above zero on the terrain sky), **shaded** (not dark, the ground
+//! light under the founded plants at most one half) or **open** — with their mycelium
 //! kg, the founder logs and the capgnawers placed, then steps the whole sim `MINUTES` game
 //! minutes (default 3) and prints the glowcap stands (none expected), the networks, the
 //! troops, the capgnawers alive and the plant books.
@@ -41,7 +41,7 @@ fn habitat(flora: &Flora, world: &World, site: cubarium_voxel_flora::Site) -> Ha
     if sc.darkness(sky) > 0.0 {
         return Habitat::Dark;
     }
-    let light = flora.glowcap_founder_light(world, &[(site, 0.0)])[0];
+    let light = flora.ground_light(world, &[site])[0];
     if light <= 0.5 { Habitat::Shaded } else { Habitat::Open }
 }
 

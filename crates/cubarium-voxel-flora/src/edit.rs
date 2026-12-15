@@ -77,6 +77,9 @@ impl Flora {
     }
 
     fn plant_site(&self, world: &World, species: Species, site: Site, stage: PlantStage, ignore: Option<u64>) -> Result<(), String> {
+        if self.config.species(species).trophic == crate::Trophic::Saprotroph {
+            return Err(format!("the {} grows as a mycelium network, not a plant", species.name()));
+        }
         let view = world.view();
         let c = view.config;
         if site.x >= c.width || site.z >= c.depth || site.y + 1 >= c.height {
@@ -110,8 +113,6 @@ impl Flora {
             "the soil is waterlogged"
         } else if !gates.light_ok {
             "too dark to establish"
-        } else if !gates.substrate_ok {
-            "no substrate (dead wood or litter) for it to feed on"
         } else if stage == PlantStage::Mature && crate::adult_light_cover(sc, gates.sky_visibility) < 1.0 {
             "too dark for a grown one to keep itself"
         } else {

@@ -228,14 +228,14 @@ pub fn sheet(a: &Snap, b: &Snap, day_s: f64) -> String {
     );
     let _ = writeln!(
         s,
-        "        mineral held {} (books say {}, residual {:.2e}; plant half {:.2e}) | out in bites {} back in returns {} caps' mineral in {} (per day) | animals hold {} of the {} their tissue wants",
+        "        mineral held {} (books say {}, residual {:.2e}; plant half {:.2e}) | out in bites {} back in returns {} seep's mineral in {} (per day) | animals hold {} of the {} their tissue wants",
         fmt(cl.mineral_held),
         fmt(cl.mineral_expected),
         (cl.mineral_held - cl.mineral_expected) / cl.mineral_held.abs().max(1.0),
         cl.flora_mineral_gap,
         fmt((fb.taken_mineral - fa.taken_mineral) * per),
         fmt((b.web.returned.mineral - a.web.returned.mineral) * per),
-        fmt((fb.cap_mineral_taken - fa.cap_mineral_taken) * per),
+        fmt((fb.seep_mineral - fa.seep_mineral) * per),
         fmt(b.fauna_mineral.0),
         fmt(b.fauna_mineral.1),
     );

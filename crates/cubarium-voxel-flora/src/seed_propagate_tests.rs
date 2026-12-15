@@ -38,7 +38,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
 
         // ---- what the rate asks for, and what the reserve can fund.
         if donor.wood >= sc.donor_min {
-            let ask = (sc.propagule_rate * dt * propagule_fullness_factor(sc, &donor)).max(0.0);
+            let ask = (sc.propagule_rate * dt).max(0.0);
             ledger.propagule_requested[slot] += ask / build;
             let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
             let take = (donor.reserve - floor)
@@ -113,7 +113,7 @@ fn propagate_serial(flora: &mut Flora, world: &World, dt: f64) {
 
         // ---- one seed.
         let (site, banked) = match landing(
-            &view, ground, config, sc, home, donor.wood, world_seed, tick,
+            &view, config, sc, home, donor.wood, world_seed, tick,
         ) {
             Landing::Bank(site) => (site, true),
             Landing::Lost(site) => (site, false),
@@ -325,7 +325,7 @@ fn fixture(mode: Dispersal, clonal_share: f64, width: u32, depth: u32) -> (World
         }
     }
     let mut config = FloraConfig::for_voxel_size(world.config().voxel_m);
-    for species in [Species::Springturf, Species::Bloomcrown, Species::Glowcap] {
+    for species in [Species::Springturf, Species::Bloomcrown, Species::Velvetpad] {
         let sc = config.species_mut(species);
         sc.dispersal = mode;
         sc.clonal_share = clonal_share;
@@ -342,7 +342,6 @@ fn fixture(mode: Dispersal, clonal_share: f64, width: u32, depth: u32) -> (World
         } else {
             0.0
         };
-        sc.establish_substrate_min = package_of(sc) * 0.5;
         sc.drown_depth_m = 1.0;
         sc.water_depth_min_m = 0.0;
         sc.spore_tries = 3;
@@ -355,7 +354,7 @@ fn fixture(mode: Dispersal, clonal_share: f64, width: u32, depth: u32) -> (World
                 continue;
             }
             let species =
-                [Species::Springturf, Species::Bloomcrown, Species::Glowcap][n as usize % 3];
+                [Species::Springturf, Species::Bloomcrown, Species::Velvetpad][n as usize % 3];
             let wood = flora.config.species(species).wood_max;
             assert!(flora.apply(
                 &world,
@@ -466,7 +465,7 @@ fn parallel_runner_plans_preserve_claims_and_canopy_refusals() {
 fn wrapped_runner_candidates_keep_the_serial_duplicate_order() {
     // A torus needs depth >= 4; reach 4 still revisits sites through wrapped x offsets.
     let (world, mut serial) = fixture(Dispersal::Drop, 1.0, 4, 4);
-    for species in [Species::Springturf, Species::Bloomcrown, Species::Glowcap] {
+    for species in [Species::Springturf, Species::Bloomcrown, Species::Velvetpad] {
         serial.config.species_mut(species).runner_reach = 4;
     }
     let mut planned = serial.clone();

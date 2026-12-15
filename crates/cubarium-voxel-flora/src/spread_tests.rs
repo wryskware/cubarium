@@ -514,21 +514,21 @@ fn velvetpad_with_no_saturation_ceiling_establishes_on_a_saturated_face_and_not_
     let mut world = slab(3);
     add_pore(&mut world, 1.0 - cubarium_voxel::Materials::DEFAULT.field_capacity(Material::Soil));
     let view = world.view();
-    let g = establishment_gates_with_sky(&view, face(1), &sc, 1.0, 0.0, 0.0);
+    let g = establishment_gates_with_sky(&view, face(1), &sc, 1.0);
     assert!(g.saturated_fraction > 0.99, "saturated: {}", g.saturated_fraction);
     assert!(g.water_depth_m <= sc.drown_depth_m, "not flooded");
     assert!(g.passes(), "{g:?}");
     // A lower ceiling refuses the same face: the gate reads the config.
     let mut low = sc.clone();
     low.establish_saturated_max = 0.5;
-    assert!(!establishment_gates_with_sky(&view, face(1), &low, 1.0, 0.0, 0.0).passes());
+    assert!(!establishment_gates_with_sky(&view, face(1), &low, 1.0).passes());
     // Flooded: standing water deeper than it drowns in.
     let depth = sc.drown_depth_m + 0.2;
     let mut world = world;
     let area = world.config().voxel_m * world.config().voxel_m;
     world.apply(WorldCommand::AddWater { x: 1, y: 3, z: 0, volume_m3: depth * area });
     let view = world.view();
-    let g = establishment_gates_with_sky(&view, face(1), &sc, 1.0, 0.0, 0.0);
+    let g = establishment_gates_with_sky(&view, face(1), &sc, 1.0);
     assert!(g.water_depth_m > sc.drown_depth_m, "flooded: {}", g.water_depth_m);
     assert!(!g.passes());
 }

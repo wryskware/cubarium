@@ -122,9 +122,6 @@ fn fm2_takes_deposits_and_visits_replay_as_a_whole_read() {
     changed(&mut f, "sap", |f| {
         assert!(f.take_sap(A, 0.001).is_some());
     });
-    changed(&mut f, "mycelium", |f| {
-        assert!(f.take_mycelium(B, 0.001).is_some());
-    });
     changed(&mut f, "fruit", |f| {
         assert!(f.take_stand_fruit(C, 0.01).is_some());
     });

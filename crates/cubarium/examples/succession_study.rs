@@ -344,7 +344,7 @@ fn soil_faces(world: &World) -> Vec<Site> {
 fn waterlogged(view: &cubarium_voxel::VoxelView<'_>, site: Site, reference: &FloraConfig) -> bool {
     let pad = reference.species(PAD);
     let sky = view.sky_visibility(site.x as i64, site.y, site.z);
-    let p = establishment_gates_with_sky(view, site, pad, sky, 0.0, 0.0);
+    let p = establishment_gates_with_sky(view, site, pad, sky);
     p.saturated_fraction >= WET_SATURATED && p.water_depth_m <= pad.drown_depth_m
 }
 
@@ -372,7 +372,7 @@ fn cohorts(world: &World, flora: &Flora, reference: &FloraConfig, l_min: f64) ->
     for site in soil_faces(world) {
         out.soil += 1;
         let sky = view.sky_visibility(site.x as i64, site.y, site.z);
-        let g = establishment_gates_with_sky(&view, site, sc, sky, 0.0, 0.0);
+        let g = establishment_gates_with_sky(&view, site, sc, sky);
         let water = g.pore_ok && g.aeration_ok && g.depth_ok;
         if water {
             out.drained.push(site);
@@ -896,7 +896,7 @@ fn sample(
             n += 1;
             let st = fv.stand_at(site);
             v[occ_index(st.map(|s| s.species))] += 1;
-            if fv.fungus_at(site).is_some() {
+            if fv.troop_at(site).is_some() {
                 fungi[0] += 1;
                 fungi[1] += u64::from(st.is_some());
             }
@@ -1756,8 +1756,8 @@ fn wetness(world: &World, reference: &FloraConfig) -> Vec<(Site, bool, bool)> {
         .into_iter()
         .map(|site| {
             let sky = view.sky_visibility(site.x as i64, site.y, site.z);
-            let t = establishment_gates_with_sky(&view, site, turf, sky, 0.0, 0.0);
-            let p = establishment_gates_with_sky(&view, site, pad, sky, 0.0, 0.0);
+            let t = establishment_gates_with_sky(&view, site, turf, sky);
+            let p = establishment_gates_with_sky(&view, site, pad, sky);
             (site, !(t.aeration_ok && t.depth_ok), p.saturated_fraction >= 0.6, p.water_depth_m <= pad.drown_depth_m)
         })
         // Damp, not flooded: a face under more water than drowns a velvetpad is the lake.

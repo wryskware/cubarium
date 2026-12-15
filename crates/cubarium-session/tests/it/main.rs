@@ -19,6 +19,7 @@ mod map_defaults_editor_indep;
 mod map_compat_save_defaults_indep;
 mod map_editor_indep;
 mod map_newworld_indep;
+mod myc_switch_indep;
 mod orders_brush_indep;
 mod pick_stand_indep;
 mod troop_pick;
