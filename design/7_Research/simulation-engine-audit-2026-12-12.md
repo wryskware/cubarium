@@ -1,6 +1,6 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-14
 decision_refs: []
 ---
 
@@ -211,6 +211,27 @@ Next, by size:
 3. **The plant begin's one-thread chain**, 1.5 ms at period 120 and 3.0 at period 40 on Eidolon, 4.9 on the smaller machine. Since the fifth cut it is longer than the drinking recheck beside it (1.3 to 1.8 ms), so it sets that stage again. The recheck still copies each lineage's whole distance field when a pass ends; copying only what the repair changed is worth 0.1 to 0.3 ms and shows only on the copied path without a card.
 4. **The cold sky memo.** A runner's first visit to a face after a load or a terrain change costs another 25 to 37 µs in sky rays. Keeping the memo across terrain edits that a face's rays never touch would spare a digging colony most of it.
 5. **Hunter routing and a working colony.** This world has no Veilhounds and no colonists, so the waypoint rebuild of 8 to 13 ms listed in `design/tasks/performance.md` is outside every number here.
+
+### Where the work stopped, 14 December
+
+**The work is paused here; 3× is not reached in the app.** The last in-app reading on Wrysk's world is 44.7 of 60 ticks/s at 3× (step 19.3 ms against 16.67), on the half of the desktop's processor the job service uses. The rate in Wrysk's own launch, which runs on the other half, has not been read: the dev panel shows it as "Sim N ticks/s".
+
+**Eighth cut, merged and not timed: a mother held before her site makes no site search** (main `025bc223f`). The parents' pass searched for a nest site for every egg layer on every tick. The laying step then stopped most of them at their season or at the wait for a full clutch, and dropped the answer. A bellwing saving for five eggs repeated her host search for up to 180 seconds this way. One rule now serves both steps. Results are the same: a debug-build check ties the two steps together, five independent tests caught four of four deliberate mutations, and the suite passed (9,613). **No saving is claimed.** The before/after timing waited three hours for the 5090 and was cancelled unrun. In the 3× profile of Wrysk's world before the cut, the parents' pass was 0.69 ms of the tick and its site searches took 1.22 ms of processor time across the pool. To time it, run `c2f26ace6` against `025bc223f` with `scripts/sim-bench/submit.py --in-place --fine` on the `world6-day8-103347` fixture. Set both `flora.step_every=120` and `flora.plant_slices=120` on each arm: the 3× clock needs both.
+
+**The 3× profile of Wrysk's world before that cut** (Eidolon, in place, period 120, ms a tick; the run folder is deleted): the plant-and-animal leg is 12.5. That is the plant begin 1.55 with the drinking fields beside it, the animal begin 1.14, the reads side by side 3.75 (plant 2.44, animal 3.71), the plant finish 2.85 and the animal finish 3.21. The animals' step is 8.05 across those stages: sensing 3.32, acting 1.66, births 1.23, upkeep 0.83, the roster sync 0.61, the fields 0.39. The plants' step is 6.83.
+
+**Exact cuts on the animal side are nearly used up.** A read-only study of what each stage reads and writes found at most 0.7 ms in running more of the animal stages beside the plant stages:
+
+- The drinking fields' warm-up followed by the animal begin could run beside the plant begin: 0.5 ms at most. It needs the gut voids, gut seeds and dispersal deposits queued until the plant begin ends, and the gliders' roost check held back.
+- The two finishes cannot overlap. Acting, births and deaths read and write the stands, ground, cover and crowns that the plant finish writes.
+- One small exact cut is left: every pass over the bodies marks the roster stale, so the roster is copied whole about four times a tick at about 0.15 ms each. Splitting that copy over the pool might save 0.3 ms (a guess; profile it first).
+
+**The larger cuts change behaviour, so they are Wrysk's call.** [`sim-speed.md`](../sim-speed.md) records Wrysk's yes of 8 December to two of them, and neither is built:
+
+- Animal upkeep (hunger, healing, births, deaths) once a second: about 1.9 ms here. About thirty saved fields count ticks, and existing saves must still load.
+- Smell fields every two seconds: 0.3 ms at most. They refresh every half second today.
+
+With both, the reading above would rise to roughly 51 to 55 of 60. The larger gap is that every simulation stage runs about half as long again in the app, where it shares its cores with the renderer's helpers.
 
 ## Plant storage on main
 
