@@ -717,10 +717,10 @@ mod weather_tests {
         let mut console = Console::new(1.0, (8, 6, 4));
         let said = run(&mut console, &mut w, "f 2 1 glowcap");
         assert!(said.contains("mycelium network"), "{said}");
-        assert_eq!(w.1.stands().len(), 0, "no glowcap stand: {said}");
+        assert!(w.1.stands_at(Site { x: 2, y: 2, z: 1 }).is_empty(), "no glowcap stand: {said}");
         let said = run(&mut console, &mut w, "f 5 1 bloomcrown");
         assert!(said.starts_with("seeded bloomcrown"), "{said}");
-        assert_eq!(w.1.stands().len(), 1);
+        assert_eq!(w.1.stands_at(Site { x: 5, y: 2, z: 1 }).len(), 1, "the soil top is y 2");
     }
 }
 

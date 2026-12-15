@@ -3,8 +3,9 @@
 //! - a tree standing in turf (a crown over the sward, or a young tree still beneath it) offers
 //!   fell when named, and a stroke or a box over it makes **one** fell order per tree, none for
 //!   the turf; the turf named offers no fell;
-//! - gather is unchanged: a ground cover's face and a lone glowcap holding dead wood still offer
-//!   and take gather (fell offered on neither).
+//! - gather is unchanged: a ground cover's face holding dead wood still offers and takes gather
+//!   (fell not offered). (MYC-CLEAN-2: the lone glowcap stand left with the glowcap stand code;
+//!   a face picks a plant or a troop, never a glowcap stand.)
 //! Expectations come from the brief's requirements (fell is a standing stand's `fellable` role;
 //! gather is target-only), not from the implementation's output.
 
@@ -25,9 +26,8 @@ const Z: u32 = 4;
 const CROWN_OVER: u32 = 5;
 /// A springturf with a young vaulttree still beneath it.
 const BENEATH: u32 = 20;
-/// A springturf alone, and a glowcap alone, each holding dead wood.
+/// A springturf alone, holding dead wood.
 const TURF_ONLY: u32 = 12;
-const GLOWCAP: u32 = 27;
 
 fn site(x: u32) -> Site {
     Site { x, y: 1, z: Z }
@@ -68,9 +68,6 @@ fn forest() -> (Session, Ids) {
     assert!(flora.apply(&world, FloraCommand::SeedBeneath { site: site(BENEATH), species: Species::Vaulttree, wood: young }));
     flora.place_plant(&world, Species::Springturf, site(TURF_ONLY), PlantStage::Mature).unwrap();
     dead_wood(&mut flora, site(TURF_ONLY));
-    assert!(flora.deposit_recycled(site(GLOWCAP), Deposit { kind: DepositKind::Litter, organic: 10.0, mineral: 0.1, energy: 10.0 }));
-    flora.place_plant(&world, Species::Glowcap, site(GLOWCAP), PlantStage::Mature).unwrap();
-    dead_wood(&mut flora, site(GLOWCAP));
     let v = flora.view();
     let top = |x| v.stand_at(site(x)).expect("fixture: a top plant");
     let under = |x| v.understorey_at(site(x)).expect("fixture: a plant beneath");
@@ -143,15 +140,14 @@ fn a_stroke_or_box_over_trees_in_turf_orders_each_tree_once_and_no_turf() {
     s.close();
 }
 
-/// **Gather is unchanged by the fell role.** A ground cover's face and a lone glowcap, each
-/// holding dead wood, offer gather and no fell; a gather stroke over each makes its order.
+/// **Gather is unchanged by the fell role.** A ground cover's face holding dead wood offers
+/// gather and no fell; a gather stroke over it makes its order.
 /// Rejects gather lost on a stand without the fell role (gather routed through the fell check).
 #[test]
-fn gather_stays_on_ground_covers_and_glowcap() {
+fn gather_stays_on_ground_covers() {
     let (s, _) = forest();
     assert_eq!(jobs(&s, TURF_ONLY, None), ["gather"], "the turf's face: gather, no fell");
-    assert_eq!(jobs(&s, GLOWCAP, None), ["gather"], "the lone glowcap: gather, no fell");
-    for x in [TURF_ONLY, GLOWCAP] {
+    for x in [TURF_ONLY] {
         let r = edit(&s, json!({"op":"paint","kind":"gather","at":[[x,1,Z]],"radius":0.0,"animals":[],"instant":true}));
         assert!(r.ok && r.count == 1, "column {x}: a gather order: {r:?}");
     }
