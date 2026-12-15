@@ -299,12 +299,13 @@ impl super::model::Model {
             }
         }
         for z in &self.z {
+            // The glowcap's beacons: one per troop holding caps (the game's `Source::Troop`).
+            if z.fungus.caps.organic > 0.0 {
+                h.glowcaps += z.fungus.troops();
+            }
             for sp in cubarium_voxel_flora::Species::ALL {
                 let sc = c.species(sp);
                 for co in &z.cohorts[sp.index()] {
-                    if sp == cubarium_voxel_flora::Species::Glowcap && co.st.foliage > 0.0 {
-                        h.glowcaps += co.n;
-                    }
                     if sc.nectar_per_s > 0.0 && co.st.nectar > 0.0 {
                         h.flowers += co.n;
                     }

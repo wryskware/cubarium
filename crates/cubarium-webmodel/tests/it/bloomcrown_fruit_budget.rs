@@ -40,7 +40,7 @@ fn the_model_stand_law_meets_the_hand_worked_crop_budget() {
     let sc = fc.species(Species::Bloomcrown);
     let s0 = start_stand(&fc, Species::Bloomcrown, Start::Adult);
     let mut st = StandState { wood: s0.wood, foliage: s0.foliage, reserve: s0.reserve, ..Default::default() };
-    let site = Site { light_eff: stand::light_response(sc, 1.0), available: 0.6, saturated: 0.0, mineral: 1.0, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+    let site = Site { light_eff: stand::light_response(sc, 1.0), available: 0.6, saturated: 0.0, mineral: 1.0 };
     let c = Clock { daylight: 1.0, upkeep: 1.0, night: 1.0, to_dawn_s: None, dt: 1.0 };
     let (mut crops, mut made, mut fell, mut sown, mut litter, mut visits) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for _ in 0..4_300 {

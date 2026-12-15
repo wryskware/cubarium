@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use cubarium_voxel::{Material, World};
-use cubarium_voxel_flora::{Flora, FloraConfig, Species, Trophic};
+use cubarium_voxel_flora::{Flora, FloraConfig, Species};
 
 /// The photosynthetic species, in [`Species::ALL`] order (the glowcap left out).
 pub const PHOTO: [Species; 8] = [
@@ -88,7 +88,14 @@ pub struct Face {
     /// every other stand's foliage above it.
     pub canopy: f64,
     pub plant: Option<(Species, StandRec)>,
-    pub fungus: Option<StandRec>,
+    /// The glowcap's mycelium on the face, kg dry, and the network that owns it (0: none).
+    pub myc: f64,
+    pub net: u32,
+    /// The troops whose centre is this face, and the caps they hold, kg; the fruiting store of
+    /// the networks whose home is this face, kg.
+    pub troops: u32,
+    pub caps: f64,
+    pub store: f64,
     pub litter: f64,
     pub dead_wood: f64,
     pub mineral: f64,
@@ -135,7 +142,11 @@ impl Face {
             glow_ok: true,
             canopy: 1.0,
             plant: None,
-            fungus: None,
+            myc: 0.0,
+            net: 0,
+            troops: 0,
+            caps: 0.0,
+            store: 0.0,
             litter: 0.0,
             dead_wood: 0.0,
             mineral,
@@ -194,6 +205,19 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
         sc.crown_height(crate::flora::stand::StandState::newborn(sc, crate::flora::stand::package_of(sc)).wood, c.voxel_m)
     });
     let shade = Shade::new(&fv, c.width, c.depth, c.voxel_m);
+    // The troops by their centre face, and the stores by their network's home face.
+    let mut troops: std::collections::HashMap<cubarium_voxel_flora::Site, (u32, f64)> = std::collections::HashMap::new();
+    for (_, t) in fv.troops() {
+        let e = troops.entry(t.site).or_default();
+        e.0 += 1;
+        e.1 += t.caps.organic;
+    }
+    let mut stores: std::collections::HashMap<cubarium_voxel_flora::Site, f64> = std::collections::HashMap::new();
+    for net in fv.network_ids() {
+        if let Some(n) = fv.network(net) {
+            *stores.entry(n.home).or_default() += n.store.organic;
+        }
+    }
     let mut out = Vec::new();
     for z in 0..c.depth {
         for x in 0..c.width {
@@ -228,7 +252,10 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
                 let (mut litter, mut dead_wood, mut mineral, mut film) = (0.0, 0.0, config.initial_mineral, 0.0);
                 let (mut litter_mineral, mut dead_wood_mineral, mut seed_mineral) = (0.0, 0.0, 0.0);
                 let mut seeds = [0u32; Species::COUNT];
+                let (mut myc, mut net) = (0.0, 0);
                 if let Some(g) = fv.ground_at(site) {
+                    myc = g.myc;
+                    net = g.net;
                     litter = g.litter;
                     dead_wood = g.dead_wood;
                     mineral = g.mineral;
@@ -250,7 +277,7 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
                     None => [0.0; Species::COUNT],
                 };
                 let plant = fv.stand_at(site).map(|s| (s.species, rec(&fv, s)));
-                let fungus = fv.fungus_at(site).filter(|s| config.species(s.species).trophic == Trophic::Saprotroph).map(|s| rec(&fv, s));
+                let (troop_n, caps) = troops.get(&site).copied().unwrap_or_default();
                 out.push(Face {
                     x,
                     y,
@@ -270,7 +297,11 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
                     glow_ok: glow.passes(),
                     canopy: (-shade.tau(&fv, site, &[f64::from(y) + top; 8])[0].iter().map(|&v| f64::from(v)).sum::<f64>()).exp(),
                     plant,
-                    fungus,
+                    myc,
+                    net,
+                    troops: troop_n,
+                    caps,
+                    store: stores.get(&site).copied().unwrap_or(0.0),
                     litter,
                     dead_wood,
                     mineral,
@@ -293,7 +324,7 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
 /// The CSV header of [`to_csv`].
 pub fn csv_header() -> String {
     let mut h = String::from(
-        "x,y,z,soil,sky,water_ok,light_ok,turf_water,turf_sat,pad_sat,depth,dark,glow_ok,canopy,plant,pw,pp,pq,pl,pmu,pstress,pcured,ped,pmin,fw,fp,fq,fmin,litter,dead_wood,mineral,film,litter_min,dead_wood_min,seed_min",
+        "x,y,z,soil,sky,water_ok,light_ok,turf_water,turf_sat,pad_sat,depth,dark,glow_ok,canopy,plant,pw,pp,pq,pl,pmu,pstress,pcured,ped,pmin,myc,net,troops,caps,litter,dead_wood,mineral,film,litter_min,dead_wood_min,seed_min",
     );
     for sp in PHOTO {
         h += &format!(",w_{0},sat_{0}", sp.name());
@@ -317,9 +348,8 @@ pub fn to_csv(f: &Face) -> String {
         Some((s, r)) => (s.name(), r),
         None => ("-", StandRec::default()),
     };
-    let fu = f.fungus.unwrap_or_default();
     let mut line = format!(
-        "{},{},{},{},{:.4},{},{},{},{:.4},{:.4},{:.4},{:.4},{},{:.4},{},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{},{:.5},{:.6},{:.5},{:.5},{:.5},{:.6},{:.5},{:.5},{:.5},{:.5},{:.6},{:.6},{:.6}",
+        "{},{},{},{},{:.4},{},{},{},{:.4},{:.4},{:.4},{:.4},{},{:.4},{},{:.5},{:.5},{:.5},{:.4},{:.4},{:.4},{},{:.5},{:.6},{:.6},{},{},{:.6},{:.5},{:.5},{:.5},{:.5},{:.6},{:.6},{:.6}",
         f.x,
         f.y,
         f.z,
@@ -344,10 +374,10 @@ pub fn to_csv(f: &Face) -> String {
         u8::from(p.cured),
         p.edible,
         p.mineral,
-        fu.wood,
-        fu.foliage,
-        fu.reserve,
-        fu.mineral,
+        f.myc,
+        f.net,
+        f.troops,
+        f.caps,
         f.litter,
         f.dead_wood,
         f.mineral,
@@ -438,8 +468,12 @@ pub struct Census {
     pub faces: Vec<Face>,
 }
 
-/// The census file's first line (its format version).
-pub const CENSUS_MAGIC: &str = "# cubarium-webmodel census 1";
+/// The census file's first line (its format version). Format 2 (MYC-WEBMODEL) carries the
+/// glowcap's mycelium, network, troops, caps and store in place of format 1's glowcap stand;
+/// format 1 still reads ([`CENSUS_MAGIC_V1`]), with no mycelium.
+pub const CENSUS_MAGIC: &str = "# cubarium-webmodel census 2";
+/// Format 1's first line.
+pub const CENSUS_MAGIC_V1: &str = "# cubarium-webmodel census 1";
 
 fn opt(v: Option<f64>) -> String {
     v.map_or("NA".into(), |w| format!("{w}"))
@@ -483,8 +517,11 @@ pub fn face_row(f: &Face) -> String {
             c.push(rec(&StandRec::default()));
         }
     }
-    c.push(u8::from(f.fungus.is_some()).to_string());
-    c.push(rec(&f.fungus.unwrap_or_default()));
+    c.push(format!("{}", f.myc));
+    c.push(f.net.to_string());
+    c.push(f.troops.to_string());
+    c.push(format!("{}", f.caps));
+    c.push(format!("{}", f.store));
     for v in [f.litter, f.dead_wood, f.mineral, f.film, f.litter_mineral, f.dead_wood_mineral, f.seed_mineral] {
         c.push(format!("{v}"));
     }
@@ -494,10 +531,8 @@ pub fn face_row(f: &Face) -> String {
     c.push(sparse(f.nb_tau.iter().enumerate().flat_map(|(k, row)| row.iter().enumerate().map(move |(j, &t)| (format!("{k}.{j}"), t)))));
     c.push(sparse(f.pl_tau.iter().enumerate().map(|(j, &t)| (j.to_string(), t))));
     c.push(f.pore.to_string());
-    for r in [f.plant.map(|(_, r)| r), f.fungus] {
-        let r = r.unwrap_or_default();
-        c.extend([r.nectar, r.fruit, r.fruit_age_s, r.fruit_rest_s].map(|v| v.to_string()));
-    }
+    let r = f.plant.map(|(_, r)| r).unwrap_or_default();
+    c.extend([r.nectar, r.fruit, r.fruit_age_s, r.fruit_rest_s].map(|v| v.to_string()));
     c.join("\t")
 }
 
@@ -511,8 +546,9 @@ pub fn face_header() -> String {
     .map(String::from)
     .collect::<Vec<_>>();
     h.push(rec("p_"));
-    h.push("fungus".into());
-    h.push(rec("f_"));
+    for k in ["myc", "net", "troops", "caps", "store"] {
+        h.push(k.into());
+    }
     for k in ["litter", "dead_wood", "mineral", "film", "litter_min", "dead_wood_min", "seed_min"] {
         h.push(k.into());
     }
@@ -522,14 +558,19 @@ pub fn face_header() -> String {
     h.push("nb_tau(photo.shader=tau)".into());
     h.push("pl_tau(shader=tau)".into());
     h.push("pore".into());
-    for p in ["p_", "f_"] {
-        h.extend(["nectar", "fruit", "fruit_age_s", "fruit_rest_s"].map(|k| format!("{p}{k}")));
-    }
+    h.extend(["nectar", "fruit", "fruit_age_s", "fruit_rest_s"].map(|k| format!("p_{k}")));
     h.join("\t")
 }
 
 /// Read one census-file row back ([`face_row`]).
 pub fn face_of_row(line: &str) -> Result<Face, String> {
+    face_of_row_v(line, 2)
+}
+
+/// Read one row of a census file of format `version`: 2 ([`CENSUS_MAGIC`]), or 1, whose
+/// glowcap stand columns are read and dropped (its faces start with no mycelium: a census
+/// from before the glowcap became a mycelium).
+pub fn face_of_row_v(line: &str, version: u32) -> Result<Face, String> {
     struct Cur<'a> {
         c: Vec<&'a str>,
         i: usize,
@@ -599,10 +640,18 @@ pub fn face_of_row(line: &str) -> Result<Face, String> {
     let plant_name = cur.next()?.to_string();
     let prec = cur.rec()?;
     let plant = if plant_name == "-" { None } else { Some((Species::parse(&plant_name).ok_or_else(|| format!("census row: unknown species `{plant_name}`"))?, prec)) };
-    let has_fungus = flag(cur.next()?)?;
-    let frec = cur.rec()?;
-    let fungus = has_fungus.then_some(frec);
     let mut f = Face::bare(x, y, z, sky, 0.0);
+    if version >= 2 {
+        f.myc = num(cur.next()?)?;
+        f.net = num(cur.next()?)?;
+        f.troops = num(cur.next()?)?;
+        f.caps = num(cur.next()?)?;
+        f.store = num(cur.next()?)?;
+    } else {
+        // Format 1: a glowcap stand's flag and record, dropped.
+        flag(cur.next()?)?;
+        cur.rec()?;
+    }
     f.soil = soil;
     f.soil_depth = soil_depth;
     f.highest = highest;
@@ -616,7 +665,6 @@ pub fn face_of_row(line: &str) -> Result<Face, String> {
     f.glow_ok = glow_ok;
     f.canopy = canopy;
     f.plant = plant;
-    f.fungus = fungus;
     f.litter = num(cur.next()?)?;
     f.dead_wood = num(cur.next()?)?;
     f.mineral = num(cur.next()?)?;
@@ -663,10 +711,17 @@ pub fn face_of_row(line: &str) -> Result<Face, String> {
     f.pore = f.turf_water.unwrap_or(0.0);
     if cur.i < cur.c.len() {
         f.pore = num(cur.next()?)?;
-        for r in [&mut f.plant.as_mut().map(|(_, r)| r), &mut f.fungus.as_mut()] {
-            let values: [f64; 4] = [num(cur.next()?)?, num(cur.next()?)?, num(cur.next()?)?, num(cur.next()?)?];
-            if let Some(r) = r {
-                r.nectar = values[0]; r.fruit = values[1]; r.fruit_age_s = values[2]; r.fruit_rest_s = values[3];
+        let values: [f64; 4] = [num(cur.next()?)?, num(cur.next()?)?, num(cur.next()?)?, num(cur.next()?)?];
+        if let Some((_, r)) = f.plant.as_mut() {
+            r.nectar = values[0];
+            r.fruit = values[1];
+            r.fruit_age_s = values[2];
+            r.fruit_rest_s = values[3];
+        }
+        if version < 2 {
+            // Format 1: the glowcap stand's nectar and fruit, dropped.
+            for _ in 0..4 {
+                num::<f64>(cur.next()?)?;
             }
         }
     }
@@ -706,11 +761,13 @@ pub fn read_census(dir: &Path) -> Result<Census, String> {
     let minute = get("minute")?.trim().parse().map_err(|_| format!("{}/meta: minute", dir.display()))?;
     let text = std::fs::read_to_string(dir.join("faces.tsv")).map_err(e)?;
     let mut lines = text.lines();
-    if lines.next() != Some(CENSUS_MAGIC) {
-        return Err(format!("{}/faces.tsv: not a census file of this format (`{CENSUS_MAGIC}`)", dir.display()));
-    }
+    let version = match lines.next() {
+        Some(CENSUS_MAGIC) => 2,
+        Some(CENSUS_MAGIC_V1) => 1,
+        _ => return Err(format!("{}/faces.tsv: not a census file of this format (`{CENSUS_MAGIC}`)", dir.display())),
+    };
     lines.next();
-    let faces = lines.filter(|l| !l.is_empty()).map(face_of_row).collect::<Result<Vec<_>, _>>().map_err(|x| format!("{}/faces.tsv: {x}", dir.display()))?;
+    let faces = lines.filter(|l| !l.is_empty()).map(|l| face_of_row_v(l, version)).collect::<Result<Vec<_>, _>>().map_err(|x| format!("{}/faces.tsv: {x}", dir.display()))?;
     Ok(Census { width, depth, minute, faces })
 }
 

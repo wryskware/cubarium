@@ -1,89 +1,10 @@
-//! Short checks for the webmodel's mirrored decay and saprotroph sun laws.
-use cubarium_voxel_flora::{DT, FloraConfig, Species};
+//! Short checks for the webmodel's mirrored decay law (the glowcap's sun law is the
+//! mycelium's now: `fungus_laws.rs`).
+use cubarium_voxel_flora::{DT, FloraConfig};
 use cubarium_webmodel::flora::census::Face;
-use cubarium_webmodel::flora::climate::{Clock, DayModel};
+use cubarium_webmodel::flora::climate::DayModel;
 use cubarium_webmodel::flora::kernel::{Kernel, RunnerBox};
 use cubarium_webmodel::flora::model::{Model, NS, Params, Weather};
-use cubarium_webmodel::flora::stand::{self, Death, StandState};
-
-#[test]
-fn sunlit_fungal_stock_retreats_to_litter_despite_income_and_shade_can_grow() {
-    let mut config = FloraConfig::default();
-    let sc = &mut config.glowcap;
-    sc.wood_max = 1.0;
-    sc.alive_min = 0.1;
-    sc.alpha = 0.5;
-    sc.reserve_cap = 0.0;
-    sc.maintenance = 0.0;
-    sc.senescence = 0.0;
-    sc.wood_rate = 2.0 / DT;
-    sc.foliage_rate = 2.0 / DT;
-    sc.sun_shade_max = 0.5;
-    sc.sun_dark_shelter = 0.0;
-    sc.sun_cap_loss_per_s = 0.5 / DT;
-    sc.sun_mycelium_loss_per_s = 0.2 / DT;
-    sc.dark_uptake_per_s = 0.0;
-    sc.substrate_required = true;
-    let clock = Clock {
-        daylight: 1.0,
-        upkeep: 1.0,
-        night: 1.0,
-        to_dawn_s: None,
-        dt: DT,
-    };
-    for light in [0.0, 1.0] {
-        let mut st = StandState {
-            wood: 0.5,
-            foliage: 0.1,
-            ..Default::default()
-        };
-        let initial = st.wood;
-        let mut died = None;
-        for _ in 0..5 {
-            let before = st.material();
-            let site = stand::Site {
-                light_eff: light,
-                available: 1.0,
-                saturated: 0.0,
-                mineral: 1.0,
-                darkness: 0.0,
-                substrate_taken: 2.0,
-                substrate_gross: 1.0,
-            };
-            let (flows, death) = stand::grow(sc, &mut st, site, clock);
-            let expected = before + site.substrate_taken + flows.seep
-                - flows.respired
-                - flows.litter
-                - flows.dead_wood;
-            assert!(
-                (st.material() - expected).abs() < 1e-12,
-                "sun losses and unused income are fully booked: {} vs {expected}",
-                st.material()
-            );
-            if light > sc.sun_shade_max {
-                assert!(
-                    st.wood < initial,
-                    "full sun cannot be outgrown with substrate"
-                );
-                assert!(flows.litter > 0.0, "desiccated stock goes to litter");
-            } else {
-                assert!(st.wood > initial, "shade allows saprotroph growth");
-            }
-            if death.is_some() {
-                died = death;
-                break;
-            }
-        }
-        assert_eq!(
-            died,
-            if light > sc.sun_shade_max {
-                Some(Death::Desiccated)
-            } else {
-                None
-            }
-        );
-    }
-}
 
 fn bare_model() -> Model {
     let mut config = FloraConfig::default();
@@ -170,9 +91,5 @@ fn a_zone_where_litter_was_taken_decays_faster_then_returns_to_ordinary_decay() 
     }
     assert!(excess_before.abs() < 1e-12);
     assert_eq!(fed.z[0].fragmented_s, 0.0);
-    assert_eq!(
-        fed.stands()[Species::Glowcap.index()].0,
-        0.0,
-        "bare decay needs no fungus"
-    );
+    assert_eq!(fed.z[0].fungus.organic(), 0.0, "bare decay needs no fungus");
 }

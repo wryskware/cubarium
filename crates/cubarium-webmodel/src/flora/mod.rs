@@ -2,6 +2,7 @@
 
 pub mod census;
 pub mod film;
+pub mod fungus;
 pub mod climate;
 pub mod config;
 pub mod fit;
