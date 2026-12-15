@@ -8184,5 +8184,9 @@ mod dry_air_indep_tests;
 mod wet_break_tests;
 
 #[cfg(test)]
+#[path = "wet_break_hold_indep_tests.rs"]
+mod wet_break_hold_indep_tests;
+
+#[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]
 mod lake_drawdown_indep_tests;
