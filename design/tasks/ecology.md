@@ -29,8 +29,10 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   hand with the rebalance. Detail: design/handoffs/plant-spacing-2026-12-14.md; design/flora.md "How close
   plants stand".
 - Glowcaps as troops on a hidden mycelium, out of the open fields (55,665 glowcap stands in Wrysk's save, and
-  they outlast the dry season). Wrysk 2026-12-14. Status: form, food and troop shape chosen; mushroom sizes and
-  what happens to "World 6 kept" open; building. Plan: design/glowcap-troops-plan-2026-12-14.md; decisions in
+  they outlast the dry season). Wrysk 2026-12-14. Status: on main 2026-12-14 (0eef70450, flora schema 50; a
+  converted copy of "World 6 kept" waits in /build/scratch/GLOWCAP-TROOPS/converted/ for Wrysk to move). Left:
+  stand code removal, the web model, one wet-and-dry probe for the capgnawers' band (their arrival and scent
+  range on troops), the pick panel showing a troop's caps and health. Plan: design/glowcap-troops-plan-2026-12-14.md; decisions in
   design/flora.md "Glowcap and other fungi"; measurements in design/handoffs/glowcap-troops-2026-12-14.md.
 - Vines off the steps of grassy slopes, without a hard rule: the riser between two grass levels is the grid's
   way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: chosen (the ground knows its real slope; soil
