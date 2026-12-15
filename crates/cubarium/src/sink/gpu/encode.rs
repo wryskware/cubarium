@@ -3078,6 +3078,11 @@ mod changes_tests;
 #[path = "tests/troop_caps.rs"]
 mod troop_caps_tests;
 
+/// MYC-PAIR-TESTS: the independent pass over drawing troops (package 3).
+#[cfg(test)]
+#[path = "tests/troop_caps_indep.rs"]
+mod troop_caps_indep_tests;
+
 /// COVER-WIRE-2: with the cover looks on, the cover species' stands draw only as cover.
 #[cfg(test)]
 #[path = "tests/cover_wire_stands.rs"]

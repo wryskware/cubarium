@@ -22,6 +22,7 @@ mod map_newworld_indep;
 mod orders_brush_indep;
 mod pick_stand_indep;
 mod troop_pick;
+mod troop_pick_indep;
 mod plan;
 mod plan_indep;
 mod stand_zero;
