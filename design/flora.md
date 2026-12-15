@@ -93,6 +93,13 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   resolution rather than intentionally a vertical step". How to handle it is open, and Wrysk does not want hard
   rules made to fix it. Letting the grass in front of such a face shade the vine out still felt hacky to Wrysk.
   Why it happens, and two ways: `design/handoffs/vines-on-slope-steps-2026-12-14.md`.
+  **Decided (Wrysk 2026-12-14): the ground knows its real slope.** Each face of the ground reads the slope of the
+  land it belongs to (the voxel ground smoothed over a few voxels). Soil holds on ground gentler than its holding
+  angle (45° to start) and slides off steeper ground; a vine takes only ground too steep for soil, so a gentle
+  slope's steps are the grass's and walls keep their vines. On "World 6 kept" this takes 51,665 of 182,937 vine
+  faces, 13 % of the vine's leaf (`art/gen/runs/plant-spacing-2026-12-14/vine-steps-today-vs-soil-holds.png`).
+  Grass draped over a gentle step's edge, so the steps stop reading as stripes, is a look to bring Wrysk in
+  pictures before it ships.
 - **Flowers and fruit in bunches.** Flowers and berries on a grid ruin the effect. They come in fewer, bigger
   bunches, about two per 4x4 voxels, and the simulation pools fruit per bloom to match. Scattered clusters would be
   more detail than needed, and too many single berries to simulate. The simulation changes to match the look, which

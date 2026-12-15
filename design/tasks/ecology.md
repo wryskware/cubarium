@@ -31,9 +31,9 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   they outlast the dry season). Wrysk 2026-12-14. Status: not started; the form and the looks are not chosen.
   Detail: design/handoffs/glowcap-troops-2026-12-14.md; design/flora.md "Glowcap and other fungi".
 - Vines off the steps of grassy slopes, without a hard rule: the riser between two grass levels is the grid's
-  way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: not started, given to the plant spacing work;
-  no approach chosen (the plant in front shading the face felt hacky to Wrysk; the other way is that the world
-  knows its real slope).
+  way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: chosen (the ground knows its real slope; soil
+  holds below 45°; vines only where it cannot), being built by the plant spacing work; grass draped over gentle
+  steps is a look to show Wrysk before it ships.
   Detail: design/handoffs/vines-on-slope-steps-2026-12-14.md; design/flora.md "Latticevine".
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
