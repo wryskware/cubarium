@@ -7,8 +7,9 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   app: 44 pictures/s at 67 % scale (31.5 at 100 %) and 12.7 ticks/s. The card takes 21 ms a picture at 67 %: about
   13 ms that does not shrink with render scale and 8 that does. The picture thread took 19 ms; its command-buffer
   finishes now run on two helper threads (1f1aacfe5: 13.3 to 10.9 ms on the desktop; the 3070 timing is owed).
-  Waiting on Wrysk: plants changing with the world's ticks (`[light] life_step`, built, off: about 1 ms of card and
-  1 ms of picture thread). Left to build, each under 1 ms of card: a second cull of hidden models against the
+  Left off by Wrysk for now (2026-12-14): plants changing with the world's ticks (`[light] life_step`, built, off:
+  about 1 ms of card and 1 ms of picture thread). The film they were shown had no plant growing in it, so the look
+  is still unjudged; a new ask needs a film of plants visibly growing and fading. Left to build, each under 1 ms of card: a second cull of hidden models against the
   plants' depth, and the sky pass moved before the upscale (a look risk). At 67 % all of it reaches about 50; 60 on
   that view needs the pixel work cut too (FSR at 50 %: Wrysk's call, not asked yet).
   [Measurements of 12-13](../handoffs/renderer-performance-2026-12-13.md).
