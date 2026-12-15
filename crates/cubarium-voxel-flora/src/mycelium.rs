@@ -29,7 +29,9 @@
 //! 5. **Spread**: a face not drying gives each of its four neighbours holding less `spread ·
 //!    w · m · dt` (at most half the difference and the neighbour's room under its `K`), when
 //!    the neighbour is its own network's or nobody's; nobody's takes the first network to
-//!    reach it, in site order.
+//!    reach it, in site order. A face holding less than the `gone_per_m2` floor is open ground:
+//!    the trace a front pushes ahead of itself claims nothing, so another network's spread or a
+//!    spore may take the face, its trace falling to the face's litter first.
 //!
 //! Reads and wants are planned on the workers and returned as values; the moves, the store
 //! deposits and the networks' sums are applied on one thread in site order, so nothing
@@ -39,7 +41,7 @@
 
 use cubarium_voxel::weather::EcologyClocks;
 use cubarium_voxel::{VoxelView, World};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::spread::Active;
@@ -644,9 +646,12 @@ fn plan_face(x: &Ctx<'_>, gi: usize, open: f64, moves: &mut Vec<Move>) -> FacePl
                 Ok(i) => (x.ground[i].myc, x.ground[i].net, x.ground[i].litter, x.ground[i].dead_wood),
                 Err(_) => (0.0, 0, 0.0, 0.0),
             };
-            if owner != 0 && owner != net {
+            // Another network's face holds it out unless it is only a trace under the floor,
+            // which this move clears on arrival.
+            if owner != 0 && owner != net && there >= c.gone_per_m2 * x.area {
                 continue;
             }
+            let there = if owner == net { there } else { 0.0 };
             let kn = c.capacity(litter, wood, sc.darkness(sky_of(x.sky, &x.view, to)), x.area);
             if !(kn > there) || !(there < m) {
                 continue;
@@ -682,6 +687,20 @@ fn to_litter(cfg: &FloraConfig, ground: &mut Vec<Ground>, ledger: &mut FloraLedg
     }
     let i = crate::step::provisioned_slot(cfg, ground, site, ledger);
     add_litter_cap(cfg.litter_energy_cap, &mut ground[i], t.organic, t.mineral, t.energy, ledger);
+}
+
+/// Open a face under the floor to another network: its trace of mycelium falls to its own
+/// litter and the face is nobody's.
+fn clear_trace(cfg: &FloraConfig, g: &mut Ground, ledger: &mut FloraLedger) {
+    if g.myc > 0.0 || g.myc_mineral > 0.0 || g.myc_energy > 0.0 {
+        let (o, m, e) = (g.myc, g.myc_mineral, g.myc_energy);
+        g.myc = 0.0;
+        g.myc_mineral = 0.0;
+        g.myc_energy = 0.0;
+        add_litter_cap(cfg.litter_energy_cap, g, o, m, e, ledger);
+        ledger.myc_to_litter += o;
+    }
+    g.net = 0;
 }
 
 /// **One mycelium step** on the step's receivers `open` (ascending, each with its sky ×
@@ -814,6 +833,9 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
 
     // ---- spread moves, in the sources' order
     let mut added: Vec<Site> = Vec::new();
+    // Faces a network claimed this step: the first to reach a face keeps it for the step.
+    let mut claimed: FxHashSet<Site> = FxHashSet::default();
+    let floor = c.gone_per_m2 * area;
     for mv in &moves {
         let Ok(s) = crate::step::searched_since(mv.from_at, mv.from, &added) else { continue };
         if ground[s].net != mv.net || !(ground[s].myc > 0.0) {
@@ -825,14 +847,22 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
             Ok(i) => (ground[i].myc, ground[i].net),
             Err(_) => (0.0, 0),
         };
-        if owner != 0 && owner != mv.net {
+        let foreign = owner != 0 && owner != mv.net;
+        if foreign && (there >= floor || claimed.contains(&mv.to)) {
             continue;
         }
+        let there = if foreign { 0.0 } else { there };
         let amount = mv.amount.min((mv.k - there).max(0.0));
         if !(amount > 0.0) {
             continue;
         }
         let t = crate::step::provisioned_slot_at(config, ground, mv.to, to_at, ledger);
+        if foreign {
+            clear_trace(config, &mut ground[t], ledger);
+        }
+        if owner != mv.net {
+            claimed.insert(mv.to);
+        }
         crate::step::note_added(&mut added, to_at, mv.to);
         let s = crate::step::searched_since(mv.from_at, mv.from, &added).expect("the source was found above");
         let src = &mut ground[s];
@@ -1039,7 +1069,8 @@ fn pass(flora: &mut Flora, world: &World, dt: f64) {
                 continue;
             }
             let (litter, wood, owned) = match ground.binary_search_by_key(&to, |g| g.site) {
-                Ok(i) => (ground[i].litter, ground[i].dead_wood, ground[i].net != 0 || ground[i].myc > 0.0),
+                // A trace under the floor is open ground (rule 5).
+                Ok(i) => (ground[i].litter, ground[i].dead_wood, ground[i].myc >= c.gone_per_m2 * area),
                 Err(_) => (0.0, 0.0, false),
             };
             if owned {
@@ -1061,6 +1092,7 @@ fn pass(flora: &mut Flora, world: &World, dt: f64) {
             let new = mycelium.alloc(Network { store: Taken::default(), wet_s: 0.0, flushes: 0, home: to, troop: None });
             let gi = crate::step::provisioned_slot(config, ground, to, ledger);
             let g = &mut ground[gi];
+            clear_trace(config, g, ledger);
             g.myc += out.organic;
             g.myc_mineral += out.mineral;
             g.myc_energy += out.energy;
