@@ -276,9 +276,10 @@ fn in_the_dry_seasons_heart_the_held_sky_neither_rains_nor_makes_cloud() {
     books_close(&on, "after the shower minutes");
 }
 
-/// **The wet season's pump returns what the draw took through the spring**: a dry season's draw
-/// fills the reservoir; in the wet season's heart the sky is not drawn and the pump lifts the
-/// reservoir down to its set point and under, the water going into the world, every book closed.
+/// **The wet season gives back what the draw took**: a dry season's draw fills the reservoir; in
+/// the wet season's heart the sky is not drawn, and the reservoir comes down to its set point and
+/// under, through the spring (the pump) and, since WET-BREAK (Wrysk 2026-12-14, card
+/// 20261214-s5d48), back into the sky ([`super::core_return`]); every book closed.
 #[test]
 fn the_wet_seasons_pump_returns_what_the_draw_took() {
     const BASE: f64 = 1e-4;
@@ -307,12 +308,18 @@ fn the_wet_seasons_pump_returns_what_the_draw_took() {
         w.step_with(1);
     }
     assert_eq!(w.ledger.core_drawn, drawn, "the wet season drew on the sky");
-    assert_eq!(w.atmosphere_m3, sky, "the wet season's sky moved");
+    let back = w.ledger.core_returned;
+    assert!(back > 0.0, "the wet season gave the sky nothing back");
+    assert!(w.atmosphere_m3 + w.cloud_m3 > sky, "the wet season's sky did not fill");
     assert!(w.reservoir_m3 <= set, "the reservoir still holds {:e}, over its set point {set:e}", w.reservoir_m3);
-    assert!(w.ledger.core_pumped >= drawn - set, "pumped only {:e} of {drawn:e}", w.ledger.core_pumped);
-    // The reservoir is an in-world store: what left it is in the world's free and pore water.
+    let out = w.ledger.core_pumped + back;
+    assert!(out >= drawn - set, "pumped {:e} and returned {back:e} of {drawn:e}", w.ledger.core_pumped);
+    // The reservoir is an in-world store: what the pump lifted out of it is in the world's free
+    // and pore water, with whatever rained and less whatever evaporated.
+    let l = &w.ledger;
     let into_world = w.view().stored_m3() - w.reservoir_m3 - stored0;
-    assert!(rel(into_world, w.ledger.core_pumped) < 1e-9, "the world's water gained {into_world:e}, the pump lifted {:e}", w.ledger.core_pumped);
+    let want = l.core_pumped + l.rain_in - l.evaporation_out - l.transpiration_out;
+    assert!((into_world - want).abs() < 1e-9 * want.abs().max(1e-12), "the world's water gained {into_world:e}, not {want:e}");
     books_close(&w, "after the wet season");
 }
 

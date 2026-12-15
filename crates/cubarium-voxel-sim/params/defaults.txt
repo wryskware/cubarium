@@ -10318,6 +10318,7 @@ world.climate.swell_fall_s	50.0
 world.climate.swell_rise_s	45.0
 world.climate.temperature_c	26.0
 world.climate.weather_speed	"auto"
+world.climate.wet_break_s	60.0
 world.climate.wet_trend_days	1.5
 world.climate.wet_trend_sd	0.5
 world.core.drawdown	true

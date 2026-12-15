@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (841 rows)
+**`world.*`** (842 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -140,6 +140,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_soil_evaporation_depth_m` | 0.5 | m (whole rows) | [0, inf) | 0.125–1 | C | ECO-REBALANCE working default | the dry season's soil evaporation draws from the surface soil run's rows within this depth; a column whose water table reaches into it keeps its water |
 | `world.climate.dry_season_rh` | 0.2 | RH at the season's mean temperature | [0, 1] | 0.1–0.5 | C | Wrysk 2026-12-11, card 20261211-rv2zb (about 20 %, Arizona) | the dry season's air: the Core draws the sky's vapour above 1 - level x (1 - this) of what the air holds at the season's mean temperature into its reservoir (desert air, no clouds or showers in the season's heart; 1: off) |
 | `world.climate.dry_air_draw_s` | 10.0 | s of sim time | [0, inf) | 2–30 | C | ECO-REBALANCE working default | the dry season's draw: the vapour over the target relaxes to it over this (0: at once); well under a game hour, so the sky follows the drying land |
+| `world.climate.wet_break_s` | 60.0 | s of sim time | [0, inf) | 10–360 | C | Wrysk 2026-12-14, card 20261214-s5d48 (placeholder) | the wet season's break: once the dry season is over the Core returns the vapour it drew to the sky, what it still owes relaxing to 0 over this (0: at once; never more than its reservoir holds); about two game hours, so the wet season opens with rain or storms |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |

@@ -395,8 +395,8 @@ pub mod v29 {
     }
 
     /// `Ledger` as schema 29 wrote it, field for field in its order: before DRY-SOIL's
-    /// `Ledger::soil_evaporation_out` and DRY-AIR's `Ledger::core_drawn` (a converted save reads
-    /// 0 for both). A map's `water.bin` at its
+    /// `Ledger::soil_evaporation_out`, DRY-AIR's `Ledger::core_drawn` and WET-BREAK's
+    /// `Ledger::core_returned` (a converted save reads 0 for all three). A map's `water.bin` at its
     /// schemas 1 and 2 wrote `Ledger` the same way (`crate::map`).
     #[derive(Serialize, Deserialize)]
     pub(crate) struct LedgerV29 {
@@ -443,6 +443,7 @@ pub mod v29 {
                 core_pumped: v.core_pumped,
                 soil_evaporation_out: 0.0,
                 core_drawn: 0.0,
+                core_returned: 0.0,
             }
         }
     }
