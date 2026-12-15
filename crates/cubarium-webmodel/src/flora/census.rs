@@ -233,7 +233,7 @@ pub fn census(world: &World, flora: &Flora, config: Option<&FloraConfig>) -> Vec
                 let mut saturated = [0.0; 8];
                 let (mut turf_sat, mut pad_sat, mut depth) = (0.0, 0.0, 0.0);
                 for (k, sp) in PHOTO.iter().enumerate() {
-                    let g = cubarium_voxel_flora::establishment_gates_with_sky(&view, site, config.species(*sp), sky, 0.0, 0.0);
+                    let g = cubarium_voxel_flora::establishment_gates_with_sky(&view, site, config.species(*sp), sky);
                     water_ok[k] = g.pore_ok && g.aeration_ok && g.depth_ok && g.standing_ok;
                     light_ok[k] = g.light_ok;
                     water[k] = g.mean_water;

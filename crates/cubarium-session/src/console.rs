@@ -396,6 +396,12 @@ impl Console {
                     );
                     return;
                 };
+                // The glowcap lives as its mycelium networks, never as a stand (MYC-CLEAN):
+                // the console plants none, as the player's planting does not.
+                if flora.config().species(species).trophic == cubarium_voxel_flora::Trophic::Saprotroph {
+                    say!(out, "the {} grows as a mycelium network, not a stand", species.name());
+                    return;
+                }
                 // A founder with no wood named is a full-grown one: the picture this
                 // command exists for is a stand you can see.
                 let wood = match rest.get(3) {
@@ -695,6 +701,26 @@ mod weather_tests {
         let said = run(&mut console, &mut w, "weather hail");
         assert!(said.contains("weather clear|drizzle|shower|downpour"), "{said}");
         assert!(w.0.weather().event().is_none());
+    }
+
+    /// MYC-CLEAN-2: the console's `f` plants a plant on a soil face but never a glowcap
+    /// stand, which the game no longer seeds.
+    #[test]
+    fn flora_command_plants_a_plant_and_refuses_the_glowcap() {
+        use cubarium_voxel::fixture;
+        let world = fixture::shaped(fixture::torus(8, 6, 4), |_, y, _| match y {
+            0 => Material::Rock,
+            1..=2 => Material::Soil,
+            _ => Material::Air,
+        });
+        let mut w = (world, Flora::new(Default::default()), Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder()));
+        let mut console = Console::new(1.0, (8, 6, 4));
+        let said = run(&mut console, &mut w, "f 2 1 glowcap");
+        assert!(said.contains("mycelium network"), "{said}");
+        assert_eq!(w.1.stands().len(), 0, "no glowcap stand: {said}");
+        let said = run(&mut console, &mut w, "f 5 1 bloomcrown");
+        assert!(said.starts_with("seeded bloomcrown"), "{said}");
+        assert_eq!(w.1.stands().len(), 1);
     }
 }
 

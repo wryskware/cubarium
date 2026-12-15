@@ -6048,6 +6048,11 @@ pub enum Command {
     /// `wood`, full foliage `α·W` and full reserve. Refused if the column has no
     /// support, the site already holds a stand, or `wood` is below the species'
     /// `alive_min`.
+    ///
+    /// A glowcap is accepted, as a fungus-layer stand: nothing in the game seeds one (the
+    /// glowcap lives as its mycelium networks, [`crate::mycelium`]), but the renderer draws
+    /// each troop cap as one and tests use one as a fungus-layer fixture. Such a stand has
+    /// no income and starves.
     Seed {
         x: i64,
         z: u32,
@@ -6059,7 +6064,7 @@ pub enum Command {
     /// than resolved to the column's skyline. The seeder uses it so that the face it
     /// checked is the face it plants (`design/handoffs/voxel-startup-acceptance-2026-09-22.md`
     /// item 2). Refused if `site` is not a support face, already holds a stand, or `wood`
-    /// is below the species' `alive_min`.
+    /// is below the species' `alive_min`. A glowcap is accepted as [`Command::Seed`] says.
     SeedOnFace {
         site: Site,
         species: Species,
@@ -6992,11 +6997,6 @@ impl Flora {
     /// Plant a founder stand on `site`, a support face the caller has resolved: the one
     /// body [`Command::Seed`] and [`Command::SeedOnFace`] share.
     fn seed_founder(&mut self, site: Site, species: Species, wood: f64) -> bool {
-        // The glowcap is its mycelium networks (MYC-CLEAN): it is founded as a network
-        // ([`Flora::found_network`]), never as a stand.
-        if self.config.species(species).trophic == Trophic::Saprotroph {
-            return false;
-        }
         // With the field on, a ground cover's founder is cover on the face (plan §3.8).
         if groundcover::in_field(&self.config, species) {
             if !groundcover::found(&self.config, &mut self.field, &mut self.ledger, site, species, wood) {
