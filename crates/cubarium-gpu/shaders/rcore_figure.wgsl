@@ -228,11 +228,8 @@ fn rcFigCachedFragCount(f: FigV) -> FigOut {
     return rcFigShade(f, figCubeSun[f.vCube]);
 }
 
-fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
-    rcSetup();
-    // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
-    let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
-    if (lifeFigureHidden(textureLoad(figOccluder, px, 0).rg, px, lifeDepth(f.vWorld))) { discard; }
+// The glyph texel a fragment lies on: its pigment and its tone (63: a hole).
+fn rcFigTexel(f: FigV) -> vec2<i32> {
     let face = f.vInfo.w & 7;
     let top = face == 3 || face == 2;
     let du = clamp(i32(floor(f.vFace.x * f32(S))), 0, S - 1);
@@ -240,9 +237,34 @@ fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
     let glyph = f.vInfo.y;
     let stampGlyph = select(glyph, 1, glyph == 0);
     let q = glyphTexel(ANIMAL_INTERIM, stampGlyph, du, select(dv, S + min(dv * RISE / S, RISE - 1), top));
-    let pigment = select(i32(q & 3u), 0, glyph == 0);
-    let tone = i32(q >> 2u);
+    return vec2(select(i32(q & 3u), 0, glyph == 0), i32(q >> 2u));
+}
+
+// SENSOR: a body cube is an animal's: its texel kept for the sensor view (a hole is none).
+fn rcFigSensor(f: FigV, px: vec2<i32>, hidden: bool) {
+    if (lifeSensorOn()) {
+        let texel = rcFigTexel(f);
+        if (texel.y != 63) {
+            lifeSensorRecord(px, lifeDepth(f.vWorld), f.vFig + 1u, pal[f.vInfo.x + texel.x].base.rgb, f.vN, hidden);
+        }
+    }
+}
+
+fn rcFigShade(f: FigV, cubeSun: f32) -> FigOut {
+    rcSetup();
+    // LAYER-B-RECT: a layer drawn with its texel (0, 0) at screen pixel `pc.atlas.xy`.
+    let px = vec2<i32>(f.position.xy) + vec2<i32>(pc.atlas.xy);
+    let hidden = lifeFigureHidden(textureLoad(figOccluder, px, 0).rg, px, lifeDepth(f.vWorld));
+    if (hidden) { rcFigSensor(f, px, true); discard; }
+    let face = f.vInfo.w & 7;
+    let top = face == 3 || face == 2;
+    let du = clamp(i32(floor(f.vFace.x * f32(S))), 0, S - 1);
+    let dv = clamp(i32(floor(f.vFace.y * f32(S))), 0, S - 1);
+    let texel = rcFigTexel(f);
+    let pigment = texel.x;
+    let tone = texel.y;
     if (tone == 63) { discard; }
+    rcFigSensor(f, px, false);
     let fu = (f32(du) + 0.5) / f32(S);
     let fv = (f32(dv) + 0.5) / f32(S);
     let p = f.vO + fu * f.vU + fv * f.vV;

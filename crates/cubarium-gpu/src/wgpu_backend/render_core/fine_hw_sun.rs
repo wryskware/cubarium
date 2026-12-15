@@ -110,6 +110,8 @@ pub(in crate::wgpu_backend::render_core) struct FineHw<'a>(std::marker::PhantomD
 #[cfg(feature = "rtx")]
 pub(super) struct ReceiverImages {
     key: (u64, u64, bool, u32),
+    /// SENSOR: the record bound (the placeholder while the sensor is off).
+    sensor: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pub(super) read: wgpu::BindGroup,
     write: Option<wgpu::BindGroup>,
@@ -126,17 +128,19 @@ impl FineHw<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_roots(
         &self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, world: &wgpu::BindGroup,
-        camera: &wgpu::BindGroup, depth: &wgpu::TextureView, serial: u64, occluded: bool,
-        size: (u32, u32), cached: &mut Option<ReceiverImages>,
+        camera: &wgpu::BindGroup, depth: &wgpu::TextureView, sensor: (&wgpu::TextureView, &wgpu::Buffer),
+        serial: u64, occluded: bool, size: (u32, u32), cached: &mut Option<ReceiverImages>,
     ) {
         let roots = self.pipes.roots.as_ref();
         let cols = if self.meadow && roots.is_some() { root_columns(size.0, size.1) } else { 1 };
         let key = (self.epoch, serial, occluded, cols);
-        if cached.as_ref().is_none_or(|g| g.key != key || g.layout != self.pipes.images) {
+        if cached.as_ref().is_none_or(|g| g.key != key || g.layout != self.pipes.images || g.sensor != *sensor.1) {
             let answers;
+            let [terrain, record] = super::sensor_bindings(sensor.0, sensor.1);
             let mut bindings = vec![
                 (16, wgpu::BindingResource::TextureView(depth)),
                 (PLANT_TLAS, self.tlas.as_binding()),
+                terrain, record,
             ];
             let mut write = None;
             if let Some((_, layout)) = roots {
@@ -154,7 +158,7 @@ impl FineHw<'_> {
                 }
             }
             let read = group(gpu, "core fine hardware sun images", &self.pipes.images, &bindings);
-            *cached = Some(ReceiverImages { key, layout: self.pipes.images.clone(), read, write });
+            *cached = Some(ReceiverImages { key, sensor: sensor.1.clone(), layout: self.pipes.images.clone(), read, write });
         }
         let images = cached.as_ref().unwrap();
         if let (Some((pipeline, _)), Some(write)) = (roots, &images.write) {
@@ -227,6 +231,7 @@ impl FineHwSun {
                 texture_entry(16, T::Float { filterable: false }, false),
                 tlas(wgpu::ShaderStages::FRAGMENT),
             ];
+            entries.extend(super::sensor_entries());
             if share_roots {
                 entries.push(wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::FRAGMENT, ..storage_entry(17) });
             }
