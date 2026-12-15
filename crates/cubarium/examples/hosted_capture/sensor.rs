@@ -517,3 +517,156 @@ pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Conf
     }))?)?;
     Ok(())
 }
+
+/// SENSOR-TRIM (`--sensor-which ID,...`): pictures for "which animals get a patch", one camera
+/// drawn as each option would choose: A the animal picked on the drone screen alone; B the
+/// interim rule (the picked one, then every other within the range of the eye, nearest first,
+/// 16 in all: [`sensor_choice`]); C every animal the plants hide in view at any range (16 at
+/// most, nearest first). The camera is the stills' (7 m out, 2.5 m up) round one of the named
+/// animals at one of the yaws (`--sensor-yaws`, else all eight) the stills' rule lets the eye
+/// stand at; of those, the first that shows the picked animal hidden, another hidden within the
+/// range (B differs from A) and one hidden beyond it (C differs from B), else the one closest
+/// to that. Which animals in view the plants hide is found by drawing: the animals whose
+/// middle lands in the picture, nearest first, chosen 15 at a time beside the picked one (at
+/// most 60), each with hidden pixels in the record is hidden. Drawn under the run's
+/// antialiasing with the patches wholly in: `<name>-<id>-which-{normal,a,b,c}.png` and
+/// `which.json` (every camera tried, the lists with their distances, each picture's counts).
+pub fn which(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Config) -> Result<()> {
+    use cubarium::sink::gpu::voxel::hosted::{free_cam::Wraps, sensor_choice};
+    const BATCH: usize = 15;
+    const BATCHES: usize = 4;
+    const STILL_FRAMES: u32 = 16;
+    let dir = out.join("sensor");
+    std::fs::create_dir_all(&dir)?;
+    let (world, flora, fauna) = live.copy_world(Duration::from_secs(30))?;
+    let vm = cfg.voxel_m;
+    let years = world.year().map_or(0.25, |y| y.number as f64 + y.phase);
+    let (day, year) = year::switches(&cfg.day, &cfg.year.season_at(&cfg.day, years), 0.5);
+    live.host.free_edit_look(|look| {
+        look.capture_day = Some(day);
+        look.capture_year = Some(year);
+    });
+    let view = world.view();
+    let wraps = Wraps::of(view.config.width, view.config.depth, view.config.topology.wraps_z());
+    let sensor = cubarium::voxel::sensor_view::SensorConfig::default();
+    let range = sensor.range_m / vm as f32;
+    let animals: Vec<(u64, [f32; 3])> = fauna.view().animals.iter()
+        .map(|a| (a.id, [(a.pose.x / vm) as f32, (a.pose.y_m / vm) as f32, (a.pose.z / vm) as f32])).collect();
+    let size = live.size;
+    let yaws: Vec<f32> = if args.sensor_yaws.is_empty() { YAWS.to_vec() } else { args.sensor_yaws.clone() };
+    // The sensor's counts for `cam` with `ids` chosen (three frames, the patches wholly in).
+    let probe = |live: &Live, cam: CoreCamera, ids: &[u64]| live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
+        look.sensor.show = SensorShow::Patch;
+        look.sensor.animals = SensorAnimals::of(ids);
+        look.sensor.dt = f32::INFINITY;
+        for _ in 0..3 {
+            core.render(gpu, r, &cam.view(size), look, size)?;
+        }
+        core.sensor_counts(gpu)
+    });
+    struct Found { id: u64, name: String, yaw: f32, cam: CoreCamera, b: Vec<u64>, c: Vec<u64>, dist: std::collections::BTreeMap<u64, f32>,
+        picked_hidden: u32, b_others: usize, c_beyond: usize }
+    let mut best: Option<((bool, usize, usize, u32), Found)> = None;
+    let mut tried = Vec::new();
+    for &id in &args.sensor_which {
+        let a = fauna.view().animals.iter().find(|a| a.id == id).with_context(|| format!("no animal {id} in the save"))?;
+        let name = a.founder.map_or("animal".to_owned(), |f| match f {
+            cubarium_voxel_fauna::Founder::Chorister => "veilhound".to_owned(),
+            other => format!("{other:?}").to_lowercase(),
+        });
+        let focus = [(a.pose.x / vm) as f32, (a.pose.y_m / vm) as f32 + MIDDLE_VOXELS, (a.pose.z / vm) as f32];
+        for &yaw in &yaws {
+            let (cam, eye) = camera(&world, focus, yaw, OUT_VOXELS[0]);
+            if let Some(why) = rejected(&world, &flora, eye, focus) {
+                eprintln!("hosted_capture: sensor which {name} {id} yaw {yaw}: rejected: {why}");
+                tried.push(json!({"animal": id, "yaw": yaw, "rejected": why}));
+                continue;
+            }
+            aim(live, cam, &format!("which {name} {id} yaw {yaw}"))?;
+            let eye = cam.eye();
+            let shown = cam.view(size);
+            let metres = |pos: [f32; 3]| {
+                let (dx, dz) = wraps.short(eye, pos);
+                (dx.hypot(pos[1] - eye[1]).hypot(dz)) * vm as f32
+            };
+            let dist: std::collections::BTreeMap<u64, f32> = animals.iter().map(|&(a, pos)| (a, metres(pos))).collect();
+            let b = sensor_choice(Some(id), eye, &animals, range, sensor.most, wraps);
+            // The others whose middle lands in the picture (a tenth's margin), nearest first.
+            let mut in_view: Vec<(f32, u64)> = animals.iter().filter(|a| a.0 != id).filter_map(|&(a, pos)| {
+                let (dx, dz) = wraps.short(eye, pos);
+                let p = [eye[0] + dx, pos[1] + MIDDLE_VOXELS, eye[2] + dz];
+                let [x, y, _] = shown.project_drawn(p, size)?;
+                let (w, h) = (size.0 as f32, size.1 as f32);
+                (x > -0.1 * w && x < 1.1 * w && y > -0.1 * h && y < 1.1 * h).then_some((dist[&a], a))
+            }).collect();
+            in_view.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            let mut hidden: Vec<(f32, u64)> = Vec::new();
+            let mut picked_hidden = 0;
+            for batch in in_view.chunks(BATCH).take(BATCHES) {
+                let ids: Vec<u64> = std::iter::once(id).chain(batch.iter().map(|x| x.1)).collect();
+                let n = probe(live, cam, &ids)?;
+                for s in n.slots.iter().filter(|s| s.hidden_pixels > 0) {
+                    if s.animal == id { picked_hidden = picked_hidden.max(s.hidden_pixels); } else { hidden.push((dist[&s.animal], s.animal)); }
+                }
+            }
+            if in_view.is_empty() {
+                picked_hidden = chosen_hidden(&probe(live, cam, &[id])?, id);
+            }
+            hidden.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            let mut c: Vec<(f32, u64)> = hidden.clone();
+            if picked_hidden > 0 { c.push((dist[&id], id)); }
+            c.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            let c: Vec<u64> = c.into_iter().map(|x| x.1).take(sensor.most).collect();
+            let b_others = b.iter().filter(|&&a| a != id && hidden.iter().any(|h| h.1 == a)).count();
+            let c_beyond = c.iter().filter(|&&a| dist[&a] > sensor.range_m).count();
+            eprintln!("hosted_capture: sensor which {name} {id} yaw {yaw}: {} in view, {} hidden; picked {picked_hidden} hidden px; B hides {b_others} others, C {c_beyond} beyond {} m",
+                in_view.len(), hidden.len(), sensor.range_m);
+            tried.push(json!({"animal": id, "yaw": yaw, "in_view": in_view.len(), "probed": in_view.len().min(BATCH * BATCHES),
+                "hidden": hidden.iter().map(|h| json!({"animal": h.1, "m": h.0})).collect::<Vec<_>>(),
+                "picked_hidden_pixels": picked_hidden, "b_hidden_others": b_others, "c_beyond": c_beyond}));
+            let score = (picked_hidden > 0 && b_others > 0 && c_beyond > 0, b_others.min(c_beyond), b_others + c_beyond, picked_hidden);
+            if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                best = Some((score, Found { id, name: name.clone(), yaw, cam, b, c, dist, picked_hidden, b_others, c_beyond }));
+            }
+        }
+    }
+    let (score, f) = best.context("no camera the eye may stand at")?;
+    if !score.0 {
+        eprintln!("hosted_capture: sensor which: no camera shows the picked animal hidden, another hidden within {} m and one beyond; the closest is kept ({} {} yaw {})",
+            sensor.range_m, f.name, f.id, f.yaw);
+    }
+    aim(live, f.cam, &format!("which {} {} kept yaw {}", f.name, f.id, f.yaw))?;
+    let options: [(&str, SensorShow, Vec<u64>); 4] = [
+        ("normal", SensorShow::Off, Vec::new()),
+        ("a", SensorShow::Patch, vec![f.id]),
+        ("b", SensorShow::Patch, f.b.clone()),
+        ("c", SensorShow::Patch, f.c.clone()),
+    ];
+    let mut drawn = serde_json::Map::new();
+    for (label, show, ids) in options {
+        let (rgba, n) = live.host.with_frozen_free_view(f.cam, size, |gpu, r, core, mut look| {
+            look.sensor.show = show;
+            look.sensor.animals = SensorAnimals::of(&ids);
+            look.sensor.dt = f32::INFINITY;
+            let mut rgba = Vec::new();
+            for _ in 0..STILL_FRAMES {
+                rgba = core.render(gpu, r, &f.cam.view(size), look, size)?.0;
+            }
+            let n = if show == SensorShow::Off { None } else { Some(core.sensor_counts(gpu)?) };
+            Ok((rgba, n))
+        })?;
+        cubarium_gpu::target::write_png(&dir.join(format!("{}-{}-which-{label}.png", f.name, f.id)), size.0, size.1, &rgba)?;
+        let list: Vec<serde_json::Value> = ids.iter().map(|a| json!({"animal": a, "m": (f.dist[a] * 100.0).round() / 100.0,
+            "hidden_pixels": n.as_ref().map_or(0, |n| chosen_hidden(n, *a))})).collect();
+        let patches = n.as_ref().map_or(0, |n| n.slots.iter().filter(|s| s.reach > 0.0).count());
+        eprintln!("hosted_capture: sensor which {label}: {} chosen, {patches} patches, {} patch pixels", ids.len(), n.as_ref().map_or(0, |n| n.patch_pixels));
+        drawn.insert(label.to_owned(), json!({"chosen": list, "patches": patches, "counts": n}));
+    }
+    std::fs::write(dir.join("which.json"), serde_json::to_vec_pretty(&json!({
+        "size": [size.0, size.1], "tick": world.tick(), "range_m": sensor.range_m,
+        "kept": {"animal": f.id, "yaw": f.yaw, "camera": {"yaw": f.cam.yaw_deg, "pitch": f.cam.pitch_deg, "distance": f.cam.zoom, "focus": f.cam.focus},
+            "differs": score.0, "picked_hidden_pixels": f.picked_hidden, "b_hidden_others": f.b_others, "c_beyond": f.c_beyond},
+        "drawn": drawn, "tried": tried,
+    }))?)?;
+    Ok(())
+}

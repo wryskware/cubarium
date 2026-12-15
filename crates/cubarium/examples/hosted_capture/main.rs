@@ -327,6 +327,10 @@ struct Args {
     /// antialiasing, at the run's size (`sensor/sensor-cost.json`).
     #[arg(long, value_delimiter = ',')]
     sensor_cost: Vec<u64>,
+    /// SENSOR-TRIM: pictures for "which animals get a patch": one camera round one of these
+    /// animals drawn as each option would choose ([`sensor::which`]; `sensor/which.json`).
+    #[arg(long, value_delimiter = ',')]
+    sensor_which: Vec<u64>,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -1405,6 +1409,9 @@ fn main() -> Result<()> {
     }
     if !args.sensor_cost.is_empty() {
         sensor::cost(&args, &mut live, out, &world_config)?;
+    }
+    if !args.sensor_which.is_empty() {
+        sensor::which(&args, &mut live, out, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;
