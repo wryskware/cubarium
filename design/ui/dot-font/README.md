@@ -29,6 +29,7 @@ their calls.
   zones and the dot shapes are in the script's first lines. Font files are not committed; a build takes 7 s.
 - `game/tests/dot_font_shots.gd`: the neon UI's scenes with a font file in Gridlite's place, for pictures.
 - `overlay_sheet.py`, `hand_vs_gridlite.py`: the comparisons with Gridlite and Doto (they need both font files).
+- `ours_vs_gridlite.py [OUT.png]`: every glyph of ours beside Gridlite's and the two overlaid, with sample lines.
 
 ## Found
 

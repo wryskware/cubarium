@@ -730,3 +730,119 @@ fn currency_and_stage_books_balance_over_a_few_hundred_ticks() {
         b.work_young_hosts, b.work_pod_moves, b.work_candidates, b.lifts, b.splits, b.merges
     );
 }
+
+// ------------------------------------------------------------------ BIRTH-HITCHES helpers
+
+/// A search's candidates as comparable text (`Debug` prints each number exactly).
+fn shown(f: Found) -> (u64, String) {
+    (f.work(), format!("{:?}", f.into_cands()))
+}
+
+/// BIRTH-HITCHES: **a vine's faces near a face, read from the index of every vine's faces, are
+/// the box scan's**: from each face of the wall vine, at two reaches, with one face cropped bare
+/// and a second vine's faces beside it on the same wall (another owner, never counted), at one
+/// and three threads.
+#[test]
+fn a_vines_faces_read_from_the_index_are_the_box_scans() {
+    let world = world(false);
+    let mut flora = Flora::new(flora_config());
+    let (id, faces) = vine(&mut flora, &world);
+    let other = Face::new(WALL_X as u32, 3, WALL_Z, FaceDir::PosX);
+    let id2 = flora
+        .seed_vine(&world, VineSeed { root: Site { x: WALL_X as u32 + 1, y: 2, z: WALL_Z }, first: other, reserve: 100.0, lineage: None })
+        .expect("fixture: a second vine");
+    for y in 4..=6 {
+        assert!(flora.cover_face(&world, id2, Face::new(WALL_X as u32, y, WALL_Z, FaceDir::PosX), 1.0), "fixture: the second vine's faces");
+    }
+    let bare = faces[2];
+    while flora.crop(bare, 1.0).is_some() {}
+    let view = world.view();
+    let fv = flora.view();
+    assert_eq!(fv.cover.face(bare).map(|f| f.leafiness), Some(0.0), "fixture: a face cropped bare");
+    for threads in [1, 3] {
+        let index = VineFaces::of(&fv, threads);
+        assert_eq!(index.of_vine(id).len(), faces.len(), "every face of the vine, {threads} threads");
+        for &at in &faces {
+            for reach in [0.5, 1.0] {
+                let scan = crate::larva::vine_faces_near(&view, &fv, id, at, reach);
+                assert!(!scan.is_empty() || at == bare, "fixture: leaf near {at:?}");
+                let read = crate::larva::vine_faces_near_of(&view, &fv, id, at, reach, index.of_vine(id));
+                assert_eq!(format!("{read:?}"), format!("{scan:?}"), "from {at:?} within {reach} m, {threads} threads");
+            }
+        }
+    }
+}
+
+/// BIRTH-HITCHES: **a search read ahead and brought up to date with the hosts eaten since is the
+/// search made now**, candidate for candidate and with the same count read: three vaulttrees
+/// and the wall vine in reach; then one tree stripped bare, one grazed, and the vine's nearest
+/// face cropped bare and another grazed, each noted as the pod step notes a take.
+#[test]
+fn a_search_read_ahead_and_brought_up_to_date_is_the_search_made_now() {
+    let world = world(false);
+    let mut flora = Flora::new(flora_config());
+    let (a, _) = tree(&mut flora, &world, 10, 6);
+    let (b, _) = tree(&mut flora, &world, 14, 9);
+    let (_c, _) = tree(&mut flora, &world, 9, 13);
+    let (id, faces) = vine(&mut flora, &world);
+    let cfg = RimlingConfig::default();
+    let t = Larva::RIMLING;
+    let p = [2.0, 1.2, 1.5];
+    let reach = 4.0;
+    let view = world.view();
+    let (ahead, index) = {
+        let fv = flora.view();
+        let index = VineFaces::of(&fv, 2);
+        (Found::search(&view, &fv, &cfg, &t, p, reach, Some(&index)), index)
+    };
+    let before = shown(Found::search(&view, &flora.view(), &cfg, &t, p, reach, None));
+    assert!(before.1.contains("Vine") && before.1.matches("Stand").count() >= 3, "fixture: the trees and the vine are in reach: {}", before.1);
+
+    let mut written = Written::default();
+    let eat = |flora: &mut Flora, written: &mut Written, offer: crate::larva::Offer| {
+        written.note(&flora.view(), &offer);
+        crate::larva::take_leaf(flora, &offer, 1e9);
+    };
+    eat(&mut flora, &mut written, crate::larva::Offer::Stand(a, FaceLayer::Plant));
+    let keep = edible(&flora, b) / 3.0;
+    strip_to(&mut flora, b, keep);
+    written.note(&flora.view(), &crate::larva::Offer::Stand(b, FaceLayer::Plant));
+    let near = faces.iter().copied().min_by(|x, y| {
+        let d = |f: Face| {
+            let q = crate::larva::face_centre(f, V);
+            (q.0 - p[0]).hypot(q.2 - p[2]).hypot(q.1 - p[1])
+        };
+        d(*x).total_cmp(&d(*y)).then(x.cmp(y))
+    });
+    eat(&mut flora, &mut written, crate::larva::Offer::Vine(vec![(near.expect("a face"), 1.0)]));
+    let grazed = faces[5];
+    let leaf = flora.view().cover.face(grazed).map_or(0.0, |f| f.leafiness);
+    assert!(flora.crop(grazed, 0.3 * leaf * flora.config().latticevine.leaf_mass).is_some(), "fixture: a face grazed");
+    written.note(&flora.view(), &crate::larva::Offer::Vine(vec![(grazed, 1.0)]));
+
+    let fv = flora.view();
+    let now = shown(Found::search(&view, &fv, &cfg, &t, p, reach, None));
+    assert_ne!(now.1, before.1, "fixture: the takes changed what a search finds");
+    assert_eq!(shown(Found::search(&view, &fv, &cfg, &t, p, reach, Some(&index))), now, "the index's search is the box scan's");
+    let mut ahead = ahead;
+    assert!(ahead.refresh(&view, &fv, &cfg, &t, &index, &written), "no patch was eaten");
+    assert_eq!(shown(ahead), now, "brought up to date, the search read ahead is the search now");
+    let _ = id;
+}
+
+/// BIRTH-HITCHES: a search read ahead is not brought up to date once a patch was eaten (a
+/// patch's candidate reads its cells whole): the pod step searches afresh.
+#[test]
+fn a_search_read_ahead_is_searched_afresh_once_a_patch_is_eaten() {
+    let world = world(false);
+    let flora = Flora::new(flora_config());
+    let cfg = RimlingConfig::default();
+    let t = Larva::RIMLING;
+    let view = world.view();
+    let fv = flora.view();
+    let index = VineFaces::of(&fv, 1);
+    let mut ahead = Found::search(&view, &fv, &cfg, &t, [2.0, 1.0, 2.0], 2.0, Some(&index));
+    let mut written = Written::default();
+    written.note(&fv, &crate::larva::Offer::Field(Plant::Springturf, Vec::new()));
+    assert!(!ahead.refresh(&view, &fv, &cfg, &t, &index, &written));
+}

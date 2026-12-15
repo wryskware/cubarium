@@ -591,6 +591,12 @@ fn fine_cover_terrain_cull_keeps_wind_and_draw_order_and_reveals_resident_patche
         assert_eq!(bytes % 20, 0);
         words[offset as usize / 4..].chunks_exact(5).map(|a| <[u32; 5]>::try_from(a).unwrap()).collect::<Vec<_>>()
     };
+    // HIDDEN-CULL: the camera instances each record draws, read through the cull's list.
+    let drawn = |audit: &Audit, records: &[[u32; 5]]| -> Vec<Vec<u32>> {
+        let n = records.iter().map(|a| a[4] + a[1]).max().unwrap_or(0).max(1);
+        let list = read_words(&audit.rig.gpu, audit.core.culled_remap().expect("the entry cull's list"), 4 * u64::from(n)).unwrap();
+        records.iter().map(|a| list[a[4] as usize..(a[4] + a[1]) as usize].to_vec()).collect()
+    };
     let same = |label, want: &Shot, got: &Shot| {
         assert!(want.rgba == got.rgba, "{label}: colour changed");
         assert!(want.surface == got.surface, "{label}: surface or pick changed");
@@ -606,6 +612,7 @@ fn fine_cover_terrain_cull_keeps_wind_and_draw_order_and_reveals_resident_patche
     let gust = frame(&mut audit, &far, true, 4.0);
     assert!(audit.core.fine_cpu().unwrap().reused, "wind alone must reuse the prepared frame");
     let filtered = commands(&audit);
+    let filtered_rows = if crate::wgpu_backend::life_feed::entry_cull_on() { drawn(&audit, &filtered) } else { Vec::new() };
     let reference = frame(&mut audit, &far, false, 4.0);
     assert!(audit.core.culled_cover_args().is_none() && audit.core.culled_plant_args().is_none());
     same("behind the bank", &reference, &gust);
@@ -625,6 +632,24 @@ fn fine_cover_terrain_cull_keeps_wind_and_draw_order_and_reveals_resident_patche
     assert_eq!(audit.core.fine_cpu().unwrap().rows_made, 0, "camera move rebuilt resident rows");
     same("past the bank", &open, &revealed);
     let full = commands(&audit);
+    if crate::wgpu_backend::life_feed::entry_cull_on() {
+        // HIDDEN-CULL: each patch is tested by itself. Past the bank every patch is drawn, so
+        // the list names them all in order; behind it the three the bank hides (x 15, 16, 17:
+        // the whole first pair and the first of the second) are left out, and every record
+        // keeps its faces and draws the rest of its run, in order, through the list.
+        let full_rows = drawn(&audit, &full);
+        let mut batches = full_rows.clone();
+        batches.dedup();
+        assert_eq!(batches, [vec![1, 2], vec![3, 4], vec![5], vec![6]]);
+        assert_eq!(filtered.len(), full.len());
+        for ((draw, rows), (whole, whole_rows)) in filtered.iter().zip(&filtered_rows).zip(full.iter().zip(&full_rows)) {
+            assert_eq!([draw[0], draw[2], draw[3]], [whole[0], whole[2], whole[3]], "a record's faces changed");
+            let kept: Vec<u32> = whole_rows.iter().copied().filter(|i| ![1, 2, 3].contains(i)).collect();
+            assert_eq!(*rows, kept, "a record draws the shown patches of its run, in order");
+        }
+        audit.finish();
+        return;
+    }
     // The only fully hidden batch is the first pair. The second pair
     // must survive whole, at its original first instance and in order.
     // A batch can have separate draws for disjoint runs of faces.

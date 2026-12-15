@@ -25,6 +25,14 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   a niche of its own, so that meadows are present too. The test is at least one continuous meadow patch, not a share
   number.
 
+## How close plants stand
+
+- **Plants stand too close** (Wrysk 2026-12-14): in Wrysk's grown world a Veilhound's kill could not be seen for
+  the reeds and lanternberries, and the whole world was that dense. Plants should be fewer and spaced wider, in
+  groves and beds with open moss and grass between: all the plants, not only bushes and reeds.
+- **The spacing should emerge** (a wish, "ideally"): a general mechanism that makes plants spread out, not a
+  rule tuned for each species. Why they crowd today, and a proposal: `design/handoffs/plant-spacing-2026-12-14.md`.
+
 ## Springturf
 
 - **How it spreads**: seeds on the wind, burrs carried by animals, and runners.
@@ -47,6 +55,13 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   they can pop up at night, fast, the way real fungi fruit after a wet spell. Behind it, a red dwarf's light is
   shifted far to the red, which probably changes how much light fungi can tolerate, so they may need dampness more
   than shade, or some kinds of fungi may not need shade. The test that started this: `runs/rot-eco-2026-10-26/why/report.md`.
+- **Troops, not fields** (Wrysk 2026-12-14). In Wrysk's grown world mushrooms covered an open field in their
+  thousands and lasted the dry season there; they should stand in troops.
+  **The form** (Wrysk 2026-12-14): the mycelium is a hidden amount kept on each patch of ground, as the glassfilm
+  is. A network spreads through litter and dead wood until it meets its neighbour, and puts up one troop, sized
+  by its health. Troops stand along logs and under trees, come up after rain, last about a day, and shrink back
+  to the shade when it is dry; the open meadow has none. Not chosen: one stand per network with a round reach.
+  Measurements and the plan: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
   should be edible by colonists too, Wrysk thinks.
@@ -73,6 +88,18 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   three faces a side, and the pattern may restart on each face. The fix: a moss-style field over the world drives
   the leaves' colour and density, and the pattern runs on across faces and planes, with no bevel at each step. In
   the pictures of that change Wrysk objected to stripey, blocky sections.
+- **Not on the steps of a grassy slope** (Wrysk 2026-12-14). Vines grow on the vertical faces between the grassy
+  levels of a rolling slope, which makes little sense: that face is "kinda more of an artifact of the simulation
+  resolution rather than intentionally a vertical step". How to handle it is open, and Wrysk does not want hard
+  rules made to fix it. Letting the grass in front of such a face shade the vine out still felt hacky to Wrysk.
+  Why it happens, and two ways: `design/handoffs/vines-on-slope-steps-2026-12-14.md`.
+  **Decided (Wrysk 2026-12-14): the ground knows its real slope.** Each face of the ground reads the slope of the
+  land it belongs to (the voxel ground smoothed over a few voxels). Soil holds on ground gentler than its holding
+  angle (45° to start) and slides off steeper ground; a vine takes only ground too steep for soil, so a gentle
+  slope's steps are the grass's and walls keep their vines. On "World 6 kept" this takes 51,665 of 182,937 vine
+  faces, 13 % of the vine's leaf (`art/gen/runs/plant-spacing-2026-12-14/vine-steps-today-vs-soil-holds.png`).
+  Grass draped over a gentle step's edge, so the steps stop reading as stripes, is a look to bring Wrysk in
+  pictures before it ships.
 - **Flowers and fruit in bunches.** Flowers and berries on a grid ruin the effect. They come in fewer, bigger
   bunches, about two per 4x4 voxels, and the simulation pools fruit per bloom to match. Scattered clusters would be
   more detail than needed, and too many single berries to simulate. The simulation changes to match the look, which

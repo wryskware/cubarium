@@ -825,6 +825,9 @@ pub struct WorkCounts {
     /// no animal was drawn), and the fine pass's draws (`None` without fine models).
     pub figure_stats: Option<figure_why::FigureStats>,
     pub fine: Option<FineStats>,
+    /// TRI-WHY: the fine entries by kind, level and size, and those hidden (`None` without
+    /// fine models).
+    pub fine_census: Option<fine::census::FineCensus>,
     /// The mesh raster's laps, the terrain's and the stamped cells'.
     pub mesh_laps: u32,
     pub glyph_laps: u32,
@@ -1157,6 +1160,9 @@ pub struct RenderCore {
     /// FAR-512: whether the passes count their work ([`RenderCore::set_counting`]), kept here
     /// so a mesh core made later counts too.
     counting: bool,
+    /// TRI-WHY: whether a counted frame also takes the fine lists' census
+    /// ([`RenderCore::set_census_counts`]; on unless told).
+    census_counts: bool,
     drew_water: bool,
     /// PICK-GROUND2: the last recorded frame's world is the renderer's now, so
     /// [`Self::record_pick`] may walk it (false from [`Self::rebind`] to the next frame).
@@ -2242,6 +2248,7 @@ impl RenderCore {
             water_layer,
             water_far: 7,
             counting: false,
+            census_counts: true,
             drew_water: false,
             pick_walks: false,
             water_none: false,
@@ -2937,6 +2944,30 @@ impl RenderCore {
         }
         self.life.set_counting(gpu, on);
         self.water_layer.set_counting(gpu, on);
+        // TRI-WHY: the fine lists' census (its pipelines made the first time it is asked).
+        if let Some(f) = self.fine.as_mut()
+            && let Err(e) = f.set_census(gpu, on && self.census_counts)
+        {
+            eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
+        }
+    }
+
+    /// TRI-WHY: **whether a counted frame also takes the fine lists' census** (on unless told).
+    /// A census picture makes its fine list afresh, and with the list made on the lister thread
+    /// the whole census comes a picture later, so a count that did not ask for one goes without:
+    /// its one counted frame is then drawn from the lists a frame nobody counted draws. Read
+    /// by the next [`Self::set_counting`].
+    pub fn set_census_counts(&mut self, on: bool) {
+        self.census_counts = on;
+    }
+
+    /// CULL-SIZE: the fine oracle on or off for the pass now made (a test's switch; a probe's
+    /// is `CUBARIUM_FINE_ORACLE=1`, read once).
+    #[cfg(test)]
+    pub(crate) fn set_fine_oracle(&mut self, on: bool) {
+        if let Some(f) = self.fine.as_mut() {
+            f.set_oracle(on);
+        }
     }
 
     /// FAR-512: the last frame's work counts, with counting on ([`RenderCore::set_counting`]);
@@ -3044,6 +3075,7 @@ impl RenderCore {
             figure_cube_suns: p[life::FIGURE_FRAGS_SLOT + 2],
             figure_stats: self.life.fig_stats(gpu)?,
             fine: self.fine_stats(),
+            fine_census: match &self.fine { Some(f) => f.census(gpu)?, None => None },
             mesh_laps: laps.0,
             glyph_laps: laps.1,
             life,
@@ -3106,6 +3138,12 @@ impl RenderCore {
             ensure!(self.fine_pipes.fits(renderer), "the fine pipelines were built for another world layout or effect set");
             let mut f = fine::FinePass::new(gpu, &self.fine_pipes, scene)?;
             f.set_helpers(self.fine_helpers.clone());
+            if self.counting
+                && self.census_counts
+                && let Err(e) = f.set_census(gpu, true)
+            {
+                eprintln!("cubarium render core: the fine census is unavailable: {e:#}");
+            }
             Some(f)
         } else {
             None
@@ -3478,6 +3516,13 @@ impl RenderCore {
     #[cfg(test)]
     pub(crate) fn culled_cover_args(&self) -> Option<(&wgpu::Buffer, u64, u64)> {
         self.life.culled_cover_args.as_ref().map(|(args, off, n)| (args, *off, *n))
+    }
+
+    /// HIDDEN-CULL: the list the last picture's culled records read their camera instances
+    /// through (`None`: the records were not the entry cull's).
+    #[cfg(test)]
+    pub(crate) fn culled_remap(&self) -> Option<&wgpu::Buffer> {
+        self.life.culled_remap.as_ref()
     }
 
     /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
@@ -3925,6 +3970,7 @@ impl RenderCore {
         {
             self.life.culled_plant_args = None;
             self.life.culled_cover_args = None;
+            self.life.culled_remap = None;
         }
         // The atmosphere's framing is the centred camera's.
         let output_size = temporal.as_ref().map_or(size, |t| t.0.size());
@@ -4272,14 +4318,22 @@ impl RenderCore {
             _ => None,
         };
         if let Some(layers) = figure_layers {
+            // COVER-CULL: a settled cover brick's box needs the wind's bound and a bounded view
+            // (in every view: a brick wholly off the picture rasterises nothing, so it asks for
+            // nothing); the terrain's tiles may skip one on the mesh path, four samples, or one
+            // sample under the card's cull of every entry (`CoreTargets::cover_terrain`).
+            let cover_wind = self.fine_sun.cover_wind().filter(|_| view.view_proj.iter().flatten().all(|v| v.is_finite())
+                && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0));
+            let cover_samples = match mesh_samples {
+                Some(4) => true,
+                Some(1) => super::life_feed::entry_cull_on(),
+                _ => false,
+            };
             let core = life::CoreTargets {
                 motion: object_motion,
-                // Only the four-sample mesh. In particular a one-sample
-                // figure fragment can also request next frame's vine tiles.
-                cover_wind: self.fine_sun.cover_wind().filter(|_| mesh_samples == Some(4)
-                    && self.vine_depth_reference.is_none() && view.rays.reach > 0.0 && view.rays.reach.is_finite()
-                    && view.view_proj.iter().flatten().all(|v| v.is_finite())
-                    && view.bend.row().into_iter().all(|v| v.abs() <= 32768.0)),
+                cover_wind,
+                cover_terrain: cover_wind.is_some() && cover_samples && self.vine_depth_reference.is_none()
+                    && view.rays.reach > 0.0 && view.rays.reach.is_finite(),
                 figure_coverage: temporal.as_ref().and_then(|(r, _)| r.coverage()),
                 colour: if look.water { &t.life.view } else { &t.final_.view },
                 depth: &t.depth.view,

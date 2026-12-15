@@ -511,12 +511,17 @@ fn a_fault_during_the_presenters_wait_reaches_hosted_error() {
     let shared = Arc::downgrade(&host.shared);
     let lost = device.clone();
     let (tx, rx) = std::sync::mpsc::channel();
+    // HOSTED-FLAKES: the fault lands when the frame's work is done, in whichever poll sees
+    // that: the frame wait's, or (the wait ended at its deadline under load) a later pass's
+    // non-blocking poll, after that pass's own check; that pass can then reach its wait with
+    // the error not yet published. What the presenter promises is that the next pass
+    // publishes it: so the presenter's waits are followed until one sees the device faulted,
+    // and the error must be in by the wait after that one.
+    let watched = device.clone();
     *host.shared.wait_probe.lock().unwrap() = Some(WaitProbe {
         frame: true, action: Box::new(move |gpu| {
             let shared = shared.upgrade().unwrap();
-            *shared.wait_probe.lock().unwrap() = Some(WaitProbe {
-                frame: false, action: Box::new(move |_| tx.send(()).unwrap()),
-            });
+            *shared.wait_probe.lock().unwrap() = Some(after_the_fault(Arc::downgrade(&shared), watched, tx));
             gpu.unwrap().queue.on_submitted_work_done(move || lost.fault("test frame loss"));
         }),
     });
@@ -524,7 +529,24 @@ fn a_fault_during_the_presenters_wait_reaches_hosted_error() {
     host.shared.bell.ring();
     rx.recv_timeout(Duration::from_secs(3)).expect("presenter left its faulted wait");
     let expected = device.check_alive().unwrap_err().to_string();
-    assert!(host.error().is_some_and(|e| e.contains(&expected)), "missing {expected:?} in host error");
+    assert!(host.error().is_some_and(|e| e.contains(&expected)), "missing {expected:?} in host error a pass after the fault");
+}
+
+/// A probe for the presenter's next wait off the frame: while `device` is not yet faulted it
+/// arms itself again; at the first such wait that finds it faulted, it arms one that rings
+/// `done` at the wait after (a whole pass begun after the fault has run between).
+fn after_the_fault(shared: std::sync::Weak<super::Shared>, device: Arc<cubarium_gpu::Gpu>, done: std::sync::mpsc::Sender<()>) -> WaitProbe {
+    WaitProbe {
+        frame: false, action: Box::new(move |_| {
+            let Some(s) = shared.upgrade() else { return };
+            let next = if device.check_alive().is_err() {
+                WaitProbe { frame: false, action: Box::new(move |_| { let _ = done.send(()); }) }
+            } else {
+                after_the_fault(shared, device, done)
+            };
+            *s.wait_probe.lock().unwrap() = Some(next);
+        }),
+    }
 }
 
 #[test]

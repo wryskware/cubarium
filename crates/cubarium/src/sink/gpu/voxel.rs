@@ -345,6 +345,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// so that a core made after the ask (a new world's first frame makes its core) counts that
     /// first frame too (COUNT-LOAD).
     free_counting: bool,
+    /// TRI-WHY: whether the free core's counted frame also takes the fine census
+    /// ([`Self::free_set_census`]; off unless a tool asked), kept for a core made later.
+    free_census: bool,
     plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
@@ -729,6 +732,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             target,
             core: None,
             free_counting: false,
+            free_census: false,
             plan_cells: Default::default(),
             packer,
             capture: options.capture,
@@ -1182,6 +1186,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     core.set_life_draw(f.life_draw());
                 }
                 self.plan_cells.apply(&mut core);
+                core.set_census_counts(self.free_census);
                 if self.free_counting {
                     core.set_counting(&self.gpu, true);
                 }

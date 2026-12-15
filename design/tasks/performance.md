@@ -21,8 +21,9 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
   about half as long again as alone, on cores shared with the picture side's helpers). Since then the plants
   step every 80 ticks at 2x (Wrysk 2026-12-13, 147119d38: 17.5 to 14.3 ms alone on Eidolon; in the app
   on the 5090, main 536c49ce2: 2x runs 36.7 to 38.7 ticks/s of 40, where it ran 28.6; 3x 44.7 of 60, step 19.3
-  ms against 16.67). Hitches left there, all in the births step (being cut, branch births-timers): the colony's survey every 200 ticks (10 ms), the nesting
-  step every 200 ticks (7.4 ms), and a 53 ms tick when the rimling's soil eggs try to hatch. On the 3070 machine
+  ms against 16.67). The births step's three long ticks are cut (c410ce357: the pods' lift tick 53 to 8 ms, the colony's survey
+  10 to 7, the nesting step 7.4 to 2.5; the slowest leg in 960 ticks 70 to 34 ms). The longest tick left there is a
+  15 ms rebuild of the fliers' open-air ledges, once in 48 seconds. On the 3070 machine
   1x does not hold: it runs 8.5-12 ticks/s, and 15 with every render helper off
   (step 53.7 ms in the app, 38.5 less water in the probe at four threads), so the step itself must lose about a
   quarter there. The hunter waypoint rebuild (8-13 ms) is still unmeasured: the day-12 world has no

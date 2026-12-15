@@ -176,6 +176,9 @@ const RESTAGE_EVERY: Duration = Duration::from_millis(50);
 /// behind other previews' included, before that picture is left as the last one and its
 /// renderer let go. Generous: four wide previews bake in turn well inside it.
 const STATIC_LIGHT_WAIT: Duration = Duration::from_secs(120);
+/// TRI-WHY: the most counted frames a tool's count waits for a fine census with the static list
+/// (the lister's lists come a picture or two apart).
+const CENSUS_WAITS: u32 = 60;
 
 /// The process's still-world stagers take turns ([`StageTurns`]).
 static STAGE_TURNS: StageTurns = StageTurns::new(STATIC_STAGERS);
@@ -939,6 +942,13 @@ pub struct HostedStats {
     pub present_wait_ms: f64,
     pub present_wait_max_ms: f64,
     pub present_calls: u64,
+    /// PRESENT-LAPS (measurement only): the presenter's free-camera calls, cumulative ms:
+    /// the call whole (its lock wait included), the intake before the free branch (particles,
+    /// the newest world, poses, stats), finished frames taken off the card, frames posted to
+    /// the app, and the new picture's submit.
+    /// Then, inside the submit lap: the picture's preparation before the sink's submit, and
+    /// the sink's submit call itself (what is left of the lap is its tail: the meter, stats).
+    pub present_laps_ms: [f64; 7],
     pub pack_hold_ms: f64,
     pub pack_hold_max_ms: f64,
     pub pack_max_ms: f64,
@@ -1607,6 +1617,10 @@ struct Shared {
     /// and the counts of the last one ([`Hosted::free_take_counts`]). Nothing is counted,
     /// read or kept while no one asks.
     count_ask: std::sync::atomic::AtomicU8,
+    /// TRI-WHY: counted frames read whose fine census lacked the static list (made on the
+    /// lister before the census was asked); the count waits for a whole one, at most
+    /// [`CENSUS_WAITS`] frames.
+    census_waits: std::sync::atomic::AtomicU32,
     counts: Mutex<Option<cubarium_gpu::wgpu_backend::render_core::WorkCounts>>,
     /// PRESENT-PACE: what the presenter sleeps on between passes when no frame of its own is
     /// on the GPU: rung by the handoff when a slot comes free, and by a shutdown.
@@ -1644,6 +1658,8 @@ enum CountAsk {
     None,
     Next,
     Still,
+    /// TRI-WHY: the next frame, with the fine lists' census ([`Hosted::free_count_census`]).
+    Census,
 }
 
 /// VRAM-FIT-3: the shortest time between two of the renderer's error lines.
@@ -2376,6 +2392,7 @@ impl Shared {
         }
         meter_event("present", wait_ms, 0.0);
         let Some(st) = guard.as_mut() else { return Ok(Pass::default()) };
+        let intake_at = Instant::now();
         self.apply_particles(&mut st.sink);
         // RB-UNTANGLE: the newest prepared world, at this frame boundary.
         self.adopt_ready(st);
@@ -2501,7 +2518,9 @@ impl Shared {
             st.highlight_drawn = None;
             // Finished frames first (every pass, due or not), then a new one when due.
             let mut frames = Vec::new();
+            let deliver_at = Instant::now();
             self.free_deliver(st, false, &mut frames)?;
+            let post_at = Instant::now();
             // PRESENT-PACE: handed over before the next frame is begun, not after it: the app
             // has them a submit sooner, and a frame they replace unseen gives its handoff slot
             // back for the frame begun now.
@@ -2509,14 +2528,26 @@ impl Shared {
             let camera = Some((st.generation, true));
             let warming_map = st.sink.core.as_ref().is_none_or(|(c, _)| !c.map_warm_finished());
             self.post_frames(std::mem::take(&mut frames), ticket, warming_map);
+            let free_at = Instant::now();
             let mut tried = None;
             if due && st.ready {
                 st.free_held = true;
                 tried = Some(self.present_free(st, &mut frames)?);
             }
+            let freed_at = Instant::now();
             let oldest = st.free_flight.oldest().map(|(tag, at)| (tag, at, gpu.clone()));
             drop(guard);
             self.post_frames(frames, ticket, warming_map);
+            // PRESENT-LAPS: where this call's time went (measurement only).
+            if let Ok(mut s) = self.stats.lock() {
+                let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f64() * 1e3;
+                let done = Instant::now();
+                let laps = [ms(waiting, done), ms(intake_at, deliver_at), ms(deliver_at, post_at),
+                    ms(post_at, free_at) + ms(freed_at, done), ms(free_at, freed_at)];
+                for (sum, lap) in s.present_laps_ms.iter_mut().zip(laps) {
+                    *sum += lap;
+                }
+            }
             return Ok(Pass { tried, oldest, camera });
         }
         // There is no fixed picture to show while the core is warming (a torus, or a renderer
@@ -3129,6 +3160,10 @@ impl Shared {
             // core) counts; the request is answered only by a frame read back, never dropped.
             let counting = count_ask != CountAsk::None as u8;
             if counting {
+                // TRI-WHY: the fine census only for the count that asked for it: a census
+                // picture makes its list afresh and its whole census comes a picture later, so
+                // a plain count goes without and stays one frame, drawn as nobody's count.
+                st.sink.free_set_census(count_ask == CountAsk::Census as u8);
                 st.sink.free_set_counting(true);
             }
             let ticket = st.warm_ticket;
@@ -3139,6 +3174,8 @@ impl Shared {
             sink.set_fine_lists(if self.fine_aside.load(Ordering::Relaxed) { super::FineLists::Aside } else { super::FineLists::Sync });
             let mut submit_cpu_us = [0; 8];
             let timing = creates.as_ref().map(|_| &mut submit_cpu_us);
+            let prep_ms = now.elapsed().as_secs_f64() * 1e3;
+            let submit_at = Instant::now();
             let sub = sink.free_submit_with_delivery(flight, &cam.view(size), fs.look, size, upload, meta, timing, |sink, flight| {
                 // Publish a prior copy as soon as either check finds it ready.
                 // Synchronous callers collect all their frames together below.
@@ -3150,6 +3187,10 @@ impl Shared {
                 }
                 Ok(())
             })?;
+            if let Ok(mut s) = self.stats.lock() {
+                s.present_laps_ms[5] += prep_ms;
+                s.present_laps_ms[6] += submit_at.elapsed().as_secs_f64() * 1e3;
+            }
             let sched = sched_fields(sched_before, sched_before.and_then(|_| thread_sched()));
             tried =if !sub.refused {
                 pace::Try::Began
@@ -3158,10 +3199,14 @@ impl Shared {
             } else {
                 pace::Try::Refused
             };
+            // TRI-WHY: a census whose static list was made before it was asked waits for the
+            // lister's next list (each picture asks one), counting each picture meanwhile.
             if counting
                 && sub.submitted
                 && let Some(counts) = st.sink.free_work_counts()?
+                && (counts.fine_census.is_none_or(|c| c.whole) || self.census_waits.fetch_add(1, Ordering::SeqCst) >= CENSUS_WAITS)
             {
+                self.census_waits.store(0, Ordering::SeqCst);
                 st.sink.free_set_counting(false);
                 self.count_ask.store(CountAsk::None as u8, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
@@ -3861,6 +3906,7 @@ impl Hosted {
             pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
             count_ask: std::sync::atomic::AtomicU8::new(CountAsk::None as u8),
+            census_waits: std::sync::atomic::AtomicU32::new(0),
             counts: Mutex::new(None),
             bell: Arc::default(),
             live: Mutex::new(None),
@@ -5162,6 +5208,15 @@ impl Hosted {
     /// the next frame that would already be drawn. Move the camera to count a new view.
     pub fn free_count_next(&self) {
         self.shared.count_ask.store(CountAsk::Next as u8, Ordering::SeqCst);
+    }
+
+    /// TRI-WHY, **tools only**: as [`Self::free_count_next`], and the counted frame takes the
+    /// fine lists' census too (`WorkCounts::fine_census`). With the static list made on the
+    /// lister thread the census is whole a picture or two later: the presenter goes on counting
+    /// each frame until it is (at most [`CENSUS_WAITS`] frames), so more than one frame is
+    /// counted and the answer is the last one's.
+    pub fn free_count_census(&self) {
+        self.shared.count_ask.store(CountAsk::Census as u8, Ordering::SeqCst);
     }
 
     /// Tools only: count the current view, even when the world and camera are still.
