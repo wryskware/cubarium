@@ -32,6 +32,14 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   groves and beds with open moss and grass between: all the plants, not only bushes and reeds.
 - **The spacing should emerge** (a wish, "ideally"): a general mechanism that makes plants spread out, not a
   rule tuned for each species. Why they crowd today, and a proposal: `design/handoffs/plant-spacing-2026-12-14.md`.
+- **Decided (Wrysk 2026-12-14): the light rule at its natural values.** A plant pays upkeep at the rate it earns
+  (upkeep derived at the world's productivity, as income is), a crown shades with its whole leaf area, and two
+  crowns cannot hold leaves in the same space. Predicted on a grown copy of "World 6 kept": 5.2k upright plants
+  where today's rule grows 16.9k (1,706 lanternberries for 5,689), crowns still touching, half the land open as
+  before (`art/gen/runs/plant-spacing-2026-12-14/plant-density-four-ways.png`). Wrysk: "even on the strongest rule
+  it looks crowded still"; they will play it before any new plan. Next, already agreed: root water really shared
+  (income follows the water a plant got, roots grow with the plant, the bigger drinks first), which is what should
+  open ground on dry soil.
 
 ## Springturf
 
