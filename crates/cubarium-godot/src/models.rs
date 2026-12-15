@@ -244,6 +244,10 @@ struct Manifest {
     specimens: BTreeMap<String, String>,
     #[serde(default)]
     detail: BTreeMap<String, serde_json::Value>,
+    /// MYC-DRAW: a species whose model carries a glowcap troop's own steps after its growth
+    /// steps: `{"grown": n, ...}`. This view shows growth steps only.
+    #[serde(default)]
+    cap_steps: BTreeMap<String, serde_json::Value>,
 }
 
 fn same(a: &str) -> String {
@@ -403,6 +407,11 @@ impl VoxelModels {
                             .collect()
                     })
                     .unwrap_or_default();
+                if let Some(grown) = manifest.cap_steps.get(name).and_then(|c| c.get("grown")?.as_u64()) {
+                    let grown = grown as usize;
+                    m.steps.truncate(grown);
+                    m.growth.truncate(grown);
+                }
             }
             models.insert(same(name), m);
         }

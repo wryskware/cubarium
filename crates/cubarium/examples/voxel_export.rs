@@ -174,7 +174,7 @@ fn resolve(
     let step_tag = step.map(|s| format!("-step{s}")).unwrap_or_default();
     if let Some(sp) = Species::parse(name) {
         let m = lib.plant(sp).with_context(|| format!("the library has no {name} model"))?;
-        let si = step.unwrap_or(m.steps.len().saturating_sub(1));
+        let si = step.unwrap_or(m.grown_steps().len().saturating_sub(1));
         let st = m.steps.get(si).with_context(|| format!("{name} has no step {si} (of {})", m.steps.len()))?;
         let vs: Vec<usize> = match variant {
             Variant::One(v) => vec![v],

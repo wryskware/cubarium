@@ -100,6 +100,7 @@ fn model(n: usize, height_m: f64) -> PlantModel {
                 start: 1.0,
             })
             .collect(),
+        ..PlantModel::default()
     }
 }
 

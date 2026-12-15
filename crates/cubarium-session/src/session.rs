@@ -1322,7 +1322,13 @@ impl Session {
                     match args.get(key) {
                         None | Some(Value::Null) => Ok(None),
                         Some(v) if v.as_i64() == Some(-1) => Ok(None),
-                        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("jobs_at {key} must be an id or -1")),
+                        // MYC-DRAW: an id past `i64::MAX` (a troop cap's draw id) comes from
+                        // Godot as its two's-complement negative.
+                        Some(v) => v
+                            .as_u64()
+                            .or_else(|| v.as_i64().filter(|&i| i < -1).map(|i| i as u64))
+                            .map(Some)
+                            .ok_or_else(|| format!("jobs_at {key} must be an id or -1")),
                     }
                 };
                 let animal = id_or_none("animal")?;
@@ -3141,6 +3147,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
         jobs: Vec::new(),
         target: T::None,
         species: None,
+        troop: None,
     };
     if let Some(id) = animal {
         if let Some(a) = colony::jobs::hunt::target(sim.fauna(), id) {
@@ -3162,9 +3169,36 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
     // side of that cell is the wall, and maybe its vine.
     let flora = sim.flora().view();
     let on_top = face.is_none_or(|f| f == 1);
+    // MYC-DRAW: a troop cap's draw id (the presenter's `stand::cap_draw_id`: `CapDraw::id`,
+    // `1 << 63 | net << 8 | slot`, with bit 62 set too) names its troop.
+    let cap_net = stand.filter(|&id| id >> 62 == 0b11).map(|id| ((id >> 8) & u64::from(u32::MAX)) as u32);
     let picked = stand
+        .filter(|_| cap_net.is_none())
         .and_then(|id| flora.stands.iter().find(|s| s.id == id))
-        .or_else(|| flora.stand_at(site).or_else(|| flora.fungus_at(site)).filter(|_| on_top));
+        .or_else(|| flora.stand_at(site).or_else(|| flora.fungus_at(site)).filter(|_| on_top && cap_net.is_none()));
+    // MYC-DRAW: else the troop whose caps cover the picked face.
+    let troop = match picked {
+        Some(_) => None,
+        None => cap_net.or_else(|| flora.troop_at(site).filter(|_| on_top)),
+    };
+    if let Some(net) = troop
+        && let Some(tr) = flora.network(net).and_then(|n| n.troop.as_ref())
+    {
+        let mut caps = Vec::new();
+        flora.troop_caps(&mut caps);
+        let sums = flora.network_sums(net).unwrap_or_default();
+        reply.target = T::Stand;
+        reply.species = Some(shown_species(cubarium_voxel_flora::Species::Glowcap.name()));
+        reply.troop = Some(colony::query::TroopPick {
+            net,
+            caps: caps.iter().filter(|c| c.net == net).count() as u32,
+            cap_kg: tr.caps.organic.max(0.0),
+            mass_kg: sums.mass,
+            capacity_kg: sums.capacity,
+            health: if sums.capacity > 0.0 { sums.mass / sums.capacity } else { 0.0 },
+        });
+        return reply;
+    }
     if let Some(st) = picked {
         let (id, site) = (st.id, st.site);
         reply.target = T::Stand;

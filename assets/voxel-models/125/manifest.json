@@ -1485,7 +1485,7 @@
    ]
   },
   "glowcap": {
-   "bytes": 336,
+   "bytes": 1019,
    "steps": [
     {
      "height_m": 0.125,
@@ -1515,6 +1515,36 @@
       9,
       9,
       9
+     ]
+    },
+    {
+     "height_m": 0.077,
+     "radius_m": 0.0625,
+     "stage": 0,
+     "built_at": {
+      "t": 1.0,
+      "height_m": 0.077,
+      "radius_m": 0.0625
+     },
+     "cells": [
+      1,
+      1,
+      1
+     ]
+    },
+    {
+     "height_m": 0.43,
+     "radius_m": 0.125,
+     "stage": 0,
+     "built_at": {
+      "t": 1.0,
+      "height_m": 0.43,
+      "radius_m": 0.125
+     },
+     "cells": [
+      41,
+      41,
+      40
      ]
     }
    ]
@@ -5153,5 +5183,16 @@
   "bellwing": "bellwing.rig",
   "seedporter-stand": "seedporter-stand.rig",
   "seedporter-ground": "seedporter-ground.rig"
+ },
+ "cap_steps": {
+  "glowcap": {
+   "grown": 2,
+   "sizes": [
+    2,
+    0,
+    1,
+    3
+   ]
+  }
  }
 }

@@ -1489,6 +1489,24 @@ impl Flora {
         Some(id)
     }
 
+    /// Test plumbing (MYC-DRAW's pictures and tests): **network `net`'s troop posed** on its
+    /// home face, `peak` kg at its flush, `caps` kg standing (fewer than `peak`: eaten or fading
+    /// from the edge inward), `age_s` since its flush; its layout and the cover map rebuilt
+    /// from `world`. It books nothing, so the layer's books do not close over it: never for a
+    /// running world. `false` when `net` does not live.
+    #[doc(hidden)]
+    pub fn pose_troop(&mut self, world: &World, net: u32, peak: f64, caps: f64, age_s: f64) -> bool {
+        let sc = self.config.species(Species::Glowcap);
+        let (n_t, e_t) = (sc.n_tissue, sc.energy_density);
+        let Some(n) = self.mycelium.networks.get_mut((net as usize).wrapping_sub(1)).and_then(Option::as_mut) else {
+            return false;
+        };
+        let caps = caps.clamp(0.0, peak.max(0.0));
+        n.troop = Some(Troop { site: n.home, caps: Taken { organic: caps, mineral: n_t * caps, energy: e_t * caps }, peak: peak.max(0.0), age_s });
+        rebuild_layouts(self, world);
+        true
+    }
+
     /// **Caps eaten** from network `net`'s troop: up to `want`, pro rata, booked consumed and
     /// `caps_taken`. `None` when there is no troop or nothing to take.
     pub fn take_caps(&mut self, net: u32, want: f64) -> Option<Taken> {
