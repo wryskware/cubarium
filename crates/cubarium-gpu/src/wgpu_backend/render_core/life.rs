@@ -2078,14 +2078,22 @@ impl Life {
         let (frame, _, _) = renderer.life_inputs();
         let slot = |index: usize| frame.figures.get(index).and_then(|f| slots.iter().position(|&a| a == Some(f.id)));
         let packed = &layers.packed;
+        let fine = self.fine.as_ref().filter(|f| f.draws_any());
+        // A figure a fine model stands in for draws no fragment: it takes no pair, so 16 chosen
+        // animals on fine models leave the map room for a level's or a hand-over's fade.
         let mut out: Vec<[u32; 2]> = (0..packed.figs.len() as u32)
+            .filter(|&fig| !fine.is_some_and(|f| f.hides(packed.core_frame_index(fig))))
             .filter_map(|fig| slot(packed.core_frame_index(fig)).map(|s| [fig + 1, s as u32]))
             .collect();
-        if let Some(fine) = self.fine.as_ref().filter(|f| f.draws_any()) {
+        if let Some(fine) = fine {
             let before = packed.figs.len() as u32;
             out.extend(fine.fig_frame_indices()
                 .filter_map(|(row, index)| slot(index as usize).map(|s| [before + row + 1, s as u32])));
         }
+        // By slot (an animal keeps its slot while it stays chosen): if the map is still
+        // outgrown, the same animals lose their pairs frame after frame, not whichever the
+        // packing put last this frame (a patch flickering in and out).
+        out.sort_by_key(|p| p[1]);
         out
     }
 
