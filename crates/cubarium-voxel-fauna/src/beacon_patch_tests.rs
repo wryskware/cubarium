@@ -18,7 +18,7 @@
 use super::*;
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Command as FloraCommand, Face, FaceDir, FaceLayer, Flora, FloraConfig, Site, SpurPhase, VineSeed};
+use cubarium_voxel_flora::{Command as FloraCommand, Face, FaceDir, Flora, FloraConfig, Site, SpurPhase, VineSeed};
 
 const V: f64 = 0.25;
 const W: u32 = 40;
@@ -104,9 +104,13 @@ fn spread_scene(seed: u64, step_every: u32) -> (World, Flora, Vec<Face>, Vec<Sit
         };
         // Young wood: the stands grow through the run, so their heads move.
         let wood = flora.config().species(species).wood_max * (0.3 + 0.5 * rng.unit());
-        if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }) {
-            let site = Site { x, y: SURFACE_Y, z };
-            if species == Species::Glowcap { glowcaps.push(site) } else { flowering.push(site) }
+        let site = Site { x, y: SURFACE_Y, z };
+        if species == Species::Glowcap {
+            let caps = flora.config().mycelium.troop_min_kg;
+            flora.seed_troop(&world, site, caps, caps).unwrap();
+            glowcaps.push(site);
+        } else if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }) {
+            flowering.push(site);
         }
     }
     let first = Face::new(WALL_X, SURFACE_Y + 1, 0, FaceDir::NegX);
@@ -164,10 +168,9 @@ fn withdraw(rng: &mut Rng, flora: &mut Flora, faces: &[Face], flowering: &[Site]
         let g = glowcaps[rng.below(glowcaps.len() as u64) as usize];
         let want = if rng.below(3) == 0 { 1e9 } else { 1e-3 * rng.unit() };
         if rng.below(2) == 0 {
-            let _ = flora.take_foliage_of(g, FaceLayer::Fungus, want, &(i64::MIN..=i64::MAX));
+            if let Some(net) = flora.view().troop_at(g) { let _ = flora.take_caps(net, want); }
         } else {
-            // Mycelium is the cap's wood: its head may move.
-            let _ = flora.take_mycelium(g, 1e-3 * rng.unit());
+            let _ = flora.take_ground_mycelium(g, 1e-3 * rng.unit());
         }
     }
 }
@@ -429,25 +432,22 @@ fn a_splice_keeps_the_glowcap_when_its_faces_flower_drains() {
     let fv = flora.view();
     let mut listed = fv.touched_since(fv.touch_cursor()).unwrap();
     let mut flower = *fv.stands.iter().find(|s| s.nectar > 0.0).unwrap();
-    flower.site.x = 0;
-    let mut cap = *fv.stands.iter().find(|s| s.species == Species::Glowcap).unwrap();
-    cap.site = flower.site;
-    cap.foliage = 1.0;
+    flower.site = fv.troops().find(|(_, tr)| tr.caps.organic > 0.0).unwrap().1.site;
     let mut other = flower;
     other.site.x = W - 1;
-    let before = [flower, cap, other];
+    let before = [flower, other];
     let mut plants = FloraView { stands: (&before).into(), crowns: CrownCache::none(), ..fv };
     let full = crate::FaunaConfig::default().scent.nectar_full;
     let mut cached = Beacons::default();
     cached.refresh(&world.view(), &plants, full);
 
     // An old key before the retained cap dries out, the one after it vanishes,
-    // and a new flower opens. The journal also lists the cap twice.
+    // and a new flower opens. The journal also lists the new flower twice.
     flower.nectar = 0.0;
-    other.site.x = 1;
-    let after = [flower, cap, other];
+    other.site.x = flower.site.x + 1;
+    let after = [flower, other];
     plants.stands = (&after).into();
-    listed.splices = Some(std::borrow::Cow::Owned(Splices::rereading(3, std::iter::once(0..3))));
+    listed.splices = Some(std::borrow::Cow::Owned(Splices::rereading(2, std::iter::once(0..2))));
     listed.stands = vec![1, 1].into();
     assert!(cached.patch_listed(&world.view(), &plants, full, &listed));
     let mut fresh = Beacons::default();
