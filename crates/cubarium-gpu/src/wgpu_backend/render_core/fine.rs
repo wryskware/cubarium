@@ -4635,9 +4635,12 @@ impl FinePass {
     }
 
     /// SENSOR-RECT: the fine models that may stand in for figure `id` this frame (its
-    /// instance's model, and while a switch of model fades, the one it leaves), each level's
-    /// joint and face bounds ([`super::vine_bounds::ModelBounds::fine`], made once and kept
-    /// with the model) with the rows it is posed by: a posed instance's own, else
+    /// instance's model, and while a switch of model fades, the one it leaves), the joint and
+    /// face bounds ([`super::vine_bounds::ModelBounds::fine`], made once and kept with the
+    /// model) of the levels this frame's prep drew it at (the scene's forced level, else its
+    /// level and, while a change of level fades, the one it leaves, each clamped to the model's
+    /// levels as the draw clamps them; every level before the prep has kept a level for it),
+    /// with the rows it is posed by: a posed instance's own, else
     /// `figure_rows` (the figure tile's bones) for a rigged model, else none (as baked).
     /// `None`: no fine instance follows `id`. `Some(false)`: one does whose bounds are not
     /// known here (LIVE, which voxelises the posed mesh afresh): the caller widens instead.
@@ -4653,6 +4656,13 @@ impl FinePass {
         let FinePlace::Figure { pose, .. } = inst.place else { return None };
         let swap = books.history.at(index).swap.unwrap_or_else(|| ModelSwap::new(inst.model));
         let models = [Some(inst.model), Some(swap.shown()), swap.leaving()];
+        // The levels drawn (SENSOR-RECT-2: a coarser level's voxels and skin pad, 1.5 of its
+        // voxels, made the rect 2x to 3x the drawn body's box). `None`: every level.
+        let drawn = match (books.scene.level, books.history.at(index).level) {
+            (Some(l), _) => Some([Some(l), None]),
+            (None, Some(state)) => Some([Some(state.level()), state.leaving()]),
+            (None, None) => None,
+        };
         for (k, m) in models.into_iter().enumerate() {
             let Some(m) = m.filter(|&m| m < books.scene.models.len() && !models[..k].contains(&Some(m))) else { continue };
             let lm = &books.scene.models[m];
@@ -4665,8 +4675,11 @@ impl FinePass {
             if bounds.len() != lm.levels.len() {
                 *bounds = lm.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect();
             }
-            for b in bounds.iter() {
-                each(b, rows);
+            let last = bounds.len().saturating_sub(1);
+            for (l, b) in bounds.iter().enumerate() {
+                if drawn.is_none_or(|d| d.iter().flatten().any(|&dl| usize::from(dl).min(last) == l)) {
+                    each(b, rows);
+                }
             }
         }
         Some(true)

@@ -2112,12 +2112,14 @@ impl Life {
 
     /// SENSOR stage 2: each slot's animal (`slots`, sim ids) on screen this frame, as the
     /// screen box of what it is drawn with, or `None` off screen. SENSOR-RECT: the box the
-    /// tile masks take ([`super::vine_bounds`]): its cubes' cells boxed on each bone they hang
-    /// from, posed by this frame's rows and settle, as an oriented box; and, where a fine model
-    /// stands in for it (or a switch of model or level fades), every level of that model the
-    /// same way ([`super::fine::FinePass::figure_bounds`]), on every lap it is drawn on. Both
-    /// are taken whichever draws, so a hand-over moves no edge. Where a bound is not known (LIVE,
-    /// skin weights that do not sum, a box past the eye), the figure tiles' spheres grown by
+    /// tile masks take ([`super::vine_bounds`]): while its cubes draw (no fine model hides
+    /// them this frame), their cells boxed on each bone they hang from, posed by this frame's
+    /// rows and settle, as an oriented box; and, where a fine model stands in for it, the
+    /// levels of that model drawn this frame (both while a switch of model or level fades) the
+    /// same way ([`super::fine::FinePass::figure_bounds`]), on every lap it is drawn on.
+    /// SENSOR-RECT-2: each frame's rect holds that frame's fragments plus the reach, so an edge
+    /// moving at a hand-over changes no pixel. Where a bound is not known (LIVE, skin weights
+    /// that do not sum, a box past the eye, nothing found), the figure tiles' spheres grown by
     /// [`super::sensor::SPHERE_GROW`] stand in, as before.
     pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
         slots: &[Option<u64>], mut fine: Option<&mut super::fine::FinePass>) -> Vec<super::layer_b::Need> {
@@ -2129,20 +2131,26 @@ impl Life {
         let mut needs = vec![Need::None; slots.len()];
         let (grow, add) = super::sensor::SPHERE_GROW;
         let mut coarse = std::collections::HashMap::new();
+        // As `sensor_drawn_by`: a figure a fine model draws this frame has no cubes drawn.
+        let hidden = self.fine.as_ref().filter(|f| f.draws_any());
         for (tile, first, count, fig, is_b) in packed.core_draws() {
-            let Some(f) = frame.figures.get(packed.core_frame_index(fig)) else { continue };
+            let index = packed.core_frame_index(fig);
+            let Some(f) = frame.figures.get(index) else { continue };
             let Some(slot) = slots.iter().position(|s| *s == Some(f.id)) else { continue };
             let Some(t) = (if is_b { f.b } else { Some(f.a) }) else { continue };
-            let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
-            let cubes = coarse.entry((first, count))
-                .or_insert_with(|| cells.get(first as usize..(first + count) as usize).map(ModelBounds::coarse));
-            let mut shapes = vec![cubes.as_ref().map_or(ProjectedBox::Full, |s| s.project(view, t.axes, packed.core_tile_bones(tile), settle))];
+            let mut shapes = Vec::new();
+            if !hidden.is_some_and(|h| h.hides(index)) {
+                let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
+                let cubes = coarse.entry((first, count))
+                    .or_insert_with(|| cells.get(first as usize..(first + count) as usize).map(ModelBounds::coarse));
+                shapes.push(cubes.as_ref().map_or(ProjectedBox::Full, |s| s.project(view, t.axes, packed.core_tile_bones(tile), settle)));
+            }
             let mut known = true;
             if let Some(fp) = fine.as_deref_mut() {
                 let rows = t.bones.and_then(|(first, n)| frame.bones.get(first as usize..(first + n) as usize));
                 known = fp.figure_bounds(f.id, rows, |b, rows| shapes.push(b.project(view, t.axes, rows, 0.0))) != Some(false);
             }
-            known &= !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
+            known &= !shapes.is_empty() && !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
             for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
                 if known {
                     for s in &shapes {

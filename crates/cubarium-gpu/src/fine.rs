@@ -921,6 +921,12 @@ impl LodState {
         self.level
     }
 
+    /// The level a change leaves, until the next [`LodState::update`] after its fade ends
+    /// (whether or not it still draws).
+    pub fn leaving(&self) -> Option<u8> {
+        self.from
+    }
+
     /// Whether a change is still fading at `now`.
     pub fn fading(&self, now: f64, look: &LodLook) -> bool {
         self.from.is_some() && now >= self.since && now - self.since < f64::from(look.fade_s)
