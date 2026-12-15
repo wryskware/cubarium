@@ -38,6 +38,7 @@ mod terrain_record;
 mod terrain_record_cap;
 mod thread_override;
 mod torus;
+mod ground_slope_indep;
 mod torus_indep;
 mod torus_terrain;
 mod torus_terrain_contract;

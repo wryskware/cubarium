@@ -37,7 +37,7 @@ fn strip(width: u32, avail: f64, wall_top: u32) -> World {
         voxel_m: 0.25,
         seed: 3,
         closed_water_budget: true,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let (wp, fc) = (m.wilting_point(Material::Soil), m.field_capacity(Material::Soil));
@@ -115,7 +115,7 @@ fn transpiration_falls_monotonically_as_rh_rises_and_sits_at_the_floor_from_satu
 #[test]
 fn the_open_budget_has_no_air_and_keeps_full_transpiration() {
     let flora = config();
-    let mut w = World::empty(VoxelConfig { width: 4, height: 6, depth: 1, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 4, height: 6, depth: 1, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     assert!(!w.config().closed_water_budget, "fixture: the default world is open");
     assert_eq!(flora.transpiration_scale_of(&w.view()), 1.0);
     w.apply(WorldCommand::AddWater { x: 0, y: 3, z: 0, volume_m3: 0.01 });

@@ -23,6 +23,19 @@ pub enum GpuFault {
 }
 
 impl GpuFault {
+    /// FINISH-ASIDE: what one scope over all of `faults` would have caught, given them in the
+    /// order they were raised (scopes closed, or helpers' finishes): the first out of memory,
+    /// else the first fault.
+    pub fn first_of(faults: impl IntoIterator<Item = Option<GpuFault>>) -> Option<GpuFault> {
+        let mut first: Option<GpuFault> = None;
+        for f in faults.into_iter().flatten() {
+            if first.as_ref().is_none_or(|g| !g.out_of_memory() && f.out_of_memory()) {
+                first = Some(f);
+            }
+        }
+        first
+    }
+
     pub fn out_of_memory(&self) -> bool {
         matches!(self, GpuFault::OutOfMemory(_))
     }
@@ -160,6 +173,14 @@ pub struct FaultScope {
 }
 
 impl FaultScope {
+    /// Open both scopes on `device`, for this thread ([`Gpu::fault_scope`]; FINISH-ASIDE's
+    /// helpers, which hold no [`Gpu`]).
+    pub fn open(device: &wgpu::Device) -> FaultScope {
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        FaultScope { oom, validation }
+    }
+
     /// Close both scopes: what they caught, out of memory first.
     pub fn end(self) -> Option<GpuFault> {
         let v = pollster::block_on(self.validation.pop());
@@ -176,9 +197,7 @@ impl Gpu {
     /// Open an out-of-memory and a validation scope: what is raised on this thread until
     /// [`FaultScope::end`] comes back from it, rather than going to the device's handler.
     pub fn fault_scope(&self) -> FaultScope {
-        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        FaultScope { oom, validation }
+        FaultScope::open(&self.device)
     }
 
     /// Run `f` inside a [`Gpu::fault_scope`] and hand back what it raised, rather than

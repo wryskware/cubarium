@@ -18,6 +18,7 @@ pub(super) fn face(x: u32, z: u32) -> Site {
 
 pub(super) fn floor(width: u32, depth: u32) -> World {
     let mut c = fixture::config(width, 12, depth, Topology::Torus);
+    c.soil_hold_deg = 0.0;
     c.voxel_m = 0.125;
     c.seed = 37;
     let w = fixture::shaped(c, |_, y, _| if (1..=2).contains(&y) { Material::Soil } else { Material::Air });

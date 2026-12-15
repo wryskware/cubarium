@@ -3,7 +3,7 @@ use cubarium_voxel::{Command as Terrain, Config, DT, Material, World};
 use cubarium_voxel_flora::{Command, Flora, FloraConfig, Site, Species};
 
 fn setup() -> (World, Flora) {
-    let mut world = World::empty(Config { width: 8, depth: 2, height: 5, ..Config::default() });
+    let mut world = World::empty(Config { width: 8, depth: 2, height: 5, soil_hold_deg: 0.0, ..Config::default() });
     for x in 0..8 {
         world.apply(Terrain::SetMaterial { x, y: 2, z: 0, material: Material::Soil });
     }
@@ -176,7 +176,7 @@ fn cross_band_runner_and_germinating_seed_start_at_their_own_births() {
     use cubarium_voxel::weather::{DayClock, DayMode};
     for runner in [true, false] {
         let mut world = World::empty(Config { width: 2, depth: 1, height: 5,
-            day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..Config::default() });
+            day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..Config::default() });
         // Only two supports, one on either side of the band boundary.
         for x in [0, 1] {
             world.apply(Terrain::SetMaterial { x, y: 2, z: 0, material: Material::Soil });

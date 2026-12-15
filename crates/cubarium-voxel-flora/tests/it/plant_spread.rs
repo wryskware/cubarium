@@ -18,7 +18,7 @@ fn plot(pore: f64) -> World {
         voxel_m: 1.0,
         seed: 7,
         rain_m_per_s: 0.0,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     };
     let mut world = World::empty(config.clone());
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
