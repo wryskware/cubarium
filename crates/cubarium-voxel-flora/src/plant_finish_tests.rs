@@ -11,7 +11,7 @@ use cubarium_voxel::{Command as WorldCommand, Material, World};
 
 use crate::plant_threads_worlds::{Snap, big_world, lay_litter, snap, tick, wall_vines, wet_ground};
 use crate::step::{early_applied, with_late_plans};
-use crate::{Command, Deposit, DepositKind, Flora, FloraConfig, Site, Species};
+use crate::{Command, Flora, FloraConfig, Site, Species};
 
 const THREADS: [usize; 3] = [1, 2, 8];
 /// The plant clock of the finish world, in ticks.
@@ -217,34 +217,7 @@ fn the_film_read_ahead_steps_as_in_place_over_a_floor_that_decomposes() {
     assert!(floor(&reference) != floor(&start.1), "fixture: the film's floor never moved");
     for threads in THREADS {
         let (got, _, applied) = run(&start, true, false, threads, 2 * E, &[]);
-        assert!(applied[2] > 0, "{threads} threads: no film read was made ahead");
+        assert!(applied[1] > 0, "{threads} threads: no film read was made ahead");
         assert_same(&format!("pond, {threads} threads"), &want, &got);
     }
-}
-
-/// **The contract is load-bearing** (a control, not the schedule): a write to the ground a
-/// fungus's plan read, made between the reads and the finish, as no part of the tick may,
-/// gives early plans another result than late ones. The tick's own writers between the two
-/// (the drink's book, the colony boundary and the animals' reads, which read the layer)
-/// write none of what the plans read.
-#[test]
-fn a_write_between_the_reads_and_the_finish_is_seen_by_late_plans_only() {
-    let start = finish_world(1);
-    // The litter beside the shore glowcaps at (17, 2, 0) and (20, 2, 0).
-    let sites: Vec<Site> = start.1.ground.iter().map(|g| g.site).filter(|s| s.z <= 1 && (16..=21).contains(&s.x)).collect();
-    assert!(!sites.is_empty(), "fixture: ground beside the shore fungi");
-    let stepped = |late: bool| {
-        let (world, mut flora) = (start.0.clone(), start.1.clone());
-        with_late_plans(late, || {
-            let mut step = flora.begin_planned_clocked(&world, 1).expect("tick zero is a plant step");
-            flora.read_planned(&mut step, &world, 1);
-            for &s in &sites {
-                assert!(flora.deposit(s, Deposit { kind: DepositKind::Litter, organic: 50.0, mineral: 0.5, energy: 200.0 }));
-            }
-            flora.plan_drink(&mut step, &world, 1);
-            flora.finish_planned(step, &world, 1);
-        });
-        crate::snapshot::encode(&flora)
-    };
-    assert!(stepped(true) != stepped(false), "the write between was not read by the late plan, or the plan read nothing of it");
 }

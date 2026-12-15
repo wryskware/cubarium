@@ -320,7 +320,6 @@ fn log_on(f: &mut Flora, s: Site, organic: f64) {
 fn no_glowcap_stand(f: &Flora, when: &str) {
     let v = f.view();
     assert!(v.stands.iter().all(|s| s.species != Species::Glowcap), "{when}: a glowcap stand stands");
-    assert!(v.ground.iter().all(|g| g.sprouting_fungus != Some(Species::Glowcap)), "{when}: a glowcap sprouts");
 }
 
 /// **A banked glowcap spore on a log never comes up.** Before the switch a whole spore

@@ -139,6 +139,7 @@ fn run_small_animals(out: Option<PathBuf>, threads: usize, days: f64, heads: u32
         flora.found_network(&world, s).context("a small-world network founds")?;
     }
     let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
+    cubarium_voxel_sim::habitat::install_heuristics(&mut fauna);
     let mut placed = 0;
     for i in 0..heads {
         let ok = fauna.apply(
@@ -151,6 +152,8 @@ fn run_small_animals(out: Option<PathBuf>, threads: usize, days: f64, heads: u32
                 heading_rad: 0.0,
             },
         );
+        // Driven as a founded one is: its own lineage's heuristic.
+        let ok = ok && fauna.install_founder_controller(fauna.view().ledger.births - 1, Founder::Capgnawer);
         placed += usize::from(ok);
     }
     let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(threads));

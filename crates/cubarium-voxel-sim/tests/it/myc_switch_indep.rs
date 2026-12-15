@@ -69,7 +69,6 @@ fn no_glowcap_stand(f: &Flora, when: &str) {
     let v = f.view();
     assert!(v.stands.iter().all(|s| s.species != Species::Glowcap), "{when}: a glowcap stand");
     assert!(v.ground.iter().all(|g| g.seed_organic(Species::Glowcap) == 0.0), "{when}: a glowcap seed cohort");
-    assert!(v.ground.iter().all(|g| g.sprouting_fungus != Some(Species::Glowcap)), "{when}: a glowcap sprouting");
 }
 
 /// A founding table of nothing, at once (no animal arrives later in these tests unless set).
@@ -108,8 +107,8 @@ fn a_new_world_founds_networks_on_dark_and_littered_ground_and_no_glowcap_stand_
     config.glowcap.founder_per_m2 = 1.0;
     config.glowcap.founder_cap = 64;
     config.glowcap.founder_colony = 1;
-    config.glowcap.sun_shade_max = 0.5;
-    config.glowcap.dark_founder_share = 0.5;
+    config.founder_log_shade_max = 0.5;
+    config.founder_log_dark_share = 0.5;
     config.glowcap.dark_sky_full = DARK_SKY_FULL;
     config.glowcap.dark_sky_max = DARK_SKY_MAX;
     config.mycelium.k_litter = 0.10;
@@ -199,9 +198,9 @@ fn gate_and_rule_9(world: &World, layers: &LayerConfig, capgnawers: usize) -> (b
 /// - roofed: dark faces have capacity `0.02 · 0.25² > 0`: rule 9 founds, the gate passes;
 /// - open: no face has capacity: none, refused;
 /// - a narrow roof (two columns) that leaves every face some sky but some under
-///   `dark_sky_max`, with the glowcap stand's old shade bound `sun_shade_max` at 0 (the old
-///   gate, `sky ≤ sun_shade_max`, would refuse): passes, since rule 9 does not read it;
-/// - open with `sun_shade_max` 1 (the old gate would pass): still refused;
+///   `dark_sky_max`, with the founder logs' shade bound `founder_log_shade_max` (the glowcap
+///   stand's old `sun_shade_max`) at 0: passes, since rule 9 does not read it;
+/// - open with `founder_log_shade_max` 1: still refused;
 /// - roofed with `dark_capacity_per_m2` 0: a dark bare face has no capacity, so rule 9 founds
 ///   none and the gate refuses;
 /// - open, no capgnawer wanted: no row (the gate is the capgnawer's).
@@ -229,8 +228,8 @@ fn the_capgnawer_food_gate_passes_exactly_where_rule_9_founds() {
     let cases: [(&str, &World, Box<dyn Fn(&mut LayerConfig)>, bool); 5] = [
         ("roofed", &roofed, Box::new(|_| {}), true),
         ("open", &open, Box::new(|_| {}), false),
-        ("narrow roof, no shade bound", &narrow, Box::new(|l| l.flora.glowcap.sun_shade_max = 0.0), true),
-        ("open, any shade", &open, Box::new(|l| l.flora.glowcap.sun_shade_max = 1.0), false),
+        ("narrow roof, no shade bound", &narrow, Box::new(|l| l.flora.founder_log_shade_max = 0.0), true),
+        ("open, any shade", &open, Box::new(|l| l.flora.founder_log_shade_max = 1.0), false),
         ("roofed, no dark capacity", &roofed, Box::new(|l| l.flora.mycelium.dark_capacity_per_m2 = 0.0), false),
     ];
     for (name, world, tweak, founds) in cases {

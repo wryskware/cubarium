@@ -349,12 +349,6 @@ fn a_quiet_world_whose_lists_keep_their_lengths_steps_as_main() {
             }
         }
     }
-    let cap = flora.config().species(Species::Glowcap).wood_max;
-    for x in (0..i64::from(W)).step_by(4) {
-        for z in [2, 9] {
-            assert!(flora.apply(&world, Command::Seed { x, z, species: Species::Glowcap, wood: cap }), "fixture: a glowcap at ({x}, {z})");
-        }
-    }
     let start = (world, flora);
     let lens = |f: &Flora| (f.view().stands.len(), f.view().ground.len());
     for s in [PLAIN, Script { chained_every: Some(3), ..PLAIN }] {

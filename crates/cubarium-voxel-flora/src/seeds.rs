@@ -1619,10 +1619,14 @@ fn plan_propagation_with(
                     continue;
                 }
                 let sc = config.species(donor.species);
+                // MYC-SWITCH: a saprotroph stand (none is founded or germinates any more)
+                // casts no spores and sends no runner: the mycelium's spores are rule 7's.
+                if sc.trophic == crate::Trophic::Saprotroph {
+                    continue;
+                }
                 let mut parcel = donor.parcel;
                 if donor.wood >= sc.donor_min {
-                    let ask =
-                        (sc.propagule_rate * dt).max(0.0);
+                    let ask = (sc.propagule_rate * dt).max(0.0);
                     let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
                     let take = (donor.reserve - floor)
                         .max(0.0)
@@ -1978,7 +1982,9 @@ pub(crate) fn propagate_with(
         let slot = donor.species.index();
         let build = 1.0 + sc.build;
         // A cured stand is dormant: it funds nothing and sends nothing until it wakes.
-        if donor.cured {
+        // MYC-SWITCH: a saprotroph stand funds and sends nothing either (no plan was made
+        // for it): the glowcap's spores are its troops' (rule 7).
+        if donor.cured || sc.trophic == crate::Trophic::Saprotroph {
             continue;
         }
 
@@ -4228,6 +4234,7 @@ mod tests {
         let mut sc = config.velvetpad.clone();
         sc.dispersal = Dispersal::Spores;
         sc.hop = 5;
+        sc.establish_soil_share_max = 1.0;
         let mut banked = 0;
         for tick in 0..600u64 {
             let got = landing(&view, &config, &sc, home, 0.0, 11, tick);

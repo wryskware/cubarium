@@ -91,7 +91,7 @@ fn roofed_floor(width: u32, depth: u32, roofed: u32) -> World {
 
 /// **A spore's landing read in parts is its landing**: its tries' faces drawn first, their
 /// gates read apart, and the pick made from them, from every face of a world half under a
-/// rock roof, its soil wet in two columns of three (the pore gate the one that shuts).
+/// rock roof, its soil wet in two columns of three.
 #[test]
 fn a_spore_landing_read_in_parts_is_the_landing() {
     let mut w = roofed_floor(16, 6, 8);
@@ -99,7 +99,10 @@ fn a_spore_landing_read_in_parts_is_the_landing() {
     for x in 0..16i64 {
         for z in 0..6u32 {
             if x % 3 != 0 {
+                // Wetted as an air cell turned to soil: the water is the soil's pore water.
+                w.apply(cubarium_voxel::Command::SetMaterial { x, y: 1, z, material: Material::Air });
                 w.apply(cubarium_voxel::Command::AddWater { x, y: 1, z, volume_m3: 0.6 * fc });
+                w.apply(cubarium_voxel::Command::SetMaterial { x, y: 1, z, material: Material::Soil });
             }
         }
     }
@@ -113,6 +116,7 @@ fn a_spore_landing_read_in_parts_is_the_landing() {
     s.rooting_depth = 1;
     s.rooting_radius = 0;
     s.establish_water_min = 0.3;
+    s.establish_soil_share_max = 1.0;
     s.establish_saturated_max = 1.0;
     s.establish_light_min = 0.0;
     s.establish_light_margin = 0.0;

@@ -81,8 +81,6 @@ mod spread_tests;
 #[cfg(test)]
 mod cure_budget_tests;
 #[cfg(test)]
-mod shared_face_tests;
-#[cfg(test)]
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;

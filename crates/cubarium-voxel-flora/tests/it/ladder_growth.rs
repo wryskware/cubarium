@@ -45,11 +45,12 @@ const GRIDS: [f64; 2] = [0.125, 0.25];
 const SEEDLING_M: f64 = 0.125;
 
 /// Brief §1's ladder: `(species, height m [min, max], radius m [min, max])`.
-const LADDER: [(Species, [f64; 2], [f64; 2]); 6] = [
+// The glowcap's row is gone (MYC-CLEAN): it is never a stand, and its cap's shape, which the
+// drawing reads, is `glowcap.rs`'s `a_glowcap_crown_is_one_cell_high_at_every_size`.
+const LADDER: [(Species, [f64; 2], [f64; 2]); 5] = [
     (Species::Springturf, [0.125, 0.1875], [0.125, 0.25]),
     (Species::Velvetpad, [0.125, 0.125], [0.1875, 0.375]),
     (Species::Stonecushion, [0.125, 0.1875], [0.125, 0.15625]),
-    (Species::Glowcap, [0.125, 0.25], [0.0625, 0.0625]),
     (Species::Bloomcrown, [0.375, 1.0], [0.125, 0.3125]),
     (Species::Umbrellafrond, [1.0, 2.0], [0.375, 0.75]),
 ];
@@ -175,7 +176,8 @@ fn close(got: f64, want: f64, tol: f64) -> bool {
 /// values themselves are the next test's.
 #[test]
 fn crowns_are_the_same_physical_size_on_both_grids() {
-    for species in Species::ALL {
+    // Every species a stand can be: the glowcap is its mycelium networks (MYC-CLEAN).
+    for species in Species::ALL.into_iter().filter(|&s| s != Species::Glowcap) {
         let coarse_sc = FloraConfig::for_voxel_size(0.25).species(species).clone();
         let fine_sc = FloraConfig::for_voxel_size(0.125).species(species).clone();
         for wf in [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.75, 1.0] {

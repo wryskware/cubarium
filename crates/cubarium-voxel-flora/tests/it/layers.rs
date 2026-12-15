@@ -748,8 +748,10 @@ fn two_hundred_ticks_keep_the_layers_summing_and_the_ledgers_closed() {
     // 32 columns wide since package N: nine species three columns apart need 28.
     let mut world = plain(0.25, 32, 16, support, 0.6);
     let config = FloraConfig::default();
+    // Every species a stand can be: the glowcap is its mycelium networks (MYC-CLEAN).
     let woods: Vec<(i64, Species, f64)> = Species::ALL
         .iter()
+        .filter(|&&s| s != Species::Glowcap)
         .enumerate()
         .map(|(i, s)| {
             let sc = config.species(*s);

@@ -290,7 +290,7 @@ fn the_tag_driven_rescale_matches_the_hand_list() {
 
 #[test]
 fn every_scaled_row_is_one_the_hand_list_named() {
-    // The tags are the hand list: four voxel distances per species, four per-face mass
+    // The tags are the hand list: three voxel distances per species, four per-face mass
     // fields per ground-cover species, the vine's root box, and its twelve per-face amounts.
     let ground_covers = Species::ALL
         .iter()
@@ -302,5 +302,5 @@ fn every_scaled_row_is_one_the_hand_list_named() {
         .filter(|r| r.scale != cubarium_voxel::registry::Scale::None)
         .map(|r| r.path.clone())
         .collect();
-    assert_eq!(scaled.len(), 4 * Species::ALL.len() + 4 * ground_covers + 2 + 12, "{scaled:#?}");
+    assert_eq!(scaled.len(), 3 * Species::ALL.len() + 4 * ground_covers + 2 + 12, "{scaled:#?}");
 }

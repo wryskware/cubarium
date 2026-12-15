@@ -325,7 +325,7 @@ fn fixture(mode: Dispersal, clonal_share: f64, width: u32, depth: u32) -> (World
         }
     }
     let mut config = FloraConfig::for_voxel_size(world.config().voxel_m);
-    for species in [Species::Springturf, Species::Bloomcrown, Species::Glowcap] {
+    for species in [Species::Springturf, Species::Bloomcrown, Species::Velvetpad] {
         let sc = config.species_mut(species);
         sc.dispersal = mode;
         sc.clonal_share = clonal_share;
@@ -354,7 +354,7 @@ fn fixture(mode: Dispersal, clonal_share: f64, width: u32, depth: u32) -> (World
                 continue;
             }
             let species =
-                [Species::Springturf, Species::Bloomcrown, Species::Glowcap][n as usize % 3];
+                [Species::Springturf, Species::Bloomcrown, Species::Velvetpad][n as usize % 3];
             let wood = flora.config.species(species).wood_max;
             assert!(flora.apply(
                 &world,
@@ -465,7 +465,7 @@ fn parallel_runner_plans_preserve_claims_and_canopy_refusals() {
 fn wrapped_runner_candidates_keep_the_serial_duplicate_order() {
     // A torus needs depth >= 4; reach 4 still revisits sites through wrapped x offsets.
     let (world, mut serial) = fixture(Dispersal::Drop, 1.0, 4, 4);
-    for species in [Species::Springturf, Species::Bloomcrown, Species::Glowcap] {
+    for species in [Species::Springturf, Species::Bloomcrown, Species::Velvetpad] {
         serial.config.species_mut(species).runner_reach = 4;
     }
     let mut planned = serial.clone();
