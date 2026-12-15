@@ -10137,6 +10137,7 @@ render.fine.rigs.skewgaze.walk_rate_max	1.0
 render.fine.rigs.skewgaze.walk_rate_min	1.0
 render.fine.speed_smooth_s	0.25
 render.fine.walk_min_bl_s	0.05
+render.meadow.cover_drape	"off"
 render.meadow.cover_far_px	8.0
 render.meadow.cover_looks	true
 render.meadow.sheen	0.800000011920929
