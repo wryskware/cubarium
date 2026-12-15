@@ -281,7 +281,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
     let mut pans = Vec::new();
     for &id in &args.sensor_pan {
         let (name, cam, focus) = kept.get(&id).cloned().context("no kept camera for the pan")?;
-        let (cam, path) = pan_path(live, &world, &flora, vm, &name, id, focus, cam, &yaws_tried, size)?;
+        let (cam, path) = pan_path(live, &world, &flora, vm, &name, id, focus, cam, &YAWS, size)?;
         let mut p = pan(live, &dir, &name, id, cam, size)?;
         p["path"] = path;
         pans.push(p);
@@ -292,8 +292,8 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
     Ok(())
 }
 
-/// SENSOR-RECT: the pan's camera: of the stills' cameras (each yaw tried, 7 m out, then 5 to
-/// 9 m), those whose whole slide keeps clear ([`pan_rejected`] at each of its frames' eyes);
+/// SENSOR-RECT: the pan's camera: of the stills' cameras (all eight yaws whatever
+/// `--sensor-yaws` keeps for the stills, 7 m out, then 5 to 9 m), those whose whole slide keeps clear ([`pan_rejected`] at each of its frames' eyes);
 /// of those (at most 6, the stills' kept camera first), the one whose start, middle and end
 /// frames find the animal hidden most often, then with the most hidden pixels. `kept`, the
 /// stills' camera, when none is clear (said, and recorded).
