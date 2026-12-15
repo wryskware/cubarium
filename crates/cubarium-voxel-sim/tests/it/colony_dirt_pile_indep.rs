@@ -27,6 +27,7 @@ fn fixture(cols: u32, rise: f64, max: u32) -> Sim {
         initial_aquifer_head_m: 0.0,
         materials: Materials { dirt_pile: MaterialProps::NONE, ..Materials::DEFAULT },
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..Config::default()
     });
     for z in 0..24 {

@@ -21,6 +21,7 @@ fn fruiting_wall() -> (World, Flora, Vec<Face>) {
         voxel_m: 0.25,
         seed: 9,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;

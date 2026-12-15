@@ -70,6 +70,9 @@ fn config() -> FloraConfig {
     let mut c = FloraConfig::default();
     c.upkeep_q10 = 1.0;
     c.species_mut(REED).propagule_rate = 0.0;
+    // The reed's upkeep before the light rule (2026-12-14): its dormancy (a tenth of that
+    // upkeep, REED-ROOTSTOCK) was set to outlast the hold on it, which these tests test.
+    c.species_mut(REED).maintenance = crate::registry::retired_maintenance(REED).unwrap();
     c
 }
 

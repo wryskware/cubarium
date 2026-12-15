@@ -59,6 +59,9 @@ fn strip(width: u32) -> World {
 /// this file's subject).
 fn config() -> FloraConfig {
     let mut c = FloraConfig::default().drop_seeds_checked_each_tick();
+    // `shade_over` reads each layer's own optical depth, porosity in: the shade law before
+    // the light rule (2026-12-14), kept here to test the contest by it.
+    c.porous_crowns = true;
     for sp in Species::ALL {
         let s = c.species_mut(sp);
         s.seed_attrition_per_s = 0.0;

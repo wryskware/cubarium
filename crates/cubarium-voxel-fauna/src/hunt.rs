@@ -356,16 +356,21 @@ pub(crate) fn ground_cue(fv: &FloraView<'_>, fauna: &(impl crate::live::AsSee + 
     let sat = |x: f64, r: f64| if r > 0.0 && x > 0.0 { (x / r).min(1.0) } else { 0.0 };
     match food {
         Food::Litter => sat(g.litter, reference),
+        Food::CapTissue => sat(fv.edible_ground_mycelium(g), reference),
         Food::Carrion => sat(g.carrion, reference),
         Food::Film => sat(fv.edible_film(g), fv.config.film_capacity_per_m2 * cell_m2),
         _ => 0.0,
     }
 }
 
+/// A troop marks a food patch while the shared cap pool holds tissue.
+pub(crate) fn troop_cue(fv: &FloraView<'_>, net: u32, food: Food) -> f64 {
+    f64::from(food == Food::CapTissue && fv.edible_caps(net) > 0.0)
+}
+
 pub(crate) fn stand_cue(fv: &FloraView<'_>, st: &cubarium_voxel_flora::Stand, food: Food) -> f64 {
     let trophic = fv.config.species(st.species).trophic;
     let on = match food {
-        Food::CapTissue => trophic == Trophic::Saprotroph && fv.edible_foliage(st) > 0.0,
         Food::Foliage => trophic != Trophic::Saprotroph && fv.edible_foliage(st) > 0.0,
         Food::Nectar => st.nectar > 0.0,
         Food::Fruit => st.fruit > 0.0,
@@ -504,7 +509,7 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
     let mut cues = vec![0.0; n];
     cubarium_voxel::voxel_seq!(spots, "hunt.ground");
     for g in fv.ground.iter() {
-        if g.litter <= 0.0 && g.carrion <= 0.0 && g.film <= 0.0 {
+        if g.litter <= 0.0 && g.carrion <= 0.0 && g.film <= 0.0 && g.myc <= 0.0 {
             continue;
         }
         for (k, f) in lineages.iter().enumerate() {
@@ -530,6 +535,14 @@ pub(crate) fn choose_patch<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usiz
             cues[k] = diet.foods().map(|food| stand_cue(fv, st, food)).sum();
         }
         add(st.site, &cues, &mut squares);
+    }
+    // Troops, like flowering stands, mark a patch by presence. Count one
+    // shared food stock once, however many caps the troop draws.
+    for (net, tr) in fv.troops() {
+        for (k, f) in lineages.iter().enumerate() {
+            cues[k] = lay.config.founder(*f).diet.foods().map(|food| troop_cue(fv, net, food)).sum();
+        }
+        add(tr.site, &cues, &mut squares);
     }
     let foliage = lineages.iter().any(|f| lay.config.founder(*f).diet.eats(Food::Foliage));
     cubarium_voxel::voxel_seq_next!(spots, "hunt.field");

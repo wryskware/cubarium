@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (840 rows)
+**`world.*`** (842 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -65,6 +65,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.spring_offset_fraction` | 0.125 | fraction of the ring | [0, 1] | 0.05–0.5 | - | design | where the spring stands, along the ring from the lowest ground |
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
+| `world.soil_hold_deg` | 45.0 | degrees from level | [0, 90] | 30–60 | C | decision (Wrysk 2026-12-14: the ground knows its real slope; 45 to start) | soil holds on ground whose real slope (the voxel ground blurred over a ball of 3 voxels) is gentler than this and slides off steeper ground; the latticevine takes only faces where soil cannot hold (0: soil holds nowhere) |
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
 | `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage, the water table and lake floor seepage each cover this many water steps per run (1: every step) |
 | `world.water_backend` | "gpu" | mode (cpu, gpu) | (-inf, inf) |  | N | numerics | what steps the free water: gpu (the default: the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no Vulkan adapter has the 12 storage buffers a stage it binds and where the device is refused: CUBARIUM_WATER_GPU=off, as labd sets off its GPU lanes; an agent's run that names no card in CUBARIUM_GPU; a test without CUBARIUM_WATER_GPU_TESTS=1) or cpu |
@@ -139,6 +140,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.climate.dry_soil_evaporation_depth_m` | 0.5 | m (whole rows) | [0, inf) | 0.125–1 | C | ECO-REBALANCE working default | the dry season's soil evaporation draws from the surface soil run's rows within this depth; a column whose water table reaches into it keeps its water |
 | `world.climate.dry_season_rh` | 0.2 | RH at the season's mean temperature | [0, 1] | 0.1–0.5 | C | Wrysk 2026-12-11, card 20261211-rv2zb (about 20 %, Arizona) | the dry season's air: the Core draws the sky's vapour above 1 - level x (1 - this) of what the air holds at the season's mean temperature into its reservoir (desert air, no clouds or showers in the season's heart; 1: off) |
 | `world.climate.dry_air_draw_s` | 10.0 | s of sim time | [0, inf) | 2–30 | C | ECO-REBALANCE working default | the dry season's draw: the vapour over the target relaxes to it over this (0: at once); well under a game hour, so the sky follows the drying land |
+| `world.climate.wet_break_s` | 60.0 | s of sim time | [0, inf) | 10–360 | C | Wrysk 2026-12-14, card 20261214-s5d48 (placeholder) | the wet season's break: once the dry season is over the Core returns the vapour it drew to the sky, what it still owes relaxing to 0 over this (0: at once; never more than its reservoir holds); about two game hours, so the wet season opens with rain or storms |
 | `world.climate.fog_form_rh` | 0.9 | RH | [0, inf] |  | - | visual | fog forms at or above (visual only) |
 | `world.climate.fog_clear_rh` | 0.85 | RH | [0, inf] |  | - | visual | fog clears below (visual only) |
 | `world.climate.fog_span_rh` | 0.15 | RH | [0, inf] |  | - | visual | fog density span (visual only) |
@@ -849,7 +851,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1340 rows)
+**`flora.*`** (1377 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -872,7 +874,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.bloomcrown.maintenance` | 0.00031752257830851516 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.bloomcrown.maintenance` | 0.001905135469851091 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.bloomcrown.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.bloomcrown.foliage_rate` | 0.03765663756592795 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.bloomcrown.wood_rate` | 0.009414159391481988 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1008,7 +1010,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.umbrellafrond.maintenance` | 0.00026325508310669617 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.umbrellafrond.maintenance` | 0.0015795304986401767 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.umbrellafrond.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.umbrellafrond.foliage_rate` | 0.031220775872842083 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.umbrellafrond.wood_rate` | 0.007805193968210521 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1144,7 +1146,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.springturf.maintenance` | 0.0007315584531356865 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.springturf.maintenance` | 0.0043893507188141195 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.springturf.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.springturf.foliage_rate` | 0.08675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.springturf.wood_rate` | 0.021689820984363894 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1280,7 +1282,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 1.0 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.stonecushion.maintenance` | 0.000032369626538411804 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.stonecushion.maintenance` | 0.0001942177592304709 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.stonecushion.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.stonecushion.foliage_rate` | 0.004905236438002297 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.stonecushion.wood_rate` | 0.0012263091095005743 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1416,7 +1418,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.velvetpad.maintenance` | 0.00005725240068018416 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.velvetpad.maintenance` | 0.00034351440408110495 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.velvetpad.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.velvetpad.foliage_rate` | 0.008675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.velvetpad.wood_rate` | 0.0021689820984363895 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1688,7 +1690,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.vaulttree.maintenance` | 0.00012607151849751018 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.vaulttree.maintenance` | 0.0007564291109850611 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.vaulttree.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.vaulttree.foliage_rate` | 0.01910465681753921 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.vaulttree.wood_rate` | 0.004776164204384803 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1824,7 +1826,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.lanternberry.maintenance` | 0.0002056441881079844 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.lanternberry.maintenance` | 0.001233865128647906 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.lanternberry.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.lanternberry.foliage_rate` | 0.02438840318182881 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.lanternberry.wood_rate` | 0.006097100795457202 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1960,7 +1962,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.siphonreed.maintenance` | 0.0002957530430858711 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.siphonreed.maintenance` | 0.0017745182585152267 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.siphonreed.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.siphonreed.foliage_rate` | 0.022084181365897782 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.siphonreed.wood_rate` | 0.0055210453414744455 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -2128,6 +2130,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
 | `flora.latticevine.seep_drinker` | true | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
+| `flora.mycelium.k_litter` | 0.1 | kg mycelium per kg litter | [0, inf) | 0.01–0.2 log | - | proposed | mycelium: a face's capacity per unit of its litter |
+| `flora.mycelium.k_wood` | 0.03 | kg mycelium per kg dead wood | [0, inf) | 0.005–0.1 log | - | proposed | mycelium: a face's capacity per unit of its dead wood |
+| `flora.mycelium.dark_capacity_per_m2` | 0.02 | kg/m2 at darkness 1 | [0, inf) | 0.002–0.05 log | - | proposed | mycelium: a dark face's capacity with no food on it |
+| `flora.mycelium.growth_per_s` | 0.004 | /s at full wetness | [0, inf) |  | - | derived: doubles in a quarter day | mycelium: logistic growth toward the face's capacity |
+| `flora.mycelium.upkeep_per_s` | 0.00019999999999999998 | /s | [0, inf) |  | - | derived: 14 % a day | mycelium: upkeep, respired (paid from food first) |
+| `flora.mycelium.fruit_per_s` | 0.00035 | /s at full wetness | [0, inf) |  | - | derived: a quarter of the mass a wet day | mycelium: tissue paid into the network's fruiting store |
+| `flora.mycelium.uptake_per_s` | 0.012 | kg food per kg mycelium per s at full wetness | [0, inf) |  | - | derived | mycelium: most litter and dead wood taken |
+| `flora.mycelium.food_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | mycelium: share of the food taken that becomes tissue (the rest respired) |
+| `flora.mycelium.seep_per_s` | 0.002 | /s at darkness 1 and full wetness | [0, inf) |  | - | derived | mycelium: drip water's food in the dark, booked seep |
+| `flora.mycelium.spread_per_s` | 0.0007999999999999999 | /s at full wetness | [0, inf) |  | - | derived: a 0.37 m a day front | mycelium: sent to each poorer neighbour |
+| `flora.mycelium.dry_below` | 0.3 | wetness (0..1) | [0, 1] | 0.1–0.5 | - | placeholder | mycelium: a face drier than this loses mycelium; a network's wet spell breaks under it |
+| `flora.mycelium.dry_death_per_s` | 0.00032090147248145615 | /s on bone-dry ground | [0, inf) |  | - | derived: half in 3 days | mycelium: drying loss in shade, to litter |
+| `flora.mycelium.sun_death_per_s` | 0.003 | /s per unit sun on bone-dry ground | [0, inf) |  | - | derived: a dry meadow halves in half a day | mycelium: extra drying loss in sun, to litter |
+| `flora.mycelium.over_death_per_s` | 0.002 | /s of the excess | [0, inf) |  | - | placeholder | mycelium: loss of mycelium over its face's capacity, to litter |
+| `flora.mycelium.gone_per_m2` | 0.0005 | kg/m2 | [0, inf) | 0.0001–0.002 log | - | placeholder | mycelium: a losing face under this dies whole and its network clears |
+| `flora.mycelium.graze_fraction` | 0.5 | fraction of a face's mycelium | [0, 1] |  | - | placeholder | mycelium: what a grazer can reach |
+| `flora.mycelium.store_cap_share` | 0.75 | fraction of the network's mass | [0, inf) | 0.25–1.5 | - | placeholder | mycelium: a network's store cap and flush size (between troop_min_kg and troop_max_kg) |
+| `flora.mycelium.flush_wet` | 0.6 | wetness (0..1) | [0, 1] | 0.3–0.9 | - | placeholder | mycelium: mean wetness at which a network's wet spell grows |
+| `flora.mycelium.flush_wet_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: wet spell before a network may flush |
+| `flora.mycelium.troop_min_kg` | 0.012 | kg | [0, inf) | 0.003–0.03 log | - | placeholder | mycelium: the smallest troop (and least store cap) |
+| `flora.mycelium.troop_max_kg` | 0.1 | kg | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: the biggest troop (and most store cap) |
+| `flora.mycelium.troop_rise_s` | 120.0 | s | [0, inf) |  | - | derived: a sixth of a day | mycelium: a troop comes up from its store over this |
+| `flora.mycelium.troop_life_s` | 720.0 | s | [0, inf) |  | - | derived: a day | mycelium: a troop's life from its flush to its fade |
+| `flora.mycelium.troop_fade_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: a faded troop's caps die to the litter over this |
+| `flora.mycelium.cap_dry_factor` | 6.0 | x the mycelium's drying | [0, inf) | 1–20 log | - | placeholder | mycelium: caps on drying ground wither this much faster |
+| `flora.mycelium.spore_tries` | 4 | spores | [0, inf) | 0–16 | - | placeholder | mycelium: spores a troop casts at its peak |
+| `flora.mycelium.spore_reach_m` | 8.0 | m | [0, inf) | 2–30 | - | placeholder | mycelium: farthest a spore lands from its troop |
+| `flora.mycelium.inoculum_kg` | 0.000015 | kg | [0, inf) | 0.000005–0.0001 log | - | placeholder | mycelium: what a spore founds a network with, out of the caps |
+| `flora.mycelium.found_wet_min` | 0.3 | wetness (0..1) | [0, 1] |  | - | placeholder | mycelium: least wetness a spore founds on |
+| `flora.mycelium.found_spacing_m` | 2.0 | m | [0, inf) | 0.5–8 | - | placeholder | mycelium: least distance between a new world's networks |
+| `flora.mycelium.found_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | mycelium: radius of a new world's network at capacity |
+| `flora.mycelium.troop_radius_m.*` | 0.125, 0.6 | m | [0, inf) |  | - | decision: Wrysk 2026-12-14 | mycelium: a troop's spread [smallest, healthiest], linear in its peak |
+| `flora.mycelium.cap_mass_kg.*` | 0.0004, 0.003, 0.009, 0.067 | kg dry | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: a full cap's mass per model size, smallest first |
+| `flora.mycelium.size_counts.*` | 1, 2, 4, 4 | caps | [0, inf) |  | N | numerics | mycelium: most caps of each size from the biggest that fits down |
 | `flora.column_index` | "settle" | off / index / settle | (-inf, inf) |  | N | numerics | equivalent plant-step strategies: searches and full settling, indexed lookups, or indexed lookups and touched-face settling |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
@@ -2193,6 +2229,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
+| `flora.porous_crowns` | false | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: a foliage layer's porosity lets light through the plants' shade law, exp(-k (1-porosity) LAI); false (the rule since 2026-12-14): a crown shades with its whole leaf area, exp(-k LAI) |
+| `flora.crown_room` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: two crowns cannot hold leaves in one cell; the stand with more wood (ties to the lower id) holds it, and foliage capacity is alpha * wood * the share of its crown cells a stand holds |
+| `flora.establish_grown` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there |
 
 **`fauna.*`** (8520 rows)
 
@@ -2234,7 +2273,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.frondgrazer.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.frondgrazer.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.frondgrazer.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.frondgrazer.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.frondgrazer.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.frondgrazer.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.frondgrazer.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.frondgrazer.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -2277,7 +2316,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.littershredder.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.littershredder.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.littershredder.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.littershredder.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.littershredder.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.littershredder.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.littershredder.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -2892,7 +2931,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.frondgrazer.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.frondgrazer.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.frondgrazer.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.frondgrazer.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.frondgrazer.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.frondgrazer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.frondgrazer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -3507,7 +3546,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.lanternjaw.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.lanternjaw.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.lanternjaw.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.lanternjaw.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.lanternjaw.core.reproduction.brood_share` | 0.75 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.lanternjaw.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.lanternjaw.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -4122,7 +4161,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.capgnawer.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.capgnawer.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.capgnawer.core.reproduction.egg_fungus_radius_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.capgnawer.core.reproduction.egg_fungus_radius_m` | 0.5 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.capgnawer.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.capgnawer.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.capgnawer.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -4737,7 +4776,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.loftstrider.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.loftstrider.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.loftstrider.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.loftstrider.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.loftstrider.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.loftstrider.core.reproduction.litters_per_year` | 1 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.loftstrider.core.reproduction.breeding_phase` | 0.8 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -5352,7 +5391,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.ripple-snail.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.ripple-snail.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.ripple-snail.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.ripple-snail.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.ripple-snail.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.ripple-snail.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.ripple-snail.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -5967,7 +6006,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.bellwing.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.bellwing.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.bellwing.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.bellwing.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.bellwing.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.bellwing.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.bellwing.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -6582,7 +6621,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.seedporter.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.seedporter.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.seedporter.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.seedporter.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.seedporter.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.seedporter.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.seedporter.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -7197,7 +7236,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.chorister.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.chorister.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.chorister.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.chorister.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.chorister.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.chorister.core.reproduction.litters_per_year` | 1 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.chorister.core.reproduction.breeding_phase` | 0.2 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -7812,7 +7851,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.colony.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.colony.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.colony.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.colony.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.colony.core.reproduction.brood_share` | 0.8 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.colony.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.colony.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -8427,7 +8466,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.colonist.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.colonist.core.reproduction.clutch_hold_max_s` | 0.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.colonist.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.colonist.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.colonist.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.colonist.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.colonist.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -9042,7 +9081,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.rimling.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.rimling.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.rimling.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.rimling.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.rimling.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.rimling.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.rimling.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.rimling.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -9657,7 +9696,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.skewgaze.core.reproduction.nest_seek_give_up_s` | 60.0 | s | [0, inf) | 10–600 log | - | placeholder | SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry |
 | `fauna.founders.skewgaze.core.reproduction.nest_shun_s` | 600.0 | s | [0, inf) | 60–3600 log | - | placeholder | STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never) |
 | `fauna.founders.skewgaze.core.reproduction.clutch_hold_max_s` | 180.0 | s | [0, inf) | 0–7200 | - | placeholder | clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once) |
-| `fauna.founders.skewgaze.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face) |
+| `fauna.founders.skewgaze.core.reproduction.egg_fungus_radius_m` | 0.0 | m | [0, inf) | 0–2 | - | placeholder | fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face) |
 | `fauna.founders.skewgaze.core.reproduction.brood_share` | 0.0 | fraction of net income | [0, 1] | 0–1 | - | placeholder | the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off) |
 | `fauna.founders.skewgaze.core.reproduction.litters_per_year` | 0 | conceptions per year | [0, inf) |  | - | placeholder | breeding season: at most this many conceptions (gestations opened or clutches laid) per biological year, a pack's counted per pack (0: no season) |
 | `fauna.founders.skewgaze.core.reproduction.breeding_phase` | 0.0 | year phase | [0, 1] |  | - | placeholder | breeding season: biological-year phase the calendar window opens at (fallback when breeding_after_dry_days > 0 with dry seasons off) |
@@ -11034,6 +11073,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `light.antialiasing` | "smooth" | mode (smooth, four_samples) | (-inf, inf) | free camera: temporal resolve at the selected render scale or four samples at full size |
 | `light.smooth_resolve` | "fsr" | mode (own, fsr) | (-inf, inf) | free camera, Smooth: AMD's FSR 3.1 upscaler (the game's own temporal resolve where FSR cannot run), or the game's own (not in the settings menu) |
 | `light.fsr_motion` | "objects" | mode (camera, objects) | (-inf, inf) | free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu) |
+| `light.life_step` | "picture" | mode (picture, tick) | (-inf, inf) | GPU world: a changing plant's growth, fades, colours and glow follow every picture's clock, or the clock of the picture that first showed the newest world tick (pictures between ticks redo none of the plants' light; a trial, not in the settings menu) |
 | `light.sun_shadows` | "map" | mode (map, traced) | (-inf, inf) | direct sun: filtered cached shadow map or traced shadows (software march without ray queries) |
 | `light.shadow_hold_tiles` | true | bool | [0, 1] | true keeps a dirty cached plant tile's last depths until repaint. False clears the tile at once and leaves a hole until repaint |
 | `light.shadow_swap_painted` | true | bool | [0, 1] | true swaps a replacement sun projection in once every visible tile is painted for it. False waits until it owes nothing, which growing plants can postpone for good |
@@ -11076,6 +11116,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
 | `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
 | `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+| `render.meadow.cover_drape` | "hang" | mode (off, hang, fold) | (-inf, inf) | draw a tread's ground cover down over the riser below its edge where soil holds there (off: bare risers; hang: blades hanging over the lip; fold: the cover folded onto the riser) |
 
 **`render.clouds*`** (CLOUDS: the clouds' look trial, free camera; `[render]` in the desktop config)
 

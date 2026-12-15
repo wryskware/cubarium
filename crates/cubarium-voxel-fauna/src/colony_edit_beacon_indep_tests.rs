@@ -36,6 +36,7 @@ fn torus_scene(seed: u64, slices: u32) -> (World, Flora, Site) {
         seed,
         topology: Topology::Torus,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
@@ -73,7 +74,12 @@ fn torus_scene(seed: u64, slices: u32) -> (World, Flora, Site) {
     }
     for (x, z, species) in sites {
         let wood = flora.config().species(species).wood_max * (0.5 + 0.4 * rng.unit());
-        assert!(flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }), "fixture: a {species:?} on ({x}, {z})");
+        if species == Species::Glowcap {
+            let mass = flora.config().mycelium.troop_min_kg;
+            flora.seed_troop(&world, Site { x, y: TSY, z }, mass, mass).unwrap();
+        } else {
+            assert!(flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }), "fixture: a {species:?} on ({x}, {z})");
+        }
     }
     let root = Site { x: TWALL - 1, y: TSY, z: 0 };
     let first = Face::new(TWALL, TSY + 1, 0, FaceDir::NegX);
@@ -275,7 +281,11 @@ fn colony_edits_across_both_seams_leave_the_beacons_a_full_build() {
                 // A flower emptied (dormant), a rock built over it while dormant, then plant
                 // steps until it flowers again under its new sky.
                 4 => {
-                    let st = *flora.view().stands.iter().find(|s| s.nectar > 0.0 && !(s.site.x < 5 && s.site.z < 5)).expect("fixture: a stand in flower outside the roof");
+                    // Exclude the rock placed over another emitter in edit 2 as well.
+                    let st = *flora.view().stands.iter().find(|s| {
+                        s.nectar > 0.0 && !(s.site.x < 5 && s.site.z < 5)
+                            && !world.view().material_at(i64::from(s.site.x), TH - 3, s.site.z).is_solid()
+                    }).expect("fixture: a stand in flower outside the roof");
                     // A consumer's take is read on the next fauna tick (within one tick the
                     // list is frozen); that tick is one with no plant step, dated far from
                     // the real ticks that follow.

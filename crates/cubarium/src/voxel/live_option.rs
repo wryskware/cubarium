@@ -41,7 +41,7 @@ pub fn reach(key: &str) -> Reach {
     let under = |prefix: &str| key == prefix || key.starts_with(&format!("{prefix}."));
     if key == "render.rock_look" || key == "render.rock_strata" || under("render.rock") {
         Reach::Rock
-    } else if under("render.meadow") && key != "render.meadow.cover_looks" {
+    } else if under("render.meadow") && key != "render.meadow.cover_looks" && key != "render.meadow.cover_drape" {
         Reach::Meadow
     } else if key.starts_with("light.horizon") {
         Reach::Horizon

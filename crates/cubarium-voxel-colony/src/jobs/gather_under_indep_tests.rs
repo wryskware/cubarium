@@ -37,6 +37,7 @@ impl Fixture {
             height: 8,
             depth: 8,
             voxel_m: VOXEL_M,
+            soil_hold_deg: 0.0,
             ..Config::default()
         });
         for site in [SITE, OTHER, Site { x: 3, y: 0, ..SITE }, Site { z: 3, y: 0, ..SITE }] {

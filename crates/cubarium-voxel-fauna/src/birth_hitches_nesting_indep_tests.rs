@@ -81,7 +81,7 @@ fn table(units: f64, radius_m: f64) -> Nesting {
 
 /// fixture: 24 × 12 × 16 at 0.25 m, soil rows 1–3, a rock wall at x 18 (z 2–13, rows 1–9).
 fn small_world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 24, height: 12, depth: 16, voxel_m: 0.25, seed: 5, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 24, height: 12, depth: 16, voxel_m: 0.25, seed: 5, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..16 {
         for x in 0..24 {
             for y in 1..=3 {
@@ -171,7 +171,7 @@ impl Stream {
 /// units, runs of one on eight threads); with no units; and with every unit held.
 #[test]
 fn the_free_patches_read_on_the_pool_are_the_base_passs() {
-    let torus = World::empty(VoxelConfig { width: 21, height: 8, depth: 21, voxel_m: 1.0, topology: Topology::Torus, seed: 3, ..VoxelConfig::default() });
+    let torus = World::empty(VoxelConfig { width: 21, height: 8, depth: 21, voxel_m: 1.0, topology: Topology::Torus, seed: 3, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     let view = torus.view();
     let ring = torus.config().wrap_m();
     let t = table(5.0, 3.0);
@@ -219,7 +219,7 @@ fn the_free_patches_read_on_the_pool_are_the_base_passs() {
 /// fixture: 32 × 16 × 48 at 0.25 m, soil rows 1–2, a rock wall at x 24 along every z (rows
 /// 1–8), the day off.
 fn wall_world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 32, height: 16, depth: 48, voxel_m: 0.25, seed: 9, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 32, height: 16, depth: 48, voxel_m: 0.25, seed: 9, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..48 {
         for x in 0..32 {
             for y in 1..=2 {

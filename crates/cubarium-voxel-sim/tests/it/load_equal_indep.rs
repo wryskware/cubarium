@@ -28,6 +28,7 @@ fn flat_world(width: u32) -> World {
         depth: DEPTH,
         voxel_m: V,
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..DEPTH {
@@ -197,7 +198,6 @@ impl cubarium_voxel_fauna::Controller for CueReader {
 }
 
 fn cue_load(founder: Founder, module: &str, at: usize) {
-    use cubarium_voxel_flora::{Command, Species};
     cubarium_voxel_sim::prepare_compute_pool(8);
     let mut serial = Vec::new();
     for threads in [1, 2, 8] {
@@ -220,8 +220,8 @@ fn cue_load(founder: Founder, module: &str, at: usize) {
         kept.with_layers_mut(|world, flora, _| match founder {
             Founder::Blind => assert!(flora.deposit(site, Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.01, energy: 2.0 })),
             Founder::Capgnawer => {
-                let wood = flora.config().species(Species::Glowcap).wood_max;
-                assert!(flora.apply(world, Command::Seed { x: 8, z: 6, species: Species::Glowcap, wood }));
+                let mass = flora.config().mycelium.troop_min_kg;
+                flora.seed_troop(world, site, mass, mass).expect("fixture: a glowcap troop");
             }
             Founder::RippleSnail => {
                 world.apply(WorldCommand::AddWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });

@@ -1010,6 +1010,13 @@ pub struct Climate {
     /// weather speed): the vapour above the target goes `1 − e^(−dt / dry_air_draw_s)` of the way
     /// each water step. 0: all of it at once.
     pub dry_air_draw_s: f64,
+    /// **The wet season opens with the rain the dry air lost** (ECO-REBALANCE WET-BREAK, Wrysk
+    /// 2026-12-14, card 20261214-s5d48): once the dry season is over (its level 0), the Core
+    /// breathes the vapour it drew ([`crate::Ledger::core_drawn`]) and has not yet returned back
+    /// into the sky, `1 − e^(−dt / wet_break_s)` of what it still owes each water step, never more
+    /// than its reservoir holds ([`crate::water::core_return`]). Seconds of simulated time (not
+    /// scaled by the weather speed). 0: all of it at once.
+    pub wet_break_s: f64,
     /// Fog forms at or above `fog_form_rh` (with no shower or downpour falling) in the
     /// dawn window — from `fog_dawn_before` of the cycle before sunrise to
     /// `fog_dawn_after` after — or while the air cools faster than
@@ -1201,6 +1208,7 @@ climate_keys!(
     dry_soil_evaporation_depth_m,
     dry_season_rh,
     dry_air_draw_s,
+    wet_break_s,
     fog_form_rh,
     fog_clear_rh,
     fog_span_rh,
@@ -1373,6 +1381,10 @@ impl Climate {
             // 0.2 by the air's demand) holds the vapour only inflow x tau (~5 m³, 0.02 RH) over the
             // target in a sky that holds ~235 m³, and a wet sky's excess is gone in a minute.
             dry_air_draw_s: 10.0,
+            // ECO-REBALANCE WET-BREAK (Wrysk 2026-12-14), a placeholder: about two game hours on
+            // the 12-minute day, so the dry season's held-back vapour fills the sky within the
+            // first game hours of the wet season and the break opens with rain or a storm.
+            wet_break_s: 60.0,
             fog_form_rh: 0.9,
             fog_clear_rh: 0.85,
             fog_span_rh: 0.15,

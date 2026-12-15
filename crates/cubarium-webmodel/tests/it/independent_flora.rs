@@ -246,6 +246,9 @@ fn the_canopy_gate_on_the_newborns_own_light_is_the_sims() {
         c.light_extinction_k *= SHADE;
         c.species_mut(sp).assimilation *= GAIN;
         c.species_mut(sp).establish_light_margin = margin;
+        // The newborn's own light is the subject: the light rule's "can it grow up" half of
+        // the gate (2026-12-14), which the model does not hold, is off here.
+        c.establish_grown = false;
         let mut flora = Flora::new(c);
         for (x, tall) in [(3, Species::Bloomcrown), (9, Species::Umbrellafrond)] {
             let wood = flora.view().config.species(tall).wood_max;

@@ -19,7 +19,7 @@ fn seed(x: u32, z: u32) -> VineSeed {
 
 fn walls() -> (World, Flora, Publisher) {
     let mut world = World::empty(Config {
-        width: 24, height: 8, depth: 24, topology: Topology::Torus, ..Config::default()
+        width: 24, height: 8, depth: 24, topology: Topology::Torus, soil_hold_deg: 0.0, ..Config::default()
     });
     let mut flora = Flora::new(FloraConfig::default());
     for (x, z) in [(2, 0), (2, 23), (12, 3)] {

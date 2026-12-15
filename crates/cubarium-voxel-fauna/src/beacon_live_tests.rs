@@ -13,7 +13,7 @@ use crate::{Command, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{
-    Command as FloraCommand, Face, FaceDir, FaceLayer, Flora, FloraConfig, Site, SpurPhase, VineSeed,
+    Command as FloraCommand, Face, FaceDir, Flora, FloraConfig, Site, SpurPhase, VineSeed,
 };
 
 const V: f64 = 0.25;
@@ -57,6 +57,7 @@ pub(super) fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World,
         topology,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {
@@ -94,9 +95,13 @@ pub(super) fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World,
             _ => Species::Glowcap,
         };
         let wood = flora.config().species(species).wood_max * (0.6 + 0.4 * rng.unit());
-        if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }) {
-            let site = Site { x, y: SURFACE_Y, z };
-            if species == Species::Glowcap { glowcaps.push(site) } else { flowering.push(site) }
+        let site = Site { x, y: SURFACE_Y, z };
+        if species == Species::Glowcap {
+            let caps = flora.config().mycelium.troop_min_kg;
+            flora.seed_troop(&world, site, caps, caps).unwrap();
+            glowcaps.push(site);
+        } else if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }) {
+            flowering.push(site);
         }
     }
     let first = Face::new(WALL_X, SURFACE_Y + 1, 0, FaceDir::NegX);
@@ -143,13 +148,13 @@ fn withdraw(rng: &mut Rng, flora: &mut Flora, faces: &[Face], glowcaps: &[Site],
     let g = glowcaps[rng.below(glowcaps.len() as u64) as usize];
     match rng.below(4) {
         0 => {
-            let _ = flora.take_foliage_of(g, FaceLayer::Fungus, 1e9, &(i64::MIN..=i64::MAX));
+            if let Some(net) = flora.view().troop_at(g) { let _ = flora.take_caps(net, 1e9); }
         }
         1 => {
-            let _ = flora.take_mycelium(g, 1e-3 * rng.unit());
+            let _ = flora.take_ground_mycelium(g, 1e-3 * rng.unit());
         }
         _ => {
-            let _ = flora.take_foliage_of(g, FaceLayer::Fungus, 1e-3 * rng.unit(), &(i64::MIN..=i64::MAX));
+            if let Some(net) = flora.view().troop_at(g) { let _ = flora.take_caps(net, 1e-3 * rng.unit()); }
         }
     }
 }
@@ -367,7 +372,7 @@ fn local_light_readings_equal_roster_scan_at_seams_edges_and_after_changes() {
     use cubarium_voxel::Topology;
     for topology in [Topology::Ring, Topology::Torus] {
         let mut world = World::empty(VoxelConfig { width: 35, height: 16, depth: 19,
-            voxel_m: V, topology, ..VoxelConfig::default() });
+            voxel_m: V, topology, soil_hold_deg: 0.0, ..VoxelConfig::default() });
         for x in 0..35 {
             for z in 0..19 {
                 for y in 1..=SURFACE_Y {
@@ -575,5 +580,30 @@ fn load_equal_bloom_list_after_withdrawals() {
         let mut loaded = crate::Fauna::load_in_world(&fauna.save(), &w).unwrap();
         loaded.beacons.refresh(&w.view(), &f.view(), full);
         assert_same(&fauna.beacons, &loaded.beacons, &mut rng, &format!("load at {tick}"));
+    }
+}
+
+#[test]
+fn the_last_cap_extinguishes_the_troop_in_the_same_tick() {
+    let (world, _, _, _, _) = scene(23);
+    let site = Site { x: 1, y: SURFACE_Y, z: 1 };
+    for slices in [1, 2] {
+        let mut flora = Flora::new(FloraConfig { plant_slices: slices, ..Default::default() });
+        let mass = flora.config().mycelium.troop_max_kg;
+        let mut cached = Beacons::default();
+        let full = FaunaConfig::default().scent.nectar_full;
+        cached.refresh(&world.view(), &flora.view(), full);
+        assert!(cached.list.is_empty());
+        let net = flora.seed_troop(&world, site, mass, mass).unwrap();
+        cached.refresh(&world.view(), &flora.view(), full);
+        assert_eq!(cached.sources, vec![Source::Troop { net }]);
+        assert_eq!(cached.list[0].kind, BeaconKind::Glowcap);
+        flora.take_caps(net, mass / 2.0).unwrap();
+        cached.refresh(&world.view(), &flora.view(), full);
+        assert_eq!(cached.list.len(), 1);
+        flora.take_caps(net, f64::MAX).unwrap();
+        cached.refresh(&world.view(), &flora.view(), full);
+        assert!(cached.list.is_empty());
+        assert!(flora.view().edible_mycelium_at(site) > 0.0);
     }
 }

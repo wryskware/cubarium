@@ -932,7 +932,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         });
         let e = Emission::of(cfg);
         let glow = cubarium_gpu::wgpu_backend::life_feed::GlowParams { gain: if e.on { e.glow } else { 0.0 }, reach: e.reach };
-        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        let mut feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        // FEED-STEP: the clock a changing plant's look follows (`[light] life_step`).
+        feed.set_life_step(cfg.light.life_step);
         if feed.sky_resident() {
             self.packer.feed_sky();
         }
@@ -1077,12 +1079,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
     /// plane did.
     pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
-        self.feed_frame_after(carried, &mut None, None).map(drop)
+        self.feed_frame_after(carried, &mut None, None, &mut Default::default()).map(drop)
     }
 
+    /// [`Self::feed_frame`] for the free camera's `picture`, submitted with its `uploads`;
+    /// FINISH-ASIDE: its encoders finished as `finish` says.
     fn feed_frame_after(
-        &mut self, carried: bool, uploads: &mut Option<wgpu::CommandBuffer>,
+        &mut self, carried: bool, uploads: &mut Option<cubarium_gpu::wgpu_backend::finish_aside::Finishing>,
         picture: Option<(&cubarium_gpu::wgpu_backend::render_core::CoreView, (u32, u32))>,
+        finish: &mut cubarium_gpu::wgpu_backend::finish_aside::PictureFinish,
     ) -> Result<Option<PlantScan>> {
         let Some(feed) = self.feed_world.as_mut() else { return Ok(None) };
         let core = self.core.as_mut().map(|(c, _)| c);
@@ -1105,7 +1110,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let species = &self.fine_plant_species;
             let result = &mut scan;
             pool.in_place_scope(|scope| {
-                feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, |rows| {
+                feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, finish, |rows| {
                     if rows.len() < PARALLEL_PLANTS { return; }
                     let rows = Arc::clone(rows);
                     scope.spawn(move |_| {
@@ -1128,7 +1133,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 })
             })?
         } else {
-            feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, |_| {})?
+            feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads, finish, |_| {})?
         };
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
@@ -1425,7 +1430,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     fn feed_plants_of(&mut self, encoder: &encode::Encoder) {
         self.packer.fine_bloomcrowns.clear();
-        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(encoder.fine_bloomcrowns())));
+        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(&encoder.fine_ids())));
     }
 
     fn feed_settle(&mut self) -> Result<()> {

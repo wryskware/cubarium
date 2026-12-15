@@ -329,8 +329,8 @@ pub(crate) fn walk_gate(world: &World, sites: &[cubarium_voxel_flora::Site]) -> 
     None
 }
 
-/// **The dark food gate**: when capgnawers are wanted, some support face dark enough for
-/// their glowcap food.
+/// **The dark food gate**: when capgnawers are wanted, rule 9 would found at least one
+/// glowcap mycelium network, their food ([`habitat::dark_food_habitat`]).
 pub(crate) fn dark_food_gate(
     world: &World,
     sites: &[cubarium_voxel_flora::Site],
@@ -338,7 +338,7 @@ pub(crate) fn dark_food_gate(
     counts: [usize; Founder::COUNT],
 ) -> Option<TerrainRejection> {
     if counts[Founder::Capgnawer.index()] > 0
-        && !habitat::dark_food_habitat(world, sites, layers.flora.glowcap.sun_shade_max) {
+        && !habitat::dark_food_habitat(world, sites, &layers.flora) {
         return Some(TerrainRejection::NoDarkFoodHabitat { plant: Species::Glowcap, lineage: Founder::Capgnawer });
     }
     None
@@ -1493,8 +1493,8 @@ mod tests {
             }
         }
         let tick = world.tick();
-        let mut layers = LayerConfig::new(&Params::defaults(), world.config().voxel_m);
-        layers.flora.glowcap.sun_shade_max = 0.5;
+        let layers = LayerConfig::new(&Params::defaults(), world.config().voxel_m);
+        // MYC-SWITCH: an open plane has no face dark enough for rule 9 to found a network on.
         let mut counts = [0; Founder::COUNT];
         counts[Founder::Capgnawer.index()] = 1;
         let watch = Recorder::default();

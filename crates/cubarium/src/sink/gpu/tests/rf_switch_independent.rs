@@ -46,6 +46,7 @@ impl Live {
             height: 16,
             depth: 12,
             topology,
+            soil_hold_deg: 0.0,
             ..Config::default()
         };
         let mut world = World::empty(c.clone());

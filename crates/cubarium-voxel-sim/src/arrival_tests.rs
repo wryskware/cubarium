@@ -924,3 +924,52 @@ fn skewgaze_needs_recent_rimling_emergence_and_a_free_nest_and_arrives_bonded() 
         }
     }
 }
+
+/// MYC-SWITCH: **the capgnawer's cap-tissue production is the glowcap's mycelium**, not a
+/// stand's foliage. A network founded on wet littered ground grows for two minutes with no
+/// glowcap stand anywhere; the meter's glowcap column is the troops' caps built plus the
+/// grazeable share of the mycelium grown, and it is above zero.
+#[test]
+fn the_meter_reads_the_glowcap_s_caps_and_grazeable_mycelium() {
+    use cubarium_voxel::weather::{DayClock, DayMode};
+    use cubarium_voxel::{Command as WorldCommand, Material, World};
+    use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site, Species};
+    let n = 12u32;
+    let mut w = World::empty(cubarium_voxel::Config {
+        width: n, height: 8, depth: n, voxel_m: 0.125, seed: 7,
+        day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        ..cubarium_voxel::Config::default()
+    });
+    let fc = w.config().materials.field_capacity(Material::Soil) * w.config().materials.pore_capacity(Material::Soil) * w.config().voxel_volume();
+    for z in 0..n {
+        for x in 0..i64::from(n) {
+            w.apply(WorldCommand::SetMaterial { x, y: 0, z, material: Material::Bedrock });
+            for y in 1..=2 {
+                w.apply(WorldCommand::AddWater { x, y, z, volume_m3: fc });
+                w.apply(WorldCommand::SetMaterial { x, y, z, material: Material::Soil });
+            }
+        }
+    }
+    let mut c = FloraConfig::for_voxel_size(0.125);
+    c.step_every = 40;
+    let mut flora = Flora::in_world(&w, c);
+    for z in 0..n {
+        for x in 0..n {
+            assert!(flora.deposit(Site { x, y: 2, z }, Deposit { kind: DepositKind::Litter, organic: 0.003, mineral: 6e-5, energy: 0.006 }));
+        }
+    }
+    assert!(flora.found_mycelium(&w) > 0, "fixture: a network");
+    for _ in 0..(120.0 / cubarium_voxel::DT) as u64 {
+        w.advance_tick();
+        flora.step_clocked(&mut w, 1);
+    }
+    let v = flora.view();
+    assert!(v.stands.iter().all(|s| s.species != Species::Glowcap));
+    let l = &v.ledger;
+    assert!(l.myc_grown > 0.0, "fixture: the mycelium grew");
+    let graze = flora.config().mycelium.graze_fraction;
+    let want = l.foliage_built[Species::Glowcap.index()] + l.caps_built + graze * l.myc_grown;
+    let m = arrival::meter_now(&flora, 0.0);
+    assert!(close(m.foliage_built[Species::Glowcap.index()], want), "{} vs {want}", m.foliage_built[Species::Glowcap.index()]);
+    assert!(m.foliage_built[Species::Glowcap.index()] > 0.0);
+}

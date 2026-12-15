@@ -78,9 +78,9 @@ this page.
   upland soil, and in a closed cycle that water rained straight back from
   clouds. "Dry" should mean desert air, about 20 % humidity, not haze that only
   slows the drying; the Core draws what would push the air above that into its
-  reservoir, so the land keeps parching however long the season runs. The plan
-  (the rebalance's): it returns through the spring and streams when the wet
-  season restarts the pump.
+  reservoir, so the land keeps parching however long the season runs. When the
+  dry season ends the Core breathes it back into the sky, so the wet season
+  opens with rain or storms (Wrysk 2026-12-14, card 20261214-s5d48).
 - **The lake's return** (Wrysk 2026-12-08, a direction): after the early dry
   seasons the lake rises all the way back to its old shore; later, as dry
   seasons lengthen and wet ones shorten, it comes back a little less each

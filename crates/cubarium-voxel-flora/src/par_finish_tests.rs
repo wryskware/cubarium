@@ -43,7 +43,9 @@ fn the_threaded_finish_is_the_one_thread_finish_and_each_moved_pass_runs() {
             }
         }
     }
-    for k in [FinishCount::AheadUsed, FinishCount::AheadStale, FinishCount::SporeFaces, FinishCount::GrowChunksOverGaps, FinishCount::SortedInPieces] {
+    // MYC-SWITCH: no saprotroph stand casts spores any more, so `SporeFaces` has no witness
+    // here (the spore path goes in MYC-CLEAN).
+    for k in [FinishCount::AheadUsed, FinishCount::AheadStale, FinishCount::GrowChunksOverGaps, FinishCount::SortedInPieces] {
         assert!(seen[k as usize] > 0, "fixture: the threaded path {k:?} never ran ({seen:?})");
     }
 }
@@ -78,6 +80,7 @@ fn ground_sites_sorted_in_pieces_are_one_sort_and_dedup() {
 /// `x` is below `roofed`: those columns' floors lie under a roof, in the dark.
 fn roofed_floor(width: u32, depth: u32, roofed: u32) -> World {
     let mut c = fixture::config(width, 8, depth, Topology::Torus);
+    c.soil_hold_deg = 0.0;
     c.seed = 31;
     fixture::shaped(c, |x, y, _| match y {
         1 => Material::Soil,
@@ -171,7 +174,7 @@ fn pool(width: u32, depth: u32, wet: u32) -> World {
         seed: 23,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
         rain_m_per_s: 0.0,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let cell = w.config().voxel_volume();
     for z in 0..depth {

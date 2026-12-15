@@ -99,8 +99,8 @@ fn scene() -> (World, Flora, Fauna) {
         assert!(flora.apply(&world, FloraCommand::Seed { x, z, species: Species::Bloomcrown, wood }), "fixture: bloomcrown");
     }
     for (x, z) in [(10, 2), (11, 3), (10, 4)] {
-        let wood = flora.config().species(Species::Glowcap).wood_max * 0.7;
-        assert!(flora.apply(&world, FloraCommand::Seed { x, z, species: Species::Glowcap, wood }), "fixture: glowcap");
+        let caps = flora.config().mycelium.troop_min_kg;
+        flora.seed_troop(&world, Site { x, y: s, z }, caps, caps).unwrap();
     }
     // The litter pile, so shredders on it stop to feed and share its faces.
     for x in 4..8u32 {

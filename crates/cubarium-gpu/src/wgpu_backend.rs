@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bloom;
+pub mod finish_aside;
 pub mod flat;
 pub mod geometry;
 pub mod headless;
@@ -1366,12 +1367,38 @@ impl ReadbackRing {
     pub fn submit_checked_timed(
         &mut self,
         gpu: &Gpu,
+        encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        tag: u64,
+        stamps: Option<&mut [Instant; 7]>,
+        check: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        self.submit_parts_timed(gpu, encoder, Vec::new(), None, texture, tag, stamps, |_| check())
+    }
+
+    /// FINISH-ASIDE: [`Self::submit_checked_timed`] for a frame recorded in parts: `before`,
+    /// its earlier encoders (being finished on helpers, [`finish_aside`]), are joined once
+    /// `encoder` (the last part, with the read-back copy) is finished here, and submitted
+    /// ahead of it in the same submission. The last part's finish has a fault scope of its
+    /// own, so `check` is handed what the helpers' finishes and then the last raised
+    /// ([`GpuFault::first_of`]); a fault there must fail `check`, and then nothing is
+    /// submitted. The waits and finishes are counted into `meter`. With `before` empty this
+    /// is [`Self::submit_checked_timed`] (`check` handed `None`); the finish stamp then spans
+    /// the last part's finish and the waits for the helpers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_parts_timed(
+        &mut self,
+        gpu: &Gpu,
         mut encoder: wgpu::CommandEncoder,
+        before: Vec<finish_aside::Finishing>,
+        meter: Option<&mut finish_aside::FinishMeter>,
         texture: &wgpu::Texture,
         tag: u64,
         mut stamps: Option<&mut [Instant; 7]>,
-        check: impl FnOnce() -> Result<()>,
+        check: impl FnOnce(Option<memory::GpuFault>) -> Result<()>,
     ) -> Result<bool> {
+        let mut own_meter = finish_aside::FinishMeter::default();
+        let meter = meter.unwrap_or(&mut own_meter);
         let mut stamp = |i: usize| {
             if let Some(s) = &mut stamps { s[i] = Instant::now(); }
         };
@@ -1428,9 +1455,21 @@ impl ReadbackRing {
             );
         }
         stamp(1);
-        let commands = encoder.finish();
+        let (earlier, commands, fault) = if before.is_empty() {
+            let commands = encoder.finish();
+            meter.finished_here();
+            (Vec::new(), commands, None)
+        } else {
+            // Raised in order, the helpers' parts' faults come before the last part's.
+            let scope = memory::FaultScope::open(&gpu.device);
+            let commands = encoder.finish();
+            let last = scope.end();
+            meter.finished_here();
+            let (earlier, fault) = finish_aside::join_all(before, meter);
+            (earlier, commands, memory::GpuFault::first_of([fault, last]))
+        };
         stamp(2);
-        if let Err(e) = check() {
+        if let Err(e) = check(fault) {
             // Nothing is submitted: a slot begun for this frame is free again at once.
             if let Some((_, ticket)) = handed {
                 ticket.unsubmitted();
@@ -1446,7 +1485,7 @@ impl ReadbackRing {
                 // Our GPU's side of the hand-over: the slot is offered once this finishes.
                 let done = ticket.clone();
                 let callbacks = slot.callbacks.clone();
-                match copy.submit_timed(commands, |i| stamp(4 + i), move || {
+                match copy.submit_timed(earlier, commands, |i| stamp(4 + i), move || {
                     done.mark_done();
                     callbacks.ring();
                 }) {
@@ -1464,7 +1503,7 @@ impl ReadbackRing {
             }
             None => {
                 stamp(4);
-                let submission = gpu.queue.submit([commands]);
+                let submission = gpu.queue.submit(earlier.into_iter().chain([commands]));
                 stamp(5);
                 if let Some(s) = stamps { s[6] = s[5]; }
                 submission

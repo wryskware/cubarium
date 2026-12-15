@@ -39,7 +39,8 @@ mod before_parallel {
             let slot = donor.species.index();
             let build = 1.0 + sc.build;
             // A cured stand is dormant: it funds nothing and sends nothing until it wakes.
-            if donor.cured {
+            // MYC-SWITCH: the reference follows the rule: a saprotroph stand casts nothing.
+            if donor.cured || sc.trophic == crate::Trophic::Saprotroph {
                 continue;
             }
 
@@ -474,7 +475,9 @@ fn conserved(f: &Flora) {
 
 #[test]
 fn all_species_and_five_modes_preserve_banks_litter_and_germination() {
-    for species in Species::ALL {
+    // MYC-SWITCH: the glowcap (the saprotroph) is a mycelium now and never a stand: it casts
+    // no spores and no seed of it germinates, so it has no landing or germination to witness.
+    for species in Species::ALL.into_iter().filter(|&s| s != Species::Glowcap) {
         for mode in MODES {
             let w = habitat(4, 4, Topology::Torus, mode == Dispersal::Water);
             let mut c = knobs(&w);
@@ -633,6 +636,7 @@ fn competing_runners_keep_the_first_serial_claim() {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn earlier_lost_spore_opens_the_later_donors_substrate_gate() {
     let w = habitat(3, 1, Topology::Ring, false);
     let mut c = knobs(&w);
@@ -901,7 +905,9 @@ fn four_worker_mixed_plans_match_one_worker_and_serial() {
     assert!(four.ledger.seeds_landed.iter().sum::<u64>() > 0);
     assert!(four.ledger.seeds_lost.iter().sum::<u64>() > 0);
     assert!(four.ledger.runner_kept.iter().sum::<u64>() > 0);
-    for species in Species::ALL {
+    // MYC-SWITCH: the glowcap's stand sends no runner any more (the parity above still holds
+    // for it: nothing on either side).
+    for species in Species::ALL.into_iter().filter(|&s| s != Species::Glowcap) {
         assert!(
             four.ledger.clonal_births[species.index()] > 0,
             "{species:?}: clonal witness"

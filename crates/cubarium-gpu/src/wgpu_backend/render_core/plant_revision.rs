@@ -425,6 +425,7 @@ impl LifeFeed {
         // steps for this frame take it with them ([`Self::revision_clock`]).
         self.tick_clock = self.planes.clock();
         self.advanced = false;
+        self.advance_why = "";
         if self.revision_away {
             // The front plans nothing while a revision stages, here or away.
             self.update = PlantUpdate::default();
@@ -449,10 +450,12 @@ impl LifeFeed {
                 }
                 let _p = plant_meter::part("expand_direct");
                 if !self.needs_batch(dirty) {
+                    self.advance_why = "replay";
                     self.update = PlantUpdate::default();
                     self.dirty_bricks.clear();
                     return Ok(());
                 }
+                self.advance_why = "batch";
                 let mut before: Vec<_> = self.before.drain().collect();
                 before.sort_unstable_by_key(|b| b.0);
                 return self.expand_batch(gpu, enc, dirty, &before);
@@ -461,6 +464,7 @@ impl LifeFeed {
             self.stage = Some(Box::new(self.fork(gpu, enc)));
             plant_meter::count("#forks", 1);
             steps = 1;
+            self.advance_why = "fork";
         }
         // The front plans nothing while a revision stages.
         self.update = PlantUpdate::default();
@@ -474,9 +478,15 @@ impl LifeFeed {
             // Only ever a frame's first step, and its last.
             if steps == 0 {
                 self.publish_step(gpu, enc, dirty)?;
+                // The back copy is the front now (`publish_step`): its own reason and flag.
+                self.advanced = true;
+                self.advance_why = "publish";
                 plant_meter::count("#publishes", 1);
             }
             return Ok(());
+        }
+        if steps == 0 {
+            self.advance_why = "steps";
         }
         let clock = self.tick_clock;
         stage.run_steps(gpu, enc, clock, &mut self.costs, self.frame_budget, self.revision_budget, steps, began)
@@ -514,6 +524,43 @@ impl LifeFeed {
     /// revision's steps or its publish), not only the last update retired.
     pub fn advanced(&self) -> bool {
         self.advanced
+    }
+
+    /// FEED-STEP: **what the last [`Self::advance_expansion`] did** (the meter's reason code):
+    /// `batch` (a direct expansion), `publish` (a revision published), `fork` (a revision
+    /// forked, with its first steps here unless split), `steps` (a staging revision's steps
+    /// here), `replay` (queued inputs written, nothing expanded); empty: nothing.
+    pub fn advance_why(&self) -> &'static str {
+        self.advance_why
+    }
+
+    /// FEED-STEP: **the last [`Self::advance_expansion`] may have changed what the front
+    /// draws** (a direct batch, a revision's publish, or queued inputs written: a timing or
+    /// bend input moves the colours with no batch), which the glow, the emitter table and the
+    /// plant draw read. A fork or a staging revision's steps leave the front as it was.
+    pub fn front_moved(&self) -> bool {
+        matches!(self.advance_why, "batch" | "publish" | "replay")
+    }
+
+    /// FEED-STEP: **[`Self::advance_expansion`] would record nothing this frame**: a revision is
+    /// away, or none is owed and no batch is. [`Self::advance_quiet`] is then that call.
+    pub fn expansion_quiet(&self) -> bool {
+        self.revision_away || (!self.revisions_owed() && !self.needs_batch(None))
+    }
+
+    /// FEED-STEP: this frame's [`Self::advance_expansion`] when [`Self::expansion_quiet`] holds,
+    /// without an encoder: the same bookkeeping (the revision's clock, the last update retired)
+    /// and no commands.
+    pub fn advance_quiet(&mut self) {
+        debug_assert!(self.expansion_quiet(), "advance_quiet with work owed");
+        plant_meter::frame(&mut self.last_frame);
+        self.tick_clock = self.planes.clock();
+        self.advanced = false;
+        self.advance_why = "";
+        self.update = PlantUpdate::default();
+        if !self.revision_away {
+            self.dirty_bricks.clear();
+        }
     }
 
     /// PRESENT-PACE: a revision is away, stepping on another thread.

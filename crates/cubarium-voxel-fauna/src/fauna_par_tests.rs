@@ -284,6 +284,7 @@ fn stage_scene() -> (World, Flora, Fauna) {
         voxel_m: SV,
         seed: 11,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..SD {

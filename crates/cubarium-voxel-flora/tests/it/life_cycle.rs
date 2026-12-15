@@ -1009,6 +1009,11 @@ fn a_pruned_site_books_its_stand_its_bank_and_its_pool_in_three_currencies() {
 fn a_drowned_stand_s_gap_is_filled_by_its_bank_in_the_same_tick() {
     let mut config = FloraConfig::default().drop_seeds_checked_each_tick();
     config.umbrellafrond.propagule_rate = 3.0;
+    // The upkeep before the light rule (2026-12-14): the donor's parcel timing below (no
+    // fresh package in the tick the bank germinates) was read at it.
+    for sp in [Species::Umbrellafrond, Species::Bloomcrown] {
+        config.species_mut(sp).maintenance = crate::old_upkeep(&config, sp);
+    }
     let mut world = strip(5, 1, wet());
     let mut flora = Flora::new(config);
     assert!(flora.apply(

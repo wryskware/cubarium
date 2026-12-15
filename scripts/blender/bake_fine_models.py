@@ -6,7 +6,7 @@
 FINE-PLANTS (2026-12-07): `--plants` bakes every size step x variant x foliage state of each
 plant in `PLANTS` at 125 mm / 16, the coarse 125 mm bake's models made finer: the same
 builders (`bake_voxel_models.build_plant`), the same steps (`size_steps` at 125 mm, each built
-at its span's middle), the same variants and states and the same voxel rule (`voxelize_parts`,
+at its span's middle, then a troop's own sizes, `bake_voxel_models.TROOP_STEPS`), the same variants and states and the same voxel rule (`voxelize_parts`,
 `voxelize`'s rule walked part by part). A stripped crown's fallen voxels are the coarse
 cells `fallen_cells` adds, each filled with fine voxels. Writes `DIR/<name>/s<step>-v<variant>-k<state>.fvx`
 (the plant layout below, `kind` 0) and `DIR/<name>/s<step>.json` (what was built). `--step N`
@@ -285,15 +285,15 @@ def bake_plant_fine(sp):
     out_dir = os.path.join(OUT, name)
     os.makedirs(out_dir, exist_ok=True)
     metas = []
-    for n, ((kh, kr), t) in enumerate(B.size_steps(sp, WORLD_VOX)):
+    # MYC-DRAW: the growth steps, then the troop's own sizes (`bake_voxel_models.TROOP_STEPS`),
+    # numbered as the 125 mm bake numbers them.
+    for n, ((step_h, step_r), t, (h, r)) in enumerate(B.plant_steps(sp, WORLD_VOX)):
         if STEP is not None and n != int(STEP):
             continue
         t0 = time.time()
         prof = sp["profile"]
         si = B.stage_index(prof, t)
         stage = prof[si]
-        h = B.dimension(prof, sp["crown_height_m"], t)
-        r = B.dimension(prof, sp["crown_radius_m"], t)
         counts = []
         for v in range(B.VARIANTS):
             per_state = []
@@ -312,8 +312,9 @@ def bake_plant_fine(sp):
                 write_fvx(os.path.join(out_dir, f"s{n:02}-v{v}-k{k}.fvx"), 0, vox, per, cells, [])
                 per_state.append(len(cells))
             counts.append(per_state)
-        meta = {"name": name, "step": n, "voxel_m": vox, "per_world": per, "step_key": [kh, kr],
-                "height_m": kh * WORLD_VOX, "radius_m": kr * WORLD_VOX / 2, "stage": si,
+        meta = {"name": name, "step": n, "voxel_m": vox, "per_world": per,
+                "step_key": [round(step_h / WORLD_VOX, 4), round(2 * step_r / WORLD_VOX, 4)],
+                "height_m": step_h, "radius_m": step_r, "stage": si,
                 "built_at": {"t": round(t, 4), "height_m": round(h, 4), "radius_m": round(r, 4)},
                 "states": [[nm, st] for nm, st, _ in table], "cells": counts,
                 "seconds": round(time.time() - t0, 1)}

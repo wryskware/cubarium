@@ -35,7 +35,7 @@ use cubarium_voxel_fauna::{
     RouteMap, StartingStores, has_headroom,
 };
 use cubarium_voxel_flora::{
-    Command as FloraCommand, Deposit, DepositKind, Flora, FloraView, Site, Species, SpeciesConfig,
+    Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, FloraView, Site, Species, SpeciesConfig,
     adult_light_cover, establishment_gates_with_sky,
 };
 
@@ -352,9 +352,12 @@ pub struct Seeded {
     /// Faces the founding seeded with glassfilm (roster R2b,
     /// `FloraConfig::seed_film_at_founding`); 0 when the knob is off.
     pub film_sites: usize,
-    /// Glowcap founders placed on dark faces with no log laid
-    /// (`SpeciesConfig::dark_founder_share`); also counted in `stands`.
-    pub dark_glowcaps: usize,
+    /// Founder logs laid on the darkest faces (`SpeciesConfig::dark_founder_share` of the
+    /// glowcap's founder count); also counted in `logs`.
+    pub dark_logs: usize,
+    /// Glowcap mycelium networks founded by rule 9 ([`Flora::found_mycelium`], MYC-SWITCH):
+    /// the glowcap founds no stand.
+    pub networks: usize,
     /// Founder stands planted, by [`Species::index`].
     pub stands_by_species: [usize; Species::COUNT],
     /// Lanternjaw eggs the founding bank buried ([`bury_founding_clutches`]).
@@ -1246,18 +1249,13 @@ pub(crate) fn seed_pre_rolled_reserved(
         });
     }
 
-    // The decomposer grove: a log first, then the fungus that eats it. A fresh world has
-    // no dead wood at all, so the log is the habitat and glowcap's own substrate gate
-    // could not pass before it is laid — which is why the deposit is booked first and the
-    // seed is offered only where it went in.
-    //
-    // Since the dark habitat (`design/handoffs/plants-glowcap-vine-2026-10-01.md` B) a
-    // glowcap also lives on the seep of a dark face with nothing on it: the habitat is
-    // both sets of faces, and `dark_founder_share` of the founders go to the darkest
-    // faces that pass with **no** substrate, with no log laid. The gates read the terrain
-    // sky, which is what darkness is defined on.
-    // A face holds one plant and one fungus (`FaceLayer`): a glowcap founder skips only
-    // the faces another glowcap took, and goes under a plant founder's crown.
+    // The decomposer grove: the founder logs first, then the fungus (MYC-SWITCH, rule 9 of
+    // `design/glowcap-troops-plan-2026-12-14.md`). A fresh world has no dead wood and no
+    // litter, so the logs are laid where the glowcap founders used to stand — shaded faces,
+    // `dark_founder_share` of them on the darkest — and then the mycelium networks are
+    // founded on the best faces (logs and dark floors first, `found_spacing_m` apart). No
+    // glowcap stand is founded: the glowcap is its networks now.
+    // The gates read the terrain sky, which is what darkness is defined on.
     stage.next("fungus");
     let mut taken_fungus = TakenSites::from(occupied);
     let sc = flora.config().species(Species::Glowcap).clone();
@@ -1328,10 +1326,8 @@ pub(crate) fn seed_pre_rolled_reserved(
     let dark_pool: Vec<Site> = dark_pool.into_iter().map(|d| d.0).collect();
     let dark_want = ((sc.dark_founder_share.clamp(0.0, 1.0) * want as f64).round() as usize)
         .min(dark_pool.len());
-    for (i, site) in colonies(&dark_pool, dark_want, patch_size, spacing, wrap, rise)
-        .into_iter()
-        .enumerate()
-    {
+    let mut dark_placed = 0usize;
+    for site in colonies(&dark_pool, dark_want, patch_size, spacing, wrap, rise) {
         if sc.substrate_required {
             if !flora.deposit(
                 site,
@@ -1345,29 +1341,14 @@ pub(crate) fn seed_pre_rolled_reserved(
                 continue;
             }
             seeded.logs += 1;
+            seeded.dark_logs += 1;
         }
-        let wood = fractions[i % fractions.len()] * sc.wood_max;
-        if flora.apply(
-            world,
-            FloraCommand::SeedOnFace {
-                site,
-                species: Species::Glowcap,
-                wood,
-            },
-        ) {
-            taken.push(site);
-            taken_fungus.push(site);
-            seeded.stands += 1;
-            seeded.dark_glowcaps += 1;
-            seeded.stands_by_species[Species::Glowcap.index()] += 1;
-        }
+        taken_fungus.push(site);
+        dark_placed += 1;
     }
     pool.retain(|s| !taken_fungus.contains(s));
-    let want = want.saturating_sub(seeded.dark_glowcaps).min(pool.len());
-    for (i, site) in colonies(&pool, want, patch_size, spacing, wrap, rise)
-        .into_iter()
-        .enumerate()
-    {
+    let want = want.saturating_sub(dark_placed).min(pool.len());
+    for site in colonies(&pool, want, patch_size, spacing, wrap, rise) {
         if !flora.deposit(
             site,
             Deposit {
@@ -1380,21 +1361,9 @@ pub(crate) fn seed_pre_rolled_reserved(
             continue;
         }
         seeded.logs += 1;
-        let wood = fractions[i % fractions.len()] * sc.wood_max;
-        if flora.apply(
-            world,
-            FloraCommand::SeedOnFace {
-                site,
-                species: Species::Glowcap,
-                wood,
-            },
-        ) {
-            taken.push(site);
-            taken_fungus.push(site);
-            seeded.stands += 1;
-            seeded.stands_by_species[Species::Glowcap.index()] += 1;
-        }
+        taken_fungus.push(site);
     }
+    seeded.networks = flora.found_mycelium(world);
 
     stage.next("crop_and_light");
     flora.stagger_founder_crops(world);
@@ -1616,7 +1585,7 @@ pub(crate) fn terrain_food_refusal(
                 || (z >= radius && z <= f64::from(world.config().depth) * world.config().voxel_m - radius);
             (inside && has_headroom(&view, i64::from(s.x), s.y, s.z, room)).then_some(i)
         }).collect();
-        let foods: Vec<Species> = PRODUCERS.into_iter().chain([Species::Glowcap]).filter(|&species| {
+        let foods: Vec<Species> = PRODUCERS.into_iter().filter(|&species| {
             let sc = layers.flora.species(species);
             let enabled = sc.founder_per_m2 > 0.0 && scaled_count(sc.founder_cap as usize, scale) > 0;
             enabled && if phys.founding_site == FoundingSite::NearNectar {
@@ -1627,6 +1596,11 @@ pub(crate) fn terrain_food_refusal(
                 sc.senescence > 0.0
             } else { phys.diet.accepts(sc.trophic) }
         }).collect();
+        // MYC-SWITCH: the glowcap is its mycelium networks, never a stand. A cap-tissue diet's
+        // source is a face rule 9 founds a network on with nothing laid on it yet; the
+        // founder logs and the litter to come only add to those.
+        let mycelium = phys.diet.eats(Food::CapTissue)
+            && phys.founding_site != FoundingSite::NearNectar && phys.glider.is_none();
         let mut source_at = |i: usize| foods.iter().any(|&species| {
             let sc = layers.flora.species(species);
             *potential[species.index()][i].get_or_insert_with(|| {
@@ -1639,7 +1613,9 @@ pub(crate) fn terrain_food_refusal(
                 gates.light_ok && gates.substrate_ok
                     && (gates.soil_voxels > 0 || sc.damp_available(None, gates.darkness).is_some())
             })
-        });
+        }) || (mycelium && *potential[Species::Glowcap.index()][i].get_or_insert_with(|| {
+            cubarium_voxel_flora::mycelium_founds_bare(&layers.flora, &view, sites[i])
+        }));
         let mut plant_food = body_faces.iter().copied().any(&mut source_at);
         if !plant_food && !body_faces.is_empty() {
             let sources: Vec<_> = (0..sites.len()).filter(|&i| source_at(i)).map(|i| sites[i]).collect();
@@ -2486,12 +2462,21 @@ fn food_faces_reach(map: &RouteMap, fv: &FloraView<'_>, diet: cubarium_voxel_fau
         if (diet.eats(Food::Litter) && g.litter > 0.0)
             || (diet.eats(Food::Carrion) && g.carrion > 0.0)
             || (diet.eats(Food::Film) && g.film > 0.0)
+            || (diet.eats(Food::CapTissue) && fv.edible_ground_mycelium(g) > 0.0)
         {
             faces.extend(
                 map.faces_reaching_pool(g.site)
                     .into_iter()
                     .map(|i| map.faces[i]),
             );
+        }
+    }
+    // MYC-SWITCH: a standing troop's caps, reached at its site as a pool is.
+    if diet.eats(Food::CapTissue) {
+        for (net, t) in fv.troops() {
+            if fv.edible_caps(net) > 0.0 {
+                faces.extend(map.faces_reaching_pool(t.site).into_iter().map(|i| map.faces[i]));
+            }
         }
     }
     faces.sort_unstable_by_key(|s| (s.y, s.x, s.z));
@@ -2717,6 +2702,54 @@ fn food_on_reach(
             for c in comps {
                 food.entry(c).or_default().stock += amount;
             }
+        }
+    }
+    // MYC-SWITCH: the glowcap is its mycelium on the ground, not a stand. A cap-tissue
+    // diet's stock is the edible share of each face's mycelium and a standing troop's caps,
+    // reached as a pool is (the mouth's own face); each network reached is one stand and
+    // one producer of the component, its production what the reached mycelium fruits an
+    // hour at full wetness (reported, not gated).
+    if diet.eats(Food::CapTissue) {
+        let fruit_per_h = fv.config.mycelium.fruit_per_s * 3600.0;
+        let mut nets: std::collections::BTreeSet<(usize, u32)> = Default::default();
+        for g in fv.ground.iter() {
+            let edible = fv.edible_ground_mycelium(g);
+            if !(edible > 0.0) {
+                continue;
+            }
+            let comps: std::collections::BTreeSet<usize> = map
+                .faces_reaching_pool(g.site)
+                .into_iter()
+                .map(|i| map.components[i])
+                .collect();
+            for c in comps {
+                let f = food.entry(c).or_default();
+                f.stock += edible;
+                f.production_per_h += fruit_per_h * g.myc;
+                if g.net != 0 {
+                    nets.insert((c, g.net));
+                }
+            }
+        }
+        for (net, t) in fv.troops() {
+            let caps = fv.edible_caps(net);
+            if !(caps > 0.0) {
+                continue;
+            }
+            let comps: std::collections::BTreeSet<usize> = map
+                .faces_reaching_pool(t.site)
+                .into_iter()
+                .map(|i| map.components[i])
+                .collect();
+            for c in comps {
+                food.entry(c).or_default().stock += caps;
+                nets.insert((c, net));
+            }
+        }
+        for (c, _) in nets {
+            let f = food.entry(c).or_default();
+            f.stands += 1;
+            f.producers += 1;
         }
     }
     // Glassfilm (roster R2b): the film pool at a face's own height, every film site a
@@ -3859,17 +3892,21 @@ fn ordered_ranges<R: Send>(
     output.into_iter().flatten().collect()
 }
 
-/// Same pure existential gate as a serial scan; each worker stops at its first match.
-pub(crate) fn dark_food_habitat(world: &World, sites: &[Site], maximum: f64) -> bool {
-    dark_food_habitat_on_pool(world, sites, maximum, compute_pool())
+/// **Whether rule 9 would found at least one mycelium network** on this fresh world (MYC-SWITCH):
+/// some face of `sites` that [`cubarium_voxel_flora::mycelium_founds_bare`] takes from its
+/// darkness alone. Founding lays logs and the world grows litter later, which only add
+/// candidates. Same pure existential gate as a serial scan; each worker stops at its first
+/// match.
+pub(crate) fn dark_food_habitat(world: &World, sites: &[Site], flora: &FloraConfig) -> bool {
+    dark_food_habitat_on_pool(world, sites, flora, compute_pool())
 }
 
-fn dark_food_habitat_on_pool(world: &World, sites: &[Site], maximum: f64, pool: Option<&TaskPool>) -> bool {
+fn dark_food_habitat_on_pool(world: &World, sites: &[Site], flora: &FloraConfig, pool: Option<&TaskPool>) -> bool {
     let view = world.view();
     let chunk = sites.len().div_ceil(pool.map_or(1, TaskPool::thread_num)).max(1);
     let chunks: Vec<_> = sites.chunks(chunk).collect();
     ordered_map(&chunks, pool, |chunk| chunk.iter().any(|s|
-        view.sky_visibility(i64::from(s.x), s.y, s.z) <= maximum
+        cubarium_voxel_flora::mycelium_founds_bare(flora, &view, *s)
     )).into_iter().any(|found| found)
 }
 
@@ -4186,11 +4223,17 @@ mod tests {
         let sites = support_sites(&world);
         let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
         let view = world.view();
-        for maximum in [-1.0, 0.0, 0.5, 1.0, f64::NAN] {
-            let expected = sites.iter().any(|s| view.sky_visibility(i64::from(s.x), s.y, s.z) <= maximum);
-            assert_eq!(dark_food_habitat_on_pool(&world, &sites, maximum, Some(&pool)), expected);
+        // MYC-SWITCH: the gate is rule 9's bare-ground test; the darkness ramp's top moves it.
+        for dark_sky_max in [-1.0, 0.0, 0.5, 1.0, f64::NAN] {
+            let mut flora = cubarium_voxel_flora::FloraConfig::for_voxel_size(world.config().voxel_m);
+            flora.glowcap.dark_sky_max = dark_sky_max;
+            flora.glowcap.dark_sky_full = 0.0;
+            let expected = sites.iter().any(|s| cubarium_voxel_flora::mycelium_founds_bare(&flora, &view, *s));
+            assert_eq!(dark_food_habitat_on_pool(&world, &sites, &flora, Some(&pool)), expected);
+            assert_eq!(dark_food_habitat_on_pool(&world, &sites, &flora, None), expected);
         }
-        assert!(!dark_food_habitat_on_pool(&world, &[], 1.0, Some(&pool)));
+        let flora = cubarium_voxel_flora::FloraConfig::for_voxel_size(world.config().voxel_m);
+        assert!(!dark_food_habitat_on_pool(&world, &[], &flora, Some(&pool)));
     }
 
     #[test]
@@ -5357,8 +5400,10 @@ mod tests {
         let b = seeded(crate::scene::authored(config())).3;
         assert_eq!(a, b, "the same world seeds the same habitat");
         assert!(a.stands >= 10, "a populated picture, not a specimen: {a:?}");
-        assert!(a.logs >= a.stands_by_species[Species::Glowcap.index()].saturating_sub(a.dark_glowcaps),
-            "every log-fed glowcap has its wood: {a:?}");
+        // MYC-SWITCH: the glowcap founds networks, never a stand.
+        assert_eq!(a.stands_by_species[Species::Glowcap.index()], 0, "no glowcap stand is founded: {a:?}");
+        assert!(a.networks > 0, "the authored scene founds glowcap networks: {a:?}");
+        assert!(a.logs >= a.dark_logs, "{a:?}");
         assert!(a.animals() > 0, "something moves: {a:?}");
         // The two grazing lineages are placed as bodies; the lanternjaw arrives as a
         // founding egg bank.
@@ -5428,9 +5473,11 @@ mod tests {
         assert!((1..=3).contains(&browsers), "the preset's three, at most: {got:?}");
     }
 
-    /// Roster R1: **a preset that founds six capgnawers founds up to six, near glowcaps.** The capgnawer's founding site is at its food, and
-    /// its food in a stand is a glowcap's cap, so every placed body stands within two cells
-    /// of a stocked glowcap. The other lineages are switched off so the count is its own.
+    /// Roster R1: **a preset that founds six capgnawers founds up to six, near glowcaps.** The
+    /// capgnawer's founding site is at its food, and its food is the glowcap's mycelium
+    /// (MYC-SWITCH: founded by rule 9, never a stand), so every placed body stands within two
+    /// cells of a face holding edible mycelium. The other lineages are switched off so the
+    /// count is its own.
     #[test]
     fn a_preset_capgnawer_count_founds_up_to_six_near_glowcaps() {
         let file: toml::Table = r#"
@@ -5462,15 +5509,15 @@ mod tests {
         let mut flora = Flora::new(flora_config);
         let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let pre = pre_roll(&mut world, true);
-        // The authored scene's own glowcaps all sit in a 13-face pocket the capgnawer's
-        // founding faces (crag fix 2: the largest walkable component) exclude. Stock two
-        // glowcaps on logs in that component first, so there is food a founder can reach.
+        // The authored scene's own dark faces all sit in a 13-face pocket the capgnawer's
+        // founding faces (crag fix 2: the largest walkable component) exclude. Lay two logs
+        // in that component first, so rule 9 founds networks a founder can reach.
         {
             let gnawer = *params.fauna.founder(Founder::Capgnawer);
             let margin = params.fauna.founding.clearance_margin_m;
             let faces = cubarium_voxel_fauna::founding_faces(&world.view(), &gnawer, margin);
             let sc = flora.config().species(Species::Glowcap).clone();
-            let log = 4.0 * sc.wood_max;
+            let log = flora.config().founder_log_organic;
             let mut stocked: Vec<Site> = Vec::new();
             for f in faces {
                 if stocked.len() == 2 {
@@ -5489,20 +5536,11 @@ mod tests {
                         energy: sc.energy_density * log,
                     },
                 );
-                if laid
-                    && flora.apply(
-                        &world,
-                        FloraCommand::SeedOnFace {
-                            site: f,
-                            species: Species::Glowcap,
-                            wood: 0.5 * sc.wood_max,
-                        },
-                    )
-                {
+                if laid {
                     stocked.push(f);
                 }
             }
-            assert_eq!(stocked.len(), 2, "two glowcaps stocked where a capgnawer walks");
+            assert_eq!(stocked.len(), 2, "two logs laid where a capgnawer walks");
         }
         let got = seed_pre_rolled(&mut world, &mut flora, &mut fauna, &pre, counts);
         let placed = got.founders[Founder::Capgnawer.index()];
@@ -5515,13 +5553,14 @@ mod tests {
 
         let fv = flora.view();
         let width = i64::from(world.config().width);
+        assert!(fv.stands.iter().all(|s| s.species != Species::Glowcap), "no glowcap stand is founded");
         let caps: Vec<Site> = fv
-            .stands
+            .ground
             .iter()
-            .filter(|s| s.species == Species::Glowcap && s.foliage > 0.0)
-            .map(|s| s.site)
+            .filter(|g| fv.edible_ground_mycelium(g) > 0.0)
+            .map(|g| g.site)
             .collect();
-        assert!(!caps.is_empty(), "the authored scene grows glowcaps");
+        assert!(!caps.is_empty(), "the authored scene founds glowcap mycelium");
         let gnawers: Vec<_> = fauna
             .view()
             .animals
@@ -5537,7 +5576,7 @@ mod tests {
                 let dz = (i64::from(g.z) - i64::from(c.z)).abs();
                 dx <= 2 && dz <= 2 && g.y.abs_diff(c.y) <= 2
             });
-            assert!(near, "a capgnawer at {g:?} stands near a glowcap: {caps:?}");
+            assert!(near, "a capgnawer at {g:?} stands near glowcap mycelium: {caps:?}");
         }
     }
 

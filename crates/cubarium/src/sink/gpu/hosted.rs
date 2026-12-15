@@ -3270,7 +3270,8 @@ impl Shared {
                     "vine_same_bakes":bakes.same_bakes,"vine_same_bakes_with_owners":bakes.same_bakes_with_owners,
                     "record_cpu_us":st.sink.core.as_ref().map(|(core, _)| core.record_cpu_us().to_vec()),
                     // Parts of submit_ms in us: resolve/picks, handoff or readback prep,
-                    // encoder.finish, frame scope check, queue setup, queue.submit,
+                    // encoder.finish (FINISH-ASIDE: the last part's, and the waits for the
+                    // helpers' parts), frame scope check, queue setup, queue.submit,
                     // handoff validation, callbacks/mapping and arming picks.
                     "submit_cpu_us":sub.submitted.then_some(submit_cpu_us),
                     "figure_plan_us":st.sink.core.as_ref().map(|(core, _)| core.figure_plan_us()),
@@ -3319,6 +3320,15 @@ impl Shared {
                     "fine_aside_laps":fa.map(|a| serde_json::json!({"setup":a.setup_ms,"fit":a.fit_ms,"clone":a.clone_ms,
                         "stands":a.stands_ms,"merge":a.merge_ms,"post":a.post_ms,"finish":a.finish_ms}))});
                 if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), fine_lists) {
+                    m.extend(v);
+                }
+                // FINISH-ASIDE: the picture's encoders finished on the helpers and on this
+                // thread, this thread's waits for the helpers (inside `submit_cpu_us`' finish
+                // part for the core's, inside `feed_ms` for the upload's and the feed's), and
+                // each helper finish's own duration in submission order.
+                let finish = serde_json::json!({"finish_aside":c.finish.aside,"finish_here":c.finish.here,
+                    "finish_wait_us":c.finish.wait_us,"finish_aside_us":c.finish.aside_us()});
+                if let (Some(m), serde_json::Value::Object(v)) = (meter.as_object_mut(), finish) {
                     m.extend(v);
                 }
                 // ASIDE-STALL: what the presenter's passes did and waited for since the last
@@ -3954,6 +3964,7 @@ impl Hosted {
         // COVER-WIRE: `[render.meadow] cover_looks` has the copier read the cover looks' faces.
         let mut copier = SnapshotCopier::new(self.shared.cfg.pack.pore_sweep);
         copier.set_cover_looks(self.shared.cfg.render.meadow.cover_looks);
+        copier.set_cover_drape(self.shared.cfg.render.meadow.cover_drape);
         Box::new(LiveHook {
             shared: self.shared.clone(),
             proj: None,

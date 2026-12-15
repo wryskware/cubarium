@@ -286,7 +286,11 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
     let d_q = (q_max - q0).max(0.0);
     let (a, arrived_mineral) = match sc.trophic {
         Trophic::Photo => {
-            let a = (sc.assimilation * site.light_eff * p0 * c.daylight * mu * (1.0 - stress) * monod(sc, n0) * dt)
+            // In the sim's own order (`step.rs` `photosynthesis`: assimilation · (L·P) · daylight
+            // · μ · ((1 − stress)·monod) · dt), so the two agree to the bit: a stand hugging its
+            // caps carries a last-bit difference through every cap and threshold it meets,
+            // and a growing newborn ends a day 1.7e-4 apart (the light rule, 2026-12-14).
+            let a = (sc.assimilation * (site.light_eff * p0) * c.daylight * mu * ((1.0 - stress) * monod(sc, n0)) * dt)
                 .max(0.0)
                 .min(sc.nutrient_draw_max * n0 * dt)
                 .min(tissue_funded(n0, sc.n_tissue))

@@ -51,6 +51,7 @@ fn voxel_config(width: u32, height: u32, depth: u32) -> VoxelConfig {
         voxel_m: V,
         seed: 7,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     }
 }

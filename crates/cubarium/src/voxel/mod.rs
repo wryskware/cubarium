@@ -1037,6 +1037,9 @@ pub struct LightConfig {
     pub fsr_reactive: f32,
     /// PLANT-MV: what FSR's motion vectors hold: the camera's alone, or the plants' own too.
     pub fsr_motion: cubarium_voxel::registry::FsrMotion,
+    /// FEED-STEP: the clock a changing plant's look follows in the GPU world: every
+    /// picture's (default, today's look) or the one held from each new world tick's picture.
+    pub life_step: cubarium_voxel::registry::LifeStep,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -1547,6 +1550,7 @@ impl Default for LightConfig {
             fsr_sharpness: cubarium_voxel::registry::ShadeCapConfig::default().fsr_sharpness,
             fsr_reactive: cubarium_voxel::registry::ShadeCapConfig::default().fsr_reactive,
             fsr_motion: cubarium_voxel::registry::ShadeCapConfig::default().fsr_motion,
+            life_step: cubarium_voxel::registry::ShadeCapConfig::default().life_step,
             shadow_growth_steps: cubarium_voxel::registry::ShadeCapConfig::default().shadow_growth_steps,
             shadow_index_pages_per_frame: cubarium_voxel::registry::ShadeCapConfig::default().shadow_index_pages_per_frame,
             shadow_tile_texels: cubarium_voxel::registry::ShadeCapConfig::default().shadow_tile_texels,
@@ -5210,6 +5214,23 @@ width = 64
         }
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// FEED-STEP: `[light] life_step` is `picture` (today's look) unless set, takes `tick`, and
+/// refuses any other word.
+#[cfg(test)]
+mod life_step_tests {
+    use super::LightConfig;
+    use cubarium_voxel::registry::LifeStep;
+
+    #[test]
+    fn life_step_defaults_to_picture_and_takes_tick() {
+        let light: LightConfig = toml::from_str("").unwrap();
+        assert_eq!(light.life_step, LifeStep::Picture);
+        let light: LightConfig = toml::from_str("life_step = \"tick\"").unwrap();
+        assert_eq!(light.life_step, LifeStep::Tick);
+        assert!(toml::from_str::<LightConfig>("life_step = \"frame\"").is_err());
     }
 }
 

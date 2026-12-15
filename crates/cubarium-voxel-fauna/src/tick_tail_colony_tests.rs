@@ -25,6 +25,7 @@ fn world() -> World {
         voxel_m: V,
         seed: 7,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let c = w.config().clone();
@@ -148,7 +149,7 @@ impl Lcg {
 /// come in and however many threads ask.
 #[test]
 fn the_territories_on_the_pool_are_the_ordered_walks() {
-    let c = VoxelConfig { width: 512, height: 8, depth: 512, voxel_m: 0.125, ..VoxelConfig::default() };
+    let c = VoxelConfig { width: 512, height: 8, depth: 512, voxel_m: 0.125, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let ring = c.wrap_m();
     let t = crate::larva::insect_config().colony;
     assert!(t.forage_m > 0.0 && t.forage_m < 30.0, "fixture: territories smaller than the world");

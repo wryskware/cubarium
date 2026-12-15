@@ -27,6 +27,7 @@ const CAP: Species = Species::Glowcap;
 /// One row of soil faces at `y = 1` round a torus, dry, in daylight.
 fn spore_floor(width: u32, depth: u32) -> World {
     let mut c = fixture::config(width, 8, depth, Topology::Torus);
+    c.soil_hold_deg = 0.0;
     c.seed = 29;
     let w = fixture::shaped(c, |_, y, _| if y == 1 { Material::Soil } else { Material::Air });
     assert!(w.life_daylight() > 0.0);
@@ -119,6 +120,7 @@ fn spore_run(start: &Flora, w: &World, ticks: u64, threads: usize, serial: bool)
 /// earlier in the same sweep open the substrate gate for later donors: next to each other,
 /// across the wrap in x and in z.
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn spores_planned_on_the_threads_land_where_the_serial_sweep_lands_them() {
     for (hop, tries) in [(1, 1), (2, 2), (3, 4)] {
         let w = spore_floor(12, 4);
@@ -141,6 +143,7 @@ fn spores_planned_on_the_threads_land_where_the_serial_sweep_lands_them() {
 /// litter. It does: read off the ground as the sweep begins, at least one donor's landing is
 /// not the one the serial sweep gives it.
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn a_seed_lost_earlier_in_the_sweep_changes_a_later_spore_landing() {
     let w = spore_floor(12, 4);
     let start = spore_colony(&w, 1, 1);
@@ -181,7 +184,7 @@ const E: u32 = 40;
 /// A soil strip `width × depth` round the ring of x, two voxels deep, row `z` wetted to
 /// `pore(z)` of its capacity, no rain.
 fn strip(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
-    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, ..VoxelConfig::default() };
+    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..depth {

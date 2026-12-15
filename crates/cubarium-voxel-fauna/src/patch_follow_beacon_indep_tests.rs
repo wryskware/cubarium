@@ -59,6 +59,7 @@ fn scene(seed: u64, step_every: u32, slices: u32) -> Scene {
         voxel_m: V,
         seed,
         day: DayClock { start_hour: 10.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
@@ -86,7 +87,10 @@ fn scene(seed: u64, step_every: u32, slices: u32) -> Scene {
     let mut flowering = Vec::new();
     let mut seed_at = |flora: &mut Flora, x: u32, z: u32, sp: Species, rng: &mut Rng| {
         let wood = flora.config().species(sp).wood_max * (0.3 + 0.4 * rng.unit());
-        if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species: sp, wood }) && sp != Species::Glowcap {
+        if sp == Species::Glowcap {
+            let caps = flora.config().mycelium.troop_min_kg;
+            let _ = flora.seed_troop(&world, Site { x, y: SY, z }, caps, caps);
+        } else if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species: sp, wood }) {
             flowering.push(Site { x, y: SY, z });
         }
     };

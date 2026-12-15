@@ -284,8 +284,8 @@ pub fn populate(
 }
 
 /// Edible stock at `site` for `founder`'s mouth band standing at `standing_y` with the
-/// **adult** body: the shredder's litter and carrion pools there and a glowcap's cap
-/// layers in the band; the browser's vascular foliage layers in the band. An upper crown
+/// **adult** body: the shredder's litter and carrion pools there and fungal stock
+/// underfoot for a diet that includes it, the browser's vascular foliage layers in the band. An upper crown
 /// above the band is not stock — it cannot be eaten from the ground. `phys` is the
 /// founder's physiology in the fauna config in force (`config.founder(founder)`).
 pub fn edible_stock(
@@ -307,12 +307,18 @@ pub fn edible_stock(
         let carrion = if diet.eats(cubarium_voxel_fauna::Food::Carrion) { g.carrion } else { 0.0 };
         litter + carrion
     });
-    // Every stand on the face whose tissue the diet accepts: a plant, a fungus or both.
-    pools
+    let fungus = if diet.eats(cubarium_voxel_fauna::Food::CapTissue) && site.y == standing_y
+        && band.contains(&(i64::from(standing_y) + 1))
+    {
+        fv.troop_at(site).map_or(0.0, |net| fv.edible_caps(net)) + fv.edible_mycelium_at(site)
+    } else {
+        0.0
+    };
+    pools + fungus
         + fv
             .stands_on(site)
             .iter()
-            .filter(|s| diet.accepts(fv.config.species(s.species).trophic))
+            .filter(|s| s.place != FaceLayer::Fungus && diet.accepts(fv.config.species(s.species).trophic))
             .map(|s| {
                 // What a bite can lower: each band layer's stock above its graze floor
                 // (the arena has the live refuge since the audit round's step 5).
@@ -1001,10 +1007,16 @@ impl Arena {
                     add(&mut got, self.flora.take_carrion(site, left));
                 }
                 let left = want - got.organic;
-                if left > 0.0 {
-                    // The shredder's stand food is cap tissue: the face's fungus.
-                    let t = self.flora.take_foliage_of(site, FaceLayer::Fungus, left, &band);
-                    add(&mut got, t.map(|t| t.taken));
+                if left > 0.0 && self.fauna.config().founder(self.founder).diet.eats(cubarium_voxel_fauna::Food::CapTissue)
+                    && band.contains(&(i64::from(site.y) + 1))
+                {
+                    if let Some(net) = self.flora.view().troop_at(site) {
+                        add(&mut got, self.flora.take_caps(net, left));
+                    }
+                    if want > got.organic {
+                        let rest = want - got.organic;
+                        add(&mut got, self.flora.take_ground_mycelium(site, rest));
+                    }
                 }
             }
             Founder::Browser => {
@@ -1071,8 +1083,7 @@ fn lay_patch(flora: &mut Flora, world: &World, site: Site, kind: PatchKind, orga
             "{species:?} seeded on the arena's ground at {site:?}"
         );
     };
-    // The place the patch's stand takes: a cap is the face's fungus, the rest its plant.
-    let place = if kind == PatchKind::Cap { FaceLayer::Fungus } else { FaceLayer::Plant };
+    let place = FaceLayer::Plant;
     // The lowest foliage layer's cell of the stand on `site`: a rosette's.
     let lowest = |flora: &Flora| -> i64 {
         flora
@@ -1108,11 +1119,12 @@ fn lay_patch(flora: &mut Flora, world: &World, site: Site, kind: PatchKind, orga
         PatchKind::Litter => pool(flora, DepositKind::Litter, organic),
         PatchKind::Carrion => pool(flora, DepositKind::Carrion, organic),
         PatchKind::Cap => {
-            // Half the stock is the glowcap's cap, half the litter it fruits on.
-            seed(flora, Plant::Glowcap, config.glowcap.wood_max);
-            let cap = lowest(flora);
-            trim(flora, cap..=cap, 0.5 * organic);
-            pool(flora, DepositKind::Litter, 0.5 * organic);
+            // Half litter and half edible fungus. Give the frozen patch equal
+            // masses of caps and mycelium, counting only the edible share.
+            let half = 0.5 * organic;
+            let mass = half / (1.0 + config.mycelium.graze_fraction.clamp(0.0, 1.0));
+            pool(flora, DepositKind::Litter, half);
+            flora.seed_troop(world, site, mass, mass).expect("a stocked arena troop");
         }
         PatchKind::Seedling => {
             // Decisions §5's seedling stage is `wood / wood_max <= 0.2`.
@@ -1180,6 +1192,24 @@ mod tests {
     const SEEDS: [u64; 4] = [1, 2, 3, 95];
     const STAGE_A_SEEDS: [u64; 12] = [1, 2, 4, 5, 6, 8, 9, 10, 13, 14, 17, 18];
     const REACQUISITION_SEEDS: [u64; 4] = [1, 2, 17, 95];
+
+    #[test]
+    fn a_fungal_diet_gets_a_finite_troop_patch() {
+        use cubarium_voxel_fauna::{Diet, Food};
+        for grid in [ArenaGrid::Standard, ArenaGrid::Fine] {
+            let mut layers = shipped(grid);
+            layers.fauna.founders[Founder::Blind.index()].diet = Diet::of(&[Food::Litter, Food::CapTissue]);
+            let mut arena = Arena::build(Founder::Blind, 1, grid, layers);
+            let i = arena.resource_kinds.iter().position(|k| *k == PatchKind::Cap).unwrap();
+            let site = arena.resources[i];
+            let net = arena.flora.view().troop_at(site).unwrap();
+            assert!(arena.flora.view().edible_mycelium_at(site) > 0.0);
+            let stock = arena.patch_stock(site);
+            let got = arena.take(site, stock).unwrap();
+            assert!((got.organic - stock).abs() < 1e-12);
+            assert!(arena.flora.view().edible_caps(net) < 1e-12);
+        }
+    }
 
     /// P5-B's arena: every kind is laid, the stripped crown holds stock only above the
     /// band, the fine arena is the standard layout at twice the resolution, and the

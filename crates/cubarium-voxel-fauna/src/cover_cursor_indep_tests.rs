@@ -117,9 +117,8 @@ fn every_take_under_a_held_cover_is_a_listed_read_equal_to_a_fresh_build() {
         ("beads eaten", true, Box::new(move |_, f| assert!(f.take_fruit(fruit, 1e9).is_some()))),
         ("a patch sipped", true, Box::new(move |_, f| assert!(f.take_nectar_patch(&patch, 1e9).is_some()))),
         ("a stand's nectar", false, Box::new(move |_, f| assert!(f.take_stand_nectar(stand, 1e9).is_some()))),
-        ("a glowcap's wood", false, Box::new(move |_, f| {
-            let all = i64::MIN..=i64::MAX;
-            assert!(caps.iter().any(|&g| f.take_mycelium(g, 1e-6).is_some() || f.take_foliage_of(g, FaceLayer::Fungus, 1e-6, &all).is_some()), "fixture: a glowcap to graze");
+        ("a glowcap's mycelium", false, Box::new(move |_, f| {
+            assert!(caps.iter().any(|&g| f.take_ground_mycelium(g, 1e-6).is_some()), "fixture: a glowcap to graze");
         })),
         ("two takes in one tick", true, Box::new(move |_, f| {
             assert!(f.take_nectar(b, 1e9).is_some());

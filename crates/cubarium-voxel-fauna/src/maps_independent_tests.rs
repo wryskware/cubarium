@@ -19,6 +19,7 @@ fn configured_scene(topology: Topology, configure: impl FnOnce(&mut FloraConfig)
         width: W, depth: D, height: 12, voxel_m: V, seed: 174,
         topology, rain_m_per_s: 0.0,
         day: cubarium_voxel::weather::DayClock { start_hour: 12.0, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..Config::default()
     });
     for x in 0..W {

@@ -38,7 +38,7 @@ impl Rng {
 /// A wet soil plain, two cells deep, under a midday sky; a keyed mix of plants on about two
 /// columns in three (fast donors, so the plant steps germinate as well as kill); and a roster
 /// of the stand readers: browsers, lanternjaws, capgnawers, a loftstrider, bellwings,
-/// seedporters and Veilhounds, every lineage always active under its heuristic controller.
+/// seedporters and Veilhounds, each lineage always active, one browser cropping and the rest on heuristics.
 fn scene() -> (World, Flora, Fauna) {
     let (width, depth) = (28u32, 12u32);
     let mut world = World::empty(VoxelConfig {
@@ -76,7 +76,13 @@ fn scene() -> (World, Flora, Fauna) {
             let species = Species::ALL[rng.below(Species::ALL.len() as u64) as usize];
             let sc = flora.config().species(species).clone();
             let wood = sc.alive_min + rng.unit() * (sc.wood_max - sc.alive_min);
-            flora.apply(&world, FloraCommand::Seed { x, z, species, wood });
+            if species == Species::Glowcap {
+                let site = cubarium_voxel_flora::Site { x: x as u32, y: 2, z };
+                let mass = flora.config().mycelium.troop_min_kg;
+                flora.seed_troop(&world, site, mass, mass).unwrap();
+            } else {
+                flora.apply(&world, FloraCommand::Seed { x, z, species, wood });
+            }
         }
     }
     let mut config = FaunaConfig::default();
@@ -96,14 +102,32 @@ fn scene() -> (World, Flora, Fauna) {
     for (f, n) in roster {
         for _ in 0..n {
             let (x, z) = (rng.below(u64::from(width)) as i64, rng.below(u64::from(depth)) as u32);
-            let stores = StartingStores { body: 0.8, reserve: 0.6 };
+            // Fungal bites no longer exercise the stand index. Put a hungry
+            // browser on turf so the foliage check still exercises it.
+            let reserve = if f == Founder::Browser {
+                let species = Species::Springturf;
+                let wood = flora.config().species(species).wood_max;
+                flora.apply(&world, FloraCommand::Clear { x, z });
+                assert!(flora.apply(&world, FloraCommand::Seed { x, z, species, wood }));
+                0.3
+            } else {
+                0.6
+            };
+            let stores = StartingStores { body: 0.8, reserve };
             fauna.apply(&world, Command::IntroduceFounder { x, z, founder: f, stores, heading_rad: 0.7 * x as f64 });
         }
     }
     let teachers = fauna.config.teachers;
     let ids: Vec<(u64, Founder)> = fauna.animals().iter().filter_map(|a| a.founder.map(|f| (a.id, f))).collect();
     assert!(ids.len() >= 20, "fixture: {} bodies", ids.len());
+    // Keep one browser cropping even when a predator is nearby.
+    let cropper = ids.iter().find(|(_, f)| *f == Founder::Browser).unwrap().0;
     for (id, f) in ids {
+        if id == cropper {
+            let crop = crate::Actions { feed: 1.0, ..crate::Actions::REST };
+            assert!(fauna.set_controller(id, Box::new(crate::Scripted::new(vec![crop]))));
+            continue;
+        }
         assert!(fauna.set_controller(id, crate::heuristic(f, teachers)));
     }
     (world, flora, fauna)

@@ -478,10 +478,8 @@ pub(crate) enum CueSource {
     /// Litter plus carrion on each support face ([`detritus_of`]): `Chem(detritus)`.
     #[default]
     Detritus,
-    /// The **fungal** field (roster R1): each support face a saprotroph stand is rooted on
-    /// emits by its cap stock (the stand's foliage), `min(cap / emit_reference, 1)` — the
-    /// detritus field's curve. Litter and carrion are not sources: `Chem(fungal)`, the
-    /// capgnawer's, does not answer a litter pile.
+    /// One fungal field. A troop emits its entire cap stock at its centre
+    /// and each face emits only the edible fraction of its mycelium.
     Fungal,
     /// The **film** field (roster R2b): each support face holding glassfilm emits by its
     /// film stock against the film's capacity per face, `min(film / capacity, 1)`.
@@ -740,8 +738,8 @@ impl DetritusField {
 
         // Sources: for the detritus field every site holding detritus — litter or
         // carrion on the ground — that is a node; a fungal cap standing on a face is food
-        // and not a source there ([`detritus_of`]). For the fungal field every stocked
-        // saprotroph stand's root face. Each is a root, with its emission noted.
+        // and not a source there ([`detritus_of`]). For the fungal field each troop centre
+        // and each ground face with edible mycelium. Each is a root, with its emission noted.
         // SIM3X-SMELL: read once a scan period and held; between scans the held sources are
         // the roots, with the emissions the scan noted, in the scan's order.
         self.work.clear();
@@ -750,7 +748,7 @@ impl DetritusField {
         if rescan {
             let scanned = match self.source {
                 CueSource::Detritus | CueSource::Film => fv.ground.len(),
-                CueSource::Fungal => fv.stands.len(),
+                CueSource::Fungal => fv.ground.len() + fv.network_ids().count(),
             };
             cubarium_voxel::profile::spot::count(self.source.counter("sources_scanned"), scanned as u64);
         }
@@ -898,117 +896,93 @@ impl DetritusField {
         nodes >= DENSE_MIN_NODES && (self.active.len() + self.held.len()) * DENSE_SHARE >= nodes
     }
 
-    /// **Read the sources into `held`** (a scan, SIM3X-SMELL), in the scan's order: the
-    /// ground's detritus or film per face, in ground order, read in ground ranges on the pool
-    /// and joined in range order (one ground entry per site, so a face is a source once); the
-    /// fungal stands likewise, summing in stand order through the `seen`/`emit` scratch of
-    /// `epoch` even where two stands on one face fall on opposite sides of a range boundary.
+    /// Read ground ranges in parallel and join in ground order. For the fungal
+    /// field fold the troops in network order and then the ground into one
+    /// emission per node, so a shared face saturates only once.
     fn scan_sources(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, graph: &Connectivity, threads: usize, epoch: u32) {
         self.held.clear();
         let emit_reference = self.cue.emit_reference;
-        match self.source {
-            CueSource::Detritus | CueSource::Film => {
-                // A film face emits against the film's own capacity per face, not the
-                // detritus reference: glassfilm is far thinner per face than litter, and
-                // against `emit_reference` a full film emitted about 0.1 (roster R2b).
-                let voxel_m = view.config.voxel_m;
-                let capacity = fv.config.film_capacity_per_m2 * voxel_m * voxel_m;
-                let source = self.source;
-                // The emission per update of one ground entry, `None` where it is no source:
-                // detritus by its litter and carrion; film by its edible film (TASTE: above the
-                // grazing refuge; a face grazed to the refuge is no source).
-                let emission = move |g: &Ground| -> Option<f64> {
-                    match source {
-                        CueSource::Detritus => (g.litter > 0.0 || g.carrion > 0.0)
-                            .then(|| (detritus_of(g) / emit_reference).min(1.0) * UPDATE_S),
-                        _ => (g.film > 0.0 && fv.edible_film(g) > 0.0)
-                            .then(|| film_strength(fv.edible_film(g), capacity) * UPDATE_S),
-                    }
-                };
-                let read = move |part: &[Ground], notes: &mut [(Site, u32)], out: &mut Vec<(u32, f64)>| {
-                    for (g, note) in part.iter().zip(notes) {
-                        let Some(e) = emission(g) else { continue };
-                        let n = if note.0 == g.site {
-                            note.1
-                        } else {
-                            let n = graph.node(i64::from(g.site.x), g.site.y, g.site.z).unwrap_or(NO_NODE);
-                            *note = (g.site, n);
-                            n
-                        };
-                        if n != NO_NODE {
-                            out.push((n, e));
-                        }
-                    }
-                };
-                // A site no ground entry has: `x` is stored wrapped into the width.
-                const UNNOTED: (Site, u32) = (Site { x: u32::MAX, y: u32::MAX, z: u32::MAX }, NO_NODE);
-                let notes = std::sync::Arc::make_mut(&mut self.site_nodes);
-                notes.resize(fv.ground.len(), UNNOTED);
-                let ranges = crate::par::ranges(fv.ground.len(), threads, SCAN_MIN_ENTRIES);
-                if ranges.len() <= 1 {
-                    read(fv.ground, notes, &mut self.held);
+        // A film face emits against the film's own capacity per face, not the
+        // detritus reference: glassfilm is far thinner per face than litter, and
+        // against `emit_reference` a full film emitted about 0.1 (roster R2b).
+        let voxel_m = view.config.voxel_m;
+        let capacity = fv.config.film_capacity_per_m2 * voxel_m * voxel_m;
+        let source = self.source;
+        // The emission per update of one ground entry, `None` where it is no source:
+        // detritus by its litter and carrion; film by its edible film (TASTE: above the
+        // grazing refuge; a face grazed to the refuge is no source).
+        let emission = move |g: &Ground| -> Option<f64> {
+            match source {
+                CueSource::Detritus => (g.litter > 0.0 || g.carrion > 0.0)
+                    .then(|| (detritus_of(g) / emit_reference).min(1.0) * UPDATE_S),
+                CueSource::Fungal => (g.myc > 0.0 && fv.config.mycelium.graze_fraction > 0.0)
+                    .then(|| fv.edible_ground_mycelium(g) / emit_reference * UPDATE_S),
+                CueSource::Film => (g.film > 0.0 && fv.edible_film(g) > 0.0)
+                    .then(|| film_strength(fv.edible_film(g), capacity) * UPDATE_S),
+            }
+        };
+        let read = move |part: &[Ground], notes: &mut [(Site, u32)], out: &mut Vec<(u32, f64)>| {
+            for (g, note) in part.iter().zip(notes) {
+                let Some(e) = emission(g) else { continue };
+                let n = if note.0 == g.site {
+                    note.1
                 } else {
-                    let per = ranges[0].len().max(1);
-                    let jobs: Vec<crate::par::Job<'_, Vec<(u32, f64)>>> = fv
-                        .ground
-                        .chunks(per)
-                        .zip(notes.chunks_mut(per))
-                        .map(|(part, notes)| -> crate::par::Job<'_, Vec<(u32, f64)>> {
-                            Box::new(move || {
-                                let mut out = Vec::with_capacity(part.len());
-                                read(part, notes, &mut out);
-                                out
-                            })
-                        })
-                        .collect();
-                    for part in crate::par::run(threads, jobs) {
-                        self.held.extend_from_slice(&part);
-                    }
+                    let n = graph.node(i64::from(g.site.x), g.site.y, g.site.z).unwrap_or(NO_NODE);
+                    *note = (g.site, n);
+                    n
+                };
+                if n != NO_NODE {
+                    out.push((n, e));
                 }
             }
-            CueSource::Fungal => {
-                // Edible caps emit first; a cropped fungus still advertises exposed
-                // mycelium when the species offers it to grazers.
-                self.work.clear();
-                self.emit_dense = false;
-                let read = |st: &cubarium_voxel_flora::Stand| {
-                    if fv.config.species(st.species).trophic != cubarium_voxel_flora::Trophic::Saprotroph {
-                        return None;
-                    }
-                    let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
-                    if !(edible > 0.0) {
-                        return None;
-                    }
-                    let n = graph.node(i64::from(st.site.x), st.site.y, st.site.z)?;
-                    Some((n, edible / emit_reference * UPDATE_S))
-                };
-                let mut emit = |(n, add): (u32, f64)| {
-                    let n = n as usize;
-                    if self.seen[n] == epoch {
-                        // Two stands on one face emit as their summed stock would.
-                        self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
-                    } else {
-                        self.emit[n] = add.min(UPDATE_S);
-                        self.seen[n] = epoch;
-                        self.work.push(n as u32);
-                    }
-                };
-                let ranges = crate::par::ranges(fv.stands.len(), threads, SCAN_MIN_ENTRIES);
-                #[cfg(feature = "profile")]
-                cubarium_voxel::profile::spot::count("cue.fungal.scan_ranges", ranges.len() as u64);
-                if ranges.len() == 1 {
-                    fv.stands.iter().filter_map(read).for_each(emit);
-                } else {
-                    let jobs = ranges.into_iter().map(|r| -> crate::par::Job<'_, Vec<(u32, f64)>> {
-                        Box::new(move || fv.stands.range(r).filter_map(read).collect())
-                    }).collect();
-                    for part in crate::par::run(threads, jobs) {
-                        part.into_iter().for_each(&mut emit);
-                    }
-                }
-                self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
-                self.work.clear();
+        };
+        // A site no ground entry has: `x` is stored wrapped into the width.
+        const UNNOTED: (Site, u32) = (Site { x: u32::MAX, y: u32::MAX, z: u32::MAX }, NO_NODE);
+        let notes = std::sync::Arc::make_mut(&mut self.site_nodes);
+        notes.resize(fv.ground.len(), UNNOTED);
+        let ranges = crate::par::ranges(fv.ground.len(), threads, SCAN_MIN_ENTRIES);
+        if ranges.len() <= 1 {
+            read(fv.ground, notes, &mut self.held);
+        } else {
+            let per = ranges[0].len().max(1);
+            let jobs: Vec<crate::par::Job<'_, Vec<(u32, f64)>>> = fv
+                .ground
+                .chunks(per)
+                .zip(notes.chunks_mut(per))
+                .map(|(part, notes)| -> crate::par::Job<'_, Vec<(u32, f64)>> {
+                    Box::new(move || {
+                        let mut out = Vec::with_capacity(part.len());
+                        read(part, notes, &mut out);
+                        out
+                    })
+                })
+                .collect();
+            for part in crate::par::run(threads, jobs) {
+                self.held.extend_from_slice(&part);
             }
+        }
+        if source == CueSource::Fungal {
+            self.work.clear();
+            self.emit_dense = false;
+            let mut emit = |(n, add): (u32, f64)| {
+                let n = n as usize;
+                if self.seen[n] == epoch {
+                    // The two sources share a face.
+                    self.emit[n] = (self.emit[n] + add).min(UPDATE_S);
+                } else {
+                    self.emit[n] = add.min(UPDATE_S);
+                    self.seen[n] = epoch;
+                    self.work.push(n as u32);
+                }
+            };
+            for (_, tr) in fv.troops() {
+                if tr.caps.organic > 0.0 && let Some(n) = graph.node(i64::from(tr.site.x), tr.site.y, tr.site.z) {
+                    emit((n, tr.caps.organic / emit_reference * UPDATE_S));
+                }
+            }
+            self.held.drain(..).for_each(emit);
+            self.held.extend(self.work.iter().map(|&n| (n, self.emit[n as usize])));
+            self.work.clear();
         }
     }
 
@@ -3494,7 +3468,6 @@ mod tests {
     /// the transport constants, which this package does not touch.
     #[test]
     fn the_cue_sources_are_litter_and_carrion_and_nothing_else() {
-        use cubarium_voxel_flora::{Command as FloraCommand, Species as Plant};
 
         let world = flat_world();
         let probe = pose_at(2.0 * 0.25 + 0.125, 2.0 * 0.25 + 0.125);
@@ -3530,21 +3503,9 @@ mod tests {
 
         // A glowcap cap standing on the face: the shredder's food, and no cue.
         let mut fungal = Flora::new(FloraConfig::default());
-        let wood_max = fungal.config().species(Plant::Glowcap).wood_max;
-        assert!(fungal.apply(
-            &world,
-            FloraCommand::Seed {
-                x: 2,
-                z: 2,
-                species: Plant::Glowcap,
-                wood: wood_max,
-            },
-        ));
-        let cap = fungal
-            .view()
-            .fungus_at(site(2, 2))
-            .expect("the seeded glowcap")
-            .foliage;
+        let caps = fungal.config().mycelium.troop_min_kg;
+        let net = fungal.seed_troop(&world, site(2, 2), caps, caps).unwrap();
+        let cap = fungal.view().edible_caps(net);
         assert!(cap > 0.0, "the cap holds tissue");
         let quiet = |flora: &Flora, what: &str| {
             let mut senses = Senses::new();

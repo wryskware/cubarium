@@ -491,8 +491,18 @@ a 251 GB target and 65 GB of artifacts.
   space comes from the probe and the janitor. A host short of it is skipped; the task's reason says
   `far: N GB free at its labd root, a job that builds in a tree needs 40 GB (hosts.toml tree_disk_gb)`.
 
+cargo-slot's mirrors (`/build/cubarium-tools/slot-mirror.sh`: a copy of each desktop worktree with
+its own btrfs target on eidolon, vesper and wardian, outside labd's root) are swept by the same
+janitor: each tick runs `slot-mirror.sh sweep --max [build] mirror_sweep_max (40) HOST`, detached
+at the lowest priority, once per up host of `[build] mirror_hosts`. It removes mirrors whose desktop
+tree is gone, skipping one a slot call holds (its label lock) or a process there works in. No sweep
+on a host running a timing task, and no timing task starts on a host while its sweep runs. A sweep
+still running after `mirror_sweep_timeout_s` (900) is killed; `[build] mirror_sweep` names the
+tool (a missing file turns it off). Before 2026-12-14 only the tool's own sync swept, under
+cargo-slot's 60 s timeout: eidolon piled up 336 dead mirrors and filled /build.
+
 Events: `remote-pruned` (host, tree, artifacts, target_units, freed_gb, free_gb, over_gb,
-trees_left). A root labd no longer uses (a moved `root`) is not pruned: delete it by hand. Code:
+trees_left); `mirrors-swept` (host, removed, left, in_use). A root labd no longer uses (a moved `root`) is not pruned: delete it by hand. Code:
 `labkit/remote_prune.py`, `labkit/daemon.py` (`prune_remotes`, `disk_refusal`); tests:
 `tests/test_remote_prune.py`.
 

@@ -66,8 +66,8 @@
 //! several times a second holds a stand near its ceiling (capgnawer young at a cap: `d` about
 //! 0.93 while the other glowcaps stood at 0). The offer at a stand's bite is scaled by
 //! `1 − teachers.give_up_defence_weight · d` (`step::act::founder_feed`), so the rule moves a
-//! body off a self-defending stand as it does off a bare one. A cap bite on the fungus's own
-//! face tops its shortfall up from the undefended mycelium, and there the defence is not counted.
+//! body off a self-defending stand as it does off a bare one. Troops and ground
+//! mycelium have no induced defence.
 
 use crate::controller::Actions;
 use crate::{FaunaCore, Food, Founder, FounderPhysiology};

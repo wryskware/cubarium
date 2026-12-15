@@ -210,6 +210,7 @@ fn busy_ledger() -> Ledger {
         // DRY-SOIL's term postdates schema 29: its own case sets it (named saves only).
         soil_evaporation_out: 0.0,
         core_drawn: 0.0,
+        core_returned: 0.0,
     }
 }
 
@@ -254,6 +255,7 @@ fn every_saved_field_survives_a_save_alone() {
         ("ledger", |w| w.ledger = busy_ledger()),
         ("ledger (soil evaporation)", |w| w.ledger.soil_evaporation_out = 19.0),
         ("ledger (the Core's draw)", |w| w.ledger.core_drawn = 20.0),
+        ("ledger (the Core's return)", |w| w.ledger.core_returned = 21.0),
         ("outlet_cell", |w| w.outlet_cell = Some((1, 2, 0))),
         ("spring_cell", |w| w.spring_cell = Some((5, 3, 1))),
         ("lake_drain", |w| w.lake_drain = vec![(0, 2, 1), (4, 3, 0)]),
@@ -282,7 +284,7 @@ fn every_saved_field_survives_a_save_alone() {
         // Schema 29 predates the spell machine and DRY-SOIL's ledger term: a converted save
         // takes them at their defaults.
         let schema29 = !name.starts_with("weather (spell)") && !name.starts_with("ledger (soil evaporation)")
-            && !name.starts_with("ledger (the Core's draw)");
+            && !name.starts_with("ledger (the Core's draw)") && !name.starts_with("ledger (the Core's return)");
         for (form, bytes) in [
             ("the named save", Some(w.save())),
             ("a schema-29 save", schema29.then(|| super::v29::encode_for_tests(&w))),

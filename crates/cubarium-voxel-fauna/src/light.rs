@@ -365,7 +365,7 @@ impl std::ops::Deref for Beacons {
 pub struct Beacons {
     /// Plant tick, terrain version, crown generation and splice epoch at the last read.
     /// The crown stamps distinguish edits between two reads in the same tick.
-    stamp: Option<(u64, u64, u64, u64)>,
+    stamp: Option<(u64, u64, u64, u64, u64)>,
     /// What the full build was made under; `None` for a hand-placed list.
     key: Option<BuildKey>,
     /// The full build's entries (the tree's), each with its source and its share as last
@@ -393,6 +393,8 @@ pub struct Beacons {
     touch: Option<cubarium_voxel_flora::TouchCursor>,
     /// How many of `sources` lead with a [`Source::Stand`] (ascending in `at`, as built).
     stand_sources: usize,
+    /// Troops follow stands and precede blooms in a full build.
+    troop_sources: usize,
     /// Every vine bloom member's `(slot, entry)`, by slot.
     by_slot: Vec<(u32, u32)>,
     /// PLANT-SPREAD F: the cover's [`cubarium_voxel_flora::Cover::reshapes`] at the last build
@@ -477,6 +479,8 @@ enum Source {
     /// The stand at `at` in the view's stands, as it was built: its site, species and
     /// wood (its geometry's key).
     Stand { at: u32, site: cubarium_voxel_flora::Site, species: Species, wood_bits: u64, sky_row: u32 },
+    /// One cyan light at a fruiting network's troop centre.
+    Troop { net: u32 },
     /// A latticevine bloom (POLLINATION, `VineConfig::faces_per_bloom`): the covered faces
     /// `members[first..first + len]` of [`Beacons`], in flower when built. Read as one flower
     /// holding their nectar together.
@@ -749,7 +753,28 @@ impl Beacons {
         if self.current(view, fv, nectar_full) {
             return;
         }
-        self.stamp = Some(Self::read_stamp(view, fv));
+        let stamp = Self::read_stamp(view, fv);
+        // The plain list can turn a built light off, but cannot insert a
+        // new one or move a reused network id. The spread index splices both.
+        if self.spread.is_none() && self.stamp.is_some_and(|old| old.4 != stamp.4) {
+            let start = self.stand_sources;
+            let mut built = start..start + self.troop_sources;
+            let v = view.config.voxel_m;
+            for (net, tr) in fv.troops().filter(|(_, tr)| tr.caps.organic > 0.0) {
+                let found = built.any(|i| {
+                    let b = self.built[i];
+                    matches!(self.sources[i], Source::Troop { net: n } if n == net)
+                        && b.x == (f64::from(tr.site.x) + 0.5) * v
+                        && b.z == (f64::from(tr.site.z) + 0.5) * v
+                        && b.y_m == crate::surface_m(tr.site.y, v)
+                });
+                if !found {
+                    self.key = None;
+                    break;
+                }
+            }
+        }
+        self.stamp = Some(stamp);
         // PLANT-SPREAD E: a spread plant step's beacons are indexed by cells; a change of mode
         // builds afresh.
         let dims = (fv.config.spread_slices() > 1).then_some((view.config.width, view.config.depth, view.config.voxel_m));
@@ -889,8 +914,8 @@ impl Beacons {
         self.reshapes = Some(fv.cover.reshapes());
     }
 
-    fn read_stamp(view: &VoxelView<'_>, fv: &FloraView<'_>) -> (u64, u64, u64, u64) {
-        (fv.tick, view.terrain_version, fv.crowns.generation(), fv.crowns.spread_epoch())
+    fn read_stamp(view: &VoxelView<'_>, fv: &FloraView<'_>) -> (u64, u64, u64, u64, u64) {
+        (fv.tick, view.terrain_version, fv.crowns.generation(), fv.crowns.spread_epoch(), fv.troop_lights_revision())
     }
 
     /// Whether a refresh would do nothing: read at this plant tick, terrain and crowns, and
@@ -941,6 +966,10 @@ impl Beacons {
         for i in candidates {
             let (x, y, z) = match self.sources[i] {
                 Source::Stand { site, sky_row, .. } => (site.x, sky_row, site.z),
+                Source::Troop { .. } => {
+                    let b = self.built[i];
+                    ((b.x / v) as u32, (b.y_m / v).round() as u32 - 1, (b.z / v) as u32)
+                }
                 Source::Bloom { sky_cell, .. } => c.coords(sky_cell as usize),
                 Source::Fixed => return false,
             };
@@ -968,6 +997,7 @@ impl Beacons {
         self.built = list;
         self.built_scent = scent;
         self.stand_sources = sources.iter().take_while(|s| matches!(s, Source::Stand { .. })).count();
+        self.troop_sources = sources[self.stand_sources..].iter().take_while(|s| matches!(s, Source::Troop { .. })).count();
         self.by_slot.clear();
         for (i, s) in sources.iter().enumerate() {
             if let Source::Bloom { first, len, .. } = *s {
@@ -987,7 +1017,7 @@ impl Beacons {
     /// index patched by the change.
     fn rebuild_blooms(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) {
         let n = self.built.len();
-        let ns = self.stand_sources;
+        let ns = self.stand_sources + self.troop_sources;
         let remap: Vec<u32> = (0..n as u32).map(|i| if (i as usize) < ns { i } else { u32::MAX }).collect();
         self.built.truncate(ns);
         self.built_scent.truncate(ns);
@@ -1074,13 +1104,15 @@ impl Beacons {
         self.reshapes = Some(fv.cover.reshapes());
         let stands = &self.sources[..self.stand_sources];
         let mut entries: Vec<u32> = Vec::new();
+        // A troop's last bite can come from any of its scattered caps.
+        entries.extend((self.stand_sources..self.stand_sources + self.troop_sources).map(|i| i as u32));
         for &si in listed.stands.iter() {
             match stands.binary_search_by_key(&si, at_of) {
                 Ok(k) => entries.push(k as u32),
                 // BEACON-PATCH: a listed stand that was no beacon at the build and is one now
                 // has no entry to patch (a take cannot make one: kept as a guard).
                 Err(_) => {
-                    if fv.stands.get(si as usize).is_some_and(|st| st.nectar > 0.0 || (st.species == Species::Glowcap && st.foliage > 0.0)) {
+                    if fv.stands.get(si as usize).is_some_and(|st| st.nectar > 0.0) {
                         cubarium_voxel::voxel_spot!("beacons.fail.stand_new", {});
                         return false;
                     }
@@ -1177,20 +1209,14 @@ impl Beacons {
         // `None`: dropped out; `Some(share)`: live at that share.
         let now = match self.sources[i] {
             Source::Fixed => { cubarium_voxel::voxel_spot!("beacons.fail.fixed", {}); return None }
+            Source::Troop { net } => (fv.edible_caps(net) > 0.0).then_some(0.0),
             Source::Stand { at, site, species, wood_bits, sky_row } => {
                 let Some(st) = fv.stands.get(at as usize) else { cubarium_voxel::voxel_spot!("beacons.fail.stand_gone", {}); return None };
                 if st.site != site || st.species != species {
                     cubarium_voxel::voxel_spot!("beacons.fail.stand_moved", {});
                     return None;
                 }
-                let glowcap = species == Species::Glowcap && st.foliage > 0.0;
-                let kind = if st.nectar > 0.0 {
-                    Some(BeaconKind::Flower)
-                } else if glowcap {
-                    Some(BeaconKind::Glowcap)
-                } else {
-                    None
-                };
+                let kind = (st.nectar > 0.0).then_some(BeaconKind::Flower);
                 match kind {
                     // No beacon now: it drops out (below).
                     None => None,
@@ -1201,7 +1227,7 @@ impl Beacons {
                         if !was_live {
                             self.built[i].sky = view.sky_visibility(i64::from(site.x), sky_row, site.z);
                         }
-                        Some(if k == BeaconKind::Flower { share(st.nectar) } else { 0.0 })
+                        Some(share(st.nectar))
                     }
                     // Its wood moved (its head may have moved) or its kind changed: read afresh.
                     Some(_) => {
@@ -1453,21 +1479,32 @@ impl Beacons {
         Self::build_sourced_with_flowers(view, fv, nectar_full, fv.cover.flower_phase_in_slots())
     }
 
-    /// Stand `at`'s beacon, as a full build reads it: a flower holding nectar or a glowcap
-    /// with caps, with its scent share and its source; `None` for any other stand.
+    fn troop_beacon(view: &VoxelView<'_>, net: u32, site: cubarium_voxel_flora::Site) -> (Beacon, f64, Source) {
+        let v = view.config.voxel_m;
+        let beacon = Beacon {
+            kind: BeaconKind::Glowcap,
+            x: (f64::from(site.x) + 0.5) * v,
+            z: (f64::from(site.z) + 0.5) * v,
+            y_m: crate::surface_m(site.y, v),
+            sky: view.sky_visibility(i64::from(site.x), site.y, site.z),
+            power: 1.0,
+            moving: false,
+            body: 0,
+        };
+        (beacon, 0.0, Source::Troop { net })
+    }
+
+    /// A stand emits only while its flower holds nectar.
     fn stand_beacon(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, at: usize) -> Option<(Beacon, f64, Source)> {
         let c = view.config;
         let v = c.voxel_m;
         let full = nectar_full;
         let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
         let st = &fv.stands[at];
-        let kind = if st.nectar > 0.0 {
-            BeaconKind::Flower
-        } else if st.species == Species::Glowcap && st.foliage > 0.0 {
-            BeaconKind::Glowcap
-        } else {
+        if !(st.nectar > 0.0) {
             return None;
-        };
+        }
+        let kind = BeaconKind::Flower;
         let (row, y_m) = match top_layer(fv, st) {
             Some(l) => (l.cell.max(0) as u32, (l.cell + 1) as f64 * v),
             None => (st.site.y, crate::surface_m(st.site.y, v)),
@@ -1480,11 +1517,11 @@ impl Beacons {
             z: (f64::from(st.site.z) + 0.5) * v,
             y_m,
             sky,
-            power: if kind == BeaconKind::Flower { share(st.nectar).min(1.0) } else { 1.0 },
+            power: share(st.nectar).min(1.0),
             moving: false,
             body: 0,
         };
-        let q = if kind == BeaconKind::Flower { share(st.nectar) } else { 0.0 };
+        let q = share(st.nectar);
         Some((beacon, q, Source::Stand { at: at as u32, site: st.site, species: st.species, wood_bits: st.wood.to_bits(), sky_row: row }))
     }
 
@@ -1528,6 +1565,12 @@ impl Beacons {
                 scent.push(q);
                 sources.push(src);
             }
+        }
+        for (net, tr) in fv.troops().filter(|(_, tr)| tr.caps.organic > 0.0) {
+            let (b, q, src) = Self::troop_beacon(view, net, tr.site);
+            out.push(b);
+            scent.push(q);
+            sources.push(src);
         }
         let mut members = Vec::new();
         Beacons::bloom_beacons(view, fv, nectar_full, flowers, &mut out, &mut scent, &mut sources, &mut members, split);

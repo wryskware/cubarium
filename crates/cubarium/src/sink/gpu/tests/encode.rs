@@ -15,7 +15,7 @@ use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder,
 use cubarium_voxel_flora::{Command as FloraCommand, Flora, FloraConfig, Site};
 
 pub(crate) fn config(topology: Topology) -> Config {
-    Config { width: 32, height: 14, depth: 6, topology, ..Config::default() }
+    Config { width: 32, height: 14, depth: 6, topology, soil_hold_deg: 0.0, ..Config::default() }
 }
 
 fn set(w: &mut World, x: i64, y: u32, z: u32, material: Material) {
@@ -185,6 +185,11 @@ impl Rig {
 
     pub(crate) fn cfg(&self) -> &VoxelConfig {
         &self.cfg
+    }
+
+    /// FEED-STEP: the rig's frame clock (its encoder's), seconds.
+    pub(crate) fn now(&self) -> f64 {
+        self.now
     }
 
     fn check(&self, what: &str) {

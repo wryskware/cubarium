@@ -3237,20 +3237,9 @@ pub(super) fn bite_search(
     // the stand's (its stripping counts), not the picking's: a slow mouth does not make a
     // stand poorer than the one it remembers.
     //
-    // CAPGNAWER-STAGE: a stand's induced defence takes `(1 − d)` of every bite
-    // (`Flora::take_foliage_of`), so the offer counts it (`teachers.give_up_defence_weight`):
-    // a body leaves a stand that defends itself as it leaves a bare one. A cap bite on the
-    // fungus's own face makes up its defended shortfall from the exposed mycelium (below),
-    // which no defence guards, so there the defence costs the mouth nothing.
+    // Only plant stands have an induced grazing defence.
     let defence = match meal {
-        body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map_or(0.0, |s| {
-            let topped = food == Food::CapTissue
-                && root.y == site_y
-                && body::mouth_crown_layers(site_y, geometry, view.config.voxel_m).contains(&(i64::from(site_y) + 1))
-                && fv.edible_foliage(s) < bite
-                && fv.config.species(s.species).mycelium_graze_fraction.clamp(0.0, 1.0) * s.wood.max(0.0) > 0.0;
-            if topped { 0.0 } else { s.defence.clamp(0.0, 1.0) }
-        }),
+        body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map_or(0.0, |s| s.defence.clamp(0.0, 1.0)),
         _ => 0.0,
     };
     let see = fauna.see();
@@ -3289,7 +3278,7 @@ pub(super) fn bite_search(
     // The place on the face is the food's: cap tissue off the fungus, foliage off the plant.
     let plant = match meal {
         body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map(|s| s.species),
-        body::Meal::Mycelium { root } => fv.fungus_at(root).map(|s| s.species),
+        body::Meal::Troop { .. } | body::Meal::Mycelium { .. } => Some(cubarium_voxel_flora::Species::Glowcap),
         body::Meal::Field { species, .. } => Some(species),
         body::Meal::Pool { .. } | body::Meal::Remains { .. } => None,
     };
@@ -3304,7 +3293,8 @@ pub(super) fn bite_search(
     // rule reads it ([`crate::LastBite`]).
     let bitten = match meal {
         body::Meal::Stand { root, place, .. } => body::bitten_cell(fv, view, root, place, cols, &layers),
-        body::Meal::Mycelium { root } => Some(Site { y: root.y + 1, ..root }),
+        body::Meal::Troop { .. } => Some(Site { x: cols[0].0 as u32, y: site_y + 1, z: cols[0].1 }),
+        body::Meal::Mycelium { site } => Some(Site { y: site.y + 1, ..site }),
         body::Meal::Field { cell, species } => fv.field.bitten_cell(fv.config, cell, species, &layers),
         body::Meal::Pool { site, .. } => Some(Site { y: site.y + 1, ..site }),
         body::Meal::Remains { id } => fauna.see().remains.iter().find(|r| r.id == id).map(|r| Site { y: r.site.y + 1, ..r.site }),
@@ -3360,19 +3350,19 @@ pub(super) fn bite_take(
     }
     let mut mycelium = 0.0;
     let taken = match meal {
-        body::Meal::Stand { root, place, .. } => {
-            let Some(mut caps) = flora.take_foliage_of(root, place, bite, &layers).map(|t| t.taken) else { return false; };
-            if food == Food::CapTissue && root.y == site_y && layers.contains(&(i64::from(site_y)+1)) {
-                if let Some(t) = flora.take_mycelium(root, (bite-caps.organic).max(0.0)) {
-                    mycelium = t.organic;
-                    caps.organic += t.organic;
-                    caps.mineral += t.mineral;
-                    caps.energy += t.energy;
-                }
+        body::Meal::Stand { root, place, .. } => flora.take_foliage_of(root, place, bite, &layers).map(|t| t.taken),
+        body::Meal::Troop { net } => {
+            let Some(mut caps) = flora.take_caps(net, bite) else { return false };
+            let site = Site { y: site_y, ..bitten.expect("a cap is on the standing face") };
+            if bite > caps.organic && let Some(t) = flora.take_ground_mycelium(site, bite - caps.organic) {
+                mycelium = t.organic;
+                caps.organic += t.organic;
+                caps.mineral += t.mineral;
+                caps.energy += t.energy;
             }
             Some(caps)
-        },
-        body::Meal::Mycelium { root } => flora.take_mycelium(root, bite).inspect(|t| { mycelium = t.organic; }),
+        }
+        body::Meal::Mycelium { site } => flora.take_ground_mycelium(site, bite).inspect(|t| { mycelium = t.organic; }),
         body::Meal::Field { cell, species } => flora.take_field_foliage(cell, species, bite, &layers),
         body::Meal::Pool { site, food } => match food {
             Food::Litter => {

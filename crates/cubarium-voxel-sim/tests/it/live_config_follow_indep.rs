@@ -20,7 +20,7 @@
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, CueConfig, Fauna, FaunaConfig, Founder, Senses, StartingStores};
-use cubarium_voxel_flora::{Command as FloraCommand, Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, Site, Species, SpurPhase, VineSeed};
+use cubarium_voxel_flora::{Deposit, DepositKind, Face, FaceDir, Flora, FloraConfig, Site, SpurPhase, VineSeed};
 use cubarium_voxel_sim::{saved, ScheduleMode, Sim, SimConfig};
 
 const V: f64 = 0.25;
@@ -78,6 +78,7 @@ fn flat_world(width: u32) -> World {
         depth: DEPTH,
         voxel_m: V,
         day: cubarium_voxel::weather::DayClock { mode: cubarium_voxel::weather::DayMode::Off, ..Default::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..DEPTH {
@@ -163,7 +164,7 @@ fn moved(cue: CueConfig, key: &str) -> CueConfig {
     out
 }
 
-/// A plain with the three cue fields' sources (litter, a glowcap stand, a film), a detritus,
+/// A plain with the three cue fields' sources (litter, a glowcap troop, a film), a detritus,
 /// a fungal and a film reader on their heuristics, and source changes through the run (litter
 /// laid and taken between the fields' scans), so the source period matters.
 fn cue_scene() -> (World, Flora, Fauna) {
@@ -172,8 +173,9 @@ fn cue_scene() -> (World, Flora, Fauna) {
     for (x, z, organic) in [(4u32, 3u32, 0.2), (12, 8, 0.03), (20, 10, 0.01), (7, 9, 0.06)] {
         assert!(flora.deposit(Site { x, y: TOP, z }, litter(organic)), "fixture: litter at ({x}, {z})");
     }
-    let wood = flora.config().species(Species::Glowcap).wood_max;
-    assert!(flora.apply(&world, FloraCommand::Seed { x: 10, z: 6, species: Species::Glowcap, wood }), "fixture: the glowcap");
+    // Keep the fungal source below saturation even with the reference halved.
+    let mass = CueConfig::default().emit_reference / 4.0;
+    flora.seed_troop(&world, Site { x: 10, y: TOP, z: 6 }, mass, mass).expect("fixture: the glowcap");
     world.apply(WorldCommand::AddWater { x: 16, y: TOP + 1, z: 4, volume_m3: world.config().voxel_volume() });
     assert!(flora.seed_film(&world) > 0, "fixture: a film");
     world.apply(WorldCommand::RemoveWater { x: 16, y: TOP + 1, z: 4, volume_m3: world.config().voxel_volume() });

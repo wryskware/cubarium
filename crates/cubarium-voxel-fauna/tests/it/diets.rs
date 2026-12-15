@@ -153,9 +153,10 @@ fn ledgers_close(fauna: &Fauna, flora: &Flora, flora_organic_before: f64) {
 fn a_founder_whose_diet_lacks_cap_tissue_never_takes_the_cap_in_its_band() {
     let world = flat_world();
     let mut flora = Flora::new(FloraConfig::default());
-    let wood_max = flora.config().species(Plant::Glowcap).wood_max;
-    let s = seed(&mut flora, &world, 2, 2, Plant::Glowcap, wood_max);
-    let foliage_before = flora.view().stands_on(s).first().expect("the stand").foliage;
+    let s = site(2, 2);
+    let caps = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(&world, s, caps, caps).unwrap();
+    let foliage_before = flora.view().edible_caps(net);
 
     let mut config = FaunaConfig::default();
     config.founders[Founder::Blind.index()].diet =
@@ -168,7 +169,7 @@ fn a_founder_whose_diet_lacks_cap_tissue_never_takes_the_cap_in_its_band() {
     let l = &fauna.view().ledger;
     assert_eq!(l.bites, 0, "nothing on its list is at the mouth: {:?}", l.bites_by_food);
     assert_eq!(
-        flora.view().stands_on(s).first().expect("the stand").foliage,
+        flora.view().edible_caps(net),
         foliage_before,
         "the cap is untouched"
     );
@@ -190,7 +191,7 @@ fn a_founder_whose_diet_lacks_cap_tissue_never_takes_the_cap_in_its_band() {
     assert!(l.bites_by_food[Food::Litter.index()] >= 1, "it eats the litter: {:?}", l.bites_by_food);
     assert_eq!(l.bites_by_food[Food::CapTissue.index()], 0, "and never the cap");
     assert_eq!(
-        flora.view().stands_on(s).first().expect("the stand").foliage,
+        flora.view().edible_caps(net),
         foliage_before,
         "the cap is still untouched"
     );
@@ -198,7 +199,7 @@ fn a_founder_whose_diet_lacks_cap_tissue_never_takes_the_cap_in_its_band() {
 
 /// (1) **A blind mouth whose diet holds cap tissue eats a glowcap cap.** No litter and
 /// no carrion anywhere, one glowcap whose cap sits in the band: the bite comes out of the
-/// cap's foliage as a foliage withdrawal, is booked under the cap-tissue food class, and
+/// troop's common pool, is booked under the cap-tissue food class, and
 /// both ledgers close. Since roster R1 the shipped shredder eats no caps (the capgnawer
 /// does), so the fixture gives this shredder the pre-R1 diet `[litter, cap_tissue,
 /// carrion]`: the mouth rule is what is under test.
@@ -211,9 +212,10 @@ fn a_blind_mouth_whose_diet_holds_caps_eats_the_glowcap_cap_in_its_band() {
         Trophic::Saprotroph,
         "the fixture's fungal species"
     );
-    let wood_max = flora.config().species(Plant::Glowcap).wood_max;
-    let s = seed(&mut flora, &world, 2, 2, Plant::Glowcap, wood_max);
-    let foliage_before = flora.view().stands_on(s).first().expect("the stand").foliage;
+    let s = site(2, 2);
+    let caps = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(&world, s, caps, caps).unwrap();
+    let foliage_before = flora.view().edible_caps(net);
     let organic_before = flora.view().organic();
     assert_eq!(
         flora.view().ground_at(s).map_or(0.0, |g| g.litter),
@@ -245,7 +247,7 @@ fn a_blind_mouth_whose_diet_holds_caps_eats_the_glowcap_cap_in_its_band() {
         1,
         "and it came off the glowcap"
     );
-    let foliage_after = flora.view().stands_on(s).first().expect("the stand").foliage;
+    let foliage_after = flora.view().edible_caps(net);
     assert!(
         foliage_after < foliage_before,
         "the cap lost tissue: {foliage_before} -> {foliage_after}"
@@ -387,8 +389,8 @@ fn ground_carrion_switch_reads_old_configs_and_preserves_the_guts_meat_diet() {
 fn a_browser_refuses_the_glowcap_and_takes_the_rosette() {
     let world = flat_world();
     let mut fungal = Flora::new(FloraConfig::default());
-    let cap_wood_max = fungal.config().species(Plant::Glowcap).wood_max;
-    let g = seed(&mut fungal, &world, 2, 2, Plant::Glowcap, cap_wood_max);
+    let caps = fungal.config().mycelium.troop_min_kg;
+    let net = fungal.seed_troop(&world, site(2, 2), caps, caps).unwrap();
     let mut fauna = Fauna::new(FaunaConfig::default());
     let id = feeding(&mut fauna, &world, Founder::Browser, 2, 2);
     assert_eq!(
@@ -401,7 +403,7 @@ fn a_browser_refuses_the_glowcap_and_takes_the_rosette() {
         None,
         "fungal tissue is not in a browser's mouth"
     );
-    let foliage_before = fungal.view().stands_on(g).first().expect("the stand").foliage;
+    let foliage_before = fungal.view().edible_caps(net);
     for _ in 0..5 {
         fauna.step(&world, &mut fungal);
     }
@@ -411,7 +413,7 @@ fn a_browser_refuses_the_glowcap_and_takes_the_rosette() {
         "a browser never bites a glowcap"
     );
     assert_eq!(
-        fungal.view().stands_on(g).first().expect("the stand").foliage,
+        fungal.view().edible_caps(net),
         foliage_before,
         "and the cap is untouched"
     );

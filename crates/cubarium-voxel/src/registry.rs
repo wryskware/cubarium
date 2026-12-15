@@ -156,13 +156,41 @@ pub struct MeadowWindConfig {
     /// 8 since 2026-12-13 (Wrysk's pick from side-by-side sheets): it halves the ground cover's
     /// triangles in the forest and shows only with the camera pulled out.
     pub cover_far_px: f32,
+    /// COVER-DRAPE (Wrysk chose hang, 2026-12-14): the ground cover
+    /// of a tread drawn down over the one-voxel riser below its edge, where soil holds at that
+    /// riser (`VoxelView::soil_holds`, the latticevine's rule), so a gentle slope's steps stop
+    /// reading as bare stripes. The riser takes the tread's own cover, at its density and
+    /// state. Drawing only, with `cover_looks` on; walls are left as they are.
+    pub cover_drape: CoverDrape,
+}
+
+/// COVER-DRAPE (`[render.meadow] cover_drape`): how a tread's ground cover is drawn over the
+/// riser below its edge where soil holds there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverDrape {
+    /// Not drawn: the risers bare, the picture before the drape.
+    Off,
+    /// **The default** (Wrysk 2026-12-14). The tread's blades bent over the lip, hanging down the riser to lengths set by the
+    /// tread's own cover height (a ragged fringe; a grazed tread a short one).
+    #[default]
+    Hang,
+    /// The tread's cover folded down over the lip onto the riser, standing out from the face
+    /// and turning up at the tips (a bank grown over).
+    Fold,
+}
+
+impl CoverDrape {
+    pub fn name(self) -> &'static str {
+        match self { Self::Off => "off", Self::Hang => "hang", Self::Fold => "fold" }
+    }
 }
 
 impl Default for MeadowWindConfig {
     fn default() -> Self {
         Self { strength_calm: 0.4, strength_breezy: 1.0, strength_lively: 2.0,
             sheen: 0.8, sheen_lift: 0.5, sheen_desaturate: 0.3, sheen_ceiling: 0.9, cover_looks: true,
-            cover_far_px: 8.0 }
+            cover_far_px: 8.0, cover_drape: CoverDrape::Hang }
     }
 }
 
@@ -179,6 +207,7 @@ pub fn meadow_wind() -> &'static Registry {
         Row::new("render.meadow.sheen_ceiling", "fraction", Range::fraction(), "the most sheen a lean past a unit-strength gust crest eases toward (soft knee)"),
         Row::new("render.meadow.cover_looks", "bool", Range::fraction(), "draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts"),
         Row::new("render.meadow.cover_far_px", "px", Range::nonneg(), "output pixels per world voxel below which far ground-cover bricks switch to coarser one-voxel blocks (0 off)"),
+        Row::new("render.meadow.cover_drape", "mode (off, hang, fold)", Range::any(), "draw a tread's ground cover down over the riser below its edge where soil holds there (off: bare risers; hang: blades hanging over the lip; fold: the cover folded onto the riser)"),
     ], vec![], vec![]))
 }
 
@@ -2720,6 +2749,37 @@ impl std::str::FromStr for FsrMotion {
     }
 }
 
+/// FEED-STEP (`[light] life_step`): which clock a changing plant record's look (its cells'
+/// growth, fades, colours and glow) follows in the GPU world. A trial, not in the settings
+/// menu; the default is today's look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifeStep {
+    /// Every picture's clock (today's).
+    #[default]
+    Picture,
+    /// The picture's clock held from the first picture that shows each new world tick, so a
+    /// picture between two ticks redoes none of the plants' light.
+    Tick,
+}
+
+impl LifeStep {
+    pub fn name(self) -> &'static str {
+        match self { Self::Picture => "picture", Self::Tick => "tick" }
+    }
+}
+
+impl std::str::FromStr for LifeStep {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "picture" => Ok(Self::Picture),
+            "tick" => Ok(Self::Tick),
+            _ => Err(format!("life_step must be picture or tick, got {value:?}")),
+        }
+    }
+}
+
 impl std::str::FromStr for SmoothResolve {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -2841,6 +2901,8 @@ pub struct ShadeCapConfig {
     pub fsr_reactive: f32,
     /// PLANT-MV: what FSR's motion vectors hold (the plants' own by default).
     pub fsr_motion: FsrMotion,
+    /// FEED-STEP: the clock a changing plant's look follows in the GPU world.
+    pub life_step: LifeStep,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -2902,6 +2964,7 @@ impl Default for ShadeCapConfig {
             fsr_sharpness: 0.0,
             fsr_reactive: 0.5,
             fsr_motion: FsrMotion::Objects,
+            life_step: LifeStep::Picture,
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
@@ -2958,6 +3021,8 @@ pub fn shade_cap() -> &'static Registry {
             "free camera, Smooth through FSR: the reactive mask on figures, water and plants without motion vectors while life moves (1 trusts this frame alone)"),
         Row::new("light.fsr_motion", "mode (camera, objects)", Range::any(),
             "free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu)"),
+        Row::new("light.life_step", "mode (picture, tick)", Range::any(),
+            "GPU world: a changing plant's growth, fades, colours and glow follow every picture's clock, or the clock of the picture that first showed the newest world tick (pictures between ticks redo none of the plants' light; a trial, not in the settings menu)"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -3091,8 +3156,10 @@ mod shade_cap_tests {
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
         // fine latticevine's four, the fine-pass sun mode, the Smooth resolve's two (FSR-PORT),
-        // FSR's motion (PLANT-MV) and its reactive mask (FSR-ON).
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1 + 1);
+        // FSR's motion (PLANT-MV), its reactive mask (FSR-ON) and the life clock's step
+        // (FEED-STEP).
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1 + 1 + 1);
+        assert!(dump.iter().any(|d| d.path == "light.life_step" && d.value == "\"picture\""));
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));

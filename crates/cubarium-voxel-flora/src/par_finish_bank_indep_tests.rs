@@ -18,6 +18,7 @@ pub(super) fn face(x: u32, z: u32) -> Site {
 
 pub(super) fn floor(width: u32, depth: u32) -> World {
     let mut c = fixture::config(width, 12, depth, Topology::Torus);
+    c.soil_hold_deg = 0.0;
     c.voxel_m = 0.125;
     c.seed = 37;
     let w = fixture::shaped(c, |_, y, _| if (1..=2).contains(&y) { Material::Soil } else { Material::Air });
@@ -128,6 +129,7 @@ fn compare(f: &Flora, w: &World, act: &Active, stale: bool, reuse: bool) -> Flor
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn later_fungus_reads_expired_and_attrited_seed_litter_across_both_seams() {
     let w = floor(12, 8);
     let (source, receiver) = seam_pair(&w);
@@ -158,6 +160,7 @@ fn later_fungus_reads_expired_and_attrited_seed_litter_across_both_seams() {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn shower_draw_on_one_slice_sees_litter_from_the_first_tick_of_its_window() {
     let w = floor(12, 8);
     let act = Active::slice(crate::spread::SliceMap::new(2, 0, w.config().wrap()), 0);
@@ -210,6 +213,7 @@ fn shower_draw_on_one_slice_sees_litter_from_the_first_tick_of_its_window() {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn expired_vine_lot_feeds_a_later_fungus() {
     let w = floor(12, 8);
     let (source, receiver) = seam_pair(&w);
@@ -345,6 +349,7 @@ fn a_later_whole_seed_sees_shade_on_just_its_lower_tier_across_both_seams() {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn replacing_a_cover_reopens_the_shade_gate_and_feeds_a_fungus() {
     let w = floor(12, 8);
     let (source, receiver) = seam_pair(&w);
@@ -376,6 +381,7 @@ fn replacing_a_cover_reopens_the_shade_gate_and_feeds_a_fungus() {
 }
 
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn a_cover_tree_fall_discards_verdicts_beyond_the_root_column() {
     let w = floor(12, 8);
     let (source, _) = seam_pair(&w);

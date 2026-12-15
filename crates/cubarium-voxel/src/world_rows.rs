@@ -187,6 +187,10 @@ pub(crate) fn rows() -> Vec<Row> {
         p("standing_support_fill", "fraction of a cell", Range::fraction(), "a cell holds the water above it up as standing water at this fill or more")
             .search(0.3, 0.7)
             .prov("placeholder (design/backlog.md section 1 row 84)"),
+        p("soil_hold_deg", "degrees from level", Range::closed(0.0, 90.0), "soil holds on ground whose real slope (the voxel ground blurred over a ball of 3 voxels) is gentler than this and slides off steeper ground; the latticevine takes only faces where soil cannot hold (0: soil holds nowhere)")
+            .search(30.0, 60.0)
+            .grade("C")
+            .prov("decision (Wrysk 2026-12-14: the ground knows its real slope; 45 to start)"),
         p("outlet_weir_per_tick", "fraction of a brim-full cell per tick", Range::fraction(), "the outlet weir's share of a brim-full sill cell passed per tick (head^1.5)")
             .search(0.01, 0.2)
             .log()
@@ -424,6 +428,10 @@ pub(crate) fn rows() -> Vec<Row> {
             .search(2.0, 30.0)
             .grade("C")
             .prov("ECO-REBALANCE working default"),
+        p("climate.wet_break_s", "s of sim time", nonneg, "the wet season's break: once the dry season is over the Core returns the vapour it drew to the sky, what it still owes relaxing to 0 over this (0: at once; never more than its reservoir holds); about two game hours, so the wet season opens with rain or storms")
+            .search(10.0, 360.0)
+            .grade("C")
+            .prov("Wrysk 2026-12-14, card 20261214-s5d48 (placeholder)"),
         p("climate.fog_form_rh", "RH", nonneg_inf, "fog forms at or above (visual only)").prov("visual"),
         p("climate.fog_clear_rh", "RH", nonneg_inf, "fog clears below (visual only)").prov("visual"),
         p("climate.fog_span_rh", "RH", nonneg_inf, "fog density span (visual only)").prov("visual"),

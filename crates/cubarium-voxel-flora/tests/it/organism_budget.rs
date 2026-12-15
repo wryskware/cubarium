@@ -49,7 +49,7 @@ fn strip(width: u32, pore: f64) -> World {
             mode: cubarium_voxel::weather::DayMode::Off,
             ..Default::default()
         },
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let cap = cubarium_voxel::Materials::DEFAULT.pore_capacity(Material::Soil)
         * w.config().voxel_volume();
@@ -178,7 +178,7 @@ fn wall(avail: f64) -> World {
         depth: 1,
         voxel_m: 0.25,
         seed: 11,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let pore = m.wilting_point(Material::Soil)
