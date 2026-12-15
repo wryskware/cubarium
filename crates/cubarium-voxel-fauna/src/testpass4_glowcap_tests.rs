@@ -1,5 +1,5 @@
 //! **TEST-PASS-4 (independent), GLOWCAP through a capgnawer's bite with its switch off**:
-//! with `mycelium_graze_fraction = 0` a bite finishes the regrown caps and stops there (the
+//! with `graze_fraction = 0` a bite finishes the regrown caps and stops there (the
 //! old caps-only bite), and a glowcap cropped to its refuge feeds nothing; the same scene
 //! with a fraction grazes on into the mycelium (the control). Both layers' books close.
 //!
@@ -8,7 +8,7 @@
 
 use super::predation_fixture::*;
 use crate::{Fauna, FaunaConfig, Food, Founder, StartingStores};
-use cubarium_voxel_flora::{Command as FloraCommand, FaceLayer, Flora, FloraConfig, Site, Species};
+use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 
 const GNAWER: Founder = Founder::Capgnawer;
 
@@ -16,7 +16,7 @@ const GNAWER: Founder = Founder::Capgnawer;
 /// regrow `regrow` × a full bite in one plant step (0: none). Returns the layers, the
 /// gnawer, the fungus site and a full bite.
 fn scene(fraction: f64, regrow: f64) -> (cubarium_voxel::World, Flora, Fauna, Site, f64) {
-    let mut world = clock_off(701);
+    let world = clock_off(701);
     let mut c = FaunaConfig::default();
     let p = &mut c.founders[GNAWER.index()];
     p.diet = crate::Diet::only(Food::CapTissue);
@@ -28,32 +28,15 @@ fn scene(fraction: f64, regrow: f64) -> (cubarium_voxel::World, Flora, Fauna, Si
     p.bite_spill_fraction = 0.0;
     let full_bite = p.gut.bite_per_body_s * p.core.body_max * GNAWER.manifest().controller_period_s;
     let mut fc = FloraConfig::default();
-    fc.step_every = 1;
-    fc.glowcap.mycelium_graze_fraction = fraction;
-    fc.glowcap.defence_per_bite = 0.0;
-    fc.glowcap.maintenance = 0.0;
-    fc.glowcap.wood_rate = 0.0;
-    fc.glowcap.senescence = 0.0;
-    fc.glowcap.propagule_rate = 0.0;
-    fc.glowcap.dark_uptake_per_s = 0.0;
-    // GLOWCAP-2: the open sky would dry the mycelium and move the refuge; this is about bites.
-    fc.glowcap.sun_cap_loss_per_s = 0.0;
-    fc.glowcap.sun_mycelium_loss_per_s = 0.0;
-    // GLOWCAP-3: caps regrow whatever the fixture's moisture; this is about bites.
-    fc.glowcap.cap_flush_wet = 0.0;
-    let wood = fc.glowcap.wood_max;
-    let reserve = fc.glowcap.reserve_cap * wood;
-    let regrown = (regrow * full_bite).min(0.25 * reserve / (1.0 + fc.glowcap.build));
-    fc.glowcap.foliage_rate = regrown / (wood * cubarium_voxel_flora::DT);
+    fc.mycelium.graze_fraction = fraction;
     let mut flora = Flora::new(fc);
     let mut fauna = Fauna::new(c);
     let id = introduce(&mut fauna, &world, GNAWER, StartingStores { body: 1.0, reserve: 0.0 });
     drive(&mut fauna, id, 0.0, true);
     let at = animal(&fauna, id).site;
-    assert!(flora.apply(&world, FloraCommand::Seed { x: i64::from(at.x), z: at.z, species: Species::Glowcap, wood }));
-    let fungus = Site { x: at.x, y: SURFACE_Y, z: at.z };
-    flora.take_foliage_of(fungus, FaceLayer::Fungus, f64::MAX, &(i64::MIN..=i64::MAX)).expect("crop to the refuge");
-    flora.step(&mut world);
+    let fungus = at;
+    let net = flora.seed_troop(&world, at, full_bite, full_bite).unwrap();
+    flora.take_caps(net, full_bite * (1.0 - regrow)).expect("crop to a bite remnant");
     (world, flora, fauna, fungus, full_bite)
 }
 
@@ -72,12 +55,13 @@ fn bite(world: &cubarium_voxel::World, flora: &mut Flora, fauna: &mut Fauna) -> 
 fn with_no_mycelium_offered_a_bite_stops_at_the_regrown_caps() {
     for fraction in [0.5, 0.0] {
         let (world, mut flora, mut fauna, fungus, full_bite) = scene(fraction, 0.25);
-        let before = *flora.view().fungus_at(fungus).unwrap();
-        let caps = flora.view().edible_foliage(&before);
+        let before = flora.view().ground_at(fungus).unwrap().myc;
+        let net = flora.view().troop_at(fungus).unwrap();
+        let caps = flora.view().edible_caps(net);
         assert!(caps > 0.0 && caps < full_bite, "fixture: regrown caps {caps} leave room in a bite {full_bite}");
         assert!(bite(&world, &mut flora, &mut fauna), "fraction {fraction}: it bites the caps");
-        let after = *flora.view().fungus_at(fungus).unwrap();
-        let (cap_loss, wood_loss) = (before.foliage - after.foliage, before.wood - after.wood);
+        let cap_loss = caps - flora.view().edible_caps(net);
+        let wood_loss = before - flora.view().ground_at(fungus).unwrap().myc;
         assert!((cap_loss - caps).abs() < 1e-12, "fraction {fraction}: the caps go first");
         let eaten = fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()];
         if fraction > 0.0 {
@@ -92,9 +76,9 @@ fn with_no_mycelium_offered_a_bite_stops_at_the_regrown_caps() {
 #[test]
 fn with_no_mycelium_offered_a_cropped_glowcap_feeds_nothing() {
     let (world, mut flora, mut fauna, fungus, _) = scene(0.0, 0.0);
-    let s = *flora.view().fungus_at(fungus).unwrap();
-    assert!(flora.view().edible_foliage(&s) <= 1e-12, "fixture: no caps regrew");
+    let s = flora.view().ground_at(fungus).unwrap().clone();
+    assert!(flora.view().edible_caps(s.net) <= 1e-12, "fixture: no caps regrew");
     assert!(!bite(&world, &mut flora, &mut fauna), "nothing edible at its mouth");
-    assert_eq!(flora.view().fungus_at(fungus).unwrap().wood, s.wood);
+    assert_eq!(flora.view().ground_at(fungus).unwrap().myc, s.myc);
     assert_eq!(fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()], 0.0);
 }

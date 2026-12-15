@@ -138,6 +138,7 @@ fn library() -> Arc<ModelLibrary> {
                         start: 0.0,
                     },
                 ],
+                ..PlantModel::default()
             },
         );
     }

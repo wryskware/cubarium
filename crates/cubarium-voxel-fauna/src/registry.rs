@@ -191,7 +191,7 @@ fn species_rows() -> Vec<Row> {
             .search(60.0, 3600.0).log(),
         r("reproduction.clutch_hold_max_s", "s", nonneg, "clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once)")
             .search(0.0, 7200.0),
-        r("reproduction.egg_fungus_radius_m", "m", nonneg, "fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face)")
+        r("reproduction.egg_fungus_radius_m", "m", nonneg, "fungal egg site: an egg goes within this of a face with edible mycelium (0: its own face)")
             .search(0.0, 2.0),
         r("reproduction.brood_share", "fraction of net income", Range::fraction(), "the brood (1 - kappa): share of a mature egg-layer's net income earmarked for its next full clutch; growth draws only above it, hunger ignores it (0 off)")
             .search(0.0, 1.0),

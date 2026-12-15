@@ -1,11 +1,12 @@
 //! Founding shade selection on a hand-built wet floor, without a pre-roll simulation.
+//! MYC-SWITCH: the glowcap is founded as mycelium networks (rule 9), never a stand.
 use cubarium_voxel::{Command, Config, Material, World};
 use cubarium_voxel_fauna::{Fauna, FaunaConfig, Founder};
 use cubarium_voxel_flora::{Flora, FloraConfig, Species};
 use cubarium_voxel_sim::habitat::{self, PreRoll};
 
 #[test]
-fn founding_glowcaps_use_shaded_faces_and_report_their_actual_light() {
+fn founding_glowcap_networks_lie_in_the_shaded_grove_and_feed_capgnawers_there() {
     let mut world = World::empty(Config {
         width: 9,
         height: 8,
@@ -92,29 +93,16 @@ fn founding_glowcaps_use_shaded_faces_and_report_their_actual_light() {
     counts[Founder::Capgnawer.index()] = 1;
     let seeded = habitat::seed_pre_rolled(&mut world, &mut flora, &mut fauna, &pre, counts);
     let v = flora.view();
-    let fungi: Vec<_> = v
-        .stands
-        .iter()
-        .filter(|s| s.species == Species::Glowcap)
-        .collect();
     assert!(
-        !fungi.is_empty(),
-        "the eligible shaded ground must get founders"
+        v.stands.iter().all(|s| s.species != Species::Glowcap),
+        "no glowcap stand is founded"
     );
-    for fungus in fungi {
-        let sky =
-            world
-                .view()
-                .sky_visibility(i64::from(fungus.site.x), fungus.site.y, fungus.site.z);
-        assert!(
-            (fungus.light - sky).abs() < 1e-12,
-            "with no plants the founded light equals terrain sky: {} vs {sky}",
-            fungus.light
-        );
-        assert!(
-            fungus.light <= threshold,
-            "a founder on a lit face: {fungus:?}"
-        );
+    assert!(seeded.networks > 0, "the shaded grove founds networks: {seeded:?}");
+    let held: Vec<_> = v.ground.iter().filter(|g| g.myc > 0.0).collect();
+    assert!(!held.is_empty(), "the networks hold mycelium");
+    for g in &held {
+        let sky = world.view().sky_visibility(i64::from(g.site.x), g.site.y, g.site.z);
+        assert!(sky <= threshold, "mycelium on a lit face: {:?} sky {sky}", g.site);
     }
     assert_eq!(
         seeded.founders[Founder::Capgnawer.index()],
@@ -139,11 +127,8 @@ fn founding_glowcaps_use_shaded_faces_and_report_their_actual_light() {
         for c in &graph.components { *sizes.entry(*c).or_default() += 1; }
         assert!(sizes[&component] < *sizes.values().max().unwrap(), "food is outside the largest component");
         assert!(
-            v.stands
-                .iter()
-                .filter(|s| s.species == Species::Glowcap && s.light <= threshold)
-                .any(|s| graph.component_of(s.site) == Some(component)),
-            "the component holds dark glowcaps"
+            held.iter().any(|g| graph.component_of(g.site) == Some(component)),
+            "the component holds glowcap mycelium"
         );
     }
     assert!(seeded.acceptance.accepted, "{:?}", seeded.acceptance);

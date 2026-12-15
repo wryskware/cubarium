@@ -271,6 +271,27 @@ pub struct JobsAtReply {
     pub target: BrushTarget,
     /// Display name used by the field guide, when a species is present.
     pub species: Option<String>,
+    /// MYC-DRAW: the glowcap troop the pick named (its species `glowcap`, target `stand`);
+    /// absent for anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub troop: Option<TroopPick>,
+}
+
+/// MYC-DRAW: **a picked glowcap troop**: its network, the caps it shows and their mass, and
+/// the network's health, its mycelium over what its ground can carry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TroopPick {
+    /// The network's id.
+    pub net: u32,
+    /// The caps standing (drawn) now.
+    pub caps: u32,
+    /// The caps' mass, kg.
+    pub cap_kg: f64,
+    /// The network's mycelium, kg, and its faces' capacity, kg, at its last closed cycle.
+    pub mass_kg: f64,
+    pub capacity_kg: f64,
+    /// `mass_kg / capacity_kg` (0 with no capacity).
+    pub health: f64,
 }
 
 /// **A box of cells** (module note): `x = [x0, len]` and `z = [z0, len]` canonical intervals

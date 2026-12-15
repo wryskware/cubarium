@@ -89,6 +89,11 @@ mod snail_stuck_tests;
 #[path = "../ecs_life_tests.rs"]
 mod ecs_life_tests;
 
+// BIRTH-QUERY: a parent held before her site makes no site query, tested independently.
+#[cfg(test)]
+#[path = "../birth_query_indep_tests.rs"]
+mod birth_query_indep_tests;
+
 // SCHEDULE-TESTS: the cue fields' phases (FIELD-PHASES), tested independently.
 #[cfg(test)]
 #[path = "../field_phases_indep_tests.rs"]
@@ -491,6 +496,10 @@ mod colony_show_tests;
 #[cfg(test)]
 #[path = "../capgnawer_tests.rs"]
 mod capgnawer_tests;
+// MYC-PAIR-TESTS: the independent pass over capgnawers eating glowcap troops (package 2).
+#[cfg(test)]
+#[path = "../myc_eaters_indep_tests.rs"]
+mod myc_eaters_indep_tests;
 #[cfg(test)]
 #[path = "../defended_stand_tests.rs"]
 mod defended_stand_tests;

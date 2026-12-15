@@ -162,6 +162,7 @@ fn a_plant_establishes_on_a_lit_glowcap_face_and_the_glowcap_stays() {
 /// a face a velvetpad holds, with litter there for the glowcap's substrate gate: the
 /// glowcap germinates and the pad is the same stand after.
 #[test]
+#[ignore = "MYC-CLEAN: glowcap stands removed"]
 fn a_glowcap_establishes_under_a_plant_on_litter_and_the_plant_stays() {
     let mut world = slab(3);
     let mut flora = Flora::new(quiet());
@@ -178,6 +179,44 @@ fn a_glowcap_establishes_under_a_plant_on_litter_and_the_plant_stays() {
     let l = flora.view().ledger;
     assert_eq!(l.overtopped[PAD.index()], 0);
     assert_conserved(&flora, "glowcap under a pad");
+}
+
+/// **MYC-SWITCH: a glowcap spore never comes up, and a glowcap stand casts none.** The
+/// fixture above, where the glowcap's own gates pass: its banked spore stays in the bank
+/// through three checks and no glowcap stand is born. A full-grown glowcap stand with the
+/// shipped propagule rate funds and lands nothing over three checks. The glowcap is its
+/// mycelium networks now (`mycelium.rs`).
+#[test]
+fn a_glowcap_spore_never_comes_up_and_a_glowcap_stand_casts_none() {
+    let mut world = slab(3);
+    let mut flora = Flora::new(quiet());
+    litter(&mut flora, 1);
+    assert!(plant(&mut flora, &world, 1, PAD), "the pad founder");
+    flora.step(&mut world);
+    let g = flora.view().establishment_gates(&world.view(), face(1), GLOW);
+    assert!(g.passes(), "fixture: the glowcap's own gates pass on the pad's face: {g:?}");
+    land(&mut flora, 1, GLOW);
+    let banked = flora.view().ground_at(face(1)).unwrap().seed_organic(GLOW);
+    assert!(banked > 0.0, "fixture: the spore is banked");
+    checks(&mut flora, &mut world, 1, 3);
+    assert!(on(&flora, 1, GLOW).is_none(), "no glowcap stand comes up");
+    assert_eq!(flora.view().ledger.seeds_germinated[GLOW.index()], 0);
+    assert_eq!(flora.view().ground_at(face(1)).unwrap().seed_organic(GLOW), banked, "the spore stays banked");
+    assert_conserved(&flora, "a banked glowcap spore");
+
+    let mut c = quiet();
+    c.glowcap.propagule_rate = FloraConfig::default().glowcap.propagule_rate;
+    assert!(c.glowcap.propagule_rate > 0.0, "fixture: the shipped glowcap casts spores");
+    let mut world = slab(3);
+    let mut flora = Flora::new(c);
+    litter(&mut flora, 1);
+    assert!(plant(&mut flora, &world, 1, GLOW), "a glowcap stand placed by hand");
+    checks(&mut flora, &mut world, 1, 3);
+    let l = flora.view().ledger;
+    assert_eq!((l.propagule_funded[GLOW.index()], l.propagule_landed[GLOW.index()]), (0.0, 0.0), "no spore cast");
+    assert_eq!(l.seeds_landed[GLOW.index()], 0);
+    assert!(flora.view().ground.iter().all(|g| g.seed_organic(GLOW) == 0.0), "no glowcap cohort anywhere");
+    assert_conserved(&flora, "a glowcap stand stepped");
 }
 
 /// **Founders ask only their own place.** A glowcap founder goes onto a plant's face and a

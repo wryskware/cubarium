@@ -89,14 +89,16 @@ fn fungal_read(world: &World, flora: &Flora, cap_x: f64) -> f64 {
 fn a_glowcap_cropped_to_its_floor_gives_off_no_fungal_scent() {
     let world = clock_off(59);
     let mut config = FloraConfig::default();
-    config.glowcap.mycelium_graze_fraction = 0.0;
+    config.mycelium.graze_fraction = 0.0;
     let mut flora = Flora::new(config);
-    let (site, place) = grown(&mut flora, &world, Species::Glowcap, 30, 6);
+    let site = Site { x: 30, y: SURFACE_Y, z: 6 };
+    let mass = flora.config().mycelium.troop_min_kg;
+    let net = flora.seed_troop(&world, site, mass, mass).unwrap();
     let cap_x = (f64::from(site.x) + 0.5) * VOXEL_M;
     let full = fungal_read(&world, &flora, cap_x);
     assert!(full > 0.0, "fixture: full caps are smelled 1 m off ({full})");
-    assert!(flora.take_foliage_of(site, place, 1.0e9, &ALL_LAYERS).is_some(), "fixture: caps to crop");
-    assert!(stand_of(&flora, site, place).foliage > 0.0, "fixture: the refuge stays on the stand");
+    assert!(flora.take_caps(net, 1.0e9).is_some(), "fixture: caps to crop");
+    assert!(flora.view().ground_at(site).unwrap().myc > 0.0, "fixture: the refuge stays on the face");
     let cropped = fungal_read(&world, &flora, cap_x);
     assert_eq!(cropped, 0.0, "caps at their floor give off no scent (full read {full})");
 }
@@ -107,7 +109,18 @@ fn a_glowcap_cropped_to_its_floor_gives_off_no_fungal_scent() {
 /// film's capacity, 0 at the refuge.
 #[test]
 fn a_hunters_habitat_cue_reads_only_edible_food() {
-    for (species, food) in [(Species::Glowcap, Food::CapTissue), (Species::Bloomcrown, Food::Foliage)] {
+    {
+        let world = clock_off(61);
+        let mut flora = Flora::new(FloraConfig::default());
+        let site = Site { x: 20, y: SURFACE_Y, z: 6 };
+        let mass = flora.config().mycelium.troop_min_kg;
+        let net = flora.seed_troop(&world, site, mass, mass).unwrap();
+        assert_eq!(crate::hunt::troop_cue(&flora.view(), net, Food::CapTissue), 1.0);
+        flora.take_caps(net, f64::MAX).unwrap();
+        assert_eq!(crate::hunt::troop_cue(&flora.view(), net, Food::CapTissue), 0.0);
+    }
+    {
+        let (species, food) = (Species::Bloomcrown, Food::Foliage);
         let world = clock_off(61);
         let mut flora = Flora::new(FloraConfig::default());
         let (site, place) = grown(&mut flora, &world, species, 20, 6);

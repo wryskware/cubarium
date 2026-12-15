@@ -1430,7 +1430,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
 
     fn feed_plants_of(&mut self, encoder: &encode::Encoder) {
         self.packer.fine_bloomcrowns.clear();
-        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(encoder.fine_bloomcrowns())));
+        self.packer.fed_plants = Some(Arc::new(encoder.fine_plants(&encoder.fine_ids())));
     }
 
     fn feed_settle(&mut self) -> Result<()> {

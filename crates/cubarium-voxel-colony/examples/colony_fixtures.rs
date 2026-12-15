@@ -136,9 +136,9 @@ fn main() -> anyhow::Result<()> {
     write(&dir, "edit_paint_seam.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Fell, at: vec![[511, 40, 100], [0, 40, 100], [1, 40, 100]], radius: 1.0, animals: vec![], stands: vec![], priority: None, instant: false } })?;
     write(&dir, "edit_paint_hunt_click.json", &EditEnvelope { colony: ColonyEdit::Paint { kind: BrushKind::Hunt, at: vec![], radius: 0.0, animals: vec![8001], stands: vec![], priority: Some(4), instant: false } })?;
     write(&dir, "reply_edit_paint.json", &EditReply { ok: true, id: Some(62), ids: vec![62, 63], count: 2, error: None })?;
-    write(&dir, "reply_jobs_at_tree.json", &JobsAtReply { jobs: vec![BrushKind::Fell, BrushKind::Gather], target: BrushTarget::Stand, species: Some("Vaulttree".into()) })?;
-    write(&dir, "reply_jobs_at_animal.json", &JobsAtReply { jobs: vec![BrushKind::Hunt], target: BrushTarget::Animal, species: Some("Frondgrazer".into()) })?;
-    write(&dir, "reply_jobs_at_ground.json", &JobsAtReply { jobs: vec![], target: BrushTarget::Ground, species: None })?;
+    write(&dir, "reply_jobs_at_tree.json", &JobsAtReply { jobs: vec![BrushKind::Fell, BrushKind::Gather], target: BrushTarget::Stand, species: Some("Vaulttree".into()), troop: None })?;
+    write(&dir, "reply_jobs_at_animal.json", &JobsAtReply { jobs: vec![BrushKind::Hunt], target: BrushTarget::Animal, species: Some("Frondgrazer".into()), troop: None })?;
+    write(&dir, "reply_jobs_at_ground.json", &JobsAtReply { jobs: vec![], target: BrushTarget::Ground, species: None, troop: None })?;
 
     // The replies.
     write(&dir, "reply_edit_ok.json", &EditReply { ok: true, id: Some(57), ids: vec![57], count: 30, error: None })?;

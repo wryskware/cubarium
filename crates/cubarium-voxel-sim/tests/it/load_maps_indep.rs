@@ -13,7 +13,7 @@
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, Topology, World};
 use cubarium_voxel_fauna::{Actions, Command as FaunaCommand, Controller, Fauna, FaunaConfig, Founder, Response, StartingStores};
-use cubarium_voxel_flora::{Command as PlantCommand, Deposit, DepositKind, Flora, FloraConfig, Site, Species};
+use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site};
 use cubarium_voxel_sim::{saved, Sim, SimConfig};
 
 const V: f64 = 0.25;
@@ -143,8 +143,8 @@ fn events(sim: &mut Sim, snail: u64) {
         4 => assert!(sim.flora_mut().deposit(Site { x: 7, y: TOP, z: 3 }, Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.01, energy: 2.0 })),
         // A fungal source by the capgnawer.
         6 => sim.with_layers_mut(|world, flora, _| {
-            let wood = flora.config().species(Species::Glowcap).wood_max;
-            assert!(flora.apply(world, PlantCommand::Seed { x: 13, z: 8, species: Species::Glowcap, wood }), "fixture: a glowcap stands");
+            let mass = flora.config().mycelium.troop_min_kg;
+            flora.seed_troop(world, Site { x: 13, y: TOP, z: 8 }, mass, mass).expect("fixture: a glowcap troop");
         }),
         // A flood beside the snail on a map that held no water, and film seeded on the faces
         // it wets.
