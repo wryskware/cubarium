@@ -89,6 +89,11 @@ mod snail_stuck_tests;
 #[path = "../ecs_life_tests.rs"]
 mod ecs_life_tests;
 
+// BIRTH-QUERY: a parent held before her site makes no site query, tested independently.
+#[cfg(test)]
+#[path = "../birth_query_indep_tests.rs"]
+mod birth_query_indep_tests;
+
 // SCHEDULE-TESTS: the cue fields' phases (FIELD-PHASES), tested independently.
 #[cfg(test)]
 #[path = "../field_phases_indep_tests.rs"]

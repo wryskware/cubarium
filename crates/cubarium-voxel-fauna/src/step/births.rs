@@ -945,11 +945,55 @@ pub(super) fn lay_held(fauna: &mut crate::live::Cx<'_>, i: usize, sc: &SpeciesCo
 pub(super) enum LaySite {
     Larva(Option<LarvaGoal>),
     Vine(Option<(cubarium_voxel_flora::Face, Site)>),
+    /// BIRTH-QUERY: no query was made, because [`lay`] holds this parent at a gate before it
+    /// reads her site ([`held_before_site`]).
+    Held,
+}
+
+/// BIRTH-QUERY: the gate that holds an eligible layer before [`lay`] reads where her clutch
+/// goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum HeldAt {
+    /// LIFE-HISTORY: her breeding season is shut, or the year's clutches are laid.
+    Season,
+    /// **A full clutch first**: her reserve does not yet pay for the full clutch and her wait
+    /// for it has not run out.
+    ClutchWait,
+}
+
+/// The gate, if any, that holds layer `a` between her hold being met and [`lay`] reading
+/// her site: the breeding season, then the wait for a full clutch, in [`lay`]'s order. One
+/// rule for [`lay`], which acts on it, and for [`lay_query`], which makes no query for a
+/// parent it holds.
+///
+/// It reads her own body, her lineage's rule and the world's year only. Between the parents'
+/// pass and her own laying nothing writes what it reads but the year's count of her own
+/// clutches, which only grows: a parent held in the pass is still held in her laying.
+pub(super) fn held_before_site(
+    rule: &crate::Reproduction,
+    sc: &SpeciesConfig,
+    a: &Animal,
+    year: Option<cubarium_voxel::weather::Year>,
+    dry: cubarium_voxel::weather::DrySeasonClock,
+) -> Option<HeldAt> {
+    if !rule.season_allows_in(year, dry, a.reproduction.season) {
+        return Some(HeldAt::Season);
+    }
+    if rule.clutch_max > 0 {
+        let wait = rule.clutch_hold_max_ticks();
+        // Full: what this body's own reserve cap can pay for, at most `clutch_max` (D1b).
+        let full = rule.full_clutch(sc.reserve_of(a.body));
+        if wait > 0 && rule.clutch_for(a.reserve) < full && a.reproduction.clutch_wait_ticks < wait {
+            return Some(HeldAt::ClutchWait);
+        }
+    }
+    None
 }
 
 /// The query [`lay`] would make for parent `i`, on the layer as it stands; `None` for a
 /// parent that does not make one (or would not reach it: a retry, a hold not met, a wall),
-/// and for a query a cold cache refused (it is made in [`lay`] then).
+/// and for a query a cold cache refused (it is made in [`lay`] then); [`LaySite::Held`] for
+/// a parent of a querying lineage that [`lay`] holds before her site ([`held_before_site`]).
 ///
 /// ECS-S5: `me` is body `i` as the parents' pass holds it (its eligibility clock just
 /// advanced); every other body is read from the roster as at the stage's start. The query
@@ -964,16 +1008,24 @@ pub(super) fn lay_query(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, me
         return None;
     }
     let phys = fauna.config.founder(lineage);
+    let larva = phys.larva.is_some();
+    if !larva && phys.egg_site != crate::EggSite::Vine {
+        return None;
+    }
+    // BIRTH-QUERY: a parent `lay` holds before it reads her site (her season, the wait for a
+    // full clutch) makes no query: a mother saving for a full clutch searched for a host on
+    // every tick of her wait, and the answer was dropped.
+    if held_before_site(&rule, &sc, a, view.year(), view.dry_season_clock()).is_some() {
+        return Some(LaySite::Held);
+    }
     let mut o = crate::own::Own::frozen(*fauna, i);
     *o.me = *me;
-    let got = if phys.larva.is_some() {
+    let got = if larva {
         // ECO-BW-2: the hosts her flights gave up, as her nest reflex reads them.
         let shunned = shunned_now(crate::own::side_get!(o, walk_shun), o.tick);
         LaySite::Larva(larva_goal_aimed(&mut o, i, view, flora, &shunned).map(|(g, _)| g))
-    } else if phys.egg_site == crate::EggSite::Vine {
-        LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
     } else {
-        return None;
+        LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
     };
     (!o.bailed()).then_some(got)
 }
@@ -1071,24 +1123,29 @@ pub(super) fn lay(
     // the clutch wait (FINDINGS-FIX-2), so the wait is not spent while the window is shut.
     let year = view.year();
     let dry = view.dry_season_clock();
-    if !rule.season_allows_in(year, dry, season_of(fauna, i)) {
-        fauna.ledger_mut().season_waits += 1;
-        return;
-    }
     // **A full clutch first** (the capgnawer package): with a clutch from surplus and a
     // wait, a body short of `clutch_max` eggs keeps feeding and lays when its reserve pays
     // for the full clutch, or what it can at the end of the wait.
-    if rule.clutch_max > 0 {
-        let wait = rule.clutch_hold_max_ticks();
-        let a = &mut fauna.animals[i];
-        // Full: what this body's own reserve cap can pay for, at most `clutch_max` (D1b).
-        let full = rule.full_clutch(sc.reserve_of(a.body));
-        if wait > 0 && rule.clutch_for(a.reserve) < full && a.reproduction.clutch_wait_ticks < wait {
-            a.reproduction.clutch_wait_ticks += 1;
+    match held_before_site(rule, sc, &fauna.animals[i], year, dry) {
+        Some(HeldAt::Season) => {
+            fauna.ledger_mut().season_waits += 1;
+            return;
+        }
+        Some(HeldAt::ClutchWait) => {
+            fauna.animals[i].reproduction.clutch_wait_ticks += 1;
             lay_held(fauna, i, sc, LAY_CLUTCH_WAIT);
             return;
         }
+        None => {}
     }
+    // BIRTH-QUERY: the parents' pass made no query for a parent it saw held at one of those
+    // gates, and she is held here too (`held_before_site`). Were she not, the query below
+    // would be made now, on the layer as this lane has left it, not as the pass read it.
+    debug_assert!(
+        !matches!(pre, Some(LaySite::Held)),
+        "BIRTH-QUERY: parent {} was held before her site in the parents' pass and is not held in her laying",
+        fauna.animals[i].id
+    );
     // Not on a wall: a clutch goes on the litter the body is standing in.
     if fauna.animals[i].mobility.climb.is_some() {
         lay_held(fauna, i, sc, LAY_WALL);
