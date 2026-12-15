@@ -18,11 +18,14 @@ extends PanelContainer
 ## speed in force asks for (20 ticks a second at 1×), and the milliseconds a tick took, the mean
 ## and the slowest over that second (the session's `tick_costs()`).
 ##
+## Pinned rows sit above the folding groups, always in declaration order. Only changing the
+## layout writes [dev_panel] pins (row names) and unfolded (group names) to the shell settings.
+##
 ## The rows come from one list, `declare_rows()`: a row is one Dictionary, so adding one is
 ## one entry there. Keys:
 ##   section  "Settings" (mirrors a Settings tab row) or "Dev" (no Settings counterpart)
-##   group    optional: a sub-header within the section, shown where it changes
-##   name     the row's words
+##   group    the folding group (defaults to the section for Settings)
+##   name     the row's words, also its unique pin key
 ##   type     "toggle" (a switch), "stops" (a stepped slider, as the Settings tab's dot
 ##            sliders), "options" (an option list) or "slider" (`range`: [min, max, step])
 ##   options  for "stops" and "options": [[value, words], ...]
@@ -50,6 +53,7 @@ extends PanelContainer
 const SettingsPage := preload("res://ui/settings.gd")
 const TopBarScript := preload("res://ui/top_bar.gd")
 const DotFont := preload("res://ui/neon/dot_font.gd")
+const DEFAULT_PINS := ["Dot font", "Full weather", "Sensor: nearby animals"]
 
 ## The strip's width and its gap to the screen's edges, in UI pixels (the UI is 1:1 at
 ## 1920×1080 and above, `ui/window_fit.gd`).
@@ -71,8 +75,11 @@ var rows: Array = []
 ## Dev rows with no getter in the renderer: the value last set here (this run only).
 var dev_values := {}
 
-## Row name -> {"row": Dictionary, "control": Control, "words": Label or null, "line": Control}
+## Row name -> row, control, words (Label or null), line and pin button.
 var _controls := {}
+var _pinned: VBoxContainer
+var _pin_hint: Label
+var _groups := {}
 var _updating := false
 var _readout: Label
 var _scroll: ScrollContainer
@@ -117,25 +124,9 @@ func _ready() -> void:
 	_list = VBoxContainer.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.add_child(_list)
+	_list.minimum_size_changed.connect(_fit, CONNECT_DEFERRED)
 	rows = declare_rows()
-	var section := ""
-	var group := ""
-	for row in rows:
-		if row["section"] != section:
-			section = row["section"]
-			group = ""
-			var header := Label.new()
-			header.text = section
-			_list.add_child(header)
-		if row.get("group", "") != group:
-			group = row.get("group", "")
-			if group != "":
-				var sub := Label.new()
-				sub.theme_type_variation = &"Small"
-				sub.text = group
-				sub.modulate = Color(1, 1, 1, 0.65)
-				_list.add_child(sub)
-		_add_row(row)
+	_build_list()
 	_dock_button.text = _dock_words()
 	if shell != null and shell.settings_page != null:
 		# After the shell's own handler (connected first), so the rows show the stored value.
@@ -388,9 +379,114 @@ func _store_dot_font(which: String) -> void:
 	shell.settings.save(shell.settings_path)
 
 
-func _add_row(row: Dictionary) -> void:
+func _build_list() -> void:
+	var pins = shell.settings.get_value("dev_panel", "pins", DEFAULT_PINS)
+	var unfolded = shell.settings.get_value("dev_panel", "unfolded", [])
+	var title := Label.new()
+	title.text = "Pinned"
+	_list.add_child(title)
+	_pinned = VBoxContainer.new()
+	_list.add_child(_pinned)
+	_pin_hint = Label.new()
+	_pin_hint.theme_type_variation = &"Small"
+	_pin_hint.modulate.a = 0.65
+	_pin_hint.text = "Pin a row to keep it here."
+	_list.add_child(_pin_hint)
+	var section := ""
+	for row in rows:
+		var group: String = row.get("group", row["section"])
+		if row["section"] != section:
+			section = row["section"]
+			if section != group:
+				var heading := Label.new()
+				heading.text = section
+				_list.add_child(heading)
+		if not _groups.has(group):
+			_add_group(group, group in unfolded)
+		_add_row(row, group, row["name"] in pins)
+	_update_groups()
+
+
+func _add_group(group: String, unfolded: bool) -> void:
+	var header := Button.new()
+	header.focus_mode = Control.FOCUS_NONE
+	header.flat = true
+	header.toggle_mode = true
+	header.button_pressed = unfolded
+	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_list.add_child(header)
+	# The whole header is one click target, including the name and count.
+	var labels := HBoxContainer.new()
+	header.add_child(labels)
+	labels.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	labels.offset_left = 30
+	labels.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var title := Label.new()
+	title.text = group
+	labels.add_child(title)
+	var count := Label.new()
+	count.theme_type_variation = &"Small"
+	labels.add_child(count)
+	var body := VBoxContainer.new()
+	_list.add_child(body)
+	_groups[group] = {"header": header, "count": count, "body": body}
+	header.toggled.connect(_layout_changed.unbind(1))
+
+
+func _update_groups() -> void:
+	_pinned.visible = _pinned.get_child_count() > 0
+	_pin_hint.visible = not _pinned.visible
+	for g in _groups.values():
+		var unfolded: bool = g.header.button_pressed
+		g.header.text = "▾" if unfolded else "▸"
+		g.count.text = "" if unfolded else "(%d)" % g.body.get_child_count()
+		g.body.visible = unfolded and g.body.get_child_count() > 0
+		# A group whose rows are all pinned has nothing left to fold: no header.
+		g.header.visible = g.body.get_child_count() > 0
+
+
+func _layout_changed() -> void:
+	_update_groups()
+	var pins := _controls.keys().filter(func(n): return _controls[n].pin.button_pressed)
+	var unfolded := _groups.keys().filter(func(g): return _groups[g].header.button_pressed)
+	shell.settings.set_value("dev_panel", "pins", pins)
+	shell.settings.set_value("dev_panel", "unfolded", unfolded)
+	shell.settings.save(shell.settings_path)
+
+
+func _toggle_pin(name: String, group: String) -> void:
+	var c: Dictionary = _controls[name]
+	var target: VBoxContainer = _pinned if c.pin.button_pressed else _groups[group].body
+	# Count only the earlier declared rows already in the destination.
+	var index := 0
+	for row in rows:
+		if row["name"] == name:
+			break
+		if _controls[row["name"]].line.get_parent() == target:
+			index += 1
+	c.line.reparent(target, false)
+	target.move_child(c.line, index)
+	_pin_words(c.pin, name)
+	_layout_changed()
+
+
+func _pin_words(pin: Button, name: String) -> void:
+	pin.text = "★" if pin.button_pressed else "☆"
+	pin.tooltip_text = ("Unpin " if pin.button_pressed else "Pin ") + name
+
+
+func _add_row(row: Dictionary, group: String, pinned: bool) -> void:
 	var line := HBoxContainer.new()
-	_list.add_child(line)
+	var body: VBoxContainer = _pinned if pinned else _groups[group].body
+	body.add_child(line)
+	var pin := Button.new()
+	pin.focus_mode = Control.FOCUS_NONE
+	pin.flat = true
+	pin.toggle_mode = true
+	pin.button_pressed = pinned
+	_pin_words(pin, row["name"])
+	pin.pressed.connect(_toggle_pin.bind(row["name"], group))
+	line.add_child(pin)
 	var label := Label.new()
 	label.theme_type_variation = &"Small"
 	label.text = row["name"]
@@ -435,7 +531,8 @@ func _add_row(row: Dictionary) -> void:
 			control = slider
 			words = Label.new()
 			words.theme_type_variation = &"Small"
-			words.custom_minimum_size.x = 76
+			# Leave room for the pin and the row name when the scrollbar is visible.
+			words.custom_minimum_size.x = 56
 		"options":
 			var pick := OptionButton.new()
 			for o in row["options"]:
@@ -447,7 +544,7 @@ func _add_row(row: Dictionary) -> void:
 	line.add_child(control)
 	if words != null:
 		line.add_child(words)
-	_controls[row["name"]] = {"row": row, "control": control, "words": words, "line": line}
+	_controls[row["name"]] = {"row": row, "control": control, "words": words, "line": line, "pin": pin}
 
 
 ## A row changed here: apply it through the row's setter, show what is in force now.
