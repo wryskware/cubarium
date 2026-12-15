@@ -75,3 +75,12 @@ mod stonecushion_succulent_indep;
 mod stonecushion_clumps_saves;
 mod stonecushion_runners_indep;
 mod thin_soil_gate_indep;
+
+/// A photosynthetic species' basal upkeep before the light rule (Wrysk 2026-12-14): derived at
+/// the biomass reference, not at `p_world`, at the default clocks. For fixtures that test
+/// something else at the old margin.
+pub(crate) fn old_upkeep(config: &cubarium_voxel_flora::FloraConfig, sp: cubarium_voxel_flora::Species) -> f64 {
+    use cubarium_voxel_flora::derive::{P_BIOMASS_REF, photo_maintenance, photo_spec};
+    let spec = photo_spec(sp).expect("a photosynthetic species");
+    photo_maintenance(config.species(sp), spec, cubarium_voxel::weather::EcologyClocks::DEFAULT, P_BIOMASS_REF)
+}

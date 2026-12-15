@@ -1537,6 +1537,10 @@ fn a_decomposing_litter_cohort_releases_exactly_its_mineral() {
 fn growth_stops_when_the_site_s_mineral_is_spent_though_light_and_water_are_ample() {
     let arm = |initial_mineral: f64| -> (Flora, World) {
         let mut config = FloraConfig::default();
+        // The bloomcrown's upkeep before the light rule (2026-12-14): at six times it the
+        // stand respires what it would have built and never draws the pool down, so the
+        // mineral cap this test pins is not the binding one.
+        config.bloomcrown.maintenance = crate::old_upkeep(&config, Species::Bloomcrown);
         config.initial_mineral = initial_mineral;
         config.bloomcrown.n_tissue = 1.0;
         config.bloomcrown.nutrient_half = 0.0;

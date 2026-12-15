@@ -119,8 +119,9 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   angle (45° to start) and slides off steeper ground; a vine takes only ground too steep for soil, so a gentle
   slope's steps are the grass's and walls keep their vines. On "World 6 kept" this takes 51,665 of 182,937 vine
   faces, 13 % of the vine's leaf (`art/gen/runs/plant-spacing-2026-12-14/vine-steps-today-vs-soil-holds.png`).
-  Grass draped over a gentle step's edge, so the steps stop reading as stripes, is a look to bring Wrysk in
-  pictures before it ships.
+  Grass draped over a gentle step's edge, so the steps stop reading as stripes: **Wrysk chose "hang"** (2026-12-14),
+  the tread's blades bent over the lip and hanging down the step, over "fold" and bare steps
+  (`art/gen/runs/plant-spacing-2026-12-14/drape/`). Drawing only; `[render.meadow] cover_drape`.
 - **Flowers and fruit in bunches.** Flowers and berries on a grid ruin the effect. They come in fewer, bigger
   bunches, about two per 4x4 voxels, and the simulation pools fruit per bloom to match. Scattered clusters would be
   more detail than needed, and too many single berries to simulate. The simulation changes to match the look, which

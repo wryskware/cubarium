@@ -850,7 +850,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1340 rows)
+**`flora.*`** (1377 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -873,7 +873,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.bloomcrown.maintenance` | 0.00031752257830851516 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.bloomcrown.maintenance` | 0.001905135469851091 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.bloomcrown.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.bloomcrown.foliage_rate` | 0.03765663756592795 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.bloomcrown.wood_rate` | 0.009414159391481988 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1009,7 +1009,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.umbrellafrond.maintenance` | 0.00026325508310669617 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.umbrellafrond.maintenance` | 0.0015795304986401767 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.umbrellafrond.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.umbrellafrond.foliage_rate` | 0.031220775872842083 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.umbrellafrond.wood_rate` | 0.007805193968210521 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1145,7 +1145,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.springturf.maintenance` | 0.0007315584531356865 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.springturf.maintenance` | 0.0043893507188141195 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.springturf.senescence` | 0.0005981221912837373 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.springturf.foliage_rate` | 0.08675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.springturf.wood_rate` | 0.021689820984363894 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1281,7 +1281,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 1.0 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.stonecushion.maintenance` | 0.000032369626538411804 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.stonecushion.maintenance` | 0.0001942177592304709 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.stonecushion.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.stonecushion.foliage_rate` | 0.004905236438002297 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.stonecushion.wood_rate` | 0.0012263091095005743 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1417,7 +1417,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.velvetpad.maintenance` | 0.00005725240068018416 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.velvetpad.maintenance` | 0.00034351440408110495 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.velvetpad.senescence` | 0.00004916072805071814 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.velvetpad.foliage_rate` | 0.008675928393745558 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.velvetpad.wood_rate` | 0.0021689820984363895 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1689,7 +1689,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.vaulttree.maintenance` | 0.00012607151849751018 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.vaulttree.maintenance` | 0.0007564291109850611 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.vaulttree.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.vaulttree.foliage_rate` | 0.01910465681753921 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.vaulttree.wood_rate` | 0.004776164204384803 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1825,7 +1825,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.lanternberry.maintenance` | 0.0002056441881079844 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.lanternberry.maintenance` | 0.001233865128647906 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.lanternberry.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.lanternberry.foliage_rate` | 0.02438840318182881 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.lanternberry.wood_rate` | 0.006097100795457202 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -1961,7 +1961,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
-| `flora.siphonreed.maintenance` | 0.0002957530430858711 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
+| `flora.siphonreed.maintenance` | 0.0017745182585152267 | /s per unit wood | [0, inf) | yes | B | placeholder | wood upkeep m_w |
 | `flora.siphonreed.senescence` | 0.0001993740637612458 | /s of foliage | [0, inf) | yes | B | placeholder | leaf fall m_p, to litter |
 | `flora.siphonreed.foliage_rate` | 0.022084181365897782 | organic/s per unit wood | [0, inf) | yes | D | placeholder | foliage regrowth cap r_p |
 | `flora.siphonreed.wood_rate` | 0.0055210453414744455 | /s per unit wood | [0, inf) | yes | C | placeholder | wood growth cap r_w |
@@ -2129,6 +2129,40 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.latticevine.founder_spread_m` | 3.0 | m of floor | [0, inf) | 0–8 | - | placeholder | floor distance founders keep while the walls allow it; the rest fill at founder_spacing; 0 off |
 | `flora.latticevine.seed_max_age_s` | 28800.0 | s | [0, inf) | yes | C | placeholder | a banked latticevine seed (voided from a gut) older than this at its check falls to litter |
 | `flora.latticevine.seep_drinker` | true | switch (true / false) | (-inf, inf) |  | N | decision | VINE-SEEP: faces also drink the pore water of the wall cell they cling to (the aquifer under the table), beside the root box |
+| `flora.mycelium.k_litter` | 0.1 | kg mycelium per kg litter | [0, inf) | 0.01–0.2 log | - | proposed | mycelium: a face's capacity per unit of its litter |
+| `flora.mycelium.k_wood` | 0.03 | kg mycelium per kg dead wood | [0, inf) | 0.005–0.1 log | - | proposed | mycelium: a face's capacity per unit of its dead wood |
+| `flora.mycelium.dark_capacity_per_m2` | 0.02 | kg/m2 at darkness 1 | [0, inf) | 0.002–0.05 log | - | proposed | mycelium: a dark face's capacity with no food on it |
+| `flora.mycelium.growth_per_s` | 0.004 | /s at full wetness | [0, inf) |  | - | derived: doubles in a quarter day | mycelium: logistic growth toward the face's capacity |
+| `flora.mycelium.upkeep_per_s` | 0.00019999999999999998 | /s | [0, inf) |  | - | derived: 14 % a day | mycelium: upkeep, respired (paid from food first) |
+| `flora.mycelium.fruit_per_s` | 0.00035 | /s at full wetness | [0, inf) |  | - | derived: a quarter of the mass a wet day | mycelium: tissue paid into the network's fruiting store |
+| `flora.mycelium.uptake_per_s` | 0.012 | kg food per kg mycelium per s at full wetness | [0, inf) |  | - | derived | mycelium: most litter and dead wood taken |
+| `flora.mycelium.food_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | mycelium: share of the food taken that becomes tissue (the rest respired) |
+| `flora.mycelium.seep_per_s` | 0.002 | /s at darkness 1 and full wetness | [0, inf) |  | - | derived | mycelium: drip water's food in the dark, booked seep |
+| `flora.mycelium.spread_per_s` | 0.0007999999999999999 | /s at full wetness | [0, inf) |  | - | derived: a 0.37 m a day front | mycelium: sent to each poorer neighbour |
+| `flora.mycelium.dry_below` | 0.3 | wetness (0..1) | [0, 1] | 0.1–0.5 | - | placeholder | mycelium: a face drier than this loses mycelium; a network's wet spell breaks under it |
+| `flora.mycelium.dry_death_per_s` | 0.00032090147248145615 | /s on bone-dry ground | [0, inf) |  | - | derived: half in 3 days | mycelium: drying loss in shade, to litter |
+| `flora.mycelium.sun_death_per_s` | 0.003 | /s per unit sun on bone-dry ground | [0, inf) |  | - | derived: a dry meadow halves in half a day | mycelium: extra drying loss in sun, to litter |
+| `flora.mycelium.over_death_per_s` | 0.002 | /s of the excess | [0, inf) |  | - | placeholder | mycelium: loss of mycelium over its face's capacity, to litter |
+| `flora.mycelium.gone_per_m2` | 0.0005 | kg/m2 | [0, inf) | 0.0001–0.002 log | - | placeholder | mycelium: a losing face under this dies whole and its network clears |
+| `flora.mycelium.graze_fraction` | 0.5 | fraction of a face's mycelium | [0, 1] |  | - | placeholder | mycelium: what a grazer can reach |
+| `flora.mycelium.store_cap_share` | 0.75 | fraction of the network's mass | [0, inf) | 0.25–1.5 | - | placeholder | mycelium: a network's store cap and flush size (between troop_min_kg and troop_max_kg) |
+| `flora.mycelium.flush_wet` | 0.6 | wetness (0..1) | [0, 1] | 0.3–0.9 | - | placeholder | mycelium: mean wetness at which a network's wet spell grows |
+| `flora.mycelium.flush_wet_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: wet spell before a network may flush |
+| `flora.mycelium.troop_min_kg` | 0.012 | kg | [0, inf) | 0.003–0.03 log | - | placeholder | mycelium: the smallest troop (and least store cap) |
+| `flora.mycelium.troop_max_kg` | 0.1 | kg | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: the biggest troop (and most store cap) |
+| `flora.mycelium.troop_rise_s` | 120.0 | s | [0, inf) |  | - | derived: a sixth of a day | mycelium: a troop comes up from its store over this |
+| `flora.mycelium.troop_life_s` | 720.0 | s | [0, inf) |  | - | derived: a day | mycelium: a troop's life from its flush to its fade |
+| `flora.mycelium.troop_fade_s` | 90.0 | s | [0, inf) |  | - | derived: an eighth of a day | mycelium: a faded troop's caps die to the litter over this |
+| `flora.mycelium.cap_dry_factor` | 6.0 | x the mycelium's drying | [0, inf) | 1–20 log | - | placeholder | mycelium: caps on drying ground wither this much faster |
+| `flora.mycelium.spore_tries` | 4 | spores | [0, inf) | 0–16 | - | placeholder | mycelium: spores a troop casts at its peak |
+| `flora.mycelium.spore_reach_m` | 8.0 | m | [0, inf) | 2–30 | - | placeholder | mycelium: farthest a spore lands from its troop |
+| `flora.mycelium.inoculum_kg` | 0.000015 | kg | [0, inf) | 0.000005–0.0001 log | - | placeholder | mycelium: what a spore founds a network with, out of the caps |
+| `flora.mycelium.found_wet_min` | 0.3 | wetness (0..1) | [0, 1] |  | - | placeholder | mycelium: least wetness a spore founds on |
+| `flora.mycelium.found_spacing_m` | 2.0 | m | [0, inf) | 0.5–8 | - | placeholder | mycelium: least distance between a new world's networks |
+| `flora.mycelium.found_radius_m` | 0.5 | m | [0, inf) |  | - | placeholder | mycelium: radius of a new world's network at capacity |
+| `flora.mycelium.troop_radius_m.*` | 0.125, 0.6 | m | [0, inf) |  | - | decision: Wrysk 2026-12-14 | mycelium: a troop's spread [smallest, healthiest], linear in its peak |
+| `flora.mycelium.cap_mass_kg.*` | 0.0004, 0.003, 0.009, 0.067 | kg dry | [0, inf) |  | - | decision: Wrysk S2 2026-12-14 | mycelium: a full cap's mass per model size, smallest first |
+| `flora.mycelium.size_counts.*` | 1, 2, 4, 4 | caps | [0, inf) |  | N | numerics | mycelium: most caps of each size from the biggest that fits down |
 | `flora.column_index` | "settle" | off / index / settle | (-inf, inf) |  | N | numerics | equivalent plant-step strategies: searches and full settling, indexed lookups, or indexed lookups and touched-face settling |
 | `flora.light_extinction_k` | 0.6 | dimensionless | [0, inf) | 0.3–0.9 | A | literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7) | k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer |
 | `flora.transpiration_vpd_ref` | 0.3 | share of the air's capacity at the mean temperature | [0, inf) | 0.1–0.6 | C | literature: E = g D (Jones 1992); stomatal plateau, Monteith 1995; Oren et al. 1999 (g_s ref at 1 kPa, ~0.3 at 26 C) | VPD-TRANSPIRE: transpiration rises linearly with the vapour-pressure deficit (1 - RH) C(T)/C(T_mean) to full at this deficit (0: always full) |
@@ -2194,6 +2228,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 | `flora.productivity_scale` | 1.0 | x | [0, inf) | 0.25–10 log | - | decision | explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration |
+| `flora.porous_crowns` | false | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: a foliage layer's porosity lets light through the plants' shade law, exp(-k (1-porosity) LAI); false (the rule since 2026-12-14): a crown shades with its whole leaf area, exp(-k LAI) |
+| `flora.crown_room` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: two crowns cannot hold leaves in one cell; the stand with more wood (ties to the lower id) holds it, and foliage capacity is alpha * wood * the share of its crown cells a stand holds |
+| `flora.establish_grown` | true | switch (true / false) | (-inf, inf) |  | N | decision: Wrysk 2026-12-14 | light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there |
 
 **`fauna.*`** (8520 rows)
 

@@ -119,6 +119,10 @@ struct EnvelopeOut<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     explicit_retired: Vec<String>,
     flora: &'a Flora,
+    /// MYC-FIELD: every face's mycelium, beside the compact ground (whose layout it leaves
+    /// unchanged); absent while no face holds any.
+    #[serde(with = "cubarium_voxel::statecodec::compact", skip_serializing_if = "Vec::is_empty")]
+    mycelium_faces: Vec<crate::mycelium::MycFace>,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +134,8 @@ struct EnvelopeIn {
     #[serde(default)]
     explicit_retired: Vec<String>,
     flora: Flora,
+    #[serde(default, with = "cubarium_voxel::statecodec::compact")]
+    mycelium_faces: Vec<crate::mycelium::MycFace>,
 }
 
 pub fn encode(flora: &Flora) -> Vec<u8> {
@@ -138,6 +144,7 @@ pub fn encode(flora: &Flora) -> Vec<u8> {
         explicit_retired: cubarium_voxel::savedoc::explicit_retired(&flora.config, &FloraConfig::default().rescaled_to(flora.config.voxel_m), crate::registry::registry()),
         config: cubarium_voxel::savedoc::to_doc(&flora.config),
         flora,
+        mycelium_faces: crate::mycelium::faces_for_save(&flora.ground),
     })
 }
 
@@ -149,6 +156,7 @@ pub(crate) fn encode_before_explicit_settings(flora: &Flora) -> Vec<u8> {
         config: cubarium_voxel::savedoc::to_doc(&flora.config),
         explicit_retired: Vec::new(),
         flora,
+        mycelium_faces: crate::mycelium::faces_for_save(&flora.ground),
     })
 }
 
@@ -199,6 +207,7 @@ fn decode_with(
 ) -> anyhow::Result<Flora> {
     use cubarium_voxel::statecodec::{Head, head};
     let mut moved_to = None;
+    let mycelium_faces: Vec<crate::mycelium::MycFace>;
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
     let mut flora = match head(bytes) {
@@ -227,6 +236,7 @@ fn decode_with(
             }
             let mut flora = env.flora;
             flora.config = config;
+            mycelium_faces = env.mycelium_faces;
             flora
         }
         Some(Head::Named(found)) => bail!(
@@ -241,6 +251,8 @@ fn decode_with(
     })?;
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
+    // MYC-FIELD: the faces' mycelium back on the ground, and the networks' sums rebuilt.
+    crate::mycelium::restore(&mut flora, mycelium_faces, world);
     // A moved knob goes in the way a live change does (`Flora::replace_config`): the stands
     // re-binned and the crowns refreshed. The clock applies the request when it advances.
     if let Some(current) = moved_to {
@@ -261,7 +273,7 @@ mod tests {
     use super::*;
 
     fn with_doc(flora: &Flora, doc: Vec<u8>) -> Vec<u8> {
-        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, explicit_retired: Vec::new(), config: doc, flora })
+        cubarium_voxel::statecodec::encode(&EnvelopeOut { schema: SCHEMA, explicit_retired: Vec::new(), config: doc, flora, mycelium_faces: Vec::new() })
     }
 
     fn edited_doc(config: &FloraConfig, f: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>)) -> Vec<u8> {

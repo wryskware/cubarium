@@ -437,7 +437,14 @@ fn vine_rows() -> Vec<Row> {
 /// - Siphonreed, REED-ROOTSTOCK (2026-12-08): its die-back and dormant upkeep.
 /// - Springturf, ECO-REBALANCE DRY-SOIL (2026-12-11): its curing delay.
 /// - Bloomcrown, FRUIT-DROP (2026-12-11): its fruit hang time and the defaults derived from the crop cycle.
+/// - Every photosynthetic species, the light rule (Wrysk 2026-12-14): its basal upkeep, derived
+///   at `p_world` since, at the default clocks ([`retired_maintenance`]).
 fn retire_species_defaults(species: Species, row: Row) -> Row {
+    if row.path.rsplit('.').next() == Some("maintenance")
+        && let Some(old) = retired_maintenance(species)
+    {
+        return row.retired(&[old]);
+    }
     let old: &[f64] = match (species, row.path.rsplit('.').next().unwrap_or("")) {
         (Species::Stonecushion, "light_half") => &[0.3],
         (Species::Stonecushion, "reserve_cap") => &[0.5],
@@ -475,6 +482,68 @@ fn retire_species_defaults(species: Species, row: Row) -> Row {
     row.retired(old)
 }
 
+/// **A photosynthetic species' basal upkeep before the light rule** (Wrysk 2026-12-14): derived
+/// at the biomass reference `P_BIOMASS_REF` = 3 at the default clocks, as every save before it
+/// holds it (`derive::photo_maintenance`). The light rule derives it at `p_world` (18 at the
+/// default clocks), six times these. `None` for the glowcap, whose upkeep did not move. A save
+/// made at other clocks holds other values and keeps them.
+pub(crate) fn retired_maintenance(species: Species) -> Option<f64> {
+    Some(match species {
+        Species::Bloomcrown => 0.00031752257830851516,
+        Species::Umbrellafrond => 0.00026325508310669617,
+        Species::Springturf => 0.0007315584531356865,
+        Species::Stonecushion => 3.2369626538411804e-5,
+        Species::Velvetpad => 5.725240068018416e-5,
+        Species::Vaulttree => 0.00012607151849751018,
+        Species::Lanternberry => 0.0002056441881079844,
+        Species::Siphonreed => 0.0002957530430858711,
+        Species::Glowcap => return None,
+    })
+}
+
+/// [`crate::MyceliumConfig`]'s rows, relative to `flora.mycelium` (MYC-FIELD,
+/// `design/glowcap-troops-plan-2026-12-14.md`, the knob table).
+fn mycelium_rows() -> Vec<Row> {
+    let nonneg = Range::nonneg();
+    let fraction = Range::fraction();
+    vec![
+        r("k_litter", "kg mycelium per kg litter", nonneg, "mycelium: a face's capacity per unit of its litter").search(0.01, 0.2).log().prov("proposed"),
+        r("k_wood", "kg mycelium per kg dead wood", nonneg, "mycelium: a face's capacity per unit of its dead wood").search(0.005, 0.1).log().prov("proposed"),
+        r("dark_capacity_per_m2", "kg/m2 at darkness 1", nonneg, "mycelium: a dark face's capacity with no food on it").search(0.002, 0.05).log().prov("proposed"),
+        r("growth_per_s", "/s at full wetness", nonneg, "mycelium: logistic growth toward the face's capacity").prov("derived: doubles in a quarter day"),
+        r("upkeep_per_s", "/s", nonneg, "mycelium: upkeep, respired (paid from food first)").prov("derived: 14 % a day"),
+        r("fruit_per_s", "/s at full wetness", nonneg, "mycelium: tissue paid into the network's fruiting store").prov("derived: a quarter of the mass a wet day"),
+        r("uptake_per_s", "kg food per kg mycelium per s at full wetness", nonneg, "mycelium: most litter and dead wood taken").prov("derived"),
+        r("food_yield", "fraction", fraction, "mycelium: share of the food taken that becomes tissue (the rest respired)").search(0.2, 0.7).grade("A"),
+        r("seep_per_s", "/s at darkness 1 and full wetness", nonneg, "mycelium: drip water's food in the dark, booked seep").prov("derived"),
+        r("spread_per_s", "/s at full wetness", nonneg, "mycelium: sent to each poorer neighbour").prov("derived: a 0.37 m a day front"),
+        r("dry_below", "wetness (0..1)", fraction, "mycelium: a face drier than this loses mycelium; a network's wet spell breaks under it").search(0.1, 0.5),
+        r("dry_death_per_s", "/s on bone-dry ground", nonneg, "mycelium: drying loss in shade, to litter").prov("derived: half in 3 days"),
+        r("sun_death_per_s", "/s per unit sun on bone-dry ground", nonneg, "mycelium: extra drying loss in sun, to litter").prov("derived: a dry meadow halves in half a day"),
+        r("over_death_per_s", "/s of the excess", nonneg, "mycelium: loss of mycelium over its face's capacity, to litter"),
+        r("gone_per_m2", "kg/m2", nonneg, "mycelium: a losing face under this dies whole and its network clears").search(1.0e-4, 2.0e-3).log(),
+        r("graze_fraction", "fraction of a face's mycelium", fraction, "mycelium: what a grazer can reach"),
+        r("store_cap_share", "fraction of the network's mass", nonneg, "mycelium: a network's store cap and flush size (between troop_min_kg and troop_max_kg)").search(0.25, 1.5),
+        r("flush_wet", "wetness (0..1)", fraction, "mycelium: mean wetness at which a network's wet spell grows").search(0.3, 0.9),
+        r("flush_wet_s", "s", nonneg, "mycelium: wet spell before a network may flush").prov("derived: an eighth of a day"),
+        r("troop_min_kg", "kg", nonneg, "mycelium: the smallest troop (and least store cap)").search(0.003, 0.03).log(),
+        r("troop_max_kg", "kg", nonneg, "mycelium: the biggest troop (and most store cap)").prov("decision: Wrysk S2 2026-12-14"),
+        r("troop_rise_s", "s", nonneg, "mycelium: a troop comes up from its store over this").prov("derived: a sixth of a day"),
+        r("troop_life_s", "s", nonneg, "mycelium: a troop's life from its flush to its fade").prov("derived: a day"),
+        r("troop_fade_s", "s", nonneg, "mycelium: a faded troop's caps die to the litter over this").prov("derived: an eighth of a day"),
+        r("cap_dry_factor", "x the mycelium's drying", nonneg, "mycelium: caps on drying ground wither this much faster").search(1.0, 20.0).log(),
+        r("spore_tries", "spores", nonneg, "mycelium: spores a troop casts at its peak").search(0.0, 16.0),
+        r("spore_reach_m", "m", nonneg, "mycelium: farthest a spore lands from its troop").search(2.0, 30.0),
+        r("inoculum_kg", "kg", nonneg, "mycelium: what a spore founds a network with, out of the caps").search(5.0e-6, 1.0e-4).log(),
+        r("found_wet_min", "wetness (0..1)", fraction, "mycelium: least wetness a spore founds on"),
+        r("found_spacing_m", "m", nonneg, "mycelium: least distance between a new world's networks").search(0.5, 8.0),
+        r("found_radius_m", "m", nonneg, "mycelium: radius of a new world's network at capacity"),
+        r("troop_radius_m.*", "m", nonneg, "mycelium: a troop's spread [smallest, healthiest], linear in its peak").prov("decision: Wrysk 2026-12-14"),
+        r("cap_mass_kg.*", "kg dry", nonneg, "mycelium: a full cap's mass per model size, smallest first").prov("decision: Wrysk S2 2026-12-14"),
+        r("size_counts.*", "caps", nonneg, "mycelium: most caps of each size from the biggest that fits down").grade("N").prov("numerics"),
+    ]
+}
+
 fn rows() -> Vec<Row> {
     let mut rows = Vec::new();
     for s in Species::ALL {
@@ -483,6 +552,7 @@ fn rows() -> Vec<Row> {
         rows.extend(species_rows(gc).into_iter().map(|row| retire_species_defaults(s, row.under(&at))));
     }
     rows.extend(vine_rows().into_iter().map(|row| row.under("flora.latticevine")));
+    rows.extend(mycelium_rows().into_iter().map(|row| row.under("flora.mycelium")));
     let nonneg = Range::nonneg();
     let positive = Range::positive();
     let fraction = Range::fraction();
@@ -593,6 +663,12 @@ fn rows() -> Vec<Row> {
             .search(0.25, 1.0),
         r("flora.productivity_scale", "x", nonneg, "explicit primary-production multiplier (P_world): scales photosynthetic assimilation, foliage/wood regrowth caps, fruit/nectar output, vine growth/flowers/fruit, and film growth without changing LAI, shading, or transpiration")
             .search(0.25, 10.0).log().prov("decision"),
+        r("flora.porous_crowns", "switch (true / false)", Range::any(), "light rule: a foliage layer's porosity lets light through the plants' shade law, exp(-k (1-porosity) LAI); false (the rule since 2026-12-14): a crown shades with its whole leaf area, exp(-k LAI)")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.crown_room", "switch (true / false)", Range::any(), "light rule: two crowns cannot hold leaves in one cell; the stand with more wood (ties to the lower id) holds it, and foliage capacity is alpha * wood * the share of its crown cells a stand holds")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
+        r("flora.establish_grown", "switch (true / false)", Range::any(), "light rule: the canopy gate also asks whether the plant grown to wood_max on the face would pay in the light and crown room left it there")
+            .grade("N").prov("decision: Wrysk 2026-12-14"),
     ]);
     rows
 }

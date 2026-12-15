@@ -3,14 +3,16 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
 
 ## Planned
 - Reach 60 pictures/s at 1440p on the 3070 (Wrysk 2026-12-07). Keep assets on the GPU and update what changes.
-  Status 2026-12-13, mature forest, Smooth, mapped shadows, world at 1x: 27-29 pictures/s. The limit is
-  the picture thread's CPU (32.5 ms a picture; ~19 ms rebuilds the plant, cover and vine lists every picture);
-  the card takes 26.6 ms at 100 % scale, 19.6 at 67 %. Both must about halve: lists off the picture thread, and a
-  render scale below 100 % that does not flicker. [Measurements](../handoffs/renderer-performance-2026-12-13.md).
-  Tried with the lists simply not rebuilt (`CUBARIUM_FINE_HOLD`, a timing probe): 24 -> 36.5 pictures/s at 100 %
-  (the card's limit), 25 -> 49 at 67 %, and 12 -> 15-16 ticks/s. Being built: a lister thread that makes those
-  lists beside the picture thread (FINE-ASIDE). After it, 60 at 67 % still needs the card under ~15 ms a picture
-  (17.9 now) and the world feed's upload (4-5 ms of every picture) cut.
+  Status 2026-12-14, mature forest at the app's opening view, Smooth (FSR), mapped shadows, world at 1x, the real
+  app: 44 pictures/s at 67 % scale (31.5 at 100 %) and 12.7 ticks/s. The card takes 21 ms a picture at 67 %: about
+  13 ms that does not shrink with render scale and 8 that does. The picture thread took 19 ms; its command-buffer
+  finishes now run on two helper threads (1f1aacfe5: 13.3 to 10.9 ms on the desktop; the 3070 timing is owed).
+  Left off by Wrysk for now (2026-12-14): plants changing with the world's ticks (`[light] life_step`, built, off:
+  about 1 ms of card and 1 ms of picture thread). The film they were shown had no plant growing in it, so the look
+  is still unjudged; a new ask needs a film of plants visibly growing and fading. Left to build, each under 1 ms of card: a second cull of hidden models against the
+  plants' depth, and the sky pass moved before the upscale (a look risk). At 67 % all of it reaches about 50; 60 on
+  that view needs the pixel work cut too (FSR at 50 %: Wrysk's call, not asked yet).
+  [Measurements of 12-13](../handoffs/renderer-performance-2026-12-13.md).
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
   reached. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after five cuts (a9657a2de, c0ed9a338,
   68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
