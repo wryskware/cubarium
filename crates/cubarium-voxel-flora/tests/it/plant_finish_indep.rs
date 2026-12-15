@@ -282,7 +282,6 @@ fn assert_same(label: &str, want: &[Snap], got: &[Snap]) {
 fn exercised(label: &str, start: &Flora, end: &Flora, births: bool) {
     let (v0, v) = (start.view(), end.view());
     let l = v.ledger;
-    assert!(l.substrate_uptake[Species::Glowcap.index()] > 0.0, "{label}: fixture: no fungus fed");
     assert!(l.film_produced > 0.0, "{label}: fixture: no film grew");
     let films = |g: &[cubarium_voxel_flora::Ground]| g.iter().filter(|g| g.film > 0.0).count();
     assert!(films(v.ground) > films(v0.ground), "{label}: fixture: the film spread nowhere");
@@ -350,12 +349,6 @@ fn a_quiet_world_whose_lists_keep_their_lengths_steps_as_main() {
             }
         }
     }
-    let cap = flora.config().species(Species::Glowcap).wood_max;
-    for x in (0..i64::from(W)).step_by(4) {
-        for z in [2, 9] {
-            assert!(flora.apply(&world, Command::Seed { x, z, species: Species::Glowcap, wood: cap }), "fixture: a glowcap at ({x}, {z})");
-        }
-    }
     let start = (world, flora);
     let lens = |f: &Flora| (f.view().stands.len(), f.view().ground.len());
     for s in [PLAIN, Script { chained_every: Some(3), ..PLAIN }] {
@@ -363,7 +356,6 @@ fn a_quiet_world_whose_lists_keep_their_lengths_steps_as_main() {
             let label = format!("quiet, chained every {:?}, {threads} threads", s.chained_every);
             let (want, end) = run(&start, Order::Whole, s, threads);
             assert_eq!(lens(&start.1), lens(&end), "{label}: fixture: the lists changed length");
-            assert!(end.view().ledger.substrate_uptake[Species::Glowcap.index()] > 0.0, "{label}: fixture: no fungus fed");
             let (got, _) = run(&start, Order::Parts, s, threads);
             assert_same(&label, &want, &got);
         }

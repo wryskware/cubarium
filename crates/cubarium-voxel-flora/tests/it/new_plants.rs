@@ -904,7 +904,7 @@ fn a_siphonreed_establishes_beside_settled_standing_water_and_not_beside_transit
         assert!(view.is_support(i64::from(face.x), face.y, face.z));
         let g = establishment_gates(&view, site, &sc);
         assert!(
-            g.pore_ok && g.aeration_ok && g.depth_ok && g.light_ok && g.substrate_ok,
+            g.pore_ok && g.aeration_ok && g.depth_ok && g.light_ok,
             "{basin:?}: a gate other than standing water shut: {g:?}"
         );
         let beside = view.water_depth_m(i64::from(face.x), face.y, face.z);

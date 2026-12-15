@@ -300,8 +300,9 @@ fn a_cache_does_not_cross_a_differently_shaped_world() {
 
 // ============================================ water and dead wood are read afresh
 //
-// Fixed terrain, one reused cache, and the two inputs a gate can read that are not geometry:
-// standing water and the saprotroph's dead wood. The next observation must respond to both.
+// Fixed terrain, one reused cache, and an input a gate reads that is not geometry: standing
+// water (the saprotroph's dead wood gate went with the glowcap stands, MYC-CLEAN). The next
+// observation must respond to it; a log laid beside it moves nothing the gates read.
 
 #[test]
 fn cached_observations_re_read_water_and_dead_wood() {
@@ -312,7 +313,6 @@ fn cached_observations_re_read_water_and_dead_wood() {
     let mut sky = SkyCache::new();
 
     let before = cached(&world, &flora, &sites, Species::Glowcap, &mut sky);
-    assert!(!before[1].substrate_ok, "a fresh world holds no dead wood");
 
     // Fixed terrain (this only writes free water), a log and a puddle: the cache key is
     // unchanged, so both readings must come off the new world and the new ground.
@@ -337,7 +337,6 @@ fn cached_observations_re_read_water_and_dead_wood() {
         after[1].water_depth_m > before[1].water_depth_m,
         "the standing water is in the depth gate"
     );
-    assert!(after[1].substrate_ok, "the log is in the substrate gate");
     assert_eq!(
         after,
         uncached(&world, &flora, &sites, Species::Glowcap),
@@ -352,8 +351,7 @@ fn cached_observations_re_read_water_and_dead_wood() {
 // ============================================================== eligibility sets
 //
 // The joined shape a study actually reads: the sorted set of sites a species passes, cached
-// and uncached, on a fixture where one species is shut out by the roof and the saprotroph by
-// its substrate.
+// and uncached, on a fixture where one species is shut out by the roof.
 
 #[test]
 fn cached_and_uncached_eligible_sets_agree() {
@@ -361,7 +359,7 @@ fn cached_and_uncached_eligible_sets_agree() {
     roof(&mut world, 3, 4);
     let mut flora = Flora::new(FloraConfig::default());
     let sites = sites_of(&world);
-    // A log on one site only, so the saprotroph's set is non-empty and smaller than the rest.
+    // A log on one site: the gates read no dead wood, so it changes no set.
     assert!(flora.deposit(
         sites[5],
         Deposit {
@@ -393,17 +391,4 @@ fn cached_and_uncached_eligible_sets_agree() {
             .collect();
         assert_eq!(got, want, "{} eligible set", species.name());
     }
-
-    // The substrate gate is doing work: glowcap passes at the log's mycelium box and not
-    // away from it, so its set is non-empty and smaller than the whole skyline.
-    let glowcap: Vec<Site> = sites
-        .iter()
-        .copied()
-        .zip(cached(&world, &flora, &sites, Species::Glowcap, &mut sky))
-        .filter(|(_, g)| g.passes())
-        .map(|(s, _)| s)
-        .collect();
-    assert!(!glowcap.is_empty(), "the log must open the substrate gate");
-    assert!(glowcap.contains(&sites[5]));
-    assert!(glowcap.len() < sites.len(), "glowcap is shut out elsewhere");
 }

@@ -43,7 +43,7 @@ fn tick(config: &FloraConfig, species: Species, available: f64) -> (Stand, Booke
     let (mut s, mut g) = ready(config, species);
     let drink = Drink { moisture: 1.0, available, ..Drink::default() };
     let mut book = Booked::default();
-    let died = grow_stand(config, &mut s, &mut g, 1.0, day(), drink, Substrate::default(), &mut book);
+    let died = grow_stand(config, &mut s, &mut g, 1.0, day(), drink, &mut book);
     assert!(!died, "fixture: the stand lives");
     (s, book)
 }

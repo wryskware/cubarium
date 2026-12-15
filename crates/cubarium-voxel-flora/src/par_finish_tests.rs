@@ -90,75 +90,60 @@ fn roofed_floor(width: u32, depth: u32, roofed: u32) -> World {
 }
 
 /// **A spore's landing read in parts is its landing**: its tries' faces drawn first, their
-/// gates read apart, and the pick made from them, for a spore species that favours the dark
-/// and for one that does not, from every face of a world half under a roof.
+/// gates read apart, and the pick made from them, from every face of a world half under a
+/// rock roof, its soil wet in two columns of three.
 #[test]
 fn a_spore_landing_read_in_parts_is_the_landing() {
-    let w = roofed_floor(16, 6, 8);
-    let view = w.view();
-    for dark in [false, true] {
-        let mut c = FloraConfig::for_voxel_size(w.config().voxel_m);
-        c.groundcover_field = false;
-        let s = c.species_mut(Species::Glowcap);
-        s.dispersal = Dispersal::Spores;
-        s.hop = 3;
-        s.spore_tries = 6;
-        // Its only closed gate the substrate (as the spore cases of `plant_threads_tests`).
-        s.rooting_depth = 1;
-        s.rooting_radius = 1;
-        s.substrate_reach_up_down = 0;
-        s.substrate_required = true;
-        s.establish_substrate_min = 0.125;
-        s.establish_water_min = 0.0;
-        s.establish_saturated_max = 1.0;
-        s.establish_light_min = 0.0;
-        s.establish_light_margin = 0.0;
-        s.dark_sky_full = 0.0;
-        s.dark_establish_min = 0.0;
-        s.drown_depth_m = 1.0;
-        s.water_depth_min_m = 0.0;
-        if dark {
-            s.dark_spore_bias = 4.0;
-            s.dark_sky_max = 0.9;
-        } else {
-            s.dark_spore_bias = 0.0;
-            s.dark_sky_max = 0.0;
+    let mut w = roofed_floor(16, 6, 8);
+    let fc = w.config().materials.pore_capacity(Material::Soil) * w.config().voxel_volume();
+    for x in 0..16i64 {
+        for z in 0..6u32 {
+            if x % 3 != 0 {
+                // Wetted as an air cell turned to soil: the water is the soil's pore water.
+                w.apply(cubarium_voxel::Command::SetMaterial { x, y: 1, z, material: Material::Air });
+                w.apply(cubarium_voxel::Command::AddWater { x, y: 1, z, volume_m3: 0.6 * fc });
+                w.apply(cubarium_voxel::Command::SetMaterial { x, y: 1, z, material: Material::Soil });
+            }
         }
-        let sc = c.species(Species::Glowcap).clone();
-        // Litter on the floor of two columns in three: some tried faces pass, some do not.
-        let mut ground: Vec<crate::Ground> = Vec::new();
+    }
+    let view = w.view();
+    let mut c = FloraConfig::for_voxel_size(w.config().voxel_m);
+    c.groundcover_field = false;
+    let s = c.species_mut(Species::Velvetpad);
+    s.dispersal = Dispersal::Spores;
+    s.hop = 3;
+    s.spore_tries = 6;
+    s.rooting_depth = 1;
+    s.rooting_radius = 0;
+    s.establish_water_min = 0.3;
+    s.establish_soil_share_max = 1.0;
+    s.establish_saturated_max = 1.0;
+    s.establish_light_min = 0.0;
+    s.establish_light_margin = 0.0;
+    s.drown_depth_m = 1.0;
+    s.water_depth_min_m = 0.0;
+    let sc = c.species(Species::Velvetpad).clone();
+    let (mut banked, mut lost) = (0, 0);
+    for tick in 1..=4u64 {
         for x in 0..16u32 {
             for z in 0..6u32 {
-                if x % 3 != 0 {
-                    let mut g = crate::Ground::new(Site { x, y: 1, z }, 0.0);
-                    g.litter = 0.25;
-                    ground.push(g);
-                }
-            }
-        }
-        ground.sort_by_key(|g| g.site);
-        let (mut banked, mut under) = (0, 0);
-        for tick in 1..=4u64 {
-            for x in 0..16u32 {
-                for z in 0..6u32 {
-                    for y in [1u32, 4] {
-                        let home = Site { x, y, z };
-                        if !view.is_support(i64::from(x), y, z) {
-                            continue;
-                        }
-                        let want = landing(&view, &ground, &c, &sc, home, 1.0, w.config().seed, tick);
-                        let tries = spore_tries_for_tests(&view, &sc, home, w.config().seed, tick);
-                        under += tries.0.iter().filter(|f| !f.1).count();
-                        let got = spore_pick_for_tests(&view, &ground, &sc, tries);
-                        assert_eq!(got, want, "dark {dark}: the landing from {home:?} on tick {tick}");
-                        banked += usize::from(matches!(want, crate::seeds::Landing::Bank(_)));
+                for y in [1u32, 4] {
+                    let home = Site { x, y, z };
+                    if !view.is_support(i64::from(x), y, z) {
+                        continue;
                     }
+                    let want = landing(&view, &c, &sc, home, 1.0, w.config().seed, tick);
+                    let tries = spore_tries_for_tests(&view, &sc, home, w.config().seed, tick);
+                    let got = spore_pick_for_tests(&view, &sc, tries);
+                    assert_eq!(got, want, "the landing from {home:?} on tick {tick}");
+                    banked += usize::from(matches!(want, crate::seeds::Landing::Bank(_)));
+                    lost += usize::from(matches!(want, crate::seeds::Landing::Lost(_)));
                 }
             }
         }
-        assert!(banked > 0, "fixture (dark {dark}): no spore landed in a bank");
-        assert!(!dark || under > 0, "fixture: no dark spore tried a face under a roof");
     }
+    assert!(banked > 0, "fixture: no spore landed in a bank");
+    assert!(lost > 0, "fixture: every spore landed in a bank");
 }
 
 /// A shallow pool `width × depth` over a bedrock floor (one cell of water on every column with

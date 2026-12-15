@@ -41,7 +41,7 @@ fn main() {
                 }
                 let site = Site { x, y, z };
                 let sky = view.sky_visibility(x as i64, y, z);
-                let g = establishment_gates_with_sky(&view, site, cfg.species(Species::Velvetpad), sky, 0.0, 0.0);
+                let g = establishment_gates_with_sky(&view, site, cfg.species(Species::Velvetpad), sky);
                 let w = g.mean_water.unwrap_or(0.0);
                 let class = if g.saturated_fraction >= 0.6 {
                     3
@@ -55,7 +55,7 @@ fn main() {
                 let b = class * 2 + usize::from(sky < 0.6);
                 sites[b] += 1;
                 for &s in &photo {
-                    if establishment_gates_with_sky(&view, site, cfg.species(s), sky, 0.0, 0.0).passes() {
+                    if establishment_gates_with_sky(&view, site, cfg.species(s), sky).passes() {
                         pass[s as usize][b] += 1;
                     }
                 }

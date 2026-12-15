@@ -9,7 +9,7 @@
 //! statement is the behavioural one: a stale index changes the light some receiver gets.
 //!
 //! Promotions are made two ways: a drowning in `prep` (the tall species drowns in 5 cm, the
-//! low one and the fungus never) and a growth death (the tall species' `alive_min` raised over
+//! low one never) and a growth death (the tall species' `alive_min` raised over
 //! its wood after seeding, so it starves in its growth). Each promotion site holds a tall plant
 //! over a low one beneath; low receivers stand on the faces around it.
 
@@ -19,7 +19,6 @@ use crate::{Command, FaceLayer, Flora, FloraConfig, Site, Species, Stand};
 
 const TALL: Species = Species::Bloomcrown;
 const LOW: Species = Species::Springturf;
-const FUNGUS: Species = Species::Glowcap;
 const WIDTH: u32 = 16;
 const DEPTH: u32 = 4;
 
@@ -53,12 +52,11 @@ enum Death {
 }
 
 /// A case: how the tall plants die, which columns hold a promotion site (on row `z = 1`),
-/// whether a fungus shares each promotion site, and the slices.
+/// and the slices. (A fungus sharing the site went with the glowcap stands, MYC-CLEAN.)
 #[derive(Clone, Copy, Debug)]
 struct Case {
     death: Death,
     sites: &'static [u32],
-    fungus: bool,
     slices: u32,
     /// The plant beneath, promoted when the tall one dies.
     under: Species,
@@ -75,7 +73,6 @@ fn config(slices: u32) -> FloraConfig {
     }
     c.species_mut(TALL).drown_depth_m = 0.05;
     c.species_mut(LOW).drown_depth_m = 100.0;
-    c.species_mut(FUNGUS).drown_depth_m = 100.0;
     c.species_mut(Species::Lanternberry).drown_depth_m = 100.0;
     c.step_every = slices.max(4);
     c.plant_slices = slices;
@@ -84,7 +81,7 @@ fn config(slices: u32) -> FloraConfig {
     c
 }
 
-/// The scene of `case`: tall over low on each promotion site (and a fungus there when asked),
+/// The scene of `case`: tall over low on each promotion site 
 /// low receivers on every other face of rows 0..=2; crowns fresh.
 fn scene(case: Case) -> (World, Flora) {
     let mut world = plain();
@@ -97,10 +94,6 @@ fn scene(case: Case) -> (World, Flora) {
         // The low plant at its full wood; a shrub at a quarter of it, so it stays under the tall crown.
         let under_wood = flora.config.species(case.under).wood_max * if case.under == LOW { 1.0 } else { 0.25 };
         assert!(flora.apply(&world, Command::SeedBeneath { site: s, species: case.under, wood: under_wood }), "fixture: {:?} beneath at {s:?}", case.under);
-        if case.fungus {
-            let w = flora.config.species(FUNGUS).wood_max;
-            assert!(flora.apply(&world, Command::SeedOnFace { site: s, species: FUNGUS, wood: w }), "fixture: fungus at {s:?}");
-        }
     }
     for z in 0..3u32 {
         for x in 0..WIDTH {
@@ -111,10 +104,7 @@ fn scene(case: Case) -> (World, Flora) {
     }
     for &x in case.sites {
         let on: Vec<(Species, FaceLayer)> = flora.stands.iter().filter(|st| st.site == face(x, 1)).map(|st| (st.species, st.place)).collect();
-        let mut want = vec![(TALL, FaceLayer::Plant), (case.under, FaceLayer::Under)];
-        if case.fungus {
-            want.insert(1, (FUNGUS, FaceLayer::Fungus));
-        }
+        let want = vec![(TALL, FaceLayer::Plant), (case.under, FaceLayer::Under)];
         assert_eq!(on, want, "fixture: the site's stands in list order");
     }
     flora.refresh_crowns(Some(&world));
@@ -243,19 +233,15 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
 
 /// **Drowning in prep, at 1, 2 and 20 slices**: one promotion site mid-row, one at the
 /// world's x seam (x 0, its crown reaching x 15), and two in one tile (x 6 and 7: two
-/// promotions in one slice run in one step), with and without a fungus sharing each site
-/// (its place sorts between the plant and the one beneath, so the promotion re-sorts the
-/// site's stands).
+/// promotions in one slice run in one step).
 #[test]
 fn a_promotion_in_prep_leaves_the_crowns_a_full_rebuild_and_the_light_unchanged() {
     for slices in [1, 2, 20] {
-        for fungus in [false, true] {
-            for sites in [&[5u32][..], &[0], &[6, 7]] {
-                run(Case { death: Death::Drown, sites, fungus, slices, under: LOW }, 1);
-            }
-            // A shrub beneath (a crown that reaches the receivers around it once it holds the face).
-            run(Case { death: Death::Drown, sites: &[5], fungus, slices, under: Species::Lanternberry }, 1);
+        for sites in [&[5u32][..], &[0], &[6, 7]] {
+            run(Case { death: Death::Drown, sites, slices, under: LOW }, 1);
         }
+        // A shrub beneath (a crown that reaches the receivers around it once it holds the face).
+        run(Case { death: Death::Drown, sites: &[5], slices, under: Species::Lanternberry }, 1);
     }
 }
 
@@ -264,10 +250,8 @@ fn a_promotion_in_prep_leaves_the_crowns_a_full_rebuild_and_the_light_unchanged(
 #[test]
 fn a_promotion_after_a_growth_death_leaves_the_crowns_a_full_rebuild() {
     for slices in [1, 2, 20] {
-        for fungus in [false, true] {
-            for sites in [&[5u32][..], &[0], &[6, 7]] {
-                run(Case { death: Death::Growth, sites, fungus, slices, under: LOW }, 1);
-            }
+        for sites in [&[5u32][..], &[0], &[6, 7]] {
+            run(Case { death: Death::Growth, sites, slices, under: LOW }, 1);
         }
     }
 }
@@ -278,7 +262,7 @@ fn a_promotion_after_a_growth_death_leaves_the_crowns_a_full_rebuild() {
 #[test]
 fn a_promotion_at_a_slice_edge_and_at_eight_threads_gives_the_one_thread_result() {
     for death in [Death::Drown, Death::Growth] {
-        let case = Case { death, sites: &[3, 4], fungus: true, slices: 2, under: LOW };
+        let case = Case { death, sites: &[3, 4], slices: 2, under: LOW };
         let (one, d1) = run(case, 1);
         let (eight, d8) = run(case, 8);
         assert_eq!(d1, d8, "{death:?}: the deaths fall on the same ticks");

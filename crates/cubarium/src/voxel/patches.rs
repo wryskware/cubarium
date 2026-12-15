@@ -67,7 +67,7 @@ pub fn drained_ground_water(view: &VoxelView<'_>, config: &FloraConfig) -> (usiz
             if sky < sky_min {
                 continue;
             }
-            let g = establishment_gates_with_sky(view, Site { x, y, z }, turf, sky, 0.0, 0.0);
+            let g = establishment_gates_with_sky(view, Site { x, y, z }, turf, sky);
             if g.aeration_ok && g.depth_ok {
                 n += 1;
                 water += g.mean_water.unwrap_or(0.0);

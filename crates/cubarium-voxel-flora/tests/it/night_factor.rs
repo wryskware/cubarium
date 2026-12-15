@@ -165,11 +165,3 @@ fn noon_does_not_read_the_factor() {
     let (_, b) = one_tick(&mut at(12.0, 1.0), Species::Bloomcrown);
     assert_eq!(a, b);
 }
-
-#[test]
-fn a_saprotroph_does_not_read_the_factor() {
-    let (q0, p0) = midnight_losses(0.0, Species::Glowcap);
-    let (q1, p1) = midnight_losses(1.0, Species::Glowcap);
-    assert!(q1 > 0.0, "the fixture glowcap pays upkeep: {q1}");
-    assert_eq!((q0, p0), (q1, p1));
-}

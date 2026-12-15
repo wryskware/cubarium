@@ -1,6 +1,6 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-15
 ---
 
 # Renderer performance handoff · 13 December 2026
@@ -123,3 +123,62 @@ passed. The full suite was not repeated. The leaf change passed 137 CPU and seve
 including picking during growth. Reviewed matching 1440p traced stills and a 720p moving mapped view.
 The earlier mixed device batch was incorrectly marked CPU-only. Both failures passed separately
 with a reserved GPU. No outstanding failure is known from these checks.
+
+## State at 15 December (paused)
+
+Wrysk paused this work on 14 December: each cut left is under 1 ms of card time. The target is not reached.
+
+**Where it stands.** RTX 3070 machine (Ryzen 5 5600), 2560x1440, the day-12 forest at the app's opening view
+(`config/desktop/terrarium.toml`: zoom 165, pitch 33.7), Smooth, mapped shadows, world at 1x. The real app on
+main of the afternoon of 14 December: 44 pictures/s at 67 % render scale, 31.5 at 100 %, 12.7 ticks/s of 20.
+Smooth is now AMD's FSR 3.1 upscaler, with the old resolve as the fallback.
+
+| Card time at 67 %, ms a picture | Total | Does not shrink with scale | Shrinks |
+| --- | ---: | ---: | ---: |
+| Plants passes (`free_plants`: cells, grown models, cull, shade) | 6.3 | 2.8 | 3.5 |
+| Terrain (`free_primary`: raster and shade) | 3.35 | 1.8 | 1.6 |
+| FSR | 3.34 | 2.4 | 0.9 |
+| Figures pass (`free_figures`) | 2.25 | 1.6 | 0.6 |
+| Water and its shade | 2.76 | 0.5 | 2.3 |
+| Sky and haze (after the upscale) | 1.27 | 1.27 | 0 |
+| World feed: glow, compose, expand | 1.9 | 1.9 | 0 |
+| Bloom | 0.68 | 0.68 | 0 |
+| Whole picture as measured (the rows overlap a little) | 21.1 | about 13 | about 8 |
+
+**The picture thread is the second limit.** On the 5600 it took 19.6 ms a picture in the probe (3 ms of that is
+the probe's own frame copy). At 50 % render scale the card falls to 17.5 ms and the thread becomes the limit, so
+render scale alone does not reach 60. Its command-buffer finishes run on two helper threads since `1f1aacfe5`
+(`CUBARIUM_FINISH_ASIDE=0` puts them back): 13.3 to 10.9 ms a picture on the 5090; on the 3070 machine two runs
+gave 0 and 6 %, so no gain is established there. The renderer's helpers (vine bakers, cover builders, feed pool,
+listers) share six cores with the sim: with all of them off the world runs 15.2 ticks/s, so 20 needs a shorter sim
+step as well.
+
+**Main got slower on this forest on the evening of 14 December.** Back to back on the 3070 machine, the
+afternoon's main (`bf0b73ead`) reads 44.2 pictures/s and 13.2 ticks/s; main just before the helper-thread merge
+(`ed640b2d7`) reads 36.9 and 11.7. Card time is the same. The picture thread's lap went from 19.6 to 25.5 ms, the
+per-tick encode for the renderer from 13.6 to 20.8 ms, the sim step from 64.6 to 72.9 ms (fauna sensing 14.2 to
+22.8). The code merged between the two is the vine slope rule (`c8c759366`) and root-water tracking
+(`c2f26ace6`). The window measured is 110 to 140 s after the save loads; whether the cost fades once dropped
+vines have settled is not measured. Until it is, timings on this fixture do not compare with earlier ones.
+
+**First to measure on pickup.** The app on the 3070 after the plant-spacing light rule merges (it thins the
+uprights, and plants are the largest card pass), and whether the slowdown above is still there.
+
+**Built and switched off.** `[light] life_step = "tick"`: plants change with the world's ticks, not with every
+picture. It saves about 1 ms of card and 1 ms of picture thread. Wrysk left it off; the film shown had no plant
+growing in it, so a new ask needs a film of plants visibly growing and fading.
+
+**Sized, not built.** A second cull of hidden models against the plants' depth: 0.6 to 0.8 ms of card (87 % of
+ground-cover faces and 57 % of grown-model faces are hidden at this view, but hidden faces are cheap). The sky pass
+moved before the upscale: 0.7 to 0.95 ms, a look risk, so behind a switch. The sun-shadow page bookkeeping for
+fading plants made incremental: 0.4 to 0.5 ms of picture thread.
+
+**Tried without gain.** Drawing plants front to back (plant pass 4.79 against 4.87 ms). Skipping vine bakes whose
+input did not change: 4 % of baker time (branch `vine-bake`, unmerged); the larger store of spare vine meshes
+(256 MB, merged) removed every asked-again bake instead, a quarter of baker time. Overdraw of plant cells: their
+fragments cost about 0.9 ms, their vertices 0.7.
+
+**Measuring.** Use the app's own config for the opening view; `terrarium-512.toml` frames a closer, cheaper view.
+Warm 110 s: the load's sky bake runs about 93 s. The frame log costs the picture thread about 4 ms a picture on
+the 5600, so time without it. NVIDIA's `[vkrt] Analysis` thread appears in some runs and not others, and a run
+with it reads about 3 % fewer pictures: check for it before comparing two arms, and repeat an outlier.

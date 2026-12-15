@@ -2781,8 +2781,7 @@ mod tests {
     /// sixth thing* and occupies exactly one cell.
     #[test]
     fn the_interim_glowcap_glyph_is_one_cell_in_its_own_placeholder_colour() {
-        let world = world();
-        let mut flora = Flora::new(FloraConfig::default());
+        let flora = Flora::new(FloraConfig::default());
         let sc = flora.config().species(Species::Glowcap).clone();
 
         // The geometry, at both ends of its size range.
@@ -2842,39 +2841,9 @@ mod tests {
             );
         }
 
-        // And on the grid, through the whole presenter path.
-        assert!(flora.apply(
-            &world,
-            Command::Seed {
-                x: 7,
-                z: 1,
-                species: Species::Glowcap,
-                wood: sc.wood_max
-            }
-        ));
-        let view = world.view();
-        let mut stands = Stands::empty(32, 16, 4);
-        stands.rebuild(&view, flora.view());
-        let part = stands.at(7, 4, 1);
-        assert!(part.is_block(), "the cap stamped nothing: {part:?}");
-        assert_eq!(
-            stands.at(7, 5, 1),
-            Part::None,
-            "a cap is one cell and never a stem"
-        );
-        let style = stands.style(part).expect("it paints");
-        let standing = flora
-            .view()
-            .fungus_at(Site { x: 7, y: 3, z: 1 })
-            .expect("seeded");
-        assert_eq!(
-            style,
-            style_of(flora.view(), standing),
-            "the cell paints its own stand"
-        );
-        // A founder is planted with `moisture` 0 until its first tick, so the *drawn*
-        // colour is the interim cap wilted; the palette entry itself is the constant, which
-        // is what `palette_crown` reads and what the distance below is measured on.
+        // The palette entry is the constant `palette_crown` reads; the distance below is
+        // measured on it. (The grid check through a seeded stand went with the glowcap
+        // stands, MYC-CLEAN: troop caps are drawn through `cap_stand`.)
         assert_eq!(
             palette_crown(Species::Glowcap),
             srgb_linear(GLOWCAP_INTERIM_CAP_SRGB)
@@ -3256,7 +3225,7 @@ mod vine_independent_tests;
 mod glowcap_lip_tests {
     use super::*;
     use cubarium_voxel::{Command as VoxelCommand, Config, Material, World};
-    use cubarium_voxel_flora::{Command, Flora, FloraConfig};
+    use cubarium_voxel_flora::{Flora, FloraConfig};
 
     /// A grown colony (its species' `wood_max`) with a full parcel draws its lip ripe; a
     /// young one (a tenth of it) is a button without one; with emission off none has one.
@@ -3268,10 +3237,10 @@ mod glowcap_lip_tests {
                 world.apply(VoxelCommand::SetMaterial { x, y: 0, z, material: Material::Soil });
             }
         }
-        let mut flora = Flora::new(FloraConfig::default());
+        let flora = Flora::new(FloraConfig::default());
         let sc = flora.config().species(Species::Glowcap).clone();
-        assert!(flora.apply(&world, Command::Seed { x: 4, z: 4, species: Species::Glowcap, wood: sc.wood_max }));
-        let stand = *flora.view().stands.first().expect("the seeded glowcap");
+        let cap = cubarium_voxel_flora::CapDraw { id: 1, site: Site { x: 4, y: 0, z: 4 }, size: 1, fill: 1.0, lit: true, net: 1 };
+        let stand = cap_stand(flora.view(), &cap);
         let lip = |wood: f64, parcel: f64, emission: bool| {
             let s = Stand { wood, parcel, ..stand };
             model_inputs_of(flora.view(), &s, emission, None).lip

@@ -73,7 +73,7 @@ fn no_seed_spore_or_litter_lands_on_a_built_column_top() {
             let view = world.view();
             let (mut on_cap, mut elsewhere) = (0, 0);
             for tick in 0..2_000u64 {
-                match landing(&view, &[], &config, &sc, HOME, 0.0, view.config.seed, tick) {
+                match landing(&view, &config, &sc, HOME, 0.0, view.config.seed, tick) {
                     Landing::Bank(s) | Landing::Lost(s) if capped_site(s) => on_cap += 1,
                     Landing::Bank(s) if s != HOME => elsewhere += 1,
                     _ => {}

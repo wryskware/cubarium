@@ -22,13 +22,6 @@
 //!    cell's drinkable share after the same tick's water; the core draws from its shared
 //!    soil bucket (or the aquifer for saturated rows). The shortfall comes off the
 //!    observational `water_m3` / `drank_m3` of whoever asked.
-//! 5b. **Substrate**, for the saprotrophs only, and on the same shape as the water: every
-//!    saprotroph's demand on every dead-wood pool of its **mycelium box** is collected
-//!    first, then each pool is drawn on **once** for the total and what it gave up is split
-//!    among its demanders proportional to demand. So two fungi on one log share it rather
-//!    than the earlier site taking its fill first, exactly as two stands' roots share a
-//!    soil voxel. `μ` from step 5 multiplies the demand, so a drying log starves the
-//!    fungus. See [`feed`].
 //! 6. **Per stand**, in site order: §4.1–4.4 income, maintenance and growth, §4.5
 //!    senescence, §4.6 dieback, §4.7 death. These three subphases are purely local once
 //!    light and water are in hand, so running them per stand in one pass is the same
@@ -98,23 +91,6 @@
 //! heat only as the wood decomposes, at the stock's current density. A standing dead
 //! trunk is energy-dense and unavailable, which is the point of it being its own stock.
 //!
-//! # A saprotroph's income
-//!
-//! A [`crate::Trophic::Saprotroph`] stand runs every rule above except one: its income is
-//! not light. It withdraws organic matter from the **dead-wood and litter** pools of its
-//! mycelium box (step 5b), keeps `substrate_yield` of it as income and respires the rest
-//! at once, and the mineral that came with the substrate is netted against what its new
-//! tissue actually needs. Both pools, one rate: the substrate a fungus eats is the sum of
-//! the two, and the same `substrate_uptake_per_s` and `establish_substrate_min` apply to
-//! it. Carrion is not in that sum. Nothing about that crosses the layer's boundary: the organic matter was already
-//! in the system, in the log or in the leaf fall, so it is **not** `fixed_in` and the
-//! withdrawal is **not** `consumed_*_out` — those name material a consumer *outside* this
-//! layer took, and a glowcap is a stand inside it. A litter-shredding animal's
-//! [`crate::Flora::take_litter`] **is** `consumed_*_out`, off the very same pool, which is
-//! how the two ledgers stay apart while the two eaters share one stock. What the ledger gains is a per-species diagnostic flux,
-//! [`FloraLedger::substrate_uptake`], which is a report and not a boundary term, exactly
-//! like the three `propagule_*` arrays.
-//!
 //! # Organic matter and mineral
 //!
 //! The two are separate currencies (`lib.rs`'s `FloraLedger`). Assimilation creates **organic matter** from light (`fixed_in`); every respiration —
@@ -137,7 +113,7 @@ use cubarium_voxel::Command as WorldCommand;
 
 use crate::layers::shade_share;
 use crate::spread::Active;
-use crate::{Crop, CropPhase, DeathCause, DeathRecord, Flora, FloraConfig, FloraLedger, Ground, Site, Species, SpeciesConfig, Stand, StandStore, Taken, Trophic};
+use crate::{Crop, CropPhase, DeathCause, DeathRecord, Flora, FloraConfig, FloraLedger, Ground, Site, Species, SpeciesConfig, Stand, StandStore, Trophic};
 
 /// Stream keys, so two draws in one tick cannot be the same draw. One per rule that
 /// draws; the seed bank's and dispersal's are drawn in `seeds.rs`.
@@ -405,7 +381,6 @@ pub struct PlantStep {
     /// PLANT-FINISH: what [`PlantStep::plan_ahead`] computed beside the animals' reads, for
     /// the drink's close and the finish to apply; `None` where they compute it themselves.
     drink_split: Option<DrinkSplit>,
-    feed_plan: Option<FeedPlan>,
     film_reads: Option<crate::film::FilmReads>,
 }
 
@@ -592,7 +567,6 @@ fn prep_with_areas(
         field_light: Vec::new(),
         field_covers,
         drink_split: None,
-        feed_plan: None,
         film_reads: None,
     }
 }
@@ -654,7 +628,7 @@ impl PlantStep {
 
     /// **PLANT-FINISH: the finish's plans, beside the animals' reads.** After [`Self::read`],
     /// against the layer through `&Flora` as the animals read it: the planned drink's split
-    /// ([`drink_split`]), feed's wants ([`feed_plan`]) off it, and the film's reads of the
+    /// ([`drink_split`]) and the film's reads of the
     /// world ([`crate::film::FilmReads`]). Each is applied where it was computed before, in
     /// the same order; each reads nothing that anything between here and its apply writes
     /// (said at each plan). The overlapped tick only: the chained tick's drink is withdrawn
@@ -664,9 +638,6 @@ impl PlantStep {
             return;
         }
         let split = cubarium_voxel::voxel_spot!("plan.drink_split", { drink_split(flora, threads, &mut self.scratch, true) });
-        self.feed_plan = Some(cubarium_voxel::voxel_spot!("plan.feed", {
-            feed_plan(flora, world, &split.out, threads, BodyTime::Until(flora.tick), &self.act)
-        }));
         self.drink_split = Some(split);
         if self.film_steps > 0 {
             self.film_reads = Some(cubarium_voxel::voxel_spot!("plan.film", {
@@ -717,7 +688,6 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         moisture,
         field_reads,
         field_light,
-        feed_plan: early_feed,
         film_reads,
         ..
     } = step;
@@ -728,20 +698,10 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // before this reads it; the animals' reads beside the plant reads see it as the last
     // step left it.
     cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, &act) });
-    let substrate = cubarium_voxel::voxel_phase!(Feed, {
-        match early_feed {
-            Some(plan) => {
-                #[cfg(test)]
-                early_applied_add(1);
-                feed_apply(flora, plan)
-            }
-            None => feed(flora, world, &moisture, threads, BodyTime::Until(flora.tick), &act),
-        }
-    });
     // Runner daughters' support, out of their parents' reserves, before either grows.
     cubarium_voxel::voxel_phase!(Grow, { cubarium_voxel::voxel_spot!("grow.runners", { support_runners(flora, &light, &moisture, climate, &act) }) });
     cubarium_voxel::voxel_phase!(Grow, {
-        grow(flora, world, &light, &room, climate, &moisture, &substrate, threads, &act)
+        grow(flora, world, &light, &room, climate, &moisture, threads, &act)
     });
     // A bloom's start is keyed by the clock (PLANT-SPREAD F): on a spread step, the plant tick
     // of the clock's first slice, the same for every slice of one clock.
@@ -761,7 +721,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     if film_steps > 0 {
         #[cfg(test)]
         if film_reads.is_some() {
-            early_applied_add(2);
+            early_applied_add(1);
         }
         let open: Vec<(Site, f64)> = film_sites.into_iter().zip(film_open).collect();
         // Timed with decomposition: the profile has no phase of its own for it.
@@ -1030,8 +990,8 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     /// PLANT-FINISH, tests only: how many early plans this thread applied: the drink's
-    /// split, feed's wants, the film's reads.
-    static EARLY_APPLIED: std::cell::Cell<[u32; 3]> = const { std::cell::Cell::new([0; 3]) };
+    /// split and the film's reads.
+    static EARLY_APPLIED: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 #[cfg(test)]
@@ -1045,7 +1005,7 @@ fn early_applied_add(k: usize) {
 
 /// How many early plans this thread has applied, by kind (tests only).
 #[cfg(test)]
-pub(crate) fn early_applied() -> [u32; 3] {
+pub(crate) fn early_applied() -> [u32; 2] {
     EARLY_APPLIED.with(|c| c.get())
 }
 
@@ -1716,6 +1676,12 @@ pub(crate) fn founder_light(config: &FloraConfig, stands: &StandStore, world: &W
     light_per_stand(config, stands, &mut Vec::new(), world, &[], &[], &[], 1, &Active::all(), &None, crate::CrownCache::none()).0
 }
 
+/// The ground light at `sites` (ascending, each once): the film receivers' read of
+/// [`light_per_stand`], outside a tick ([`crate::Flora::ground_light`]).
+pub(crate) fn ground_light(config: &FloraConfig, stands: &StandStore, world: &World, sites: &[Site]) -> Vec<f64> {
+    light_per_stand(config, stands, &mut Vec::new(), world, sites, &[], &[], 1, &Active::all(), &None, crate::CrownCache::none()).1
+}
+
 /// A spread step's light (PLANT-SPREAD) is read for its slice's stands only, shaded by the
 /// stands within [`shade_reach`] of the slice. Results follow the receivers in stand order.
 #[allow(clippy::too_many_arguments)]
@@ -1923,7 +1889,7 @@ fn light_per_stand(
     // other stand's taller layers over it; `skip` is the receiver's own index among
     // `stands` (none for a field receiver, which is no stand). A stand also reads the
     // field's layers on its own face.
-    let shaded = |stand: &Stand, mine: &[Shade], open: f64, skip: usize, saprotroph: bool| -> f64 {
+    let shaded = |stand: &Stand, mine: &[Shade], open: f64, skip: usize| -> f64 {
         let on_face = if skip == usize::MAX || field_shade.is_empty() {
             &field_shade[..0]
         } else {
@@ -1951,7 +1917,6 @@ fn light_per_stand(
                     continue;
                 }
                 if stands[c.j as usize].site == stand.site
-                    && !saprotroph
                     && !same_face_shades(&stands[c.j as usize], stand)
                 {
                     continue;
@@ -1993,23 +1958,14 @@ fn light_per_stand(
     // Receiver `i` (a stand index) with its open sky.
     let receive = |i: usize, open: f64| -> f64 {
         let stand = &stands[i];
-        // A saprotroph earns nothing from light, so what it reads is its **exposure**
-        // (GLOWCAP-2, [`SpeciesConfig::sun_mycelium_loss_per_s`]): the share of the open sun
-        // that reaches its cap, raw, with its own face's plant over it as well — a cap
-        // under the leaves of the plant it shares a face with is in that plant's shade.
-        // A face's plant and its fungus never shade each other otherwise (`FaceLayer`); a
-        // face's two plants do, by the same law as any other pair (CONTEST). The weights
-        // are where this stand's tissue is; a stand with no foliage left is assessed at its
-        // layers' capacities instead (its income is zero either way, `A ∝ P`).
-        let saprotroph = config.species(stand.species).trophic == Trophic::Saprotroph;
+        // A face's two plants shade each other by the same law as any other pair
+        // (CONTEST). The weights are where this stand's tissue is; a stand with no foliage
+        // left is assessed at its layers' capacities instead (its income is zero either
+        // way, `A ∝ P`).
         let own = local_of(i).map_or((0, 0), |l| span[l]);
         let mine = &layers[own.0 as usize..own.1 as usize];
-        let l = shaded(stand, mine, open, i, saprotroph);
-        if saprotroph {
-            l
-        } else {
-            light_response(config.species(stand.species), l)
-        }
+        let l = shaded(stand, mine, open, i);
+        light_response(config.species(stand.species), l)
     };
     cubarium_voxel::voxel_seq_next!(spots, "light.receivers");
     let lit = if act.is_all() {
@@ -2057,7 +2013,7 @@ fn light_per_stand(
                     let r = &field[i];
                     mine.clear();
                     shade_layers_into(config, r, voxel_m, mine);
-                    shaded(r, mine, face_sky[face_of[i] as usize], usize::MAX, false)
+                    shaded(r, mine, face_sky[face_of[i] as usize], usize::MAX)
                 })
                 .collect::<Vec<f64>>()
         })
@@ -3763,685 +3719,6 @@ pub(crate) fn ramp(value: f64, lo: f64, hi: f64) -> f64 {
     ((value - lo) / (hi - lo)).clamp(0.0, 1.0)
 }
 
-// --------------------------------------------------------------- 5b. substrate
-
-/// A mycelium box's extent ([`mycelium_sites_into`]'s): its rows `y_lo..=y_hi` and its
-/// half-width `r`, and whether a column can repeat (a box wider than the ring).
-#[derive(Clone, Copy)]
-struct MyceliumBox {
-    site: Site,
-    r: i64,
-    y_lo: u32,
-    y_hi: u32,
-    width: i64,
-    wrap: cubarium_voxel::Wrap,
-}
-
-impl MyceliumBox {
-    fn of(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> MyceliumBox {
-        let c = view.config;
-        let up_down = i64::from(sc.substrate_reach_up_down);
-        MyceliumBox {
-            site,
-            r: sc.rooting_radius as i64,
-            y_lo: (i64::from(site.y) - up_down).max(0) as u32,
-            y_hi: (i64::from(site.y) + up_down).min(i64::from(c.height.max(1) - 1)) as u32,
-            width: c.width.max(1) as i64,
-            wrap: c.wrap(),
-        }
-    }
-
-    /// Whether a column can be met twice: then the walks below do not hold, and the site
-    /// list does.
-    fn may_repeat(&self) -> bool {
-        2 * self.r + 1 > self.width || (self.wrap.wrap_z && 2 * self.r + 1 > i64::from(self.wrap.depth))
-    }
-
-    /// The position of `(dx, y, dz)` in [`mycelium_sites_into`]'s order (`dz`, then `y`,
-    /// then `dx`).
-    fn order(&self, dx: i64, y: u32, dz: i64) -> u64 {
-        let side = (2 * self.r + 1) as u64;
-        let rows = u64::from(self.y_hi - self.y_lo + 1);
-        (((dz + self.r) as u64 * rows) + u64::from(y - self.y_lo)) * side + (dx + self.r) as u64
-    }
-
-    /// Every ground entry in the box, `(order, ground index)` sorted in the site list's
-    /// order. Returns the number of candidates scanned, excluding search probes.
-    /// Not for a box that [`MyceliumBox::may_repeat`].
-    fn ground_sorted(&self, ground: &[Ground], out: &mut Vec<(u64, usize)>) -> usize {
-        out.clear();
-        let mut scanned = 0;
-        let z = i64::from(self.site.z);
-        let Some(span) = self.wrap.z_interval(z - self.r, z + self.r) else { return 0 };
-        // Ground is sorted by (x, y, z). Seek to the near edge of each row and
-        // skip the rest of it after the far edge. A seam gives two such intervals.
-        for zs in span.runs() {
-            if zs.is_empty() {
-                continue;
-            }
-            for dx in -self.r..=self.r {
-                let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as u32;
-                let first = Site { x, y: self.y_lo, z: zs.start };
-                let mut gi = ground.partition_point(|g| g.site < first);
-                while let Some(g) = ground.get(gi) {
-                    let Site { x: gx, y, z: gz } = g.site;
-                    if gx != x || y > self.y_hi {
-                        break;
-                    }
-                    scanned += 1;
-                    if gz < zs.start {
-                        gi = gallop(ground, gi, Site { x, y, z: zs.start });
-                    } else if gz >= zs.end {
-                        if y == self.y_hi {
-                            break;
-                        }
-                        gi = gallop(ground, gi, Site { x, y: y + 1, z: zs.start });
-                    } else {
-                        let dz = self.wrap.dz(z, i64::from(gz));
-                        out.push((self.order(dx, y, dz), gi));
-                        gi += 1;
-                    }
-                }
-            }
-        }
-        out.sort_unstable_by_key(|e| e.0);
-        scanned
-    }
-
-    /// The same entries through a [`GroundIndex`]: one short column per
-    /// `(x, z)` of the box.
-    fn ground_indexed(&self, index: &GroundIndex, out: &mut Vec<(u64, usize)>) {
-        out.clear();
-        for dz in -self.r..=self.r {
-            let z = i64::from(self.site.z) + dz;
-            let Some(z) = self.wrap.z(z) else { continue };
-            for dx in -self.r..=self.r {
-                let x = (i64::from(self.site.x) + dx).rem_euclid(self.width) as usize;
-                for &(y, gi) in index.column(x, z as usize) {
-                    if y >= self.y_lo && y <= self.y_hi {
-                        out.push((self.order(dx, y, dz), gi as usize));
-                    }
-                }
-            }
-        }
-        out.sort_unstable_by_key(|e| e.0);
-    }
-}
-
-/// The **mycelium box** of a saprotroph on `site`: `|dx| <= rooting_radius`, `|dz| <=
-/// rooting_radius`, `|dy| <= `[`SpeciesConfig::substrate_reach_up_down`], `x` wrapped and
-/// `z` wrapped on a torus (clipped on a ring), `y` clipped, read as support **sites** rather than as soil voxels,
-/// in a fixed geometric order, deduplicated.
-///
-/// Sites, not voxels, because what a fungus eats is a *stock on the ground* and the ground
-/// stocks live one per support face. A site in the box that has never held anything has no
-/// [`Ground`] and therefore no dead wood, which is the same thing as holding none.
-///
-/// **The vertical reach is its own field and symmetric**, unlike [`root_box`], which
-/// reaches `rooting_depth` **down** and never up: mycelium in a log is not a root in soil,
-/// so a spore one voxel above or below a log still finds it. `substrate_reach_up_down`
-/// decides it and the soil-water box is separate.
-///
-/// Still a box and not a path: a log across a one-voxel wall is in reach of a mycelium that
-/// could not actually grow through it, exactly as [`crate::Reach`] is a box with no line of
-/// sight in it.
-fn mycelium_sites(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> Vec<Site> {
-    let mut out = Vec::new();
-    mycelium_sites_into(view, site, sc, &mut out);
-    out
-}
-
-/// [`mycelium_sites`] into a buffer the caller keeps: the same sites in the same order.
-fn mycelium_sites_into(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig, out: &mut Vec<Site>) {
-    out.clear();
-    let c = view.config;
-    let up_down = i64::from(sc.substrate_reach_up_down);
-    let y_lo = (i64::from(site.y) - up_down).max(0) as u32;
-    let y_hi = (i64::from(site.y) + up_down).min(i64::from(c.height.max(1) - 1)) as u32;
-    let r = sc.rooting_radius as i64;
-    let width = c.width.max(1) as i64;
-    // Only a box wider than the world can meet a column twice (the `x` wrap); otherwise
-    // every site generated is new and the dedup scan is skipped.
-    let may_repeat = 2 * r + 1 > width || (c.wrap().wrap_z && 2 * r + 1 > i64::from(c.depth));
-    for dz in -r..=r {
-        let z = site.z as i64 + dz;
-        let Some(z) = c.wrap().z(z) else { continue };
-        for y in y_lo..=y_hi {
-            for dx in -r..=r {
-                let x = (site.x as i64 + dx).rem_euclid(width) as u32;
-                let s = Site { x, y, z: z as u32 };
-                if !may_repeat || !out.contains(&s) {
-                    out.push(s);
-                }
-            }
-        }
-    }
-}
-
-/// The **substrate** a saprotroph's mycelium box holds — dead wood **and litter**, as the
-/// two numbers it is the sum of — which is what `establish_substrate_min` is compared
-/// against and what step 5b draws on. **`(0.0, 0.0)` for a [`Trophic::Photo`] species**,
-/// whose substrate gate is open whatever the ground holds — the box walk is skipped
-/// entirely for the five plants.
-///
-/// Both pools, because dead organic matter is dead organic matter to a fungus: a log and
-/// the leaf litter around it are the same food, differing in how fast they decompose on
-/// their own, and a decomposer that could only eat trunks starved on a floor deep in
-/// shed foliage. Carrion is **not** in the sum: a corpse is a consumer's own pool and
-/// out of this round's scope.
-pub(crate) fn substrate_pools_in_box(
-    view: &VoxelView<'_>,
-    ground: &[Ground],
-    site: Site,
-    sc: &SpeciesConfig,
-) -> (f64, f64) {
-    if sc.trophic != Trophic::Saprotroph {
-        return (0.0, 0.0);
-    }
-    let mut dead_wood = 0.0;
-    let mut litter = 0.0;
-    let b = MyceliumBox::of(view, site, sc);
-    if b.may_repeat() {
-        for gi in mycelium_sites(view, site, sc)
-            .into_iter()
-            .filter_map(|s| ground.binary_search_by_key(&s, |g| g.site).ok())
-        {
-            dead_wood += ground[gi].dead_wood;
-            litter += ground[gi].litter;
-        }
-        return (dead_wood, litter);
-    }
-    // The same entries summed in the same order as the site list's, found by column.
-    let mut found = Vec::new();
-    b.ground_sorted(ground, &mut found);
-    for &(_, gi) in &found {
-        dead_wood += ground[gi].dead_wood;
-        litter += ground[gi].litter;
-    }
-    (dead_wood, litter)
-}
-
-/// [`substrate_pools_in_box`] summed: the one number the gate and the income rule read.
-pub(crate) fn substrate_in_box(
-    view: &VoxelView<'_>,
-    ground: &[Ground],
-    site: Site,
-    sc: &SpeciesConfig,
-) -> f64 {
-    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
-    dead_wood + litter
-}
-
-/// Step 5b: what every saprotroph took out of the **dead wood and the litter** this tick,
-/// in `stands` order, zero for every [`Trophic::Photo`] stand.
-///
-/// **[`drink`]'s rule, on both dead pools.** Each saprotroph asks for
-/// `substrate_uptake_per_s · W · μ · dt`, split across the pools of its own mycelium box
-/// pro rata by what each holds; then every pool is drawn on **once** for the total asked of
-/// it, through the same [`crate::take_pool`] a consumer's `take_dead_wood` and
-/// `take_litter` use, and what it gave up is shared among its demanders proportional to
-/// demand. Collect-then-withdraw is the model's rule for a shared bounded stock, and it is
-/// the reason two fungi on one log share it instead of the earlier site in the sweep
-/// eating its fill first.
-///
-/// **A site holds two pools, and each is a pool in that split.** The dead wood and the
-/// litter of one ground entry are two separate stocks in the pro-rata draw, exactly as
-/// two sites' logs are: there is no preference between them, so a box holding twice as
-/// much litter as wood gives up twice as much litter, and neither is drawn on before the
-/// other. The withdrawal order is `(site, pool)`, with dead wood before litter at a site,
-/// which no result depends on because every pool is drawn on once for its whole share.
-///
-/// **The yield is applied per pool, not to the sum** ([`yield_of`]). The two pools carry
-/// their own mineral and their own energy per unit — litter's retained energy is capped
-/// by `e_d_max` and a log's is not — and `take_pool` hands each over at its own density,
-/// so what became tissue is computed from each withdrawal separately and summed. A
-/// high-energy log therefore cannot pay for tissue built out of low-energy litter; the
-/// [`Substrate::gross`] this returns is that sum, and [`grow`] spends it.
-///
-/// The uptake is bounded twice — by the rate and by the pools — so an empty log feeds
-/// nothing and a pool can never go negative. It is **not** multiplied by
-/// `1 − aeration_stress`: a saprotroph's only water term is `μ`. So a spore will not
-/// start on a waterlogged log, while the mycelium already in one pays nothing.
-///
-/// Nothing is booked at the layer's boundary here. The material moves from a ground stock
-/// to a stand, both inside this layer, so the only ledger term it touches is the
-/// per-species diagnostic [`FloraLedger::substrate_uptake`]; the organic matter the fungus
-/// does **not** keep is respired in [`grow`], where every other respiration is.
-fn feed(flora: &mut Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> Vec<Substrate> {
-    let plan = feed_plan(flora, world, drink, threads, time, act);
-    feed_apply(flora, plan)
-}
-
-/// **Feed's wants, computed** (PLANT-FINISH): which stands the step feeds, what each fungus
-/// asks of each pool of its box (filed in the withdrawal order) and what its box held. A
-/// read of the stands' kind, site, wood, foliage and reserve, of the ground's dead wood and
-/// litter, of the drink and of the world, so the overlapped tick computes it beside the
-/// animals' reads ([`PlantStep::plan_ahead`]). What runs between there and [`feed_apply`]
-/// writes none of them: the drink's book (the vines' drink, the field's water), the colony
-/// boundary and the animals' reads (they read the layer), and the defences' decay (each
-/// stand's `defence`).
-pub(crate) struct FeedPlan {
-    out: Vec<Substrate>,
-    mine: Vec<u32>,
-    wants: Vec<Want>,
-    /// What it read: the stand list's and the ground list's lengths, checked at the apply.
-    lens: (usize, usize),
-}
-
-fn feed_plan(flora: &Flora, world: &World, drink: &[Drink], threads: usize, time: BodyTime, act: &Active) -> FeedPlan {
-    cubarium_voxel::voxel_seq!(fsp, "feed.index");
-    // A spread step (PLANT-SPREAD) feeds its own slice's fungi.
-    let mine = crate::spread::mine(act, &flora.spread_edits, &flora.stands);
-    debug_assert_eq!(drink.len(), mine.len());
-    let mut out = vec![Substrate::default(); mine.len()];
-    let upkeep = Climate::of(world, flora.config.upkeep_q10).upkeep;
-    let view = world.view();
-    // Only a whole step builds the column index. In a slice, each hungry
-    // fungus can seek straight to its rows in the live, site-sorted ground.
-    let index = act.is_all().then(|| {
-        GroundIndex::build(&flora.ground, view.config.width, view.config.depth)
-    });
-    cubarium_voxel::voxel_seq_next!(fsp, "feed.wants");
-    // Every fungus's wants, gathered per chunk of stands in stand order: what each asks of
-    // each pool of its box. A read of the ground alone, so the chunks split cleanly.
-    let parts: Vec<(Vec<Want>, Vec<(usize, f64)>)> = {
-        let Flora {
-            config,
-            stands,
-            ground,
-            ..
-        } = &*flora;
-        let (index, view, mine) = (index.as_ref(), &view, &mine[..]);
-        for_chunks(
-            mine.len(),
-            threads,
-            &mut Vec::new(),
-            || (),
-            |range, _| {
-                let mut wants: Vec<Want> = Vec::new();
-                let mut helds: Vec<(usize, f64)> = Vec::new();
-                let mut sites: Vec<Site> = Vec::new();
-                let mut found: Vec<(u64, usize)> = Vec::new();
-                let mut pools: Vec<(usize, Pool, f64)> = Vec::new();
-                for m in range {
-                    let stand = &stands[mine[m] as usize];
-                    let sc = config.species(stand.species);
-                    if sc.trophic != Trophic::Saprotroph {
-                        continue;
-                    }
-                    let dt = time.dt(stand.last_step_tick);
-                    let mu = drink[m].moisture;
-                    let raw = (sc.substrate_uptake_per_s * stand.wood * mu * dt).max(0.0);
-                    if !(raw > 0.0) {
-                        continue;
-                    }
-                    pools.clear();
-                    // The box's ground entries in the site list's order, found column by
-                    // column (or through the site list, for a box wider than the ring).
-                    let b = MyceliumBox::of(view, stand.site, sc);
-                    found.clear();
-                    if b.may_repeat() {
-                        mycelium_sites_into(view, stand.site, sc, &mut sites);
-                        found.extend(sites.iter().filter_map(|&s| match index {
-                            Some(index) => index.get(s),
-                            None => ground.binary_search_by_key(&s, |g| g.site).ok(),
-                        }).map(|gi| (0, gi)));
-                    } else if let Some(index) = index {
-                        b.ground_indexed(index, &mut found);
-                    } else {
-                        b.ground_sorted(ground, &mut found);
-                    }
-                    for &(_, gi) in &found {
-                        for pool in [Pool::DeadWood, Pool::Litter] {
-                            let held = pool.held(&ground[gi]);
-                            if held > 0.0 {
-                                pools.push((gi, pool, held));
-                            }
-                        }
-                    }
-                    let total: f64 = pools.iter().map(|&(_, _, w)| w).sum();
-                    if !(total > 0.0) {
-                        continue;
-                    }
-                    helds.push((m, total));
-                    // A satiated decomposer cannot remove its neighbours' litter simply
-                    // to respire income it has nowhere to put. This is a demand rule,
-                    // using the same upkeep, construction and reserve room as growth —
-                    // the mycelium's room read at this box's food, the caps' at this `μ`.
-                    let spend = substrate_spend(sc, stand, upkeep, total, mu, dt);
-                    let want = if sc.substrate_budgeted {
-                        // Income per unit of the pro-rata mix, at each pool's own
-                        // energy and mineral density, rather than its nominal yield.
-                        let gross: f64 = pools.iter().map(|&(gi, pool, _)| {
-                            let g = &ground[gi];
-                            let (organic, mineral, energy) = match pool {
-                                Pool::DeadWood => (g.dead_wood, g.dead_wood_mineral, g.dead_wood_energy),
-                                Pool::Litter => (g.litter, g.litter_mineral, g.litter_energy),
-                            };
-                            yield_of(sc, Taken { organic, mineral, energy })
-                        }).sum();
-                        if gross > 0.0 { raw.min(spend * total / gross) } else { 0.0 }
-                    } else { raw };
-                    for &(gi, pool, held) in &pools {
-                        let share = split_proportional(want, held, total);
-                        if share > 0.0 {
-                            wants.push(Want {
-                                gi,
-                                pool,
-                                rank: m,
-                                want: share,
-                            });
-                        }
-                    }
-                }
-                (wants, helds)
-            },
-        )
-    };
-    cubarium_voxel::voxel_seq_next!(fsp, "feed.take");
-    let (parts, helds): (Vec<Vec<Want>>, Vec<Vec<(usize, f64)>>) = parts.into_iter().unzip();
-    for &(m, held) in helds.iter().flatten() {
-        out[m].held = held;
-    }
-    // Filed by `(site, pool)`: a stable counting sort of wants generated in ascending
-    // stand order is the sort by `(ground index, pool, stand)` — no stand asks one pool
-    // twice — so the withdrawal order is the ground's own site order, dead wood before
-    // litter at a site, and nothing depends on how the stands were reached or split.
-    let wants = file_by_pool(&parts, flora.ground.len());
-    FeedPlan { out, mine, wants, lens: (flora.stands.len(), flora.ground.len()) }
-}
-
-/// [`feed`]'s withdrawals: each pool taken once for all who asked of it, in the ground's
-/// order, and each share booked to who asked.
-fn feed_apply(flora: &mut Flora, plan: FeedPlan) -> Vec<Substrate> {
-    let FeedPlan { mut out, mine, wants, lens } = plan;
-    assert_eq!(lens, (flora.stands.len(), flora.ground.len()), "feed's plan was made for these lists");
-    let Flora {
-        config,
-        stands,
-        ground,
-        ledger,
-        ..
-    } = flora;
-
-    // Reused across pools so a tick with many fungi allocates once.
-    let mut shares: Vec<Taken> = Vec::new();
-    let mut at = 0;
-    while at < wants.len() {
-        let (gi, pool) = (wants[at].gi, wants[at].pool);
-        let mut end = at;
-        let mut total = 0.0;
-        while end < wants.len() && wants[end].gi == gi && wants[end].pool == pool {
-            total += wants[end].want;
-            end += 1;
-        }
-        // One bounded withdrawal for the whole pool, whatever asked for it.
-        if let Some(taken) = pool.take(&mut ground[gi], total) {
-            ledger.substrate_by_pool[match pool { Pool::DeadWood => 0, Pool::Litter => 1 }] += taken.organic;
-            split_shares(taken, &wants[at..end], &mut shares);
-            for (w, share) in wants[at..end].iter().zip(shares.iter().copied()) {
-                let s = &mut out[w.rank];
-                s.taken.organic += share.organic;
-                s.taken.mineral += share.mineral;
-                s.taken.energy += share.energy;
-                // Per pool, at that pool's own mineral and energy density.
-                let si = mine[w.rank] as usize;
-                s.gross += yield_of(config.species(stands[si].species), share);
-            }
-        }
-        at = end;
-    }
-    for (&si, substrate) in mine.iter().zip(&out) {
-        ledger.substrate_uptake[stands[si as usize].species.index()] += substrate.taken.organic;
-    }
-    out
-}
-
-fn substrate_spend(sc: &SpeciesConfig, stand: &Stand, upkeep: f64, held: f64, mu: f64, dt: f64) -> f64 {
-    let w = stand.wood;
-    let caps = (sc.alpha * w - stand.foliage).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * w * dt);
-    let wood = (sc.wood_capacity(held) - w).max(0.0).min(sc.wood_rate * w * dt);
-    sc.maintenance * upkeep * w * dt + (1.0 + sc.build) * (caps + wood)
-        + (sc.reserve_cap * w - stand.reserve).max(0.0)
-}
-
-/// [`feed`]'s wants, filed by `(ground index, pool)` and within one pool in the order the
-/// parts hold them.
-fn file_by_pool(parts: &[Vec<Want>], grounds: usize) -> Vec<Want> {
-    let key = |w: &Want| {
-        2 * w.gi
-            + match w.pool {
-                Pool::DeadWood => 0,
-                Pool::Litter => 1,
-            }
-    };
-    let n: usize = parts.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(n);
-    if n == 0 {
-        return out;
-    }
-    // Few wants against a long ground list (a spread step's slice): the stable sort by the
-    // same key files them in the same order without a count per ground entry.
-    if n.saturating_mul(16) < grounds {
-        out.extend(parts.iter().flatten().copied());
-        out.sort_by_key(key);
-        return out;
-    }
-    let mut start = vec![0u32; 2 * grounds + 1];
-    for w in parts.iter().flatten() {
-        start[key(w) + 1] += 1;
-    }
-    for k in 0..2 * grounds {
-        start[k + 1] += start[k];
-    }
-    let blank = Want {
-        gi: 0,
-        pool: Pool::DeadWood,
-        rank: 0,
-        want: 0.0,
-    };
-    out.resize(n, blank);
-    for w in parts.iter().flatten() {
-        let k = key(w);
-        out[start[k] as usize] = *w;
-        start[k] += 1;
-    }
-    out
-}
-
-/// Every ground entry filed by its column, ascending `y` within a column (the ground is
-/// site-sorted, and a stable counting sort keeps that): a site lookup reads one short
-/// column instead of binary-searching the whole ground, which is what a mycelium box of a
-/// hundred-odd sites per saprotroph was doing.
-struct GroundIndex {
-    width: usize,
-    depth: usize,
-    /// Per column `z * width + x` (`width * depth + 1`), its first entry.
-    start: Vec<u32>,
-    /// `(y, ground index)`.
-    entries: Vec<(u32, u32)>,
-}
-
-impl GroundIndex {
-    fn build(ground: &[Ground], width: u32, depth: u32) -> GroundIndex {
-        let (width, depth) = (width as usize, depth as usize);
-        let column = |site: Site| {
-            let (x, z) = (site.x as usize, site.z as usize);
-            (x < width && z < depth).then_some(z * width + x)
-        };
-        let mut start = vec![0u32; width * depth + 1];
-        for g in ground {
-            if let Some(c) = column(g.site) {
-                start[c + 1] += 1;
-            }
-        }
-        for c in 0..width * depth {
-            start[c + 1] += start[c];
-        }
-        let mut fill = start.clone();
-        let mut entries = vec![(0u32, 0u32); start[width * depth] as usize];
-        for (gi, g) in ground.iter().enumerate() {
-            if let Some(c) = column(g.site) {
-                entries[fill[c] as usize] = (g.site.y, gi as u32);
-                fill[c] += 1;
-            }
-        }
-        GroundIndex {
-            width,
-            depth,
-            start,
-            entries,
-        }
-    }
-
-    /// Column `c`'s range of `entries`.
-    fn range(&self, c: usize) -> std::ops::Range<usize> {
-        self.start[c] as usize..self.start[c + 1] as usize
-    }
-
-    /// Column `(x, z)`'s entries, `(y, ground index)` ascending in `y`.
-    fn column(&self, x: usize, z: usize) -> &[(u32, u32)] {
-        if x >= self.width || z >= self.depth {
-            return &[];
-        }
-        let c = z * self.width + x;
-        &self.entries[self.range(c)]
-    }
-
-    /// The ground index of `site`, as `ground.binary_search_by_key(&site, ..).ok()`.
-    fn get(&self, site: Site) -> Option<usize> {
-        let (x, z) = (site.x as usize, site.z as usize);
-        if x >= self.width || z >= self.depth {
-            return None;
-        }
-        let c = z * self.width + x;
-        self.entries[self.range(c)]
-            .iter()
-            .find(|e| e.0 == site.y)
-            .map(|e| e.1 as usize)
-    }
-}
-
-/// Which of a site's two dead pools a saprotroph's withdrawal reads. Ordered, because the
-/// withdrawals are grouped by `(site, pool)` and the grouping needs a total order;
-/// carrion is not a member, being out of a saprotroph's scope this round.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Pool {
-    DeadWood,
-    Litter,
-}
-
-impl Pool {
-    fn held(self, g: &Ground) -> f64 {
-        match self {
-            Pool::DeadWood => g.dead_wood,
-            Pool::Litter => g.litter,
-        }
-    }
-
-    fn take(self, g: &mut Ground, want: f64) -> Option<Taken> {
-        crate::spread::ground_mark(g.site);
-        match self {
-            Pool::DeadWood => crate::take_pool(
-                &mut g.dead_wood,
-                &mut g.dead_wood_mineral,
-                &mut g.dead_wood_energy,
-                want,
-            ),
-            Pool::Litter => crate::take_pool(
-                &mut g.litter,
-                &mut g.litter_mineral,
-                &mut g.litter_energy,
-                want,
-            ),
-        }
-    }
-}
-
-/// One saprotroph's claim on one pool: the ground entry, which pool of it, the stand, and
-/// what that stand asked of it this tick.
-#[derive(Clone, Copy, Debug)]
-struct Want {
-    gi: usize,
-    pool: Pool,
-    /// Position in `FeedPlan::mine` and its result vector.
-    rank: usize,
-    want: f64,
-}
-
-/// What step 5b hands [`grow`] for one stand: everything the withdrawals took, and the
-/// part of it that may become tissue.
-///
-/// The two are separate because the yield is a **per-pool** rule (see [`feed`]): the
-/// organic matter, the mineral and the energy sum over the pools drawn on, while the
-/// tissue is `yield_of` each withdrawal, summed. With one pool they are the same
-/// arithmetic they always were.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Substrate {
-    pub taken: Taken,
-    pub gross: f64,
-    /// The dead wood and litter its mycelium box held at [`feed`]'s read, before this
-    /// tick's withdrawal: what [`SpeciesConfig::wood_capacity`] reads (GLOWCAP-3). Zero for a
-    /// stand that asked nothing this tick (no moisture, no mycelium), which earns nothing to
-    /// grow with either.
-    pub held: f64,
-}
-
-/// The tissue one withdrawal may become: `substrate_yield` of its organic matter, bounded
-/// by what its own energy pays for.
-///
-/// The `energy / e_v` bound is conservation and not a rule: the tissue this income becomes
-/// holds `e_v` per unit, so building more of it than the substrate's own energy pays for
-/// would create energy inside the system. At the placeholders it never binds on a declared
-/// log — `e_v · yield` is 0.8 against a log's own 2.0 per unit — and it binds exactly when
-/// a pool was laid with less energy in it than the tissue it would become: a log with
-/// nothing in it to eat, or litter whose `e_d_max` cap threw energy away before the fungus
-/// arrived.
-fn yield_of(sc: &SpeciesConfig, taken: Taken) -> f64 {
-    let e_v = sc.energy_density;
-    (sc.substrate_yield.clamp(0.0, 1.0) * taken.organic)
-        .min(if e_v > 0.0 {
-            taken.energy / e_v
-        } else {
-            f64::INFINITY
-        })
-        .max(0.0)
-        .min(taken.organic)
-}
-
-/// Split one pool's withdrawal among its demanders, proportional to demand in all three
-/// currencies, with the **last** demander taking each remainder. The shares come back in
-/// `wants` order, in `shares`, which is cleared first.
-///
-/// The remainder rule is what [`split_proportional`] alone cannot give: water's shares are
-/// not in a ledger, and these are, so what the pool lost and what the stands received have
-/// to agree to the bit rather than to a few ulps. With one demander — which is the common
-/// case — it hands over the whole [`Taken`].
-fn split_shares(taken: Taken, wants: &[Want], shares: &mut Vec<Taken>) {
-    shares.clear();
-    let total: f64 = wants.iter().map(|w| w.want).sum();
-    let (mut o, mut m, mut e) = (taken.organic, taken.mineral, taken.energy);
-    for (k, w) in wants.iter().enumerate() {
-        let share = if k + 1 == wants.len() {
-            Taken {
-                organic: o.max(0.0),
-                mineral: m.max(0.0),
-                energy: e.max(0.0),
-            }
-        } else {
-            Taken {
-                organic: split_proportional(taken.organic, w.want, total).min(o.max(0.0)),
-                mineral: split_proportional(taken.mineral, w.want, total).min(m.max(0.0)),
-                energy: split_proportional(taken.energy, w.want, total).min(e.max(0.0)),
-            }
-        };
-        o -= share.organic;
-        m -= share.mineral;
-        e -= share.energy;
-        shares.push(share);
-    }
-}
-
 // ------------------------------------------- 6. income, growth, senescence, death
 
 /// Multiplier on plant maintenance at `t_c` in a climate whose mean is `t_mean_c`, with
@@ -4603,7 +3880,6 @@ fn grow(
     room: &[f64],
     climate: Climate,
     drink: &[Drink],
-    substrate: &[Substrate],
     threads: usize,
     act: &Active,
 ) {
@@ -4707,7 +3983,6 @@ fn grow(
                     room.get(m).copied().unwrap_or(1.0),
                     Climate { dt, ..climate },
                     drink[m],
-                    substrate[m],
                     &mut books[k],
                 );
             }
@@ -4740,7 +4015,6 @@ fn grow(
         ledger.foliage_built[s.species.index()] += b.built;
         ledger.stand_respired[s.species.index()] += b.respired[..b.respired_n as usize].iter().sum::<f64>();
         ledger.shed_organic[s.species.index()] += b.shed;
-        ledger.sun_dried[s.species.index()] += b.sun;
         if let Some((visited, organic)) = b.crop_set {
             ledger.crops_set[usize::from(visited)] += 1;
             ledger.fruit_set[usize::from(visited)] += organic;
@@ -4811,8 +4085,6 @@ fn grow(
 pub(crate) struct Booked {
     pub(crate) fixed: f64,
     light: f64,
-    /// The seep's organic matter, mineral and energy ([`SpeciesConfig::dark_uptake_per_s`]).
-    seep: [f64; 3],
     respired: [f64; 3],
     respired_n: u8,
     heat: [f64; 6],
@@ -4828,8 +4100,6 @@ pub(crate) struct Booked {
     cured: bool,
     woke: bool,
     cure_shed: f64,
-    /// Cap tissue and mycelium the sun dried to the litter (`FloraLedger::sun_dried`).
-    sun: f64,
     /// FLOWER-FRUIT: a crop set this tick, `(visited, organic)` (`FloraLedger::crops_set`,
     /// `fruit_set`), and the fruit's overhead respired (`FloraLedger::fruit_overhead`).
     crop_set: Option<(bool, f64)>,
@@ -4857,12 +4127,8 @@ impl Booked {
     }
 
     fn apply(&self, ledger: &mut FloraLedger) {
-        // A saprotroph books no assimilation: adding its zero changes nothing.
         ledger.fixed_in += self.fixed;
         ledger.light_in += self.light;
-        ledger.seep_organic_in += self.seep[0];
-        ledger.seep_mineral_in += self.seep[1];
-        ledger.seep_energy_in += self.seep[2];
         for &r in &self.respired[..self.respired_n as usize] {
             ledger.respired_out += r;
         }
@@ -4963,20 +4229,6 @@ pub(crate) fn photosynthesis(
     (assimilation * lit_foliage * daylight * moisture * limit * dt).max(0.0)
 }
 
-/// **Saprotrophy**, a fungus's income function: the dead wood and litter [`feed`] already
-/// took out of the pools for it. Its yield `gross` ([`yield_of`], pool by pool) is income;
-/// the rest is respired **at once** — it has left the pool and is not tissue — with the
-/// energy the income does not carry as heat. There is no demand cap: what the stand cannot
-/// spend is respired at the budget's close. Returns the income and the mineral that
-/// arrived with it.
-fn saprotrophy(substrate: Substrate, e_v: f64, book: &mut Booked) -> (f64, f64) {
-    let Substrate { taken, gross, .. } = substrate;
-    let gross = gross.max(0.0).min(taken.organic);
-    book.respired((taken.organic - gross).max(0.0));
-    book.heat((taken.energy - e_v * gross).max(0.0));
-    (gross, taken.mineral)
-}
-
 /// §4.1–4.6 for one stand on its own site's ground `g`: the loop body of [`grow`]. Its
 /// ledger lines go into `book`. Returns whether the stand dies (§4.7).
 #[allow(clippy::too_many_arguments)]
@@ -4987,10 +4239,9 @@ pub(crate) fn grow_stand(
     light: f64,
     climate: Climate,
     drink: Drink,
-    substrate: Substrate,
     book: &mut Booked,
 ) -> bool {
-    grow_stand_cause(config, stand, g, light, climate, drink, substrate, book).is_some()
+    grow_stand_cause(config, stand, g, light, climate, drink, book).is_some()
 }
 
 /// [`grow_stand`], saying what killed the stand.
@@ -5002,10 +4253,9 @@ pub(crate) fn grow_stand_cause(
     light: f64,
     climate: Climate,
     drink: Drink,
-    substrate: Substrate,
     book: &mut Booked,
 ) -> Option<DeathCause> {
-    grow_stand_room(config, stand, g, light, 1.0, climate, drink, substrate, book)
+    grow_stand_room(config, stand, g, light, 1.0, climate, drink, book)
 }
 
 /// [`grow_stand_cause`] with the stand's crown room `room` ([`crate::room`], `0..=1`): its
@@ -5020,7 +4270,6 @@ pub(crate) fn grow_stand_room(
     room: f64,
     climate: Climate,
     drink: Drink,
-    substrate: Substrate,
     book: &mut Booked,
 ) -> Option<DeathCause> {
     let room = if room.is_finite() { room.clamp(0.0, 1.0) } else { 1.0 };
@@ -5124,81 +4373,43 @@ pub(crate) fn grow_stand_room(
     let p_cap = sc.alpha * w0 * room;
     let q_max = sc.reserve_cap * w0;
     // Maintenance alone follows the temperature; growth respiration does not. A
-    // photosynthetic stand's maintenance and senescence also follow the night rule
-    // (`World::plant_night_scale`); a saprotroph's do not.
-    let night = match sc.trophic {
-        Trophic::Photo => night,
-        Trophic::Saprotroph => 1.0,
-    };
+    // stand's maintenance and senescence also follow the night rule
+    // (`World::plant_night_scale`).
     let m = sc.maintenance * upkeep * night * w0 * dt;
-    // Exposed surface mycelium cannot rebuild while it is drying. Substrate uptake
-    // still pays upkeep, and unspent income follows the ordinary respiration book.
-    let growing = !(sc.trophic == Trophic::Saprotroph && sc.sun_mycelium_loss_per_s > 0.0
-        && l_eff > sc.sun_shade_max && daylight > 0.0);
-    let prod = if sc.trophic == Trophic::Photo { config.productivity_scale.max(0.0) } else { 1.0 };
-    // GLOWCAP-3: a saprotroph's caps flush only on damp ground ([`SpeciesConfig::cap_flush_share`],
-    // 1 for a plant and with the knob off), and its mycelium's room follows the food in its
-    // box ([`SpeciesConfig::wood_capacity`], `wood_max` for a plant and with the knob off).
-    let d_p = if growing {
-        (p_cap - p0).max(0.0).min(sc.cap_flush_share(mu) * sc.foliage_rate * prod * w0 * dt)
-    } else {
-        0.0
-    };
-    let d_w = if growing { (sc.wood_capacity(substrate.held) - w0).max(0.0).min(sc.wood_rate * prod * w0 * dt) } else { 0.0 };
+    let prod = config.productivity_scale.max(0.0);
+    let d_p = (p_cap - p0).max(0.0).min(sc.foliage_rate * prod * w0 * dt);
+    let d_w = (sc.wood_max - w0).max(0.0).min(sc.wood_rate * prod * w0 * dt);
     let d_q = (q_max - q0).max(0.0);
-    let (a, arrived_mineral) = match sc.trophic {
-        Trophic::Photo => {
-            let monod = if n0 + sc.nutrient_half > 0.0 {
-                n0 / (n0 + sc.nutrient_half)
-            } else {
-                0.0
-            };
-            // Capped by the pool's draw rate, by the tissue the pool can pay `n_tissue`
-            // for, and by what the stand can spend: light not captured is never fixed,
-            // so there is nothing to respire.
-            let a = photosynthesis(
-                sc.assimilation * prod,
-                l_eff * p0,
-                daylight,
-                mu,
-                (1.0 - stress) * monod,
-                dt,
-            )
-            .min(sc.nutrient_draw_max * n0 * dt)
-            .min(tissue_funded(n0, sc.n_tissue))
-            .max(0.0)
-            .min(m + (1.0 + sc.build) * (d_p + d_w) + d_q);
-            book.fixed = a;
-            book.light = e_v * a;
-            (a, 0.0)
-        }
-        Trophic::Saprotroph => {
-            let (a, mineral) = saprotrophy(substrate, e_v, book);
-            // The seep: a dark site's drip water, paid per unit of mycelium at its darkness
-            // and `μ`, on top of the substrate, and capped like photosynthesis at what the
-            // stand can spend this tick — what it cannot spend never arrives. It brings its
-            // own mineral at `n_tissue` and its energy at `e_v`, booked as an input.
-            let spend = m + (1.0 + sc.build) * (d_p + d_w) + d_q;
-            let seep = (if sc.substrate_required { 0.0 } else { sc.dark_uptake_per_s * w0 * drink.darkness * mu * dt })
-                .max(0.0)
-                .min((spend - a).max(0.0));
-            if seep > 0.0 {
-                let n = sc.n_tissue.max(0.0) * seep;
-                book.seep = [seep, n, e_v * seep];
-                (a + seep, mineral + n)
-            } else {
-                (a, mineral)
-            }
-        }
+    let (a, arrived_mineral) = {
+        let monod = if n0 + sc.nutrient_half > 0.0 {
+            n0 / (n0 + sc.nutrient_half)
+        } else {
+            0.0
+        };
+        // Capped by the pool's draw rate, by the tissue the pool can pay `n_tissue`
+        // for, and by what the stand can spend: light not captured is never fixed,
+        // so there is nothing to respire.
+        let a = photosynthesis(
+            sc.assimilation * prod,
+            l_eff * p0,
+            daylight,
+            mu,
+            (1.0 - stress) * monod,
+            dt,
+        )
+        .min(sc.nutrient_draw_max * n0 * dt)
+        .min(tissue_funded(n0, sc.n_tissue))
+        .max(0.0)
+        .min(m + (1.0 + sc.build) * (d_p + d_w) + d_q);
+        book.fixed = a;
+        book.light = e_v * a;
+        (a, 0.0)
     };
-
     // ---- 4.3 maintenance from income first, then reserve; 4.4a the mineral budget
     //
-    // What may be built this tick is what the mineral that **arrived** with the income
-    // (a saprotroph's, out of the log) plus the site's pool can pay `n_tissue` for. For a
-    // photosynthetic stand §4.2's cap on `A` already keeps it so; for a saprotroph it is
-    // the whole bound. The mineral of the reserve that maintenance burns stays in the
-    // stand.
+    // What may be built this tick is what the site's pool can pay `n_tissue` for (§4.2's
+    // cap on `A` already keeps it so). The mineral of the reserve that maintenance burns
+    // stays in the stand.
     let mut budget = Budget::new(a, tissue_funded(arrived_mineral + n0.max(0.0), sc.n_tissue));
     let unpaid = budget.upkeep(&mut stand.reserve, m).unpaid;
 
@@ -5443,54 +4654,9 @@ pub(crate) fn grow_stand_room(
     let organic_before = stand.material();
     stand.wood -= die_back;
     let die_back_mineral = pull_mineral(stand, organic_before, die_back);
-    if sc.trophic == Trophic::Saprotroph && sc.substrate_required {
-        let mut heat = FloraLedger::default();
-        add_litter(config, g, die_back, die_back_mineral, e_v * die_back, &mut heat);
-        book.heat(heat.heat_out);
-    } else {
-        g.dead_wood += die_back;
-        g.dead_wood_mineral += die_back_mineral;
-        g.dead_wood_energy += e_v * die_back;
-    }
-
-    // ---- 4.6a the sun (GLOWCAP-2): a saprotroph whose exposure is above its shade dries —
-    // its caps and its surface mycelium, each at its own rate times how far the exposure is
-    // toward full sun ([`sun_share`]) times the daylight — to its own face's litter, with
-    // their mineral and energy. Nothing at night, nothing in shade.
-    let mut desiccated = false;
-    if sc.trophic == Trophic::Saprotroph
-        && (sc.sun_cap_loss_per_s > 0.0 || sc.sun_mycelium_loss_per_s > 0.0)
-    {
-        // Its own dark habitat shelters it in proportion (SUN-SHELTER).
-        let shelter = (1.0 - sc.sun_dark_shelter.clamp(0.0, 1.0) * drink.darkness.clamp(0.0, 1.0)).max(0.0);
-        let sun = sun_share(sc, l_eff) * daylight.max(0.0) * shelter;
-        if sun > 0.0 {
-            // GLOWCAP-3: a cap on wet ground keeps ([`SpeciesConfig::sun_cap_wet_shelter`]).
-            let wet = (1.0 - sc.sun_cap_wet_shelter.clamp(0.0, 1.0) * mu.clamp(0.0, 1.0)).max(0.0);
-            let cap = (sc.sun_cap_loss_per_s * sun * wet * dt).clamp(0.0, 1.0) * stand.foliage.max(0.0);
-            // The exposed footprint persists as tissue retreats: drying draws against
-            // its full mycelial capacity, capped by stock, rather than slowing to zero.
-            let myc = (sc.sun_mycelium_loss_per_s * sun * dt * sc.wood_max).max(0.0).min(stand.wood.max(0.0));
-            let wood_was = stand.wood;
-            let organic_before = stand.material();
-            stand.foliage -= cap;
-            {
-                let n = sc.foliage_layer_count(stand.wood);
-                crate::layers::shed_from_top(stand.layer_stocks_mut(n), cap);
-                stand.settle_layers(n);
-            }
-            stand.wood -= myc;
-            let dried = cap + myc;
-            let dried_mineral = pull_mineral(stand, organic_before, dried);
-            let mut heat = FloraLedger::default();
-            add_litter(config, g, dried, dried_mineral, e_v * dried, &mut heat);
-            if heat.heat_out != 0.0 {
-                book.heat(heat.heat_out);
-            }
-            book.sun = dried;
-            desiccated = wood_was >= sc.alive_min && stand.wood < sc.alive_min;
-        }
-    }
+    g.dead_wood += die_back;
+    g.dead_wood_mineral += die_back_mineral;
+    g.dead_wood_energy += e_v * die_back;
 
     // ---- 4.6b the stage, after every change to the wood
     //
@@ -5501,12 +4667,8 @@ pub(crate) fn grow_stand_room(
     // nothing is destroyed (decisions §4).
     stand.resync_layers(config.species(species));
 
-    // ---- 4.7 death: the sun's when this tick's drying took it under, else starvation
-    (stand.wood < sc.alive_min).then_some(if desiccated {
-        DeathCause::Desiccated
-    } else {
-        DeathCause::Starved
-    })
+    // ---- 4.7 death: starvation
+    (stand.wood < sc.alive_min).then_some(DeathCause::Starved)
 }
 
 /// **The share of a full crop a flowering sets** (FLOWER-FRUIT): `floor + (1 − floor) ·
@@ -5546,16 +4708,6 @@ fn end_crop(stand: &mut Stand, sc: &SpeciesConfig, draw_key: u64) {
         let u = 1.0 - Rng::keyed(DOMAIN_FRUIT_REST, draw_key, stand.id, 0).unit();
         stand.fruit_rest_s = -u.ln() * sc.fruit_rest_s;
     }
-}
-
-/// How far a saprotroph's `exposure` ([`Stand::light`]) is from shade toward full sun, for
-/// its sun loss ([`SpeciesConfig::sun_shade_max`]): 0 at and below `sun_shade_max`, rising
-/// linearly to 1 at full sun.
-pub(crate) fn sun_share(sc: &SpeciesConfig, exposure: f64) -> f64 {
-    if !(exposure > sc.sun_shade_max) || sc.sun_shade_max >= 1.0 {
-        return 0.0;
-    }
-    ramp(exposure, sc.sun_shade_max, 1.0)
 }
 
 /// **A stand cures**: `cure_shed` of its foliage falls to its site's litter, from the top
@@ -5668,14 +4820,6 @@ pub(crate) fn die(
     let sc = config.species(stand.species);
     let e_v = sc.energy_density;
     let organic = stand.material();
-    if sc.trophic == Trophic::Saprotroph && sc.substrate_required {
-        let gi = ground_slot(ground, stand.site);
-        add_litter(config, &mut ground[gi], organic, stand.mineral, e_v * organic, ledger);
-        ledger.deaths += 1;
-        ledger.deaths_by_cause[cause.index()][stand.species.index()] += 1;
-        log.push(DeathRecord { id: stand.id, site: stand.site, species: stand.species, cause });
-        return;
-    }
     let wood_mineral = cubarium_voxel::pro_rata(stand.mineral, stand.wood, organic);
     let wood_energy = e_v * stand.wood;
     let line = if sc.falls {
@@ -6177,8 +5321,7 @@ pub(crate) fn establishes_with(
         return Establish::Gates;
     }
     let visibility = sky_at(sky, view, site);
-    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
-    let g = establishment_gates_with_sky(view, site, sc, visibility, dead_wood, litter);
+    let g = establishment_gates_with_sky(view, site, sc, visibility);
     if !g.passes() {
         return Establish::Gates;
     }
@@ -6615,15 +5758,6 @@ pub struct Gates {
     /// Sky visibility of the site: **terrain geometry only**, with no canopy in it, which
     /// is the boundary germination light has in this round.
     pub sky_visibility: f64,
-    /// Dead wood in the species' **mycelium box**, as the reading was supplied: zero for a
-    /// [`Trophic::Photo`] species, which never asks, and zero for a caller that read the
-    /// gates off a `VoxelView` alone, which has no ground stocks in it.
-    pub dead_wood: f64,
-    /// Litter in the same box, on the same terms. It is the **other half of the substrate**
-    /// a saprotroph eats, so the gate reads [`Gates::substrate`] and not this field or
-    /// `dead_wood` alone: the two are reported apart only so a diagnosis can say which
-    /// food a site holds.
-    pub litter: f64,
     /// The pore-water gate: `mean_water >= establish_water_min`, on the available-water
     /// scale, and false for a box with no soil in it unless the site is dark enough for
     /// the cave damp to carry it.
@@ -6635,11 +5769,8 @@ pub struct Gates {
     /// `sky_visibility >= establish_light_min` — and **always true for a saprotroph**,
     /// which has no light gate at all, because it does not eat light.
     pub light_ok: bool,
-    /// `substrate() >= establish_substrate_min` — and **always true for a `Photo`
-    /// species**, whose substrate gate is open by construction.
-    pub substrate_ok: bool,
     /// The site's darkness for this species ([`SpeciesConfig::darkness`] of
-    /// `sky_visibility`): what the cave damp and the dark substrate gate read. Zero for a
+    /// `sky_visibility`): what the cave damp reads. Zero for a
     /// species with no dark habitat.
     pub darkness: f64,
     /// Settled standing water on the site or beside it, metres
@@ -6664,20 +5795,12 @@ pub struct Gates {
 }
 
 impl Gates {
-    /// The substrate the box holds: `dead_wood + litter`, which is what
-    /// [`SpeciesConfig::establish_substrate_min`] is compared against and what a
-    /// saprotroph's income is drawn from. A fungus eats both.
-    pub fn substrate(&self) -> f64 {
-        self.dead_wood + self.litter
-    }
-
     /// The predicate itself: every gate, and nothing else.
     pub fn passes(&self) -> bool {
         self.pore_ok
             && self.aeration_ok
             && self.depth_ok
             && self.light_ok
-            && self.substrate_ok
             && self.standing_ok
             && self.ground_ok
             && self.soil_ok
@@ -6696,7 +5819,7 @@ impl Gates {
 /// factor — only reduces it, so this is a necessary condition and never a promise.
 ///
 /// A [`Trophic::Saprotroph`] has no light income at all and is not judged on light: it
-/// returns infinity, and its substrate gate is the one that binds.
+/// returns infinity.
 pub fn adult_light_cover(sc: &SpeciesConfig, sky_visibility: f64) -> f64 {
     match sc.trophic {
         Trophic::Saprotroph => f64::INFINITY,
@@ -6707,30 +5830,22 @@ pub fn adult_light_cover(sc: &SpeciesConfig, sky_visibility: f64) -> f64 {
     }
 }
 
-/// The gates at one site for one species, reading sky visibility straight off the view and
-/// the substrate as **nothing**, for a caller outside a tick (a harness picking founders, a
-/// presenter shading the sites a species could take).
-///
-/// A `VoxelView` holds no ground stocks, so for a [`Trophic::Saprotroph`] this reports
-/// `substrate_ok: false` and refuses; [`crate::FloraView::establishment_gates`] reads the
-/// substrate off the flora's own ground.
+/// The gates at one site for one species, reading sky visibility straight off the view,
+/// for a caller outside a tick (a harness picking founders, a presenter shading the sites a
+/// species could take).
 pub fn establishment_gates(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> Gates {
     let sky_visibility = view.sky_visibility(site.x as i64, site.y, site.z);
-    establishment_gates_with_sky(view, site, sc, sky_visibility, 0.0, 0.0)
+    establishment_gates_with_sky(view, site, sc, sky_visibility)
 }
 
 /// **The germination predicate**, gate by gate: every other entry point reads its sky
-/// visibility and substrate and calls this. `sky_visibility` is
-/// [`VoxelView::sky_visibility`] (or a cache of it: [`crate::SkyCache`], or a tick's
-/// memoized sky); `dead_wood` and `litter` are the species' mycelium box's two stocks,
-/// zero for a caller with no ground.
+/// visibility and calls this. `sky_visibility` is [`VoxelView::sky_visibility`] (or a cache
+/// of it: [`crate::SkyCache`], or a tick's memoized sky).
 pub fn establishment_gates_with_sky(
     view: &VoxelView<'_>,
     site: Site,
     sc: &SpeciesConfig,
     sky_visibility: f64,
-    dead_wood: f64,
-    litter: f64,
 ) -> Gates {
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GatesEvaluated, 1);
@@ -6760,8 +5875,6 @@ pub fn establishment_gates_with_sky(
         saturated_fraction,
         water_depth_m,
         sky_visibility,
-        dead_wood,
-        litter,
         pore_ok: mean_water.is_some_and(|mean| mean >= sc.establish_water_min),
         aeration_ok: saturated_fraction <= sc.establish_saturated_max,
         depth_ok: water_depth_m <= sc.drown_depth_m,
@@ -6772,27 +5885,12 @@ pub fn establishment_gates_with_sky(
             // under a closed canopy is a fungus in its habitat.
             Trophic::Saprotroph => true,
         },
-        substrate_ok: substrate_open(sc, dead_wood, litter, darkness),
         darkness,
         standing_depth_m,
         standing_ok: sc.water_depth_min_m <= 0.0 || standing_depth_m >= sc.water_depth_min_m,
         ground_ok: !built_site(view, site),
         soil_share,
         soil_ok: sc.establish_soil_share_max >= 1.0 || soil_share <= sc.establish_soil_share_max,
-    }
-}
-
-/// The substrate gate ([`Gates::substrate_ok`]) for a mycelium box holding `dead_wood` and
-/// `litter`, at `darkness`: always open for a [`Trophic::Photo`] species. A saprotroph's
-/// opens on enough substrate, or, by the optional legacy seep, on a dark enough face when
-/// the species does not require substrate.
-pub(crate) fn substrate_open(sc: &SpeciesConfig, dead_wood: f64, litter: f64, darkness: f64) -> bool {
-    match sc.trophic {
-        Trophic::Photo => true,
-        Trophic::Saprotroph => {
-            dead_wood + litter >= sc.establish_substrate_min
-                || (!sc.substrate_required && sc.dark_establish_min > 0.0 && darkness >= sc.dark_establish_min)
-        }
     }
 }
 
@@ -7158,147 +6256,6 @@ mod tests {
         }
     }
 
-    /// **The column walks find the site list's entries in its order** (SPEED-MATURE):
-    /// a mycelium box's ground entries found column by column — through the site-sorted
-    /// ground, and through a [`GroundIndex`] — are the entries the site list finds, in its
-    /// order, so the sums over them are its sums to the bit. On a hand-built ground: sites
-    /// at several rows in and around boxes on a small ring, near its wrap and its ends, a
-    /// box radius from 0 to 3 and a reach from 0 to 2.
-    #[test]
-    fn the_column_walks_find_the_site_lists_entries_in_its_order() {
-        let world = cubarium_voxel::World::empty(cubarium_voxel::Config {
-            width: 11,
-            height: 12,
-            depth: 7,
-            voxel_m: 0.25,
-            seed: 3,
-            ..cubarium_voxel::Config::default()
-        });
-        let view = world.view();
-        let mut state = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = |n: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % n
-        };
-        let mut ground: Vec<Ground> = Vec::new();
-        for _ in 0..260 {
-            let site = Site { x: next(11) as u32, y: next(12) as u32, z: next(7) as u32 };
-            if ground.iter().any(|g| g.site == site) {
-                continue;
-            }
-            let mut g = Ground::new(site, 0.1);
-            g.litter = next(1000) as f64 * 1.37e-3;
-            g.dead_wood = next(1000) as f64 * 0.71e-3;
-            ground.push(g);
-        }
-        ground.sort_by_key(|g| g.site);
-        let index = GroundIndex::build(&ground, 11, 7);
-        let mut sc = FloraConfig::default().species(Species::Glowcap).clone();
-        let (mut found, mut walked) = (Vec::new(), Vec::new());
-        let mut boxes = 0;
-        for r in 0..=3u32 {
-            for reach in 0..=2u32 {
-                sc.rooting_radius = r;
-                sc.substrate_reach_up_down = reach;
-                for _ in 0..40 {
-                    let site = Site { x: next(11) as u32, y: next(12) as u32, z: next(7) as u32 };
-                    let want: Vec<usize> = mycelium_sites(&view, site, &sc)
-                        .into_iter()
-                        .filter_map(|s| ground.binary_search_by_key(&s, |g| g.site).ok())
-                        .collect();
-                    let b = MyceliumBox::of(&view, site, &sc);
-                    assert!(!b.may_repeat());
-                    b.ground_sorted(&ground, &mut found);
-                    b.ground_indexed(&index, &mut walked);
-                    let found: Vec<usize> = found.iter().map(|e| e.1).collect();
-                    let walked: Vec<usize> = walked.iter().map(|e| e.1).collect();
-                    assert_eq!(found, want, "r {r} reach {reach} at {site:?}, by the sorted ground");
-                    assert_eq!(walked, want, "r {r} reach {reach} at {site:?}, by the index");
-                    let (mut dead_wood, mut litter) = (0.0, 0.0);
-                    for &gi in &want {
-                        dead_wood += ground[gi].dead_wood;
-                        litter += ground[gi].litter;
-                    }
-                    let got = substrate_pools_in_box(&view, &ground, site, &sc);
-                    assert_eq!((got.0.to_bits(), got.1.to_bits()), (dead_wood.to_bits(), litter.to_bits()));
-                    boxes += usize::from(want.len() > 1);
-                }
-            }
-        }
-        assert!(boxes > 100, "too few boxes held more than one entry: {boxes}");
-    }
-
-    #[test]
-    fn mycelium_skips_distant_ground_in_long_rows() {
-        let world = World::empty(cubarium_voxel::fixture::torus(3, 5, 128));
-        let view = world.view();
-        let mut sc = FloraConfig::default().glowcap;
-        sc.rooting_radius = 1;
-        sc.substrate_reach_up_down = 1;
-        let site = Site { x: 1, y: 2, z: 64 };
-        let mut ground = Vec::new();
-        for x in 0..3 {
-            for y in 1..=3 {
-                for z in 0..128 {
-                    ground.push(Ground::new(Site { x, y, z }, 0.0));
-                }
-            }
-        }
-        // Scanning every z in these nine rows would visit all 1,152 entries.
-        let mut found = Vec::new();
-        let scanned = MyceliumBox::of(&view, site, &sc).ground_sorted(&ground, &mut found);
-        assert_eq!(found.len(), 27);
-        assert!(scanned <= 9 * 4, "{scanned} candidates for nine three-site intervals");
-    }
-
-    #[test]
-    fn mycelium_reads_live_stocks_across_seams_and_in_repeated_boxes() {
-        for (width, depth, r) in [(7, 9, 2), (5, 5, 2), (4, 4, 3)] {
-            let world = World::empty(cubarium_voxel::fixture::torus(width, 5, depth));
-            let view = world.view();
-            let mut sc = FloraConfig::default().glowcap;
-            sc.rooting_radius = r;
-            sc.substrate_reach_up_down = 1;
-            let site = Site { x: 0, y: 1, z: 0 };
-            let mut ground = Vec::new();
-            for x in 0..width {
-                for y in 0..4 {
-                    for z in 0..depth {
-                        let s = Site { x, y, z };
-                        if s != site {
-                            let mut g = Ground::new(s, 0.0);
-                            g.dead_wood = 0.1 * (1 + ground.len()) as f64;
-                            ground.push(g);
-                        }
-                    }
-                }
-            }
-            let sites = mycelium_sites(&view, site, &sc);
-            let check = |ground: &[Ground]| {
-                let want: Vec<_> = sites.iter()
-                    .filter_map(|s| ground.binary_search_by_key(s, |g| g.site).ok()).collect();
-                let b = MyceliumBox::of(&view, site, &sc);
-                if !b.may_repeat() {
-                    let mut found = Vec::new();
-                    b.ground_sorted(ground, &mut found);
-                    assert!(found.iter().map(|e| e.1).eq(want.iter().copied()));
-                }
-                let expected = want.iter().fold((0.0, 0.0), |(w, l), &i| {
-                    (w + ground[i].dead_wood, l + ground[i].litter)
-                });
-                assert_eq!(substrate_pools_in_box(&view, ground, site, &sc), expected);
-            };
-            check(&ground);
-            let gi = ground_slot(&mut ground, site);
-            ground[gi].litter = 2.0;
-            check(&ground);
-            ground[gi].litter = 0.25;
-            check(&ground);
-        }
-    }
-
     #[test]
     fn a_share_is_proportional_and_never_zero_over_zero() {
         let accepted = 0.6;
@@ -7481,103 +6438,6 @@ mod tests {
         assert_eq!(ramp(0.5, 0.5, 0.5), 1.0);
     }
 
-    /// **Two fungi on one log, with unequal demands.** `feed` itself, not the
-    /// scalar arithmetic under it: the collect-then-withdraw rule is what makes two
-    /// mycelia *share* a log instead of the earlier one in the sweep eating its fill, and
-    /// until now only [`split_proportional`] was tested, which is not `feed` and not its
-    /// three-currency remainder.
-    ///
-    /// Two glowcaps on adjacent faces, `W` 0.02 and 0.06, so their demands are `2e-5` and
-    /// `6e-5` — one to three — and one shared log on the first one's face holding `4e-5` of
-    /// organic matter, **half** of what the two ask for, with a declared `3e-6` of mineral
-    /// and `5e-4` of energy so that the three receipts are distinguishable numbers.
-    ///
-    /// All three currencies split one to three, the pool is left at exactly zero in all
-    /// three with no float dust claiming to be a stock, and the last demander takes each
-    /// remainder so that what the pool lost and what the stands received are the same
-    /// number and not the same number to a few ulps.
-    #[test]
-    fn two_fungi_share_one_log_in_proportion_to_their_demand() {
-        let world = slab(4, 0.6);
-        let mut config = FloraConfig::default();
-        config.glowcap.substrate_budgeted = false;
-        let mut flora = Flora::new(config);
-        for (x, wood) in [(1i64, 0.02), (2, 0.06)] {
-            assert!(flora.apply(
-                &world,
-                crate::Command::Seed {
-                    x,
-                    z: 0,
-                    species: Species::Glowcap,
-                    wood
-                }
-            ));
-        }
-        let log = Site { x: 1, y: 2, z: 0 };
-        assert!(flora.deposit(
-            log,
-            crate::Deposit {
-                kind: crate::DepositKind::DeadWood,
-                organic: 4e-5,
-                mineral: 3e-6,
-                energy: 5e-4,
-            }
-        ));
-        // Both boxes hold the one log, and it is the only dead wood in the world.
-        let sc = flora.config().species(Species::Glowcap).clone();
-        for site in [Site { x: 1, y: 2, z: 0 }, Site { x: 2, y: 2, z: 0 }] {
-            let held = flora.view().dead_wood_in_box(&world.view(), site, &sc);
-            assert!((held - 4e-5).abs() < 1e-18, "{site:?} sees {held}");
-        }
-
-        // One tick's worth of the moisture `drink` would have read: full, so the demands
-        // are the rate's own. `feed` is the step under test and nothing else runs.
-        let moisture = vec![
-            Drink {
-                moisture: 1.0,
-                taken_m3: 0.0,
-                saturated: 0.0,
-                darkness: 0.0,
-                available: 1.0,
-                out_of_band: false,
-            };
-            2
-        ];
-        let out = feed(&mut flora, &world, &moisture, 1, BodyTime::Fixed(DT), &Active::all());
-
-        assert_eq!(out.len(), 2);
-        // A quarter and three quarters, in every currency.
-        for (i, f) in [(0usize, 0.25), (1, 0.75)] {
-            assert!(
-                (out[i].taken.organic - f * 4e-5).abs() < 1e-20,
-                "{i}: organic {:?}",
-                out[i]
-            );
-            assert!(
-                (out[i].taken.mineral - f * 3e-6).abs() < 1e-20,
-                "{i}: mineral {:?}",
-                out[i]
-            );
-            assert!(
-                (out[i].taken.energy - f * 5e-4).abs() < 1e-18,
-                "{i}: energy {:?}",
-                out[i]
-            );
-        }
-        // Three times the demand, three times the share, and nothing was created: the two
-        // receipts sum to exactly what the log held.
-        assert_eq!(out[0].taken.organic + out[1].taken.organic, 4e-5);
-        assert_eq!(out[0].taken.mineral + out[1].taken.mineral, 3e-6);
-        assert_eq!(out[0].taken.energy + out[1].taken.energy, 5e-4);
-        let g = flora.view().ground_at(log).expect("the log's site").clone();
-        assert_eq!(
-            (g.dead_wood, g.dead_wood_mineral, g.dead_wood_energy),
-            (0.0, 0.0, 0.0)
-        );
-        let uptake = flora.view().ledger.substrate_uptake[Species::Glowcap.index()];
-        assert_eq!(uptake, 4e-5, "the diagnostic flux is the whole withdrawal");
-    }
-
     /// The full O(n²) sweep the bucketed light replaced, verbatim: the reference
     /// [`light_per_stand`] must equal to the bit.
     fn light_full_sweep(flora: &mut Flora, world: &World) -> Vec<f64> {
@@ -7648,9 +6508,7 @@ mod tests {
                 }
                 let mut depth = 0.0;
                 for (j, other) in crowns.iter().enumerate() {
-                    // A fungus's exposure has its own face's plant over it (GLOWCAP-2).
-                    let fungus = config.species(stand.species).trophic == Trophic::Saprotroph;
-                    if j == i || (stands[j].site == stand.site && !fungus && !super::same_face_shades(&stands[j], stand)) {
+                    if j == i || (stands[j].site == stand.site && !super::same_face_shades(&stands[j], stand)) {
                         continue;
                     }
                     let (top, radius) = envelope[j];
@@ -7680,11 +6538,7 @@ mod tests {
                 weighed += w;
             }
             let l = if weighed > 0.0 { l / weighed } else { open };
-            out.push(if config.species(stand.species).trophic == Trophic::Saprotroph {
-                l
-            } else {
-                light_response(config.species(stand.species), l)
-            });
+            out.push(light_response(config.species(stand.species), l));
         }
         out
     }
@@ -8215,8 +7069,7 @@ mod tests {
         let climate = Climate::of(&world, flora.config.upkeep_q10);
         support_runners(&mut flora, &light, &drink, climate, &act);
         assert!(flora.stands[daughter - 1].reserve < parent.reserve);
-        let substrate = vec![Substrate::default(); mine.len()];
-        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, &[], climate, &drink, &substrate, 4, &act));
+        with_test_pieces(false, 1, || grow(&mut flora, &world, &light, &[], climate, &drink, 4, &act));
         assert_eq!(flora.stands.len(), full.len());
         for (m, &i) in mine.iter().enumerate() {
             let s = &flora.stands[i as usize];
@@ -8224,93 +7077,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sliced_feed_matches_the_full_index_for_the_same_hungry_stands() {
-        let (flora, world) = crowded_with_dead_pools(41);
-        let map = crate::spread::SliceMap::new(3, 4, world.config().wrap());
-        for k in 0..3 {
-            let act = Active::slice(map.clone(), k);
-            let drink: Vec<Drink> = flora.stands.iter().map(|s| Drink {
-                moisture: if act.has(s.site) { 0.8 } else { 0.0 },
-                ..Drink::default()
-            }).collect();
-            let mine = act.stands(&flora.stands);
-            let active: Vec<_> = mine.iter().map(|&i| drink[i as usize]).collect();
-            let full = feed_plan(&flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());
-            let slice = with_test_pieces(false, 1, || {
-                feed_plan(&flora, &world, &active, 4, BodyTime::Fixed(DT), &act)
-            });
-            assert!(!full.wants.is_empty());
-            assert_eq!(slice.mine, mine);
-            let claim = |w: &Want| (w.gi, w.pool, mine[w.rank] as usize, w.want);
-            assert!(slice.wants.iter().map(claim).eq(full.wants.iter().map(|w| (w.gi, w.pool, w.rank, w.want))));
-            let (mut a, mut b) = (flora.clone(), flora.clone());
-            let all = feed_apply(&mut a, full);
-            let got = feed_apply(&mut b, slice);
-            assert_eq!(got.len(), mine.len());
-            for (&i, result) in mine.iter().zip(got) {
-                assert_eq!(result, all[i as usize], "slice {k}, stand {i}");
-            }
-            assert_eq!(a.ledger.substrate_uptake, b.ledger.substrate_uptake);
-            assert_eq!(a.ledger.substrate_by_pool, b.ledger.substrate_by_pool);
-        }
-    }
-
-    /// The feed's wants gathered over threads and filed by pool are the one-thread sorted
-    /// wants: every fungus gets the same substrate, every pool gives up the same amount.
-    #[test]
-    fn the_split_feed_is_the_serial_feed() {
-        for seed in [41u64, 42] {
-            let (flora, world) = crowded_with_dead_pools(seed);
-            let fungi = flora
-                .stands
-                .iter()
-                .filter(|s| flora.config.species(s.species).trophic == Trophic::Saprotroph)
-                .count();
-            assert!(
-                fungi > 20 && flora.stands.len() >= 2 * MIN_CHUNK,
-                "{fungi} fungi"
-            );
-            let moisture: Vec<Drink> = (0..flora.stands.len())
-                .map(|i| Drink {
-                    moisture: 0.2 + 0.08 * (i % 10) as f64,
-                    ..Drink::default()
-                })
-                .collect();
-            let (mut one, mut split) = (flora.clone(), flora.clone());
-            let a = feed(&mut one, &world, &moisture, 1, BodyTime::Fixed(DT), &Active::all());
-            let b = feed(&mut split, &world, &moisture, 4, BodyTime::Fixed(DT), &Active::all());
-            assert!(a.iter().any(|s| s.taken.organic > 0.0), "fungi fed");
-            for (x, y) in a.iter().zip(&b) {
-                assert_eq!(
-                    (x.taken.organic, x.taken.mineral, x.taken.energy, x.gross),
-                    (y.taken.organic, y.taken.mineral, y.taken.energy, y.gross)
-                );
-            }
-            for (g, h) in one.ground.iter().zip(&split.ground) {
-                assert_eq!(
-                    (
-                        g.dead_wood,
-                        g.dead_wood_mineral,
-                        g.dead_wood_energy,
-                        g.litter
-                    ),
-                    (
-                        h.dead_wood,
-                        h.dead_wood_mineral,
-                        h.dead_wood_energy,
-                        h.litter
-                    )
-                );
-            }
-            assert_eq!(one.ledger.substrate_uptake, split.ledger.substrate_uptake);
-        }
-    }
-
     /// Growth split over threads is one-thread growth to the bit: every stand, every ground
     /// stock, every ledger line, and the same deaths — each stand's ledger lines are folded
-    /// in stand order, in the order it booked them. Light, water and substrate vary by stand
-    /// so every branch runs: rich and starving stands, fungi on logs, some dying.
+    /// in stand order, in the order it booked them. Light and water vary by stand
+    /// so every branch runs: rich and starving stands, some dying.
     #[test]
     fn the_split_growth_is_the_serial_growth() {
         for (seed, threads) in [(51u64, 2usize), (52, 4)] {
@@ -8338,7 +7108,6 @@ mod tests {
                     out_of_band: false,
                 })
                 .collect();
-            let substrate = feed(&mut flora, &world, &drink, 1, BodyTime::Fixed(DT), &Active::all());
             let (mut one, mut split) = (flora.clone(), flora.clone());
             let climate = Climate {
                 daylight: 1.0,
@@ -8348,8 +7117,8 @@ mod tests {
                 draw_key: 0,
                 dt: DT,
             };
-            grow(&mut one, &world, &light, &[], climate, &drink, &substrate, 1, &Active::all());
-            grow(&mut split, &world, &light, &[], climate, &drink, &substrate, threads, &Active::all());
+            grow(&mut one, &world, &light, &[], climate, &drink, 1, &Active::all());
+            grow(&mut split, &world, &light, &[], climate, &drink, threads, &Active::all());
             assert!(one.stands.len() < n, "some stands died");
             assert_eq!(one.stands.len(), split.stands.len());
             for (a, b) in one.stands.iter().zip(&split.stands) {
@@ -8536,29 +7305,6 @@ mod tests {
         assert_eq!(merged.to_vec(), all);
     }
 
-    #[test]
-    fn the_ground_index_finds_what_the_binary_search_finds() {
-        let (mut flora, world) = crowded(20, 7, 0.5, 12);
-        // Ground on stand sites, plus litter dropped on sites with no stand.
-        for (x, z) in [(0i64, 0u32), (19, 6), (7, 3), (7, 4)] {
-            let site = crate::highest_support(&world.view(), x, z).expect("a face");
-            ground_slot(&mut flora.ground, site);
-        }
-        let c = world.view().config;
-        let index = GroundIndex::build(&flora.ground, c.width, c.depth);
-        for x in 0..c.width + 1 {
-            for z in 0..c.depth + 1 {
-                for y in 0..c.height {
-                    let site = Site { x, y, z };
-                    assert_eq!(
-                        index.get(site),
-                        flora.ground.binary_search_by_key(&site, |g| g.site).ok(),
-                        "{site:?}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// One tick of every stand's defence relaxing toward zero at its species' half-life.

@@ -48,7 +48,7 @@ fn scene(seed: u64, topology: Topology) -> (World, Flora, Vec<Site>) {
         // Some on the x seam and the z rows at the ends.
         let x = if k % 6 == 0 { [0, W - 1][k as usize % 2] } else { rng.below(u64::from(W)) as u32 };
         let z = if k % 7 == 0 { [0, D - 1][k as usize % 2] } else { rng.below(u64::from(D)) as u32 };
-        let species = [Species::Springturf, Species::Bloomcrown, Species::Lanternberry, Species::Glowcap][k as usize % 4];
+        let species = [Species::Springturf, Species::Bloomcrown, Species::Lanternberry, Species::Velvetpad][k as usize % 4];
         let wood = flora.config().species(species).wood_max * (0.3 + 0.7 * rng.unit());
         if flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }) {
             sites.push(Site { x, y: SURFACE_Y, z });
@@ -73,7 +73,7 @@ fn consume(rng: &mut Rng, flora: &mut Flora, sites: &[Site]) {
         let _ = flora.take_foliage_of(s, FaceLayer::Fungus, 1e-3 * rng.unit(), &(i64::MIN..=i64::MAX));
     }
     let s = sites[rng.below(sites.len() as u64) as usize];
-    let _ = flora.take_mycelium(s, 1e-3 * rng.unit());
+    let _ = flora.take_ground_mycelium(s, 1e-3 * rng.unit());
     let _ = flora.take_stand_fruit(s, 1e9);
     let _ = flora.take_stand_nectar(s, 1e9);
     let _ = flora.take_litter(s, 1e-3 * rng.unit());

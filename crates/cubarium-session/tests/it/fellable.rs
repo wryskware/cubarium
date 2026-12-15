@@ -57,9 +57,17 @@ fn session(mut cfg: FloraConfig, stands: &[(Species, u32)], wood: bool) -> Sessi
                 }
             ));
         }
-        flora
-            .place_plant(&mut world, species, site, PlantStage::Mature)
-            .unwrap();
+        if species == Species::Glowcap {
+            // MYC-CLEAN-2: the player's planting refuses a glowcap (it grows as a mycelium
+            // network); the fixture seeds the fungus-layer stand at a mature founder's wood.
+            let c = flora.config();
+            let wood = c.founder_wood_fractions.iter().copied().fold(0.0, f64::max) * c.species(species).wood_max;
+            assert!(flora.apply(&world, cubarium_voxel_flora::Command::SeedOnFace { site, species, wood }));
+        } else {
+            flora
+                .place_plant(&mut world, species, site, PlantStage::Mature)
+                .unwrap();
+        }
         assert_eq!(
             flora
                 .view()
@@ -164,25 +172,15 @@ fn mixed_box_orders_only_fellable_trees() {
 }
 
 #[test]
-fn glowcap_offers_gather_without_fell() {
-    let s = session(FloraConfig::default(), &[(Species::Glowcap, 4)], true);
-    assert_eq!(jobs(&s, 4), json!(["gather"]));
-    let reply = edit(
-        &s,
-        json!({"op":"paint","kind":"gather","at":[[4,1,4]],"radius":0.0,"animals":[],"instant":true}),
-    );
-    assert!(reply.ok && reply.count == 1, "{reply:?}");
-    s.close();
-}
-
-#[test]
 fn fell_follows_flag_over_species_name() {
     let mut cfg = FloraConfig::default();
-    cfg.glowcap.fellable = true;
+    // MYC-CLEAN-2: the reed stands in for the glowcap stand (gone with the stand code) as the
+    // species that is not a tree by name.
+    cfg.siphonreed.fellable = true;
     cfg.vaulttree.fellable = false;
     let s = session(
         cfg,
-        &[(Species::Glowcap, 4), (Species::Vaulttree, 16)],
+        &[(Species::Siphonreed, 4), (Species::Vaulttree, 16)],
         false,
     );
     assert_eq!(jobs(&s, 4), json!(["fell"]));

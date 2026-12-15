@@ -576,8 +576,10 @@ fn income_and_maintenance(
     let sc = fv.config.species(stand.species);
     let n0 = fv.ground_at(stand.site).map_or(0.0, |g| g.mineral);
     let maintenance = sc.maintenance * stand.wood * DT;
-    // Substrate is dead wood plus litter since S2 (3d1841b): the sum the gate and income read.
-    let substrate = fv.substrate_in_box(view, stand.site, sc);
+    // The dead wood and litter on the stand's own face (the stand feed that read a box of
+    // them is gone, MYC-CLEAN: a glowcap is its mycelium network, not a stand).
+    let _ = view;
+    let substrate = fv.ground_at(stand.site).map_or(0.0, |g| g.dead_wood + g.litter);
     let income = match sc.trophic {
         Trophic::Photo => {
             let monod = if n0 + sc.nutrient_half > 0.0 {
@@ -601,10 +603,7 @@ fn income_and_maintenance(
                 .min(mineral_cap)
                 .max(0.0)
         }
-        Trophic::Saprotroph => {
-            let demand = sc.substrate_uptake_per_s * stand.wood * stand.moisture * DT;
-            sc.substrate_yield * demand.min(substrate).max(0.0)
-        }
+        Trophic::Saprotroph => 0.0,
     };
     (income, maintenance, substrate)
 }
@@ -639,9 +638,7 @@ fn clause(
             ),
         };
     }
-    if sc.trophic == Trophic::Saprotroph && substrate <= 0.0 {
-        return "substrate: no dead wood left in the mycelium box".to_string();
-    }
+    let _ = substrate;
     if stand.light <= 0.0 && sc.trophic == Trophic::Photo {
         return format!("light: sky visibility {:.3}, response 0", g.sky_visibility);
     }
@@ -684,12 +681,6 @@ fn failed_gates(g: &Gates, sc: &SpeciesConfig) -> String {
         out.push(format!(
             "sky {:.3} < {:.2}",
             g.sky_visibility, sc.establish_light_min
-        ));
-    }
-    if !g.substrate_ok {
-        out.push(format!(
-            "substrate (dead wood {:.4} + litter {:.4}) < {:.3}",
-            g.dead_wood, g.litter, sc.establish_substrate_min
         ));
     }
     if out.is_empty() {
@@ -931,7 +922,7 @@ fn report_eligibility(
         let sc = fv.config.species(species);
         let gates = fv.establishment_gates_over(&view, skyline, species, sky);
         let mut eligible = 0usize;
-        let (mut pore, mut aer, mut depth, mut light, mut sub) = (0usize, 0, 0, 0, 0);
+        let (mut pore, mut aer, mut depth, mut light) = (0usize, 0, 0, 0);
         for g in &gates {
             if g.passes() {
                 eligible += 1;
@@ -948,13 +939,10 @@ fn report_eligibility(
             if !g.light_ok {
                 light += 1;
             }
-            if !g.substrate_ok {
-                sub += 1;
-            }
         }
         eprintln!(
             "ELIG min={minute:>4} {:<14} eligible {:>5} of {:>5} | shut: pore<{:.2} {:>5}, saturated>{:.2} {:>5}, \
-             water>{:.2} m {:>5}, sky<{:.2} {:>5}, dead wood<{:.3} {:>5}",
+             water>{:.2} m {:>5}, sky<{:.2} {:>5}",
             species.name(),
             eligible,
             skyline.len(),
@@ -966,8 +954,6 @@ fn report_eligibility(
             depth,
             sc.establish_light_min,
             light,
-            sc.establish_substrate_min,
-            sub,
         );
     }
 }

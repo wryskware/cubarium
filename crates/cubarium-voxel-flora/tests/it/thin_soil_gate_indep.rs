@@ -83,8 +83,8 @@ fn gates(world: &World, limit: f64, site: Site) -> Gates {
 }
 
 /// Every gate but the thin-soil one, so two readings can be compared on the rest.
-fn others(g: &Gates) -> [bool; 7] {
-    [g.pore_ok, g.aeration_ok, g.depth_ok, g.light_ok, g.substrate_ok, g.standing_ok, g.ground_ok]
+fn others(g: &Gates) -> [bool; 6] {
+    [g.pore_ok, g.aeration_ok, g.depth_ok, g.light_ok, g.standing_ok, g.ground_ok]
 }
 
 /// The top row of the box soil, the row under it rock: 9 of 18 cells, a share of exactly 0.5.
@@ -173,7 +173,7 @@ fn a_seed_comes_up_under_the_limit_and_stays_down_over_it() {
         let mut world = plot(half_and_one);
         let mut flora = Flora::new(config(limit).drop_seeds_checked_each_tick());
         let g = flora.view().establishment_gates(&world.view(), MID, CUSHION);
-        assert_eq!(others(&g), [true; 7], "fixture: every other gate open: {g:?}");
+        assert_eq!(others(&g), [true; 6], "fixture: every other gate open: {g:?}");
         flora.place_plant(&world, CUSHION, MID, PlantStage::Seed).expect("fixture: a seed on the face");
         let mut at = None;
         for k in 1..=TICKS {

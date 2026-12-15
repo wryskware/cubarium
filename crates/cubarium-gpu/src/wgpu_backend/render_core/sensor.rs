@@ -34,6 +34,11 @@
 //!   animal is hidden and toward 0 while it is not, over [`SensorStyle::ease_s`] of the frame
 //!   clock ([`SensorLook::dt`]); the patch is drawn at that share. An animal keeps its slot
 //!   while it stays chosen; a slot taking another animal, or coming back on screen, starts at 0.
+//! - **SENSOR-TRIM.** The tiled passes read the head's words from workgroup memory (loaded once
+//!   a workgroup, not an atomic load each read) and add the composite's counts up a workgroup
+//!   at a time; the animal passes widen a slot's box only where a fragment widens it (all of an
+//!   animal's fragments otherwise queue on its four words). The core stamps round the
+//!   sensor's passes (laps `sensor_arm`, `sensor_field`, `sensor_composite`).
 //! - **The temporal resolves.** The composite marks its pixels in the record; FSR takes them as
 //!   reactive and the game's own resolve takes their sample alone while the camera or the life
 //!   clock moves (`rcore_sensor_mark.wgsl`), so the patch, which is drawn over the plants'
@@ -460,7 +465,7 @@ impl SensorPass {
         self.targets.as_ref().map(|t| &t.record)
     }
 
-    /// Whether this frame has a rect (else no pass runs: [`Self::begin`] and
+    /// Whether this frame has a rect (else no pass runs: [`Self::begin`], [`Self::field`] and
     /// [`Self::composite`] do nothing).
     pub fn any(&self) -> bool {
         !self.plan.rects.is_empty()
@@ -634,11 +639,12 @@ impl SensorPass {
         pass.dispatch_workgroups_indirect(&self.args, 0);
     }
 
-    /// After the life and water passes: the boxes and eases, then (if drawn) the mask, the
-    /// distance and the composite over the frame's colour (`water`: the colour the water wrote).
-    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
+    /// After the life and water passes: the boxes and eases, then (if drawn) the mask and the
+    /// distance (`water`: the colour the water wrote). [`Self::composite`] follows (the core
+    /// stamps between them).
+    pub fn field(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
         let Some(s) = self.targets.as_ref().filter(|_| self.any()) else { return };
-        let [read, write] = &s.groups[usize::from(water)];
+        let read = &s.groups[usize::from(water)][0];
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor boxes"), timestamp_writes: None });
             pass.set_pipeline(&self.boxes);
@@ -646,13 +652,19 @@ impl SensorPass {
             pass.set_bind_group(1, &self.args_group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor view"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor field"), timestamp_writes: None });
         pass.set_bind_group(0, read, &[]);
         for pipe in [&self.mask, &self.rows, &self.columns] {
             pass.set_pipeline(pipe);
             pass.dispatch_workgroups_indirect(&self.args, 12);
         }
-        pass.set_bind_group(0, write, &[]);
+    }
+
+    /// After [`Self::field`]: (if drawn) the composite over the frame's colour.
+    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, water: bool) {
+        let Some(s) = self.targets.as_ref().filter(|_| self.any()) else { return };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("drone sensor view"), timestamp_writes: None });
+        pass.set_bind_group(0, &s.groups[usize::from(water)][1], &[]);
         pass.set_pipeline(&self.composite);
         pass.dispatch_workgroups_indirect(&self.args, 24);
     }

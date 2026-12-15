@@ -12,7 +12,6 @@ film_graze_refuge = 0.0
 # The capgnawer package (2026-10-05) off: spores ignore the caps, the fungal scent is the
 # shared 2 s field, and capgnawers lay on litter at once.
 [flora.glowcap]
-propagule_cap_share = 0.0
 
 [fauna.cue]
 fungal_half_life_s = 2.0

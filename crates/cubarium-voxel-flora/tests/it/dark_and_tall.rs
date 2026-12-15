@@ -1,14 +1,10 @@
 //! Glowcaps in the dark and latticevines on tall walls
-//! (`design/handoffs/plants-glowcap-vine-2026-10-01.md`): darkness, the dark gates, the seep
-//! income and its ledger line, tallest-wall vine founders and the per-m² founder count, and
-//! registry rows for every new knob. Small hand-built worlds, a few hundred ticks at most.
-//! The spore-bias test lives beside `spore_target` in `src/seeds.rs`.
+//! (`design/handoffs/plants-glowcap-vine-2026-10-01.md`): the darkness ramp, tallest-wall vine
+//! founders and the per-m² founder count, and registry rows for every new knob (the stand's
+//! dark gates and seep went with the glowcap stands, MYC-CLEAN). Small hand-built worlds, a few hundred ticks at most.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{
-    Command, Face, FaceDir, Flora, FloraConfig, Site, Species, SpeciesConfig, VineConfig,
-    establishment_gates, registry,
-};
+use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, SpeciesConfig, VineConfig, registry};
 
 // ------------------------------------------------------------------- fixtures
 
@@ -26,40 +22,6 @@ fn world(width: u32, height: u32, depth: u32, voxel_m: f64, seed: u64) -> World 
 
 fn set(w: &mut World, x: i64, y: u32, z: u32, material: Material) {
     w.apply(WorldCommand::SetMaterial { x, y, z, material });
-}
-
-/// Rock at `y = 1..=2` over the whole footprint — no soil anywhere — so every column's
-/// support face is `y = 2`, with a rock roof at `y = 4` when `roofed`. Five deep, so a
-/// roofed floor can be dark at all (a one-deep strip leaks every leaning ray).
-fn rock_cellar(roofed: bool) -> World {
-    let (width, depth) = (6u32, 5u32);
-    let mut w = world(width, 10, depth, 1.0, 5);
-    for z in 0..depth {
-        for x in 0..width as i64 {
-            for y in 1..=2 {
-                set(&mut w, x, y, z, Material::Rock);
-            }
-            if roofed {
-                set(&mut w, x, 4, z, Material::Rock);
-            }
-        }
-    }
-    w
-}
-
-/// The middle of the cellar floor.
-const CELLAR: Site = Site { x: 1, y: 2, z: 2 };
-
-/// The glowcap with every dark knob zeroed: today's glowcap.
-fn undarkened(mut sc: SpeciesConfig) -> SpeciesConfig {
-    sc.dark_sky_max = 0.0;
-    sc.dark_sky_full = 0.0;
-    sc.dark_uptake_per_s = 0.0;
-    sc.dark_damp = 0.0;
-    sc.dark_establish_min = 0.0;
-    sc.dark_spore_bias = 0.0;
-    sc.dark_founder_share = 0.0;
-    sc
 }
 
 fn assert_residuals(flora: &Flora, when: &str) {
@@ -88,82 +50,9 @@ fn darkness_is_one_at_and_below_full_half_at_the_midpoint_and_zero_from_max() {
     }
     // Off for every other species, and for a glowcap with the knobs zeroed.
     assert_eq!(SpeciesConfig::springturf().darkness(0.0), 0.0);
-    assert_eq!(undarkened(SpeciesConfig::glowcap()).darkness(0.0), 0.0);
-}
-
-// ------------------------------------------------------------------- 2. the gates
-
-#[test]
-fn a_roofed_rock_face_with_nothing_on_it_passes_the_glowcap_gates_only_with_the_dark_knobs() {
-    let cellar = rock_cellar(true);
-    let view = cellar.view();
-    let mut sc = SpeciesConfig::glowcap();
-    sc.substrate_required = false;
-    let g = establishment_gates(&view, CELLAR, &sc);
-    assert_eq!(g.soil_voxels, 0, "fixture: a rock face, no soil in the box");
-    assert!(g.sky_visibility <= sc.dark_sky_full, "fixture: the roof leaks: {g:?}");
-    assert!(g.passes(), "a fully dark rock face refused the glowcap: {g:?}");
-
-    let off = undarkened(sc.clone());
-    let g = establishment_gates(&view, CELLAR, &off);
-    assert!(!g.passes(), "today's glowcap took a bare dark rock face: {g:?}");
-
-    // An open face with no wood and no litter is still refused, rock or soil.
-    let open = rock_cellar(false);
-    let g = establishment_gates(&open.view(), CELLAR, &sc);
-    assert!(g.sky_visibility >= sc.dark_sky_max, "fixture: the open floor is lit: {g:?}");
-    assert!(!g.passes() && !g.substrate_ok, "an open bare face admitted a spore: {g:?}");
-}
-
-// ------------------------------------------------------------------- 3. the seep
-
-fn dark_glowcap(sc: SpeciesConfig) -> (Flora, World, f64) {
-    let world = rock_cellar(true);
-    let mut config = FloraConfig::default();
-    config.glowcap = sc;
-    let mut flora = Flora::new(config);
-    let wood = 0.5 * flora.config().glowcap.wood_max;
-    assert!(flora.apply(
-        &world,
-        Command::SeedOnFace {
-            site: CELLAR,
-            species: Species::Glowcap,
-            wood,
-        }
-    ));
-    (flora, world, wood)
-}
-
-#[test]
-fn a_dark_glowcap_with_no_substrate_grows_on_the_seep_and_the_ledgers_close() {
-    let mut seep = SpeciesConfig::glowcap();
-    seep.substrate_required = false;
-    let (mut flora, mut world, wood) = dark_glowcap(seep.clone());
-    for t in 0..300 {
-        flora.step(&mut world);
-        if t % 50 == 0 {
-            assert_residuals(&flora, &format!("tick {t}"));
-        }
-    }
-    assert_residuals(&flora, "end");
-    let stand = *flora.view().fungus_at(CELLAR).expect("the glowcap lives");
-    assert!(stand.wood > wood + 1e-6, "no growth on the seep: {} from {wood}", stand.wood);
-    let l = &flora.view().ledger;
-    let sc = &flora.config().glowcap;
-    assert!(l.seep_organic_in > 0.0, "no seep booked");
-    assert!((l.seep_mineral_in - sc.n_tissue * l.seep_organic_in).abs() < 1e-15);
-    assert!((l.seep_energy_in - sc.energy_density * l.seep_organic_in).abs() < 1e-15);
-    assert_eq!(l.fixed_in, 0.0, "a saprotroph fixes nothing from light");
-
-    // The same stand with the knobs zeroed earns nothing and does not grow.
-    let (mut flora, mut world, wood) = dark_glowcap(undarkened(seep));
-    for _ in 0..300 {
-        flora.step(&mut world);
-    }
-    assert_residuals(&flora, "undarkened");
-    assert_eq!(flora.view().ledger.seep_organic_in, 0.0);
-    let after = flora.view().fungus_at(CELLAR).map_or(0.0, |s| s.wood);
-    assert!(after <= wood, "today's glowcap grew on bare rock: {after} from {wood}");
+    let mut off = SpeciesConfig::glowcap();
+    (off.dark_sky_max, off.dark_sky_full) = (0.0, 0.0);
+    assert_eq!(off.darkness(0.0), 0.0);
 }
 
 // ------------------------------------------------------------------- 5. vine founders
@@ -318,11 +207,7 @@ fn every_new_knob_has_a_registry_row() {
     for path in [
         "flora.glowcap.dark_sky_max",
         "flora.glowcap.dark_sky_full",
-        "flora.glowcap.dark_uptake_per_s",
         "flora.glowcap.dark_damp",
-        "flora.glowcap.dark_establish_min",
-        "flora.glowcap.dark_spore_bias",
-        "flora.glowcap.dark_founder_share",
         "flora.springturf.dark_sky_max",
         "flora.latticevine.founders_per_m2",
         "flora.latticevine.founder_spread_m",

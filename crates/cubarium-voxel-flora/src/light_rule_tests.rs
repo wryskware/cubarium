@@ -6,7 +6,7 @@
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 
 use crate::seeds::newborn_stand;
-use super::{Booked, Climate, Drink, Establish, Substrate, canopy_light, establishes, grow_stand_room};
+use super::{Booked, Climate, Drink, Establish, canopy_light, establishes, grow_stand_room};
 use crate::{Command, Flora, FloraConfig, Ground, Site, Species, SpeciesConfig};
 
 const VOXEL_M: f64 = 0.125;
@@ -154,7 +154,7 @@ fn room_caps_the_foliage_a_stand_grows() {
         let mut st = s;
         let mut g = Ground::new(st.site, 1.0e3);
         let mut book = Booked::default();
-        assert!(grow_stand_room(&flora.config, &mut st, &mut g, 1.0, room, climate, drink, Substrate::default(), &mut book).is_none());
+        assert!(grow_stand_room(&flora.config, &mut st, &mut g, 1.0, room, climate, drink, &mut book).is_none());
         st
     };
     let (full, kept) = (run(1.0), run(0.6));

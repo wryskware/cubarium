@@ -3341,7 +3341,7 @@ fn row_cells(
         // Stand.light is canopy/terrain exposure, without the day/night multiplier:
         // night cannot make an exposed colony qualify as dark habitat.
         let caps: Vec<_> = f.stands.iter().filter(|s| s.species == Plant::Glowcap).collect();
-        let lit = caps.iter().filter(|s| s.light > f.config.glowcap.sun_shade_max).count();
+        let lit = caps.iter().filter(|s| s.light > f.config.founder_log_shade_max).count();
         row.push(format!("{:.6}", lit as f64 / caps.len().max(1) as f64));
         let l = &f.ledger;
         let all = cubarium_voxel_sim::pyramid::all_leaf;

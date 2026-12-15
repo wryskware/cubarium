@@ -139,7 +139,8 @@ fn a_moved_ground_list_after_a_spread_step_is_read_from_the_list_and_equals_a_re
 }
 
 
-/// A tall plant, a fungus and an underplant that can replace the tall one.
+/// A tall plant and an underplant that can replace it (no fungus stand: the glowcap is its
+/// mycelium networks since MYC-CLEAN).
 fn layered_sites(sites: &[Site]) -> (World, Flora) {
     use cubarium_voxel::fixture;
     use cubarium_voxel_flora::SpeciesConfig;
@@ -152,7 +153,6 @@ fn layered_sites(sites: &[Site]) -> (World, Flora) {
     for (species, height, tolerance, radius) in [
         (Species::Springturf, 4.0, 0.25, 1.25),
         (Species::Velvetpad, 1.0, 1.25, 0.5),
-        (Species::Glowcap, 2.0, 3.0, 0.5),
     ] {
         let sc = config.species_mut(species);
         sc.wood_max = 1.0;
@@ -170,17 +170,14 @@ fn layered_sites(sites: &[Site]) -> (World, Flora) {
     let mut flora = Flora::new(config);
     for &site in sites {
         world.apply(WorldCommand::SetMaterial { x: site.x.into(), y: site.y, z: site.z, material: Material::Soil });
-        for species in [Species::Springturf, Species::Glowcap] {
-            assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species, wood: 1.0 }));
-        }
+        assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species: Species::Springturf, wood: 1.0 }));
         assert!(flora.apply(&world, FloraCommand::SeedBeneath { site, species: Species::Velvetpad, wood: 1.0 }));
     }
     flora.step_clocked(&mut world, 1);
     (world, flora)
 }
 
-/// Drowning the top plant removes the first row. The survivor comes up past a
-/// fungus whose footprint need not have moved, so its row must follow too.
+/// Drowning the top plant removes the first row; the survivor's row follows.
 #[test]
 fn a_promotion_at_the_seam_repairs_every_layer_of_the_site() {
     let site = Site { x: 0, y: 1, z: 0 };
@@ -189,7 +186,7 @@ fn a_promotion_at_the_seam_repairs_every_layer_of_the_site() {
     let fauna = crate::Fauna::new(crate::FaunaConfig::default());
     let mut grid = LiveGrid::default();
     grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
-    assert_eq!(grid.stands.len(), 3);
+    assert_eq!(grid.stands.len(), 2);
     let edge = world.config().index(-1, site.y + 4, 0);
     assert_ne!(grid.cells[edge] & ENV_MASK, 0);
 
@@ -198,52 +195,13 @@ fn a_promotion_at_the_seam_repairs_every_layer_of_the_site() {
     world.apply(WorldCommand::AddWater { x: 0, y: site.y + 1, z: 0, volume_m3: v * v * v });
     let _step = flora.begin_planned_clocked(&world, 1).unwrap();
     let fv = flora.view();
-    assert_eq!(fv.stands.len(), 2);
+    assert_eq!(fv.stands.len(), 1);
     assert_eq!(fv.stands[0].species, Species::Velvetpad);
-    assert_eq!(fv.stands[1].place, FaceLayer::Fungus);
     grid.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
     assert_eq!(grid.cells[edge] & ENV_MASK, 0);
     let mut fresh = LiveGrid::default();
     fresh.refresh(&world.view(), &fv, &fauna.view(), 1, (false, false));
     super::patch_follow_grid_indep_tests::same_as_fresh("promoted", &grid, &fresh);
-    assert_eq!((grid.rebuilds, grid.patches, grid.touched), (1, 1, 1));
-}
-
-/// At one site the newly promoted plant also drowns before the next look.
-/// Its unchanged neighbour, the fungus, must keep its own footprint.
-#[test]
-fn two_deaths_before_one_look_leave_the_fungus_visible() {
-    let corner = Site { x: 0, y: 1, z: 0 };
-    let other = Site { x: 6, ..corner };
-    let (mut world, mut flora) = layered_sites(&[corner, other]);
-    let fauna = crate::Fauna::new(crate::FaunaConfig::default());
-    let mut grid = LiveGrid::default();
-    grid.refresh(&world.view(), &flora.view(), &fauna.view(), 1, (false, false));
-    let volume_m3 = world.config().voxel_volume();
-    for s in [corner, other] {
-        world.apply(WorldCommand::AddWater { x: s.x.into(), y: s.y + 1, z: s.z, volume_m3 });
-    }
-    for _ in 0..2 {
-        world.advance_tick();
-        flora.step_clocked(&mut world, 1);
-    }
-    for s in [corner, other] {
-        assert_eq!(flora.view().stand_at(s).unwrap().species, Species::Velvetpad);
-    }
-    world.apply(WorldCommand::AddWater { x: 0, y: corner.y + 2, z: 0, volume_m3 });
-    world.advance_tick();
-    flora.step_clocked(&mut world, 1);
-    world.advance_tick();
-    let _step = flora.begin_planned_clocked(&world, 1).unwrap();
-    let (view, fv) = (world.view(), flora.view());
-    assert_eq!(fv.stands.len(), 3);
-    assert_eq!(fv.stands[0].species, Species::Glowcap);
-    assert_eq!(fv.stands[1].species, Species::Velvetpad);
-    grid.refresh(&view, &fv, &fauna.view(), 1, (false, false));
-    let mut fresh = LiveGrid::default();
-    fresh.rebuild(&view, &fv, 1);
-    assert_eq!(super::sight_records(&grid), super::sight_records(&fresh));
-    super::patch_follow_grid_indep_tests::same_as_fresh("two deaths", &grid, &fresh);
     assert_eq!((grid.rebuilds, grid.patches, grid.touched), (1, 1, 1));
 }
 
@@ -289,7 +247,7 @@ fn a_swap_and_a_promotion_before_one_read_change_cover_across_both_seams() {
         step_every: 2, plant_slices: 2, plant_slice_tile: 0, groundcover_field: false,
         upkeep_q10: 1.0, ..FloraConfig::for_voxel_size(v)
     };
-    for species in [Species::Springturf, Species::Velvetpad, Species::Glowcap] {
+    for species in [Species::Springturf, Species::Velvetpad] {
         let sc = config.species_mut(species);
         sc.wood_max = 1.0;
         sc.alpha = 1.0;
@@ -316,9 +274,7 @@ fn a_swap_and_a_promotion_before_one_read_change_cover_across_both_seams() {
     let mut flora = Flora::new(config);
     for site in [corner, flooded] {
         world.apply(WorldCommand::SetMaterial { x: site.x.into(), y: site.y, z: site.z, material: Material::Soil });
-        for species in [Species::Springturf, Species::Glowcap] {
-            assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species, wood: 1.0 }));
-        }
+        assert!(flora.apply(&world, FloraCommand::SeedOnFace { site, species: Species::Springturf, wood: 1.0 }));
         assert!(flora.apply(&world, FloraCommand::SeedBeneath { site, species: Species::Velvetpad, wood: 1.0 }));
     }
     flora.step_clocked(&mut world, 1);
@@ -353,7 +309,6 @@ fn a_swap_and_a_promotion_before_one_read_change_cover_across_both_seams() {
     let fv = flora.view();
     for site in [corner, flooded] {
         assert_eq!(fv.stand_at(site).unwrap().species, Species::Velvetpad);
-        assert!(fv.fungus_at(site).is_some());
     }
     assert_eq!(fv.stand_in(corner, FaceLayer::Under).unwrap().species, Species::Springturf);
     assert!(fv.stand_in(flooded, FaceLayer::Under).is_none());

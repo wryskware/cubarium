@@ -851,26 +851,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.landform.planned.stack.soil_level_reach_m` | (absent) | m | (0, inf) |  | - | placeholder | neighbourhood deciding level ground |
 | `world.landform.planned.stack.tidy_passes` | (absent) | sweeps | [0, 32] |  | - | placeholder | bounded final cleanup |
 
-**`flora.*`** (1380 rows)
+**`flora.*`** (1194 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `flora.bloomcrown.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.bloomcrown.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.bloomcrown.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.bloomcrown.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.bloomcrown.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.bloomcrown.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.bloomcrown.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.bloomcrown.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.bloomcrown.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.bloomcrown.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.bloomcrown.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.bloomcrown.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.bloomcrown.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.bloomcrown.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.bloomcrown.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.bloomcrown.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.bloomcrown.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.bloomcrown.wood_max` | 0.0228 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.bloomcrown.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -884,7 +868,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.donor_min` | 0.0114 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.bloomcrown.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.bloomcrown.propagule_rate` | 0.0000152 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.bloomcrown.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.bloomcrown.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.bloomcrown.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.bloomcrown.seed_attrition_per_s` | 0.00003472222222222222 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -980,33 +963,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.bloomcrown.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.bloomcrown.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.bloomcrown.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.bloomcrown.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.bloomcrown.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.bloomcrown.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.bloomcrown.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.bloomcrown.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.bloomcrown.profile.*.wood_fraction_max` | 0.2, 0.5, inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.bloomcrown.profile.*.height_m_max` | 0.125 | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.bloomcrown.profile.*.layers.*.band.*` | 0.0, 1.0, 0.0, 0.4, 0.0, 0.25, 0.5, 1.0, 0.0, 0.5, 0.0, 0.15, 0.55, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.bloomcrown.profile.*.layers.*.radius` | 1.0, 0.15, 0.7, 1.0, 0.15, 0.6, 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.bloomcrown.profile.*.layers.*.share` | 1.0, 0.0, 0.4, 0.6, 0.0, 0.25, 0.75 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.bloomcrown.profile.*.layers.*.porosity` | 0.4, 0.0, 0.4, 0.3, 0.0, 0.4, 0.3 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.umbrellafrond.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.umbrellafrond.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.umbrellafrond.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.umbrellafrond.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.umbrellafrond.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.umbrellafrond.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.umbrellafrond.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.umbrellafrond.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.umbrellafrond.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.umbrellafrond.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.umbrellafrond.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.umbrellafrond.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.umbrellafrond.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.umbrellafrond.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.umbrellafrond.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.umbrellafrond.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.umbrellafrond.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.umbrellafrond.wood_max` | 0.132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.umbrellafrond.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1020,7 +983,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.donor_min` | 0.066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.umbrellafrond.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.umbrellafrond.propagule_rate` | 0.000044 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.umbrellafrond.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.umbrellafrond.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.umbrellafrond.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.umbrellafrond.seed_attrition_per_s` | 0.00006944444444444444 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1116,33 +1078,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.umbrellafrond.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.umbrellafrond.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.umbrellafrond.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.umbrellafrond.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.umbrellafrond.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.umbrellafrond.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.umbrellafrond.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.umbrellafrond.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.umbrellafrond.profile.*.wood_fraction_max` | 0.15, 0.5, inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.umbrellafrond.profile.*.height_m_max` | 0.125 | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.umbrellafrond.profile.*.layers.*.band.*` | 0.0, 1.0, 0.0, 0.5, 0.5, 0.65, 0.85, 1.0, 0.0, 0.4, 0.4, 0.55, 0.65, 0.8, 0.9, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.umbrellafrond.profile.*.layers.*.radius` | 1.0, 0.15, 1.0, 0.6, 0.2, 1.0, 0.8, 0.5 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.umbrellafrond.profile.*.layers.*.share` | 1.0, 0.0, 0.6, 0.4, 0.0, 0.4, 0.35, 0.25 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.umbrellafrond.profile.*.layers.*.porosity` | 0.4, 0.0, 0.4, 0.5, 0.0, 0.4, 0.4, 0.5 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.springturf.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.springturf.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.springturf.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.springturf.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.springturf.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.springturf.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.springturf.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.springturf.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.springturf.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.springturf.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.springturf.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.springturf.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.springturf.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.springturf.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.springturf.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.springturf.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.springturf.alpha` | 3.15 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.springturf.wood_max` | 0.00252 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.springturf.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1156,7 +1098,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.donor_min` | 0.000252 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.springturf.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.springturf.propagule_rate` | 0.0000168 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.springturf.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.springturf.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.springturf.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.springturf.seed_attrition_per_s` | 0.000011574074074074073 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1252,33 +1193,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.springturf.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.springturf.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.springturf.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.springturf.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.springturf.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.springturf.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.springturf.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.springturf.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.springturf.profile.*.wood_fraction_max` | inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.springturf.profile.*.height_m_max` | (absent) | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.springturf.profile.*.layers.*.band.*` | 0.0, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.springturf.profile.*.layers.*.radius` | 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.springturf.profile.*.layers.*.share` | 1.0 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.springturf.profile.*.layers.*.porosity` | 0.3 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.stonecushion.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.stonecushion.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.stonecushion.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.stonecushion.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.stonecushion.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.stonecushion.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.stonecushion.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.stonecushion.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.stonecushion.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.stonecushion.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.stonecushion.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.stonecushion.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.stonecushion.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.stonecushion.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.stonecushion.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.stonecushion.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.stonecushion.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.stonecushion.wood_max` | 0.0104 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.stonecushion.reserve_cap` | 1.0 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1292,7 +1213,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.donor_min` | 0.0052 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.stonecushion.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.stonecushion.propagule_rate` | 0.0000052 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.stonecushion.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.stonecushion.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.stonecushion.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.stonecushion.seed_attrition_per_s` | 0.000023148148148148147 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1388,33 +1308,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.stonecushion.founder_spread` | 1.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.stonecushion.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.stonecushion.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.stonecushion.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.stonecushion.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.stonecushion.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.stonecushion.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.stonecushion.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.stonecushion.profile.*.wood_fraction_max` | inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.stonecushion.profile.*.height_m_max` | (absent) | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.stonecushion.profile.*.layers.*.band.*` | 0.0, 0.6, 0.6, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.stonecushion.profile.*.layers.*.radius` | 1.0, 0.6 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.stonecushion.profile.*.layers.*.share` | 0.7, 0.3 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.stonecushion.profile.*.layers.*.porosity` | 0.2, 0.2 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.velvetpad.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.velvetpad.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.velvetpad.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.velvetpad.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.velvetpad.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.velvetpad.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.velvetpad.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.velvetpad.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.velvetpad.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.velvetpad.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.velvetpad.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.velvetpad.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.velvetpad.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.velvetpad.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.velvetpad.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.velvetpad.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.velvetpad.alpha` | 1.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.velvetpad.wood_max` | 0.0084 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.velvetpad.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1428,7 +1328,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.donor_min` | 0.0042 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.velvetpad.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.velvetpad.propagule_rate` | 0.000021 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.velvetpad.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.velvetpad.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.velvetpad.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.velvetpad.seed_attrition_per_s` | 0.00009259259259259259 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1524,33 +1423,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.velvetpad.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.velvetpad.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.velvetpad.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.velvetpad.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.velvetpad.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.velvetpad.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.velvetpad.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.velvetpad.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.velvetpad.profile.*.wood_fraction_max` | inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.velvetpad.profile.*.height_m_max` | (absent) | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.velvetpad.profile.*.layers.*.band.*` | 0.0, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.velvetpad.profile.*.layers.*.radius` | 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.velvetpad.profile.*.layers.*.share` | 1.0 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.velvetpad.profile.*.layers.*.porosity` | 0.6 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.glowcap.substrate_uptake_per_s` | 0.12 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.glowcap.substrate_budgeted` | true | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.glowcap.substrate_required` | true | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.glowcap.mycelium_graze_fraction` | 0.5 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.glowcap.sun_shade_max` | 0.2 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.glowcap.sun_cap_loss_per_s` | 0.0006 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.glowcap.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.glowcap.sun_dark_shelter` | 1.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.glowcap.sun_cap_wet_shelter` | 1.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.glowcap.cap_flush_dry` | 0.3 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.glowcap.cap_flush_wet` | 0.7 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.glowcap.wood_max_per_substrate` | 0.005 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.glowcap.wood_max_ceiling` | 0.0156 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.glowcap.substrate_yield` | 0.4 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.glowcap.establish_substrate_min` | 0.000312 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.glowcap.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.glowcap.alpha` | 0.6 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.glowcap.wood_max` | 0.00156 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.glowcap.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1564,7 +1443,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.donor_min` | 0.00078 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.glowcap.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.glowcap.propagule_rate` | 0.0000468 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.glowcap.propagule_cap_share` | 1.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.glowcap.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.glowcap.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.glowcap.seed_attrition_per_s` | 0.0001388888888888889 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1660,33 +1538,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.glowcap.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.glowcap.dark_sky_max` | 0.45 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.glowcap.dark_sky_full` | 0.1 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.glowcap.dark_uptake_per_s` | 0.008 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.glowcap.dark_damp` | 0.8 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.glowcap.dark_establish_min` | 0.5 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.glowcap.dark_spore_bias` | 4.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.glowcap.dark_founder_share` | 0.5 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.glowcap.profile.*.wood_fraction_max` | inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.glowcap.profile.*.height_m_max` | (absent) | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.glowcap.profile.*.layers.*.band.*` | 0.0, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.glowcap.profile.*.layers.*.radius` | 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.glowcap.profile.*.layers.*.share` | 1.0 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.glowcap.profile.*.layers.*.porosity` | 0.5 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.vaulttree.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.vaulttree.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.vaulttree.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.vaulttree.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.vaulttree.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.vaulttree.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.vaulttree.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.vaulttree.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.vaulttree.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.vaulttree.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.vaulttree.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.vaulttree.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.vaulttree.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.vaulttree.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.vaulttree.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.vaulttree.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.vaulttree.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.vaulttree.wood_max` | 2.1 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.vaulttree.reserve_cap` | 1.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1700,7 +1558,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.donor_min` | 1.05 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.vaulttree.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.vaulttree.propagule_rate` | 0.000336 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.vaulttree.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.vaulttree.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.vaulttree.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.vaulttree.seed_attrition_per_s` | 0.000046296296296296294 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1796,33 +1653,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.vaulttree.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.vaulttree.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.vaulttree.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.vaulttree.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.vaulttree.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.vaulttree.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.vaulttree.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.vaulttree.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.vaulttree.profile.*.wood_fraction_max` | 0.1, 0.4, inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.vaulttree.profile.*.height_m_max` | 0.125 | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.vaulttree.profile.*.layers.*.band.*` | 0.0, 1.0, 0.0, 0.55, 0.55, 1.0, 0.0, 0.45, 0.45, 0.55, 0.25, 0.55, 0.55, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.vaulttree.profile.*.layers.*.radius` | 1.0, 0.15, 1.0, 0.15, 0.6, 0.7, 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.vaulttree.profile.*.layers.*.share` | 1.0, 0.0, 1.0, 0.0, 0.0, 0.15, 0.85 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.vaulttree.profile.*.layers.*.porosity` | 0.4, 0.0, 0.4, 0.0, 0.85, 0.9, 0.45 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.lanternberry.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.lanternberry.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.lanternberry.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.lanternberry.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.lanternberry.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.lanternberry.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.lanternberry.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.lanternberry.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.lanternberry.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.lanternberry.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.lanternberry.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.lanternberry.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.lanternberry.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.lanternberry.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.lanternberry.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.lanternberry.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.lanternberry.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.lanternberry.wood_max` | 0.069 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.lanternberry.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1836,7 +1673,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.donor_min` | 0.0276 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.lanternberry.donor_reserve_floor` | 0.7 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.lanternberry.propagule_rate` | 0.0000828 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.lanternberry.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.lanternberry.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.lanternberry.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.lanternberry.seed_attrition_per_s` | 0.00003472222222222222 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -1932,33 +1768,13 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.lanternberry.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.lanternberry.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.lanternberry.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.lanternberry.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.lanternberry.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.lanternberry.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.lanternberry.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.lanternberry.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.lanternberry.profile.*.wood_fraction_max` | 0.2, inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.lanternberry.profile.*.height_m_max` | 0.125 | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.lanternberry.profile.*.layers.*.band.*` | 0.0, 1.0, 0.0, 0.3, 0.3, 0.45, 0.45, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
 | `flora.lanternberry.profile.*.layers.*.radius` | 1.0, 0.4, 1.0, 1.0 | fraction of crown radius | (0, 1] |  | C | placeholder | a layer's radius |
 | `flora.lanternberry.profile.*.layers.*.share` | 1.0, 0.0, 0.21428571428571427, 0.7857142857142857 | fraction of the stage's foliage | [0, inf) | yes | C | placeholder | a foliage layer's share (a trunk's is 0) |
 | `flora.lanternberry.profile.*.layers.*.porosity` | 0.5, 0.7, 0.5, 0.5 | fraction transmitted | [0, 1] | yes | C | placeholder | light a layer lets through |
-| `flora.siphonreed.substrate_uptake_per_s` | 0.0 | organic/s per unit mycelium | [0, inf) | yes | C | placeholder | saprotroph: dead wood and litter withdrawn |
-| `flora.siphonreed.substrate_budgeted` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph uptake bounded by usable income demand |
-| `flora.siphonreed.substrate_required` | false | switch (true / false) | (-inf, inf) |  | - | placeholder | saprotroph requires substrate; dark damp supplies no carbon |
-| `flora.siphonreed.mycelium_graze_fraction` | 0.0 | fraction of living mycelium | [0, 1] |  | - | placeholder | fungal tissue exposed to grazers after edible caps are cropped |
-| `flora.siphonreed.sun_shade_max` | 0.0 | fraction of open sun | [0, 1] |  | - | placeholder | saprotroph: exposure at and below which the sun costs nothing (shade) |
-| `flora.siphonreed.sun_cap_loss_per_s` | 0.0 | /s of cap tissue at full exposure | [0, inf) |  | - | placeholder | saprotroph: caps dried to litter in full sun and daylight |
-| `flora.siphonreed.sun_mycelium_loss_per_s` | 0.0 | /s of mycelial capacity at full exposure | [0, inf) |  | - | placeholder | saprotroph: exposed footprint dried to litter, capped by remaining mycelium |
-| `flora.siphonreed.sun_dark_shelter` | 0.0 | fraction of the drying | [0, 1] |  | - | placeholder | saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness)) |
-| `flora.siphonreed.sun_cap_wet_shelter` | 0.0 | fraction of the cap drying | [0, 1] |  | - | placeholder | saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture)) |
-| `flora.siphonreed.cap_flush_dry` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture at and below which no cap grows |
-| `flora.siphonreed.cap_flush_wet` | 0.0 | moisture (0..1) | [0, 1] |  | - | placeholder | saprotroph: moisture from which caps flush at the full rate (0: off) |
-| `flora.siphonreed.wood_max_per_substrate` | 0.0 | org of mycelium per org in the box | [0, inf) |  | - | placeholder | saprotroph: mycelium capacity added per unit of dead wood + litter in reach |
-| `flora.siphonreed.wood_max_ceiling` | 0.0 | org-units | [0, inf) |  | - | placeholder | saprotroph: absolute ceiling on the food-grown mycelium |
-| `flora.siphonreed.substrate_yield` | 0.0 | fraction | [0, 1] | 0.2–0.7 | A | placeholder | saprotroph: share of the substrate taken that becomes tissue |
-| `flora.siphonreed.establish_substrate_min` | 0.0 | org-units | [0, inf) |  | C | placeholder | saprotroph: substrate a spore cohort needs in its box |
-| `flora.siphonreed.substrate_reach_up_down` | 1 | reference voxels (0.25 m) | [0, inf) | yes | C | placeholder | saprotroph: the mycelium box's vertical reach |
 | `flora.siphonreed.alpha` | 2.0 | foliage per unit wood | [0, inf) | 0.05–3 log | D | placeholder | foliage cap P_cap = alpha * W |
 | `flora.siphonreed.wood_max` | 0.0132 | kg dry | (0, inf) | yes | D | placeholder | the most living wood one stand holds (per reference face for ground cover) |
 | `flora.siphonreed.reserve_cap` | 0.5 | reserve per unit wood | [0, inf) | 0.1–2 log | B | placeholder | Q_max = q_cap * W |
@@ -1972,7 +1788,6 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.donor_min` | 0.0066 | kg dry of wood | [0, inf) |  | C | placeholder | wood needed before sending propagules (per reference face for ground cover) |
 | `flora.siphonreed.donor_reserve_floor` | 0.5 | fraction of Q_max | [0, inf) | 0–0.9 | C | placeholder | reserve a donor keeps back |
 | `flora.siphonreed.propagule_rate` | 0.0000132 | kg dry/s gross | [0, inf) | yes | D | placeholder | reserve set aside for seed per second (per reference face for ground cover) |
-| `flora.siphonreed.propagule_cap_share` | 0.0 | fraction | [0, 1] | 0–1 | - | decision | share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off) |
 | `flora.siphonreed.propagule_split.*` | 0.4, 0.4, 0.2 | fraction | [0, inf) | 0.1–0.8 | C | placeholder | how a landed package splits into wood, foliage and reserve (sums to 1) |
 | `flora.siphonreed.energy_density` | 2.0 | energy per org-unit | [0, inf) |  | D | placeholder | e_v of plant tissue |
 | `flora.siphonreed.seed_attrition_per_s` | 0.00002777777777777778 | /s | [0, inf) |  | C | derived | a banked seed's death rate |
@@ -2068,11 +1883,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.siphonreed.founder_spread` | 0.0 | fraction (0 = colonies from the front of the habitat's order) | [0, 1] |  | N | decision | founding: how evenly the colony anchors are spread over the species' ordered habitat |
 | `flora.siphonreed.dark_sky_max` | 0.0 | sky visibility (0 = no dark habitat) | [0, 1] | 0–0.8 | - | placeholder | dark habitat: a site at or above this sky is not dark |
 | `flora.siphonreed.dark_sky_full` | 0.0 | sky visibility | [0, 1] | 0–0.4 | - | placeholder | dark habitat: a site at or below this sky is fully dark |
-| `flora.siphonreed.dark_uptake_per_s` | 0.0 | organic/s per unit mycelium at darkness 1 | [0, inf) | 0–0.03 | D | placeholder | dark habitat: seep income, with its own mineral |
 | `flora.siphonreed.dark_damp` | 0.0 | available water (0 wp, 1 fc) | [0, inf) | 0–1 | D | placeholder | dark habitat: least available water a fully dark site reads |
-| `flora.siphonreed.dark_establish_min` | 0.0 | darkness (0 = off) | [0, 1] | 0–1 | - | placeholder | dark habitat: darkness that opens the substrate gate with no substrate |
-| `flora.siphonreed.dark_spore_bias` | 0.0 | weight per unit darkness | [0, inf) | 0–10 | - | placeholder | dark habitat: spore landings weigh 1 + bias * darkness |
-| `flora.siphonreed.dark_founder_share` | 0.0 | fraction of founders | [0, 1] | 0–1 | - | placeholder | founding: share of founders placed on the darkest faces, no log laid |
 | `flora.siphonreed.profile.*.wood_fraction_max` | inf | fraction of wood_max (inf: the last stage) | [0, inf] | yes | C | placeholder | a stage applies up to this wood fraction |
 | `flora.siphonreed.profile.*.height_m_max` | (absent) | m | (0, inf) | yes | B | placeholder | a stage's crown-height ceiling (a capped seedling) |
 | `flora.siphonreed.profile.*.layers.*.band.*` | 0.0, 1.0 | fraction of crown height | [0, 1] | yes | C | placeholder | a layer's band [bottom, top] |
@@ -2201,7 +2012,10 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.min_layer_area_m2` | 0.0625 | m2 | (0, inf) | 0.01–0.25 | - | placeholder | floor on a foliage layer's area in the shade exponent |
 | `flora.founder_wood_fractions.*` | 0.3, 0.42, 0.55, 0.7, 0.85 | fraction of wood_max | [0, 1] | 0.1–1 | - | placeholder | founding: a founder's starting wood, cycled in placement order |
 | `flora.founder_canopy_shade` | 0.6 | fraction of sky | [0, 1] | 0.2–0.9 | - | placeholder | founding: sky a crown takes from the sites under it while placing |
-| `flora.founder_log_organic` | 0.168 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood laid under each glowcap founder |
+| `flora.founder_log_organic` | 0.168 | org-units | [0, inf) | 0.1–1 | - | placeholder | founding: dead wood in each founder log the glowcap's mycelium founds on |
+| `flora.founder_log_shade_max` | 0.2 | fraction of open sun | [0, 1] |  | - | placeholder | founding: most ground light (sky through the founded plants) a founder log lies in |
+| `flora.founder_log_dark_share` | 0.5 | fraction of the logs | [0, 1] |  | - | placeholder | founding: share of the founder logs laid on the darkest faces first |
+| `flora.founder_log_dark_min` | 0.5 | darkness (0..1) | [0, 1] |  | - | placeholder | founding: glowcap darkness at which a face counts as dark for the founder logs |
 | `flora.founder_patch_spacing_m` | 1.5 | m | [0, inf) | 0.5–4 | - | placeholder | founding: least distance between two patch centres |
 | `flora.voxel_m` | 0.25 | m | (0, inf) |  | - | derived | the world's cell size, recorded (set from world.voxel_m) |
 | `flora.film_max_depth_m` | 3.5 | m | [0, inf) |  | - | placeholder | glassfilm: deepest standing water a site is wet-eligible under |

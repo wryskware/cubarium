@@ -74,7 +74,6 @@ fn groups() -> Vec<Group> {
                 "flora.*.maintenance",
                 "flora.*.senescence",
                 "flora.*.propagule_rate",
-                "flora.*.substrate_uptake_per_s",
                 "flora.decomposition",
                 "flora.latticevine.leaf_upkeep",
                 "flora.latticevine.wood_upkeep",
@@ -112,25 +111,6 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
     let finite = Range::any();
     let area = if ground_cover { Scale::Area } else { Scale::None };
     vec![
-        r("substrate_uptake_per_s", "organic/s per unit mycelium", nonneg, "saprotroph: dead wood and litter withdrawn")
-            .evolve().log().grade("C"),
-        r("substrate_budgeted", "switch (true / false)", finite, "saprotroph uptake bounded by usable income demand").optional(),
-        r("substrate_required", "switch (true / false)", finite, "saprotroph requires substrate; dark damp supplies no carbon").optional(),
-        r("mycelium_graze_fraction", "fraction of living mycelium", fraction, "fungal tissue exposed to grazers after edible caps are cropped"),
-        r("sun_shade_max", "fraction of open sun", fraction, "saprotroph: exposure at and below which the sun costs nothing (shade)").optional(),
-        r("sun_cap_loss_per_s", "/s of cap tissue at full exposure", nonneg, "saprotroph: caps dried to litter in full sun and daylight").optional(),
-        r("sun_mycelium_loss_per_s", "/s of mycelial capacity at full exposure", nonneg, "saprotroph: exposed footprint dried to litter, capped by remaining mycelium").optional(),
-        r("sun_dark_shelter", "fraction of the drying", fraction, "saprotroph: its own dark habitat's shelter from the sun (drying x (1 - shelter x darkness))").optional(),
-        r("sun_cap_wet_shelter", "fraction of the cap drying", fraction, "saprotroph: wet ground keeps caps in sun (cap loss x (1 - shelter x moisture))").optional(),
-        r("cap_flush_dry", "moisture (0..1)", fraction, "saprotroph: moisture at and below which no cap grows").optional(),
-        r("cap_flush_wet", "moisture (0..1)", fraction, "saprotroph: moisture from which caps flush at the full rate (0: off)").optional(),
-        r("wood_max_per_substrate", "org of mycelium per org in the box", nonneg, "saprotroph: mycelium capacity added per unit of dead wood + litter in reach").optional(),
-        r("wood_max_ceiling", "org-units", nonneg, "saprotroph: absolute ceiling on the food-grown mycelium").optional(),
-        r("substrate_yield", "fraction", fraction, "saprotroph: share of the substrate taken that becomes tissue")
-            .search(0.2, 0.7).grade("A"),
-        r("establish_substrate_min", "org-units", nonneg, "saprotroph: substrate a spore cohort needs in its box").grade("C"),
-        r("substrate_reach_up_down", "reference voxels (0.25 m)", nonneg, "saprotroph: the mycelium box's vertical reach")
-            .scale(Scale::Length).evolve().grade("C"),
         r("alpha", "foliage per unit wood", nonneg, "foliage cap P_cap = alpha * W").search(0.05, 3.0).log().grade("D"),
         r("wood_max", "kg dry", Range::positive(), "the most living wood one stand holds (per reference face for ground cover)").scale(area).evolve().log().grade("D"),
         r("reserve_cap", "reserve per unit wood", nonneg, "Q_max = q_cap * W").search(0.1, 2.0).log().grade("B"),
@@ -146,8 +126,6 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
         r("donor_min", "kg dry of wood", nonneg, "wood needed before sending propagules (per reference face for ground cover)").scale(area).grade("C"),
         r("donor_reserve_floor", "fraction of Q_max", nonneg, "reserve a donor keeps back").search(0.0, 0.9).grade("C"),
         r("propagule_rate", "kg dry/s gross", nonneg, "reserve set aside for seed per second (per reference face for ground cover)").scale(area).evolve().log().grade("D"),
-        r("propagule_cap_share", "fraction", Range::fraction(), "share of the propagule rate that follows foliage fullness P / (alpha W): spores from the caps (0 off)")
-            .search(0.0, 1.0).prov("decision"),
         r("propagule_split.*", "fraction", nonneg, "how a landed package splits into wood, foliage and reserve (sums to 1)")
             .search(0.1, 0.8).grade("C"),
         r("energy_density", "energy per org-unit", nonneg, "e_v of plant tissue").grade("D"),
@@ -320,16 +298,8 @@ fn species_rows(ground_cover: bool) -> Vec<Row> {
             .search(0.0, 0.8),
         r("dark_sky_full", "sky visibility", fraction, "dark habitat: a site at or below this sky is fully dark")
             .search(0.0, 0.4),
-        r("dark_uptake_per_s", "organic/s per unit mycelium at darkness 1", nonneg, "dark habitat: seep income, with its own mineral")
-            .search(0.0, 0.03).grade("D"),
         r("dark_damp", "available water (0 wp, 1 fc)", nonneg, "dark habitat: least available water a fully dark site reads")
             .search(0.0, 1.0).grade("D"),
-        r("dark_establish_min", "darkness (0 = off)", fraction, "dark habitat: darkness that opens the substrate gate with no substrate")
-            .search(0.0, 1.0),
-        r("dark_spore_bias", "weight per unit darkness", nonneg, "dark habitat: spore landings weigh 1 + bias * darkness")
-            .search(0.0, 10.0),
-        r("dark_founder_share", "fraction of founders", fraction, "founding: share of founders placed on the darkest faces, no log laid")
-            .search(0.0, 1.0),
         r("profile.*.wood_fraction_max", "fraction of wood_max (inf: the last stage)", Range::nonneg_or_inf(), "a stage applies up to this wood fraction")
             .evolve().grade("C"),
         r("profile.*.height_m_max", "m", Range::positive(), "a stage's crown-height ceiling (a capped seedling)")
@@ -628,7 +598,10 @@ fn rows() -> Vec<Row> {
             .search(0.1, 1.0),
         r("flora.founder_canopy_shade", "fraction of sky", fraction, "founding: sky a crown takes from the sites under it while placing")
             .search(0.2, 0.9),
-        r("flora.founder_log_organic", "org-units", nonneg, "founding: dead wood laid under each glowcap founder").search(0.1, 1.0),
+        r("flora.founder_log_organic", "org-units", nonneg, "founding: dead wood in each founder log the glowcap's mycelium founds on").search(0.1, 1.0),
+        r("flora.founder_log_shade_max", "fraction of open sun", fraction, "founding: most ground light (sky through the founded plants) a founder log lies in"),
+        r("flora.founder_log_dark_share", "fraction of the logs", fraction, "founding: share of the founder logs laid on the darkest faces first"),
+        r("flora.founder_log_dark_min", "darkness (0..1)", fraction, "founding: glowcap darkness at which a face counts as dark for the founder logs"),
         r("flora.founder_patch_spacing_m", "m", nonneg, "founding: least distance between two patch centres").search(0.5, 4.0),
         r("flora.voxel_m", "m", Range::positive(), "the world's cell size, recorded (set from world.voxel_m)").prov("derived"),
         r("flora.film_max_depth_m", "m", nonneg, "glassfilm: deepest standing water a site is wet-eligible under"),

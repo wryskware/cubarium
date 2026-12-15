@@ -206,9 +206,10 @@ fn the_cache_is_a_fresh_computation_through_growth_bites_deaths_a_fall_and_a_see
     for voxel_m in [0.25, 0.125] {
         let mut world = plain(voxel_m);
         let mut flora = Flora::new(FloraConfig::for_voxel_size(voxel_m));
-        // One stand of every species, the vaulttree in the middle with room to fall.
+        // One stand of every species a stand can be (the glowcap is its mycelium networks,
+        // MYC-CLEAN), the vaulttree in the middle with room to fall.
         let mut x = 3i64;
-        for species in Species::ALL {
+        for species in Species::ALL.into_iter().filter(|&s| s != Species::Glowcap) {
             let at = if species == Species::Vaulttree { 14 } else { x };
             assert!(seed(&mut flora, &world, at, species, 0.55), "{species:?} took");
             x += 2;
@@ -216,7 +217,7 @@ fn the_cache_is_a_fresh_computation_through_growth_bites_deaths_a_fall_and_a_see
                 x += 2;
             }
         }
-        assert_eq!(check(&flora.view(), "seeded"), Species::ALL.len());
+        assert_eq!(check(&flora.view(), "seeded"), Species::ALL.len() - 1);
         check_index(&flora.view(), &world, "seeded");
 
         // Growth and dieback: the wood moves every tick, and the cache with it.

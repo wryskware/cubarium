@@ -640,17 +640,21 @@ struct Cut {
 
 /// GPU-PROF: [`RenderCore::record`]'s stamps in the order the GPU reaches them.
 pub const STAMP_ORDER: [usize; STAMPS as usize] =
-    [29, 0, 23, 24, 25, 26, 11, 12, 16, 17, 15, 1, 2, 3, 20, 14, 21, 22, 4, 27, 5, 19, 6, 13, 7, 28, 8, 18, 9, 10];
+    [29, 0, 23, 24, 25, 26, 11, 12, 16, 17, 15, 1, 2, 3, 30, 20, 14, 21, 22, 4, 27, 5, 19, 6, 13, 7, 31, 32, 28, 8, 18, 9, 10];
 
 /// GPU-PROF: the passes between consecutive [`STAMP_ORDER`] stamps ([`CoreTimes::laps`]).
 /// `pre`: what the core encodes before its passes (the sky cut's share); `mesh_raster` takes
 /// the vine patches and the terrain raster; `extra_rest` the extra pass after its jobs;
 /// `motion` the mesh's motion pass; `plant_vis` the visibility pass after its cull.
+/// SENSOR-TRIM: `sensor_arm` the drone sensor view's arm and snapshot (before the life passes),
+/// `sensor_field` its boxes, mask and distance, `sensor_composite` its composite (after the
+/// water); all three empty while it is off.
 pub const STAMP_LAPS: [&str; STAMPS as usize - 1] = [
     "pre", "sun_terrain", "sun_plants", "sun_figures", "sun_depth_copy", "mesh_raster", "mesh_shade",
-    "extra_plan", "extra_jobs", "extra_rest", "motion", "flag", "refine", "plant_cull", "plant_vis",
+    "extra_plan", "extra_jobs", "extra_rest", "motion", "flag", "refine", "sensor_arm", "plant_cull", "plant_vis",
     "plant_plan", "plant_jobs", "plant_shade", "figure_cube_sun", "figures", "water_build",
-    "water_raster", "water_shade", "water_extra", "temporal", "atmos", "particles", "bloom", "resolve",
+    "water_raster", "water_shade", "water_extra", "sensor_field", "sensor_composite", "temporal", "atmos", "particles",
+    "bloom", "resolve",
 ];
 
 impl CoreTimes {
@@ -859,7 +863,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 30;
+pub const STAMPS: u32 = 33;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -4168,7 +4172,7 @@ impl RenderCore {
 
         // VINE-PREP: the CPU's clock at each stamp too ([`Self::record_cpu_us`]).
         let cpu_at = std::time::Instant::now();
-        let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = Default::default();
+        let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = std::array::from_fn(|_| std::cell::Cell::new(0));
         let cut = self.cut.clone();
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             cpu_us[i as usize].set(cpu_at.elapsed().as_micros().max(1) as u32);
@@ -4365,6 +4369,7 @@ impl RenderCore {
         if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
             s.begin(encoder, look.water);
         }
+        stamp(encoder, 30);
         // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
         // then the sky. With the water on, the life passes draw into a layer of their own (it
         // starts clear) that the water composes: under the surface where they are behind it.
@@ -4565,8 +4570,13 @@ impl RenderCore {
         let t = self.targets.as_ref().unwrap();
         // SENSOR: the sensor view over the frame's colour, before the resolve and the bloom.
         if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
+            s.field(encoder, look.water);
+        }
+        stamp(encoder, 31);
+        if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
             s.composite(encoder, look.water);
         }
+        stamp(encoder, 32);
         // SENSOR: the patch's pixels, marked by its composite, for the temporal resolves.
         let sensor_marks = self.sensor_pass.as_ref().filter(|_| sensor_on).and_then(|s| s.record());
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here

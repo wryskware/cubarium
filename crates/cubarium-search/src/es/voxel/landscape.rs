@@ -776,8 +776,8 @@ pub struct Production {
     /// a glowcap's mycelium feeding on it — net of what fell there: withdrawn in the
     /// episode through [`Flora::take_litter`], because the frozen fungus does not feed.
     pub withdrawals: Vec<Vec<(Site, f64)>>,
-    /// Glowcap cap-tissue growth the live run made, organic, whole run: reported, not
-    /// replayed — a stand's growth is not a deposit.
+    /// Glowcap cap-tissue growth the live run made (its troops' caps), organic, whole run:
+    /// reported, not replayed — a troop's growth is not a deposit.
     pub cap_growth: f64,
     /// The footprint the litter fell over, m²: the world's cell area times its columns.
     pub footprint_m2: f64,
@@ -850,14 +850,8 @@ pub fn record_production(
         None,
     );
     let k = flora.config().decomposition * cubarium_voxel::DT;
-    let caps = |f: &Flora| -> f64 {
-        let v = f.view();
-        v.stands
-            .iter()
-            .filter(|s| s.species == cubarium_voxel_flora::Species::Glowcap)
-            .map(|s| v.layers(s).map(|l| l.stock).sum::<f64>())
-            .sum()
-    };
+    // The glowcap's caps are its troops' (MYC-CLEAN): no glowcap stand stands.
+    let caps = |f: &Flora| -> f64 { f.view().troops().map(|(_, t)| t.caps.organic).sum() };
     let mut cap_growth = 0.0;
     let bucket_ticks = bucket_ticks.max(1);
     let mut buckets: Vec<Vec<(Site, Deposit)>> = Vec::new();

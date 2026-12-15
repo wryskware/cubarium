@@ -46,7 +46,7 @@ mod before_parallel {
 
             // ---- what the rate asks for, and what the reserve can fund.
             if donor.wood >= sc.donor_min {
-                let ask = (sc.propagule_rate * dt * propagule_fullness_factor(sc, &donor)).max(0.0);
+                let ask = (sc.propagule_rate * dt).max(0.0);
                 ledger.propagule_requested[slot] += ask / build;
                 let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
                 let take = (donor.reserve - floor)
@@ -121,7 +121,7 @@ mod before_parallel {
 
             // ---- one seed.
             let (site, banked) = match landing(
-                &view, ground, config, sc, home, donor.wood, world_seed, tick,
+                &view, config, sc, home, donor.wood, world_seed, tick,
             ) {
                 Landing::Bank(site) => (site, true),
                 Landing::Lost(site) => (site, false),
@@ -384,7 +384,6 @@ fn knobs(w: &World) -> FloraConfig {
         s.donor_min = 0.25;
         s.donor_reserve_floor = 0.0;
         s.propagule_rate = 0.15625;
-        s.propagule_cap_share = 0.0;
         s.propagule_split = [0.5, 0.25, 0.25];
         s.energy_density = 8.0;
         s.seed_mass = 1;
@@ -406,13 +405,8 @@ fn knobs(w: &World) -> FloraConfig {
         s.establish_soil_share_max = 1.0;
         s.establish_light_min = 0.0;
         s.establish_light_margin = 0.0;
-        s.establish_substrate_min = 0.0;
-        s.substrate_required = true;
-        s.substrate_reach_up_down = 0;
-        s.dark_spore_bias = 0.0;
         s.dark_sky_max = 0.0;
         s.dark_sky_full = 0.0;
-        s.dark_establish_min = 0.0;
         s.drown_depth_m = 1.0;
         s.water_depth_min_m = 0.0;
         s.spore_tries = 16;
@@ -577,7 +571,6 @@ fn two_seed_arrivals_merge_one_cohort_and_one_wheel_entry() {
             initial.stands.iter().all(|s| {
                 landing(
                     &w.view(),
-                    &initial.ground,
                     &initial.config,
                     &initial.config.bloomcrown,
                     s.site,
@@ -631,51 +624,6 @@ fn competing_runners_keep_the_first_serial_claim() {
         assert_eq!(runners[0].donor, first);
         assert_eq!(runners[0].recipient, site(1, 0));
         assert_eq!(new.ledger.clonal_births[Species::Bloomcrown.index()], 1);
-        conserved(&new);
-    }
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn earlier_lost_spore_opens_the_later_donors_substrate_gate() {
-    let w = habitat(3, 1, Topology::Ring, false);
-    let mut c = knobs(&w);
-    c.glowcap.dispersal = Dispersal::Spores;
-    c.glowcap.spore_tries = 1;
-    c.glowcap.establish_substrate_min = 0.125;
-    c.glowcap.propagule_rate = 0.0;
-    let mut initial = Flora::new(c);
-    donor(&mut initial, site(0, 0), Species::Glowcap, 0.25);
-    let second = donor(&mut initial, site(2, 0), Species::Glowcap, 0.25);
-    // Select a keyed draw, not a golden world result: both donors try the
-    // centre, which initially fails the substrate gate. One bounded search.
-    initial.tick = (0..512)
-        .find(|&tick| {
-            initial.stands.iter().all(|s| {
-                landing(
-                    &w.view(),
-                    &initial.ground,
-                    &initial.config,
-                    &initial.config.glowcap,
-                    s.site,
-                    s.wood,
-                    w.config().seed,
-                    tick,
-                ) == Landing::Lost(site(1, 0))
-            })
-        })
-        .expect("a pair of centre-directed draws");
-    for threads in [1, 4] {
-        let mut old = initial.clone();
-        let mut new = initial.clone();
-        advance(&mut old, &mut new, &w, threads);
-        let slot = Species::Glowcap.index();
-        assert_eq!(new.ledger.seeds_lost[slot], 1);
-        assert_eq!(new.ledger.seeds_landed[slot], 1);
-        assert_eq!(new.deliveries[0].donor, second);
-        let g = new.ground.iter().find(|g| g.site == site(1, 0)).unwrap();
-        assert_eq!(g.litter, 0.25);
-        assert_eq!(g.seed_organic(Species::Glowcap), 0.25);
         conserved(&new);
     }
 }
