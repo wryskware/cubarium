@@ -2305,6 +2305,16 @@ fn litter_site(view: &VoxelView<'_>, f: Face, fallback: Site) -> Site {
     fallback
 }
 
+/// Where a covered face that stopped being eligible drops its leaf, runner, nectar and fruit
+/// (VINE-LITTER): down the column of the air voxel in front of it, as a starving vine's
+/// dropped runner's do ([`litter_site`]), else at its vine's root. Its matter stays in the
+/// world as litter: a dead vine's leaves and stems fall to the ground.
+fn lost_face_litter(vines: &[Vine], view: &VoxelView<'_>, cf: &CoveredFace) -> Site {
+    let f = cf.face;
+    let root = vine_at(vines, cf.owner).map_or(Site { x: f.x, y: f.y, z: f.z }, |vi| vines[vi].root);
+    litter_site(view, f, root)
+}
+
 /// Book `organic` of vine tissue into the litter at `site`, through the one litter rule.
 fn deposit_litter(
     config: &FloraConfig,
@@ -2422,6 +2432,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
     let Flora {
         config,
         cover,
+        ground,
         ledger,
         sky,
         ..
@@ -2469,10 +2480,11 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         ledger.vine_deaths += 1;
     }
 
-    // Faces that stopped being eligible go the same way; then the totals.
+    // Faces that stopped being eligible fall as litter ([`lost_face_litter`]); then the totals.
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
     let mut need_light: Vec<u32> = Vec::new();
+    let mut litter: Vec<(Site, f64)> = Vec::new();
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::add_fine(cubarium_voxel::profile::Count::VineEligible, cover.faces.len() as u64);
     let mut s = 0;
@@ -2496,8 +2508,9 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
             && view.free[x.front as usize] < view.config.standing_support_fill
             && steep_kept(x, &cover.rt.steep, &view, f);
         if !ok {
+            let site = lost_face_litter(&cover.vines, &view, &cover.faces[s]);
             let cf = cover.remove_slot(s);
-            book_removed(ledger, e, cf.organic(vc));
+            litter.push((site, cf.organic(vc)));
             ledger.vine_faces_lost += 1;
             continue;
         }
@@ -2506,6 +2519,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         }
         s += 1;
     }
+    flush_litter(config, ground, ledger, &mut litter);
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
 
@@ -2582,6 +2596,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     let Flora {
         config,
         cover,
+        ground,
         ledger,
         sky,
         ..
@@ -2663,7 +2678,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
     }
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.eligible");
-    // Faces that stopped being eligible go the same way (highest slot first, so no slot
+    // Faces that stopped being eligible fall as litter (highest slot first, so no slot
     // still to clear moves). PAR-START: each face resolved and read on the compute pool,
     // the slice's slots in contiguous runs, each run writing only its own faces.
     let slots = cover.slice_slots(k);
@@ -2697,11 +2712,14 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         .flatten()
         .collect()
     };
+    let mut litter: Vec<(Site, f64)> = Vec::new();
     for &s in gone.iter().rev() {
+        let site = lost_face_litter(&cover.vines, &view, &cover.faces[s]);
         let cf = cover.remove_slot(s);
-        book_removed(ledger, e, cf.organic(vc));
+        litter.push((site, cf.organic(vc)));
         ledger.vine_faces_lost += 1;
     }
+    flush_litter(config, ground, ledger, &mut litter);
     cubarium_voxel::voxel_seq_next!(sp, "cover.prep.stepping");
     let mine = cover.slice_slots(k);
 
@@ -5440,3 +5458,7 @@ mod render_patch_tests;
 #[cfg(test)]
 #[path = "fruit_rain_vine_tests.rs"]
 mod fruit_rain_vine_tests;
+
+#[cfg(test)]
+#[path = "vine_litter_tests.rs"]
+mod vine_litter_tests;

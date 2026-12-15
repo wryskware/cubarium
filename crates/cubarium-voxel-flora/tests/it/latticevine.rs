@@ -2004,8 +2004,8 @@ fn t25_a_vertical_wall_eight_voxels_tall_carries_vine() {
 }
 
 /// VINE-SLOPE: a dig that turns a wall into a gentle step drops the vine on the face left
-/// standing, at the next step, as a face lost to a terrain edit is: its matter booked out
-/// with the terrain (`removed_*_out`), the books closed. The face is still open (solid,
+/// standing, at the next step, as a face lost to a terrain edit is: its matter falls as
+/// litter on the ground (VINE-LITTER), nothing booked out of the world, the books closed. The face is still open (solid,
 /// air in front): only its slope changed. The vine's slope verdict was read before the
 /// dig, so this is also the kept verdict cleared by the edit.
 #[test]
@@ -2020,7 +2020,10 @@ fn t26_digging_a_wall_into_a_gentle_slope_drops_its_vine_with_the_books_closed()
         assert_eq!(owner(&flora, wf(y, 0)), Some(id), "fixture: {:?} covered on a wall three tall", wf(y, 0));
     }
     assert_residuals(&flora, "before the dig");
-    let (lost0, removed0) = (flora.view().ledger.vine_faces_lost, flora.view().ledger.removed_organic_out);
+    let (lost0, removed0, litter0) = {
+        let l = &flora.view().ledger;
+        (l.vine_faces_lost, l.removed_organic_out, l.vine_litter)
+    };
     let organic: f64 = {
         let vc = &flora.config().latticevine;
         (3..=5)
@@ -2047,8 +2050,9 @@ fn t26_digging_a_wall_into_a_gentle_slope_drops_its_vine_with_the_books_closed()
     assert_eq!(face(&flora, low), None, "the vine leaves the gentle step");
     let l = &flora.view().ledger;
     assert_eq!(l.vine_faces_lost - lost0, 3, "three faces lost: two with their voxels, one to the slope");
-    let removed = l.removed_organic_out - removed0;
-    assert!((removed - organic).abs() <= 1e-12, "the three faces' matter booked out with the terrain: {removed} of {organic}");
+    assert_eq!(l.removed_organic_out, removed0, "nothing booked out of the world");
+    let fell = l.vine_litter - litter0;
+    assert!(fell >= organic - 1e-12, "the three faces' matter fell as litter: {fell} of at least {organic}");
     assert_residuals(&flora, "after the dig");
 }
 
