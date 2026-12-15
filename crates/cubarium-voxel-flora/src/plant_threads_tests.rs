@@ -27,6 +27,7 @@ const CAP: Species = Species::Glowcap;
 /// One row of soil faces at `y = 1` round a torus, dry, in daylight.
 fn spore_floor(width: u32, depth: u32) -> World {
     let mut c = fixture::config(width, 8, depth, Topology::Torus);
+    c.soil_hold_deg = 0.0;
     c.seed = 29;
     let w = fixture::shaped(c, |_, y, _| if y == 1 { Material::Soil } else { Material::Air });
     assert!(w.life_daylight() > 0.0);
@@ -181,7 +182,7 @@ const E: u32 = 40;
 /// A soil strip `width × depth` round the ring of x, two voxels deep, row `z` wetted to
 /// `pore(z)` of its capacity, no rain.
 fn strip(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
-    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, ..VoxelConfig::default() };
+    let config = VoxelConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, soil_hold_deg: 0.0, ..VoxelConfig::default() };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..depth {

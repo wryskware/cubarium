@@ -45,7 +45,7 @@ fn world(width: u32, height: u32, depth: u32, cells: &[((i64, u32, u32), Materia
         voxel_m: 0.25,
         seed: 17,
         day,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
     let cap = m.pore_capacity(Material::Soil) * w.config().voxel_volume();

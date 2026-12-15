@@ -46,7 +46,7 @@ fn plot() -> World {
         seed: 3,
         rain_m_per_s: 0.0,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
-        ..Config::default()
+        soil_hold_deg: 0.0, ..Config::default()
     });
     for x in 0..WIDTH {
         for z in 0..2 {

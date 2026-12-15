@@ -81,7 +81,7 @@ fn build_with(
         seed: 7,
         rain_m_per_s: 0.0,
         initial_aquifer_head_m: head_m.unwrap_or(0.0),
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let vol = w.config().voxel_volume();
     for (&(x, y, z), &(m, pore)) in &cells {
@@ -936,7 +936,7 @@ fn many_sub_ulp_wall_draws_keep_the_closed_cycle_closed() {
         rain_m_per_s: 0.0,
         closed_water_budget: true,
         initial_aquifer_head_m: 1.2,
-        ..VoxelConfig::default()
+        soil_hold_deg: 0.0, ..VoxelConfig::default()
     });
     let vol = world.config().voxel_volume();
     for (&(x, y, z), &(m, pore)) in &cells {
