@@ -9,12 +9,14 @@
 //
 // The record (`render_core/sensor.rs` allocates it at the picture's size and clears it each
 // frame; with the sensor off a 16-byte placeholder is bound and nothing is written), words:
-// - 0..63: the animal in each of 63 box slots (its figure id in the composite's numbering, 0
-//   a free slot), claimed by the first fragment of it to come;
+// - 0..63: unused (the CPU knows each slot's animal: the chosen, in order);
 // - 64..316: each slot's box: 65535 less its first x and y, then its last x and y plus one
 //   (atomic max all four, so a cleared slot is empty);
 // - 320..383: each slot's hidden fragments (a slot without any shows no patch);
-// - 384..452: the composite's counts (`SENSOR_COUNT_*`);
+// - 384..452: the composite's counts (`SENSOR_COUNT_*`), and 451 the hidden fragments of
+//   animals not chosen (dropped);
+// - 464: how many pairs follow, then (figure number, slot) pairs: the chosen animals' figures
+//   this frame (`render_core/sensor.rs`'s `write_map`, from the CPU; not cleared);
 // - from `SENSOR_HEAD`, a word a pixel: the nearest kept fragment's view depth (its bits
 //   inverted, atomic max: 0 is none); then a word a pixel: that fragment's unlit colour (7 bits
 //   a channel, square root, bits 0-20), its face's axis (bits 21-22: 0 a top or bottom, 1 an x
@@ -27,8 +29,10 @@
 const SENSOR_SLOTS = 63u;
 const SENSOR_BOXES = 64u;
 const SENSOR_HIDDEN_FRAGMENTS = 320u;
-const SENSOR_HEAD = 464u;
-const SENSOR_COUNT_NO_SLOT = 451u;
+const SENSOR_MAP = 464u;
+const SENSOR_MAP_PAIRS = 126u;
+const SENSOR_HEAD = 720u;
+const SENSOR_COUNT_UNCHOSEN = 451u;
 
 // Whether the sensor's record is bound (else the 16-byte placeholder: the sensor is off).
 fn lifeSensorOn() -> bool { return arrayLength(&sensorRec) > SENSOR_HEAD; }
@@ -39,27 +43,36 @@ fn lifeSensorAxis(n: vec3<f32>) -> u32 {
     return select(select(2u, 1u, a.x >= a.z), 0u, a.y >= max(a.x, a.z));
 }
 
+// The slot of figure `fig` if its animal is chosen (the CPU's map), else 63. A linear walk of
+// the few pairs (stage 2 makes it cheap if the sensor stays).
+fn lifeSensorSlot(fig: u32) -> u32 {
+    let count = min(atomicLoad(&sensorRec[SENSOR_MAP]), SENSOR_MAP_PAIRS);
+    var slot = 63u;
+    for (var k = 0u; k < count; k++) {
+        if (atomicLoad(&sensorRec[SENSOR_MAP + 1u + 2u * k]) == fig) {
+            slot = min(atomicLoad(&sensorRec[SENSOR_MAP + 2u + 2u * k]), 63u);
+            break;
+        }
+    }
+    return slot;
+}
+
 // Keep an animal's fragment at picture pixel `px`, view depth `z`, of figure `fig` (the
-// composite's numbering, from 1), unlit colour `base`, face normal `n`, and whether the
+// animal passes' numbering, from 1), unlit colour `base`, face normal `n`, and whether the
 // occluder `hidden` it: only on the camera's pass, with the sensor's record bound, and where
-// the terrain alone does not hide it (an animal behind a hill is not the sensor's).
+// the terrain alone does not hide it (an animal behind a hill is not the sensor's). A hidden
+// fragment is kept only for a chosen animal; a visible one for every animal (a slot and box
+// only for the chosen).
 fn lifeSensorRecord(px: vec2<i32>, z: f32, fig: u32, base: vec3<f32>, n: vec3<f32>, hidden: bool) {
     let size = vec2<i32>(life.k.zw);
     let pixels = u32(size.x) * u32(size.y);
     let bound = lifeSensorOn() && arrayLength(&sensorRec) >= SENSOR_HEAD + 2u * pixels;
     if (SUN_CASTER == 0u && bound && fig != 0u && all(px >= vec2(0)) && all(px < size)
         && !(z > textureLoad(sensorTerrain, px, 0).r + life.k.y)) {
-        // The animal's slot: its own, or the first free one after its hash.
-        var slot = 63u;
-        var k = fig % SENSOR_SLOTS;
-        for (var t = 0u; t < 2u * SENSOR_SLOTS; t++) {
-            let r = atomicCompareExchangeWeak(&sensorRec[k], 0u, fig);
-            if (r.exchanged || r.old_value == fig) {
-                slot = k;
-                break;
-            }
-            // A weak exchange may fail with the slot still free: try it again.
-            if (r.old_value != 0u) { k = (k + 1u) % SENSOR_SLOTS; }
+        let slot = lifeSensorSlot(fig);
+        if (hidden && slot >= SENSOR_SLOTS) {
+            atomicAdd(&sensorRec[SENSOR_COUNT_UNCHOSEN], 1u);
+            return;
         }
         let i = u32(px.y) * u32(size.x) + u32(px.x);
         let key = ~bitcast<u32>(max(z, 0.0));
@@ -76,8 +89,6 @@ fn lifeSensorRecord(px: vec2<i32>, z: f32, fig: u32, base: vec3<f32>, n: vec3<f3
             atomicMax(&sensorRec[b + 2u], u32(px.x) + 1u);
             atomicMax(&sensorRec[b + 3u], u32(px.y) + 1u);
             if (hidden) { atomicAdd(&sensorRec[SENSOR_HIDDEN_FRAGMENTS + slot], 1u); }
-        } else {
-            atomicAdd(&sensorRec[SENSOR_COUNT_NO_SLOT], 1u);
         }
     }
 }

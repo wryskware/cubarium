@@ -4233,6 +4233,10 @@ impl RenderCore {
         let t = self.targets.as_ref().unwrap();
         let plan_at = std::time::Instant::now();
         let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut(), sun_pose));
+        // SENSOR: which of this frame's figures are the chosen animals', for the record.
+        if let (Some(pass), Some(layers)) = (self.sensor_pass.as_ref().filter(|_| sensor_on), figure_layers.as_ref()) {
+            pass.write_map(gpu, &self.life.sensor_figures(renderer, layers, look.sensor.animals.ids()));
+        }
         self.figure_plan_us = plan_at.elapsed().as_micros() as u32;
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {

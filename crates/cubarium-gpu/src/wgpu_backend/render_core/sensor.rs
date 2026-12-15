@@ -14,7 +14,13 @@
 //! nothing and adds no pass; the animal passes then bind a 16-byte placeholder in the record's
 //! place and the camera's frames are today's.
 //!
-//! Not in this stage: which animals (every recorded one shows), the drone mode's wiring in
+//! Which animals ([`SensorAnimals`], SENSOR-PROTO-2): the plants hide only the chosen ones'
+//! fragments from the record's point of view; every other animal's hidden fragments are dropped
+//! as before. Visible fragments of every animal are kept, so a visible animal inside a patch
+//! still shows. The chosen take the box slots in their order, on the CPU each frame
+//! ([`SensorPass::write_map`]).
+//!
+//! Not in this stage: animals within a range of the camera, the drone mode's wiring in
 //! the hosted renderer (`sink/gpu/hosted.rs`'s `present_free` sets the style, a note says where
 //! the switch goes), easing, the patch's edge and colours (the plain feather and the plan
 //! palette), rect-sized targets.
@@ -54,16 +60,52 @@ impl SensorShow {
     }
 }
 
-/// The sensor view's switch and its look: the plan view's solid treatment as configured
-/// (`[plan.solid]`, its volumetric shading included).
+/// Which animals the sensor looks for: up to [`SLOTS`] by sim id (`FigureInstance::id`, the
+/// fauna id), each taking the box slot of its place in the list. None by default. (Room for a
+/// choice by range of the camera later: another constructor filling the same list.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SensorAnimals {
+    ids: [u64; SLOTS],
+    len: u8,
+}
+
+impl SensorAnimals {
+    pub const NONE: Self = Self { ids: [0; SLOTS], len: 0 };
+
+    /// The animals `ids`, the first [`SLOTS`] of them (a repeat keeps its first place).
+    pub fn of(ids: &[u64]) -> Self {
+        let mut out = Self::NONE;
+        for &id in ids {
+            if usize::from(out.len) < SLOTS && !out.ids().contains(&id) {
+                out.ids[usize::from(out.len)] = id;
+                out.len += 1;
+            }
+        }
+        out
+    }
+
+    pub fn ids(&self) -> &[u64] {
+        &self.ids[..usize::from(self.len)]
+    }
+}
+
+impl Default for SensorAnimals {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// The sensor view's switch, its animals and its look: the plan view's solid treatment as
+/// configured (`[plan.solid]`, its volumetric shading included).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SensorLook {
     pub show: SensorShow,
+    pub animals: SensorAnimals,
     pub style: PlanStyle,
 }
 
 impl SensorLook {
-    pub const OFF: Self = Self { show: SensorShow::Off, style: PlanTreatment::Solid.style() };
+    pub const OFF: Self = Self { show: SensorShow::Off, animals: SensorAnimals::NONE, style: PlanTreatment::Solid.style() };
 
     pub fn on(self) -> bool {
         self.show != SensorShow::Off
@@ -77,16 +119,21 @@ impl Default for SensorLook {
 }
 
 /// The record's words before its two per-pixel planes (`rcore_sensor_record.wgsl`).
-pub const HEAD_WORDS: u64 = 464;
+pub const HEAD_WORDS: u64 = 720;
 /// Box slots in the record (63: a pixel's slot 63 is none).
 pub const SLOTS: usize = 63;
 const BOXES: usize = 64;
+/// The chosen animals' figures this frame: a count, then (figure number, slot) pairs, two a
+/// chosen animal at most (written by the CPU, not cleared).
+const MAP: usize = 464;
+const MAP_PAIRS: usize = 2 * SLOTS;
+const _: () = assert!(MAP + 1 + 2 * MAP_PAIRS <= HEAD_WORDS as usize);
 const HIDDEN_FRAGMENTS: usize = 320;
 const HIDDEN_PIXELS: usize = 384;
 const COUNT_PATCH: usize = 448;
 const COUNT_HIDDEN: usize = 449;
 const COUNT_VISIBLE: usize = 450;
-const COUNT_NO_SLOT: usize = 451;
+const COUNT_UNCHOSEN: usize = 451;
 
 /// The record's bytes for a picture of `size`.
 pub fn record_bytes(size: (u32, u32)) -> u64 {
@@ -98,11 +145,11 @@ pub fn source() -> String {
     format!("{}\n{}", super::plan_pass::SOURCE, include_str!("../../../shaders/rcore_sensor.wgsl"))
 }
 
-/// One animal the last frame recorded: its figure id (the composite's numbering, from 1),
-/// its box (first and last pixel, inclusive), its hidden fragments and hidden pixels.
+/// One chosen animal the last frame recorded: its sim id, its box (first and last pixel,
+/// inclusive), its hidden fragments and hidden pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SensorSlot {
-    pub figure: u32,
+    pub animal: u64,
     pub first: [u32; 2],
     pub last: [u32; 2],
     pub hidden_fragments: u32,
@@ -117,8 +164,8 @@ pub struct SensorCounts {
     pub visible_pixels: u64,
     /// Pixels a patch covers (any share; 0 in the animal option).
     pub patch_pixels: u64,
-    /// Animal fragments that found no slot (more than 63 animals).
-    pub no_slot_fragments: u64,
+    /// Hidden fragments of animals not chosen (dropped, not recorded).
+    pub unchosen_hidden_fragments: u64,
     pub slots: Vec<SensorSlot>,
     /// The bytes the sensor holds while on, and the passes it adds a frame (clears and copies
     /// counted).
@@ -132,6 +179,8 @@ pub(super) struct SensorPass {
     style: wgpu::Buffer,
     params: wgpu::Buffer,
     targets: Option<SensorTargets>,
+    /// The animals of the last [`Self::prepare`], in slot order.
+    animals: SensorAnimals,
 }
 
 struct SensorTargets {
@@ -162,7 +211,7 @@ impl SensorPass {
         let buffer = |label, size| gpu.buffer(&wgpu::BufferDescriptor {
             label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
-        Self { layout, pipeline, style: buffer("drone sensor style", 7 * 16), params: buffer("drone sensor option", 16), targets: None }
+        Self { layout, pipeline, style: buffer("drone sensor style", 7 * 16), params: buffer("drone sensor option", 16), targets: None, animals: SensorAnimals::NONE }
     }
 
     /// Drop the record and copies (the sensor is off, or the core's targets went).
@@ -199,15 +248,30 @@ impl SensorPass {
             ]));
             self.targets = Some(SensorTargets { generation: t.generation, size: t.size, patch, record, ground, before, groups });
         }
+        self.animals = look.animals;
         let plan = PlanLook { amount: 1.0, treatment: PlanTreatment::Solid, style: look.style };
         gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&super::plan_pass::style_block(plan)));
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[look.show.code(), 0, 0, 0]));
     }
 
-    /// Clear the record before the animal passes write it.
+    /// Clear the record before the animal passes write it (all but the figure map, which
+    /// [`Self::write_map`] writes on the queue, before this frame's commands run).
     pub fn begin(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(s) = &self.targets {
-            encoder.clear_buffer(&s.record, 0, None);
+            encoder.clear_buffer(&s.record, 0, Some(4 * MAP as u64));
+            encoder.clear_buffer(&s.record, 4 * HEAD_WORDS, None);
+        }
+    }
+
+    /// This frame's chosen figures: `pairs` of (figure number in the animal passes' numbering,
+    /// from 1; slot), at most [`MAP_PAIRS`] (the rest are not recorded as chosen).
+    pub fn write_map(&self, gpu: &Gpu, pairs: &[[u32; 2]]) {
+        if let Some(s) = &self.targets {
+            let pairs = &pairs[..pairs.len().min(MAP_PAIRS)];
+            let mut words = Vec::with_capacity(1 + 2 * pairs.len());
+            words.push(pairs.len() as u32);
+            words.extend(pairs.iter().flatten());
+            gpu.queue.write_buffer(&s.record, 4 * MAP as u64, bytemuck::cast_slice(&words));
         }
     }
 
@@ -257,16 +321,16 @@ impl SensorPass {
         };
         read.unmap();
         let (bytes, dispatches) = self.cost();
-        Ok(counts_of(&words, bytes, dispatches))
+        Ok(counts_of(&words, self.animals.ids(), bytes, dispatches))
     }
 }
 
-/// The counts in a record's head `words`.
-fn counts_of(words: &[u32], bytes: u64, dispatches: u32) -> SensorCounts {
-    let slots = (0..SLOTS).filter(|&k| words[k] != 0).map(|k| {
+/// The counts in a record's head `words`, its slots the `animals` (those with a fragment).
+fn counts_of(words: &[u32], animals: &[u64], bytes: u64, dispatches: u32) -> SensorCounts {
+    let slots = animals.iter().enumerate().filter(|&(k, _)| words[BOXES + 4 * k + 2] != 0).map(|(k, &animal)| {
         let b = &words[BOXES + 4 * k..BOXES + 4 * k + 4];
         SensorSlot {
-            figure: words[k],
+            animal,
             first: [65535 - b[0], 65535 - b[1]],
             last: [b[2].saturating_sub(1), b[3].saturating_sub(1)],
             hidden_fragments: words[HIDDEN_FRAGMENTS + k],
@@ -277,7 +341,7 @@ fn counts_of(words: &[u32], bytes: u64, dispatches: u32) -> SensorCounts {
         hidden_pixels: u64::from(words[COUNT_HIDDEN]),
         visible_pixels: u64::from(words[COUNT_VISIBLE]),
         patch_pixels: u64::from(words[COUNT_PATCH]),
-        no_slot_fragments: u64::from(words[COUNT_NO_SLOT]),
+        unchosen_hidden_fragments: u64::from(words[COUNT_UNCHOSEN]),
         slots,
         bytes,
         dispatches,

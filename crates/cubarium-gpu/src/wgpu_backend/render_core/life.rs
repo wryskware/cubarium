@@ -2069,6 +2069,25 @@ impl Life {
         FigureLayers { packed, sun_uploaded, laps, needs }
     }
 
+    /// SENSOR: the figures of the chosen `animals` (sim ids, slot by place) in this frame's
+    /// animal passes, as (figure number, slot): a body-cube figure `fig` is `fig + 1`
+    /// (`rcore_figure.wgsl`'s `vFig + 1`), a fine figure row `r` is the cube figures' count plus
+    /// `r + 1` (`rcore_fine.wgsl`'s `vInfo.w`, its `before` [`figures::Packed::figs`]' count).
+    pub(super) fn sensor_figures(&self, renderer: &VoxelRenderer, layers: &FigureLayers, animals: &[u64]) -> Vec<[u32; 2]> {
+        let (frame, _, _) = renderer.life_inputs();
+        let slot = |index: usize| frame.figures.get(index).and_then(|f| animals.iter().position(|&a| a == f.id));
+        let packed = &layers.packed;
+        let mut out: Vec<[u32; 2]> = (0..packed.figs.len() as u32)
+            .filter_map(|fig| slot(packed.core_frame_index(fig)).map(|s| [fig + 1, s as u32]))
+            .collect();
+        if let Some(fine) = self.fine.as_ref().filter(|f| f.draws_any()) {
+            let before = packed.figs.len() as u32;
+            out.extend(fine.fig_frame_indices()
+                .filter_map(|(row, index)| slot(index as usize).map(|s| [before + row + 1, s as u32])));
+        }
+        out
+    }
+
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
     /// fine replacements. Recomputed every frame so poses, movement and fades stay inside.
     fn layer_needs(

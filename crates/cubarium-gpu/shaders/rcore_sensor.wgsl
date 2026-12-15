@@ -11,11 +11,12 @@
 // - 1, the animal: each pixel where the nearest animal fragment is one the plants hide is the
 //   model's look of that animal (its own hue, edges at its outline and at breaks in its colour
 //   or depth, fill by its face's axis), the scanlines over it.
-// - 2, a patch with the plants' outlines, and 3, a patch without them: round each animal the
-//   plants hide, its box grown by 30 % of its size (12 px at least at 1080 lines), a rounded
-//   rectangle feathered over 6 px at 1080 lines. Inside: the model's look of the ground
-//   behind the plants, of the animals (hidden and visible) over it, and in 2 the plants' own
-//   outlines (their silhouettes and face breaks, no fill) over all.
+// - 2, a patch with the plants' outlines, and 3, a patch without them: round each chosen
+//   animal the plants hide, its box grown by 30 % of its size (12 px at least at 1080 lines),
+//   an ellipse round that box feathered over 15 % of its smaller radius. Inside: the model's
+//   look of the ground behind the plants, of the animals (hidden and visible) over it, and in
+//   2 the plants' own outlines (their silhouettes, face breaks, the lines between their cells
+//   and breaks in their depth; no fill) over all.
 
 @group(0) @binding(12) var groundSurface: texture_2d<u32>;
 @group(0) @binding(13) var<storage, read_write> sensorRec: array<atomic<u32>>;
@@ -29,7 +30,7 @@ const SENSOR_HIDDEN_PIXELS = 384u;
 const SENSOR_COUNT_PATCH = 448u;
 const SENSOR_COUNT_HIDDEN = 449u;
 const SENSOR_COUNT_VISIBLE = 450u;
-const SENSOR_HEAD = 464u;
+const SENSOR_HEAD = 720u;
 const SENSOR_NO_FIGURE = 0xffffffffu;
 
 // One pixel of the animals' record: the nearest animal fragment there (kind 3, or kind 0 for
@@ -91,20 +92,24 @@ fn sensorGroundInk(p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
     return ink;
 }
 
-// A plant's (or ground cover's) outline at `p`, 0..1: where the plan's `boundary` meets a
-// change of kind or face (not the lines between its cells).
+// A plant's (or ground cover's) outline at `p`, 0 or 1: wherever the plan's `boundary` draws
+// a line (a change of kind or face, and between two plant cells) and at a break in depth
+// between it and its neighbour, all at full strength, so the plants' shapes read.
 fn sensorPlantEdge(p: vec2<i32>, dims: vec2<i32>, h: Hit) -> f32 {
     let radius = planRadius(dims);
     var edge = 0.0;
     for (var i = 0; i < 4; i++) {
-        let b = boundary(h, hit(planNeighbour(p, i, radius, dims)));
-        if (b >= 1.0) { edge = 1.0; }
+        let n = hit(planNeighbour(p, i, radius, dims));
+        let gap = abs(n.depth - h.depth) > max(0.5, 0.015 * h.depth);
+        if (boundary(h, n) > 0.0 || gap) { edge = 1.0; }
     }
     return edge;
 }
 
-// How much of the patches covers `p`: each slot with a hidden fragment, its box grown and
-// rounded, feathered at its edge.
+// How much of the patches covers `p`: each slot with a hidden fragment, its box grown, an
+// ellipse round it (through the grown box's corners), feathered inward over 15 % of the
+// ellipse's smaller radius. INTERIM: the patch's final edge is a later look question for
+// Wrysk; this is a neutral stand-in.
 fn sensorPatch(p: vec2<i32>, dims: vec2<i32>) -> f32 {
     let scale = f32(dims.y) / 1080.0;
     let at = vec2<f32>(p) + 0.5;
@@ -116,10 +121,11 @@ fn sensorPatch(p: vec2<i32>, dims: vec2<i32>) -> f32 {
             let hi = vec2<f32>(vec2(atomicLoad(&sensorRec[b + 2u]), atomicLoad(&sensorRec[b + 3u])));
             let size = max(hi - lo, vec2(1.0));
             let half = 0.5 * size + max(0.3 * size, vec2(12.0 * scale));
-            let r = 0.35 * min(half.x, half.y);
-            let d = abs(at - 0.5 * (lo + hi)) - (half - r);
-            let sdf = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - r;
-            cover = max(cover, 1.0 - smoothstep(-6.0 * scale, 0.0, sdf));
+            let radii = half * 1.41421356;
+            let small = min(radii.x, radii.y);
+            // The distance outside the ellipse, in pixels, near enough at its edge.
+            let sdf = (length((at - 0.5 * (lo + hi)) / radii) - 1.0) * small;
+            cover = max(cover, 1.0 - smoothstep(-0.15 * small, 0.0, sdf));
         }
     }
     return cover;

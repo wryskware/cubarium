@@ -1769,6 +1769,14 @@ impl FineFrame {
         let more = self.more_figs.as_deref().map(|(at, rows)| (u64::from(*at) * 48, bytemuck::cast_slice(rows.as_slice())));
         std::iter::once((0, bytemuck::cast_slice(self.figs.as_slice()))).chain(more).filter(|(_, b)| !b.is_empty())
     }
+    /// SENSOR: each figure row's index from the frame's `before` records (a camera fragment's
+    /// figure number less `before` and one, `rcore_fine.wgsl`'s `vInfo.w`) and the frame
+    /// figure it follows (`u32::MAX`: none).
+    pub(super) fn fig_frame_indices(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let more = self.more_figs.as_deref().map(|(at, rows)| (*at, rows.as_slice()));
+        std::iter::once((0, self.figs.as_slice())).chain(more)
+            .flat_map(|(at, rows)| rows.iter().enumerate().map(move |(k, row)| (at + k as u32, row[6])))
+    }
     /// A camera draw's [`FinePush::origin`]: the layer's origin, and this picture's layered focal.
     fn push_origin(&self, origin: (u32, u32)) -> [i32; 4] {
         [origin.0 as i32, origin.1 as i32, self.focal.to_bits() as i32, 0]

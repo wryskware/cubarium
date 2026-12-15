@@ -1,9 +1,12 @@
 //! SENSOR (`--sensor-animals ID,...`): stills of the drone's sensor view, stage 1. For each
-//! animal named (by its fauna id), a first-person perspective camera (the core's field of view)
-//! 20 voxels above the ground and 56 voxels out, looking at the animal, at four yaws; the yaw
-//! whose frame records the most hidden pixels for that animal (the record's slot whose box holds
-//! the picture's centre) is kept, and drawn four ways: today's picture and the three options
-//! (`render_core::sensor::SensorShow`). `OUT/sensor/<name>-<id>-{normal,a-animal,b-patch-outlines,
+//! animal named (by its fauna id), the sensor chooses that animal alone, and a first-person
+//! perspective camera (the core's field of view) 20 voxels above the ground and 56 voxels out
+//! looks at it from eight yaws. A yaw is rejected where the eye is within 1.5 m of a stand of
+//! vaulttree, umbrellafrond or bloomcrown, or where terrain or such a stand's trunk crosses the
+//! first half of the line from the eye to the animal (each yaw's verdict is printed); if none
+//! passes, 40, 48, 64 and 72 voxels out are tried in turn. Of the yaws that pass, the one whose
+//! frame records the most hidden pixels of the animal is kept, and drawn four ways: today's
+//! picture and the three options (`render_core::sensor::SensorShow`). `OUT/sensor/<name>-<id>-{normal,a-animal,b-patch-outlines,
 //! c-patch}.png` and `OUT/sensor/sensor.json` (every yaw's counts, the kept one, the bytes held
 //! and the passes added).
 //!
@@ -12,39 +15,71 @@
 //! them.
 
 use super::*;
-use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorCounts, SensorShow};
+use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorCounts, SensorShow};
 use cubarium::sink::gpu::voxel::hosted::free_cam::FOV_Y_DEG;
 
-const OUT_VOXELS: f32 = 56.0;
+/// How far out the eye is, voxels: 7 m, then 5 to 9 m where no yaw passes at 7.
+const OUT_VOXELS: [f32; 5] = [56.0, 40.0, 48.0, 64.0, 72.0];
 const UP_VOXELS: f32 = 20.0;
 /// The animal's middle above its feet, voxels (a Veilhound stands about 0.6 m).
 const MIDDLE_VOXELS: f32 = 2.4;
-const YAWS: [f32; 4] = [0.0, 90.0, 180.0, 270.0];
+const YAWS: [f32; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+/// The tall plants whose stands the eye keeps 1.5 m (12 voxels) from, and whose trunks may not
+/// cross the near half of the line of sight (a trunk taken as 3 voxels round its site).
+const TALL: [Species; 3] = [Species::Vaulttree, Species::Umbrellafrond, Species::Bloomcrown];
+const TALL_CLEAR_VOXELS: f32 = 12.0;
+const TRUNK_VOXELS: f32 = 3.0;
 
 fn options() -> [(SensorShow, &'static str); 4] {
     [(SensorShow::Off, "normal"), (SensorShow::Animal, "a-animal"),
      (SensorShow::PatchOutlines, "b-patch-outlines"), (SensorShow::Patch, "c-patch")]
 }
 
-/// The record's slot for the animal at the picture's centre: its hidden pixels.
-fn centred(n: &SensorCounts, size: (u32, u32)) -> u32 {
-    let (cx, cy) = (size.0 / 2, size.1 / 2);
-    n.slots.iter()
-        .filter(|s| s.first[0] <= cx && cx <= s.last[0] && s.first[1] <= cy && cy <= s.last[1])
-        .map(|s| s.hidden_pixels).max().unwrap_or(0)
+/// The chosen animal's hidden pixels in the record.
+fn chosen_hidden(n: &SensorCounts, id: u64) -> u32 {
+    n.slots.iter().filter(|s| s.animal == id).map(|s| s.hidden_pixels).sum()
 }
 
-/// The camera at `yaw` (degrees from +z toward +x) looking at `focus` from `OUT_VOXELS` out and
-/// `UP_VOXELS` above the ground under the eye.
-fn camera(world: &World, focus: [f32; 3], yaw: f32) -> CoreCamera {
+/// The camera at `yaw` (degrees from +z toward +x) looking at `focus` from `out` voxels out and
+/// `UP_VOXELS` above the ground under the eye, and its eye (world voxels).
+fn camera(world: &World, focus: [f32; 3], yaw: f32, out: f32) -> (CoreCamera, [f32; 3]) {
     let (s, c) = yaw.to_radians().sin_cos();
-    let eye = [focus[0] - OUT_VOXELS * s, focus[2] - OUT_VOXELS * c];
+    let eye = [focus[0] - out * s, focus[2] - out * c];
     let view = world.view();
     let (w, d) = (i64::from(view.config.width), view.config.depth);
     let ground = view.surface_y((eye[0].floor() as i64).rem_euclid(w), (eye[1].floor().max(0.0) as u32).min(d - 1))
         .map_or(focus[1] - MIDDLE_VOXELS, |y| y as f32 + 1.0);
     let rise = ground + UP_VOXELS - focus[1];
-    CoreCamera::perspective(focus, yaw, rise.atan2(OUT_VOXELS).to_degrees(), FOV_Y_DEG, OUT_VOXELS.hypot(rise))
+    (CoreCamera::perspective(focus, yaw, rise.atan2(out).to_degrees(), FOV_Y_DEG, out.hypot(rise)), [eye[0], ground + UP_VOXELS, eye[1]])
+}
+
+/// Why the drone may not stand at `eye` to look at `focus` (`None`: it may): a tall plant's
+/// stand within 1.5 m of the eye, or terrain or a tall plant's trunk across the near half of
+/// the line of sight.
+fn rejected(world: &World, flora: &Flora, eye: [f32; 3], focus: [f32; 3]) -> Option<String> {
+    let view = world.view();
+    let (w, h, d) = (i64::from(view.config.width), view.config.height, view.config.depth);
+    let tall: Vec<(Species, [f32; 3])> = flora.view().stands.into_iter().filter(|s| TALL.contains(&s.species))
+        .map(|s| (s.species, [s.site.x as f32 + 0.5, s.site.y as f32 + 1.0, s.site.z as f32 + 0.5])).collect();
+    let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    if let Some((species, at)) = tall.iter().find(|(_, at)| flat(*at, eye) < TALL_CLEAR_VOXELS) {
+        return Some(format!("eye {:.1} m from a {species:?} stand", flat(*at, eye) * 0.125));
+    }
+    let steps = 200;
+    for k in 1..=steps {
+        let t = 0.5 * k as f32 / steps as f32;
+        let p: [f32; 3] = std::array::from_fn(|a| eye[a] + t * (focus[a] - eye[a]));
+        let (x, y, z) = (p[0].floor() as i64, p[1].floor(), p[2].floor());
+        if y >= 0.0 && (y as u32) < h && z >= 0.0 && (z as u32) < d
+            && view.material_at(x.rem_euclid(w), y as u32, z as u32).blocks(false)
+        {
+            return Some(format!("terrain across the line at {:.0} % of the way", 100.0 * t));
+        }
+        if let Some((species, _)) = tall.iter().find(|(_, at)| p[1] >= at[1] - 1.0 && flat(*at, p) < TRUNK_VOXELS) {
+            return Some(format!("a {species:?} trunk across the line at {:.0} % of the way", 100.0 * t));
+        }
+    }
+    None
 }
 
 /// Aim the live camera at `cam` (so the plant feed and the fine models follow it) and wait for
@@ -68,9 +103,10 @@ fn aim(live: &mut Live, cam: CoreCamera, label: &str) -> Result<()> {
 }
 
 /// Draw `cam` with the sensor showing `show` (three frames, the last kept) and its counts.
-fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow) -> Result<(Vec<u8>, Option<SensorCounts>)> {
+fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow, id: u64) -> Result<(Vec<u8>, Option<SensorCounts>)> {
     live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
         look.sensor.show = show;
+        look.sensor.animals = SensorAnimals::of(&[id]);
         let mut rgba = Vec::new();
         for _ in 0..3 {
             rgba = core.render(gpu, r, &cam.view(size), look, size)?.0;
@@ -83,7 +119,7 @@ fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow) -> Res
 pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Config) -> Result<()> {
     let dir = out.join("sensor");
     std::fs::create_dir_all(&dir)?;
-    let (world, _, fauna) = live.copy_world(Duration::from_secs(30))?;
+    let (world, flora, fauna) = live.copy_world(Duration::from_secs(30))?;
     let vm = cfg.voxel_m;
     // The day's light, held: the save's season at noon.
     let years = world.year().map_or(0.25, |y| y.number as f64 + y.phase);
@@ -102,28 +138,50 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
         });
         let focus = [(a.pose.x / vm) as f32, (a.pose.y_m / vm) as f32 + MIDDLE_VOXELS, (a.pose.z / vm) as f32];
         let mut yaws = Vec::new();
-        for yaw in YAWS {
-            let cam = camera(&world, focus, yaw);
-            aim(live, cam, &format!("{name} {id} yaw {yaw}"))?;
-            let (_, n) = draw(live, cam, size, SensorShow::Animal)?;
-            let n = n.context("no counts")?;
-            let hidden = centred(&n, size);
-            eprintln!("hosted_capture: sensor {name} {id} yaw {yaw}: {hidden} hidden pixels of the centred animal; {} hidden, {} visible in all, {} animals recorded",
-                n.hidden_pixels, n.visible_pixels, n.slots.len());
-            yaws.push((yaw, cam, hidden, n));
+        let mut verdicts = Vec::new();
+        for out in OUT_VOXELS {
+            for yaw in YAWS {
+                let (cam, eye) = camera(&world, focus, yaw, out);
+                if let Some(why) = rejected(&world, &flora, eye, focus) {
+                    eprintln!("hosted_capture: sensor {name} {id} {:.1} m yaw {yaw}: rejected: {why}", out * 0.125);
+                    verdicts.push(json!({"out_m": out * 0.125, "yaw": yaw, "rejected": why}));
+                    continue;
+                }
+                aim(live, cam, &format!("{name} {id} yaw {yaw}"))?;
+                let (_, n) = draw(live, cam, size, SensorShow::Animal, id)?;
+                let n = n.context("no counts")?;
+                let hidden = chosen_hidden(&n, id);
+                eprintln!("hosted_capture: sensor {name} {id} {:.1} m yaw {yaw}: passes, {hidden} hidden pixels of the animal; {} hidden, {} visible in all",
+                    out * 0.125, n.hidden_pixels, n.visible_pixels);
+                verdicts.push(json!({"out_m": out * 0.125, "yaw": yaw, "hidden_pixels": hidden, "counts": n}));
+                yaws.push((yaw, cam, hidden, n));
+            }
+            if !yaws.is_empty() {
+                break;
+            }
+        }
+        if yaws.is_empty() {
+            eprintln!("hosted_capture: sensor {name} {id}: no yaw passes at 5 to 9 m; the 7 m yaw with the most hidden pixels is kept");
+            for yaw in YAWS {
+                let (cam, _) = camera(&world, focus, yaw, OUT_VOXELS[0]);
+                aim(live, cam, &format!("{name} {id} yaw {yaw} (none passed)"))?;
+                let (_, n) = draw(live, cam, size, SensorShow::Animal, id)?;
+                let n = n.context("no counts")?;
+                yaws.push((yaw, cam, chosen_hidden(&n, id), n));
+            }
         }
         let (yaw, cam, hidden, _) = yaws.iter().max_by_key(|y| y.2).cloned().context("no yaw")?;
         aim(live, cam, &format!("{name} {id} kept yaw {yaw}"))?;
         let mut drawn = serde_json::Map::new();
         for (show, label) in options() {
-            let (rgba, n) = draw(live, cam, size, show)?;
+            let (rgba, n) = draw(live, cam, size, show, id)?;
             cubarium_gpu::target::write_png(&dir.join(format!("{name}-{id}-{label}.png")), size.0, size.1, &rgba)?;
             drawn.insert(label.to_owned(), json!(n));
         }
         record.push(json!({
             "id": id, "name": name, "focus": focus, "kept_yaw": yaw, "kept_hidden_pixels": hidden,
             "camera": {"yaw": cam.yaw_deg, "pitch": cam.pitch_deg, "distance": cam.zoom, "fov_y": FOV_Y_DEG},
-            "yaws": yaws.iter().map(|(y, _, h, n)| json!({"yaw": y, "centred_hidden_pixels": h, "counts": n})).collect::<Vec<_>>(),
+            "yaws": verdicts,
             "drawn": drawn,
         }));
     }

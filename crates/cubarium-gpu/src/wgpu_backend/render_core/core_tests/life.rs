@@ -1669,7 +1669,13 @@ fn brick_edge_spur_uses_its_source_pick_and_its_own_depth() {
 // --- SENSOR: the drone's sensor view ------------------------------------------------------------
 
 fn sensor(show: super::super::sensor::SensorShow) -> CoreLook {
-    CoreLook { sensor: super::super::sensor::SensorLook { show, ..super::super::sensor::SensorLook::OFF }, ..life() }
+    sensor_for(show, &[1])
+}
+
+/// The sensor showing `show` for the animals `chosen` (sim ids).
+fn sensor_for(show: super::super::sensor::SensorShow, chosen: &[u64]) -> CoreLook {
+    use super::super::sensor::{SensorAnimals, SensorLook};
+    CoreLook { sensor: SensorLook { show, animals: SensorAnimals::of(chosen), ..SensorLook::OFF }, ..life() }
 }
 
 /// **SENSOR: an animal under a plant is recorded; one under a roof is not; off draws today's
@@ -1709,7 +1715,8 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
         assert!(n.hidden_pixels >= 9, "{show:?}: {} hidden pixels recorded", n.hidden_pixels);
         assert_eq!(n.slots.len(), 1, "{show:?}: {:?}", n.slots);
         assert!(n.slots[0].hidden_pixels >= 9 && n.slots[0].hidden_fragments >= n.slots[0].hidden_pixels, "{:?}", n.slots);
-        assert_eq!(n.no_slot_fragments, 0);
+        assert_eq!(n.slots[0].animal, 1);
+        assert_eq!(n.unchosen_hidden_fragments, 0);
         assert!(n.bytes > 0 && n.dispatches > 0);
         assert_eq!(n.patch_pixels > 0, show.patch(), "{show:?}: {} patch pixels", n.patch_pixels);
         assert!(on.rgba != never.rgba, "{show:?} leaves the picture as it was");
@@ -1731,5 +1738,57 @@ fn a_hidden_animal_is_recorded_only_behind_plants_and_off_changes_nothing() {
     assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the roof hides the animal");
     let n = core.sensor_counts(&rig.gpu).expect("counts");
     assert_eq!((n.hidden_pixels, n.visible_pixels), (0, 0), "an animal under terrain is recorded: {n:?}");
+    rig.no_errors();
+}
+
+/// **SENSOR-PROTO-2: only a chosen animal's hidden fragments are recorded.** Two animals (sim
+/// ids 1 and 2) stand under one bed of plants, 4 voxels apart, both wholly hidden. With only 2
+/// chosen, the record holds hidden pixels for 2 alone: one slot, naming 2, with every hidden
+/// pixel of the frame, while 1's hidden fragments are dropped (counted, not recorded). With
+/// both chosen, both take a slot in the order given. With none chosen nothing is recorded.
+#[test]
+fn an_unchosen_animal_behind_a_plant_records_no_hidden_pixels() {
+    use super::super::sensor::SensorShow;
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([18.5, 2.0, 12.5], 0), None, 0.0), figure(2, tile([22.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 11..14 {
+        for x in 17..24 {
+            scene.part(x, 6, z, PART_TRUNK);
+            cells.push(pack_cell([x, 6, z], 0, 0.0, false, SETTLED, 0));
+        }
+    }
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 8.0).view(PIC);
+    load_plants(&mut rig, &scene, cells);
+    let mut core = rig.core();
+
+    let shot = rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[2]));
+    assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the plants hide both animals");
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert_eq!(n.slots.len(), 1, "{:?}", n.slots);
+    assert_eq!(n.slots[0].animal, 2);
+    assert!(n.slots[0].hidden_pixels >= 4, "the chosen animal's hidden pixels: {n:?}");
+    assert_eq!(n.hidden_pixels, u64::from(n.slots[0].hidden_pixels), "an unchosen animal's hidden pixels are recorded: {n:?}");
+    assert!(n.unchosen_hidden_fragments > 0, "fixture: the unchosen animal reached the record: {n:?}");
+    // Both chosen: each its own slot and box, in the order given.
+    let both = {
+        rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[2, 1]));
+        core.sensor_counts(&rig.gpu).expect("counts")
+    };
+    assert_eq!(both.slots.iter().map(|s| s.animal).collect::<Vec<_>>(), vec![2, 1], "{both:?}");
+    assert_eq!(both.slots[0], n.slots[0], "the chosen animal's slot changed with another chosen beside it");
+    let (a, b) = (both.slots[0], both.slots[1]);
+    assert!(a.last[0] < b.first[0] || b.last[0] < a.first[0], "the two boxes meet: {both:?}");
+    assert_eq!(both.hidden_pixels, u64::from(a.hidden_pixels + b.hidden_pixels));
+
+    rig.shot(&mut core, &view, sensor_for(SensorShow::Animal, &[]));
+    let none = core.sensor_counts(&rig.gpu).expect("counts");
+    assert!(none.slots.is_empty() && none.hidden_pixels == 0, "{none:?}");
     rig.no_errors();
 }
