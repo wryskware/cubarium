@@ -1633,6 +1633,9 @@ struct Shared {
     /// read it (`cfg` is the file's, overlaid as it was when this renderer started).
     /// `None` until the panel has set an option: `cfg` is in force.
     live: Mutex<Option<VoxelConfig>>,
+    /// SENSOR: the drone sensor view's `[sensor]` in force (`cfg`'s, or the dev panel's of
+    /// this run); the presenter reads it every picture.
+    sensor: Mutex<crate::voxel::sensor_view::SensorConfig>,
     /// The voxel size (m) of the world last opened: the horizon's metres become voxels of the
     /// world on screen, not of the presentation config's own `[world]`.
     shown_voxel_m: Mutex<Option<f64>>,
@@ -3014,7 +3017,8 @@ impl Shared {
             let drone = fs.rig.filter(|r| r.drone).map(|r| r.current.eye());
             let at: Vec<(u64, [f32; 3])> = animals.as_deref().map_or_else(Vec::new, |a| a.figures.iter().map(|f| (f.id, f.pos)).collect());
             let style = self.cfg.plan.style(cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment::Solid);
-            frame.look.sensor = sensor_look(drone, fs.sensor_pick, &at, &self.cfg.sensor, style, voxel_m, wraps, dt);
+            let sensor = self.sensor.lock().map_or(self.cfg.sensor, |s| *s);
+            frame.look.sensor = sensor_look(drone, fs.sensor_pick, &at, &sensor, style, voxel_m, wraps, dt);
             frame
         };
         // Keep the requested look in the controls. The draw and the paused
@@ -3879,6 +3883,7 @@ impl Hosted {
             fine_aside: AtomicBool::new(false),
             pace_meter: PaceMeter::default(),
             options,
+            sensor: Mutex::new(cfg.sensor),
             cfg,
             pins,
             sink: Mutex::new(None),
@@ -4826,6 +4831,11 @@ impl Hosted {
             Reach::Hdr => {
                 self.set_hdr_output(next.light.hdr_output_config());
             }
+            Reach::Sensor => {
+                if let Ok(mut s) = self.shared.sensor.lock() {
+                    *s = next.sensor;
+                }
+            }
             Reach::Restart => {}
         }
         if let Ok(mut live) = self.shared.live.lock() {
@@ -5487,8 +5497,8 @@ impl Hosted {
     }
 }
 
-/// SENSOR stage 2: the drone sensor view's look for a frame. On (Wrysk's B, its edge the
-/// default until Wrysk picks one) exactly while the free camera is the drone's, first or third
+/// SENSOR stage 2: the drone sensor view's look for a frame. On exactly while the free camera
+/// is the drone's, first or third
 /// person (`drone`: the drone's eye, world voxels); off in the orbit and plan views. Its look is
 /// the plan view's solid one as configured (`style`) with `[sensor]`'s numbers, eased on the
 /// frame clock's step `dt`, and its animals [`sensor_choice`]'s.
@@ -5501,7 +5511,7 @@ fn sensor_look(drone: Option<[f32; 3]>, picked: Option<u64>, animals: &[(u64, [f
     let range = cfg.range_m / voxel_m.max(1e-6);
     SensorLook {
         show: SensorShow::Patch,
-        animals: SensorAnimals::of(&sensor_choice(picked, eye, animals, range, cfg.most, wraps)),
+        animals: SensorAnimals::of(&sensor_choice(picked, eye, animals, cfg.nearby.then_some(range), cfg.most, wraps)),
         style,
         patch: cfg.style(),
         dt,
@@ -5509,13 +5519,15 @@ fn sensor_look(drone: Option<[f32; 3]>, picked: Option<u64>, animals: &[(u64, [f
     }
 }
 
-/// SENSOR stage 2, the interim rule for which animals the drone's sensor looks for (Wrysk has
-/// not chosen; it is the next look question, so it is this one function): the animal `picked`
-/// on the drone's screen at any range, then every other animal within `range` voxels of the
-/// drone's `eye` (on the nearest lap), nearest first, `most` in all. `animals`: each animal's
-/// sim id and where it stands (world voxels). The drone's own model is not an animal.
-pub fn sensor_choice(picked: Option<u64>, eye: [f32; 3], animals: &[(u64, [f32; 3])], range: f32, most: usize,
+/// SENSOR: which animals the drone's sensor looks for (Wrysk 2026-12-15, "A ... leave it as A
+/// for now. in the dev, let me toggle B"): the animal `picked` on the drone's screen, at any
+/// range; with `nearby` (the dev switch, `[sensor] nearby`), every other animal within that
+/// many voxels of the drone's `eye` (on the nearest lap) after it, nearest first, `most` in
+/// all. `animals`: each animal's sim id and where it stands (world voxels). The drone's own
+/// model is not an animal.
+pub fn sensor_choice(picked: Option<u64>, eye: [f32; 3], animals: &[(u64, [f32; 3])], nearby: Option<f32>, most: usize,
     wraps: free_cam::Wraps) -> Vec<u64> {
+    let Some(range) = nearby else { return picked.into_iter().take(most).collect() };
     let mut near: Vec<(f32, u64)> = animals.iter().filter(|a| Some(a.0) != picked).filter_map(|&(id, pos)| {
         let p = wraps.nearest(eye, pos);
         let d2: f32 = (0..3).map(|k| (p[k] - eye[k]).powi(2)).sum();
@@ -5898,19 +5910,24 @@ mod tests {
         let cfg = crate::voxel::sensor_view::SensorConfig::default();
         let style = PlanTreatment::Solid.style();
         let wraps = super::free_cam::Wraps { x: 1024, z: 0 };
-        let animals = [(7, [10.0, 0.0, 10.0])];
+        let animals = [(7, [10.0, 0.0, 10.0]), (8, [11.0, 0.0, 10.0])];
         let orbit = super::sensor_look(None, Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
         assert_eq!(orbit.show, SensorShow::Off);
         assert!(!orbit.on() && orbit.animals.ids().is_empty());
         let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
         assert_eq!(drone.show, SensorShow::Patch);
-        assert_eq!(drone.animals.ids(), &[7]);
+        assert_eq!(drone.animals.ids(), &[7], "by default only the picked animal, though 8 stands near");
         assert_eq!(drone.dt, 0.016);
+        let nearby = crate::voxel::sensor_view::SensorConfig { nearby: true, ..cfg };
+        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &nearby, style, 0.125, wraps, 0.016);
+        assert_eq!(drone.animals.ids(), &[7, 8]);
+        let none = super::sensor_look(Some([12.0, 4.0, 10.0]), None, &animals, &cfg, style, 0.125, wraps, 0.016);
+        assert!(none.animals.ids().is_empty(), "nothing picked, the switch off: no animal");
     }
 
-    /// SENSOR stage 2's interim rule: the picked animal first at any range, then those within
-    /// the range (20 m at 0.125 m a voxel: 160 voxels) nearest first, across the world's wrap,
-    /// at most `most` in all.
+    /// SENSOR: the picked animal alone at any range; with the `nearby` switch, then those
+    /// within the range (20 m at 0.125 m a voxel: 160 voxels) nearest first, across the
+    /// world's wrap, at most `most` in all.
     #[test]
     fn the_sensor_looks_for_the_picked_animal_then_the_nearest_in_range() {
         let wraps = super::free_cam::Wraps { x: 1000, z: 0 };
@@ -5922,9 +5939,11 @@ mod tests {
             (4, [500.0, 10.0, 50.0]), // far: picked
             (5, [45.0, 10.0, 50.0]),  // 40 voxels
         ];
-        assert_eq!(super::sensor_choice(Some(4), eye, &animals, 160.0, 16, wraps), vec![4, 2, 5, 1]);
-        assert_eq!(super::sensor_choice(None, eye, &animals, 160.0, 16, wraps), vec![2, 5, 1]);
-        assert_eq!(super::sensor_choice(Some(4), eye, &animals, 160.0, 2, wraps), vec![4, 2]);
+        assert_eq!(super::sensor_choice(Some(4), eye, &animals, None, 16, wraps), vec![4]);
+        assert_eq!(super::sensor_choice(None, eye, &animals, None, 16, wraps), Vec::<u64>::new());
+        assert_eq!(super::sensor_choice(Some(4), eye, &animals, Some(160.0), 16, wraps), vec![4, 2, 5, 1]);
+        assert_eq!(super::sensor_choice(None, eye, &animals, Some(160.0), 16, wraps), vec![2, 5, 1]);
+        assert_eq!(super::sensor_choice(Some(4), eye, &animals, Some(160.0), 2, wraps), vec![4, 2]);
     }
 
     #[test]

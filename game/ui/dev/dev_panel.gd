@@ -309,6 +309,9 @@ func declare_rows() -> Array:
 
 		_option_row("Colonists", "Colonist bodies", "render.fine.colonist_bodies", "toggle", "restart", {},
 			"Colonists drawn as the two base bodies (the man's and the woman's, in undergarments, walking and standing) in place of their figure ([render.fine] colonist_bodies). Needs Fine models on. The next world loaded."),
+
+		_option_row("Drone", "Sensor: nearby animals", "sensor.nearby", "toggle", "live", {},
+			"The drone's sensor also shows every animal within 20 m that plants hide, not only the one picked on the drone's screen ([sensor] nearby). From the next picture."),
 	]
 
 
