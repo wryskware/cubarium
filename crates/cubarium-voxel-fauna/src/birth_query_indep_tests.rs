@@ -122,7 +122,9 @@ fn config(kind: Kind, litters_per_year: u32) -> FaunaConfig {
         Kind::Larva => {
             crate::larva::insect_life(&mut c.founders[f.index()]);
         }
-        Kind::Litter => {}
+        // The shredder's own hatchling is bigger than this file's egg, and a config whose egg
+        // cannot build its hatchling is refused: its hatchling is one egg here.
+        Kind::Litter => c.founders[f.index()].core.body_min = EGG,
     }
     let core = &mut c.founders[f.index()].core;
     core.reproduction = rule(litters_per_year);
