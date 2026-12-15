@@ -276,15 +276,18 @@ func run() -> void:
 	await frames(3)
 
 	# --- A click on the strip leaves the keyboard with the game ----------------------------
-	var toggle: Control = null
+	var toggle: BaseButton = null
 	for row in rows:
-		if row["type"] == "toggle" and (panel.control_of(row["name"]) as BaseButton).disabled == false:
+		if row["type"] == "toggle" and panel.control_of(row["name"]).is_visible_in_tree() \
+				and (panel.control_of(row["name"]) as BaseButton).disabled == false:
 			toggle = panel.control_of(row["name"])
 			break
 	check(toggle != null, "fixture: an enabled switch in the strip")
 	if toggle != null:
+		var before: bool = toggle.button_pressed
 		click(toggle.get_global_rect().get_center())
 		await frames(2)
+		check(toggle.button_pressed != before, "the pointer changed the visible switch")
 		var focus := root.gui_get_focus_owner()
 		check(not inside_of(focus, panel), "a click on its switch takes no keyboard focus (%s)" % [focus])
 		var paused: bool = main.player_paused

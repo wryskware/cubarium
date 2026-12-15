@@ -1,17 +1,18 @@
 extends SceneTree
 ## DEV-PANEL: the running game with the dev panel open, and the same moment without it, from
 ## a copy of a save. Needs a renderer, so it runs on a private display (never on Wrysk's
-## screen):
-##   MESA_VK_DEVICE_SELECT='10de:2b85!' CUBARIUM_HIDDEN_SCREEN=2560x1440 scripts/hidden.sh \
+## screen). Run as a labd job with gpu = true, which selects the device:
+##   CUBARIUM_HIDDEN_SCREEN=2560x1440 scripts/hidden.sh \
 ##       godot --path game --resolution 2560x1440 \
 ##       --script res://tests/dev_panel_shots.gd -- --save SAVE_DIR --out DIR [--budget 200]
-## (the device select puts Godot on the 5090: the 5080 cannot present on the private display)
 ## Copies SAVE_DIR into DIR/saves, loads it, and writes DIR/dev-panel-open.png and
 ## DIR/dev-panel-closed.png from the root viewport, or prints why not within --budget seconds.
+## With --unfold "Water and edges" it also takes DIR/dev-panel-unfolded.png in the same world.
 
 var main
 var out := ""
 var save := ""
+var unfold := ""
 var budget_s := 200.0
 var started := 0
 
@@ -25,6 +26,8 @@ func _initialize() -> void:
 				out = args[i + 1]
 			"--save":
 				save = args[i + 1]
+			"--unfold":
+				unfold = args[i + 1]
 			"--budget":
 				budget_s = float(args[i + 1])
 	if out == "" or save == "":
@@ -65,6 +68,11 @@ func run() -> void:
 			"  (view frames shown %d)" % main.world_view.frames_shown)
 	await shot("dev-panel-open")
 	print("DEV-PANEL rect: ", main.dev_panel.get_global_rect(), " ui scale ", main.ui.scale)
+	if unfold != "":
+		main.dev_panel._groups[unfold].header.button_pressed = true
+		for i in 3:
+			await process_frame
+		await shot("dev-panel-unfolded")
 	print("DEV-PANEL SHOTS done in %d s: %s" % [(Time.get_ticks_msec() - started) / 1000, out])
 	main.world_view.detach()
 	quit(0)
