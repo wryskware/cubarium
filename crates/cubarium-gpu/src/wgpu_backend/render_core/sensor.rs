@@ -17,8 +17,11 @@
 //! hidden:
 //! - **Rects.** Each frame the CPU projects each chosen animal's posed bounds (`life.rs`'s
 //!   `sensor_boxes`: its cubes' and any fine model's cells boxed by bone, as the tile masks'
-//!   are; SENSOR-RECT, which replaced the figure spheres, 5x to 8x too wide), grows the box by the
-//!   patch's furthest reach, aligns it to the distance's cells and merges rects that meet. The
+//!   are; SENSOR-RECT, which replaced the figure spheres, 5x to 8x too wide), on the lap of the
+//!   wrapped world it is nearest the eye on (SENSOR-TRIM-2: its far copies, small near the
+//!   horizon, have no patch; [`plan_slots`]), grows the box by the patch's furthest reach,
+//!   aligns it to the distance's cells and merges rects that overlap (each animal's patch must
+//!   lie in one rect: the distance is found within a rect). The
 //!   record, the ground's snapshot, the frame's colour the composite reads, and the distance's
 //!   cells live in two buffers at those rects alone ([`SensorTargets`]), sized to need and kept
 //!   (they grow by a quarter when outgrown, and go only when the sensor is off or the picture
@@ -358,6 +361,40 @@ pub(super) fn plan_rects(boxes: &[Need], size: (u32, u32), cell: u32, style: Sen
     }).collect()
 }
 
+/// SENSOR-TRIM-2: each chosen animal's screen boxes this frame ([`super::life::Life::sensor_boxes`]).
+/// `near` by slot: its box on the lap it is nearest the eye on (the copy the player sees as the
+/// animal). `far`: (slot, box) on each other lap of the wrapped world it is drawn on, a copy
+/// far off (near the horizon); these have no rect of their own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SlotBoxes {
+    pub near: Vec<Need>,
+    pub far: Vec<(usize, [u32; 4])>,
+}
+
+/// The rects for `boxes` ([`plan_rects`] over the near boxes), and the boxes they were grown
+/// from. A far copy whose box meets a rect would have its fragments recorded there and widen
+/// its slot's box on the GPU past the CPU's (a wider reach than its rect holds), so its box
+/// joins its slot's near box and the rects are planned again; the rest are left out (their
+/// fragments fall outside every rect: not recorded, so that copy has no patch).
+pub(super) fn plan_slots(boxes: &SlotBoxes, size: (u32, u32), cell: u32, style: SensorStyle, most: u64) -> (Vec<Rect>, Vec<Need>) {
+    let mut near = boxes.near.clone();
+    let mut far = boxes.far.clone();
+    loop {
+        let rects = plan_rects(&near, size, cell, style, most);
+        let meets = |b: &[u32; 4]| rects.iter().any(|r|
+            b[0] < r.at[0] + r.size[0] && r.at[0] <= b[2] && b[1] < r.at[1] + r.size[1] && r.at[1] <= b[3]);
+        let before = far.len();
+        far.retain(|&(slot, b)| {
+            let pulled = slot < near.len() && meets(&b);
+            if pulled { near[slot] = near[slot].union(Need::Rect(b)); }
+            !pulled
+        });
+        if far.len() == before {
+            return (rects, near);
+        }
+    }
+}
+
 /// This frame's plan on the CPU: the rects, their tiles, pixels and cells.
 #[derive(Clone, Debug, Default)]
 struct Plan {
@@ -525,11 +562,11 @@ impl SensorPass {
     /// another animal or came back on screen (cleared in `encoder`, after a grown record took
     /// the old one's eases).
     pub fn place(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, t: &Targets, camera: &wgpu::Buffer,
-        boxes: &[Need], pairs: &[[u32; 2]], drawn_by: [u8; SLOTS]) {
-        self.planned = boxes.to_vec();
+        boxes: &SlotBoxes, pairs: &[[u32; 2]], drawn_by: [u8; SLOTS]) {
         self.drawn_by = drawn_by;
         let cell = cell_px(t.size.1);
-        let rects = plan_rects(boxes, t.size, cell, self.look.patch, Self::most_px(gpu, t.size, cell));
+        let (rects, boxes) = plan_slots(boxes, t.size, cell, self.look.patch, Self::most_px(gpu, t.size, cell));
+        self.planned = boxes.clone();
         let mut plan = Plan { rects, ..Plan::default() };
         let mut table = vec![0u32; 1 + 2 * MAP_PAIRS + (RECT - MAP - 1 - 2 * MAP_PAIRS) + RECT_WORDS * MOST_RECTS];
         let mut union = [u32::MAX, u32::MAX, 0, 0];
@@ -803,5 +840,55 @@ mod tests {
         let rects = plan_rects(&boxes, (1920, 1080), 4, STYLE, u64::from(one[0] * one[1]) + 10);
         assert_eq!(rects.len(), 1);
         assert_eq!(rects[0].slot, 0);
+    }
+
+    /// SENSOR-TRIM-2 (the fixture's animal 95 at 1080 lines, `which/capture.log`): an animal
+    /// drawn on four laps of the wrapped world, one near and three far off near the horizon,
+    /// has one rect round its near copy alone (its box grown by the reach, 14.5 px, plus two
+    /// cells and the pad: 25 px, to whole cells), not one box across the picture; the far
+    /// copies are outside it and its planned box is the near one.
+    #[test]
+    fn an_animal_on_several_laps_has_a_rect_round_its_near_copy_alone() {
+        let near = [899, 333, 980, 391];
+        let far = [[951, 37, 964, 47], [1504, 26, 1516, 34], [401, 26, 412, 34]];
+        let boxes = SlotBoxes { near: vec![Need::Rect(near)], far: far.iter().map(|&b| (0, b)).collect() };
+        let (rects, planned) = plan_slots(&boxes, (1920, 1080), 4, STYLE, u64::MAX);
+        assert_eq!(planned, vec![Need::Rect(near)]);
+        assert_eq!(rects, vec![Rect { at: [872, 308], size: [1008 - 872, 416 - 308], slot: 0 }]);
+        let r = rects[0];
+        for b in far {
+            let apart = b[2] < r.at[0] || r.at[0] + r.size[0] <= b[0] || b[3] < r.at[1] || r.at[1] + r.size[1] <= b[1];
+            assert!(apart, "far copy {b:?} inside {r:?}");
+        }
+    }
+
+    /// A far copy whose box meets another animal's rect would be recorded there (and widen its
+    /// animal's box on the GPU), so it joins its animal's box and the rects hold both; a far
+    /// copy that meets no rect stays out.
+    #[test]
+    fn a_far_copy_inside_a_rect_joins_its_animals_box() {
+        let boxes = SlotBoxes {
+            near: vec![Need::Rect([100, 100, 140, 140]), Need::Rect([1000, 600, 1040, 640])],
+            far: vec![(1, [110, 110, 116, 116]), (1, [1500, 20, 1506, 26])],
+        };
+        let (rects, planned) = plan_slots(&boxes, (1920, 1080), 4, STYLE, u64::MAX);
+        assert_eq!(planned, vec![Need::Rect([100, 100, 140, 140]), Need::Rect([110, 110, 1040, 640])]);
+        let inside = |b: [u32; 4]| rects.iter().any(|r|
+            r.at[0] <= b[0] && b[2] <= r.at[0] + r.size[0] && r.at[1] <= b[1] && b[3] <= r.at[1] + r.size[1]);
+        assert!(inside([1000, 600, 1040, 640]) && inside([110, 110, 116, 116]), "{rects:?}");
+        assert!(!rects.iter().any(|r| r.at[1] < 26 && 1500 < r.at[0] + r.size[0]), "{rects:?}");
+    }
+
+    /// The nearest lap is the copy nearest the eye in the wrapped world (512 wide): a point at
+    /// x 500 seen from x 10 is nearest on lap -1 (x -12), not lap 0 (x 500); with z wrapping
+    /// too, on its z lap as well.
+    #[test]
+    fn the_nearest_lap_is_the_copy_nearest_the_eye() {
+        let nearest = super::super::life::nearest_lap;
+        let laps = [(-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1)];
+        assert_eq!(nearest(&laps, [500.0, 30.0, 20.0], [10.0, 80.0, 20.0], (512.0, 512.0), false), Some((-1, 0)));
+        assert_eq!(nearest(&laps, [100.0, 30.0, 20.0], [90.0, 80.0, 20.0], (512.0, 512.0), false), Some((0, 0)));
+        assert_eq!(nearest(&laps, [1124.0, 30.0, 20.0], [90.0, 80.0, 530.0], (512.0, 512.0), true), Some((0, 1)));
+        assert_eq!(nearest(&[], [0.0; 3], [0.0; 3], (512.0, 512.0), true), None);
     }
 }
