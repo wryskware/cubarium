@@ -144,6 +144,7 @@ fn the_tufts_follow_the_field_and_an_empty_field_leaves_the_view_alone() {
         crowns: cubarium_voxel_flora::CrownCache::none(),
         burrs: &[],
         field,
+        mycelium: cubarium_voxel_flora::Mycelium::none(),
     };
     let mut tufts = Tufts::default();
     let full: &'static GroundCover =

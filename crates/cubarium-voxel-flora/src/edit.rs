@@ -483,6 +483,9 @@ impl Flora {
                 mineral: g.film_mineral,
                 energy: g.film_energy,
             };
+            // MYC-FIELD: its mycelium, and the caps of a troop standing on it, go with the
+            // spoil as litter (the parcel's layout is unchanged).
+            parcel.litter.add(crate::mycelium::dug_face(&mut self.mycelium, &g));
             parcel.mineral = g.mineral;
             parcel.seeds = g.seeds;
             parcel.vine_seeds = g.vine_seeds;
