@@ -126,6 +126,7 @@ mod seeds;
 /// Per-column stand lookups and touched-face settling (`flora.column_index`).
 mod columns;
 mod reach;
+pub mod room;
 mod sight;
 #[cfg(test)]
 mod reach_indep_tests;
@@ -4167,6 +4168,33 @@ pub struct FloraConfig {
     /// growth linearly. Leaves canopy LAI, shading, and plant transpiration untouched.
     #[serde(default = "default_productivity_scale")]
     pub productivity_scale: f64,
+    /// **Whether a foliage layer's porosity lets light through** in the plants' shade law
+    /// (the light rule, Wrysk 2026-12-14). Off, the default: a crown shades with its whole
+    /// leaf area, `exp(−k_ext · LAI)`, so one grown crown is real shade. On: the law before
+    /// it, `exp(−k_ext · (1 − porosity) · LAI)`, the porosity a gap fraction that halved a
+    /// lanternberry's leaf area. Only the plants' light reads this (the step's shade
+    /// layers); `StandLayer::optical_depth`, which the renderer's canopy light and the
+    /// studies read, keeps the porosity.
+    #[serde(default)]
+    pub porous_crowns: bool,
+    /// **Crown room** (the light rule, Wrysk 2026-12-14): two crowns cannot hold leaves in
+    /// the same space. Each cell of crown is held by the upright stand with the most wood
+    /// there (ties to the lower id), and a stand's foliage capacity is `alpha · wood` times
+    /// the share of its own crown cells it holds. Ground cover and fungi take no room.
+    /// Off: every stand's capacity is its whole `alpha · wood`, as before.
+    #[serde(default = "default_true")]
+    pub crown_room: bool,
+    /// **The seedling asks whether it can grow up** (the light rule, Wrysk 2026-12-14):
+    /// besides the newborn's own first-day pay test, the canopy gate asks whether the plant
+    /// grown to its species' `wood_max` on that face would pay its upkeep in the light the
+    /// crowns over that size leave it and, with [`FloraConfig::crown_room`], the room the
+    /// stands over its site with as much wood leave its crown. Off: the newborn's test only.
+    #[serde(default = "default_true")]
+    pub establish_grown: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_productivity_scale() -> f64 {
@@ -4301,6 +4329,9 @@ impl FloraConfig {
             groundcover_root_side_weight: default_groundcover_root_side_weight(),
             groundcover_founder_cover: default_groundcover_founder_cover(),
             productivity_scale: default_productivity_scale(),
+            porous_crowns: false,
+            crown_room: true,
+            establish_grown: true,
         };
         for sp in Species::ALL {
             if let Some(spec) = derive::photo_spec(sp) {
@@ -7085,6 +7116,16 @@ impl Flora {
     /// [`Flora::step`]: **observation, not state** ([`DeathRecord`]).
     pub fn death_log(&self) -> &[DeathRecord] {
         &self.death_log
+    }
+
+    /// **Every stand's crown room now** ([`room`], [`FloraConfig::crown_room`]) and what
+    /// reading it cost, in counts: a study's read of the layer as it stands (the step reads
+    /// it for the stands it grows). All ones with the knob off.
+    #[doc(hidden)]
+    pub fn crown_rooms(&self, world: &World, threads: usize) -> (Vec<f64>, room::RoomCount) {
+        let all: Vec<u32> = (0..self.stands.len() as u32).collect();
+        let c = world.config();
+        room::crown_room(&self.config, &self.stands, c.wrap(), c.voxel_m, &all, &self.crowns, threads)
     }
 
     /// Advance one tick against the world's current state, as **one plant step of that
