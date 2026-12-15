@@ -502,6 +502,7 @@ impl ModelLibrary {
                         m.grown = Some(c.grown);
                         m.cap_steps = c.sizes.clone();
                     }
+                    check_plant_steps(&m).with_context(|| format!("parsing {file}"))?;
                     lib.insert_plant(sp, m)
                 }
                 Parsed::Animal(_) => bail!("{file} is an animal model, listed as a species"),
@@ -597,6 +598,23 @@ enum Parsed {
 }
 
 /// Read one `.cvm` file (the module header has the layout).
+/// A plant model's growth steps ascend by height ([`PlantModel::pick_sized`] picks the nearest),
+/// and so do a troop's cap sizes' steps ([`PlantModel::pick_cap`], smallest first). The steps
+/// after the growth steps (MYC-DRAW: a troop's button and centrepiece) may sit anywhere.
+fn check_plant_steps(m: &PlantModel) -> Result<()> {
+    let ascending = |v: &mut dyn Iterator<Item = f64>| {
+        let v: Vec<f64> = v.collect();
+        v.windows(2).all(|w| w[0] <= w[1])
+    };
+    if !ascending(&mut m.grown_steps().iter().map(|s| s.height_m)) {
+        bail!("plant steps are not ascending by height");
+    }
+    if !ascending(&mut m.cap_steps.iter().map(|&s| m.steps[usize::from(s)].height_m)) {
+        bail!("a troop's cap steps are not ascending by height");
+    }
+    Ok(())
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed> {
     let mut r = Reader { bytes, at: 0 };
     if r.take(4)? != b"CVM2" {
@@ -672,13 +690,10 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     }
     let ascending = |v: &[f64]| v.windows(2).all(|w| w[0] <= w[1]);
     Ok(match kind {
-        0 => {
-            let h: Vec<f64> = steps.iter().map(|s| s.height_m).collect();
-            if !ascending(&h) {
-                bail!("plant steps are not ascending by height");
-            }
-            Parsed::Plant(PlantModel { steps, states, ..PlantModel::default() })
-        }
+        // A plant's growth steps ascend by height; which those are is the manifest's
+        // (`cap_steps`: a troop's own steps follow them), so the loader checks it
+        // ([`check_plant_steps`]).
+        0 => Parsed::Plant(PlantModel { steps, states, ..PlantModel::default() }),
         1 => {
             let bins: Vec<AnimalBin> = steps
                 .into_iter()

@@ -1151,6 +1151,13 @@ pub struct Encoder {
     changes: Vec<SlotChange>,
     shape_boxes: Vec<Option<([i32; 3], [i32; 3])>>,
     vine_voxels: Option<usize>,
+    /// MYC-DRAW: this version's troop caps (`FloraView::troop_caps`), by draw id
+    /// (`stand::cap_draw_id`) for the compare, and the draw ids holding a slot (drawn, or
+    /// leaving) as of the last version: the caps' own range, walked whole every version after
+    /// the stands ([`Encoder::walk_caps`]).
+    cap_draws: Vec<cubarium_voxel_flora::CapDraw>,
+    cap_by_id: FxHashMap<u64, cubarium_voxel_flora::CapDraw>,
+    cap_ids: Vec<u64>,
 }
 
 impl Encoder {
@@ -1227,6 +1234,9 @@ impl Encoder {
                 crate::voxel::vine_fine::Look { drift: cfg.render.vine, ..Default::default() }),
             vine_detail_cover: Default::default(),
             vine_voxels: None,
+            cap_draws: Vec::new(),
+            cap_by_id: FxHashMap::default(),
+            cap_ids: Vec::new(),
         };
         enc.fresh_stands();
         Ok(enc)
@@ -1261,6 +1271,57 @@ impl Encoder {
     /// order (kept by the walk; `voxel::fine_bloomcrowns`'s rule).
     pub fn fine_bloomcrowns(&self) -> &[u64] {
         &self.track.fine_ids
+    }
+
+    /// MYC-DRAW: **every id the fine pass draws** as of the last version: the stands'
+    /// ([`Encoder::fine_bloomcrowns`]), then the troop caps' (when the fine pass draws the
+    /// glowcap).
+    pub fn fine_ids(&self) -> Vec<u64> {
+        self.track.fine_ids.iter().chain(&self.track.cap_fine).copied().collect()
+    }
+
+    /// MYC-DRAW: **the troops' caps, walked whole after the stands** (their own range: no
+    /// flora description lists them, and they are few): each drawn as the draw-only glowcap
+    /// [`stand::cap_stand`] makes of it, through the stands' compare, at its own size
+    /// ([`Judge::want_of`]). Returns the slots of the caps drawn last version that no cap
+    /// claimed now (for the caller's unseen list: they leave, then free their slots), and
+    /// keeps the fine pass's cap list.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn walk_caps(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, t0: f32, settle: bool, out: &mut Encoded) -> Vec<u32> {
+        let mut draws = std::mem::take(&mut self.cap_draws);
+        draws.clear();
+        flora.troop_caps(&mut draws);
+        self.cap_by_id.clear();
+        self.cap_by_id.extend(draws.iter().map(|c| (stand::cap_draw_id(c.id), *c)));
+        let stands: Vec<Stand> = draws.iter().map(|c| stand::cap_stand(flora, c)).collect();
+        let pre: Vec<Pre> = {
+            let judge = self.judge(now, settle);
+            stands.iter().map(|s| judge.pre(view, flora, s, false)).collect()
+        };
+        for (s, p) in stands.iter().zip(pre) {
+            self.walk_one(view, flora, s, p, now, t0, settle, out);
+        }
+        let mut gone: Vec<u32> = self.cap_ids.iter().filter_map(|&id| self.slots.get(id)).filter(|s| !self.seen.contains(s)).collect();
+        gone.sort_unstable();
+        // Every cap with a slot: last version's still held (leaving), and this version's.
+        let mut ids = std::mem::take(&mut self.cap_ids);
+        ids.extend(draws.iter().map(|c| stand::cap_draw_id(c.id)));
+        ids.sort_unstable();
+        ids.dedup();
+        ids.retain(|&id| self.slots.get(id).is_some());
+        self.cap_ids = ids;
+        let fine: Vec<u64> = if self.fine_species.contains(&Species::Glowcap) {
+            draws.iter().map(|c| stand::cap_draw_id(c.id)).filter(|&id| self.slots.get(id).is_some()).collect()
+        } else {
+            Vec::new()
+        };
+        if fine != self.track.cap_fine {
+            self.track.cap_fine = fine;
+            self.track.fine_rows.dirty = true;
+        }
+        crate::sink::gpu::pack_timer::count!("#troop caps", draws.len());
+        self.cap_draws = draws;
+        gone
     }
 
     /// The species face slots each colour row carries ([`SpeciesFaces`]). Takes effect for
@@ -1423,6 +1484,7 @@ impl Encoder {
         self.reader.forget();
         self.track.clear();
         self.vine_mirror.clear();
+        self.cap_ids.clear();
     }
 
     /// **One version's changes** (§1.2). `view` needs the terrain only (material and config;
@@ -2028,6 +2090,8 @@ impl Encoder {
         }
         self.pre = pre;
         crate::sink::gpu::pack_timer::lap!("instances: apply");
+        // MYC-DRAW: the troops' caps after the stands; a cap gone is among the unseen below.
+        self.walk_caps(view, flora, now, t0, settle || still, out);
         // Stands gone: leaving, then removed once their fade has passed.
         let mut unseen: Vec<u32> = self.live.keys().copied().filter(|s| !self.seen.contains(s)).collect();
         unseen.sort_unstable();
@@ -2071,6 +2135,7 @@ impl Encoder {
             cover_looks: self.cover_looks,
             candle: self.candle.as_ref(),
             emission: self.emission,
+            caps: &self.cap_by_id,
             now,
             settle,
         }
@@ -2556,6 +2621,8 @@ struct Judge<'a> {
     cover_looks: bool,
     candle: Option<&'a Candle>,
     emission: bool,
+    /// MYC-DRAW: this version's troop caps by draw id ([`Encoder::walk_caps`]).
+    caps: &'a FxHashMap<u64, cubarium_voxel_flora::CapDraw>,
     now: f64,
     settle: bool,
 }
@@ -2601,7 +2668,15 @@ impl Judge<'_> {
         if self.cover_looks && crate::voxel::cover_feed::drawn(stand.species) {
             return Ok(None);
         }
-        let Some(wood) = stand::visible_wood(flora, stand) else { return Ok(None) };
+        // MYC-DRAW: a troop's cap is drawn at its own size, its lip lit as the troop says.
+        let cap = if stand::is_cap(stand.id) { self.caps.get(&stand.id) } else { None };
+        let wood = match cap {
+            Some(_) => stand.wood,
+            None => match stand::visible_wood(flora, stand) {
+                Some(w) => w,
+                None => return Ok(None),
+            },
+        };
         let model = lib_has(self.lib, stand.species);
         let live = model.and_then(|_| self.slots.get(stand.id)).and_then(|s| self.live.get(&s));
         let perch = if keep_perch && stand.species == Species::Glowcap && stand.place == FaceLayer::Fungus && model.is_some() {
@@ -2613,7 +2688,11 @@ impl Judge<'_> {
         let drawn = Stand { site, wood, ..*stand };
         let Some(m) = model else { return self.glyph_want(view, flora, stand, &drawn) };
         let sc = flora.config.species(drawn.species);
-        let Some((step, variant)) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id) else { return Ok(None) };
+        let picked = match cap {
+            Some(c) => m.pick_cap(c.size, drawn.id),
+            None => m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id),
+        };
+        let Some((step, variant)) = picked else { return Ok(None) };
         // The foliage state, switched at once (the plant pass grows the change in).
         let n = m.state_count().min(sc.foliage_state_below.len() + 1);
         let mut remember = None;
@@ -2632,7 +2711,10 @@ impl Judge<'_> {
         } else {
             None
         };
-        let inp = stand::model_inputs_at(flora, &drawn, self.emission, state, perch.map(|(_, y)| y));
+        let mut inp = stand::model_inputs_at(flora, &drawn, self.emission, state, perch.map(|(_, y)| y));
+        if let Some(c) = cap {
+            inp.lip = stand::cap_lip(c, self.emission);
+        }
         let Some(base) = self.shapes.get(&ShapeKey::Model {
             species: drawn.species.index() as u8,
             step: step as u32,
@@ -2990,6 +3072,11 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "tests/encode_changes.rs"]
 mod changes_tests;
+
+/// MYC-DRAW: a glowcap troop drawn as its caps.
+#[cfg(test)]
+#[path = "tests/troop_caps.rs"]
+mod troop_caps_tests;
 
 /// COVER-WIRE-2: with the cover looks on, the cover species' stands draw only as cover.
 #[cfg(test)]

@@ -692,7 +692,7 @@ fn main() -> Result<()> {
         || !foliage.is_empty();
     if let (Some(species), Some(lib), true) = (listed_species, models.as_ref(), rewrite) {
         let mut model = lib.plant(species).context("no model for the listed species")?.clone();
-        let last = model.steps.len().checked_sub(1).context("an empty model")?;
+        let last = model.grown_steps().len().checked_sub(1).context("an empty model")?;
         let adult = &model.steps[last];
         let copies = if lean_turns { 4 } else { 1 };
         let base = adult.variants.len() / copies;
