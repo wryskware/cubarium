@@ -74,7 +74,7 @@ fn main() -> Result<()> {
     let mut csv = String::from(
         "id,x,y,z,place,wood,wood_cap,wood_frac,box_dead_wood,box_litter,face_dead_wood,face_litter,\
          caps,caps_full,caps_frac,reserve,reserve_full,moisture,light,sky,darkness,roofed,\
-         face_plant,face_plant_foliage,face_plant_cured,crown_over,drawn_trunk,drawn_crown,cured,dry_s\n",
+         face_plant,face_plant_foliage,face_plant_cured,crown_over,drawn_trunk,drawn_crown,cured,dry_s,last_step_tick\n",
     );
     let mut count = 0usize;
     for (i, s) in stands_v.iter().enumerate() {
@@ -104,7 +104,7 @@ fn main() -> Result<()> {
         let frac = |a: f64, b: f64| if b > 0.0 { a / b } else { f64::NAN };
         writeln!(
             csv,
-            "{},{},{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             s.id,
             site.x,
             site.y,
@@ -135,6 +135,7 @@ fn main() -> Result<()> {
             crown[i],
             u8::from(s.cured),
             s.dry_s,
+            s.last_step_tick,
         )?;
     }
     std::fs::write(out.join("stands.csv"), csv)?;
