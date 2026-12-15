@@ -3175,7 +3175,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
     let picked = stand
         .filter(|_| cap_net.is_none())
         .and_then(|id| flora.stands.iter().find(|s| s.id == id))
-        .or_else(|| flora.stand_at(site).or_else(|| flora.fungus_at(site)).filter(|_| on_top && cap_net.is_none()));
+        .or_else(|| flora.stand_at(site).filter(|_| on_top && cap_net.is_none()));
     // MYC-DRAW: else the troop whose caps cover the picked face.
     let troop = match picked {
         Some(_) => None,

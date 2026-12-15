@@ -4,8 +4,13 @@
 //! ```text
 //! cargo run --release -p cubarium --example mycelium_probe -- --small [--out DIR] [--threads 4]
 //! cargo run --release -p cubarium --example mycelium_probe -- --save DIR --out DIR \
-//!     [--config FILE] [--days 6.5] [--threads 8] [--force]
+//!     [--config FILE] [--days 6.5] [--threads 8] [--force] [--animals]
+//! cargo run --release -p cubarium --example mycelium_probe -- --small --animals [--days 1] [--heads 6]
 //! ```
+//!
+//! **`--animals`**: keep the save's own animals (the default runs with none) and write
+//! `animals.csv` each quarter day ([`Eaters`]). With `--small`, the small world's three
+//! networks under the whole sim with `--heads` capgnawers on the strip, for `--days`.
 //!
 //! **`--small`**: a hand-built 9 m x 3 m world at 0.125 m, the day clock off, the plant layer
 //! alone on its clock (the world's tick moved by hand, never stepped, so the water holds still):
@@ -16,13 +21,14 @@
 //! dry faces' loss times against their knobs, each flush's timing and the books. Under a
 //! minute.
 //!
-//! **`--save`**: a copy of a game save. First, at t = 0, the wetness of the ground faces by
+//! **`--save`**: a copy of a game save at flora schema 50 (one with the glowcap as mycelium,
+//! such as the converted "World 6 kept"). First, at t = 0, the wetness of the ground faces by
 //! habitat (dark; littered floor, read as the shaded forest floor; open) and their areas; it
 //! stops there when the littered floor's median wetness is under `dry_below` (the soil
 //! regression of 12-11) unless `--force`. Then a quarter day of the save as it is (animals off,
-//! for the plant step's timing before), the glowcap stands dropped to litter (their seed bank
-//! left to die to litter, no new spores), networks founded ([`Flora::found_mycelium`]), and
-//! `--days` of the whole sim with animals off: every quarter day the networks and their sizes,
+//! for the plant step's timing), networks founded ([`Flora::found_mycelium`]) only when the
+//! save holds none, and `--days` of the whole sim with animals off: every quarter day the
+//! networks and their sizes,
 //! mycelium and troops by habitat, the litter eaten, the books, and the timing. Writes
 //! `t0.txt`, `quarters.csv`, `networks.csv` and `summary.txt` under `--out`.
 
@@ -33,7 +39,8 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use cubarium_voxel::weather::{DayClock, DayMode};
 use cubarium_voxel::{Command as WorldCommand, Config as WorldConfig, DT, Material, World};
-use cubarium_voxel_flora::{Deposit, DepositKind, FaceLayer, Flora, FloraConfig, Site, Species, face_wetness};
+use cubarium_voxel_fauna::{Fauna, Food, Founder};
+use cubarium_voxel_flora::{Deposit, DepositKind, Flora, FloraConfig, Site, Species, face_wetness};
 
 const V: f64 = 0.125;
 
@@ -54,6 +61,115 @@ fn net_mass(f: &Flora, id: u32) -> (usize, f64) {
 
 fn myc_at(f: &Flora, s: Site) -> f64 {
     f.view().ground_at(s).map_or(0.0, |g| g.myc)
+}
+
+// ------------------------------------------------------------------------------ animals
+
+/// `--animals`: each quarter day, per lineage that eats cap tissue (the capgnawers), its heads,
+/// births and deaths, intake per head split into troop caps and ground mycelium (kg dry, the
+/// fauna's `eaten_by_founder_food` cap tissue less its `eaten_mycelium_by_founder`), the share of
+/// heads on a face holding mycelium and under a troop, and the books (each layer's relative
+/// organic residual, `Residuals::of`). Rows go to `animals.csv`.
+struct Eaters {
+    founders: Vec<Founder>,
+    /// Per lineage: heads, deaths, caps eaten, mycelium eaten, at the last row.
+    last: Vec<(usize, u64, f64, f64)>,
+    rows: String,
+}
+
+impl Eaters {
+    fn new(fauna: &Fauna) -> Eaters {
+        let founders: Vec<Founder> =
+            Founder::ALL.into_iter().filter(|&f| fauna.config().founder(f).diet.eats(Food::CapTissue)).collect();
+        let last = founders.iter().map(|&f| Self::read(fauna, f)).collect();
+        Eaters {
+            founders,
+            last,
+            rows: String::from("day,lineage,heads,births,deaths,caps_kg_per_head,myc_kg_per_head,on_myc_share,under_troop_share,flora_resid_rel,fauna_resid_rel\n"),
+        }
+    }
+
+    fn read(fauna: &Fauna, f: Founder) -> (usize, u64, f64, f64) {
+        let l = &fauna.view().ledger;
+        let heads = fauna.animals().iter().filter(|a| a.founder == Some(f)).count();
+        let deaths: u64 = l.deaths_by_founder_cause[f.index()].iter().sum();
+        let myc = l.eaten_mycelium_by_founder[f.index()];
+        let caps = l.eaten_by_founder_food[f.index()][Food::CapTissue.index()] - myc;
+        (heads, deaths, caps, myc)
+    }
+
+    fn row(&mut self, day: f64, world: &World, flora: &Flora, fauna: &Fauna) {
+        let r = cubarium_voxel_sim::staged::Residuals::of(world, flora, fauna);
+        let v = flora.view();
+        for (k, &f) in self.founders.iter().enumerate() {
+            let now = Self::read(fauna, f);
+            let (h0, d0, c0, m0) = self.last[k];
+            let deaths = now.1 - d0;
+            let births = (now.0 + deaths as usize).saturating_sub(h0);
+            let per = now.0.max(1) as f64;
+            let (mut on_myc, mut under) = (0usize, 0usize);
+            for a in fauna.animals().iter().filter(|a| a.founder == Some(f)) {
+                on_myc += usize::from(v.ground_at(a.site).is_some_and(|g| g.myc > 0.0));
+                under += usize::from(v.troop_at(a.site).is_some());
+            }
+            let _ = writeln!(
+                self.rows,
+                "{day:.2},{f:?},{},{births},{deaths},{:.6},{:.6},{:.3},{:.3},{:.3e},{:.3e}",
+                now.0,
+                (now.2 - c0) / per,
+                (now.3 - m0) / per,
+                on_myc as f64 / per,
+                under as f64 / per,
+                r.flora[0],
+                r.fauna[0],
+            );
+            self.last[k] = now;
+        }
+    }
+}
+
+/// `--small --animals`: the small world's three networks (strip, log, cave) under the whole sim
+/// for `days`, with `heads` capgnawers introduced over the littered strip, the soil wet; the
+/// animal rows only (the plant-layer story is `--small` alone).
+fn run_small_animals(out: Option<PathBuf>, threads: usize, days: f64, heads: u32) -> Result<()> {
+    use cubarium_voxel_sim::{Sim, SimConfig};
+    let world = small_world();
+    let mut flora = small_flora(&world);
+    for s in [Site { x: 3, y: 2, z: 12 }, Site { x: 32, y: 2, z: 8 }, Site { x: 44, y: 2, z: 8 }] {
+        flora.found_network(&world, s).context("a small-world network founds")?;
+    }
+    let mut fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::default());
+    let mut placed = 0;
+    for i in 0..heads {
+        let ok = fauna.apply(
+            &world,
+            cubarium_voxel_fauna::Command::IntroduceFounder {
+                x: 2 + 3 * i64::from(i),
+                z: 12,
+                founder: Founder::Capgnawer,
+                stores: cubarium_voxel_fauna::StartingStores::FULL,
+                heading_rad: 0.0,
+            },
+        );
+        placed += usize::from(ok);
+    }
+    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(threads));
+    let day = cubarium_voxel::weather::EcologyClocks::DEFAULT.day_s;
+    let quarter = (day / 4.0 / DT).round() as u64;
+    let mut eaters = Eaters::new(sim.fauna());
+    let t = Instant::now();
+    for k in 1..=(days * 4.0).round() as u64 {
+        for _ in 0..quarter {
+            sim.step();
+        }
+        eaters.row(k as f64 / 4.0, sim.world(), sim.flora(), sim.fauna());
+    }
+    print!("small world, {placed} of {heads} capgnawers placed, {days} days in {:.1} s\n{}", t.elapsed().as_secs_f64(), eaters.rows);
+    if let Some(out) = out {
+        std::fs::create_dir_all(&out)?;
+        std::fs::write(out.join("animals.csv"), &eaters.rows)?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------ small
@@ -339,7 +455,7 @@ fn habitat(flora: &Flora, world: &World, g: &cubarium_voxel_flora::Ground) -> Ha
     }
 }
 
-fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: usize, force: bool) -> Result<()> {
+fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: usize, force: bool, animals: bool) -> Result<()> {
     use cubarium_voxel_sim::{Sim, SimConfig};
     std::fs::create_dir_all(&out)?;
     let cfg: cubarium::voxel::VoxelConfig = toml::from_str(&std::fs::read_to_string(&cfg_path)?)?;
@@ -387,9 +503,9 @@ fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: 
         return Ok(());
     }
 
-    // ---- before: a quarter day as saved, animals off
-    let empty = cubarium_voxel_fauna::Fauna::new(fauna.config().clone());
-    let mut sim = Sim::ambient(world, flora, empty, SimConfig::with_threads(threads));
+    // ---- before: a quarter day as saved, animals off unless `--animals` (the save's own)
+    let fauna = if animals { fauna } else { Fauna::new(fauna.config().clone()) };
+    let mut sim = Sim::ambient(world, flora, fauna, SimConfig::with_threads(threads));
     let quarter = (day / 4.0 / DT).round() as u64;
     let t = Instant::now();
     for _ in 0..quarter {
@@ -398,38 +514,25 @@ fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: 
     let before_s = t.elapsed().as_secs_f64();
     let stands_before = sim.flora().view().stands.len();
 
-    // ---- the switch, in this probe only: glowcap stands to litter, networks founded
-    let f = sim.flora_mut();
-    let gc: Vec<(Site, FaceLayer, f64, f64, f64)> = f
-        .view()
-        .stands
-        .iter()
-        .filter(|s| s.species == Species::Glowcap)
-        .map(|s| (s.site, s.place, s.material(), s.mineral, sc.energy_density * s.material()))
-        .collect();
-    let dropped: f64 = gc.iter().map(|e| e.2).sum();
-    f.remove_stands(&gc.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>());
-    for (site, _, organic, mineral, energy) in &gc {
-        f.deposit(*site, Deposit { kind: DepositKind::Litter, organic: *organic, mineral: *mineral, energy: *energy });
-    }
-    let mut fc = f.config().clone();
-    fc.species_mut(Species::Glowcap).propagule_rate = 0.0;
-    fc.species_mut(Species::Glowcap).seed_max_age_s = 0.0;
-    f.replace_config(fc).map_err(anyhow::Error::msg)?;
-    let founded = {
+    // ---- networks: the save's own, or founded when it holds none
+    let held = sim.flora().view().ground.iter().any(|g| g.net != 0);
+    let founded = if held {
+        0
+    } else {
         let w = sim.world().clone();
         sim.flora_mut().found_mycelium(&w)
     };
     let r0 = residuals(sim.flora());
     let mut summary = String::new();
-    writeln!(summary, "before: {stands_before} stands, a quarter day ({quarter} ticks) in {before_s:.1} s")?;
-    writeln!(summary, "dropped {} glowcap stands, {:.2} kg, to litter; founded {founded} networks", gc.len(), dropped)?;
+    writeln!(summary, "first quarter day: {stands_before} stands, {quarter} ticks in {before_s:.1} s")?;
+    writeln!(summary, "networks: {}", if held { "the save's own".to_string() } else { format!("none saved, founded {founded}") })?;
 
     // ---- after
     let mut q = String::from("day,raining,dry,networks,myc_faces,myc_kg,myc_dark_kg,myc_floor_kg,myc_open_kg,troops_dark,troops_floor,troops_open,caps_kg,store_kg,litter_eaten_kg,resid_org,resid_min,resid_energy,wall_s\n");
     let quarters = (days * 4.0).round() as u64;
     let mut eaten0 = sim.flora().view().ledger.myc_uptake_by_pool[0] + sim.flora().view().ledger.myc_uptake_by_pool[1];
     let mut step_s = Vec::new();
+    let mut eaters = animals.then(|| Eaters::new(sim.fauna()));
     for k in 1..=quarters {
         let t = Instant::now();
         for _ in 0..quarter {
@@ -468,6 +571,10 @@ fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: 
         )?;
         eaten0 = eaten;
         std::fs::write(out.join("quarters.csv"), &q)?;
+        if let Some(e) = eaters.as_mut() {
+            e.row(k as f64 / 4.0, sim.world(), sim.flora(), sim.fauna());
+            std::fs::write(out.join("animals.csv"), &e.rows)?;
+        }
     }
     let v = sim.flora().view();
     let mut nets = String::from("net,faces,mass_g,capacity_g,mean_wet,store_g,flushes,troop_caps_g\n");
@@ -492,7 +599,8 @@ fn run_save(cfg_path: PathBuf, save: PathBuf, out: PathBuf, days: f64, threads: 
 fn main() -> Result<()> {
     let mut config = PathBuf::from("config/desktop/terrarium-512.toml");
     let (mut save, mut out) = (None::<PathBuf>, None::<PathBuf>);
-    let (mut days, mut threads, mut force, mut small) = (6.5f64, 8usize, false, false);
+    let (mut days, mut threads, mut force, mut small, mut animals) = (6.5f64, 8usize, false, false, false);
+    let mut heads = 6u32;
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         match k.as_str() {
@@ -503,11 +611,16 @@ fn main() -> Result<()> {
             "--days" => days = it.next().context("--days N")?.parse()?,
             "--threads" => threads = it.next().context("--threads N")?.parse()?,
             "--force" => force = true,
+            "--animals" => animals = true,
+            "--heads" => heads = it.next().context("--heads N")?.parse()?,
             _ => anyhow::bail!("unknown argument {k}"),
         }
+    }
+    if small && animals {
+        return run_small_animals(out, threads, days, heads);
     }
     if small {
         return run_small(out, threads);
     }
-    run_save(config, save.context("--save DIR or --small")?, out.context("--out DIR")?, days, threads, force)
+    run_save(config, save.context("--save DIR or --small")?, out.context("--out DIR")?, days, threads, force, animals)
 }

@@ -66,7 +66,7 @@ fn at_set(c: &FloraConfig, sp: Species) -> (Stand, Ground) {
 fn tick(c: &FloraConfig, s: &mut Stand, g: &mut Ground, available: f64) -> Booked {
     let drink = Drink { moisture: 1.0, available, ..Drink::default() };
     let mut book = Booked::default();
-    let died = grow_stand(c, s, g, 1.0, day(), drink, Substrate::default(), &mut book);
+    let died = grow_stand(c, s, g, 1.0, day(), drink, &mut book);
     assert!(!died, "fixture: the stand lives");
     book
 }

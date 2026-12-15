@@ -2,7 +2,7 @@
 //! specific leaf area sets how much of it green foliage can cover. Root geometry only
 //! determines where the resulting volume can be withdrawn.
 use crate::spread::{Active, SliceMap};
-use crate::{Flora, Site, Species, SpeciesConfig, Stand, Trophic};
+use crate::{Flora, Site, Species, SpeciesConfig, Stand};
 use cubarium_voxel::{Config, Wrap};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -176,15 +176,10 @@ impl Flora {
 
     fn area_neighbours(&self, grid: &Config, wrap: Wrap, totals: &ColumnTotals) -> Vec<u32> {
         // Reach boxes cover all the profile's layers, regardless of which ones still have
-        // foliage. A mycelium bite can change the profile between crown refreshes. A fungus
-        // with a possible multi-column crown therefore needs the geometry-independent search.
+        // foliage.
         let indexed = self.config.voxel_m == grid.voxel_m
             && self.crowns.wrap() == Some(wrap)
-            && self.crowns.indexed == Some(self.stands.len())
-            && !Species::ALL.iter().any(|&sp| {
-                let sc = self.config.species(sp);
-                sc.trophic == Trophic::Saprotroph && radius_bound(sc, grid.voxel_m) > 0
-            });
+            && self.crowns.indexed == Some(self.stands.len());
         if indexed {
             // The requested columns' slots, each once, ascending: a dense bitset over the
             // slots read out in order (PAR-START; it was a hash map of words and a sort).

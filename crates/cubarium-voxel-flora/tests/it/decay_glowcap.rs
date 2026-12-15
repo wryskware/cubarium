@@ -1,7 +1,7 @@
 //! Short mechanism checks for DECAY-GLOWCAP, with deliberately chosen fixture rates.
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_flora::{
-    Command, CropPhase, DT, Deposit, DepositKind, Flora, FloraConfig, Site, Species, SpeciesConfig,
+    Command, CropPhase, DT, Deposit, DepositKind, Flora, FloraConfig, Site, Species,
 };
 
 fn soil(roof: bool) -> World {
@@ -77,89 +77,6 @@ fn closes(flora: &Flora) {
 }
 
 #[test]
-fn hypothetical_founder_cap_light_matches_full_caps_under_a_shared_face_plant() {
-    let world = soil(false);
-    let s = site(4, 4);
-    let mut config = FloraConfig::for_voxel_size(1.0);
-    // Unequal cap layers straddle a low canopy, so capacity weighting matters.
-    config.glowcap.crown_height_m = [2.0, 2.0];
-    config.glowcap.profile = SpeciesConfig::one_stage(vec![
-        SpeciesConfig::foliage_layer([0.0, 0.5], 1.0, 0.2, 0.5),
-        SpeciesConfig::foliage_layer([0.5, 1.0], 1.0, 0.8, 0.5),
-    ]);
-    config.bloomcrown.crown_height_m = [3.0, 3.0];
-    config.bloomcrown.profile = SpeciesConfig::one_stage(vec![SpeciesConfig::foliage_layer(
-        [0.2, 0.4],
-        1.0,
-        1.0,
-        0.5,
-    )]);
-    let wood = config.glowcap.wood_max;
-    let plant_wood = config.bloomcrown.wood_max;
-    let mut flora = Flora::new(config);
-    let bare = flora.glowcap_founder_light(&world, &[(s, wood)])[0];
-    assert!(flora.apply(
-        &world,
-        Command::SeedOnFace {
-            site: s,
-            species: Species::Bloomcrown,
-            wood: plant_wood,
-        }
-    ));
-    let before = {
-        let v = flora.view();
-        (
-            v.stands.to_vec(),
-            format!("{:?}", v.ledger),
-            v.organic(),
-            v.mineral(),
-            v.energy(),
-        )
-    };
-    let predicted = flora.glowcap_founder_light(&world, &[(s, wood)])[0];
-    assert!(
-        predicted < bare,
-        "the shared face's plant shades caps: {predicted} vs {bare}"
-    );
-    {
-        let v = flora.view();
-        assert_eq!(
-            v.stands,
-            before.0.as_slice(),
-            "hypothetical caps never change existing stands"
-        );
-        assert_eq!(
-            format!("{:?}", v.ledger),
-            before.1,
-            "no hypothetical imports or flows"
-        );
-        assert_eq!(
-            (v.organic(), v.mineral(), v.energy()),
-            (before.2, before.3, before.4)
-        );
-        assert!(
-            v.fungus_at(s).is_none(),
-            "hypothetical caps are not planted"
-        );
-    }
-    assert!(flora.apply(
-        &world,
-        Command::SeedOnFace {
-            site: s,
-            species: Species::Glowcap,
-            wood,
-        }
-    ));
-    flora.refresh_founder_light(&world);
-    let actual = flora.view().fungus_at(s).unwrap().light;
-    assert!(
-        (predicted - actual).abs() < 1e-12,
-        "capacity-weighted hypothetical exposure matches full cap stocks: {predicted} vs {actual}"
-    );
-    closes(&flora);
-}
-
-#[test]
 fn feeding_fragmentation_speeds_only_nearby_litter_and_then_fades() {
     let world = soil(false);
     let mut c = FloraConfig::for_voxel_size(1.0);
@@ -214,93 +131,6 @@ fn feeding_fragmentation_speeds_only_nearby_litter_and_then_fades() {
         "the expired boost leaves ordinary decay"
     );
     assert_eq!(flora.view().ground_at(fed).unwrap().fragmented_s, 0.0);
-}
-
-fn fungus_config() -> FloraConfig {
-    let mut c = FloraConfig::for_voxel_size(1.0);
-    c.step_every = 1;
-    c.decomposition = 0.0;
-    c.wood_decomposition = 0.0;
-    c.initial_mineral = 1.0;
-    c.upkeep_q10 = 1.0;
-    let s = &mut c.glowcap;
-    s.wood_max = 1.0;
-    s.alive_min = 0.1;
-    s.alpha = 0.5;
-    s.reserve_cap = 0.0;
-    s.maintenance = 0.0;
-    s.senescence = 0.0;
-    s.foliage_rate = 2.0 / DT;
-    s.wood_rate = 2.0 / DT;
-    s.substrate_uptake_per_s = 20.0 / DT;
-    s.substrate_budgeted = true;
-    s.substrate_required = true;
-    s.substrate_yield = 0.5;
-    s.rooting_radius = 0;
-    s.rooting_depth = 1;
-    s.dark_uptake_per_s = 0.0;
-    s.propagule_rate = 0.0;
-    s.transpiration_m_per_s = 0.0;
-    s.wilt_water = 0.0;
-    s.full_water = 0.5;
-    s.sun_shade_max = 0.5;
-    s.sun_dark_shelter = 0.0;
-    s.sun_cap_loss_per_s = 0.5 / DT;
-    s.sun_mycelium_loss_per_s = 0.2 / DT;
-    c
-}
-
-#[test]
-fn a_lit_glowcap_dies_despite_litter_while_a_shaded_one_grows() {
-    let s = site(4, 4);
-    for roof in [false, true] {
-        let mut world = soil(roof);
-        let mut flora = Flora::new(fungus_config());
-        assert!(flora.apply(
-            &world,
-            Command::SeedOnFace {
-                site: s,
-                species: Species::Glowcap,
-                wood: 0.5,
-            }
-        ));
-        litter(&mut flora, s, 100.0);
-        let initial = *flora.view().fungus_at(s).unwrap();
-        flora.step(&mut world);
-        let first = *flora
-            .view()
-            .fungus_at(s)
-            .expect("one sun tick leaves living wood");
-        if roof {
-            assert!(
-                first.light <= flora.config().glowcap.sun_shade_max,
-                "roof gives shade"
-            );
-            assert!(
-                first.wood > initial.wood,
-                "shade permits saprotroph growth on litter"
-            );
-        } else {
-            assert!(
-                first.light > 0.99,
-                "fixture is fully exposed: {}",
-                first.light
-            );
-            assert!(
-                first.wood < initial.wood,
-                "abundant substrate cannot outgrow full sun"
-            );
-        }
-        for _ in 0..10 {
-            flora.step(&mut world);
-        }
-        assert_eq!(
-            flora.view().fungus_at(s).is_some(),
-            roof,
-            "full sun kills the stock; shade keeps it alive"
-        );
-        closes(&flora);
-    }
 }
 
 #[test]

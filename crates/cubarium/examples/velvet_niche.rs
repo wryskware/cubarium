@@ -423,7 +423,7 @@ fn classify(world: &World, flora: &Flora, census: &mut Census) -> Vec<(Site, usi
                     .sky
                     .entry(site)
                     .or_insert_with(|| view.sky_visibility(x as i64, y, z));
-                let g = establishment_gates_with_sky(&view, site, &probe_sc, sky, 0.0, 0.0);
+                let g = establishment_gates_with_sky(&view, site, &probe_sc, sky);
                 let w = g.mean_water.unwrap_or(0.0);
                 let wc = water_class(w, g.saturated_fraction);
                 let canopy = canopy_at(&fv, c.width, c.depth, site, f64::from(y) + pad_top);

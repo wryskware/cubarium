@@ -85,7 +85,7 @@ pub struct MyceliumConfig {
     /// fruiting and full growth at the yield.
     pub uptake_per_s: f64,
     /// Share of the food taken that becomes tissue; the rest is respired at once (the plan's
-    /// `yield`, a Rust keyword). Today's `substrate_yield`.
+    /// `yield`, a Rust keyword). The stand row's old `substrate_yield`.
     pub food_yield: f64,
     /// Drip water's food per second per unit mycelium at darkness 1 and full wetness, /s: pays
     /// upkeep and fruiting at darkness 0.5 and wetness 0.6.
@@ -94,7 +94,7 @@ pub struct MyceliumConfig {
     /// front of about 0.37 m a world day on wet ground.
     pub spread_per_s: f64,
     /// Wetness (0..1) under which a face dries and loses mycelium, and a network's wet spell
-    /// breaks. Today's `cap_flush_dry`.
+    /// breaks. The stand row's old `cap_flush_dry`.
     pub dry_below: f64,
     /// Loss per second of bone-dry mycelium in shade, /s, to litter: half gone in 3 days.
     pub dry_death_per_s: f64,
@@ -107,7 +107,7 @@ pub struct MyceliumConfig {
     /// A losing face under this much mycelium per m² dies whole, kg/m² (8 mg on a 0.125 m face,
     /// 3 % of a littered face's capacity).
     pub gone_per_m2: f64,
-    /// Share of a face's mycelium a grazer can reach. Today's `mycelium_graze_fraction`.
+    /// Share of a face's mycelium a grazer can reach. The stand row's old `mycelium_graze_fraction`.
     pub graze_fraction: f64,
     /// A network's store cap and flush size as a share of its mass (between `troop_min_kg` and
     /// `troop_max_kg`): with `fruit_per_s`, a store fills in 3 wet days.
@@ -1305,8 +1305,10 @@ pub fn mycelium_founds_bare(config: &FloraConfig, view: &VoxelView<'_>, site: Si
 impl Flora {
     /// **Rule 9, a new world's networks**: on the best faces (most capacity first: logs, dark
     /// floors and deep litter), at least `found_spacing_m` apart, one network each
-    /// ([`Flora::found_network`]). Returns how many were founded. World founding calls it
-    /// (`cubarium-voxel-sim`, `habitat.rs`, the fungus stage), after the founder logs are laid.
+    /// ([`Flora::found_network`]), and `found_spacing_m` from every face a network that
+    /// already lives holds (a re-found, or a map editor's fill over a living world). Returns
+    /// how many were founded. World founding calls it (`cubarium-voxel-sim`, `habitat.rs`,
+    /// the fungus stage), after the founder logs are laid.
     pub fn found_mycelium(&mut self, world: &World) -> usize {
         let view = world.view();
         let cfg = view.config;
@@ -1336,6 +1338,11 @@ impl Flora {
         let wrap = cfg.wrap().metres(cfg.voxel_m);
         let mut grid: FxHashMap<(i64, i64), Vec<Site>> = FxHashMap::default();
         let (gw, gd) = ((i64::from(cfg.width) + cell - 1) / cell, (i64::from(cfg.depth) + cell - 1) / cell);
+        // The networks that already live keep their room: each face they hold is a site the
+        // new ones stay `found_spacing_m` from.
+        for g in self.ground.iter().filter(|g| g.net != 0) {
+            grid.entry((i64::from(g.site.x) / cell, i64::from(g.site.z) / cell)).or_default().push(g.site);
+        }
         let mut n = 0;
         for (_, site) in cand {
             let (cx, cz) = (i64::from(site.x) / cell, i64::from(site.z) / cell);
@@ -1540,7 +1547,7 @@ impl Flora {
 
     /// **Mycelium grazed** off `site`'s ground pool: up to `want` and at most the edible share
     /// ([`FloraView::edible_mycelium_at`]), pro rata, booked consumed and `myc_taken`. (Named
-    /// apart from [`Flora::take_mycelium`], the glowcap stands' take, which package 5 removes.)
+    /// for the ground pool; the glowcap stands' own take is gone, MYC-CLEAN.)
     pub fn take_ground_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
         let edible = self.view().edible_mycelium_at(site);

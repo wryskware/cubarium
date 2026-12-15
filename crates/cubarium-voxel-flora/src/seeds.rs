@@ -41,7 +41,7 @@ use rustc_hash::FxHashSet;
 use crate::step::{
     DOMAIN_ATTRITION, DOMAIN_BURR, DOMAIN_BURR_HOLD, DOMAIN_CLONAL, DOMAIN_DISPERSAL, DOMAIN_GERMINATION,
     DOMAIN_FIELD_LANDING, DOMAIN_OVERTOP, DOMAIN_RUNNER, DOMAIN_SPORES, DOMAIN_WATER, DOMAIN_WIND, Establish, Rng, add_litter_cap, die,
-    establishment_gates_with_sky, mix, provisioned_slot, pull_mineral, standing_water_beside, substrate_pools_in_box,
+    establishment_gates_with_sky, mix, provisioned_slot, pull_mineral, standing_water_beside,
 };
 #[cfg(test)]
 use crate::step::establishes;
@@ -472,8 +472,6 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &
 /// - a photosynthetic species with a light margin ([`crate::step::canopy_pays`]): the stands
 ///   within [`crate::step::shade_reach`] columns of the site (any height), and the site's
 ///   soluble mineral;
-/// - a saprotroph ([`crate::step::substrate_pools_in_box`]): the dead wood and litter of the
-///   ground within its `rooting_radius` columns;
 /// - nothing else the seed bank writes (the gates read the world; the sky cache only ever
 ///   gains the same value for a site).
 ///
@@ -648,10 +646,6 @@ impl Ahead {
         if sc.trophic == crate::Trophic::Photo && sc.establish_light_margin > 0.0 {
             fresh &= !self.ground_dirty.contains(&site);
             fresh &= !self.stand_dirty.iter().any(|&d| self.near(site, d, self.shade));
-        }
-        if sc.trophic == crate::Trophic::Saprotroph {
-            let r = i64::from(sc.rooting_radius);
-            fresh &= !self.ground_dirty.iter().any(|&d| self.near(site, d, r));
         }
         if !fresh {
             self.stale += 1;
@@ -842,7 +836,6 @@ fn seed_bank_at_with(
                 return true;
             }
             ground[gi].sprouting = None;
-            ground[gi].sprouting_fungus = None;
         }
         false
     });
@@ -997,18 +990,16 @@ fn germinate(
     let mut winners: Vec<(Site, Species, Option<Species>, bool)> = Vec::new();
     for &gi in tested {
         let site = ground[gi].site;
-        // Each place on the face ([`FaceLayer`]) runs its own lottery among its own
-        // species' banks, against its own occupant: a plant seed never meets the glowcap
-        // on its face and a spore never meets the plant.
-        for place in FaceLayer::ALL {
+        // The face's plant place runs the lottery (a recruit beneath comes up through it).
+        for place in [FaceLayer::Plant] {
         // A bare place takes any seed that passes; a place held by a **ground cover** takes
         // only a seed that may come up through that cover, on its own draw, and keeps an
         // arm across checks — that is an overtopping arm; any other stand holds its place,
         // and a place that has gained such a stand clears its arm.
         // A face holding two plants (CONTEST, `FaceLayer::Under`) takes no third.
         let ro = cols;
-        if place == FaceLayer::Plant && find_in(ro, config, stands, site, FaceLayer::Under).is_some() {
-            *ground[gi].arm_mut(place) = None;
+        if find_in(ro, config, stands, site, FaceLayer::Under).is_some() {
+            ground[gi].sprouting = None;
             continue;
         }
         let held_here = find_in(ro, config, stands, site, place);
@@ -1031,7 +1022,7 @@ fn germinate(
             Err(_) => None,
             Ok(si) if config.species(stands[si].species).ground_cover => Some(stands[si].species),
             Ok(_) => {
-                *ground[gi].arm_mut(place) = None;
+                ground[gi].sprouting = None;
                 continue;
             }
         };
@@ -1054,8 +1045,8 @@ fn germinate(
             if crate::groundcover::in_field(config, species) {
                 continue;
             }
-            // MYC-SWITCH: the glowcap is a mycelium on the ground now (`mycelium.rs`), never
-            // a stand: no saprotroph seed comes up.
+            // The glowcap is its mycelium (`mycelium.rs`), never a stand: no saprotroph seed
+            // comes up.
             if sc.trophic == crate::Trophic::Saprotroph {
                 continue;
             }
@@ -1096,9 +1087,8 @@ fn germinate(
             if verdict != Establish::Yes {
                 rec.gate_fail += u32::from(mine);
                 if mine {
-                    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
                     let vis = crate::step::sky_at(sky, view, site);
-                    let g = establishment_gates_with_sky(view, site, sc, vis, dead_wood, litter);
+                    let g = establishment_gates_with_sky(view, site, sc, vis);
                     let night = sc.trophic == crate::Trophic::Photo && daylight <= 0.0;
                     rec.gate_light += u32::from(night || !g.light_ok);
                     rec.gate_moisture += u32::from(!g.pore_ok);
@@ -1127,9 +1117,9 @@ fn germinate(
                     )
             })
         };
-        let armed_before = ground[gi].arm(place);
+        let armed_before = ground[gi].sprouting;
         let now = if config.sprout_after_arming {
-            arm_or_sprout(ground[gi].arm_mut(place), &candidates, drawn)
+            arm_or_sprout(&mut ground[gi].sprouting, &candidates, drawn)
         } else {
             drawn()
         };
@@ -1550,41 +1540,14 @@ struct Daughter {
     origin: Site,
 }
 
-/// The factor on a donor's [`SpeciesConfig::propagule_rate`] from its caps:
-/// `1 − s + s · min(P / (alpha · W), 1)`, `s` its [`SpeciesConfig::propagule_cap_share`].
-/// 1 for a species whose share is 0, and for a stand with no foliage capacity to read.
-pub(crate) fn propagule_fullness_factor(sc: &SpeciesConfig, stand: &Stand) -> f64 {
-    let s = sc.propagule_cap_share.clamp(0.0, 1.0);
-    if !(s > 0.0) {
-        return 1.0;
-    }
-    let full = sc.alpha * stand.wood;
-    let fullness = if full > 0.0 && full.is_finite() {
-        (stand.foliage / full).clamp(0.0, 1.0)
-    } else {
-        return 1.0;
-    };
-    1.0 - s + s * fullness
-}
-
 enum PropagationPlan {
     Runner(Vec<(Site, Establish)>),
     Seed(Landing),
-    /// A spore's landing as the ground stood when the sweep began (PLANT-THREADS). A
-    /// saprotroph's gate reads the dead wood and litter around each face it tries, and a
-    /// seed lost earlier in the sweep is litter there: the sweep takes this landing only
-    /// while no such litter has fallen within its reads ([`spore_reads_reach`]), and reads
-    /// the ground again otherwise.
+    /// A spore's landing, read on the workers (PLANT-THREADS): its gates read the world and
+    /// not the ground, so nothing the sweep writes moves it.
     Spore(Landing),
-    /// Read in the serial sweep: a saprotroph's runner, whose target reads the substrate.
+    /// Read in the serial sweep.
     Serial,
-}
-
-/// How far from a spore donor's column, in columns along x and along z, its landing reads the
-/// ground ([`spore_target`], [`dark_spore_target`]): a face within `hop`, and around it the
-/// substrate box ([`crate::step::substrate_pools_in_box`]) of `rooting_radius`.
-fn spore_reads_reach(sc: &SpeciesConfig) -> i64 {
-    i64::from(sc.hop) + i64::from(sc.rooting_radius)
 }
 
 /// Whether column `b` lies within `reach` columns of `a` on both axes, by the shorter way
@@ -1656,15 +1619,10 @@ fn plan_propagation_with(
                     continue;
                 }
                 let sc = config.species(donor.species);
-                // MYC-SWITCH: a saprotroph stand (none is founded or germinates any more)
-                // casts no spores and sends no runner: the mycelium's spores are rule 7's.
-                if sc.trophic == crate::Trophic::Saprotroph {
-                    continue;
-                }
                 let mut parcel = donor.parcel;
                 if donor.wood >= sc.donor_min {
                     let ask =
-                        (sc.propagule_rate * dt * propagule_fullness_factor(sc, donor)).max(0.0);
+                        (sc.propagule_rate * dt).max(0.0);
                     let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
                     let take = (donor.reserve - floor)
                         .max(0.0)
@@ -1698,7 +1656,6 @@ fn plan_propagation_with(
                 } else {
                     PropagationPlan::Seed(landing(
                         view,
-                        ground,
                         config,
                         sc,
                         donor.site,
@@ -1721,9 +1678,8 @@ fn plan_propagation_with(
         })
         .collect();
     if !spores.is_empty() {
-        // PAR-FINISH: a spore's landing is its tries' faces' gates, each a sky ray and a
-        // substrate box, and one landing alone could hold the workers up (a dark spore's tries
-        // see every roofed face in their columns). So its draws are made first, a spore a
+        // PAR-FINISH: a spore's landing is its tries' faces' gates, and one landing alone
+        // could hold the workers up. So its draws are made first, a spore a
         // task ([`spore_tries`]); every face's gates are then read on the workers, all the
         // spores' faces in one list; and each landing is picked from its own faces' gates in
         // their order ([`spore_pick`]), as [`spore_target`] reads them one by one.
@@ -1745,18 +1701,18 @@ fn plan_propagation_with(
         let faces: Vec<(usize, Site)> = tries
             .iter()
             .enumerate()
-            .flat_map(|(i, t)| t.cands.iter().map(move |&(site, _)| (i, site)))
+            .flat_map(|(i, t)| t.cands.iter().map(move |&site| (i, site)))
             .collect();
         let species: Vec<Species> = spores.iter().map(|&(k, j)| stands[plans[k][j].0].species).collect();
         let (faces_ro, species_ro) = (&faces[..], &species[..]);
         cubarium_voxel::voxel_seq_next!(ssp, "spores.gates");
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count("spores.faces", faces.len() as u64);
-        let gates: Vec<(bool, f64)> = crate::step::for_pieces(faces.len(), threads, SPORE_FACE_PIECE, 8, |range| {
+        let gates: Vec<bool> = crate::step::for_pieces(faces.len(), threads, SPORE_FACE_PIECE, 8, |range| {
             cubarium_voxel::voxel_spot!("propagate.spores.workers", {
                 faces_ro[range]
                     .iter()
-                    .map(|&(i, site)| spore_gate(view, ground, site, config.species(species_ro[i])))
+                    .map(|&(i, site)| ground_passes(view, site, config.species(species_ro[i])))
                     .collect::<Vec<_>>()
             })
         })
@@ -1765,9 +1721,9 @@ fn plan_propagation_with(
         #[cfg(test)]
         crate::step::finish_count(crate::step::FinishCount::SporeFaces, faces.len() as u64);
         let mut at = 0;
-        for ((&(k, j), t), &sp) in spores.iter().zip(tries).zip(&species) {
+        for (&(k, j), t) in spores.iter().zip(tries) {
             let n = t.cands.len();
-            let target = spore_pick(t, &gates[at..at + n], config.species(sp).dark_spore_bias);
+            let target = spore_pick(t, &gates[at..at + n]);
             at += n;
             plans[k][j].1 = PropagationPlan::Spore(target);
         }
@@ -1778,24 +1734,19 @@ fn plan_propagation_with(
 }
 
 /// PAR-FINISH: the fewest spore faces a worker reads the gates of: one, as a face's gates
-/// (a substrate box, and for the few that pass it a sky ray) cost from a few to tens of
-/// microseconds, measured 1.1 ms for 33 faces before [`spore_gate`] skipped the shut faces' rays.
+/// cost from a few to tens of microseconds.
 const SPORE_FACE_PIECE: usize = 1;
 
-/// PAR-FINISH: a spore landing's draws ([`spore_target`]'s, or [`dark_spore_target`]'s):
-/// the faces its tries reach in the order the landing reads them, `true` for a column's
-/// highest face, and its stream after the tries' draws.
+/// PAR-FINISH: a spore landing's draws ([`spore_target`]'s): the highest faces of the columns
+/// its tries reach, in the order the landing reads them.
 struct SporeTries {
-    cands: Vec<(Site, bool)>,
-    rng: Rng,
-    dark: bool,
+    cands: Vec<Site>,
 }
 
 /// [`spore_target`]'s draws for a donor of `sc` on `home`, its faces' gates unread: the same
 /// stream, the same tries and the same faces in the same order.
 fn spore_tries(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> SporeTries {
     let home_index = view.config.index(home.x as i64, home.y, home.z) as u64;
-    let dark = sc.dark_spore_bias > 0.0 && sc.dark_sky_max > 0.0;
     let c = view.config;
     let hop = sc.hop as i64;
     let span = (2 * hop + 1) as usize;
@@ -1809,84 +1760,38 @@ fn spore_tries(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed:
             continue;
         }
         let Some(z) = c.wrap().z(z) else { continue };
-        let (x, z) = (home.x as i64 + dx, z as u32);
-        let Some(top) = landing_support(view, x, z) else {
+        let Some(top) = landing_support(view, home.x as i64 + dx, z as u32) else {
             continue;
         };
         if top != home {
-            cands.push((top, true));
-        }
-        if !dark {
-            continue;
-        }
-        for y in view.supports_in_column(x, z) {
-            if y >= top.y || (i64::from(y) - i64::from(home.y)).abs() > hop {
-                continue;
-            }
-            let site = Site { x: top.x, y, z };
-            if site == home {
-                continue;
-            }
-            cands.push((site, false));
+            cands.push(top);
         }
     }
-    SporeTries { cands, rng, dark }
+    SporeTries { cands }
 }
 
-/// Test plumbing (PAR-FINISH): [`spore_tries`]' faces and the stream after them.
+/// Test plumbing (PAR-FINISH): [`spore_tries`]' faces.
 #[cfg(test)]
-pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> (Vec<(Site, bool)>, SporeTriesForTests) {
-    let t = spore_tries(view, sc, home, world_seed, tick);
-    (t.cands.clone(), SporeTriesForTests(t))
+pub(crate) fn spore_tries_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> Vec<Site> {
+    spore_tries(view, sc, home, world_seed, tick).cands
 }
-
-/// Test plumbing (PAR-FINISH): a spore's tries, held for [`spore_pick_for_tests`].
-#[cfg(test)]
-pub(crate) struct SporeTriesForTests(SporeTries);
 
 /// Test plumbing (PAR-FINISH): [`spore_pick`] with each face's gates read here, one by one,
-/// as the plan reads them ([`spore_gate`]).
+/// as the plan reads them ([`ground_passes`]).
 #[cfg(test)]
-pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, tries: (Vec<(Site, bool)>, SporeTriesForTests)) -> Landing {
-    let gates: Vec<(bool, f64)> = tries.0.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
-    spore_pick(tries.1.0, &gates, sc.dark_spore_bias)
+pub(crate) fn spore_pick_for_tests(view: &VoxelView<'_>, sc: &SpeciesConfig, cands: Vec<Site>) -> Landing {
+    let gates: Vec<bool> = cands.iter().map(|&site| ground_passes(view, site, sc)).collect();
+    spore_pick(SporeTries { cands }, &gates)
 }
 
-/// The landing [`spore_target`] picks from `t`'s faces, `gates` each face's `(passes,
-/// darkness)` ([`ground_gates`]) in their order. Without the dark bias: the first face that
-/// passes, else litter on the last tried. With it: one face drawn by its darkness weight
-/// among those that pass, else litter on the last highest face tried.
-fn spore_pick(t: SporeTries, gates: &[(bool, f64)], bias: f64) -> Landing {
-    let SporeTries { cands, mut rng, dark } = t;
-    if !dark {
-        if let Some(k) = gates.iter().position(|g| g.0) {
-            return Landing::Bank(cands[k].0);
-        }
-        return cands.last().map_or(Landing::Retry, |c| Landing::Lost(c.0));
+/// The landing [`spore_target`] picks from `t`'s faces, `gates` each face's verdict
+/// ([`ground_passes`]) in their order: the first face that passes, else litter on the last
+/// tried.
+fn spore_pick(t: SporeTries, gates: &[bool]) -> Landing {
+    if let Some(k) = gates.iter().position(|&g| g) {
+        return Landing::Bank(t.cands[k]);
     }
-    let last = cands.iter().rev().find(|c| c.1).map(|c| c.0);
-    let mut weighed: Vec<(Site, f64)> = Vec::new();
-    for (&(site, top), &(passes, darkness)) in cands.iter().zip(gates) {
-        if top {
-            if passes {
-                weighed.push((site, 1.0 + bias * darkness));
-            }
-        } else if darkness > 0.0 && passes {
-            weighed.push((site, bias * darkness));
-        }
-    }
-    let total: f64 = weighed.iter().map(|w| w.1).sum();
-    if !(total > 0.0) {
-        return last.map_or(Landing::Retry, Landing::Lost);
-    }
-    let mut pick = rng.unit() * total;
-    for &(site, w) in &weighed {
-        if pick < w {
-            return Landing::Bank(site);
-        }
-        pick -= w;
-    }
-    Landing::Bank(weighed[weighed.len() - 1].0)
+    t.cands.last().map_or(Landing::Retry, |&c| Landing::Lost(c))
 }
 
 /// Photosynthetic gates read water, light and mineral, unchanged during the donor
@@ -1994,8 +1899,7 @@ fn pick_runner(
 
 /// §4.8: the donor's saving rule, and the two ways a package leaves.
 ///
-/// Every plant step, a stand over `donor_min` asks for `propagule_rate · dt` (times its caps'
-/// [`propagule_fullness_factor`] where spores come from the caps), gross, funded out
+/// Every plant step, a stand over `donor_min` asks for `propagule_rate · dt`, gross, funded out
 /// of its reserve above `donor_reserve_floor`; what it pays is respired for construction
 /// (`c_g`) and the rest saved in [`Stand::parcel`]. When the parcel holds one
 /// whole package it leaves:
@@ -2060,11 +1964,6 @@ pub(crate) fn propagate_with(
     );
     let mut plans = plans.iter().flatten().peekable();
     cubarium_voxel::voxel_seq_next!(spots, "propagate.sweep");
-    // Where this sweep's lost seeds have fallen as litter: what a planned spore landing
-    // could not have read.
-    let mut littered: Vec<Site> = Vec::new();
-    #[cfg(feature = "profile")]
-    let mut reread = 0u64;
 
     for si in donors.iter().map(|&si| si as usize) {
         let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
@@ -2079,15 +1978,13 @@ pub(crate) fn propagate_with(
         let slot = donor.species.index();
         let build = 1.0 + sc.build;
         // A cured stand is dormant: it funds nothing and sends nothing until it wakes.
-        // MYC-SWITCH: a saprotroph stand funds and sends nothing either (no plan was made
-        // for it): the glowcap's spores are its troops' (rule 7).
-        if donor.cured || sc.trophic == crate::Trophic::Saprotroph {
+        if donor.cured {
             continue;
         }
 
         // ---- what the rate asks for, and what the reserve can fund.
         if donor.wood >= sc.donor_min {
-            let ask = (sc.propagule_rate * dt * propagule_fullness_factor(sc, &donor)).max(0.0);
+            let ask = (sc.propagule_rate * dt).max(0.0);
             ledger.propagule_requested[slot] += ask / build;
             let floor = sc.donor_reserve_floor * sc.reserve_cap * donor.wood;
             let take = (donor.reserve - floor)
@@ -2175,22 +2072,8 @@ pub(crate) fn propagate_with(
 
         // ---- one seed.
         let target = match plan {
-            Some(PropagationPlan::Seed(target)) => *target,
-            Some(PropagationPlan::Spore(target))
-                if !littered.iter().any(|&fell| columns_within(view.config, home, fell, spore_reads_reach(sc))) =>
-            {
-                *target
-            }
-            // A planned spore whose reach this sweep's litter fell in: read again as the plan
-            // read it, against the ground as it now stands.
-            Some(PropagationPlan::Spore(_)) => {
-                #[cfg(feature = "profile")]
-                {
-                    reread += 1;
-                }
-                spore_reread(&view, ground, sc, home, world_seed, tick)
-            }
-            _ => landing(&view, ground, config, sc, home, donor.wood, world_seed, tick),
+            Some(PropagationPlan::Seed(target)) | Some(PropagationPlan::Spore(target)) => *target,
+            _ => landing(&view, config, sc, home, donor.wood, world_seed, tick),
         };
         let (site, banked) = match target {
             Landing::Bank(site) => (site, true),
@@ -2232,11 +2115,8 @@ pub(crate) fn propagate_with(
                 ledger,
             );
             ledger.seeds_lost[slot] += 1;
-            littered.push(site);
         }
     }
-    #[cfg(feature = "profile")]
-    cubarium_voxel::profile::spot::count("propagate.spores.reread", reread);
     cubarium_voxel::voxel_seq_next!(spots, "propagate.daughters");
 
     // ---- the daughters, now that the sweep is over. They join `stands` in one merge:
@@ -2465,7 +2345,6 @@ pub(crate) enum Landing {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn landing(
     view: &VoxelView<'_>,
-    ground: &[Ground],
     config: &FloraConfig,
     sc: &SpeciesConfig,
     home: Site,
@@ -2479,7 +2358,7 @@ pub(crate) fn landing(
             .map_or(Landing::Retry, Landing::Bank),
         Dispersal::Wind => wind_target(view, config, sc.hop, home, world_seed, home_index, tick)
             .map_or(Landing::Retry, Landing::Bank),
-        Dispersal::Spores => spore_target(view, ground, sc, home, world_seed, home_index, tick),
+        Dispersal::Spores => spore_target(view, sc, home, world_seed, home_index, tick),
         Dispersal::Water => water_target(view, sc, home, world_seed, home_index, tick),
         Dispersal::Wald => wald_target(view, config, sc, home, wood, world_seed, home_index, tick)
             .map_or(Landing::Retry, Landing::Bank),
@@ -2689,69 +2568,24 @@ fn wind_target(
 /// Every gate but light: the ground a spore can wait on. Light is the bank's to wait for
 /// — a spore rain falls in the shade too. Written as the predicate with the light gate
 /// opened, so a gate added to [`Gates`] is read here without a second list of them.
-fn ground_passes(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesConfig) -> bool {
-    ground_gates(view, ground, site, sc).passes()
+fn ground_passes(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> bool {
+    ground_gates(view, site, sc).passes()
 }
 
 /// [`ground_passes`]'s reading. A species with a dark habitat reads the site's real sky,
 /// because its darkness opens gates; every other species reads open sky, as it always
 /// has, since its light gate is opened anyway.
-fn ground_gates(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesConfig) -> Gates {
-    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
+fn ground_gates(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig) -> Gates {
     let sky = if sc.dark_sky_max > 0.0 {
         view.sky_visibility(site.x as i64, site.y, site.z)
     } else {
         1.0
     };
-    let g = establishment_gates_with_sky(view, site, sc, sky, dead_wood, litter);
+    let g = establishment_gates_with_sky(view, site, sc, sky);
     Gates {
         light_ok: true,
         ..g
     }
-}
-
-/// [`ground_gates`]' `(passes, darkness)` for one spore face, read so that a face shut
-/// whatever its sky never casts the sky ray (SPORE-PLAN: a cold sky read was about 40 of a
-/// dark face's 46 µs, and nine faces in ten fail on their substrate alone).
-///
-/// The sky only reaches the gates through the face's darkness, and darkness only opens
-/// them: the cave damp raises the water read ([`SpeciesConfig::damp_available`]) and the
-/// legacy seep may open the substrate gate ([`crate::step::substrate_open`]); no gate
-/// closes in the dark (the light gate is open here, as in [`ground_gates`]). So the gates
-/// are read first at the face's darkest, no sky at all, and a face shut there is shut. The
-/// verdict is [`ground_gates`]' to the bit, and so is the darkness of a face that passes; a
-/// face that fails reads darkness 0, which [`spore_pick`] never weighs.
-fn spore_gate(view: &VoxelView<'_>, ground: &[Ground], site: Site, sc: &SpeciesConfig) -> (bool, f64) {
-    let (dead_wood, litter) = substrate_pools_in_box(view, ground, site, sc);
-    // `darkness` falls as the sky rises, so no sky is the darkest a face can be.
-    if !crate::step::substrate_open(sc, dead_wood, litter, sc.darkness(0.0)) {
-        return (false, 0.0);
-    }
-    let gates = |sky: f64| Gates {
-        light_ok: true,
-        ..establishment_gates_with_sky(view, site, sc, sky, dead_wood, litter)
-    };
-    if !(sc.dark_sky_max > 0.0) {
-        let g = gates(1.0);
-        return (g.passes(), g.darkness);
-    }
-    if !gates(0.0).passes() {
-        return (false, 0.0);
-    }
-    let g = gates(view.sky_visibility(site.x as i64, site.y, site.z));
-    (g.passes(), g.darkness)
-}
-
-/// One spore landing read whole on the calling thread, as the plan reads it on the workers:
-/// [`spore_tries`]' faces, each face's [`spore_gate`], then [`spore_pick`]. The landing
-/// [`spore_target`] gives, without the sky ray of a face shut at any sky. The sweep reads a
-/// planned landing again through this when litter has fallen within its reach since the plan;
-/// through [`spore_target`]'s full gates that re-read cast the rays the plan had skipped
-/// (measured: the sweep up 1.0 ms a tick on the day-12 world, more than the plan saved).
-fn spore_reread(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, home: Site, world_seed: u64, tick: u64) -> Landing {
-    let tries = spore_tries(view, sc, home, world_seed, tick);
-    let gates: Vec<(bool, f64)> = tries.cands.iter().map(|&(site, _)| spore_gate(view, ground, site, sc)).collect();
-    spore_pick(tries, &gates, sc.dark_spore_bias)
 }
 
 /// **Spores**: up to [`SpeciesConfig::spore_tries`] columns drawn uniformly within `hop` — a spore
@@ -2760,16 +2594,12 @@ fn spore_reread(view: &VoxelView<'_>, ground: &[Ground], sc: &SpeciesConfig, hom
 /// none is litter on the last face it tried.
 fn spore_target(
     view: &VoxelView<'_>,
-    ground: &[Ground],
     sc: &SpeciesConfig,
     home: Site,
     world_seed: u64,
     home_index: u64,
     tick: u64,
 ) -> Landing {
-    if sc.dark_spore_bias > 0.0 && sc.dark_sky_max > 0.0 {
-        return dark_spore_target(view, ground, sc, home, world_seed, home_index, tick);
-    }
     let c = view.config;
     let hop = sc.hop as i64;
     let span = (2 * hop + 1) as usize;
@@ -2790,82 +2620,11 @@ fn spore_target(
             continue;
         }
         last = Some(site);
-        if ground_passes(view, ground, site, sc) {
+        if ground_passes(view, site, sc) {
             return Landing::Bank(site);
         }
     }
     last.map_or(Landing::Retry, Landing::Lost)
-}
-
-/// **Spores that favour the dark** ([`SpeciesConfig::dark_spore_bias`] above 0): the same
-/// column draws as [`spore_target`], but every try's candidates are gathered before one is
-/// picked, each weighed by its darkness. A column's highest support face weighs
-/// `1 + bias · darkness`; a support face **under a roof** in the same column — a cave or
-/// overhang floor, which the undarkened rain never reaches — weighs `bias · darkness`,
-/// when it is dark at all and within `hop` rows of the donor's own face. Only candidates
-/// whose ground passes ([`ground_passes`]) are weighed; one is drawn from the same keyed
-/// stream. With none, the rain is litter on the last highest face tried, as before.
-fn dark_spore_target(
-    view: &VoxelView<'_>,
-    ground: &[Ground],
-    sc: &SpeciesConfig,
-    home: Site,
-    world_seed: u64,
-    home_index: u64,
-    tick: u64,
-) -> Landing {
-    let c = view.config;
-    let hop = sc.hop as i64;
-    let span = (2 * hop + 1) as usize;
-    let bias = sc.dark_spore_bias;
-    let mut rng = Rng::keyed(DOMAIN_SPORES, world_seed, home_index, tick);
-    let mut last = None;
-    let mut weighed: Vec<(Site, f64)> = Vec::new();
-    for _ in 0..sc.spore_tries.max(1) {
-        let dx = rng.below(span) as i64 - hop;
-        let dz = rng.below(span) as i64 - hop;
-        let z = home.z as i64 + dz;
-        if (dx, dz) == (0, 0) {
-            continue;
-        }
-        let Some(z) = c.wrap().z(z) else { continue };
-        let (x, z) = (home.x as i64 + dx, z as u32);
-        let Some(top) = landing_support(view, x, z) else {
-            continue;
-        };
-        if top != home {
-            last = Some(top);
-            let g = ground_gates(view, ground, top, sc);
-            if g.passes() {
-                weighed.push((top, 1.0 + bias * g.darkness));
-            }
-        }
-        for y in view.supports_in_column(x, z) {
-            if y >= top.y || (i64::from(y) - i64::from(home.y)).abs() > hop {
-                continue;
-            }
-            let site = Site { x: top.x, y, z };
-            if site == home {
-                continue;
-            }
-            let g = ground_gates(view, ground, site, sc);
-            if g.darkness > 0.0 && g.passes() {
-                weighed.push((site, bias * g.darkness));
-            }
-        }
-    }
-    let total: f64 = weighed.iter().map(|w| w.1).sum();
-    if !(total > 0.0) {
-        return last.map_or(Landing::Retry, Landing::Lost);
-    }
-    let mut pick = rng.unit() * total;
-    for &(site, w) in &weighed {
-        if pick < w {
-            return Landing::Bank(site);
-        }
-        pick -= w;
-    }
-    Landing::Bank(weighed[weighed.len() - 1].0)
 }
 
 /// A standing-water margin for this species: settled standing water on the face or beside
@@ -3186,9 +2945,6 @@ mod seed_propagate_independent_tests;
 #[path = "seed_propagate_tests.rs"]
 mod seed_propagate_tests;
 
-#[cfg(test)]
-#[path = "spore_gate_indep_tests.rs"]
-mod spore_gate_indep_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3450,96 +3206,6 @@ mod tests {
                 assert_conserved(&f, "crown edge");
             }
         }
-    }
-
-    #[cfg(feature = "parallel")]
-    #[test]
-    #[ignore = "MYC-CLEAN: glowcap stands removed"]
-    fn rain_end_revisits_a_shaded_corner_after_its_cover_dies_in_the_same_draw() {
-        use crate::par_finish_bank_indep_tests::{FLOWER, FUNGUS, TURF, face, floor, knobs, land, plant, stand};
-        let world = floor(4, 5);
-        let (source, corner) = (face(0, 0), face(3, 4));
-        // Both draw on tick 1. Tick 2 has no scheduled sites to force a merge.
-        assert_eq!((check_phase(source, 2), check_phase(corner, 2)), (1, 1));
-        let mut c = knobs(&world);
-        c.light_extinction_k = 1e6;
-        let tree = Species::Umbrellafrond;
-        let cover = c.species_mut(tree);
-        cover.ground_cover = true;
-        cover.falls = false;
-        cover.crown_radius_m = [1.0; 2];
-        cover.crown_height_m = [1.0; 2];
-        let turf = c.species_mut(TURF);
-        turf.crown_radius_m = [0.0; 2];
-        turf.overtop_per_check = 1.0;
-        turf.overtop_covers = vec![tree];
-        let flower = c.species_mut(FLOWER);
-        flower.establish_light_margin = 1e-12;
-        flower.wilt_water = 0.0;
-        flower.full_water = 0.0;
-        let mut base = Flora::new(c);
-        plant(&mut base, &world, source, tree);
-        base.config.species_mut(FUNGUS).establish_substrate_min = base.stands[0].wood / 2.0;
-        land(&mut base, source, TURF, 1.0);
-        land(&mut base, corner, FLOWER, 1.0);
-        land(&mut base, corner, FUNGUS, 1.0);
-        base.tick = 2;
-        for rain_end in [false, true] {
-            let mut f = base.clone();
-            f.was_raining = rain_end;
-            crate::step::with_test_pieces(false, 1, || seed_bank(&mut f, &world, 2, &Active::all(), None, 2));
-            // The corner first sees the live tree. Only a rain-end draw sees
-            // the newly opened sky and the dead wood across both seams.
-            assert!(stand(&f, source, TURF));
-            assert_eq!(f.ledger.canopy_refused[FLOWER.index()], 1);
-            for species in [FLOWER, FUNGUS] {
-                assert_eq!(stand(&f, corner, species), rain_end);
-                assert_eq!(whole_seeds(&f, corner, species), if rain_end { 0.0 } else { 1.0 });
-            }
-            assert_conserved(&f, "rain-end draw");
-        }
-    }
-
-    #[cfg(feature = "parallel")]
-    #[test]
-    #[ignore = "MYC-CLEAN: glowcap stands removed"]
-    fn replacing_adjacent_covers_books_both_places_and_deaths_in_site_order() {
-        use crate::columns::StandColumns;
-        use crate::par_finish_bank_indep_tests::{FUNGUS, TURF, face, floor, knobs, land, plant};
-        let world = floor(4, 4);
-        let mut c = knobs(&world);
-        c.seed_check_s = DT;
-        c.species_mut(TURF).overtop_per_check = 1.0;
-        c.species_mut(TURF).overtop_covers = vec![Species::Velvetpad];
-        c.species_mut(FUNGUS).establish_substrate_min = 0.0;
-        let mut f = Flora::new(c);
-        // Reverse input order. Each place retains a second seed for the recheck.
-        for site in [face(1, 2), face(1, 1)] {
-            plant(&mut f, &world, site, Species::Velvetpad);
-            land(&mut f, site, FUNGUS, 2.0);
-            land(&mut f, site, TURF, 2.0);
-        }
-        let covers = f.stands.clone();
-        let first = f.ledger.births;
-        let mut cols = StandColumns::build(&f.stands, 4, 4).unwrap();
-        f.tick = 2;
-        seed_bank(&mut f, &world, 2, &Active::all(), Some(&mut cols), 1);
-        assert_eq!(f.death_log.len(), 2);
-        assert_eq!(f.stands.len(), 4);
-        for (i, cover) in covers.iter().enumerate() {
-            assert_eq!(f.death_log[i], DeathRecord {
-                id: cover.id, site: cover.site, species: cover.species, cause: DeathCause::Overtopped,
-            });
-            assert_eq!(f.view().ground_at(cover.site).unwrap().dead_wood, cover.wood);
-            for (j, species) in [TURF, FUNGUS].into_iter().enumerate() {
-                let k = 2 * i + j;
-                let b = &f.stands[k];
-                assert_eq!((b.site, b.species, b.id), (cover.site, species, first + k as u64));
-                assert_eq!(whole_seeds(&f, cover.site, species), 1.0);
-            }
-        }
-        assert_eq!(cols, StandColumns::build(&f.stands, 4, 4).unwrap());
-        assert_conserved(&f, "simultaneous cover replacements");
     }
 
     #[cfg(feature = "parallel")]
@@ -3847,10 +3513,9 @@ mod tests {
         let sc = config.velvetpad.clone();
         let view = world.view();
         let home = Site { x: 8, y: 2, z: 8 };
-        let ground: Vec<Ground> = Vec::new();
         let (mut banked, mut lost) = (0, 0);
         for tick in 0..400u64 {
-            match landing(&view, &ground, &FloraConfig::default(), &sc, home, 0.0, 11, tick) {
+            match landing(&view, &FloraConfig::default(), &sc, home, 0.0, 11, tick) {
                 Landing::Bank(site) => {
                     banked += 1;
                     assert_ne!(site, home);
@@ -3917,10 +3582,9 @@ mod tests {
         assert!(!margin(Site { x: 7, y: 1, z: 3 }));
         assert!(!margin(Site { x: 1, y: 2, z: 3 }));
         let home = Site { x: 2, y: 2, z: 3 };
-        let ground: Vec<Ground> = Vec::new();
         let mut banked = 0;
         for tick in 0..200u64 {
-            match landing(&view, &ground, &FloraConfig::default(), &sc, home, 0.0, 11, tick) {
+            match landing(&view, &FloraConfig::default(), &sc, home, 0.0, 11, tick) {
                 Landing::Bank(site) => {
                     banked += 1;
                     assert!(
@@ -4487,13 +4151,12 @@ mod tests {
         }
         let view = world.view();
         let home = Site { x: 8, y: 2, z: 8 };
-        let ground: Vec<Ground> = Vec::new();
         let banked = |tries: u32| {
             let mut sc = config.velvetpad.clone();
             sc.hop = 5;
             sc.spore_tries = tries;
             (0..400u64)
-                .filter(|&t| matches!(landing(&view, &ground, &FloraConfig::default(), &sc, home, 0.0, 11, t), Landing::Bank(_)))
+                .filter(|&t| matches!(landing(&view, &FloraConfig::default(), &sc, home, 0.0, 11, t), Landing::Bank(_)))
                 .count()
         };
         let (two, eight) = (banked(2), banked(8));
@@ -4501,12 +4164,10 @@ mod tests {
         assert!(two > 0, "two tries still land some");
     }
 
-    /// The spore picker as it stood before the dark bias: up to `spore_tries` columns
-    /// drawn uniformly within `hop`, the first whose highest support face passes the
-    /// ground gates. Kept here so `dark_spore_bias` 0 can be held to it.
+    /// The spore picker worked from its rule: up to `spore_tries` columns drawn uniformly
+    /// within `hop`, the first whose highest support face passes the ground gates.
     fn reference_spore_target(
         view: &VoxelView<'_>,
-        ground: &[Ground],
         sc: &SpeciesConfig,
         home: Site,
         world_seed: u64,
@@ -4532,17 +4193,15 @@ mod tests {
                 continue;
             }
             last = Some(site);
-            if ground_passes(view, ground, site, sc) {
+            if ground_passes(view, site, sc) {
                 return Landing::Bank(site);
             }
         }
         last.map_or(Landing::Retry, Landing::Lost)
     }
 
-    /// A wet 16 × 16 slab with a rock roof at `y = 4` over `z >= 10`: the floor under it is
-    /// dark, the roof's top and the open floor are lit. Litter on every floor face, so the
-    /// lit floor passes the glowcap's substrate gate too.
-    fn half_roofed() -> (World, Vec<Ground>) {
+    /// A wet 16 × 16 slab with a rock roof at `y = 4` over `z >= 10`.
+    fn half_roofed() -> World {
         let (width, depth) = (16u32, 16u32);
         let mut world = slab(width, depth, 0.6);
         for z in 10..depth {
@@ -4555,57 +4214,27 @@ mod tests {
                 });
             }
         }
-        let mut ground = Vec::new();
-        for z in 0..depth {
-            for x in 0..width {
-                let mut g = Ground::new(Site { x, y: 2, z }, 0.0);
-                g.litter = 1.0;
-                ground.push(g);
-            }
-        }
-        ground.sort_by_key(|g| g.site);
-        (world, ground)
+        world
     }
 
-    /// `dark_spore_bias` 0 picks exactly what the undarkened picker picks; above 0 a larger
-    /// share of the landings falls on dark faces.
+    /// A spore species' landing is the picker worked from its rule, tick by tick, on a
+    /// world half under a roof (MYC-CLEAN: the dark bias went with the glowcap stands).
     #[test]
-    fn the_dark_spore_bias_at_zero_is_the_undarkened_pick_and_above_zero_favours_the_dark() {
-        let (world, ground) = half_roofed();
+    fn a_spore_landing_is_the_rule_s_pick() {
+        let world = half_roofed();
         let view = world.view();
         let config = FloraConfig::default();
         let home = Site { x: 8, y: 2, z: 7 };
-        let mut zero = config.glowcap.clone();
-        zero.dark_spore_bias = 0.0;
+        let mut sc = config.velvetpad.clone();
+        sc.dispersal = Dispersal::Spores;
+        sc.hop = 5;
+        let mut banked = 0;
         for tick in 0..600u64 {
-            assert_eq!(
-                landing(&view, &ground, &config, &zero, home, 0.0, 11, tick),
-                reference_spore_target(&view, &ground, &zero, home, 11, tick),
-                "tick {tick}"
-            );
+            let got = landing(&view, &config, &sc, home, 0.0, 11, tick);
+            assert_eq!(got, reference_spore_target(&view, &sc, home, 11, tick), "tick {tick}");
+            banked += usize::from(matches!(got, Landing::Bank(_)));
         }
-        let dark_share = |sc: &SpeciesConfig| {
-            let (mut dark, mut banked) = (0u32, 0u32);
-            for tick in 0..2000u64 {
-                if let Landing::Bank(site) = landing(&view, &ground, &config, sc, home, 0.0, 11, tick) {
-                    banked += 1;
-                    let sky = view.sky_visibility(site.x as i64, site.y, site.z);
-                    if sc.darkness(sky) >= 0.5 {
-                        dark += 1;
-                    }
-                }
-            }
-            assert!(banked > 500, "only {banked} landed");
-            f64::from(dark) / f64::from(banked)
-        };
-        let mut strong = config.glowcap.clone();
-        strong.dark_spore_bias = 4.0;
-        let (at_zero, biased) = (dark_share(&zero), dark_share(&strong));
-        assert!(
-            biased > at_zero + 0.1,
-            "bias {} lands {biased} on the dark, bias 0 {at_zero}",
-            strong.dark_spore_bias
-        );
+        assert!(banked > 0, "fixture: no spore landed");
     }
 }
 

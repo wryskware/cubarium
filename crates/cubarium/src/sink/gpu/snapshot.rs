@@ -1538,7 +1538,6 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
         carrion_energy,
         last_landing,
         sprouting,
-        sprouting_fungus,
         film,
         film_mineral,
         film_energy,
@@ -1564,7 +1563,6 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
     d.carrion_energy = *carrion_energy;
     d.last_landing = *last_landing;
     d.sprouting = *sprouting;
-    d.sprouting_fungus = *sprouting_fungus;
     d.film = *film;
     d.myc = *myc;
     d.myc_mineral = *myc_mineral;

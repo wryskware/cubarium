@@ -60,9 +60,9 @@ fn founding_glowcap_networks_lie_in_the_shaded_grove_and_feed_capgnawers_there()
     config.glowcap.founder_per_m2 = 1.0;
     config.glowcap.founder_cap = 81;
     config.glowcap.founder_colony = 1;
-    config.glowcap.sun_shade_max = 0.5;
-    config.glowcap.dark_founder_share = 0.0;
-    let threshold = config.glowcap.sun_shade_max;
+    config.founder_log_shade_max = 0.5;
+    config.founder_log_dark_share = 0.0;
+    let threshold = config.founder_log_shade_max;
     let sites = habitat::support_sites(&world);
     let view = world.view();
     assert!(

@@ -129,7 +129,7 @@ fn saves_hold_one_ordered_sequence_and_rebuild_all_three_places() {
     let view = restored.view();
     let site = flat[31].site;
     assert_eq!(view.stand_at(site), Some(&flat[31]));
-    assert_eq!(view.fungus_at(site), Some(&flat[32]));
+    assert_eq!(view.stand_in(site, FaceLayer::Fungus), Some(&flat[32]));
     assert_eq!(view.understorey_at(site), Some(&flat[33]));
 
     // Stand omits a missing last_send_tick. Positional postcard needs

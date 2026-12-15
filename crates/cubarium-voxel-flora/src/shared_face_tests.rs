@@ -57,9 +57,6 @@ fn quiet() -> FloraConfig {
         s.burr_pickup = 0.0;
         s.cure_after_s = 0.0;
     }
-    // The faces are under open sky; the sun's cost is `glowcap_sun_tests`' subject.
-    c.glowcap.sun_cap_loss_per_s = 0.0;
-    c.glowcap.sun_mycelium_loss_per_s = 0.0;
     c
 }
 
@@ -156,29 +153,6 @@ fn a_plant_establishes_on_a_lit_glowcap_face_and_the_glowcap_stays() {
         assert_eq!(l.overtopped[GLOW.index()], 0, "{sp:?}");
         assert_conserved(&flora, &format!("{sp:?}"));
     }
-}
-
-/// **A glowcap comes up under a plant on litter, and the plant stays.** A spore banked on
-/// a face a velvetpad holds, with litter there for the glowcap's substrate gate: the
-/// glowcap germinates and the pad is the same stand after.
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn a_glowcap_establishes_under_a_plant_on_litter_and_the_plant_stays() {
-    let mut world = slab(3);
-    let mut flora = Flora::new(quiet());
-    litter(&mut flora, 1);
-    assert!(plant(&mut flora, &world, 1, PAD), "the pad founder");
-    flora.step(&mut world);
-    let g = flora.view().establishment_gates(&world.view(), face(1), GLOW);
-    assert!(g.passes(), "the glowcap's own gates pass on the pad's face: {g:?}");
-    let pad = on(&flora, 1, PAD).expect("the pad").id;
-    land(&mut flora, 1, GLOW);
-    checks(&mut flora, &mut world, 1, 3);
-    assert!(on(&flora, 1, GLOW).is_some(), "the glowcap came up under the pad");
-    assert_eq!(on(&flora, 1, PAD).map(|s| s.id), Some(pad), "the pad stays");
-    let l = flora.view().ledger;
-    assert_eq!(l.overtopped[PAD.index()], 0);
-    assert_conserved(&flora, "glowcap under a pad");
 }
 
 /// **MYC-SWITCH: a glowcap spore never comes up, and a glowcap stand casts none.** The

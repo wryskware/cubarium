@@ -111,7 +111,7 @@ fn between(at: u32, events: &[Between], flora: &mut Flora, world: &mut World) {
 /// `ticks` ticks of a world on `threads`, chained or overlapped, the plans early or late,
 /// with `events` between ticks: the snap after each tick, the layer at the end, and how many
 /// early plans of each kind were applied.
-fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks: u32, events: &[Between]) -> (Vec<Snap>, Flora, [u32; 3]) {
+fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks: u32, events: &[Between]) -> (Vec<Snap>, Flora, [u32; 2]) {
     let (mut world, mut flora) = (start.0.clone(), start.1.clone());
     let before = early_applied();
     let mut after = Vec::new();
@@ -123,7 +123,7 @@ fn run(start: &(World, Flora), planned: bool, late: bool, threads: usize, ticks:
         }
     });
     let now = early_applied();
-    (after, flora, [now[0] - before[0], now[1] - before[1], now[2] - before[2]])
+    (after, flora, [now[0] - before[0], now[1] - before[1]])
 }
 
 fn assert_same(label: &str, want: &[Snap], got: &[Snap]) {
@@ -152,7 +152,6 @@ fn the_finish_world_steps_the_same_with_its_plans_made_beside_the_reads() {
             let label = format!("{slices} slices, {}", if planned { "overlapped" } else { "chained" });
             let (want, reference, _) = run(&start, planned, true, 1, 2 * E, &[]);
             let l = &reference.ledger;
-            assert!(l.substrate_uptake[Species::Glowcap.index()] > 0.0, "{label}: fixture: no fungus fed");
             assert!(l.film_produced > 0.0, "{label}: fixture: no film grew");
             assert!(film_sites(&reference) > films0, "{label}: fixture: the film spread nowhere");
             assert!(l.transpired_m3 > 0.0, "{label}: fixture: nothing drank");
@@ -162,7 +161,7 @@ fn the_finish_world_steps_the_same_with_its_plans_made_beside_the_reads() {
                 if planned {
                     assert!(applied.iter().all(|&n| n > 0), "{label}, {threads} threads: early plans applied {applied:?}");
                 } else {
-                    assert_eq!(applied, [0; 3], "{label}: the chained tick plans nothing early");
+                    assert_eq!(applied, [0; 2], "{label}: the chained tick plans nothing early");
                 }
                 assert_same(&format!("{label}, {threads} threads"), &want, &got);
             }
@@ -201,44 +200,6 @@ fn the_drink_split_ahead_of_its_book_credits_every_vine_as_in_place() {
         let (got, _, applied) = run(&start, true, false, threads, 12, &[]);
         assert!(applied[0] > 0, "{threads} threads: no split was made ahead");
         assert_same(&format!("big world, {threads} threads"), &want, &got);
-    }
-}
-
-/// **Feed's wants under the defences' decay**: every stand browsed to a defence before each
-/// tick, so the decay that runs between feed's plan and its apply writes the very stand
-/// records the plan read (their `defence`, which it does not read).
-#[test]
-fn feed_planned_before_the_defences_decay_takes_what_it_takes_in_place() {
-    let (world, mut flora) = finish_world(4);
-    {
-        let s = flora.config.species_mut(Species::Glowcap);
-        s.defence_half_life_s = 0.5;
-    }
-    let start = (world, flora);
-    let browsed = |late: bool, threads: usize| {
-        let (mut world, mut flora) = (start.0.clone(), start.1.clone());
-        let before = early_applied();
-        let mut out = Vec::new();
-        let mut decayed = false;
-        with_late_plans(late, || {
-            for _ in 0..2 * E {
-                for s in &mut flora.stands {
-                    s.defence = 1.0;
-                }
-                tick(&mut flora, &mut world, true, threads);
-                decayed |= flora.stands.iter().any(|s| s.species == Species::Glowcap && s.defence < 1.0);
-                out.push(snap(&flora, &world));
-            }
-        });
-        (out, flora, decayed, early_applied()[1] - before[1])
-    };
-    let (want, reference, decayed, _) = browsed(true, 1);
-    assert!(decayed, "fixture: no glowcap's defence decayed");
-    assert!(reference.ledger.substrate_uptake[Species::Glowcap.index()] > 0.0, "fixture: no fungus fed");
-    for threads in THREADS {
-        let (got, _, _, fed) = browsed(false, threads);
-        assert!(fed > 0, "{threads} threads: no feed was planned ahead");
-        assert_same(&format!("browsed, {threads} threads"), &want, &got);
     }
 }
 

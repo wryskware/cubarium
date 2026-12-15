@@ -112,6 +112,9 @@ use cubarium_voxel::World;
 //     networks): its stands are no longer founded, germinate or cast spores, so a saved
 //     glowcap stand or spore bank means something no step reads. Schema 49 worlds are refused:
 //     no conversion (a one-off converter outside the game, `glowcap_convert`, made one copy).
+//     MYC-CLEAN, no bump: the glowcap row's stand-only knobs, `Ground::sprouting_fungus` and
+//     the ledger's `substrate_uptake`, `substrate_by_pool` and `sun_dried` are gone; a schema
+//     50 save holding them loads with them dropped by name.
 pub const SCHEMA: u32 = 50;
 
 #[derive(Serialize)]

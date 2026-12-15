@@ -11,7 +11,7 @@
 
 use cubarium_voxel::World;
 
-use crate::step::{Booked, Climate, Drink, Substrate, grow_stand, light_response};
+use crate::step::{Booked, Climate, Drink, grow_stand, light_response};
 use crate::{FloraConfig, FloraView, Ground, Site, Species, Stage, Stand};
 
 /// One tick of the world's clock as a plant reads it (`step::Climate`).
@@ -200,7 +200,6 @@ pub fn probe_traced(
             light_response(sc, h.light),
             c.climate(),
             drink,
-            Substrate::default(),
             &mut book,
         );
         out.fixed += book.fixed;
