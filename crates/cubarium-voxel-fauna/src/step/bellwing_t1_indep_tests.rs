@@ -243,6 +243,7 @@ fn open_plain(width: u32, sky: bool) -> World {
         voxel_m: V,
         seed: 7,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     };
     if sky {
@@ -424,6 +425,7 @@ fn walled(width: u32, depth: u32, wall_x: u32, topology: Topology) -> World {
         topology,
         seed: 9,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..depth {

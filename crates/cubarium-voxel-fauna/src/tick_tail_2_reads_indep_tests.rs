@@ -33,6 +33,7 @@ fn world() -> World {
         voxel_m: 0.25,
         seed: 7,
         day: DayClock { mode: DayMode::Off, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..DEPTH {
@@ -157,7 +158,7 @@ fn ref_stands(stands: &[cubarium_voxel_flora::Stand]) -> BTreeMap<u64, (usize, b
 #[test]
 fn the_stand_index_keeps_each_ids_first_place_across_runs_at_any_thread_count() {
     // A small world for one crowned vaulttree, the stand every fixture stand copies.
-    let mut w = World::empty(VoxelConfig { width: 16, height: 12, depth: 16, voxel_m: 0.25, seed: 7, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 16, height: 12, depth: 16, voxel_m: 0.25, seed: 7, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..16 {
         for x in 0..16_i64 {
             for y in 1..=2 {

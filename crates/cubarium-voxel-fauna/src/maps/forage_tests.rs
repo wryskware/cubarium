@@ -43,6 +43,7 @@ fn scene(seed: u64, topology: Topology) -> (World, Flora) {
         seed,
         topology,
         day: DayClock { start_hour: 10.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..D {

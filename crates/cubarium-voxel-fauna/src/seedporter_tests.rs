@@ -90,6 +90,7 @@ fn config(width: u32, height: u32, depth: u32, day: DayClock) -> VoxelConfig {
         voxel_m: V,
         seed: 7,
         day,
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     }
 }
@@ -1229,6 +1230,7 @@ fn wall_at(voxel_m: f64) -> (World, Flora, Vec<Face>) {
         voxel_m,
         seed: 7,
         day: clock_off(),
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let c = w.config().clone();
@@ -1589,6 +1591,7 @@ fn fine_vine_wall(v: f64) -> (World, Flora, Vec<Face>) {
         let mut world = World::empty(VoxelConfig {
             width: 32, height: 40, depth: 8, voxel_m: v,
             day: clock_off(), rain_m_per_s,
+            soil_hold_deg: 0.0,
             ..VoxelConfig::default()
         });
         soil(&mut world);

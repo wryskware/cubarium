@@ -36,6 +36,7 @@ fn torus_scene(seed: u64, slices: u32) -> (World, Flora, Site) {
         seed,
         topology: Topology::Torus,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     let m = cubarium_voxel::Materials::DEFAULT;
