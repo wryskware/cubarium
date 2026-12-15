@@ -249,7 +249,7 @@ pub struct Config {
     /// are soil ground, a wall is not: the latticevine takes only faces where soil cannot
     /// hold. 45: a working value near the angle of repose of loose soil and gravel
     /// (about 30 to 45), set where a one-to-one stair of one-voxel steps still reads as too
-    /// steep for soil. 0 or less: soil holds nowhere (every face is the vine's, the rule
+    /// steep for soil. 0: soil holds nowhere (every face is the vine's, the rule
     /// before it).
     pub soil_hold_deg: f64,
     /// The weir at an open outlet's sill: the fraction of a brim-full sill cell it passes
