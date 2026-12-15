@@ -60,7 +60,12 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   **The form** (Wrysk 2026-12-14): the mycelium is a hidden amount kept on each patch of ground, as the glassfilm
   is. A network spreads through litter and dead wood until it meets its neighbour, and puts up one troop, sized
   by its health. Troops stand along logs and under trees, come up after rain, last about a day, and shrink back
-  to the shade when it is dry; the open meadow has none. Not chosen: one stand per network with a round reach.
+  to the shade when it is dry. Not chosen: one stand per network with a round reach.
+  **The food** (Wrysk 2026-12-14, "more realistic"): any dead plant matter, the meadow's turf litter included.
+  The meadow's litter is about 70 % of the forest floor's, so the meadow grows mycelium too; drying and sun keep
+  its troops down, so a few come up there after a long wet spell and go when it dries. Caves, which hold no
+  litter or wood, feed theirs on drip water. Not chosen: only wood and tree litter. Idea (Wrysk): the meadow
+  may want a different fungus species of its own.
   Measurements and the plan: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
