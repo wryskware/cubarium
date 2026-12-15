@@ -11,6 +11,8 @@ mod independent_flora;
 mod lifespan_law;
 mod meadow_levers;
 mod meadow_round2;
+mod myc_game_indep;
+mod myc_web_indep;
 mod pyramid_tool_indep;
 mod rs_arrival_pyramid_indep;
 mod wmsync_laws;
