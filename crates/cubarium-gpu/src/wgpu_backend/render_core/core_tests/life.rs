@@ -1950,3 +1950,132 @@ fn a_patch_eases_in_over_its_ease_time() {
     assert!((n.slots[0].ease - 0.4).abs() < 1e-4, "chosen again, its ease starts from 0: {n:?}");
     rig.no_errors();
 }
+
+/// SENSOR-RECT: the picture size of [`a_chosen_animal_seen_close_gets_a_rect_hugging_its_box`].
+const RECT_PIC: (u32, u32) = (480, 270);
+
+/// The screen box (first and last pixel, inclusive) of the pixels whose surface names an
+/// animal, or `None`.
+fn animal_box(surface: &[[u32; 4]], size: (u32, u32)) -> Option<[u32; 4]> {
+    let mut b: Option<[u32; 4]> = None;
+    for (i, _) in surface.iter().enumerate().filter(|(_, s)| kind(**s) == 3) {
+        let (x, y) = (i as u32 % size.0, i as u32 / size.0);
+        b = Some(b.map_or([x, y, x, y], |b| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]));
+    }
+    b
+}
+
+/// **SENSOR-RECT: a chosen animal seen close gets a rect hugging its box, and loses no
+/// fragment.** Seen at 16 voxels from a 45-degree yaw (where projecting a figure's spheres as
+/// boxes made a rect of most of the picture), partly behind a bed of plants, two ways: a
+/// rigged body of cubes (7 x 3 x 3 voxels, its legs on a second bone stepped forward and
+/// turned), and one cube with a fine model (a rod 4 voxels long, posed) standing in for it.
+/// Each way:
+/// - every fragment is kept: the record's box of the animal (hidden and visible pixels) holds
+///   its silhouette's box drawn with no plants (within a pixel the other way);
+/// - one rect, of at most 1.6 times the box grown by what the rect must add (the reach, a
+///   quarter of the box's height, two distance cells, the pad, and a cell of alignment).
+///   1.6 leaves room for the CPU's oriented boxes round a turned body; the spheres gave 3 to 8.
+#[test]
+fn a_chosen_animal_seen_close_gets_a_rect_hugging_its_box() {
+    use super::super::sensor::{SensorShow, cell_px};
+    use crate::fine::LodLook;
+    use crate::frig::{IDENTITY, bending_cylinder};
+    use crate::wgpu_backend::render_core::{FineInstance, FinePlace, FineScene};
+    let Some(mut rig) = life_rig(true) else { return };
+    let at = [20.5, 2.0, 12.5];
+    let view = CoreCamera::perspective([20.5, 3.5, 12.5], 45.0, 30.0, 35.0, 16.0).view(RECT_PIC);
+    // The plants: three cells high, on the camera's side of the animal (the eye is toward -x, -z).
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 6..=14u32 {
+        for x in 13..=22u32 {
+            if x + z <= 31 {
+                for y in 2..=4 {
+                    scene.part(x, y, z, PART_TRUNK);
+                    cells.push(pack_cell([x, y, z], 0, 0.0, false, SETTLED, 0));
+                }
+            }
+        }
+    }
+    let shoot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| {
+        core.render(&rig.gpu, &rig.r, &view, look, RECT_PIC).expect("core frame");
+        core.read_surface(&rig.gpu).expect("surface")
+    };
+    let check = |rig: &mut Rig, core: &mut RenderCore, what: &str| {
+        load_plants(rig, &Scene::empty().floor(), vec![]);
+        let open = shoot(rig, core, life());
+        let drawn = animal_box(&open, RECT_PIC).unwrap_or_else(|| panic!("{what}: fixture: the animal is not in the picture"));
+        load_plants(rig, &scene, cells.clone());
+        for _ in 0..2 {
+            shoot(rig, core, sensor(SensorShow::Patch));
+        }
+        let n = core.sensor_counts(&rig.gpu).expect("counts");
+        assert_eq!(n.slots.len(), 1, "{what}: {n:?}");
+        let s = n.slots[0];
+        assert!(s.hidden_pixels > 0 && s.hidden_pixels < (drawn[2] - drawn[0] + 1) * (drawn[3] - drawn[1] + 1),
+            "{what}: fixture: the plants hide part of the animal: {s:?}");
+        let kept = [s.first[0], s.first[1], s.last[0], s.last[1]];
+        assert!(kept[0] <= drawn[0] && kept[1] <= drawn[1] && kept[2] >= drawn[2] && kept[3] >= drawn[3],
+            "{what}: fragments outside the rect were lost: recorded box {kept:?}, drawn {drawn:?}, rect {n:?}");
+        assert!(kept[0] + 1 >= drawn[0] && kept[1] + 1 >= drawn[1] && kept[2] <= drawn[2] + 1 && kept[3] <= drawn[3] + 1,
+            "{what}: the recorded box {kept:?} passes the drawn one {drawn:?}");
+        let (w, h) = ((drawn[2] - drawn[0] + 1) as f32, (drawn[3] - drawn[1] + 1) as f32);
+        let cell = cell_px(RECT_PIC.1) as f32;
+        let grow = (0.25 * h).max(6.0 * RECT_PIC.1 as f32 / 1080.0) + 2.0 * cell + 2.0 + cell;
+        let bound = 1.6 * (w + 2.0 * grow) * (h + 2.0 * grow);
+        assert_eq!(n.rects, 1, "{what}: {n:?}");
+        assert!((n.rect_pixels as f32) <= bound,
+            "{what}: the rect holds {} pixels, more than 1.6 x the box {w} x {h} grown by {grow:.1} ({bound:.0}): {n:?}", n.rect_pixels);
+        eprintln!("{what}: drawn box {w} x {h}, rect {} px (bound {bound:.0}), planned {:?}", n.rect_pixels, s.planned);
+    };
+
+    // A rigged body of cubes: bone 0 the body, bone 1 the legs, stepped and turned.
+    let mut body = Vec::new();
+    for x in -3i8..=3 {
+        for y in 1i8..=2 {
+            for z in -1i8..=1 {
+                body.push(FigureVoxel::new([x, y, z], 0, CLASS_NONE, false, 63, 0));
+            }
+        }
+    }
+    for x in [-3i8, 3] {
+        for z in [-1i8, 1] {
+            body.push(FigureVoxel::new([x, 0, z], 0, CLASS_NONE, false, 63, 0).with_bone(1));
+        }
+    }
+    assert!(rig.r.put_figure_models(0, &body));
+    let (s, c) = 0.3f32.sin_cos();
+    let legs = [[c, -s, 0.0, 0.5], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    let rigged = FigureTile {
+        count: body.len() as u32,
+        centre: [0.0, 1.5, 0.0],
+        radius: 4.2,
+        bones: Some((0, 2)),
+        ..tile(at, 0)
+    };
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, rigged, None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        bones: vec![IDENTITY, legs],
+        ..Default::default()
+    });
+    let mut core = rig.core();
+    check(&mut rig, &mut core, "cubes");
+
+    // One cube, and a posed fine rod 4 voxels long standing in for it.
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile(at, 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let rod = crate::fine_skin::model("rod", &bending_cylinder(0.05, 0.25, 0.06, 1.0, 24, 0.02), 0.125, 8, 4).unwrap();
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![rod], ..Default::default() })).unwrap();
+    core.set_fine_poses(vec![IDENTITY; 2]);
+    core.set_fine_instances(vec![FineInstance { key: 1, model: 0, place: FinePlace::Figure { id: 1, pose: Some((0, 2)), tint: 0 } }],
+        LodLook::default(), Some(0));
+    check(&mut rig, &mut core, "fine rod");
+    rig.no_errors();
+}

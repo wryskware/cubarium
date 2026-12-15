@@ -4235,9 +4235,10 @@ impl RenderCore {
         // SENSOR stage 2: the chosen animals' rects on screen this frame, and which of this
         // frame's figures are theirs, for the record.
         if let (Some(pass), Some(layers), Some(slots)) = (self.sensor_pass.as_mut(), figure_layers.as_ref(), sensor_slots.as_ref()) {
-            let boxes = self.life.sensor_boxes(renderer, view, size, layers, slots);
+            let boxes = self.life.sensor_boxes(renderer, view, size, layers, slots, self.fine.as_mut());
             let pairs = self.life.sensor_figures(renderer, layers, slots);
-            pass.place(gpu, encoder, t, &self.cam_buffer, &boxes, &pairs);
+            let by = self.life.sensor_drawn_by(renderer, layers, slots);
+            pass.place(gpu, encoder, t, &self.cam_buffer, &boxes, &pairs, by);
         }
         self.figure_plan_us = plan_at.elapsed().as_micros() as u32;
         let eff_cap = self.effective_shade_cap(size.1);

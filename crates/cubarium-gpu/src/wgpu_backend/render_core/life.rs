@@ -2089,25 +2089,73 @@ impl Life {
         out
     }
 
-    /// SENSOR stage 2: each slot's animal (`slots`, sim ids) on screen this frame, as the
-    /// screen box of its bounding spheres (its figure tiles' own, on the laps it is drawn on,
-    /// each grown by [`super::sensor::SPHERE_GROW`] for a fine model drawn in its place), or
-    /// `None` off screen. Projected as the animal layers' rects are ([`super::layer_b::Cover`]).
-    pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
-        slots: &[Option<u64>]) -> Vec<super::layer_b::Need> {
+    /// SENSOR-RECT (counts): for each slot, whether its animal's cubes draw this frame (bit 1:
+    /// a figure of the frame's not stood in for by a fine model) and a fine model does (bit 2).
+    pub(super) fn sensor_drawn_by(&self, renderer: &VoxelRenderer, layers: &FigureLayers, slots: &[Option<u64>]) -> [u8; super::sensor::SLOTS] {
         let (frame, _, _) = renderer.life_inputs();
+        let fine = self.fine.as_ref().filter(|f| f.draws_any());
+        let mut by = [0u8; super::sensor::SLOTS];
+        let slot = |index: usize| frame.figures.get(index).and_then(|f| slots.iter().position(|&a| a == Some(f.id)));
+        for fig in 0..layers.packed.figs.len() as u32 {
+            let index = layers.packed.core_frame_index(fig);
+            if let Some(s) = slot(index).filter(|&s| s < by.len()) && !fine.is_some_and(|f| f.hides(index)) {
+                by[s] |= 1;
+            }
+        }
+        if let Some(f) = fine {
+            for (_, index) in f.fig_frame_indices() {
+                if let Some(s) = slot(index as usize).filter(|&s| s < by.len()) { by[s] |= 2; }
+            }
+        }
+        by
+    }
+
+    /// SENSOR stage 2: each slot's animal (`slots`, sim ids) on screen this frame, as the
+    /// screen box of what it is drawn with, or `None` off screen. SENSOR-RECT: the box the
+    /// tile masks take ([`super::vine_bounds`]): its cubes' cells boxed on each bone they hang
+    /// from, posed by this frame's rows and settle, as an oriented box; and, where a fine model
+    /// stands in for it (or a switch of model or level fades), every level of that model the
+    /// same way ([`super::fine::FinePass::figure_bounds`]), on every lap it is drawn on. Both
+    /// are taken whichever draws, so a hand-over moves no edge. Where a bound is not known (LIVE,
+    /// skin weights that do not sum, a box past the eye), the figure tiles' spheres grown by
+    /// [`super::sensor::SPHERE_GROW`] stand in, as before.
+    pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
+        slots: &[Option<u64>], mut fine: Option<&mut super::fine::FinePass>) -> Vec<super::layer_b::Need> {
+        use super::layer_b::{Cover, Need};
+        use super::vine_bounds::{ModelBounds, ProjectedBox};
+        let (frame, models, _) = renderer.life_inputs();
+        let cells = models.model_cells();
         let packed = &layers.packed;
-        let mut covers: Vec<super::layer_b::Cover> = slots.iter().map(|_| super::layer_b::Cover::new(size)).collect();
+        let mut needs = vec![Need::None; slots.len()];
         let (grow, add) = super::sensor::SPHERE_GROW;
-        for (tile, _, _, fig, is_b) in packed.core_draws() {
+        let mut coarse = std::collections::HashMap::new();
+        for (tile, first, count, fig, is_b) in packed.core_draws() {
             let Some(f) = frame.figures.get(packed.core_frame_index(fig)) else { continue };
             let Some(slot) = slots.iter().position(|s| *s == Some(f.id)) else { continue };
             let Some(t) = (if is_b { f.b } else { Some(f.a) }) else { continue };
+            let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
+            let cubes = coarse.entry((first, count))
+                .or_insert_with(|| cells.get(first as usize..(first + count) as usize).map(ModelBounds::coarse));
+            let mut shapes = vec![cubes.as_ref().map_or(ProjectedBox::Full, |s| s.project(view, t.axes, packed.core_tile_bones(tile), settle))];
+            let mut known = true;
+            if let Some(fp) = fine.as_deref_mut() {
+                let rows = t.bones.and_then(|(first, n)| frame.bones.get(first as usize..(first + n) as usize));
+                known = fp.figure_bounds(f.id, rows, |b, rows| shapes.push(b.project(view, t.axes, rows, 0.0))) != Some(false);
+            }
+            known &= !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
             for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
-                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| covers[slot].sphere(view, c, r * grow + add));
+                if known {
+                    for s in &shapes {
+                        needs[slot] = needs[slot].union(s.screen(view, size, base));
+                    }
+                } else {
+                    let mut cover = Cover::new(size);
+                    super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.sphere(view, c, r * grow + add));
+                    needs[slot] = needs[slot].union(cover.need());
+                }
             }
         }
-        covers.iter().map(|c| c.need()).collect()
+        needs
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including

@@ -4634,6 +4634,44 @@ impl FinePass {
         self.split.as_deref().unwrap_or(&self.books)
     }
 
+    /// SENSOR-RECT: the fine models that may stand in for figure `id` this frame (its
+    /// instance's model, and while a switch of model fades, the one it leaves), each level's
+    /// joint and face bounds ([`super::vine_bounds::ModelBounds::fine`], made once and kept
+    /// with the model) with the rows it is posed by: a posed instance's own, else
+    /// `figure_rows` (the figure tile's bones) for a rigged model, else none (as baked).
+    /// `None`: no fine instance follows `id`. `Some(false)`: one does whose bounds are not
+    /// known here (LIVE, which voxelises the posed mesh afresh): the caller widens instead.
+    pub(super) fn figure_bounds(&mut self, id: u64, figure_rows: Option<&[[[f32; 4]; 3]]>,
+        mut each: impl FnMut(&super::vine_bounds::ModelBounds, Option<&[[[f32; 4]; 3]]>)) -> Option<bool> {
+        let live = self.style != FineStyle::Skin || self.live.is_some();
+        let books = self.split.as_deref_mut().unwrap_or(&mut self.books);
+        let index = books.scene.instances.iter().position(|i| matches!(i.place, FinePlace::Figure { id: f, .. } if f == id))?;
+        if live {
+            return Some(false);
+        }
+        let inst = &books.scene.instances[index];
+        let FinePlace::Figure { pose, .. } = inst.place else { return None };
+        let swap = books.history.at(index).swap.unwrap_or_else(|| ModelSwap::new(inst.model));
+        let models = [Some(inst.model), Some(swap.shown()), swap.leaving()];
+        for (k, m) in models.into_iter().enumerate() {
+            let Some(m) = m.filter(|&m| m < books.scene.models.len() && !models[..k].contains(&Some(m))) else { continue };
+            let lm = &books.scene.models[m];
+            let rows = match pose {
+                Some((first, n)) => books.poses.get(first as usize..(first + n) as usize),
+                None if lm.rigged => figure_rows,
+                None => None,
+            };
+            let bounds = books.models[m].bounds.get_or_insert_with(Vec::new);
+            if bounds.len() != lm.levels.len() {
+                *bounds = lm.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect();
+            }
+            for b in bounds.iter() {
+                each(b, rows);
+            }
+        }
+        Some(true)
+    }
+
     /// FINE-PREP: the setters' changes over every books ([`PrepKey`]).
     fn inputs(&self) -> u64 {
         self.books.inputs.wrapping_add(self.split.as_ref().map_or(0, |d| d.inputs))

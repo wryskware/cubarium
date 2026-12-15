@@ -18,8 +18,11 @@
 //! Wrysk's Scan edge); `--sensor-yaws` tries only those
 //! yaws (the earlier stills' kept one, for the same camera). `--sensor-pan ID,...`: for each, a
 //! 3-second real-time clip under Smooth (the app's default antialiasing) of the camera sliding
-//! sideways past the animal at 2 m/s with the sensor on, from its kept camera
-//! (`<name>-<id>-stage2-pan.mp4`), to show the patch leaves no trail.
+//! sideways past the animal at 2 m/s with the sensor on, stepped 1/60 s a frame
+//! (`<name>-<id>-stage2-pan.mp4`), to show the patch leaves no trail. SENSOR-RECT: the slide is
+//! one of the stills' cameras whose every frame's eye keeps clear of terrain, trunks and
+//! crowns (and no tall crown crosses the near half of its line of sight), the one that finds
+//! the animal hidden most ([`pan_path`]); `sensor.json` holds each frame's counts.
 
 use super::*;
 use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorCounts, SensorShow};
@@ -91,6 +94,75 @@ fn rejected(world: &World, flora: &Flora, eye: [f32; 3], focus: [f32; 3]) -> Opt
         }
     }
     None
+}
+
+/// SENSOR-RECT: a plant's crown as the pan keeps clear of it: a cylinder round its site, of
+/// its crown's radius times 1.25 plus 2 voxels, from its foot to 2 voxels over its crown's
+/// height (the sim's crown, widened for the drawn model's leaves).
+struct Crown {
+    species: Species,
+    at: [f32; 2],
+    radius: f32,
+    foot: f32,
+    top: f32,
+}
+
+impl Crown {
+    fn holds(&self, p: [f32; 3]) -> bool {
+        (p[0] - self.at[0]).hypot(p[2] - self.at[1]) < self.radius && p[1] >= self.foot && p[1] <= self.top
+    }
+}
+
+/// The crowns of every stand that is not ground cover within `near` voxels (flat) of `focus`.
+fn crowns(flora: &Flora, vm: f64, focus: [f32; 3], near: f32) -> Vec<Crown> {
+    let view = flora.view();
+    view.stands.into_iter().filter_map(|st| {
+        let sc = view.config.species(st.species);
+        let at = [st.site.x as f32 + 0.5, st.site.z as f32 + 0.5];
+        if sc.ground_cover || (at[0] - focus[0]).hypot(at[1] - focus[2]) > near {
+            return None;
+        }
+        let foot = st.site.y as f32 + 1.0;
+        Some(Crown { species: st.species, at, radius: 1.25 * sc.crown_radius(st.wood, vm) as f32 + 2.0, foot,
+            top: foot + sc.crown_height(st.wood, vm) as f32 + 2.0 })
+    }).collect()
+}
+
+/// Why the drone may not stand at `eye` during the pan (`None`: it may): the stills' rule
+/// ([`rejected`]), the eye inside any plant's crown or within 2 voxels of the ground under it,
+/// or a tall plant's crown across the near half of the line of sight.
+fn pan_rejected(world: &World, flora: &Flora, crowns: &[Crown], eye: [f32; 3], focus: [f32; 3]) -> Option<String> {
+    if let Some(why) = rejected(world, flora, eye, focus) {
+        return Some(why);
+    }
+    if let Some(c) = crowns.iter().find(|c| c.holds(eye)) {
+        return Some(format!("eye inside a {:?} crown", c.species));
+    }
+    let view = world.view();
+    let (w, d) = (i64::from(view.config.width), view.config.depth);
+    if let Some(y) = view.surface_y((eye[0].floor() as i64).rem_euclid(w), (eye[2].floor().max(0.0) as u32).min(d - 1))
+        && eye[1] < y as f32 + 3.0
+    {
+        return Some("eye within 2 voxels of the ground".to_owned());
+    }
+    let steps = 200;
+    for k in 1..=steps {
+        let t = 0.5 * k as f32 / steps as f32;
+        let p: [f32; 3] = std::array::from_fn(|a| eye[a] + t * (focus[a] - eye[a]));
+        if let Some(c) = crowns.iter().find(|c| TALL.contains(&c.species) && c.holds(p)) {
+            return Some(format!("a {:?} crown across the line at {:.0} % of the way", c.species, 100.0 * t));
+        }
+    }
+    None
+}
+
+/// The pan's camera `i` of `frames` from the camera `cam`: slid sideways (across its view,
+/// level), evenly, from `half` voxels to one side to `half` to the other.
+fn pan_camera(cam: CoreCamera, i: u32, frames: u32, half: f32) -> CoreCamera {
+    let (s, c) = cam.yaw_deg.to_radians().sin_cos();
+    let right = [c, 0.0, -s];
+    let along = -half + 2.0 * half * i as f32 / (frames - 1).max(1) as f32;
+    CoreCamera { focus: std::array::from_fn(|k| cam.focus[k] + right[k] * along), ..cam }
 }
 
 /// Aim the live camera at `cam` (so the plant feed and the fine models follow it) and wait for
@@ -188,7 +260,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             }
         }
         let (yaw, cam, hidden, _) = yaws.iter().max_by_key(|y| y.2).cloned().context("no yaw")?;
-        kept.insert(id, (name.clone(), cam));
+        kept.insert(id, (name.clone(), cam, focus));
         if !args.sensor_animals.contains(&id) {
             continue;
         }
@@ -208,13 +280,77 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
     }
     let mut pans = Vec::new();
     for &id in &args.sensor_pan {
-        let (name, cam) = kept.get(&id).cloned().context("no kept camera for the pan")?;
-        pans.push(pan(live, &dir, &name, id, cam, size)?);
+        let (name, cam, focus) = kept.get(&id).cloned().context("no kept camera for the pan")?;
+        let (cam, path) = pan_path(live, &world, &flora, vm, &name, id, focus, cam, &yaws_tried, size)?;
+        let mut p = pan(live, &dir, &name, id, cam, size)?;
+        p["path"] = path;
+        pans.push(p);
     }
     std::fs::write(dir.join("sensor.json"), serde_json::to_vec_pretty(&json!({
         "size": [size.0, size.1], "tick": world.tick(), "animals": record, "pans": pans,
     }))?)?;
     Ok(())
+}
+
+/// SENSOR-RECT: the pan's camera: of the stills' cameras (each yaw tried, 7 m out, then 5 to
+/// 9 m), those whose whole slide keeps clear ([`pan_rejected`] at each of its frames' eyes);
+/// of those (at most 6, the stills' kept camera first), the one whose start, middle and end
+/// frames find the animal hidden most often, then with the most hidden pixels. `kept`, the
+/// stills' camera, when none is clear (said, and recorded).
+#[allow(clippy::too_many_arguments)]
+fn pan_path(live: &mut Live, world: &World, flora: &Flora, vm: f64, name: &str, id: u64, focus: [f32; 3], kept: CoreCamera,
+    yaws: &[f32], size: (u32, u32)) -> Result<(CoreCamera, serde_json::Value)> {
+    let frames = (PAN_S * PAN_FPS as f32) as u32;
+    let half = 0.5 * PAN_S * PAN_VOXELS_S;
+    let crowns = crowns(flora, vm, focus, 160.0);
+    let mut clear = Vec::new();
+    let mut verdicts = Vec::new();
+    let mut tried: Vec<(f32, f32)> = Vec::new();
+    let kept_at = OUT_VOXELS.into_iter().flat_map(|out| yaws.iter().map(move |&y| (y, out)))
+        .find(|&(y, out)| (y - kept.yaw_deg).abs() < 1e-3 && (camera(world, focus, y, out).0.zoom - kept.zoom).abs() < 1e-3);
+    tried.extend(kept_at);
+    tried.extend(OUT_VOXELS.into_iter().flat_map(|out| yaws.iter().map(move |&y| (y, out))).filter(|c| Some(*c) != kept_at));
+    for (yaw, out) in tried {
+        let (cam, eye) = camera(world, focus, yaw, out);
+        let shift = |e: [f32; 3], c: CoreCamera| { let d: [f32; 3] = std::array::from_fn(|k| c.focus[k] - cam.focus[k]); std::array::from_fn(|k| e[k] + d[k]) };
+        let why = (0..frames).find_map(|i| {
+            let c = pan_camera(cam, i, frames, half);
+            pan_rejected(world, flora, &crowns, shift(eye, c), c.focus).map(|w| format!("frame {i}: {w}"))
+        });
+        eprintln!("hosted_capture: sensor pan {name} {id} {:.1} m yaw {yaw}: {}", out * 0.125, why.as_deref().unwrap_or("clear"));
+        verdicts.push(json!({"out_m": out * 0.125, "yaw": yaw, "rejected": why}));
+        if why.is_none() {
+            clear.push((yaw, out, cam));
+            if clear.len() >= 6 {
+                break;
+            }
+        }
+    }
+    if clear.is_empty() {
+        eprintln!("hosted_capture: sensor pan {name} {id}: no clear slide; the stills' camera is kept");
+        return Ok((kept, json!({"clear": false, "tried": verdicts})));
+    }
+    let mut best: Option<(u32, u64, f32, f32, CoreCamera)> = None;
+    let mut sampled = Vec::new();
+    for (yaw, out, cam) in clear {
+        let mut seen = 0u32;
+        let mut pixels = 0u64;
+        for i in [0, frames / 2, frames - 1] {
+            let c = pan_camera(cam, i, frames, half);
+            aim(live, c, &format!("{name} {id} pan sample"))?;
+            let (_, n) = draw(live, c, size, SensorShow::Patch, id)?;
+            let hidden = chosen_hidden(&n.context("no counts")?, id);
+            seen += u32::from(hidden > 0);
+            pixels += u64::from(hidden);
+        }
+        eprintln!("hosted_capture: sensor pan {name} {id} {:.1} m yaw {yaw}: hidden at {seen} of 3 samples, {pixels} pixels", out * 0.125);
+        sampled.push(json!({"out_m": out * 0.125, "yaw": yaw, "hidden_samples": seen, "hidden_pixels": pixels}));
+        if best.as_ref().is_none_or(|b| (seen, pixels) > (b.0, b.1)) {
+            best = Some((seen, pixels, yaw, out, cam));
+        }
+    }
+    let (_, _, yaw, out, cam) = best.context("no pan")?;
+    Ok((cam, json!({"clear": true, "yaw": yaw, "out_m": out * 0.125, "tried": verdicts, "sampled": sampled})))
 }
 
 /// The camera `cam` slid sideways (across its view, level) past animal `id` at
@@ -224,8 +360,6 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
 fn pan(live: &mut Live, dir: &Path, name: &str, id: u64, cam: CoreCamera, size: (u32, u32)) -> Result<serde_json::Value> {
     live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
     aim(live, cam, &format!("{name} {id} pan"))?;
-    let (s, c) = cam.yaw_deg.to_radians().sin_cos();
-    let right = [c, 0.0, -s];
     let frames = (PAN_S * PAN_FPS as f32) as u32;
     let half = 0.5 * PAN_S * PAN_VOXELS_S;
     let path = dir.join(format!("{name}-{id}-stage2-pan.mp4"));
@@ -236,9 +370,7 @@ fn pan(live: &mut Live, dir: &Path, name: &str, id: u64, cam: CoreCamera, size: 
         look.sensor.dt = 1.0 / PAN_FPS as f32;
         let mut counts = Vec::new();
         movie(&path, size, frames, |i| {
-            let along = -half + 2.0 * half * i as f32 / (frames - 1) as f32;
-            let focus: [f32; 3] = std::array::from_fn(|k| cam.focus[k] + right[k] * along);
-            let c = CoreCamera { focus, ..cam };
+            let c = pan_camera(cam, i, frames, half);
             let rgba = core.render(gpu, r, &c.view(size), look, size)?.0;
             counts.push(core.sensor_counts(gpu)?);
             Ok(rgba)
@@ -249,7 +381,13 @@ fn pan(live: &mut Live, dir: &Path, name: &str, id: u64, cam: CoreCamera, size: 
     eprintln!("hosted_capture: sensor {name} {id} pan: {} frames to {}", counts.len(), path.display());
     Ok(json!({"id": id, "name": name, "file": path.file_name().map(|f| f.to_string_lossy().into_owned()),
         "frames": counts.len(), "patch_pixels": counts.iter().map(|n| n.patch_pixels).collect::<Vec<_>>(),
-        "drawn": counts.iter().filter(|n| n.drawn).count(), "last": counts.last()}))
+        "drawn": counts.iter().filter(|n| n.drawn).count(), "last": counts.last(),
+        // SENSOR-RECT: each frame's rect, the chosen animal's recorded and planned boxes, its
+        // reach, hidden pixels and fragments, and whether its cubes and a fine model drew.
+        "rect_pixels": counts.iter().map(|n| n.rect_pixels).collect::<Vec<_>>(),
+        "frames_detail": counts.iter().map(|n| json!({"rect": n.rect_pixels, "patch": n.patch_pixels, "drawn": n.drawn,
+            "armed": n.armed, "slot": n.slots.iter().find(|s| s.animal == id)})).collect::<Vec<_>>(),
+        "hidden_frames": counts.iter().filter(|n| chosen_hidden(n, id) > 0).count()}))
 }
 
 /// `frames` pictures of `size` from `get`, piped to x264 at 60 a second (as WORKING_REFERENCE's

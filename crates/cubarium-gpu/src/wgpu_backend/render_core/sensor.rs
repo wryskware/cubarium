@@ -15,8 +15,9 @@
 //! **Stage 2, the cost.** 60 pictures a second on the RTX 3070 is a requirement, so the sensor
 //! draws only the spots, never a second whole frame, and nothing extra while no animal is
 //! hidden:
-//! - **Rects.** Each frame the CPU projects each chosen animal's bounding spheres
-//!   (`life.rs`'s `sensor_boxes`, as the animal layers' rects are), grows the box by the
+//! - **Rects.** Each frame the CPU projects each chosen animal's posed bounds (`life.rs`'s
+//!   `sensor_boxes`: its cubes' and any fine model's cells boxed by bone, as the tile masks'
+//!   are; SENSOR-RECT, which replaced the figure spheres, 5x to 8x too wide), grows the box by the
 //!   patch's furthest reach, aligns it to the distance's cells and merges rects that meet. The
 //!   record, the ground's snapshot, the frame's colour the composite reads, and the distance's
 //!   cells live in two buffers at those rects alone ([`SensorTargets`]), sized to need and kept
@@ -163,8 +164,9 @@ impl Default for SensorLook {
 /// Slots, chosen animals at most (16: the interim rule's count, `sink/gpu/hosted.rs`).
 pub const SLOTS: usize = 16;
 /// How much each figure sphere grows before it is projected for its animal's rect (times its
-/// radius, plus voxels): room for a fine model drawn in its cubes' place, whose fragments
-/// outside the rect would be lost.
+/// radius, plus voxels), where the animal's posed bounds are not known (LIVE, a skin whose
+/// weights do not sum, a box reaching past the eye): room for a fine model drawn in its
+/// cubes' place, whose fragments outside the rect would be lost.
 pub const SPHERE_GROW: (f32, f32) = (1.25, 2.0);
 /// Rects at most (each a chosen animal's, or several merged).
 const MOST_RECTS: usize = 16;
@@ -254,6 +256,14 @@ pub struct SensorSlot {
     pub hidden_fragments: u32,
     pub hidden_pixels: u32,
     pub ease: f32,
+    /// SENSOR-RECT: its patch's reach this frame (pixels; 0 none), the screen box the CPU gave
+    /// it (first and last pixel, inclusive: the box its rect was grown from; `None` off screen
+    /// or the whole picture), and whether its cubes and a fine model were among the frame's
+    /// figures the passes record.
+    pub reach: f32,
+    pub planned: Option<[u32; 4]>,
+    pub cubes: bool,
+    pub fine: bool,
 }
 
 /// What the last frame's sensor view recorded and drew, and what it cost.
@@ -380,6 +390,10 @@ pub(super) struct SensorPass {
     /// Slots whose ease starts again at 0 this frame (taken by another animal, or back on screen).
     fresh: [bool; SLOTS],
     plan: Plan,
+    /// SENSOR-RECT: this frame's boxes from the CPU, and each slot's figures among the
+    /// passes' (1 its cubes, 2 a fine model), for the counts.
+    planned: Vec<Need>,
+    drawn_by: [u8; SLOTS],
     look: SensorLook,
 }
 
@@ -428,7 +442,7 @@ impl SensorPass {
             composite: pipe("sensor", false), layout: inputs,
             style: buffer("drone sensor style", 7 * 16), params: buffer("drone sensor option", 48),
             args, args_group, blank, targets: None, slots: [None; SLOTS], leaving: [None; SLOTS], shown: [false; SLOTS], fresh: [false; SLOTS],
-            plan: Plan::default(), look: SensorLook::OFF,
+            plan: Plan::default(), planned: Vec::new(), drawn_by: [0; SLOTS], look: SensorLook::OFF,
         }
     }
 
@@ -506,7 +520,9 @@ impl SensorPass {
     /// another animal or came back on screen (cleared in `encoder`, after a grown record took
     /// the old one's eases).
     pub fn place(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, t: &Targets, camera: &wgpu::Buffer,
-        boxes: &[Need], pairs: &[[u32; 2]]) {
+        boxes: &[Need], pairs: &[[u32; 2]], drawn_by: [u8; SLOTS]) {
+        self.planned = boxes.to_vec();
+        self.drawn_by = drawn_by;
         let cell = cell_px(t.size.1);
         let rects = plan_rects(boxes, t.size, cell, self.look.patch, Self::most_px(gpu, t.size, cell));
         let mut plan = Plan { rects, ..Plan::default() };
@@ -678,6 +694,15 @@ impl SensorPass {
         n.rect_cells = self.plan.cells;
         n.capacity_pixels = s.cap_px;
         n.capacity_cells = s.cap_cells;
+        for slot in &mut n.slots {
+            let Some(k) = self.slots.iter().position(|a| *a == Some(slot.animal)) else { continue };
+            slot.planned = match self.planned.get(k) {
+                Some(&Need::Rect([x0, y0, x1, y1])) => Some([x0, y0, x1 - 1, y1 - 1]),
+                _ => None,
+            };
+            slot.cubes = self.drawn_by[k] & 1 != 0;
+            slot.fine = self.drawn_by[k] & 2 != 0;
+        }
         Ok(n)
     }
 }
@@ -694,6 +719,8 @@ fn counts_of(words: &[u32], slots: &[Option<u64>]) -> SensorCounts {
             hidden_fragments: words[HIDDEN_FRAGMENTS + k],
             hidden_pixels: words[HIDDEN_PIXELS + k],
             ease: f32::from_bits(words[EASE + k]),
+            reach: f32::from_bits(words[REACH + k]),
+            ..SensorSlot::default()
         }
     }).collect();
     SensorCounts {
