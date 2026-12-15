@@ -97,7 +97,7 @@ fn drink_at(world: &World, site: Site, sc: &SpeciesConfig) -> Drink {
 
 fn tick(config: &FloraConfig, s: &mut Stand, g: &mut Ground, d: Drink) -> (Option<DeathCause>, Booked) {
     let mut book = Booked::default();
-    let cause = grow_stand_cause(config, s, g, 1.0, day(), d, Substrate::default(), &mut book);
+    let cause = grow_stand_cause(config, s, g, 1.0, day(), d, &mut book);
     (cause, book)
 }
 
@@ -179,7 +179,7 @@ fn a_dormant_rootstock_pays_its_reduced_upkeep_from_its_reserve() {
     let (q0, w0) = (s.reserve, s.wood);
     let climate = Climate { upkeep: 0.8, night: 0.5, ..day() };
     let mut book = Booked::default();
-    let cause = grow_stand_cause(&config, &mut s, &mut g, 1.0, climate, d, Substrate::default(), &mut book);
+    let cause = grow_stand_cause(&config, &mut s, &mut g, 1.0, climate, d, &mut book);
     assert!(cause.is_none() && s.cured);
     let want = sc.maintenance * 0.8 * 0.5 * sc.cure_upkeep * w0 * crate::DT;
     // To the reserve's own rounding: the spend is a few millionths of it.

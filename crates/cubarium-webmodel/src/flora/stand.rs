@@ -435,8 +435,7 @@ fn dormant(sc: &SpeciesConfig, st: &mut StandState, scale: f64, dt: f64, mut out
 }
 
 /// **The donor's saving rule** (`seeds::propagate`, `seeds.rs:880–905`): a stand at or
-/// over `donor_min` saves `propagule_rate · dt` (times its caps' fullness for a fungus,
-/// `seeds.rs:815`) out of its reserve above the floor into its parcel, at `1 + c_g`.
+/// over `donor_min` saves `propagule_rate · dt` out of its reserve above the floor into its parcel, at `1 + c_g`.
 /// Returns the construction respiration. [`grow`] runs it after each (sub-)step.
 pub fn save(sc: &SpeciesConfig, st: &mut StandState, dt: f64) -> f64 {
     if st.cured {
@@ -444,10 +443,7 @@ pub fn save(sc: &SpeciesConfig, st: &mut StandState, dt: f64) -> f64 {
     }
     let mut respired = 0.0;
     if st.wood >= sc.donor_min {
-        let s = sc.propagule_cap_share.clamp(0.0, 1.0);
-        let full = sc.alpha * st.wood;
-        let fullness = if s > 0.0 && full > 0.0 { 1.0 - s + s * (st.foliage / full).clamp(0.0, 1.0) } else { 1.0 };
-        let ask = (sc.propagule_rate * dt * fullness).max(0.0);
+        let ask = (sc.propagule_rate * dt).max(0.0);
         let floor = sc.donor_reserve_floor * sc.reserve_cap * st.wood;
         let take = (st.reserve - floor).max(0.0).min(ask).min(st.reserve.max(0.0));
         if take > 0.0 {

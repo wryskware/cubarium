@@ -9,8 +9,7 @@
 //! A stock is `A = cover · faces` stand-equivalents (one full-cover face holds one adult
 //! stand, slice 1's unit). Its saving rule is a stand's (`seeds::propagate`) on those
 //! totals: while its per-face base `W / A` is at least `donor_min` and it is not cured, it
-//! asks `propagule_rate · dt · A` (times the caps' fullness factor where
-//! `propagule_cap_share` says so), funded from its reserve above `donor_reserve_floor ·
+//! asks `propagule_rate · dt · A`, funded from its reserve above `donor_reserve_floor ·
 //! reserve_cap · W`, construction (`build`) respired, the rest saved in
 //! [`crate::CoverStock::parcel`].
 //!
@@ -190,7 +189,7 @@ fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger,
             let k = s.species.index();
             let build = 1.0 + sc.build;
             let dt = excused.dt(cell.site, s.species, dt);
-            let ask = (sc.propagule_rate * dt * a * fullness(config, s)).max(0.0);
+            let ask = (sc.propagule_rate * dt * a).max(0.0);
             ledger.propagule_requested[k] += ask / build;
             let floor = sc.donor_reserve_floor * sc.reserve_cap * s.wood;
             let take = (s.reserve - floor).max(0.0).min(ask).min(s.reserve.max(0.0));
@@ -204,17 +203,6 @@ fn fund(config: &FloraConfig, field: &mut GroundCover, ledger: &mut FloraLedger,
             }
         }
     }
-}
-
-/// `seeds::propagule_fullness_factor` on a stock: `1 − s + s · min(P / (alpha · W), 1)`.
-fn fullness(config: &FloraConfig, s: &CoverStock) -> f64 {
-    let sc = config.species(s.species);
-    let share = sc.propagule_cap_share.clamp(0.0, 1.0);
-    let full = sc.alpha * s.wood;
-    if !(share > 0.0) || !(full > 0.0 && full.is_finite()) {
-        return 1.0;
-    }
-    1.0 - share + share * (s.foliage / full).clamp(0.0, 1.0)
 }
 
 // ------------------------------------------------------------------ dispatch
@@ -336,7 +324,7 @@ fn plan(
                 // One seed, by the species' own kernel, keyed apart from the cell's other
                 // packages this tick.
                 let wood = s.wood / a;
-                match landing(ctx.view, ground, config, sc, home, wood, world_seed, ctx.tick ^ salt) {
+                match landing(ctx.view, config, sc, home, wood, world_seed, ctx.tick ^ salt) {
                     Landing::Bank(site) => sends.push(Send { from: home, species: s.species, to: Move::Seed(site) }),
                     Landing::Lost(site) => sends.push(Send { from: home, species: s.species, to: Move::Lost(site) }),
                     Landing::Retry => {}

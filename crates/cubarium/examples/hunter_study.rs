@@ -1675,10 +1675,10 @@ fn detritus_budget(sim: &Sim, params: &Params, arm: &str, minute: u64) {
         fv.stands.iter().filter(|s| fv.config.species(s.species).trophic == Trophic::Photo).map(|s| s.material()).sum::<f64>(),
         fv.stands.iter().filter(|s| s.species == Species::Springturf).map(|s| s.material()).sum::<f64>(),
         fv.stands.iter().filter(|s| s.species == Species::Velvetpad).map(|s| s.material()).sum::<f64>());
-    println!("webbudget,{arm},{minute},wood={:.6},world_organic={organic:.6},fungal_organic={fungal:.6},fungal_share={:.6},fungal_w={:.6},fungal_q={:.6},fungal_litter={:.6},fungal_wood={:.6},decay_litter={:.6},decay_wood={:.6},animal_litter={:.6},cap_built={:.6},cap_shed={:.6},cap_taken={:.6},mycelium_taken={:.6},fungal_respired={:.6},spore_funded={:.6},seep={:.6},glow_births={},{}",
+    println!("webbudget,{arm},{minute},wood={:.6},world_organic={organic:.6},fungal_organic={fungal:.6},fungal_share={:.6},fungal_w={:.6},fungal_q={:.6},decay_litter={:.6},decay_wood={:.6},animal_litter={:.6},cap_built={:.6},cap_shed={:.6},cap_taken={:.6},mycelium_taken={:.6},fungal_respired={:.6},spore_funded={:.6},seep={:.6},glow_births={},{}",
         fv.ground.iter().map(|s| s.dead_wood).sum::<f64>(), fungal/organic.max(1e-300),
         glow.iter().map(|s| s.wood).sum::<f64>(), glow.iter().map(|s| s.reserve).sum::<f64>(),
-        l.substrate_by_pool[1], l.substrate_by_pool[0], l.decomposed_by_pool[0], l.decomposed_by_pool[1], l.litter_taken,
+        l.decomposed_by_pool[0], l.decomposed_by_pool[1], l.litter_taken,
         l.foliage_built[g], l.shed_organic[g], l.foliage_taken[g], l.mycelium_taken[g],
         l.stand_respired[g] + params.flora.glowcap.build*l.propagule_funded[g], l.propagule_funded[g], l.seep_organic_in,
         l.seeds_germinated[g] + l.clonal_births[g],
@@ -1689,7 +1689,7 @@ fn detritus_budget(sim: &Sim, params: &Params, arm: &str, minute: u64) {
         let sky = world.sky_visibility(i64::from(ground.site.x), ground.site.y, ground.site.z);
         let dark = usize::from(params.flora.glowcap.darkness(sky) > 0.0);
         let plant = fv.stands_on(ground.site).iter().any(|s| fv.config.species(s.species).trophic == Trophic::Photo);
-        let fungus = fv.fungus_at(ground.site).is_some();
+        let fungus = fv.troop_at(ground.site).is_some();
         cover[dark][0] += usize::from(plant);
         cover[dark][1] += usize::from(fungus);
         cover[dark][2] += usize::from(plant && fungus);
@@ -1710,8 +1710,7 @@ fn detritus_budget(sim: &Sim, params: &Params, arm: &str, minute: u64) {
         b[4] += s.foliage;
     }
     println!(
-        "glowsite,{arm},{minute},sun_dried={:.6},death_desiccated={},{}",
-        l.sun_dried[g],
+        "glowsite,{arm},{minute},death_desiccated={},{}",
         l.deaths_by_cause[DeathCause::Desiccated.index()][g],
         bins.iter()
             .enumerate()

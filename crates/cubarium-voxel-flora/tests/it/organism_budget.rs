@@ -92,8 +92,7 @@ fn plant(flora: &mut Flora, world: &World, x: i64, species: Species) -> Site {
 
 /// Stands on the kernel: a lit bloomcrown that earns and builds, a velvetpad whose upkeep
 /// is far beyond its income (reserve drawn, then unpaid upkeep sent to dead wood), and a
-/// glowcap on a log whose income arrives with mineral to settle. 300 ticks, the ledger
-/// closed on each.
+/// log decaying beside them. 300 ticks, the ledger closed on each.
 #[test]
 fn stands_close_the_plant_ledger_through_income_upkeep_build_and_dieback() {
     let mut world = strip(8, 0.5);
@@ -102,10 +101,10 @@ fn stands_close_the_plant_ledger_through_income_upkeep_build_and_dieback() {
     let mut flora = Flora::new(config);
     let lit = plant(&mut flora, &world, 1, Species::Bloomcrown);
     let starved = plant(&mut flora, &world, 4, Species::Velvetpad);
-    let fungus = plant(&mut flora, &world, 6, Species::Glowcap);
+    let log = Site { x: 6, y: 2, z: 0 };
     let sc = flora.config().species(Species::Glowcap).clone();
     assert!(flora.deposit(
-        fungus,
+        log,
         Deposit {
             kind: DepositKind::DeadWood,
             organic: 0.2,
@@ -162,10 +161,6 @@ fn stands_close_the_plant_ledger_through_income_upkeep_build_and_dieback() {
     assert!(
         v.ground_at(starved).map_or(0.0, |g| g.dead_wood) > 0.0,
         "unpaid upkeep sent no wood to dead wood"
-    );
-    assert!(
-        v.fungus_at(fungus).is_some_and(|s| s.mineral > 0.0),
-        "the glowcap holds no mineral from its log"
     );
 }
 

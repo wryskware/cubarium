@@ -352,7 +352,7 @@ pub struct Seeded {
     /// Faces the founding seeded with glassfilm (roster R2b,
     /// `FloraConfig::seed_film_at_founding`); 0 when the knob is off.
     pub film_sites: usize,
-    /// Founder logs laid on the darkest faces (`SpeciesConfig::dark_founder_share` of the
+    /// Founder logs laid on the darkest faces (`FloraConfig::founder_log_dark_share` of the
     /// glowcap's founder count); also counted in `logs`.
     pub dark_logs: usize,
     /// Glowcap mycelium networks founded by rule 9 ([`Flora::found_mycelium`], MYC-SWITCH):
@@ -1251,55 +1251,33 @@ pub(crate) fn seed_pre_rolled_reserved(
 
     // The decomposer grove: the founder logs first, then the fungus (MYC-SWITCH, rule 9 of
     // `design/glowcap-troops-plan-2026-12-14.md`). A fresh world has no dead wood and no
-    // litter, so the logs are laid where the glowcap founders used to stand — shaded faces,
-    // `dark_founder_share` of them on the darkest — and then the mycelium networks are
-    // founded on the best faces (logs and dark floors first, `found_spacing_m` apart). No
-    // glowcap stand is founded: the glowcap is its networks now.
+    // litter, so logs are laid on shaded faces the glowcap's water gates pass
+    // (`founder_log_shade_max` of ground light), `founder_log_dark_share` of them on the
+    // darkest — and then the mycelium networks are founded on the best faces (logs and dark
+    // floors first, `found_spacing_m` apart). The log count still follows the glowcap row's
+    // `founder_*` numbers. No glowcap stand is founded: the glowcap is its networks.
     // The gates read the terrain sky, which is what darkness is defined on.
     stage.next("fungus");
     let mut taken_fungus = TakenSites::from(occupied);
     let sc = flora.config().species(Species::Glowcap).clone();
-    // Check the cap's actual exposure at every possible founder size, through the
-    // same layer-weighted shade law the living stand reads. The terrain darkness
-    // gate alone admits log-fed mushrooms in open sun.
-    let mut exposure = vec![0.0f64; sites.len()];
-    for fraction in fractions {
-        let candidates: Vec<_> = sites
-            .iter()
-            .map(|&site| (site, fraction * sc.wood_max))
-            .collect();
-        for (bound, light) in exposure
-            .iter_mut()
-            .zip(flora.glowcap_founder_light(world, &candidates))
-        {
-            *bound = bound.max(light);
-        }
-    }
+    let (shade_max, dark_share, dark_min) = {
+        let f = flora.config();
+        (f.founder_log_shade_max, f.founder_log_dark_share, f.founder_log_dark_min)
+    };
+    // The ground light through the founded plants: the sun the mycelium will read there.
+    let exposure = flora.ground_light(world, sites);
     let mut pool: Vec<Site> = Vec::new();
     let mut dark_pool: Vec<(Site, f64)> = Vec::new();
     {
         let view = world.view();
         for (i, site) in sites.iter().enumerate() {
-            if wettest[i] > sc.drown_depth_m || exposure[i] > sc.sun_shade_max {
+            if wettest[i] > sc.drown_depth_m || exposure[i] > shade_max {
                 continue;
             }
-            // The substrate is the log this seeder is about to lay, so the gate is asked
-            // with it in hand; everything else is read off the world as it stands.
-            let gates =
-                establishment_gates_with_sky(&view, *site, &sc, terrain_sky[i], log_organic, 0.0);
+            let gates = establishment_gates_with_sky(&view, *site, &sc, terrain_sky[i]);
             let on_log = gates.passes()
                 && view.material_at(i64::from(site.x), site.y, site.z) == Material::Soil;
-            // Legacy seep admits bare dark faces; required-carbon founders get the
-            // same log parcel as the ordinary substrate founders below.
-            let bare = establishment_gates_with_sky(&view, *site, &sc, terrain_sky[i], 0.0, 0.0);
-            let dark = sc.dark_founder_share > 0.0
-                && if sc.substrate_required {
-                    sc.dark_establish_min > 0.0
-                        && gates.darkness >= sc.dark_establish_min
-                        && gates.passes()
-                } else {
-                    bare.passes()
-                };
+            let dark = dark_share > 0.0 && dark_min > 0.0 && gates.darkness >= dark_min && gates.passes();
             if on_log || dark {
                 seeded.eligible_by_species[Species::Glowcap.index()] += 1;
             }
@@ -1310,7 +1288,7 @@ pub(crate) fn seed_pre_rolled_reserved(
                 pool.push(*site);
             }
             if dark {
-                dark_pool.push((*site, bare.darkness));
+                dark_pool.push((*site, gates.darkness));
             }
         }
     }
@@ -1324,25 +1302,23 @@ pub(crate) fn seed_pre_rolled_reserved(
     // The darkest first; ties in the pool's own low-to-high order.
     dark_pool.sort_by(|a, b| b.1.total_cmp(&a.1));
     let dark_pool: Vec<Site> = dark_pool.into_iter().map(|d| d.0).collect();
-    let dark_want = ((sc.dark_founder_share.clamp(0.0, 1.0) * want as f64).round() as usize)
+    let dark_want = ((dark_share.clamp(0.0, 1.0) * want as f64).round() as usize)
         .min(dark_pool.len());
     let mut dark_placed = 0usize;
     for site in colonies(&dark_pool, dark_want, patch_size, spacing, wrap, rise) {
-        if sc.substrate_required {
-            if !flora.deposit(
-                site,
-                Deposit {
-                    kind: DepositKind::DeadWood,
-                    organic: log_organic,
-                    mineral: sc.n_tissue * log_organic,
-                    energy: sc.energy_density * log_organic,
-                },
-            ) {
-                continue;
-            }
-            seeded.logs += 1;
-            seeded.dark_logs += 1;
+        if !flora.deposit(
+            site,
+            Deposit {
+                kind: DepositKind::DeadWood,
+                organic: log_organic,
+                mineral: sc.n_tissue * log_organic,
+                energy: sc.energy_density * log_organic,
+            },
+        ) {
+            continue;
         }
+        seeded.logs += 1;
+        seeded.dark_logs += 1;
         taken_fungus.push(site);
         dark_placed += 1;
     }
@@ -1606,11 +1582,10 @@ pub(crate) fn terrain_food_refusal(
             *potential[species.index()][i].get_or_insert_with(|| {
                 let site = sites[i];
                 let sky = view.sky_visibility(i64::from(site.x), site.y, site.z);
-                let gates = establishment_gates_with_sky(&view, site, sc, sky,
-                    layers.flora.founder_log_organic, 0.0);
+                let gates = establishment_gates_with_sky(&view, site, sc, sky);
                 // Rain changes moisture, flooding and aeration, but cannot add root
-                // soil or terrain light. Log substrate is supplied by founding itself.
-                gates.light_ok && gates.substrate_ok
+                // soil or terrain light.
+                gates.light_ok
                     && (gates.soil_voxels > 0 || sc.damp_available(None, gates.darkness).is_some())
             })
         }) || (mycelium && *potential[Species::Glowcap.index()][i].get_or_insert_with(|| {
@@ -3721,7 +3696,7 @@ pub fn support_sites(world: &World) -> Vec<Site> {
 /// the flora layer's own establishment gates on the terrain as it is, and its
 /// adult-upkeep check on the light. Nothing about the rule lives in the host.
 fn suitable(view: &VoxelView<'_>, site: Site, sc: &SpeciesConfig, sky: f64) -> bool {
-    establishment_gates_with_sky(view, site, sc, sky, 0.0, 0.0).passes()
+    establishment_gates_with_sky(view, site, sc, sky).passes()
         && adult_light_cover(sc, sky) >= 1.0
 }
 
@@ -4589,15 +4564,6 @@ mod tests {
         assert!(
             !suitable(&view, bright, &crown, 0.15),
             "the bloomcrown's own light gate shuts in the same shade"
-        );
-        // And a saprotroph is refused everywhere it has no substrate, which is why the
-        // seeder books the log before it offers the seed.
-        let cap = flora.config().species(Species::Glowcap).clone();
-        assert!(
-            support_sites(&world)
-                .into_iter()
-                .all(|s| !suitable(&view, s, &cap, 1.0)),
-            "a glowcap on bare ground has nothing to eat"
         );
     }
 
@@ -5501,11 +5467,8 @@ mod tests {
         assert_eq!(counts[Founder::Capgnawer.index()], 6, "the preset's count is honoured");
         assert_eq!(counts[Founder::Loftstrider.index()], 0, "an unnamed lineage keeps its 0");
         let mut world = crate::scene::authored(config());
-        // This checks capgnawer placement, with food held through the pre-roll;
-        // sun survival is tested independently on lit and roofed fixtures.
-        let mut flora_config = cubarium_voxel_flora::FloraConfig::default();
-        flora_config.glowcap.sun_cap_loss_per_s = 0.0;
-        flora_config.glowcap.sun_mycelium_loss_per_s = 0.0;
+        // This checks capgnawer placement, with food held through the pre-roll.
+        let flora_config = cubarium_voxel_flora::FloraConfig::default();
         let mut flora = Flora::new(flora_config);
         let mut fauna = Fauna::new(at_founding(params.fauna.clone()));
         let pre = pre_roll(&mut world, true);

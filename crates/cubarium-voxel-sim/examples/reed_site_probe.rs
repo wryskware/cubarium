@@ -163,12 +163,12 @@ fn gates(world: &World, sc: &SpeciesConfig, pre: &PreRoll, lake: &[bool]) -> Vec
         .enumerate()
         .map(|(i, &s)| {
             let sky = view.sky_visibility(i64::from(s.x), s.y, s.z);
-            let g = establishment_gates_with_sky(&view, s, sc, sky, 0.0, 0.0);
+            let g = establishment_gates_with_sky(&view, s, sc, sky);
             Gate {
                 standing: g.standing_ok,
                 pore: g.pore_ok,
                 aeration: g.aeration_ok,
-                depth: g.depth_ok && g.ground_ok && g.substrate_ok,
+                depth: g.depth_ok && g.ground_ok,
                 light: g.light_ok && adult_light_cover(sc, sky) >= 1.0,
                 flood: pre.wettest[i] <= sc.drown_depth_m,
                 margin: sc.water_depth_min_m <= 0.0 || lake_margin(world, lake, s),

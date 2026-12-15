@@ -201,7 +201,6 @@ pub fn apply_glowcap_rates(sc: &mut SpeciesConfig, clocks: EcologyClocks) {
     sc.maintenance = 0.08 * cap_rate_ref;
     sc.senescence = leaf_senescence(clocks, 30.0);
     sc.wood_rate = 0.002 * p_ratio / yr_scale;
-    sc.substrate_uptake_per_s = 0.02 * p_ratio / yr_scale;
     sc.propagule_rate = 0.005 * sc.wood_max * p_ratio / yr_scale;
     if (yr_scale - 1.0).abs() > 1e-12 {
         sc.seed_max_age_s *= yr_scale;

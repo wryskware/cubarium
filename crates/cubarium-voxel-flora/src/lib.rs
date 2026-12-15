@@ -81,18 +81,6 @@ mod spread_tests;
 #[cfg(test)]
 mod cure_budget_tests;
 #[cfg(test)]
-mod shared_face_tests;
-#[cfg(test)]
-mod glowcap_budget_tests;
-#[cfg(test)]
-mod testpass4_glowcap_tests;
-#[cfg(test)]
-mod glowcap_sun_tests;
-#[cfg(test)]
-mod glowcap3_tests;
-#[cfg(test)]
-mod glowcap3_independent_tests;
-#[cfg(test)]
 mod contest_tests;
 #[cfg(test)]
 mod canopy_establish_tests;
@@ -102,10 +90,8 @@ mod film;
 mod mycelium;
 #[cfg(test)]
 mod mycelium_tests;
-mod glowcap_retire;
 #[cfg(test)]
 mod myc_switch_tests;
-pub use glowcap_retire::Retired as RetiredGlowcaps;
 #[cfg(test)] mod mycelium_indep_tests;
 pub use mycelium::{CapDraw, Mycelium, MyceliumConfig, NetSums, Network, Troop, cap_sizes, face_wetness, mycelium_founds_bare};
 /// Flora biophysical rate derivation from [`cubarium_voxel::weather::EcologyClocks`] (ECO-C4a).
@@ -189,8 +175,6 @@ mod plant_threads_tests;
 #[cfg(test)]
 mod par_start_indep_tests;
 #[cfg(test)]
-mod oracle_check_tests;
-#[cfg(test)]
 mod review_sim_fix_indep_tests;
 #[cfg(test)]
 mod plant_threads_worlds;
@@ -243,10 +227,10 @@ pub use step::{CureRead, CureStep, break_even_cover, cure_step, rootstock_step, 
 /// numbers ([`SpeciesConfig::bloomcrown`] and the five after it) for the sentence of
 /// ecology the numbers encode.
 ///
-/// Five of the six are producers. The sixth, [`Species::Glowcap`], is a
-/// [`Trophic::Saprotroph`]: the same stand, the same lifecycle, and dead organic matter —
-/// dead wood and litter both — where the light was. "Species" is therefore the crate's word for a kind of stand and not a claim
-/// that they are all plants.
+/// Five of the six are producers. The sixth, [`Species::Glowcap`], is the fungus: its row
+/// is a [`Trophic::Saprotroph`] that founds no stand, and the fungus itself is its mycelium
+/// networks ([`crate::mycelium`]). "Species" is therefore the crate's word for a kind of
+/// organism and not a claim that they are all plants.
 ///
 /// Slots are stable: a new species is appended, so a [`FloraLedger`] array read by index
 /// keeps its meaning.
@@ -439,10 +423,7 @@ pub struct Stand {
     /// `Q`: reserve, material units.
     pub reserve: f64,
     /// Light this stand received last tick as a fraction of open sky, `0..=1`, after
-    /// terrain sky visibility and canopy attenuation. For inspection and drawing. A
-    /// [`Trophic::Saprotroph`]'s is its raw **exposure** — the open sky times every taller
-    /// foliage layer over its cap, its own face's plant included — which is what its sun
-    /// loss reads ([`SpeciesConfig::sun_mycelium_loss_per_s`]).
+    /// terrain sky visibility and canopy attenuation. For inspection and drawing.
     pub light: f64,
     /// Moisture factor `μ` this stand saw last tick, `0..=1`. Zero means wilting.
     pub moisture: f64,
@@ -817,10 +798,10 @@ pub struct Ground {
     /// gates passed and it won the lottery at the last check, and it germinates at the
     /// next one if they still pass: a one-check delay.
     ///
-    /// The **plant's** arm ([`FaceLayer::Plant`]); a fungus has its own,
-    /// [`Ground::sprouting_fungus`], since each place runs its own lottery.
+    /// The **plant's** arm ([`FaceLayer::Plant`]): only the plant place runs a lottery.
     pub sprouting: Option<Species>,
-    /// [`Ground::sprouting`] for the face's **fungus** place ([`FaceLayer::Fungus`]).
+    /// Dead since MYC-CLEAN (glowcap stands no longer sprout): always `None`. Kept only so
+    /// schema 50 saves keep their positional layout; remove at the next flora schema bump.
     #[serde(default)]
     pub sprouting_fungus: Option<Species>,
     /// **Glassfilm** (`design/handoffs/voxel-roster-2026-10-01.md`, R2a): the living film
@@ -895,22 +876,6 @@ impl Ground {
         }
     }
 
-    /// The arm of `place`'s lottery ([`Ground::sprouting`], [`Ground::sprouting_fungus`]).
-    pub fn arm(&self, place: FaceLayer) -> Option<Species> {
-        match place {
-            // A recruit comes up through the plant's lottery: its arm is the plant's.
-            FaceLayer::Plant | FaceLayer::Under => self.sprouting,
-            FaceLayer::Fungus => self.sprouting_fungus,
-        }
-    }
-
-    pub(crate) fn arm_mut(&mut self, place: FaceLayer) -> &mut Option<Species> {
-        match place {
-            FaceLayer::Plant | FaceLayer::Under => &mut self.sprouting,
-            FaceLayer::Fungus => &mut self.sprouting_fungus,
-        }
-    }
-
     /// The latticevine seed banked here, organic matter.
     pub fn vine_seed_organic(&self) -> f64 {
         self.vine_seeds.map_or(0.0, |l| l.organic)
@@ -950,14 +915,9 @@ impl Ground {
     }
 }
 
-/// **How a species earns.** One number's worth of ecology, and the only thing in this crate
-/// that changes which income rule a stand runs.
-///
-/// Everything else about a stand — where it may establish, how it grows, how it diebacks,
-/// how it dies, how it reproduces — is one set of rules for both modes. A saprotroph is not
-/// a second model: it is the same stand with its income line replaced, which is what
-/// `design/theoretical-biosphere-2026-09-16.md` §6 asks for ("reuse stand
-/// location/lifecycle structure, replace income and substrate rules; no light income").
+/// **What kind of organism a species row is.** A plant earns from light; the glowcap's row
+/// is a saprotroph's, whose fungus lives as mycelium networks ([`crate::mycelium`]) and is
+/// never a stand (MYC-CLEAN). Consumers' diets and the presenter read the mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Trophic {
     /// **A plant.** Income is light: `assimilation · L_eff · μ · (1 − stress) · P · monod`,
@@ -965,32 +925,15 @@ pub enum Trophic {
     /// ([`FloraLedger::fixed_in`]).
     #[default]
     Photo,
-    /// **A saprotroph.** Income is dead organic matter — **dead wood and litter both**:
-    /// at most [`SpeciesConfig::substrate_uptake_per_s`]` · W · μ · dt` taken pro rata
-    /// from the dead-wood **and litter** pools of the sites in its **mycelium box**, of
-    /// which [`SpeciesConfig::substrate_yield`] becomes tissue and the rest is respired at
-    /// once. The yield is applied to each pool's withdrawal separately, because the two
-    /// carry their own mineral and energy per unit. No light gate, no light income, and
-    /// nothing is created at the boundary: the organic matter was already in the system,
-    /// in the log or in the leaf fall. Carrion is not substrate: a corpse is a consumer's
-    /// pool and out of scope.
+    /// **A saprotroph**: the glowcap. It eats dead organic matter through its mycelium
+    /// ([`crate::mycelium`]); no saprotroph stand is founded or germinated.
     Saprotroph,
 }
 
-/// **A stand's place on its face** (2026-10-05, Wrysk: "glowcaps and plants can coincide
-/// ... like normal mushrooms grow under trees"): a support face holds at most **one plant
-/// and one fungus**. The place is the stand's [`Trophic`] mode, never a config number of
-/// its own: a [`Trophic::Photo`] stand is the face's plant, a [`Trophic::Saprotroph`] its
-/// fungus.
-///
-/// The two places share everything the face has — its ground (mineral pool, litter, dead
-/// wood, carrion), its root water and its seed bank — and nothing else: every way onto a
-/// face (the seed lottery, a runner, a founder) asks only its own place, so a plant comes
-/// up on a glowcap's face through its own gates and a glowcap comes up under a plant
-/// through its own, and neither displaces the other. Overtopping and runner displacement
-/// are plant against plant. The two stands of one face never shade each other: the cap
-/// grows under the plant's leaves (a glowcap's crown top is above a bloomcrown's basal
-/// rosette, so without this it would shade it), and a fungus earns nothing from light.
+/// **A stand's place on its face.** A face's stands are its plant and, beneath it, its
+/// understorey. [`FaceLayer::Fungus`] is the place a glowcap troop's caps are **drawn** in
+/// (the presenter's draw-only cap stands, MYC-DRAW): no stand of the layer holds it since
+/// MYC-CLEAN.
 ///
 /// [`FloraView::stands`] is sorted by `(site, place)`, the plant first.
 ///
@@ -1003,13 +946,13 @@ pub enum Trophic {
 /// rises above the sward becomes the face's canopy and the cover stays on beneath it,
 /// shaded by the crown, dying only when its own budget fails; where the top plant dies the
 /// one beneath holds the face. A face's two plants shade each other by the light law; a
-/// face holding two takes no third seed or runner. The fungus is unchanged by any of it.
+/// face holding two takes no third seed or runner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FaceLayer {
     /// The face's photosynthetic stand — its **top** plant when it holds two: what
     /// [`FloraView::stand_at`] answers.
     Plant,
-    /// The face's saprotroph: what [`FloraView::fungus_at`] answers.
+    /// A glowcap troop's cap as the presenter draws it (MYC-DRAW); no stand holds it.
     Fungus,
     /// The face's second plant, beneath the top one: what [`FloraView::understorey_at`]
     /// answers. Held only while the face's `Plant` place is held.
@@ -1017,10 +960,6 @@ pub enum FaceLayer {
 }
 
 impl FaceLayer {
-    /// The places a seed lottery runs for: a plant seed's (which also seats a recruit in
-    /// [`FaceLayer::Under`]) and a spore's.
-    pub const ALL: [FaceLayer; 2] = [FaceLayer::Plant, FaceLayer::Fungus];
-
     /// The place a stand of this trophic mode takes.
     pub fn of(trophic: Trophic) -> FaceLayer {
         match trophic {
@@ -1166,109 +1105,9 @@ fn default_runner_support_share() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpeciesConfig {
-    /// Which income rule this species runs: [`Trophic::Photo`] for the five plants,
-    /// [`Trophic::Saprotroph`] for a wood fungus. Nothing else in the config changes
-    /// meaning with it — the three `substrate_*` fields below are simply inert on a
-    /// `Photo` species, and the light fields are inert on a `Saprotroph`.
+    /// Which kind of organism this row is: [`Trophic::Photo`] for the five plants,
+    /// [`Trophic::Saprotroph`] for the glowcap, whose row founds no stand.
     pub trophic: Trophic,
-    /// **Saprotroph only.** Organic matter a mycelium withdraws from the dead wood **and
-    /// litter** in its box per second per unit of `W`, at full moisture. The uptake is
-    /// `substrate_uptake_per_s · W · μ · dt` against the **sum** of the two, bounded again
-    /// by what the pools actually hold, so a drying log and a bare face both starve the
-    /// fungus. **Placeholder**
-    /// (`design/backlog.md` §1); inert on a [`Trophic::Photo`] species.
-    pub substrate_uptake_per_s: f64,
-    /// Saprotroph uptake follows its maintenance, construction and reserve demand when
-    /// true. False retains the rate-only request for comparative studies.
-    #[serde(default)]
-    pub substrate_budgeted: bool,
-    /// Require dead organic substrate for establishment and income. The dark habitat
-    /// still supplies moisture; it cannot replace a saprotroph's carbon substrate.
-    #[serde(default)]
-    pub substrate_required: bool,
-    /// Fraction of mycelium (wood) offered to a fungal grazer once edible caps are gone.
-    /// Zero disables stand grazing; the remaining wood can regrow or die below alive_min.
-    #[serde(default)]
-    pub mycelium_graze_fraction: f64,
-    /// **Saprotroph only. The sun on the fruiting body and the surface mycelium**
-    /// (GLOWCAP-2): the exposure ([`Stand::light`], the share of open sun reaching the cap,
-    /// its face's plant included) at and below which the sun costs the stand nothing —
-    /// shade. Above it the two `sun_*_loss_per_s` rates apply in proportion to
-    /// `ramp(exposure, sun_shade_max, 1)`, times the daylight: a gradient, not a cliff, and
-    /// nothing at night. A fraction of open sun; inert while both rates are 0.
-    #[serde(default)]
-    pub sun_shade_max: f64,
-    /// **Saprotroph only.** The share of its cap tissue (foliage) a fully exposed stand
-    /// loses per second in full daylight — desiccation and UV on a fruiting body, which
-    /// dries and collapses in sun — to its own face's litter. /s; 0 is off.
-    #[serde(default)]
-    pub sun_cap_loss_per_s: f64,
-    /// **Saprotroph only.** The share of its full mycelial footprint a fully exposed stand loses
-    /// per second in full daylight — the surface mycelium in sunlit, drying litter — to its
-    /// own face's litter, with its mineral and energy. Where this outruns the stand's
-    /// regrowth the stand dies ([`DeathCause::Desiccated`]). The rate draws against
-    /// `wood_max`, capped by remaining stock: the exposed footprint persists as
-    /// tissue retreats. Exposed tissue does not regrow by day. /s; 0 is off.
-    #[serde(default)]
-    pub sun_mycelium_loss_per_s: f64,
-    /// **Saprotroph only.** How far its own dark habitat shelters it from the sun: the drying
-    /// is multiplied by `1 − sun_dark_shelter · darkness` ([`SpeciesConfig::darkness`] of its
-    /// terrain sky), so a cave mouth or overhang it counts as dark keeps its stands while an
-    /// open face under plants, which only the plant shades, still dries. Fraction; 0 is off
-    /// (the exposure alone decides).
-    #[serde(default)]
-    pub sun_dark_shelter: f64,
-    /// **Saprotroph only. Wet caps keep in the sun** (GLOWCAP-3): the sun's cap loss
-    /// ([`SpeciesConfig::sun_cap_loss_per_s`]) is multiplied by `1 − sun_cap_wet_shelter · μ`,
-    /// `μ` the stand's moisture, so a cap on wet ground outlasts a sunny morning and one on
-    /// drying ground shrivels. Fraction; 0 is off (the exposure alone decides).
-    #[serde(default)]
-    pub sun_cap_wet_shelter: f64,
-    /// **Saprotroph only. Caps flush on damp ground** (GLOWCAP-3): the moisture `μ` at and
-    /// below which no cap grows. Between it and [`SpeciesConfig::cap_flush_wet`] the cap
-    /// growth (income- and reserve-paid alike) scales linearly; at and above that, full.
-    /// Moisture (0..1); inert while `cap_flush_wet` is 0.
-    #[serde(default)]
-    pub cap_flush_dry: f64,
-    /// **Saprotroph only.** The moisture `μ` from which caps flush at their full
-    /// `foliage_rate` ([`SpeciesConfig::cap_flush_dry`]). Moisture (0..1); 0 is off (caps grow
-    /// whatever the ground's moisture).
-    #[serde(default)]
-    pub cap_flush_wet: f64,
-    /// **Saprotroph only. The mycelium grows with the food in reach** (GLOWCAP-3): the most
-    /// mycelium a stand can hold is `wood_max + wood_max_per_substrate · S`, `S` the dead
-    /// wood and litter in its mycelium box at this tick's read, bounded by
-    /// [`SpeciesConfig::wood_max_ceiling`]. Mycelium (org) per unit of organic matter in the
-    /// box; 0 is off (`wood_max` alone).
-    #[serde(default)]
-    pub wood_max_per_substrate: f64,
-    /// **Saprotroph only.** The absolute ceiling on the food-grown mycelium
-    /// ([`SpeciesConfig::wood_max_per_substrate`]), never below `wood_max`. Org.
-    #[serde(default)]
-    pub wood_max_ceiling: f64,
-    /// **Saprotroph only.** The fraction of the organic matter taken that becomes tissue;
-    /// the rest is respired at once (`respired_out`, heat). The brief's `yield`, spelled out
-    /// because `yield` is a reserved word. **Placeholder**; inert on a `Photo` species.
-    pub substrate_yield: f64,
-    /// **Saprotroph only.** Substrate — dead wood **and** litter — the sites of the
-    /// mycelium box must hold, in total, before a spore cohort may germinate there. **Placeholder**; inert on a `Photo`
-    /// species, whose substrate gate is open by construction.
-    pub establish_substrate_min: f64,
-    /// **Saprotroph only.** How many support-face rows **up and down** the mycelium box
-    /// reaches from the stand's own face: the vertical reach of *substrate access*, and
-    /// nothing to do with water. **Placeholder 1** (`design/backlog.md` §1); inert on a
-    /// [`Trophic::Photo`] species, which never walks the box.
-    ///
-    /// Mycelium in a log is not a root in soil and has no reason to share the root box's
-    /// downward asymmetry, so substrate access has its own **symmetric** reach: a spore
-    /// landing one voxel above or below a log still has the wood in its box. The soil-water
-    /// box is separate and reaches only down.
-    ///
-    /// Sideways the box is still `rooting_radius`, and blind paid landing plus
-    /// germination-time selection are unchanged: a spore lands on the highest support face
-    /// of a column inside its `hop` and the gates are read *there*, so a grove still ends
-    /// where the wood does.
-    pub substrate_reach_up_down: u32,
     /// `α`: foliage the structure can carry, `P_cap = α · W`.
     pub alpha: f64,
     /// `W_max`: the most living wood one stand can hold.
@@ -1323,15 +1162,6 @@ pub struct SpeciesConfig {
     /// *asks* for; it creates no income, and on a stand that is already reserve-limited it
     /// changes nothing at all.
     pub propagule_rate: f64,
-    /// **Spores come from the caps** (the capgnawer package, 2026-10-05): the share of
-    /// [`SpeciesConfig::propagule_rate`] that follows the stand's **fullness** — its
-    /// foliage (a fungus's cap tissue) over the full foliage its wood carries,
-    /// `min(P / (alpha · W), 1)`. A donor asks `propagule_rate · (1 − s + s · fullness)`,
-    /// so at 1 a stand grazed to half its caps saves spores at half the rate and a capless
-    /// one at none: the fruiting body is the reproductive organ, and a grazer that eats
-    /// caps eats recruitment. 0 (the base, every plant) leaves the rate alone, fraction.
-    #[serde(default)]
-    pub propagule_cap_share: f64,
     /// `w_frac, p_frac, q_frac`: how a landed propagule splits into wood, starter foliage
     /// and starter reserve. Sums to one.
     pub propagule_split: [f64; 3],
@@ -1374,10 +1204,7 @@ pub struct SpeciesConfig {
     /// `N`: `n_tissue` sets the stoichiometry of the draw and the density of the tissue,
     /// and not the ceiling on income.
     ///
-    /// For a [`Trophic::Saprotroph`] it **is** a ceiling on growth: a fungus's
-    /// income carries its own mineral out of the log, and what it may build in a tick is
-    /// `(arriving mineral + the site's pool) / n_tissue`. Unfunded income is respired where
-    /// every other unspent unit is. `step`'s §4.4a is the rule.
+    /// The glowcap's is its mycelium's and its caps' ([`crate::mycelium`]).
     pub n_tissue: f64,
     /// `q_share`: share of every tick's surplus that goes to the reserve first.
     pub reserve_share: f64,
@@ -1923,30 +1750,12 @@ pub struct SpeciesConfig {
     /// Sky visibility at and below which a site is **fully** dark (darkness 1). At most
     /// `dark_sky_max`.
     pub dark_sky_full: f64,
-    /// **Seep income**: organic matter per unit of mycelium (wood) per second at darkness 1
-    /// and `μ` 1 — drip water carrying dissolved organic matter down a cave wall. It adds to
-    /// the substrate income, is capped at what the stand can spend this tick, brings its
-    /// own mineral at `n_tissue`, and enters the ledger as `FloraLedger::seep_*_in`.
-    /// Organic/s per unit wood; 0 is none.
-    pub dark_uptake_per_s: f64,
     /// **Cave damp**, on the available-water scale (1 = field capacity): a dark site reads
     /// at least `dark_damp · darkness` of available water, in the germination gates and in
     /// `μ`, even with no soil in its root box — cave air is saturated and rock weeps. It
     /// creates no water: it is a reading, and a species with no transpiration draws
     /// nothing. 0 is none.
     pub dark_damp: f64,
-    /// Darkness at and above which the **substrate gate opens** without dead wood or
-    /// litter. 0 is off (the gate needs substrate as before).
-    pub dark_establish_min: f64,
-    /// **Spore landings favour the dark**: a candidate face weighs `1 + dark_spore_bias ·
-    /// darkness` among a package's tries, and a dark face under a roof within `hop`
-    /// rows of the donor weighs `dark_spore_bias · darkness` (`seeds`' `spore_target`).
-    /// 0 gives the undarkened picks exactly. Dimensionless.
-    pub dark_spore_bias: f64,
-    /// **Founding**: the share of this species' founders the habitat seeder places on the
-    /// darkest faces that pass its gates with no substrate laid (no log under them). 0 is
-    /// none: every founder is founded as before. A fraction.
-    pub dark_founder_share: f64,
     /// **Foliage states** (presentation only;
     /// `design/handoffs/foliage-states-implementation-2026-10-08.md`): the stand's **total**
     /// foliage fraction (its foliage over `alpha · wood`) below which the presenter draws
@@ -2132,33 +1941,6 @@ impl SpeciesConfig {
         (mean, shape)
     }
 
-    /// **The most mycelium a saprotroph's stand can hold** with `held` organic matter (dead
-    /// wood and litter) in its mycelium box (GLOWCAP-3,
-    /// [`SpeciesConfig::wood_max_per_substrate`]): `wood_max + k · held`, at most
-    /// `max(wood_max_ceiling, wood_max)`. `wood_max` itself while `k` is 0, and for every plant.
-    pub fn wood_capacity(&self, held: f64) -> f64 {
-        if !(self.wood_max_per_substrate > 0.0) || self.trophic != Trophic::Saprotroph {
-            return self.wood_max;
-        }
-        (self.wood_max + self.wood_max_per_substrate * held.max(0.0)).min(self.wood_max_ceiling.max(self.wood_max))
-    }
-
-    /// **The share of its cap growth a saprotroph makes at moisture `mu`** (GLOWCAP-3,
-    /// [`SpeciesConfig::cap_flush_dry`]): 0 at and below `cap_flush_dry`, rising linearly to
-    /// 1 at `cap_flush_wet`. 1 while `cap_flush_wet` is 0, and for every plant.
-    pub fn cap_flush_share(&self, mu: f64) -> f64 {
-        if !(self.cap_flush_wet > 0.0) || self.trophic != Trophic::Saprotroph {
-            return 1.0;
-        }
-        if !(mu > self.cap_flush_dry) {
-            return 0.0;
-        }
-        if self.cap_flush_wet <= self.cap_flush_dry {
-            return 1.0;
-        }
-        ((mu - self.cap_flush_dry) / (self.cap_flush_wet - self.cap_flush_dry)).clamp(0.0, 1.0)
-    }
-
     /// Height of the crown top above the support face, **in metres**, seedling cap and
     /// growth rule applied ([`SpeciesConfig::crown_dimension_m`]).
     pub fn crown_height_m_at(&self, wood: f64) -> f64 {
@@ -2284,24 +2066,8 @@ impl SpeciesConfig {
             // switches `trophic` and forgets them earns nothing and says so, instead of
             // inheriting a rate from the base.
             trophic: Trophic::Photo,
-            substrate_uptake_per_s: 0.0,
-            substrate_budgeted: false,
-            substrate_required: false,
-            mycelium_graze_fraction: 0.0,
-            sun_shade_max: 0.0,
-            sun_cap_loss_per_s: 0.0,
-            sun_mycelium_loss_per_s: 0.0,
-            sun_dark_shelter: 0.0,
-            sun_cap_wet_shelter: 0.0,
-            cap_flush_dry: 0.0,
-            cap_flush_wet: 0.0,
-            wood_max_per_substrate: 0.0,
-            wood_max_ceiling: 0.0,
-            substrate_yield: 0.0,
-            establish_substrate_min: 0.0,
             // One row up and one down, for a species that ever walks the box. Inert here:
             // a `Photo` species never does.
-            substrate_reach_up_down: 1,
             alpha: 2.0,
             wood_max: 0.06,
             reserve_cap: 0.5,
@@ -2316,7 +2082,6 @@ impl SpeciesConfig {
             donor_min: 0.03,
             donor_reserve_floor: 0.5,
             propagule_rate: 0.00002,
-            propagule_cap_share: 0.0,
             propagule_split: [0.4, 0.4, 0.2],
             energy_density: 2.0,
             // Eight hours, e-folding at the lifetime (the field docs): the middle of the
@@ -2431,11 +2196,7 @@ impl SpeciesConfig {
             // No dark habitat: only the glowcap has one.
             dark_sky_max: 0.0,
             dark_sky_full: 0.0,
-            dark_uptake_per_s: 0.0,
             dark_damp: 0.0,
-            dark_establish_min: 0.0,
-            dark_spore_bias: 0.0,
-            dark_founder_share: 0.0,
             // No foliage states: only the species whose models carry them name thresholds.
             foliage_state_below: Vec::new(),
             foliage_state_hysteresis: default_foliage_state_hysteresis(),
@@ -3139,168 +2900,31 @@ impl SpeciesConfig {
         .with_default_derived(Species::Velvetpad)
     }
 
-    /// **Glowcap — the wood fungus of the decomposer grove.** The biosphere's §5 branch 2
-    /// and its §6 substrate request: "non-photosynthetic stand metabolism: reuse stand
-    /// location/lifecycle structure, replace income and substrate rules; no light income".
-    /// A mycelium in a log, a cap on top of it, and no leaves anywhere: `wood` is mycelium,
-    /// `foliage` is fruiting caps, and the reserve is the reserve.
-    ///
-    /// The role as the numbers state it: it lives on the dead wood in its own box and
-    /// nothing else, it earns nothing from light and needs none to start, it wants a log
-    /// that is damp but not drowned, it is small and cheap, and it spreads one hop — along
-    /// the log, not across the world.
-    ///
-    /// **Every number is an untuned placeholder** (`design/backlog.md` §1), chosen to
-    /// encode that sentence and nothing else:
-    ///
-    /// - **Income.** `substrate_uptake_per_s` 0.02 per unit of mycelium per second, against
-    ///   the **dead wood and the litter** of its box together, and `substrate_yield` 0.4:
-    ///   a fungus at full moisture earns `0.4 · 0.02 · W = 0.008 · W`
-    ///   of tissue per second against maintenance plus cap replacement
-    ///   `0.0002 · W + 1.2 · 0.00014 · 0.6 · W ≈ 0.0003 · W` at full caps (GLOWCAP-3's caps;
-    ///   the original placeholders' `0.0026 · W` gave 3.08×), a wide margin — solvent on a
-    ///   log with wood in it, and starving the moment the log or the moisture runs out,
-    ///   which is the whole of what the role claims. The yield is the one number with a
-    ///   literature shape to it (a microbial growth yield is a fraction, not a fifth and not
-    ///   nine tenths) and it is still a placeholder: nothing here measured it.
-    ///   `assimilation` is **0.0**, so the species earns nothing from light even if some
-    ///   future caller reaches the `Photo` branch with it.
-    /// - **The substrate gate.** `establish_substrate_min` 0.02 is about one spore package's
-    ///   worth of wood (`alive_min / w_frac` = 0.025): a box has to hold roughly what the
-    ///   stand it would feed is made of, counting its litter as well as its wood. Below it
-    ///   there is nothing there to eat and the gate shuts, which is how a decomposer grove
-    ///   *ends* — on a floor with litter on it.
-    /// - **Water, the three thresholds together.** `establish_water_min` 0.2 and
-    ///   `establish_saturated_max` 0.5 are the brief's "pore between the species' floor and
-    ///   its saturation ceiling", read in the model's own terms — the existing pore gate is
-    ///   the floor and the existing aeration gate is the ceiling, and **no new rule was
-    ///   added**. `wilt_water` 0.2 and `full_water` 0.9 (the available-water scale,
-    ///   1 = field capacity; the damp-lovers' pair): full uptake on ordinary drained soil,
-    ///   nothing at all on a dry one, because `μ` multiplies uptake exactly as it
-    ///   multiplies assimilation. The germination floor sits at the wilt threshold. `drown_depth_m` 0.05 — a cap under a pool is finished.
-    ///
-    ///   **A stated limitation, and the one this preset is most likely to be wrong about.**
-    ///   The ceiling is a *germination* ceiling: a spore will not take a waterlogged log,
-    ///   while the mycelium already in one pays nothing, because a saprotroph's uptake reads
-    ///   `μ` and not `1 − aeration_stress` (the brief names only `μ`, and `step`'s `feed`
-    ///   says so). That is exactly the germination-versus-adult-tolerance assumption
-    ///   `establish_saturated_max`'s own doc records for the plants, pointing
-    ///   the other way for this species. Its `stress_rate_per_s` 0.1 and `relax_rate_per_s`
-    ///   0.05 are therefore **inert on the income** and kept only because the stress is
-    ///   still tracked and drawn.
-    /// - **The box.** `substrate_reach_up_down` 1 and `rooting_radius` 1: the mycelium box
-    ///   is the twenty-seven support faces within one row of its own — its own level, the
-    ///   row above and the row below — so a log one voxel up or down a step is in reach of
-    ///   the mycelium and a log two rows away is not. Water is read off
-    ///   the *soil voxels* of the `rooting_depth` root box, as every stand's is, which is why
-    ///   a glowcap on bare rock has `μ = 0` and starves however much wood is on the rock:
-    ///   one water read for every stand is the model's rule and a fungus is not exempted
-    ///   from it here. **Bare rock means no soil voxel anywhere in that box** — a rock face
-    ///   with a soil pocket inside the box reads that pocket's water and is not bare.
-    ///   `transpiration_m_per_s` **0.0** — it reads the moisture and withdraws nothing, so
-    ///   a fungus takes no water away from the plants it lives among.
-    /// - **The dark** (2026-10-01): a cave floor or the face under an overhang is the one
-    ///   exception to the two rules above. There the cave damp stands in for soil water and
-    ///   the seep for wood (`dark_*`, [`SpeciesConfig::darkness`]), so a bare dark rock
-    ///   face is habitat and a lit one is not.
-    /// - **The sun dries caps, not mycelium** (GLOWCAP-3, 2026-10-27, replacing GLOWCAP-2's
-    ///   rule). The red dwarf's light is red-shifted with little UV (Wrysk 2026-10-26,
-    ///   `design/flora.md`, "Glowcap and other fungi"), so the UV-B harm GLOWCAP-2 cited for Earth's sun does
-    ///   not apply; what light does is dry. The mycelium lives in the litter and soil and
-    ///   takes no harm from light (`sun_mycelium_loss_per_s` 0); it dies back only when its
-    ///   ground dries, through its income (`∝ μ`) falling under its upkeep. The caps are what
-    ///   stands in the sun: above `sun_shade_max` they dry at `sun_cap_loss_per_s` times the
-    ///   ramp to full sun, the daylight and the ground's dryness (`1 − sun_cap_wet_shelter ·
-    ///   μ`), so caps on a wet face survive a sunny morning and caps on drying ground in sun
-    ///   go. GLOWCAP-2's mycelium loss dried 97–98 % of every stand that started on the
-    ///   83–91 % of the litter lying on lit faces (ROT-WHY, 2026-10-26).
-    /// - **Mostly mycelium; caps flush on damp ground** (GLOWCAP-3; Wrysk 2026-10-26: "most of
-    ///   a fungus's body is its mycelium"; 2026-10-27: caps come up fast, at night too, after
-    ///   a wet spell). `alpha` 0.6: caps are a small share of the body. They flush only where
-    ///   the ground is damp (`cap_flush_dry` 0.3 to `cap_flush_wet` 0.7 of `μ`), by day or
-    ///   night, from none to full in about one game night, paid from the reserve
-    ///   (`reflush_below` 1), and last about a game day (`senescence`).
-    /// - **The mycelium grows with the food in reach** (GLOWCAP-3): its capacity is
-    ///   `wood_max + wood_max_per_substrate · S` up to `wood_max_ceiling`, `S` the dead wood
-    ///   and litter in its box ([`SpeciesConfig::wood_capacity`]), so a deep litter pile grows
-    ///   a big hidden mycelium and a bare face a small one. One fungus per face stays.
-    /// - **Small and cheap.** `wood_max` 0.1 (the bare-face mycelium), `alive_min` 0.01,
-    ///   `donor_min` 0.05 — stonecushion's body; `wood_rate` 0.002 is twice the base,
-    ///   a mycelium that fills a log fairly quickly; `propagule_rate` 0.0005 is two and a
-    ///   half times the base, so one 0.025 package is **60 s** of a fully funded donor's
-    ///   saving — the fastest of the six, because a fruiting body's whole job is spores.
-    /// - **Spread.** `hop` 1: the eight faces around it. A grove follows its log.
-    /// - **Shape.** `crown_height_m` `[0.125, 0.25]` and `crown_radius_m`
-    ///   `[0.0625, 0.0625]`: a cap one or two small cells tall on the
-    ///   face above its support, a single column wide. That is
-    ///   the interim glyph and not a design — the art direction of the voxel world is its
-    ///   own thread, and `crates/cubarium/src/voxel/stand.rs` names the palette interim too.
-    ///   One consequence in the model: a crown top of `y + 0.5` is the lowest of the six, so
-    ///   a glowcap shades nothing at all, and everything shades it — which costs it nothing,
-    ///   because it does not eat light.
+    /// **Glowcap — the fungus of the decomposer grove, as its species row.** The glowcap is
+    /// its mycelium networks and their troops ([`crate::mycelium`], MYC-CLEAN): no glowcap
+    /// stand is founded, germinated or saved, and this row founds nothing. What still reads
+    /// it: the darkness ramp (`dark_sky_*`, [`SpeciesConfig::darkness`]) that the mycelium and
+    /// the dens read, the cave damp (`dark_damp`) and the water ramp (`wilt_water`,
+    /// `full_water`) the mycelium's wetness reads, the tissue's nitrogen and energy, the
+    /// founder counts (`founder_*`) the founder logs are laid by, and the shape and size the
+    /// presenter draws a troop's caps at (`wood_max`, `alpha`, the crown and the profile).
     pub fn glowcap() -> SpeciesConfig {
         SpeciesConfig {
             founder_per_m2: 1.5,
             founder_colony: 6,
             founder_cap: 200,
             // The dark habitat (`design/handoffs/plants-glowcap-vine-2026-10-01.md` B):
-            // dark below sky 0.45, fully dark at 0.1; the seep pays 0.008 per unit of
-            // mycelium at darkness 1 — a log at full moisture's `0.4 · 0.02`, so the same
-            // ~3× margin over upkeep; a dark site reads at least 0.8 of field capacity; the
-            // substrate gate opens at darkness 0.5; spores favour the dark 1 + 4·darkness;
-            // half the founders go to the darkest faces, with no log laid.
+            // dark below sky 0.45, fully dark at 0.1; a dark site reads at least 0.8 of field
+            // capacity.
             dark_sky_max: 0.45,
             dark_sky_full: 0.1,
-            dark_uptake_per_s: 0.008,
             dark_damp: 0.8,
-            dark_establish_min: 0.5,
-            dark_spore_bias: 4.0,
-            dark_founder_share: 0.5,
             // INSECT-N & ECO-C3: mushroom flesh carries 4.5 % nitrogen of its dry mass.
             n_tissue: 0.045,
             trophic: Trophic::Saprotroph,
             // ECO-C1 (1 org = 1 kg dry): glowcap: SLA 20, cap mass directly in kg dry.
             specific_leaf_area_m2_per_kg: 20.0,
             foliage_kg_per_unit: 1.0,
-            substrate_uptake_per_s: 0.04,
-            substrate_budgeted: true,
-            substrate_required: true,
-            mycelium_graze_fraction: 0.5,
-            // The sun (GLOWCAP-3, after GLOWCAP-2): it dries the caps, not the mycelium. Above
-            // an exposure of 0.2 of open sun the caps dry at up to 0.0006/s (about a 20-minute
-            // half-life in full sun on bone-dry ground), in proportion to the ramp to full sun
-            // and to the daylight, and times `1 − μ` (`sun_cap_wet_shelter` 1): a cap on wet
-            // ground keeps, one on drying ground goes. The mycelium in the litter and soil
-            // takes no harm from light (`sun_mycelium_loss_per_s` 0; GLOWCAP-2's 0.01 dried
-            // 97–98 % of every stand that ever started, ROT-WHY 2026-10-26). It dies back only
-            // when its ground dries: income is `∝ μ`, and on dry ground its maintenance
-            // (0.0002/s) burns the reserve (0.5 · W, ~0.35 game day) and then the mycelium
-            // (dieback 1 per unit unpaid: e-folding 0.7 game day), ~2 game days from full to
-            // dead, slow enough to read and fast enough to see, so no separate drying loss.
-            sun_shade_max: 0.2,
-            sun_cap_loss_per_s: 0.0006,
-            sun_mycelium_loss_per_s: 0.0,
-            sun_cap_wet_shelter: 1.0,
-            // Caps flush on damp ground (GLOWCAP-3, Wrysk 2026-10-26/27: "caps can come up
-            // fast, at night too, after a wet spell"): none at and below μ 0.3, full rate from
-            // μ 0.7, by day or night (a saprotroph's income has no daylight term).
-            cap_flush_dry: 0.3,
-            cap_flush_wet: 0.7,
-            // The mycelium grows with the food in reach (GLOWCAP-3): 0.005 of mycelium per unit
-            // of dead wood + litter in its box. Each face lies in about nine boxes on the
-            // reference 0.25 m grid and ~24 on the 0.125 m strip (ROT-ECO day 8: box sums
-            // 8.6–9.1× and 23.4–23.6× the litter), so with a stand on every face the mycelium
-            // around a pile is ~4 % of the pile's mass on the reference grid and ~10 % on the
-            // strip: the per-cent order fungal mass in decaying litter takes. A bare face keeps
-            // `wood_max` 0.1; the ceiling 1.0 (ten bare-face mycelia) needs ~180 org in the box.
-            wood_max_per_substrate: 0.005,
-            wood_max_ceiling: 0.0156,
-            // Its own dark habitat shelters it fully: BASELINE-2 (2026-10-07) found the
-            // exposure threshold alone dried half the dark-face stands (sky 0.2-0.45) or, at
-            // 0.45, spared the understorey on lit faces.
-            sun_dark_shelter: 1.0,
-            substrate_yield: 0.4,
-            establish_substrate_min: 3.12e-4,
             // No light income at all, and no light gate (`step`'s `gates` opens `light_ok`
             // for a saprotroph whatever this says; 0.0 keeps the reported number honest).
             assimilation: 0.0,
@@ -3315,10 +2939,6 @@ impl SpeciesConfig {
             relax_rate_per_s: 0.05,
             drown_depth_m: 0.05,
             transpiration_m_per_s: 0.0,
-            // Spores: land only on a face whose box holds the substrate (and
-            // the damp) it needs, within a wide `hop` 6 — the next log over, not only its
-            // own. The shortest bank, 2 h, the bottom of the spores' range: a grove's
-            // spore rain is continuous, and a fungal spore on bare ground does not last.
             hop: 6,
             dispersal: Dispersal::Spores,
             seed_max_age_s: 7_200.0,
@@ -3352,11 +2972,8 @@ impl SpeciesConfig {
             // regrowth alone, 164 with the old rates, 145 and still filling at minute 240
             // with both slowed, grazed by capgnawers from minute 180.
             // GLOWCAP-3 replaces both (above): a flush in a night, caps a game day old.
-            // Per-second cap, upkeep, senescence, mycelium regrowth, uptake, and spore rates
-            // derived in with_default_derived from derive::apply_glowcap_rates.
-            // The fruiting body is the spore source (the capgnawer package, 2026-10-05):
-            // spore saving follows the caps standing, so grazed caps recruit less.
-            propagule_cap_share: 1.0,
+            // Per-second cap, upkeep and senescence rates derived in with_default_derived
+            // from derive::apply_glowcap_rates.
             crown_height_m: [0.125, 0.25],
             crown_radius_m: [0.0625, 0.0625],
             // Anatomy document §3: the fruiting body on the face. `foliage` is cap
@@ -4052,9 +3669,22 @@ pub struct FloraConfig {
     /// the seeder is still placing founders. A placement proxy and not the light model.
     /// Fraction of open sky.
     pub founder_canopy_shade: f64,
-    /// **Founding**: dead wood laid under each glowcap founder so its substrate gate can
-    /// pass, in organic-matter units (twice the fungus's `establish_substrate_min`).
+    /// **Founding**: dead wood in each founder log the habitat seeder lays for the
+    /// glowcap's mycelium to found on, in organic-matter units.
     pub founder_log_organic: f64,
+    /// **Founding: the founder logs lie in shade** (MYC-CLEAN): a log goes only on a face
+    /// whose ground light — its open sky times what the founded plants' foliage lets
+    /// through ([`Flora::ground_light`], the light the mycelium's sun reads) — is at most
+    /// this. Fraction of open sun; the glowcap founders' old `sun_shade_max`.
+    pub founder_log_shade_max: f64,
+    /// **Founding**: the share of the founder logs laid on the darkest faces (their
+    /// glowcap darkness at least [`FloraConfig::founder_log_dark_min`]) before the rest go
+    /// on shaded soil. A fraction; the glowcap row's old `dark_founder_share`.
+    pub founder_log_dark_share: f64,
+    /// **Founding**: the glowcap darkness ([`SpeciesConfig::darkness`]) at and above which a
+    /// face counts as dark for [`FloraConfig::founder_log_dark_share`]. Darkness (0..1); the
+    /// glowcap row's old `dark_establish_min`.
+    pub founder_log_dark_min: f64,
     /// **Founding**: the least distance between two founder patch centres, metres. Colonies
     /// grow out from their own anchor, so this keeps gaps between them.
     pub founder_patch_spacing_m: f64,
@@ -4312,6 +3942,9 @@ impl FloraConfig {
             founder_wood_fractions: [0.30, 0.42, 0.55, 0.70, 0.85],
             founder_canopy_shade: 0.6,
             founder_log_organic: 0.168,
+            founder_log_shade_max: 0.2,
+            founder_log_dark_share: 0.5,
+            founder_log_dark_min: 0.5,
             founder_patch_spacing_m: 1.5,
             voxel_m: 0.25,
             // FILM-BUDGET (2026-10-27): a backstop where a tenth of a percent of the light
@@ -4689,10 +4322,6 @@ mod voxel_scale_tests {
             let after = scaled.species(species);
             assert_eq!(after.rooting_depth, before.rooting_depth * 2);
             assert_eq!(after.rooting_radius, before.rooting_radius * 2);
-            assert_eq!(
-                after.substrate_reach_up_down,
-                before.substrate_reach_up_down * 2
-            );
             assert_eq!(after.hop, before.hop * 2);
             // Crowns are metres since package L: the same on every grid.
             assert_eq!(after.crown_height_m, before.crown_height_m);
@@ -4705,7 +4334,6 @@ mod voxel_scale_tests {
             let after = geometry_reset.species_mut(species);
             after.rooting_depth = before.rooting_depth;
             after.rooting_radius = before.rooting_radius;
-            after.substrate_reach_up_down = before.substrate_reach_up_down;
             after.hop = before.hop;
             if before.ground_cover {
                 // Ground cover is authored per reference face (0.25 m); halving the voxel
@@ -4806,8 +4434,8 @@ pub struct FloraLedger {
     pub deposited_organic_in: f64,
     pub deposited_mineral_in: f64,
     pub deposited_energy_in: f64,
-    /// **Seep**: organic matter, mineral and energy a dark site's drip water brought a
-    /// saprotroph ([`SpeciesConfig::dark_uptake_per_s`]) — an external input beside
+    /// **Seep**: organic matter, mineral and energy a dark site's drip water brought the
+    /// mycelium ([`crate::MyceliumConfig::seep_per_s`]) — an external input beside
     /// `fixed_in` / `light_in`, entering with its own mineral at `n_tissue` and its energy
     /// at `energy_density`.
     pub seep_organic_in: f64,
@@ -4895,31 +4523,19 @@ pub struct FloraLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_species")]
     pub fruit_sown: [f64; Species::COUNT],
-    /// Organic matter the saprotrophs have withdrawn from dead wood and litter, per
-    /// species, indexed by [`Species::index`]: a **diagnostic flux and not a boundary flow**, exactly like
-    /// the three `propagule_*` arrays, and therefore in none of the three
-    /// `expected_*` totals.
-    ///
-    /// The reason it cannot be a boundary term is what a saprotroph is. `consumed_*_out`
-    /// means "a consumer outside this layer took this, and owes it on its own books"; a
-    /// glowcap is a stand *inside* this layer, so its uptake moves organic matter from a
-    /// ground stock to a stand and crosses nothing. Booking it out and back in again would
-    /// keep the residuals and destroy the meaning of `consumed_organic_out` — a harvest
-    /// study could no longer tell what an animal ate from what the fungi digested. What
-    /// leaves the system out of that uptake is the part the fungus does not keep, and that
-    /// is `respired_out` like every other respiration.
+    /// Dead since MYC-CLEAN (the glowcap stand's substrate feed is gone): always zero. Kept
+    /// only so schema 50 saves keep their positional layout; remove at the next flora schema bump.
     #[serde(with = "crate::keys::by_species")]
     pub substrate_uptake: [f64; Species::COUNT],
-    /// Fungal consumption split into [dead wood, litter], internal diagnostic flows.
+    /// Dead since MYC-CLEAN, as `substrate_uptake`.
     pub substrate_by_pool: [f64; 2],
     /// Decomposition split into [litter, dead wood, carrion], organic matter respired.
     pub decomposed_by_pool: [f64; 3],
     /// Mycelium eaten by animals, a diagnostic subset of consumed_organic_out.
     #[serde(with = "crate::keys::by_species")]
     pub mycelium_taken: [f64; Species::COUNT],
-    /// Cap tissue and mycelium the sun dried to the litter (GLOWCAP-2,
-    /// [`SpeciesConfig::sun_mycelium_loss_per_s`]): a diagnostic, organic matter moved
-    /// stand → litter inside the layer, no boundary term.
+    /// Dead since MYC-CLEAN (the sun on glowcap stands is gone): always zero. Kept only so
+    /// schema 50 saves keep their positional layout; remove at the next flora schema bump.
     #[serde(with = "crate::keys::by_species")]
     pub sun_dried: [f64; Species::COUNT],
     /// Organic matter respired by each stand species (substrate loss and metabolism).
@@ -5945,7 +5561,7 @@ impl CrownCache {
     }
 
     /// This cache against `whole`, a refresh from nothing, **as its readers read it**
-    /// (ORACLE-CHECK). A consumer's withdrawal between plant steps ([`Flora::take_mycelium`])
+    /// (ORACLE-CHECK). A consumer's withdrawal between plant steps
     /// moves a stand's wood without a splice, so its crown stays as it was until a step or a
     /// command next reads that stand; [`FloraView::cached_crown`] never hands such a crown
     /// out (it no longer [`Crown::matches`]), and its reach footprint, kept with it, only
@@ -6161,23 +5777,9 @@ impl<'a> FloraView<'a> {
     }
 
     /// The **plant** on `site` ([`FaceLayer::Plant`]): what a face's occupant has always
-    /// meant to its readers. A glowcap under it is [`FloraView::fungus_at`].
+    /// meant to its readers.
     pub fn stand_at(&self, site: Site) -> Option<&'a Stand> {
         self.stand_in(site, FaceLayer::Plant)
-    }
-
-    /// The **fungus** on `site` ([`FaceLayer::Fungus`]).
-    pub fn fungus_at(&self, site: Site) -> Option<&'a Stand> {
-        self.stand_in(site, FaceLayer::Fungus)
-    }
-
-    /// Living mycelium exposed after a fungus's edible caps have been cropped.
-    pub fn edible_mycelium(&self, stand: &Stand) -> f64 {
-        let sc = self.config.species(stand.species);
-        if sc.trophic != Trophic::Saprotroph || self.edible_foliage(stand) > 0.0 {
-            return 0.0;
-        }
-        sc.mycelium_graze_fraction.clamp(0.0, 1.0) * stand.wood.max(0.0)
     }
 
     /// The **plant beneath** the top one on `site` ([`FaceLayer::Under`]): a woody recruit
@@ -6191,8 +5793,7 @@ impl<'a> FloraView<'a> {
         self.stands.find(self.config, site, layer).ok().and_then(|i| self.stands.get(i))
     }
 
-    /// Every stand on `site` — none to three — in place order: the plant, the fungus, the
-    /// plant beneath.
+    /// Every stand on `site` — none to two — in place order: the plant, the plant beneath.
     pub fn stands_on(&self, site: Site) -> &'a [Stand] {
         self.stands.at_site(site).1
     }
@@ -6379,40 +5980,7 @@ impl<'a> FloraView<'a> {
         out
     }
 
-    /// The **substrate** the sites of a species' **mycelium box** around `from` hold, in
-    /// total: what [`SpeciesConfig::establish_substrate_min`] is compared against, and the
-    /// stock a saprotroph's income is drawn from. **Zero for a [`Trophic::Photo`]
-    /// species**, which never asks.
-    ///
-    /// It is the **sum of dead wood and litter** — a fungus eats both, and the one rate
-    /// and the one gate apply to the sum. [`FloraView::dead_wood_in_box`] and
-    /// [`FloraView::litter_in_box`] are the two halves, for a diagnosis that wants to say
-    /// which of them a site holds. Carrion is not in it.
-    ///
-    /// The box is `substrate_reach_up_down` rows up **and** down and `rooting_radius`
-    /// sideways, `x` wrapped and `z` clipped, read as **support sites** rather than as soil
-    /// voxels, because a ground stock lives one per support face. Its vertical reach is its
-    /// own species field and not the soil-water root box's.
-    pub fn substrate_in_box(&self, world: &VoxelView<'_>, from: Site, sc: &SpeciesConfig) -> f64 {
-        step::substrate_in_box(world, self.ground, from, sc)
-    }
-
-    /// The dead wood alone of [`FloraView::substrate_in_box`]'s box: half the substrate,
-    /// and the half this method has always reported.
-    pub fn dead_wood_in_box(&self, world: &VoxelView<'_>, from: Site, sc: &SpeciesConfig) -> f64 {
-        step::substrate_pools_in_box(world, self.ground, from, sc).0
-    }
-
-    /// The litter alone of [`FloraView::substrate_in_box`]'s box: the other half, which a
-    /// saprotroph has eaten since a litter diet was given to it.
-    pub fn litter_in_box(&self, world: &VoxelView<'_>, from: Site, sc: &SpeciesConfig) -> f64 {
-        step::substrate_pools_in_box(world, self.ground, from, sc).1
-    }
-
-    /// The germination predicate for **any** species, gate by gate, with the substrate
-    /// read off this layer's own ground (a `VoxelView` holds no dead wood and no litter),
-    /// so this is the form a harness or a diagnosis wants once a saprotroph is in the
-    /// world.
+    /// The germination predicate for **any** species, gate by gate.
     pub fn establishment_gates(
         &self,
         world: &VoxelView<'_>,
@@ -6420,9 +5988,8 @@ impl<'a> FloraView<'a> {
         species: Species,
     ) -> Gates {
         let sc = self.config.species(species);
-        let (dead_wood, litter) = step::substrate_pools_in_box(world, self.ground, site, sc);
         let sky_visibility = world.sky_visibility(site.x as i64, site.y, site.z);
-        step::establishment_gates_with_sky(world, site, sc, sky_visibility, dead_wood, litter)
+        step::establishment_gates_with_sky(world, site, sc, sky_visibility)
     }
 
     /// [`FloraView::establishment_gates`] for a whole skyline at once, with the geometric
@@ -6431,8 +5998,8 @@ impl<'a> FloraView<'a> {
     ///
     /// The predicate, the thresholds and every other reading are the same function as the
     /// per-site form; only the ray's result is supplied. The cache holds terrain geometry
-    /// alone, so pore water, saturation, standing water and the substrate of the species'
-    /// mycelium box are read afresh here on every call: the result is the instantaneous
+    /// alone, so pore water, saturation and standing water are read afresh here on every
+    /// call: the result is the instantaneous
     /// reading it has always been, and no gate outcome is carried across ticks.
     ///
     /// The gates come back in the order the sites were given. A caller that wants the
@@ -6451,16 +6018,7 @@ impl<'a> FloraView<'a> {
             .copied()
             .map(|site| {
                 let sky_visibility = sky.visibility(world, site);
-                let (dead_wood, litter) =
-                    step::substrate_pools_in_box(world, self.ground, site, sc);
-                step::establishment_gates_with_sky(
-                    world,
-                    site,
-                    sc,
-                    sky_visibility,
-                    dead_wood,
-                    litter,
-                )
+                step::establishment_gates_with_sky(world, site, sc, sky_visibility)
             })
             .collect()
     }
@@ -6505,6 +6063,11 @@ pub enum Command {
     /// `wood`, full foliage `α·W` and full reserve. Refused if the column has no
     /// support, the site already holds a stand, or `wood` is below the species'
     /// `alive_min`.
+    ///
+    /// A glowcap is accepted, as a fungus-layer stand: nothing in the game seeds one (the
+    /// glowcap lives as its mycelium networks, [`crate::mycelium`]), but the renderer draws
+    /// each troop cap as one and tests use one as a fungus-layer fixture. Such a stand has
+    /// no income and starves.
     Seed {
         x: i64,
         z: u32,
@@ -6516,7 +6079,7 @@ pub enum Command {
     /// than resolved to the column's skyline. The seeder uses it so that the face it
     /// checked is the face it plants (`design/handoffs/voxel-startup-acceptance-2026-09-22.md`
     /// item 2). Refused if `site` is not a support face, already holds a stand, or `wood`
-    /// is below the species' `alive_min`.
+    /// is below the species' `alive_min`. A glowcap is accepted as [`Command::Seed`] says.
     SeedOnFace {
         site: Site,
         species: Species,
@@ -6610,8 +6173,8 @@ pub enum DeathCause {
     /// Died while cured: past its species' `cure_max_s`, or its reserve and wood ran out on
     /// the dormant upkeep. The drought outlasted the dormancy.
     Drought,
-    /// A saprotroph whose mycelium the sun dried below `alive_min` this tick, which it would
-    /// have kept without the sun ([`SpeciesConfig::sun_mycelium_loss_per_s`]).
+    /// A glowcap stand's mycelium the sun dried below `alive_min` (GLOWCAP-2). No stand dies
+    /// of it since MYC-CLEAN; the cause keeps its slot in the saved death counts.
     Desiccated,
 }
 
@@ -7460,7 +7023,6 @@ impl Flora {
             }
             return true;
         }
-        // Only its own place: a glowcap founder goes under a plant, a plant over a glowcap.
         let place = self.config.face_layer(species);
         self.seed_founder_in(site, species, wood, place)
     }
@@ -7502,20 +7064,6 @@ impl Flora {
         stand
     }
 
-    /// Exposure of hypothetical full glowcaps at each candidate size. Candidates receive
-    /// light but cast no shade, so the gate uses only the already founded plants.
-    pub fn glowcap_founder_light(&self, world: &World, candidates: &[(Site, f64)]) -> Vec<f64> {
-        let mut stands = self.stands.clone();
-        let start = stands.len();
-        for &(site, wood) in candidates {
-            let mut stand = self.founder_stand(site, Species::Glowcap, wood, FaceLayer::Fungus);
-            stand.foliage = 0.0;
-            stand.layer_stock.fill(0.0);
-            stands.push(stand);
-        }
-        step::founder_light(&self.config, &stands, world)[start..].to_vec()
-    }
-
     /// **What a newborn of `species` on `site` would read now** (a diagnostic for probes,
     /// SHADE-REAL): `(L_eff, cover)`, its light through every other stand's foliage after
     /// its light response (the canopy gate's own [`step::canopy_light`], the site's terrain
@@ -7550,6 +7098,20 @@ impl Flora {
         }
         self.crowns = CrownCache::default();
         self.crowns.touched.restart();
+    }
+
+    /// **The light on the ground at `sites`** (MYC-CLEAN, for the founder logs): each face's
+    /// open sky times what every stand's foliage above it lets through, the read the film
+    /// and the mycelium take their sun from. In the order of `sites`.
+    pub fn ground_light(&self, world: &World, sites: &[Site]) -> Vec<f64> {
+        let mut sorted = sites.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let light = step::ground_light(&self.config, &self.stands, world, &sorted);
+        sites
+            .iter()
+            .map(|s| sorted.binary_search(s).map_or(0.0, |i| light[i]))
+            .collect()
     }
 
     /// Publish founding light without advancing the ecological clock or any stock.
@@ -7865,32 +7427,6 @@ impl Flora {
         let (organic, mineral, energy) = groundcover::bite_by_insects(&self.config, &mut self.field, site, species, want)?;
         self.ledger.foliage_taken[species.index()] += organic;
         Some(self.book_consumed(Taken { organic, mineral, energy }))
-    }
-
-    /// Take exposed living mycelium from the fungal place, with mineral pro rata.
-    /// SIGHT-PUSH: a take that moved the wood publishes the stand's footprint if it moved.
-    pub fn take_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {
-        let taken = self.take_mycelium_stock(site, want)?;
-        if let Ok(i) = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus) {
-            self.crowns.sight_stand_moved(&self.config, &self.stands, i);
-        }
-        Some(taken)
-    }
-
-    fn take_mycelium_stock(&mut self, site: Site, want: f64) -> Option<Taken> {
-        if !(want > 0.0) || !want.is_finite() { return None; }
-        let i = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus).ok()?;
-        self.crowns.touched.stand(i);
-        let organic = want.min(self.view().edible_mycelium(&self.stands[i]));
-        if !(organic > 0.0) { return None; }
-        let sp = self.stands[i].species;
-        let before = self.stands[i].material();
-        self.stands[i].wood -= organic;
-        let mineral = step::pull_mineral(&mut self.stands[i], before, organic);
-        self.stands[i].resync_layers(self.config.species(sp));
-        self.ledger.mycelium_taken[sp.index()] += organic;
-        Some(self.book_consumed(Taken { organic, mineral,
-            energy: self.config.species(sp).energy_density * organic }))
     }
 
     /// The one foliage withdrawal: lowest layer first, each layer giving at most its

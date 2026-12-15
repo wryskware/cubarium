@@ -42,8 +42,6 @@ fn the_old_flora_validator_refusals_still_refuse() {
     };
     // The species' finite, nonnegative rates (`SpeciesConfig::validate`'s list of 28).
     for field in [
-        "substrate_uptake_per_s",
-        "establish_substrate_min",
         "alpha",
         "reserve_cap",
         "maintenance",
@@ -96,8 +94,6 @@ fn the_old_flora_validator_refusals_still_refuse() {
             .set(&mut c, &path, toml::Value::Float(f64::NAN))
             .expect_err(&path);
     }
-    refuse(&["glowcap", "substrate_yield"], &|c| c.glowcap.substrate_yield = 1.5);
-    refuse(&["glowcap", "substrate_yield"], &|c| c.glowcap.substrate_yield = -0.1);
     refuse(&["springturf", "clonal_share"], &|c| c.springturf.clonal_share = 1.5);
     refuse(&["springturf", "overtop_per_check"], &|c| {
         c.springturf.overtop_per_check = -0.1
@@ -208,16 +204,10 @@ fn the_old_flora_validator_refusals_still_refuse() {
         c.latticevine.spread_cost = c.latticevine.runner_mass / 2.0
     });
     refuse(&["latticevine", "contest_threshold"], &|c| c.latticevine.contest_threshold = 1.5);
-
-    // What the old validators allowed still passes: a frozen fungus.
-    let mut frozen = FloraConfig::default();
-    frozen.glowcap.substrate_uptake_per_s = 0.0;
-    frozen.glowcap.substrate_yield = 0.0;
-    frozen.validate().expect("a frozen fungus is a valid preset");
 }
 
 /// The hand-kept voxel rescale this package deleted, kept here as the oracle: finer grids
-/// multiply each species' root box, mycelium reach and hop, and the latticevine's root
+/// multiply each species' root box and hop, and the latticevine's root
 /// box, by `0.25 / voxel_m` (rounded, never below one), and the latticevine's per-face
 /// amounts by the face's area against the reference face's.
 fn hand_rescaled(voxel_m: f64) -> FloraConfig {
@@ -242,7 +232,6 @@ fn hand_rescaled(voxel_m: f64) -> FloraConfig {
         let sc = config.species_mut(species);
         sc.rooting_depth = scaled(sc.rooting_depth, scale);
         sc.rooting_radius = scaled(sc.rooting_radius, scale);
-        sc.substrate_reach_up_down = scaled(sc.substrate_reach_up_down, scale);
         sc.hop = scaled(sc.hop, scale);
         if sc.ground_cover {
             sc.wood_max *= k;
@@ -301,7 +290,7 @@ fn the_tag_driven_rescale_matches_the_hand_list() {
 
 #[test]
 fn every_scaled_row_is_one_the_hand_list_named() {
-    // The tags are the hand list: four voxel distances per species, four per-face mass
+    // The tags are the hand list: three voxel distances per species, four per-face mass
     // fields per ground-cover species, the vine's root box, and its twelve per-face amounts.
     let ground_covers = Species::ALL
         .iter()
@@ -313,5 +302,5 @@ fn every_scaled_row_is_one_the_hand_list_named() {
         .filter(|r| r.scale != cubarium_voxel::registry::Scale::None)
         .map(|r| r.path.clone())
         .collect();
-    assert_eq!(scaled.len(), 4 * Species::ALL.len() + 4 * ground_covers + 2 + 12, "{scaled:#?}");
+    assert_eq!(scaled.len(), 3 * Species::ALL.len() + 4 * ground_covers + 2 + 12, "{scaled:#?}");
 }

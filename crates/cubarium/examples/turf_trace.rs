@@ -55,29 +55,6 @@ fn resolve(args: &[String]) -> Params {
     .unwrap_or_else(|e| panic!("the parameter set: {e}"))
 }
 
-/// Where the glowcap stands: on dark terrain (darkness > 0) or lit, and whether the ground
-/// under it holds the substrate its establishment gate asks for.
-fn glowcap_line(sim: &Sim, when: &str) {
-    let fv = sim.flora().view();
-    let sc = fv.config.species(Species::Glowcap);
-    let w = sim.world();
-    let view = w.view();
-    let (mut n, mut dark, mut lit_sub, mut lit_nosub) = (0, 0, 0, 0);
-    for st in fv.stands.iter().filter(|s| s.species == Species::Glowcap) {
-        n += 1;
-        let sky = view.sky_visibility(st.site.x as i64, st.site.y, st.site.z);
-        let sub = fv.ground_at(st.site).map_or(0.0, |g| g.litter + g.dead_wood);
-        if sc.darkness(sky) > 0.0 {
-            dark += 1;
-        } else if sub >= sc.establish_substrate_min {
-            lit_sub += 1;
-        } else {
-            lit_nosub += 1;
-        }
-    }
-    println!("glowcap,{when},n={n},dark_terrain={dark},lit_on_substrate={lit_sub},lit_below_substrate_min={lit_nosub}");
-}
-
 #[derive(Clone, Copy, Default)]
 struct Last {
     born_s: f64,
@@ -135,7 +112,6 @@ fn main() {
         );
     }
 
-    glowcap_line(&sim, "start");
     let hz = f64::from(TICK_HZ);
     let total = (hours * 3600.0 * hz).round() as u64;
     let sample = ((every_s * hz).round() as u64).max(1);
@@ -233,7 +209,6 @@ fn main() {
             eprintln!("t={:.0} min", t_s / 60.0);
         }
     }
-    glowcap_line(&sim, "end");
     ages.sort_by(f64::total_cmp);
     let q = |p: f64| ages.get(((ages.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(f64::NAN);
     println!(

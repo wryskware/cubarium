@@ -77,7 +77,6 @@ pub(crate) fn layer(every: u32, slices: u32, tile: u32, field: bool) -> FloraCon
     b.defence_half_life_s = HALF * DT;
     b.graze_refuge = 0.0;
     b.propagule_rate = RATE;
-    b.propagule_cap_share = 0.0;
     b.donor_min = 0.0;
     c.latticevine.dry_water = 0.5;
     c.latticevine.wet_water = 0.75;

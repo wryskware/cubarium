@@ -134,7 +134,6 @@ fn tick(config: &FloraConfig, s: &mut Stand, g: &mut Ground, climate: Climate) -
         0.0,
         climate,
         Drink::default(),
-        Substrate::default(),
         &mut book,
     );
     assert!(!died, "fixture: the stand lives");

@@ -227,24 +227,17 @@ pack.litter_by_condition = true
 
 [flora.glowcap]
 # Substrate demand, carbon dependence and exposed-mycelium grazing (GLOWCAP).
-substrate_budgeted = true
-substrate_required = true
-mycelium_graze_fraction = 0.5
 # The sun on the fungus (GLOWCAP-2): a cap's exposure (the open sun reaching it, its face's
 # plant included) above sun_shade_max dries its caps and surface mycelium to the litter,
 # by the ramp to full sun and the daylight; shade and the dark cost nothing. Full sun
 # outruns the mycelium's best regrowth (wood_rate) about threefold; shade is up to a
 # fifth of open sun, an understorey's light. Plausible, untuned.
-sun_shade_max = 0.2
-sun_cap_loss_per_s = 0.0006
 # GLOWCAP-3 (2026-10-27; Wrysk's direction, design/flora.md, "Glowcap and other fungi"): the sun dries the
 # caps, by the ground's dryness, not the mycelium, which dies back only as its ground dries;
 # caps flush on damp ground, by day or night, and the mycelium grows with the food in its box.
 # alpha, the cap rates and the new knobs are the preset's own (SpeciesConfig::glowcap): C2's
 # foliage_rate 0.00024 and senescence 0.00006 are dropped below.
-sun_mycelium_loss_per_s = 0.0
 # Its own dark habitat (darkness of its sky) shelters it from that drying, in proportion.
-sun_dark_shelter = 1.0
 
 [flora.latticevine]
 # Role call 3A (Wrysk 2026-10-09): ripe fruit hangs about 12 days at the 10 h year, as real

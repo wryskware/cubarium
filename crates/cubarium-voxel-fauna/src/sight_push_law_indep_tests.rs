@@ -1,10 +1,10 @@
 use super::super::patch_follow_grid_indep_tests::same_as_fresh;
 use super::super::{ENV_MASK, Flavour, LiveGrid, POOL_BIT};
-use crate::senses::{ENV_FOLIAGE, ENV_STRIPPED, ENV_TRUNK};
+use crate::senses::{ENV_FOLIAGE, ENV_STRIPPED};
 use crate::{Fauna, FaunaConfig};
 use cubarium_voxel::{Command as Terrain, Material, Topology, WaterBackend, World, fixture};
 use cubarium_voxel_flora::{
-    Command, Deposit, DepositKind, FaceLayer, Flora, FloraConfig, FloraView, Profile, Site, Species,
+    Command, Deposit, DepositKind, Flora, FloraConfig, FloraView, Site, Species,
     SpeciesConfig, snapshot,
 };
 
@@ -209,96 +209,6 @@ fn reload_or_clone_before_the_reader_sees_a_crossing() {
         read(&mut grid, &world, &branch, "the first downward push after copy or load");
         assert!(grid.ground_by_list);
         assert!(pile(&grid, at).is_empty());
-    }
-}
-
-fn cap_config(c: &mut FloraConfig) {
-    let sc = c.species_mut(Species::Glowcap);
-    sc.alive_min = 0.01;
-    sc.wood_max = 1.0;
-    sc.alpha = 0.5;
-    sc.reserve_cap = 2.0;
-    sc.foliage_rate = 40.0;
-    sc.reflush_below = 1.0;
-    sc.graze_refuge = 0.0;
-    sc.mycelium_graze_fraction = 1.0;
-    sc.defence_per_bite = 0.0;
-    sc.crown_height_m = [V, 4.0 * V];
-    sc.crown_radius_m = [0.25 * V, 1.25 * V];
-    sc.substrate_required = false;
-    sc.cap_flush_wet = 0.0;
-    sc.sun_cap_loss_per_s = 0.0;
-    sc.sun_mycelium_loss_per_s = 0.0;
-    sc.maintenance = 0.0;
-    sc.senescence = 0.0;
-    sc.propagule_rate = 0.0;
-    let leaf = SpeciesConfig::foliage_layer([0.5, 1.0], 1.0, 1.0, 0.3);
-    sc.profile = vec![
-        Profile { wood_fraction_max: 0.5, height_m_max: None, layers: vec![leaf] },
-        Profile {
-            wood_fraction_max: 1.0,
-            height_m_max: None,
-            layers: vec![SpeciesConfig::trunk_layer([0.0, 0.5], 0.25, 0.3), leaf],
-        },
-    ];
-}
-
-#[test]
-fn out_of_slice_bites_push_class_radius_rows_and_disc_count() {
-    let (mut world, mut config) = scene(2, 101);
-    cap_config(&mut config);
-    let mut flora = Flora::new(config);
-    let at = site(0, 0);
-    seed(&mut flora, &world, at, Species::Glowcap, 1.0);
-    flora.step_clocked(&mut world, 1);
-    world.advance_tick(); // slice one is due, while this fungus is in slice zero
-    let mut grid = LiveGrid::default();
-    read(&mut grid, &world, &flora, "full adult");
-    assert_eq!(grid.stands[0].discs.len(), 2);
-    assert_eq!(cell(&grid, &world, at, Y + 1) & ENV_MASK, ENV_TRUNK);
-    for across in [site(W - 1, 0), site(0, D - 1)] {
-        assert_eq!(cell(&grid, &world, across, Y + 4) & ENV_MASK, ENV_FOLIAGE);
-    }
-
-    assert!(flora.take_foliage_of(at, FaceLayer::Fungus, f64::MAX, &(0..=9)).is_some());
-    read(&mut grid, &world, &flora, "stripped cap");
-    assert_eq!(cell(&grid, &world, at, Y + 4) & ENV_MASK, ENV_STRIPPED);
-    assert!(flora.take_mycelium(at, 0.375).is_some());
-    read(&mut grid, &world, &flora, "adult shrunk to radius 0.875 and row three");
-    assert_eq!(grid.stands[0].discs.len(), 2);
-    assert_eq!(cell(&grid, &world, at, Y + 3) & ENV_MASK, ENV_STRIPPED);
-    assert_eq!(cell(&grid, &world, at, Y + 4) & ENV_MASK, 0);
-    for across in [site(W - 1, 0), site(0, D - 1)] {
-        assert_eq!(cell(&grid, &world, across, Y + 3) & ENV_MASK, 0);
-    }
-    assert!(flora.take_mycelium(at, 0.375).is_some());
-    read(&mut grid, &world, &flora, "juvenile without a trunk");
-    assert_eq!(grid.stands[0].discs.len(), 1);
-    assert_eq!(cell(&grid, &world, at, Y + 1) & ENV_MASK, 0);
-    assert_eq!(cell(&grid, &world, at, Y + 2) & ENV_MASK, ENV_STRIPPED);
-    assert_eq!(grid.rebuilds, 1, "all three edits were patched");
-}
-
-#[test]
-fn reflush_restores_the_original_footprint_with_or_without_an_intermediate_read() {
-    for read_between in [false, true] {
-        let (mut world, mut config) = scene(2, 107);
-        cap_config(&mut config);
-        let mut flora = Flora::new(config);
-        let at = site(0, 0);
-        seed(&mut flora, &world, at, Species::Glowcap, 1.0);
-        let mut grid = LiveGrid::default();
-        read(&mut grid, &world, &flora, "original footprint");
-        assert_eq!(cell(&grid, &world, at, Y + 4) & ENV_MASK, ENV_FOLIAGE);
-        assert!(flora.take_foliage_of(at, FaceLayer::Fungus, f64::MAX, &(0..=9)).is_some());
-        if read_between {
-            read(&mut grid, &world, &flora, "intermediate stripped footprint");
-            assert_eq!(cell(&grid, &world, at, Y + 4) & ENV_MASK, ENV_STRIPPED);
-        }
-        flora.step_clocked(&mut world, 1);
-        read(&mut grid, &world, &flora, "reflushed in the same world tick");
-        assert_eq!(cell(&grid, &world, at, Y + 4) & ENV_MASK, ENV_FOLIAGE);
-        assert_eq!(grid.rebuilds, 1);
     }
 }
 

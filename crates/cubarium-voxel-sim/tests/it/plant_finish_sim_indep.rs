@@ -96,7 +96,6 @@ fn lines(threads: usize) -> Vec<String> {
     }
     let (_, fl, fa) = sim.layers();
     assert!(fl.view().ledger.transpired_m3 > 0.0, "fixture: nothing drank");
-    assert!(fl.view().ledger.substrate_uptake[Species::Glowcap.index()] > 0.0, "fixture: no fungus fed");
     assert!(fa.view().ledger.eaten_organic_in > 0.0, "fixture: nothing was browsed");
     out
 }

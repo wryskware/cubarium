@@ -8,7 +8,7 @@
 //!   walking (`motor_respiration_per_s`) follows it through the fauna's
 //!   `motor_follows_upkeep` tie, as the search ties it.
 //! - **`p`** multiplies plant production ([`P_PATHS`]): fixation (`assimilation`, the vine's
-//!   too; the glowcap's substrate and seep uptake, its only income), the growth caps
+//!   too; the glowcap's mycelium's food and seep uptake, its only income), the growth caps
 //!   (`foliage_rate`, `wood_rate`, the vine's `regrow_rate`) and what the reserve is moved
 //!   out into (`nectar_per_s`, `fruit_per_s`, `propagule_rate`), so nectar, fruit and seed
 //!   follow production instead of staying capped at today's rates. Upkeep, senescence,
@@ -45,8 +45,8 @@ pub const M_FOLLOWS: [&str; 1] = ["fauna.founders.*.motor_respiration_per_s"];
 /// listing it again would multiply it twice.
 pub const P_PATHS: [&str; 9] = [
     "flora.*.assimilation",
-    "flora.*.substrate_uptake_per_s",
-    "flora.*.dark_uptake_per_s",
+    "flora.mycelium.uptake_per_s",
+    "flora.mycelium.seep_per_s",
     "flora.*.foliage_rate",
     "flora.*.wood_rate",
     "flora.*.nectar_per_s",

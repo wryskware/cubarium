@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use cubarium_voxel::{Command as WorldCommand, DT, Material, World};
 
-use crate::par_finish_bank_indep_tests::{FLOWER, FUNGUS, TURF, face, floor, knobs, land, plant};
+use crate::par_finish_bank_indep_tests::{FLOWER, TURF, face, floor, knobs, land, plant};
 use crate::spread::{Active, SliceMap};
 use crate::step::{Climate, FinishCount, finish_counts, provisioned_slot, with_test_pieces};
-use crate::{Command, Dispersal, Face, FaceDir, Flora, Site, Species, VineSeed};
+use crate::{Command, Face, FaceDir, Flora, Site, Species, VineSeed};
 
 const TREE: Species = Species::Umbrellafrond;
 
@@ -27,59 +27,6 @@ fn ground(f: &mut Flora, at: Site) -> &mut crate::Ground {
 
 fn same_saved(a: &Flora, b: &Flora, label: impl std::fmt::Display) {
     assert!(crate::snapshot::encode(a) == crate::snapshot::encode(b), "{label}: different saved flora");
-}
-
-#[test]
-#[ignore = "MYC-CLEAN: glowcap stands removed"]
-fn dark_spore_donors_keep_their_draw_order_through_losses_and_shared_landings() {
-    let mut w = floor(12, 8);
-    for x in 6..12 {
-        for z in 0..8 {
-            set(&mut w, Site { x, y: 5, z }, Material::Rock);
-        }
-    }
-    let mut c = knobs(&w);
-    let sc = c.species_mut(FUNGUS);
-    sc.dispersal = Dispersal::Spores;
-    sc.clonal_share = 0.0;
-    sc.hop = 2;
-    sc.spore_tries = 9;
-    sc.dark_sky_max = 0.95;
-    sc.dark_sky_full = 0.1;
-    sc.dark_spore_bias = 4.0;
-    sc.rooting_radius = 0;
-    let package = crate::seeds::package_of(sc);
-    sc.establish_substrate_min = 4.0 * package;
-    let mut initial = Flora::new(c);
-    let target = face(8, 3);
-    for (x, z) in [(1, 1), (1, 5), (3, 3), (6, 1), (6, 4), (7, 2), (7, 4), (8, 2), (8, 4), (9, 2), (9, 4), (10, 5)] {
-        plant(&mut initial, &w, face(x, z), FUNGUS);
-    }
-    ground(&mut initial, target).litter = 8.0 * package;
-    for donor in &mut initial.stands {
-        donor.parcel = package;
-    }
-    let mut lost = false;
-    let mut shared = false;
-    for tick in [2, 11, 23] {
-        let go = |threads, serial| {
-            let mut f = initial.clone();
-            f.tick = tick;
-            with_test_pieces(serial, 1, || crate::seeds::propagate(&mut f, &w, 1.0, threads, &Active::all()));
-            f
-        };
-        let plain = go(1, true);
-        lost |= plain.ledger.seeds_lost[FUNGUS.index()] > 0;
-        shared |= plain.deliveries.iter().filter(|d| d.recipient == target).count() >= 2;
-        for threads in [1, 2, 8] {
-            let before = finish_counts()[FinishCount::SporeFaces as usize];
-            let got = go(threads, false);
-            assert!(finish_counts()[FinishCount::SporeFaces as usize] > before);
-            same_saved(&plain, &got, format_args!("spores, tick {tick}, {threads} workers"));
-            assert_eq!(format!("{:?}", plain.deliveries), format!("{:?}", got.deliveries));
-        }
-    }
-    assert!(lost && shared, "fixture needs both lost spores and multiple deliveries to one roofed floor");
 }
 
 #[test]
@@ -214,7 +161,6 @@ fn a_sliced_world_saves_identically_through_germination_death_and_log_fall() {
     for (x, z) in [(0, 1), (1, 3), (2, 1), (3, 0), (5, 1), (6, 2), (8, 3), (9, 3), (11, 1)] {
         let at = face(x, z);
         plant(&mut initial, &w, at, TURF);
-        plant(&mut initial, &w, at, FUNGUS);
         ground(&mut initial, at).litter = 1.0;
         land(&mut initial, face(x, z + 1), FLOWER, 1.0);
     }
@@ -223,7 +169,6 @@ fn a_sliced_world_saves_identically_through_germination_death_and_log_fall() {
             if (x, z) != (3, 0) {
                 let at = face(x, z);
                 plant(&mut initial, &w, at, TURF);
-                plant(&mut initial, &w, at, FUNGUS);
                 ground(&mut initial, at).litter = 1.0;
             }
         }
