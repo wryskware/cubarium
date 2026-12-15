@@ -1663,3 +1663,9 @@ mod churn_indep;
 #[cfg(test)]
 #[path = "cover_feed_far_indep.rs"]
 mod far_indep;
+
+// COVER-DRAPE-TESTS: grass hung over the gentle slope steps, through the copier and the build
+// (independent pass).
+#[cfg(test)]
+#[path = "cover_drape_indep.rs"]
+mod drape_indep;
