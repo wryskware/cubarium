@@ -56,6 +56,10 @@ const _: () = assert!(plants::MAX_PX_PER_VOXEL <= 64);
 
 pub(super) const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
+/// SENSOR: the animal passes' record for the sensor view (its layout, then the record),
+/// composed after [`LIFE`] into the figure and fine modules.
+pub(super) const SENSOR_RECORD: &str = concat!(include_str!("../../../shaders/rcore_sensor_layout.wgsl"), "\n",
+    include_str!("../../../shaders/rcore_sensor_record.wgsl"));
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
 /// RF-W5-COLOUR: the visibility sample's words (also in `life_feed::probe_shown_cells`).
 const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
@@ -97,14 +101,15 @@ fn occluder_format() -> wgpu::TextureFormat {
     }
 }
 
-/// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block,
-/// `figure.wgsl`, then `rcore_figure.wgsl`.
+/// The animals' WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped), the shared block, SENSOR's
+/// record (`rcore_sensor_record.wgsl`), `figure.wgsl`, then `rcore_figure.wgsl`.
 pub fn figure_source() -> Result<String> {
     let source = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         shader::compose("voxel.wgsl")?,
         regrouped(false),
         LIFE,
+        SENSOR_RECORD,
         shader::compose("figure.wgsl")?,
         FIGURE
     );
@@ -687,9 +692,38 @@ impl Layer {
 // Every figure pipeline shares the sample format of lifeFigSample in rcore_life.wgsl.
 const FIG_LOW: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 
-/// Figures, rigged models and ground cover all read the same occluder.
+/// Figures, rigged models and ground cover all read the same occluder; SENSOR: beside it the
+/// terrain's depth and the sensor view's record ([`sensor_entries`]).
 pub(super) fn figure_images_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
-    layout(gpu, "core animal images", &[texture_entry(16, wgpu::TextureSampleType::Float { filterable: false }, false)])
+    let [terrain, record] = sensor_entries();
+    layout(gpu, "core animal images", &[texture_entry(16, wgpu::TextureSampleType::Float { filterable: false }, false), terrain, record])
+}
+
+/// SENSOR: the terrain's depth (the core's, binding 31) and the sensor view's record
+/// (binding 32), which the animal layers' fragments write (`rcore_sensor_record.wgsl`): in
+/// every group 3 the animal layers draw with. With the sensor off the record is a 16-byte
+/// placeholder ([`Life::sensor_none`]) and nothing writes it.
+pub(super) fn sensor_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    [
+        texture_entry(SENSOR_TERRAIN_BINDING, wgpu::TextureSampleType::Float { filterable: false }, false),
+        wgpu::BindGroupLayoutEntry {
+            binding: SENSOR_RECORD_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+pub(super) const SENSOR_TERRAIN_BINDING: u32 = 31;
+pub(super) const SENSOR_RECORD_BINDING: u32 = 32;
+
+/// SENSOR: the two bindings of [`sensor_entries`]: the terrain's `depth` and the record.
+pub(super) fn sensor_bindings<'a>(depth: &'a wgpu::TextureView, record: &'a wgpu::Buffer) -> [(u32, wgpu::BindingResource<'a>); 2] {
+    [(SENSOR_TERRAIN_BINDING, wgpu::BindingResource::TextureView(depth)), (SENSOR_RECORD_BINDING, record.as_entire_binding())]
 }
 
 pub(super) fn figure_targets() -> [Option<wgpu::ColorTargetState>; 3] {
@@ -792,6 +826,8 @@ struct Targets {
     occluder: Image,
     fig_images: wgpu::BindGroup,
     fig_images_core: wgpu::BindGroup,
+    /// SENSOR: the record `fig_images` and `fig_images_core` bind (`None`: the placeholder).
+    sensor_bound: Option<wgpu::Buffer>,
     comp_images: wgpu::BindGroup,
     plant_images: Option<wgpu::BindGroup>,
     plant_jobs: PlantJobBuffers,
@@ -819,6 +855,8 @@ pub(super) struct CoreTargets<'a> {
     /// PLANT-MV: the velocity target the plant shade writes and what it writes it from (FSR
     /// with object motion only).
     pub motion: Option<super::temporal::ObjectMotion<'a>>,
+    /// SENSOR: the sensor view's record this frame (`None`: the sensor is off).
+    pub sensor: Option<&'a wgpu::Buffer>,
 }
 
 #[derive(Clone, Copy)]
@@ -923,6 +961,7 @@ fn record_cube_sun(
     data: &wgpu::BindGroup,
     camera: &wgpu::BindGroup,
     depth: &wgpu::TextureView,
+    sensor: (&wgpu::TextureView, &wgpu::Buffer),
     tiles: usize,
     draws: impl Iterator<Item = (u32, u32, u32)>,
 ) -> Option<FigureCubeFrame> {
@@ -1002,9 +1041,11 @@ fn record_cube_sun(
         pass.set_bind_group(3, &compute, &[]);
         pass.dispatch_workgroups(gx, gy, 1);
     }
+    let [terrain, record] = sensor_bindings(sensor.0, sensor.1);
     let images = group(gpu, "core animal sun reads", &pipes.images_layout, &[
         (16, wgpu::BindingResource::TextureView(depth)),
         (17, answers.as_entire_binding()),
+        terrain, record,
     ]);
     Some(FigureCubeFrame { offsets, images })
 }
@@ -1094,6 +1135,8 @@ pub(super) struct Life {
     /// FINE-PLANTS-3: what the plant images bind for the fine pass's buffers when it draws
     /// nothing, and the buffers they bind now (`None`: made again before the next shade).
     fine_none: wgpu::Buffer,
+    /// SENSOR: the record's placeholder while the sensor is off (16 bytes, never written).
+    sensor_none: wgpu::Buffer,
     fine_bound: Option<wgpu::Buffer>,
     /// PLANT-MV: the plant shade's velocity binding when no target is given (one texel, never
     /// written), the view the plant groups bind, and the last plant draw a picture drew (its
@@ -1451,9 +1494,11 @@ impl LifePipelines {
                     },
                     count: None,
                 };
+                let [sensor_terrain, sensor_record] = sensor_entries();
                 let cube_images_layout = layout(gpu, "core animal images (per cube)", &[
                     texture_entry(16, T::Float { filterable: false }, false),
                     cube_storage(17, wgpu::ShaderStages::FRAGMENT, true),
+                    sensor_terrain, sensor_record,
                 ]);
                 let cube_compute_layout = layout(gpu, "core animal sun answers", &[
                     cube_storage(18, wgpu::ShaderStages::COMPUTE, false),
@@ -1686,6 +1731,10 @@ impl Life {
             fine_hw_images: None,
             hand_listed: 0,
             fine_none,
+            sensor_none: gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("drone sensor record (none)"), size: 16,
+                usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
+            }),
             fine_bound: None,
             velocity_none: storage_image(gpu, "core plant velocity (none)"),
             velocity_bound: None,
@@ -1881,6 +1930,18 @@ impl Life {
     }
 
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32), core: &CoreTargets<'_>) {
+        // SENSOR: the sensor switched on or off (or its record made anew) binds the animal
+        // layers' images again.
+        if let Some(t) = self.targets.as_ref().filter(|t| t.size == size && t.generation == core.generation
+            && t.sensor_bound.as_ref() != core.sensor)
+        {
+            let occluder = t.occluder.view.clone();
+            let (fig_images, fig_images_core) = self.fig_images(gpu, &occluder, core);
+            let t = self.targets.as_mut().unwrap();
+            t.fig_images = fig_images;
+            t.fig_images_core = fig_images_core;
+            t.sensor_bound = core.sensor.cloned();
+        }
         if let Some(t) = self.targets.as_mut().filter(|t| t.size == size && t.generation == core.generation) {
             if let Some(jobs) = self.job_plan.as_mut().and_then(|plan| plan.resize(gpu)) {
                 // The base image and indirect arguments stay put. Rebind both
@@ -1902,9 +1963,7 @@ impl Life {
         let plant_ids = image(gpu, "core plant ids", psize, F::Rg32Uint, 1);
         let plant_depth = image(gpu, "core plant depth", psize, F::Depth32Float, 1);
         let occluder = image(gpu, "core occluder", size, occluder_format(), 1);
-        let tv = wgpu::BindingResource::TextureView;
-        let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
-        let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
+        let (fig_images, fig_images_core) = self.fig_images(gpu, &occluder.view, core);
         let comp_images = self.comp_group(gpu, &a, &b, core.surface);
         let dims = if self.plant.is_some() { size } else { (1, 1) };
         let pixels = (u64::from(dims.0) * u64::from(dims.1)).max(64);
@@ -1928,10 +1987,21 @@ impl Life {
             occluder,
             fig_images,
             fig_images_core,
+            sensor_bound: core.sensor.cloned(),
             comp_images,
             plant_images: None,
             plant_jobs,
         });
+    }
+
+    /// The animal layers' images: over the plants' `occluder`, and over the core's depth alone;
+    /// SENSOR: each with the terrain's depth and this frame's sensor record (or its placeholder).
+    fn fig_images(&self, gpu: &Gpu, occluder: &wgpu::TextureView, core: &CoreTargets<'_>) -> (wgpu::BindGroup, wgpu::BindGroup) {
+        let tv = wgpu::BindingResource::TextureView;
+        let [terrain, record] = sensor_bindings(core.depth, core.sensor.unwrap_or(&self.sensor_none));
+        let [terrain2, record2] = sensor_bindings(core.depth, core.sensor.unwrap_or(&self.sensor_none));
+        (group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(occluder)), terrain, record]),
+         group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth)), terrain2, record2]))
     }
 
     /// The composite's images: layers `a` and `b`, the core's surface.
@@ -1998,6 +2068,110 @@ impl Life {
         let fine = self.fine.as_ref().filter(|f| f.draws_any());
         let needs = self.layer_needs(view, size, frame, &packed, fine, &laps, tiles, models.model_cells());
         FigureLayers { packed, sun_uploaded, laps, needs }
+    }
+
+    /// SENSOR: the figures of the chosen animals (`slots`: each slot's sim id) in this frame's
+    /// animal passes, as (figure number, slot): a body-cube figure `fig` is `fig + 1`
+    /// (`rcore_figure.wgsl`'s `vFig + 1`), a fine figure row `r` is the cube figures' count plus
+    /// `r + 1` (`rcore_fine.wgsl`'s `vInfo.w`, its `before` [`figures::Packed::figs`]' count).
+    pub(super) fn sensor_figures(&self, renderer: &VoxelRenderer, layers: &FigureLayers, slots: &[Option<u64>]) -> Vec<[u32; 2]> {
+        let (frame, _, _) = renderer.life_inputs();
+        let slot = |index: usize| frame.figures.get(index).and_then(|f| slots.iter().position(|&a| a == Some(f.id)));
+        let packed = &layers.packed;
+        let fine = self.fine.as_ref().filter(|f| f.draws_any());
+        // A figure a fine model stands in for draws no fragment: it takes no pair, so 16 chosen
+        // animals on fine models leave the map room for a level's or a hand-over's fade.
+        let mut out: Vec<[u32; 2]> = (0..packed.figs.len() as u32)
+            .filter(|&fig| !fine.is_some_and(|f| f.hides(packed.core_frame_index(fig))))
+            .filter_map(|fig| slot(packed.core_frame_index(fig)).map(|s| [fig + 1, s as u32]))
+            .collect();
+        if let Some(fine) = fine {
+            let before = packed.figs.len() as u32;
+            out.extend(fine.fig_frame_indices()
+                .filter_map(|(row, index)| slot(index as usize).map(|s| [before + row + 1, s as u32])));
+        }
+        // By slot (an animal keeps its slot while it stays chosen): if the map is still
+        // outgrown, the same animals lose their pairs frame after frame, not whichever the
+        // packing put last this frame (a patch flickering in and out).
+        out.sort_by_key(|p| p[1]);
+        out
+    }
+
+    /// SENSOR-RECT (counts): for each slot, whether its animal's cubes draw this frame (bit 1:
+    /// a figure of the frame's not stood in for by a fine model) and a fine model does (bit 2).
+    pub(super) fn sensor_drawn_by(&self, renderer: &VoxelRenderer, layers: &FigureLayers, slots: &[Option<u64>]) -> [u8; super::sensor::SLOTS] {
+        let (frame, _, _) = renderer.life_inputs();
+        let fine = self.fine.as_ref().filter(|f| f.draws_any());
+        let mut by = [0u8; super::sensor::SLOTS];
+        let slot = |index: usize| frame.figures.get(index).and_then(|f| slots.iter().position(|&a| a == Some(f.id)));
+        for fig in 0..layers.packed.figs.len() as u32 {
+            let index = layers.packed.core_frame_index(fig);
+            if let Some(s) = slot(index).filter(|&s| s < by.len()) && !fine.is_some_and(|f| f.hides(index)) {
+                by[s] |= 1;
+            }
+        }
+        if let Some(f) = fine {
+            for (_, index) in f.fig_frame_indices() {
+                if let Some(s) = slot(index as usize).filter(|&s| s < by.len()) { by[s] |= 2; }
+            }
+        }
+        by
+    }
+
+    /// SENSOR stage 2: each slot's animal (`slots`, sim ids) on screen this frame, as the
+    /// screen box of what it is drawn with, or `None` off screen. SENSOR-RECT: the box the
+    /// tile masks take ([`super::vine_bounds`]): while its cubes draw (no fine model hides
+    /// them this frame), their cells boxed on each bone they hang from, posed by this frame's
+    /// rows and settle, as an oriented box; and, where a fine model stands in for it, the
+    /// levels of that model drawn this frame (both while a switch of model or level fades) the
+    /// same way ([`super::fine::FinePass::figure_bounds`]), on every lap it is drawn on.
+    /// SENSOR-RECT-2: each frame's rect holds that frame's fragments plus the reach, so an edge
+    /// moving at a hand-over changes no pixel. Where a bound is not known (LIVE, skin weights
+    /// that do not sum, a box past the eye, nothing found), the figure tiles' spheres grown by
+    /// [`super::sensor::SPHERE_GROW`] stand in, as before.
+    pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
+        slots: &[Option<u64>], mut fine: Option<&mut super::fine::FinePass>) -> Vec<super::layer_b::Need> {
+        use super::layer_b::{Cover, Need};
+        use super::vine_bounds::{ModelBounds, ProjectedBox};
+        let (frame, models, _) = renderer.life_inputs();
+        let cells = models.model_cells();
+        let packed = &layers.packed;
+        let mut needs = vec![Need::None; slots.len()];
+        let (grow, add) = super::sensor::SPHERE_GROW;
+        let mut coarse = std::collections::HashMap::new();
+        // As `sensor_drawn_by`: a figure a fine model draws this frame has no cubes drawn.
+        let hidden = self.fine.as_ref().filter(|f| f.draws_any());
+        for (tile, first, count, fig, is_b) in packed.core_draws() {
+            let index = packed.core_frame_index(fig);
+            let Some(f) = frame.figures.get(index) else { continue };
+            let Some(slot) = slots.iter().position(|s| *s == Some(f.id)) else { continue };
+            let Some(t) = (if is_b { f.b } else { Some(f.a) }) else { continue };
+            let mut shapes = Vec::new();
+            if !hidden.is_some_and(|h| h.hides(index)) {
+                let settle = (t.pose[0].abs() + t.pose[1].abs()).max(t.pose[2].abs() + t.pose[3].abs());
+                let cubes = coarse.entry((first, count))
+                    .or_insert_with(|| cells.get(first as usize..(first + count) as usize).map(ModelBounds::coarse));
+                shapes.push(cubes.as_ref().map_or(ProjectedBox::Full, |s| s.project(view, t.axes, packed.core_tile_bones(tile), settle)));
+            }
+            let mut known = true;
+            if let Some(fp) = fine.as_deref_mut() {
+                let rows = t.bones.and_then(|(first, n)| frame.bones.get(first as usize..(first + n) as usize));
+                known = fp.figure_bounds(f.id, rows, |b, rows| shapes.push(b.project(view, t.axes, rows, 0.0))) != Some(false);
+            }
+            known &= !shapes.is_empty() && !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
+            for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
+                if known {
+                    for s in &shapes {
+                        needs[slot] = needs[slot].union(s.screen(view, size, base));
+                    }
+                } else {
+                    let mut cover = Cover::new(size);
+                    super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.sphere(view, c, r * grow + add));
+                    needs[slot] = needs[slot].union(cover.need());
+                }
+            }
+        }
+        needs
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
@@ -2915,7 +3089,7 @@ impl Life {
             #[cfg(feature = "rtx")]
             let fine_hw_group = if let Some(fh) = &fine_hw {
                 fh.record_roots(gpu, encoder, world, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
-                    self.serial, occluded, (w, d), &mut self.fine_hw_images);
+                    (core.depth, core.sensor.unwrap_or(&self.sensor_none)), self.serial, occluded, (w, d), &mut self.fine_hw_images);
                 self.fine_hw_images.as_ref().map(|g| &g.read)
             } else {
                 None
@@ -2945,7 +3119,7 @@ impl Life {
                 }).collect();
                 record_cube_sun(gpu, encoder, &self.fig_cubes, cubes_hw, &mut self.fig_cube_answers, world,
                     &self.fig_data, &self.cam_group, if occluded { &t.occluder.view } else { core.depth },
-                    packed.tiles.len(), draws.into_iter())
+                    (core.depth, core.sensor.unwrap_or(&self.sensor_none)), packed.tiles.len(), draws.into_iter())
             } else {
                 None
             };

@@ -1,6 +1,5 @@
 //! Whole-web hourly budget from a current study save, rather than the old soak layout.
 use cubarium_voxel_fauna::Founder;
-use cubarium_voxel_flora::Species;
 use cubarium_webmodel::web::{Web, sheet::sheet, start};
 use std::path::{Path, PathBuf};
 
@@ -61,32 +60,15 @@ fn main() {
         w.run_to(m0 + hour as f64 * 60.0);
         let b = w.snap();
         println!("{}", sheet(&a, &b, w.day_s()));
-        let s = w.flora.stands();
-        let glow = s[Species::Glowcap.index()];
-        let caps = w
-            .flora
-            .z
-            .iter()
-            .flat_map(|z| &z.cohorts[Species::Glowcap.index()])
-            .map(|c| c.n * c.st.foliage)
-            .sum::<f64>();
-        let spores = w
-            .flora
-            .z
-            .iter()
-            .map(|z| z.bank[Species::Glowcap.index()] * w.flora.config.glowcap.propagule_package())
-            .sum::<f64>();
-        let fungal = w
-            .flora
-            .z
-            .iter()
-            .flat_map(|z| &z.cohorts[Species::Glowcap.index()])
-            .map(|c| c.n * c.st.material())
-            .sum::<f64>()
-            + spores;
+        let fc = w.flora.fungus_census();
+        let sum = |k: usize| fc.iter().map(|z| z[k]).sum::<f64>();
+        let fungal = w.flora.z.iter().map(|z| z.fungus.organic()).sum::<f64>();
         println!(
-            "hour,{hour},glowcap={},caps={caps},glow_organic={fungal},glow_spores={spores},world_organic={},share={}",
-            glow.0,
+            "hour,{hour},myc={},net={},troops={},caps={},glow_organic={fungal},world_organic={},share={}",
+            sum(0),
+            sum(1),
+            sum(2),
+            sum(3),
             w.organic(),
             fungal / w.organic()
         );

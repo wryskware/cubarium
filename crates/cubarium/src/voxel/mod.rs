@@ -65,6 +65,7 @@ pub mod patches;
 pub mod placement;
 pub mod plant_motion;
 pub mod plan;
+pub mod sensor_view;
 pub mod present;
 pub mod project;
 pub mod remains_look;
@@ -262,6 +263,9 @@ pub struct VoxelConfig {
     pub water: WaterConfig,
     /// The hosted render core's plan view. Each treatment keeps its own editable look.
     pub plan: plan::PlanConfig,
+    /// **The drone's sensor view** (`[sensor]`, SENSOR stage 2): its patch's numbers, its ease
+    /// and the interim rule for which animals.
+    pub sensor: sensor_view::SensorConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltConfig,
@@ -308,6 +312,7 @@ impl Default for VoxelConfig {
             render: RenderConfig::default(),
             water: WaterConfig::default(),
             plan: plan::PlanConfig::default(),
+            sensor: sensor_view::SensorConfig::default(),
             built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
@@ -324,6 +329,7 @@ impl<'de> Deserialize<'de> for VoxelConfig {
         let sim = SimParams::split_from(&mut table).map_err(D::Error::custom)?;
         let mut cfg = VoxelConfig::deserialize(toml::Value::Table(table)).map_err(D::Error::custom)?;
         cfg.plan.validate().map_err(D::Error::custom)?;
+        cfg.sensor.validate().map_err(D::Error::custom)?;
         cfg.sim = sim;
         Ok(cfg)
     }

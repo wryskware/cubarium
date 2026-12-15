@@ -4,7 +4,7 @@
 
 
 use cubarium_voxel_flora::study::{ClimateSample, Held, Start, probe, start_stand};
-use cubarium_voxel_flora::{FloraConfig, Species, Trophic};
+use cubarium_voxel_flora::{FloraConfig, Species};
 use cubarium_webmodel::flora::census::Face;
 use cubarium_webmodel::flora::climate::DayModel;
 use cubarium_webmodel::flora::kernel::{Kernel, RunnerBox};
@@ -60,9 +60,6 @@ fn the_stand_law_is_the_sims_on_a_one_stand_fixture() {
             available: held.water,
             saturated: held.saturated,
             mineral: held.mineral,
-            darkness: 0.0,
-            substrate_taken: 0.0,
-            substrate_gross: 0.0,
         };
         let (mut fixed, mut packages, mut died) = (0.0, 0u32, false);
         for k in 0..ticks {
@@ -128,9 +125,6 @@ fn the_curing_clock_is_the_sims_through_a_cure_and_a_wake() {
             available: h.water,
             saturated: 0.0,
             mineral: h.mineral,
-            darkness: 0.0,
-            substrate_taken: 0.0,
-            substrate_gross: 0.0,
         };
         let c = dm.at(t0 + k as f64 * cubarium_voxel::DT, cubarium_voxel::DT);
         let (_, d) = stand::grow(sc, &mut st, site, c);
@@ -168,8 +162,10 @@ fn one_zone(fc: &FloraConfig, n: usize, sky: f64, n0: f64, occupants: &[(Species
         for _ in 0..count {
             let w = sc.wood_max * frac;
             let rec = cubarium_webmodel::flora::census::StandRec { wood: w, foliage: sc.alpha * w * 0.5, reserve: sc.reserve_cap * w * 0.6, light: 1.0, moisture: 1.0, ..Default::default() };
-            if sc.trophic == Trophic::Saprotroph {
-                faces[i].fungus = Some(rec);
+            if sp == Species::Glowcap {
+                // A glowcap is mycelium on the face, its own network: `frac` of 5 g.
+                faces[i].myc = 0.005 * frac;
+                faces[i].net = i as u32 + 1;
             } else {
                 faces[i].plant = Some((sp, rec));
             }
@@ -183,7 +179,6 @@ fn one_zone(fc: &FloraConfig, n: usize, sky: f64, n0: f64, occupants: &[(Species
     let r = Reading { mu: 1.0, available: 1.0, saturated: 0.0, stress_target: 0.0, gate: 1.0, mu_held: 1.0, stress_held: 0.0, available_held: 1.0 };
     let zone: &mut Zone = &mut zones.zones[0];
     zone.weather = vec![[r; Species::COUNT]];
-    zone.fungal_space = 1.0;
     let _ = Key { soil: true, under_roof: false, band: 4, wet: false };
     (zones, faces)
 }
@@ -204,66 +199,39 @@ fn params() -> Params {
     Params { weather: Weather::Frozen, ..Params::default() }
 }
 
+/// **The capgnawers' fungal food** (MYC-WEBMODEL): the offer is the caps and
+/// `graze_fraction` of the mycelium; a take eats the caps first and then the mycelium, never
+/// past `graze_fraction` of it; what was taken leaves the pools and is booked (organic,
+/// `mycelium_taken`, and the tissue's mineral in the bite's).
 #[test]
-fn a_required_substrate_fungus_gets_no_carbon_from_dark_damp() {
-    let (p, mut fc) = resolved();
-    fc.glowcap.maintenance = 0.1;
-    fc.glowcap.dark_uptake_per_s = 1.0;
-    fc.glowcap.foliage_rate = 0.0;
-    fc.glowcap.wood_rate = 0.0;
-    let dm = DayModel::of(&p.world, fc.upkeep_q10);
-    let site = stand::Site { light_eff: 0.0, available: 1.0, saturated: 0.0,
-        mineral: 1.0, darkness: 1.0, substrate_taken: 0.0, substrate_gross: 0.0 };
-    for required in [true, false] {
-        fc.glowcap.substrate_required = required;
-        let sc = &fc.glowcap;
-        let mut st = StandState { wood: sc.wood_max, foliage: sc.alpha*sc.wood_max, ..Default::default() };
-        let (flows, _) = stand::grow(sc, &mut st, site, dm.at(0.0, cubarium_voxel::DT));
-        if required { assert_eq!(flows.seep, 0.0); assert!(flows.litter > 0.0); }
-        else { assert!(flows.seep > 0.0); }
-    }
-}
-
-#[test]
-fn the_model_bounds_fungal_uptake_by_upkeep_and_offers_cropped_mycelium() {
-    let (p, mut fc) = resolved();
-    fc.glowcap.substrate_required = true;
-    fc.glowcap.substrate_budgeted = true;
-    fc.glowcap.mycelium_graze_fraction = 0.6;
-    fc.glowcap.substrate_uptake_per_s = 10.0;
-    fc.glowcap.foliage_rate = 0.0;
-    fc.glowcap.wood_rate = 0.0;
-    fc.glowcap.propagule_rate = 0.0;
-    fc.glowcap.senescence = 0.0;
-    let (zones, faces) = one_zone(&fc, 1, 0.8, 1.0, &[(Species::Glowcap,1.0,1)]);
-    let mut mp = params(); mp.dt = cubarium_voxel::DT;
-    let mut m = build(&fc, &p, zones, &faces, mp);
+fn the_fungal_offer_is_the_caps_and_the_grazeable_mycelium() {
+    let (p, fc) = resolved();
+    let (zones, faces) = one_zone(&fc, 4, 0.3, 1.0, &[(Species::Glowcap, 1.0, 4)]);
+    let mut m = build(&fc, &p, zones, &faces, params());
     let k = Species::Glowcap.index();
-    let sc = fc.glowcap.clone();
-    let c = &mut m.z[0].cohorts[k][0];
-    c.st.foliage = sc.alpha*c.st.wood;
-    c.st.reserve = sc.reserve_cap*c.st.wood;
-    m.z[0].litter = 1.0;
-    let expected = sc.maintenance * m.day.at(m.minute()*60.0, m.p.dt).upkeep * sc.wood_max * m.p.dt / sc.substrate_yield;
-    m.step();
-    assert!((m.c.substrate-expected).abs()<1e-10, "{} vs {expected}",m.c.substrate);
-    let c = &mut m.z[0].cohorts[k][0];
-    let before = c.st.wood;
-    let mycelium = sc.mycelium_graze_fraction*before;
-    let cap = mycelium/4.0;
-    c.st.foliage = sc.graze_refuge*sc.alpha*before + cap;
-    assert!((m.offer().foliage[k] - (cap+mycelium)).abs()<1e-10);
-    let mut take = cubarium_webmodel::exchange::Take::default(); take.foliage[k] = cap+mycelium/2.0;
-    m.take_from(&take);
-    assert!((m.z[0].cohorts[k][0].st.wood-(before-mycelium/2.0)).abs()<1e-10);
-    let c = &mut m.z[0].cohorts[k][0];
-    c.st.foliage = sc.graze_refuge*sc.alpha*c.st.wood;
-    let before = c.st.wood;
-    let offer = sc.mycelium_graze_fraction*before;
-    assert!((m.offer().foliage[k]-offer).abs()<1e-10);
-    let mut take = cubarium_webmodel::exchange::Take::default(); take.foliage[k] = offer;
-    m.take_from(&take);
-    assert!((m.z[0].cohorts[k][0].st.wood-(before-offer)).abs()<1e-10);
+    let g = fc.mycelium.graze_fraction;
+    assert!(g > 0.0 && g < 1.0, "fixture: a partial graze");
+    let n_t = fc.glowcap.n_tissue;
+    let f = &mut m.z[0].fungus;
+    let myc = f.myc.organic;
+    assert!((myc - 0.02).abs() < 1e-15, "fixture: four faces of 5 g");
+    f.caps = cubarium_voxel_flora::Taken { organic: 0.004, mineral: n_t * 0.004, energy: 0.0 };
+    assert!((m.offer().foliage[k] - (0.004 + g * myc)).abs() < 1e-15, "offer: caps and the grazeable mycelium");
+    // A bite of the caps and half the grazeable mycelium.
+    let mut take = cubarium_webmodel::exchange::Take::default();
+    take.foliage[k] = 0.004 + 0.5 * g * myc;
+    let (got, mineral) = m.take_from(&take);
+    assert!((got.foliage[k] - take.foliage[k]).abs() < 1e-15);
+    assert_eq!(m.z[0].fungus.caps.organic, 0.0, "the caps go first");
+    assert!((m.z[0].fungus.myc.organic - (myc - 0.5 * g * myc)).abs() < 1e-15);
+    assert!((m.c.mycelium_taken - 0.5 * g * myc).abs() < 1e-15);
+    assert!((mineral - n_t * take.foliage[k]).abs() < 1e-15, "the bite carries the tissue's mineral");
+    // A take past the offer takes the offer: `graze_fraction` of what is left.
+    let left = m.z[0].fungus.myc.organic;
+    take.foliage[k] = 1.0;
+    let (got, _) = m.take_from(&take);
+    assert!((got.foliage[k] - g * left).abs() < 1e-15);
+    assert!((m.z[0].fungus.myc.organic - (1.0 - g) * left).abs() < 1e-15, "never past graze_fraction");
 }
 
 /// **Conservation**: over a day and a half of growth, seed rain, germination, takeover,
@@ -295,8 +263,9 @@ fn the_ledgers_close() {
     let o1 = m.organic();
     assert!((o1 - expect).abs() <= 1e-8 * o0.max(1.0), "organic {o1} vs ledger {expect}");
     let (a, b, c) = m.mineral();
-    let n1 = a + b + c + k.taken_mineral;
+    let n1 = a + b + c + k.taken_mineral - k.seep_mineral;
     assert!((n1 - n0).abs() <= 1e-8 * n0, "mineral {n1} vs {n0}");
+    assert!(k.myc_grown > 0.0 && k.substrate > 0.0, "the mycelium fed and grew");
     assert!(k.births_seed.iter().sum::<f64>() > 0.0 && k.overtopped.iter().sum::<f64>() > 0.0, "the flows under test fired");
 }
 
@@ -311,7 +280,7 @@ fn a_knob_moves_the_model_the_way_the_sim_law_does() {
         let sc = fc.species(Species::Springturf);
         let s0 = start_stand(fc, Species::Springturf, Start::Adult);
         let mut st = StandState { wood: s0.wood, foliage: s0.foliage, reserve: s0.reserve, ..StandState::default() };
-        let site = stand::Site { light_eff: light_response(sc, 0.8), available: 0.6, saturated: 0.0, mineral: 1.0, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+        let site = stand::Site { light_eff: light_response(sc, 0.8), available: 0.6, saturated: 0.0, mineral: 1.0 };
         let mut sent = 0;
         for k in 0..720 {
             let c = dm.at(k as f64 * 10.0, 10.0);
@@ -349,32 +318,6 @@ fn the_overtop_chance_is_the_takeover_switch() {
     assert_eq!(go(&off), 0.0);
 }
 
-/// **Config flow**: the glowcap's foliage (cap) regrowth rate sets how fast grazed caps
-/// come back, in the law's direction.
-#[test]
-fn cap_regrowth_follows_the_foliage_rate() {
-    let (p, mut base) = resolved();
-    // Isolate cap regrowth; the sun law has its own lit-versus-shade fixture.
-    base.glowcap.sun_cap_loss_per_s = 0.0;
-    base.glowcap.sun_mycelium_loss_per_s = 0.0;
-    let caps = |fc: &FloraConfig| {
-        let (zones, faces) = one_zone(fc, 50, 0.3, 1.0, &[(Species::Glowcap, 1.0, 50)]);
-        let mut m = build(fc, &p, zones, &faces, params());
-        m.z[0].litter = 50.0;
-        for c in m.z[0].cohorts[Species::Glowcap.index()].iter_mut() {
-            c.st.foliage = 0.0;
-        }
-        for _ in 0..5 {
-            m.step();
-        }
-        m.z[0].cohorts[Species::Glowcap.index()].iter().map(|c| c.n * c.st.foliage).sum::<f64>()
-    };
-    let mut fast = base.clone();
-    fast.species_mut(Species::Glowcap).foliage_rate *= 4.0;
-    assert!(caps(&fast) > caps(&base));
-    let _ = model::NS;
-}
-
 /// **Numerics, the death rule's edge**: two newborns at `alive_min`, merged in any shares,
 /// stay at or above `alive_min` (a weighted mean that rounds below its inputs would be killed
 /// by the sim's own death rule `W < alive_min`), and the merged stand survives a daylight
@@ -396,7 +339,7 @@ fn merged_newborns_never_round_below_alive_min() {
         // A noon step on a bright, wet, rich site: no death.
         let noon = (0..720).map(|k| dm.at(k as f64 * 10.0, 10.0)).find(|c| c.daylight >= 1.0).expect("a full-daylight step");
         let mut st = nb;
-        let site = stand::Site { light_eff: light_response(sc, 1.0), available: sc.full_water, saturated: 0.0, mineral: 1.0, darkness: 0.0, substrate_taken: 0.0, substrate_gross: 0.0 };
+        let site = stand::Site { light_eff: light_response(sc, 1.0), available: sc.full_water, saturated: 0.0, mineral: 1.0 };
         assert!(stand::grow(sc, &mut st, site, noon).1.is_none(), "{sp:?} newborn dies on a good site");
     }
 }

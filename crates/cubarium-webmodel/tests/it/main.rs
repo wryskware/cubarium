@@ -5,6 +5,7 @@ mod bloomcrown_fruit_law;
 mod census_file;
 mod decay_glowcap;
 mod flora_laws;
+mod fungus_laws;
 mod independent_fauna;
 mod independent_flora;
 mod lifespan_law;
