@@ -3395,7 +3395,8 @@ pub fn core_draw(w: &mut World) {
 /// back into the sky the vapour it drew and has not yet returned
 /// ([`crate::Ledger::core_owed`]): over one water step `1 − e^(−dt / wet_break_s)` of what it
 /// owes goes out of its reservoir ([`World::reservoir_m3`]) into the atmosphere store, never more
-/// than the reservoir holds. A sky past what the air holds condenses into cloud and rains it
+/// than the reservoir holds over the pump's set point (`Core::reservoir_set_s` of the spring's
+/// base rate), the store the spring runs on. A sky past what the air holds condenses into cloud and rains it
 /// out (the cloud stage, and over `rh_max` the forced downpour), a fuller sky runs the fair
 /// stretch out sooner, and a spell waiting on the sky's water can start
 /// ([`crate::weather::Climate::spells`]).
@@ -3422,9 +3423,13 @@ pub fn core_return(w: &mut World) {
         return;
     }
     let share = if cl.wet_break_s > 0.0 { 1.0 - (-w.water_dt() / cl.wet_break_s).exp() } else { 1.0 };
+    // The spring's working store stays: only what the reservoir holds over the pump's set point
+    // goes back, so the spring runs on through the wet season. What it cannot give now it owes
+    // on, and gives at the next dry season's end (an old save's earlier draws among it).
+    let set = c.core.reservoir_set_s * c.reentry_m3_per_s;
     // The relaxation's tail: once what would be left is rounding, the rest goes now.
     let want = if owed * (1.0 - share) <= 1e-12 * w.ledger.core_drawn { owed } else { owed * share };
-    let back = want.min(w.reservoir_m3);
+    let back = want.min(w.reservoir_m3 - set);
     if !(back > 0.0) {
         return;
     }
@@ -8177,6 +8182,10 @@ mod dry_air_indep_tests;
 #[cfg(test)]
 #[path = "wet_break_tests.rs"]
 mod wet_break_tests;
+
+#[cfg(test)]
+#[path = "wet_break_hold_indep_tests.rs"]
+mod wet_break_hold_indep_tests;
 
 #[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]

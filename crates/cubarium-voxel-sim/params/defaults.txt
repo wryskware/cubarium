@@ -8535,6 +8535,7 @@ fauna.wild_thirst.seek_days	0.5
 fauna.wild_thirst.stop_days	0.05
 fauna.wild_thirst.weak_days	1.0
 fauna.wild_thirst.weak_slow	0.5
+flora.bigger_drinks_first	true
 flora.bloomcrown.alive_min	0.00076
 flora.bloomcrown.alpha	2.0
 flora.bloomcrown.assimilation	0.015062655026371182
@@ -8808,6 +8809,7 @@ flora.groundcover_cover_min	0.05
 flora.groundcover_drown_per_s	0.016666666666666666
 flora.groundcover_founder_cover	1.0
 flora.groundcover_root_side_weight	1.0
+flora.income_follows_drink	true
 flora.initial_mineral	1.0
 flora.lanternberry.alive_min	0.00138
 flora.lanternberry.alpha	2.0
@@ -9021,6 +9023,7 @@ flora.plant_slice_tile	16
 flora.plant_slices	40
 flora.porous_crowns	false
 flora.productivity_scale	1.0
+flora.roots_grow	true
 flora.seed_check_s	30.0
 flora.seed_eddy_ratio	0.1
 flora.seed_wind_m_per_s	2.0
