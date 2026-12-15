@@ -309,6 +309,33 @@ pub(crate) fn room_of(
     if own_cells == 0 { 1.0 } else { held as f64 / own_cells as f64 }
 }
 
+/// **The rivals a seedling's grown self would meet** (`step::canopy_pays`): every upright
+/// stand ([`takes_room`]) with at least its wood whose crown could reach a column of its
+/// grown crown (within the grown crown's span plus the widest any crown reaches, along each
+/// axis), appended to `out` in store order. It is the newest stand, so it loses every tie.
+/// A superset of the crowns that touch it; [`room_among`] counts only the cells they fill.
+pub(crate) fn grown_rivals(config: &FloraConfig, stands: &StandStore, wrap: Wrap, voxel_m: f64, grown: &Stand, out: &mut Vec<Stand>) {
+    let mut mine = Vec::new();
+    discs_into(config, grown, voxel_m, &mut mine);
+    let Some(span) = mine.iter().map(Disc::span).max() else { return };
+    let window = span + crate::step::shade_reach(config, voxel_m);
+    let (w, x0, z0) = (i64::from(wrap.width), i64::from(grown.site.x), i64::from(grown.site.z));
+    let xs: Vec<u32> = if 2 * window + 1 >= w {
+        (0..wrap.width).collect()
+    } else {
+        (-window..=window).map(|dx| (x0 + dx).rem_euclid(w) as u32).collect()
+    };
+    for x in xs {
+        let a = stands.partition_point(|s| s.site.x < x);
+        let b = stands.partition_point(|s| s.site.x <= x);
+        for s in stands.range(a..b) {
+            if s.wood >= grown.wood && takes_room(config, s) && wrap.dz(z0, i64::from(s.site.z)).abs() <= window {
+                out.push(*s);
+            }
+        }
+    }
+}
+
 /// **The room `stand` would keep against `rivals`**, every one of which holds over it (the
 /// caller's filter): the share of its crown cells none of their crowns fills. `stand` need
 /// not be in any stand list (a seedling's grown self, `step::canopy_pays`).

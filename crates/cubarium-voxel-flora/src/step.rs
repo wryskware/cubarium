@@ -6139,19 +6139,20 @@ pub(crate) fn canopy_pays(
     // **Can it grow up?** (the light rule, Wrysk 2026-12-14): the plant grown to its
     // species' full size on this face, its crown full, in the light the crowns over that
     // size leave it (the same band law as any stand: a crown below its layers shades
-    // nothing, one level with them half), and in the room the upright crowns over its site
-    // that hold as much wood leave it ([`crate::room`]; it is the newest stand, so it loses
-    // every tie). Its income is that of `alpha · wood_max · room` leaves; its wood's upkeep
-    // is whole.
+    // nothing, one level with them half), and in the room the upright crowns that hold as
+    // much wood and reach any column of its grown crown leave it ([`crate::room`]; it is the
+    // newest stand, so it loses every tie). Its income is that of `alpha · wood_max · room`
+    // leaves; its wood's upkeep is whole.
     let mut grown = newborn;
     grown.wood = sc.wood_max;
     grown.foliage = sc.alpha * sc.wood_max;
     grown.bin_foliage(sc, config.voxel_m);
-    let mut rivals = Vec::new();
-    let want_room = config.crown_room && crate::room::takes_room(config, &grown);
-    let l_grown = canopy_light_rivals(config, stands, view, visibility, &grown, cols, want_room.then_some(&mut rivals));
-    let room = if want_room {
-        crate::room::room_among(config, view.config.wrap(), view.config.voxel_m, &grown, &rivals)
+    let l_grown = canopy_light_with(config, stands, view, visibility, &grown, cols);
+    let room = if config.crown_room && crate::room::takes_room(config, &grown) {
+        let (wrap, voxel_m) = (view.config.wrap(), view.config.voxel_m);
+        let mut rivals = Vec::new();
+        crate::room::grown_rivals(config, stands, wrap, voxel_m, &grown, &mut rivals);
+        crate::room::room_among(config, wrap, voxel_m, &grown, &rivals)
     } else {
         1.0
     };
@@ -6215,23 +6216,6 @@ pub(crate) fn canopy_light_with(
     receiver: &Stand,
     cols: Option<&crate::columns::StandColumns>,
 ) -> f64 {
-    canopy_light_rivals(config, stands, view, open, receiver, cols, None)
-}
-
-/// [`canopy_light_with`], and with `rivals` the **crowns over its site that hold as much
-/// wood**: every upright stand ([`crate::room::takes_room`]) the sweep reads (one whose
-/// species' reach holds the receiver's column) with at least the receiver's wood, appended
-/// in the sweep's order. For a seedling's grown self ([`canopy_pays`]).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn canopy_light_rivals(
-    config: &FloraConfig,
-    stands: &StandStore,
-    view: &VoxelView<'_>,
-    open: f64,
-    receiver: &Stand,
-    cols: Option<&crate::columns::StandColumns>,
-    mut rivals: Option<&mut Vec<Stand>>,
-) -> f64 {
     let voxel_m = view.config.voxel_m;
     let width = view.config.width;
     let wrap = view.config.wrap();
@@ -6270,12 +6254,6 @@ pub(crate) fn canopy_light_rivals(
         let own = reaches[s.species.index()];
         if dz > own || dx > own {
             return;
-        }
-        if let Some(r) = rivals.as_deref_mut()
-            && s.wood >= receiver.wood
-            && crate::room::takes_room(config, s)
-        {
-            r.push(*s);
         }
         let sc = config.species(s.species);
         // The envelope first: a crown whose top is not above the receiver's lowest
