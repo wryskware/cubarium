@@ -15,8 +15,10 @@
 //   frame's boxes found a slot hidden or easing; kept), 2 drawn (this frame drew patches);
 // - 3..15 from the CPU each frame: the rects, the pixel and cell tiles, the cell (pixels), the
 //   ease's step (f32), the rects' union (x0, y0, x1, y1, exclusive), the planes' capacity in
-//   pixels and in cells, and a bit a slot whose animal is still chosen (one no longer chosen
-//   keeps its slot while its patch eases out, as if it were seen);
+//   pixels and in cells, a bit a slot whose animal is still chosen (one no longer chosen
+//   keeps its slot while its patch eases out, as if it were seen), and a bit a slot whose
+//   fragments the terrain hides are recorded too (`[sensor] through_ground`, its animal not
+//   under a roof of terrain; 0 while the switch is off);
 // - 16 each slot's ease (f32, 0..1; kept across frames, set to 0 by the CPU when the slot
 //   takes another animal or comes back on screen), 32 each slot's reach this frame (f32, 0
 //   none), 48 each slot's box (65535 less first x and y, last x and y plus one; atomic max),
@@ -45,6 +47,7 @@ const SENSOR_UNION = 8u;
 const SENSOR_CAP_PX = 12u;
 const SENSOR_CAP_CELLS = 13u;
 const SENSOR_WANTED = 14u;
+const SENSOR_GROUND = 15u;
 const SENSOR_EASE = 16u;
 const SENSOR_REACH = 32u;
 const SENSOR_BOXES = 48u;

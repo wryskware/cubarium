@@ -331,6 +331,15 @@ struct Args {
     /// animals drawn as each option would choose ([`sensor::which`]; `sensor/which.json`).
     #[arg(long, value_delimiter = ',')]
     sensor_which: Vec<u64>,
+    /// SENSOR-LOOKS (look question 5): with `--sensor-animals`, each still also in the cyber
+    /// palette and the player's one colour (`<name>-<id>-palette-{cyber,player}.png`).
+    #[arg(long)]
+    sensor_palettes: bool,
+    /// SENSOR-LOOKS (look question 3): for these animals, the yaw at which terrain hides each
+    /// most, drawn with `[sensor] through_ground` off and on (`<name>-<id>-ground-{off,on}.png`,
+    /// `sensor/ground.json`; [`sensor::ground`]).
+    #[arg(long, value_delimiter = ',')]
+    sensor_ground: Vec<u64>,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -1412,6 +1421,9 @@ fn main() -> Result<()> {
     }
     if !args.sensor_which.is_empty() {
         sensor::which(&args, &mut live, out, &world_config)?;
+    }
+    if !args.sensor_ground.is_empty() {
+        sensor::ground(&args, &mut live, out, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;

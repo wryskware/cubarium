@@ -303,6 +303,11 @@ func declare_rows() -> Array:
 
 		_option_row("Drone", "Sensor: nearby animals", "sensor.nearby", "toggle", "live", {},
 			"The drone's sensor also shows every animal within 20 m that plants hide, not only the one picked on the drone's screen ([sensor] nearby). From the next picture."),
+		_option_row("Drone", "Sensor colours", "sensor.palette", "options", "live", {"options": [
+			["cyber", "Cyber"], ["player", "Your colour"]]},
+			"The drone sensor's patch in the cyber look's colours, or in tones of the drone screen's one colour ([sensor] palette, player_colour). From the next picture."),
+		_option_row("Drone", "Sensor: through ground", "sensor.through_ground", "toggle", "live", {},
+			"The drone's sensor also shows the picked animal where rock or ground hides it, not only plants; never under a roof of rock ([sensor] through_ground). From the next picture."),
 	]
 
 

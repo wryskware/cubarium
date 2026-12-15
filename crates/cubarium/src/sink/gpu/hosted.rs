@@ -3018,7 +3018,12 @@ impl Shared {
             let at: Vec<(u64, [f32; 3])> = animals.as_deref().map_or_else(Vec::new, |a| a.figures.iter().map(|f| (f.id, f.pos)).collect());
             let style = self.cfg.plan.style(cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment::Solid);
             let sensor = self.sensor.lock().map_or(self.cfg.sensor, |s| *s);
-            frame.look.sensor = sensor_look(drone, fs.sensor_pick, &at, &sensor, style, voxel_m, wraps, dt);
+            // SENSOR-LOOKS: with `through_ground`, whether terrain stands over a chosen
+            // animal's head, from the pick map's solid cells (none yet: as if it did).
+            let roof = |feet: [f32; 3]| ground.as_deref().is_none_or(|m| {
+                crate::voxel::sensor_view::roofed(feet, m.height, |lo, hi| free_cam::clear::EyeTerrain::any_solid(m, lo, hi))
+            });
+            frame.look.sensor = sensor_look(drone, fs.sensor_pick, &at, &sensor, style, voxel_m, wraps, dt, roof);
             frame
         };
         // Keep the requested look in the controls. The draw and the paused
@@ -5501,17 +5506,25 @@ impl Hosted {
 /// is the drone's, first or third
 /// person (`drone`: the drone's eye, world voxels); off in the orbit and plan views. Its look is
 /// the plan view's solid one as configured (`style`) with `[sensor]`'s numbers, eased on the
-/// frame clock's step `dt`, and its animals [`sensor_choice`]'s.
+/// frame clock's step `dt`, and its animals [`sensor_choice`]'s. SENSOR-LOOKS: with
+/// `[sensor] through_ground`, each chosen animal `roofed` says terrain stands over (by where its
+/// feet are, world voxels) is marked so ([`SensorAnimals::roofed_where`]); `roofed` is not
+/// asked while the switch is off.
 #[allow(clippy::too_many_arguments)]
 fn sensor_look(drone: Option<[f32; 3]>, picked: Option<u64>, animals: &[(u64, [f32; 3])], cfg: &crate::voxel::sensor_view::SensorConfig,
-    style: cubarium_gpu::wgpu_backend::render_core::plan::PlanStyle, voxel_m: f32, wraps: free_cam::Wraps, dt: f32)
+    style: cubarium_gpu::wgpu_backend::render_core::plan::PlanStyle, voxel_m: f32, wraps: free_cam::Wraps, dt: f32,
+    roofed: impl Fn([f32; 3]) -> bool)
     -> cubarium_gpu::wgpu_backend::render_core::sensor::SensorLook {
     use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorLook, SensorShow};
     let Some(eye) = drone else { return SensorLook { style, patch: cfg.style(), ..SensorLook::OFF } };
     let range = cfg.range_m / voxel_m.max(1e-6);
+    let mut chosen = SensorAnimals::of(&sensor_choice(picked, eye, animals, cfg.nearby.then_some(range), cfg.most, wraps));
+    if cfg.through_ground {
+        chosen = chosen.roofed_where(|id| animals.iter().find(|a| a.0 == id).is_none_or(|a| roofed(a.1)));
+    }
     SensorLook {
         show: SensorShow::Patch,
-        animals: SensorAnimals::of(&sensor_choice(picked, eye, animals, cfg.nearby.then_some(range), cfg.most, wraps)),
+        animals: chosen,
         style,
         patch: cfg.style(),
         dt,
@@ -5911,18 +5924,40 @@ mod tests {
         let style = PlanTreatment::Solid.style();
         let wraps = super::free_cam::Wraps { x: 1024, z: 0 };
         let animals = [(7, [10.0, 0.0, 10.0]), (8, [11.0, 0.0, 10.0])];
-        let orbit = super::sensor_look(None, Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
+        let orbit = super::sensor_look(None, Some(7), &animals, &cfg, style, 0.125, wraps, 0.016, |_| false);
         assert_eq!(orbit.show, SensorShow::Off);
         assert!(!orbit.on() && orbit.animals.ids().is_empty());
-        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
+        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &cfg, style, 0.125, wraps, 0.016, |_| false);
         assert_eq!(drone.show, SensorShow::Patch);
         assert_eq!(drone.animals.ids(), &[7], "by default only the picked animal, though 8 stands near");
         assert_eq!(drone.dt, 0.016);
         let nearby = crate::voxel::sensor_view::SensorConfig { nearby: true, ..cfg };
-        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &nearby, style, 0.125, wraps, 0.016);
+        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &nearby, style, 0.125, wraps, 0.016, |_| false);
         assert_eq!(drone.animals.ids(), &[7, 8]);
-        let none = super::sensor_look(Some([12.0, 4.0, 10.0]), None, &animals, &cfg, style, 0.125, wraps, 0.016);
+        let none = super::sensor_look(Some([12.0, 4.0, 10.0]), None, &animals, &cfg, style, 0.125, wraps, 0.016, |_| false);
         assert!(none.animals.ids().is_empty(), "nothing picked, the switch off: no animal");
+    }
+
+    /// SENSOR-LOOKS: with `[sensor] through_ground` each chosen animal is asked whether
+    /// terrain stands over it (by its feet) and marked so; with the switch off (the default)
+    /// none is asked or marked.
+    #[test]
+    fn through_ground_marks_the_chosen_animals_under_terrain() {
+        use cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment;
+        let style = PlanTreatment::Solid.style();
+        let wraps = super::free_cam::Wraps { x: 1024, z: 0 };
+        let animals = [(7, [10.0, 0.0, 10.0]), (8, [11.0, 0.0, 10.0])];
+        let eye = Some([12.0, 4.0, 10.0]);
+        let under = |feet: [f32; 3]| feet[0] > 10.5;
+        let on = crate::voxel::sensor_view::SensorConfig { through_ground: true, nearby: true, ..Default::default() };
+        let look = super::sensor_look(eye, Some(7), &animals, &on, style, 0.125, wraps, 0.016, under);
+        assert!(look.patch.through_ground);
+        assert_eq!(look.animals.ids(), &[7, 8]);
+        assert!(!look.animals.roofed(7) && look.animals.roofed(8));
+        let off = crate::voxel::sensor_view::SensorConfig { nearby: true, ..Default::default() };
+        let look = super::sensor_look(eye, Some(7), &animals, &off, style, 0.125, wraps, 0.016,
+            |_: [f32; 3]| -> bool { panic!("asked with the switch off") });
+        assert!(!look.patch.through_ground && !look.animals.roofed(8));
     }
 
     /// SENSOR: the picked animal alone at any range; with the `nearby` switch, then those

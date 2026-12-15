@@ -42,10 +42,11 @@
 // record, not one a pixel into one word.
 
 @group(0) @binding(13) var<storage, read_write> sensorRec: array<atomic<u32>>;
-// mode: x unused (0; it chose among the edges shown to Wrysk), y the cell (pixels), z the distance's
-// reach R (cells). tune: x the reach's share of the animal's height, y its least (pixels at
-// 1080 lines), z the edge band's share of the reach, w the plant outlines' strength. more: x
-// the animal's fill (times the solid treatment's).
+// mode: x the palette (0 the cyber look's, 1 the player's one colour; SENSOR-LOOKS), y the
+// cell (pixels), z the distance's reach R (cells). tune: x the reach's share of the animal's
+// height, y its least (pixels at 1080 lines), z the edge band's share of the reach, w the
+// plant outlines' strength. more: x the animal's fill (times the solid treatment's), yzw the
+// player's colour (linear).
 struct SensorParams { mode: vec4<u32>, tune: vec4<f32>, more: vec4<f32> }
 @group(0) @binding(14) var<uniform> sensorU: SensorParams;
 // Per rect pixel (capacity A, the record's SENSOR_CAP_PX): the terrain's surface words x, y, z
@@ -510,6 +511,20 @@ fn sensorCover(p: vec2<i32>, dims: vec2<i32>, r: SensorRect, l: vec2<i32>) -> ve
     return out;
 }
 
+// SENSOR-LOOKS (look question 5): the patch's colour `c` in the palette asked for. The
+// cyber look's own; or the player's one colour, a monochrome feed: a tone of that colour of
+// the cyber look's luminance, from black up to the colour itself (no brighter, so no tone
+// goes toward white, which is taken).
+fn sensorPalette(c: vec3<f32>) -> vec3<f32> {
+    var out = c;
+    if (sensorU.mode.x == 1u) {
+        let ink = sensorU.more.yzw;
+        let luma = vec3(0.2126, 0.7152, 0.0722);
+        out = ink * clamp(dot(max(c, vec3(0.0)), luma) / max(dot(ink, luma), 1e-4), 0.0, 1.0);
+    }
+    return out;
+}
+
 @compute @workgroup_size(8, 8)
 fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -566,7 +581,7 @@ fn sensorCompositeAt(wid: vec3<u32>, lid: vec3<u32>) {
             let hue = mix(own / max(max(own.r, max(own.g, own.b)), 0.006), vec3(1.0), 0.075);
             cyber = mix(cyber, look.dark.rgb + hue * look.style.y, edge * sensorU.tune.w);
         }
-        let rgb = mix(normal.rgb, cyber * planScan(p.y, u32(dims.y)), cover.x * cover.y);
+        let rgb = mix(normal.rgb, sensorPalette(cyber * planScan(p.y, u32(dims.y))), cover.x * cover.y);
         textureStore(sceneOut, p, vec4(rgb, normal.a));
     }
 }

@@ -76,16 +76,24 @@ fn lifeSensorPlace(px: vec2<i32>) -> u32 {
 // animal passes' numbering, from 1), unlit colour `base`, face normal `n`, and whether the
 // occluder `hidden` it: only on the camera's pass, with the sensor's record bound, inside a
 // rect, for a chosen animal, and where the terrain alone does not hide it (an animal behind a
-// hill is not the sensor's).
+// hill is not the sensor's), unless its slot's bit in SENSOR_GROUND says it is
+// (`[sensor] through_ground`, SENSOR-LOOKS; never set while the switch is off, so the
+// terrain-hidden fragments then go as before, after one more load each).
 fn lifeSensorRecord(px: vec2<i32>, z: f32, fig: u32, base: vec3<f32>, n: vec3<f32>, hidden: bool) {
     let size = vec2<i32>(life.k.zw);
-    if (SUN_CASTER == 0u && lifeSensorOn() && fig != 0u && all(px >= vec2(0)) && all(px < size)
-        && !(z > textureLoad(sensorTerrain, px, 0).r + life.k.y)) {
-        let at = lifeSensorPlace(px);
+    if (SUN_CASTER == 0u && lifeSensorOn() && fig != 0u && all(px >= vec2(0)) && all(px < size)) {
+        let ground = z > textureLoad(sensorTerrain, px, 0).r + life.k.y;
+        var through = 0u;
+        if (ground) { through = atomicLoad(&sensorRec[SENSOR_GROUND]); }
+        var at = 0xffffffffu;
+        if (!ground || through != 0u) { at = lifeSensorPlace(px); }
         if (at != 0xffffffffu) {
             let slot = lifeSensorSlot(fig);
             if (slot >= SENSOR_SLOTS) {
-                if (hidden) { atomicAdd(&sensorRec[SENSOR_COUNT_UNCHOSEN], 1u); }
+                if (hidden && !ground) { atomicAdd(&sensorRec[SENSOR_COUNT_UNCHOSEN], 1u); }
+            } else if (ground && ((through >> slot) & 1u) == 0u) {
+                // A chosen animal the terrain hides, whose terrain-hidden fragments are not
+                // recorded: as before, nothing.
             } else {
                 let b = SENSOR_BOXES + 4u * slot;
                 lifeSensorWiden(b, 65535u - u32(px.x));
