@@ -2081,3 +2081,7 @@ fn a_chosen_animal_seen_close_gets_a_rect_hugging_its_box() {
     check(&mut rig, &mut core, "fine rod");
     rig.no_errors();
 }
+
+/// SENSOR-TESTS: the independent pass on the drone sensor view (GPU).
+#[path = "sensor_indep.rs"]
+mod sensor_indep;
