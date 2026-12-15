@@ -20,6 +20,15 @@ struct Params {
 // previous minus current UV as two f16, `rcore_plant.wgsl`'s `plantVelocity`).
 @group(0) @binding(9) var velocity: texture_2d<u32>;
 const NO_VELOCITY = 0xFFFFFFFFu;
+// SENSOR: the drone sensor view's record (a placeholder while it is off), whose marks say
+// which pixels its patch covers (`rcore_sensor_mark.wgsl`'s `sensorMarked`, composed first):
+// drawn over the plants' depth, they take the reactive mask while the camera or the life
+// clock moves.
+@group(0) @binding(10) var<storage, read> sensorMark: array<u32>;
+
+fn sensed(p: vec2i) -> bool {
+    return (u.flags.x == 0. || u.flags.y != 0.) && sensorMarked(p);
+}
 
 @compute @workgroup_size(8,8)
 fn prepare(@builtin(global_invocation_id) gid: vec3u) {
@@ -50,7 +59,7 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u) {
     let reactiveSurface = u.flags.y != 0. && (kind == 2u || kind == 3u || (s.w >> 24u) != 0u);
     textureStore(depth, p, vec4f(deviceZ));
     textureStore(motion, p, vec4f(mv, 0., 0.));
-    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface)));
+    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface || sensed(p))));
 }
 
 // `rcore.wgsl`'s `rcBendDrop`: how far the bend `b` draws point `w` lower.
@@ -94,7 +103,7 @@ fn prepareObjects(@builtin(global_invocation_id) gid: vec3u) {
     let reactiveSurface = u.flags.y != 0. && !plantMoves && (kind == 2u || kind == 3u || (s.w >> 24u) != 0u);
     textureStore(depth, p, vec4f(deviceZ));
     textureStore(motion, p, vec4f(mv, 0., 0.));
-    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface)));
+    textureStore(reactive, p, vec4f(select(0., u.blend.x, reactiveSurface || sensed(p))));
 }
 
 @compute @workgroup_size(8,8)

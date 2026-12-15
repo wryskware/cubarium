@@ -101,19 +101,7 @@ impl PlanPass {
                 self.targets.as_mut().unwrap().finish_sky = Some(bind);
             }
         }
-        let style = look.style;
-        let treatment = match look.treatment {
-            PlanTreatment::Minimal => 0.0, PlanTreatment::Volumetric => 1.0, PlanTreatment::Solid => 2.0,
-        };
-        let rgb = |[r,g,b]: [f32; 3]| [r,g,b,0.0];
-        let shading = if look.treatment == PlanTreatment::Solid { style.volumetric_shading.clamp(0.0, 1.0) } else { 0.0 };
-        let block = [
-            [style.line_width, style.glow_strength, style.bloom_strength, style.scanline_strength],
-            [style.fill_opacity, treatment, look.amount.clamp(0.0, 1.0), style.contour_interval],
-            rgb(style.terrain_blue), rgb(style.terrain_violet), rgb(style.water_colour), rgb(style.background),
-            [shading, style.volumetric_fill, style.volumetric_bloom, 0.0],
-        ];
-        gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&block));
+        gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&style_block(look)));
     }
 
     pub fn record_scene(&self, encoder: &mut wgpu::CommandEncoder, water: bool, size: (u32, u32)) {
@@ -127,6 +115,22 @@ impl PlanPass {
         let bind = if sky { t.finish_sky.as_ref().unwrap() } else { &t.finish[usize::from(water)] };
         dispatch(encoder, "plan bloom and scanlines", &self.finish, bind, size);
     }
+}
+
+/// The shader's `Plan` block for `look` (SENSOR: the sensor view writes its own with it).
+pub(super) fn style_block(look: PlanLook) -> [[f32; 4]; 7] {
+    let style = look.style;
+    let treatment = match look.treatment {
+        PlanTreatment::Minimal => 0.0, PlanTreatment::Volumetric => 1.0, PlanTreatment::Solid => 2.0,
+    };
+    let rgb = |[r,g,b]: [f32; 3]| [r,g,b,0.0];
+    let shading = if look.treatment == PlanTreatment::Solid { style.volumetric_shading.clamp(0.0, 1.0) } else { 0.0 };
+    [
+        [style.line_width, style.glow_strength, style.bloom_strength, style.scanline_strength],
+        [style.fill_opacity, treatment, look.amount.clamp(0.0, 1.0), style.contour_interval],
+        rgb(style.terrain_blue), rgb(style.terrain_violet), rgb(style.water_colour), rgb(style.background),
+        [shading, style.volumetric_fill, style.volumetric_bloom, 0.0],
+    ]
 }
 
 fn dispatch(encoder: &mut wgpu::CommandEncoder, label: &str, pipe: &wgpu::ComputePipeline,

@@ -49,6 +49,15 @@ impl Need {
             Self::Rect([x0, y0, x1, y1]) => Some((x1 - x0, y1 - y0)),
         }
     }
+
+    /// The least need holding both (SENSOR-RECT).
+    pub(super) fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, _) | (_, Self::Full) => Self::Full,
+            (Self::None, n) | (n, Self::None) => n,
+            (Self::Rect(a), Self::Rect(b)) => Self::Rect([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        }
+    }
 }
 
 /// A bit per screen tile. The mesh shader reads one word only at a visible vine.

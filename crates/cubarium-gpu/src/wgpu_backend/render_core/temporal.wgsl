@@ -40,6 +40,9 @@ struct Params {
 @group(0) @binding(10) var plantOccluder: texture_2d<f32>;
 @group(0) @binding(9) var coverage: texture_2d<f32>;
 @group(0) @binding(8) var linear: sampler;
+// SENSOR: the drone sensor view's record (a placeholder while it is off), whose marks say
+// which pixels its patch covers (`rcore_sensor_mark.wgsl`'s `sensorMarked`, composed first).
+@group(0) @binding(11) var<storage, read> sensorMark: array<u32>;
 
 // Lanes: pixels, history fact taps, figure/plant coverage reads, neighbour colour reads (live
 // water), history colour taps, pixels started cold although history existed.
@@ -174,7 +177,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
     } else {
         cur = sceneAt(low);
     }
-    let animal = lifeMoves && touched;
+    // SENSOR: a pixel the drone sensor view's patch covers is drawn over the plants' depth, so
+    // history reprojected by that depth is not its own: while the camera or the life clock
+    // moves it takes its sample alone, as an animal does.
+    let sensed = (u.flags.x == 0.0 || u.flags.y != 0.0) && sensorMarked(low);
+    let animal = (lifeMoves && touched) || sensed;
     var plant = kind == 2u || meadow;
     if (u.jitter.w != 0.0 && !plant && !touched) {
         // Plant shading lowers the occluder for any covered sample, including

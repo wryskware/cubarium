@@ -99,6 +99,7 @@ mod load_maps_indep;
 mod live_config_follow_indep;
 mod map_defaults_found_indep;
 mod map_water;
+mod myc_switch_indep;
 mod overlap;
 mod plant_finish_sim_indep;
 mod params;

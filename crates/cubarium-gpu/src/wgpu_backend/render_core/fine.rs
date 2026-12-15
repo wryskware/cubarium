@@ -67,9 +67,9 @@ use crate::frig::Rig;
 const FINE: &str = include_str!("../../../shaders/rcore_fine.wgsl");
 
 /// The pass's WGSL: `voxel.wgsl`, `rcore.wgsl` (regrouped as the life passes'), the shared
-/// block, then `rcore_fine.wgsl`.
+/// block, SENSOR's record (`rcore_sensor_record.wgsl`), then `rcore_fine.wgsl`.
 pub fn fine_source() -> Result<String> {
-    let source = format!("{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, FINE);
+    let source = format!("{}\n{}\n{}\n{}\n{}", shader::compose("voxel.wgsl")?, life::regrouped(false), life::LIFE, life::SENSOR_RECORD, FINE);
     // FIGURE-WHY: a probe's edits (none unless `CUBARIUM_FIGURE_WHY` names one).
     super::figure_why::FigureWhy::get().edit_fine(source)
 }
@@ -1768,6 +1768,14 @@ impl FineFrame {
     pub(super) fn fig_parts(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ {
         let more = self.more_figs.as_deref().map(|(at, rows)| (u64::from(*at) * 48, bytemuck::cast_slice(rows.as_slice())));
         std::iter::once((0, bytemuck::cast_slice(self.figs.as_slice()))).chain(more).filter(|(_, b)| !b.is_empty())
+    }
+    /// SENSOR: each figure row's index from the frame's `before` records (a camera fragment's
+    /// figure number less `before` and one, `rcore_fine.wgsl`'s `vInfo.w`) and the frame
+    /// figure it follows (`u32::MAX`: none).
+    pub(super) fn fig_frame_indices(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let more = self.more_figs.as_deref().map(|(at, rows)| (*at, rows.as_slice()));
+        std::iter::once((0, self.figs.as_slice())).chain(more)
+            .flat_map(|(at, rows)| rows.iter().enumerate().map(move |(k, row)| (at + k as u32, row[6])))
     }
     /// A camera draw's [`FinePush::origin`]: the layer's origin, and this picture's layered focal.
     fn push_origin(&self, origin: (u32, u32)) -> [i32; 4] {
@@ -4626,6 +4634,57 @@ impl FinePass {
         self.split.as_deref().unwrap_or(&self.books)
     }
 
+    /// SENSOR-RECT: the fine models that may stand in for figure `id` this frame (its
+    /// instance's model, and while a switch of model fades, the one it leaves), the joint and
+    /// face bounds ([`super::vine_bounds::ModelBounds::fine`], made once and kept with the
+    /// model) of the levels this frame's prep drew it at (the scene's forced level, else its
+    /// level and, while a change of level fades, the one it leaves, each clamped to the model's
+    /// levels as the draw clamps them; every level before the prep has kept a level for it),
+    /// with the rows it is posed by: a posed instance's own, else
+    /// `figure_rows` (the figure tile's bones) for a rigged model, else none (as baked).
+    /// `None`: no fine instance follows `id`. `Some(false)`: one does whose bounds are not
+    /// known here (LIVE, which voxelises the posed mesh afresh): the caller widens instead.
+    pub(super) fn figure_bounds(&mut self, id: u64, figure_rows: Option<&[[[f32; 4]; 3]]>,
+        mut each: impl FnMut(&super::vine_bounds::ModelBounds, Option<&[[[f32; 4]; 3]]>)) -> Option<bool> {
+        let live = self.style != FineStyle::Skin || self.live.is_some();
+        let books = self.split.as_deref_mut().unwrap_or(&mut self.books);
+        let index = books.scene.instances.iter().position(|i| matches!(i.place, FinePlace::Figure { id: f, .. } if f == id))?;
+        if live {
+            return Some(false);
+        }
+        let inst = &books.scene.instances[index];
+        let FinePlace::Figure { pose, .. } = inst.place else { return None };
+        let swap = books.history.at(index).swap.unwrap_or_else(|| ModelSwap::new(inst.model));
+        let models = [Some(inst.model), Some(swap.shown()), swap.leaving()];
+        // The levels drawn (SENSOR-RECT-2: a coarser level's voxels and skin pad, 1.5 of its
+        // voxels, made the rect 2x to 3x the drawn body's box). `None`: every level.
+        let drawn = match (books.scene.level, books.history.at(index).level) {
+            (Some(l), _) => Some([Some(l), None]),
+            (None, Some(state)) => Some([Some(state.level()), state.leaving()]),
+            (None, None) => None,
+        };
+        for (k, m) in models.into_iter().enumerate() {
+            let Some(m) = m.filter(|&m| m < books.scene.models.len() && !models[..k].contains(&Some(m))) else { continue };
+            let lm = &books.scene.models[m];
+            let rows = match pose {
+                Some((first, n)) => books.poses.get(first as usize..(first + n) as usize),
+                None if lm.rigged => figure_rows,
+                None => None,
+            };
+            let bounds = books.models[m].bounds.get_or_insert_with(Vec::new);
+            if bounds.len() != lm.levels.len() {
+                *bounds = lm.levels.iter().map(super::vine_bounds::ModelBounds::fine).collect();
+            }
+            let last = bounds.len().saturating_sub(1);
+            for (l, b) in bounds.iter().enumerate() {
+                if drawn.is_none_or(|d| d.iter().flatten().any(|&dl| usize::from(dl).min(last) == l)) {
+                    each(b, rows);
+                }
+            }
+        }
+        Some(true)
+    }
+
     /// FINE-PREP: the setters' changes over every books ([`PrepKey`]).
     fn inputs(&self) -> u64 {
         self.books.inputs.wrapping_add(self.split.as_ref().map_or(0, |d| d.inputs))
@@ -6128,6 +6187,9 @@ impl FineBooks {
                     let (pal, words, face) = metadata(lm, &self.models[m], level);
                     let debug = if sw.debug_levels { i32::from(level) + 1 } else { 0 };
                     let mut entry = entry_of(lm, level, at, axes, sway, bone_base, local, pal, debug, [0.0; 4], words, face);
+                    // SENSOR: an animal's entry (one following a figure), whose fragments the
+                    // sensor view keeps (`rcore_fine.wgsl`'s `fineVisibility`).
+                    entry.face[3] = u32::from(frame_index >= 0);
                     // HIDDEN-CULL: the sphere it was tested in view by, on this lap, for the card.
                     entry_sphere(&mut entry, [centre[0] + dx, centre[1], centre[2] + dz], r, axes);
                     keyed.push_key(Cands::pack((m, level, layer_b)), entry, dist);

@@ -29,6 +29,7 @@ mod layers;
 mod leaf_turnover;
 mod life_cycle;
 mod model;
+mod myc_switch_indep;
 mod new_plants;
 mod night;
 mod night_factor;

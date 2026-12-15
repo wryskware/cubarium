@@ -21,12 +21,15 @@ struct Rays {
 @group(0) @binding(5) var sceneOut: texture_storage_2d<rgba16float, write>;
 
 struct Hit { cell: u32, kind: u32, face: u32, depth: f32 }
-fn hit(p: vec2<i32>) -> Hit {
-    let s = textureLoad(surface, p, 0);
+// A surface texel `s` with the water's depth `w` there (SENSOR: the sensor view reads its own
+// snapshot of the surface through this too).
+fn hitOf(s: vec4<u32>, w: f32) -> Hit {
     let z = bitcast<f32>(s.z);
-    let w = textureLoad(waterZ, p, 0).r;
     let wet = w < min(1e29, z - 0.001);
     return Hit(s.x, select((s.y >> 11u) & 3u, 4u, wet), select(s.y & 7u, 1u, wet), min(z, w));
+}
+fn hit(p: vec2<i32>) -> Hit {
+    return hitOf(textureLoad(surface, p, 0), textureLoad(waterZ, p, 0).r);
 }
 fn world(px: vec2<f32>, depth: f32) -> vec3<f32> {
     let d = cam.ray.xyz + px.x * cam.turnX.xyz + px.y * cam.turnY.xyz;
@@ -76,33 +79,41 @@ fn throughCell(px: vec2<f32>, pos: vec3<f32>, footprint: vec3<f32>, width: f32) 
 }
 fn traversal(t: f32) -> f32 { return 0.25 + 0.75 * (1.0 - exp(-1.8 * t)); }
 
-@compute @workgroup_size(8, 8)
-fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let dims = vec2<i32>(textureDimensions(surface));
-    let p = vec2<i32>(gid.xy);
-    if (any(p >= dims)) { return; }
-    let h = hit(p);
+// The line's width at 1080 lines, scaled to a picture `dims` tall, and how far off a
+// pixel's four neighbours are read for its edges.
+fn planWidth(dims: vec2<i32>) -> f32 { return max(0.01, look.style.x * f32(dims.y) / 1080.0); }
+fn planRadius(dims: vec2<i32>) -> i32 { return max(1, i32(round(planWidth(dims) * 0.65))); }
+// Neighbour `i` (+x, -x, +y, -y) of pixel `p` at `radius`, held in the picture.
+fn planNeighbour(p: vec2<i32>, i: i32, radius: i32, dims: vec2<i32>) -> vec2<i32> {
+    let step = array(vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1))[i];
+    return clamp(p + step * radius, vec2(0), dims - 1);
+}
+
+// **The model's colour of one surface** (`h`, not the sky) at pixel `p` of a picture `dims`
+// big: its four neighbours `n` (`planNeighbour` at `planRadius`), its own colour `own` and,
+// for a figure (kind 3), its neighbours' `others`. SENSOR: `rcore_sensor.wgsl` draws the
+// drone's sensor view with it.
+fn planInk(p: vec2<i32>, dims: vec2<i32>, h: Hit, n: array<Hit, 4>, own: vec3<f32>, others: array<vec3<f32>, 4>) -> vec3<f32> {
+    return planInkFilled(p, dims, h, n, own, others, 1.0);
+}
+
+// `planInk` with a living thing's (plant or figure, kind 2 or 3) fill times `lifeFill`
+// (SENSOR-PROTO-3: the sensor view fills its animal more, so it reads as a solid body; the
+// plan view passes 1 and is unchanged).
+fn planInkFilled(p: vec2<i32>, dims: vec2<i32>, h: Hit, n: array<Hit, 4>, own: vec3<f32>, others: array<vec3<f32>, 4>, lifeFill: f32) -> vec3<f32> {
     let dark = look.dark.rgb;
-    if (h.kind == 0u) {
-        textureStore(sceneOut, p, vec4(dark, 1.0));
-        return;
-    }
     let px = vec2<f32>(p) + 0.5;
     let pos = world(px, h.depth);
     let axis = select(select(2u, 0u, h.face == 3u || h.face == 4u), 1u, h.face == 1u || h.face == 5u);
     let footprint = max(abs(onPlane(px + vec2(1.,0.), pos, axis)-pos),
                         abs(onPlane(px + vec2(0.,1.), pos, axis)-pos));
-    let width = max(0.01, look.style.x * f32(dims.y) / 1080.0);
-    let radius = max(1, i32(round(width * 0.65)));
+    let width = planWidth(dims);
     var edge = 0.0;
     var lifeDetail = 0.0;
     var terrace = 0.0;
     let interval = max(0.25, look.mode.w);
-    let own = textureLoad(colour, p, 0).rgb;
     for (var i = 0; i < 4; i++) {
-        let step = array(vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1))[i];
-        let q = clamp(p + step * radius, vec2(0), dims - 1);
-        let neighbour = hit(q);
+        let neighbour = n[i];
         edge = max(edge, boundary(h, neighbour));
         if (look.mode.y > 1.5 && h.kind == 1u && neighbour.kind == 1u) {
             let y = (h.cell >> 12u) & 511u;
@@ -110,7 +121,7 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (floor(f32(y) / interval) != floor(f32(ny) / interval)) { terrace = 1.0; }
         }
         if (h.kind == 3u) {
-            let other = textureLoad(colour, q, 0).rgb;
+            let other = others[i];
             lifeDetail = max(lifeDetail, length(own - other) / (0.08 + length(own) + length(other)));
         }
     }
@@ -170,8 +181,30 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
             fill += share * lift;
         }
     }
+    if (isLife && lifeFill != 1.0) { fill *= lifeFill; }
     let ink = hue * (fill + edge * look.style.y);
-    textureStore(sceneOut, p, vec4(dark + ink, 1.0));
+    return dark + ink;
+}
+
+@compute @workgroup_size(8, 8)
+fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = vec2<i32>(textureDimensions(surface));
+    let p = vec2<i32>(gid.xy);
+    if (any(p >= dims)) { return; }
+    let h = hit(p);
+    if (h.kind == 0u) {
+        textureStore(sceneOut, p, vec4(look.dark.rgb, 1.0));
+        return;
+    }
+    let radius = planRadius(dims);
+    var n: array<Hit, 4>;
+    var others: array<vec3<f32>, 4>;
+    for (var i = 0; i < 4; i++) {
+        let q = planNeighbour(p, i, radius, dims);
+        n[i] = hit(q);
+        if (h.kind == 3u) { others[i] = textureLoad(colour, q, 0).rgb; }
+    }
+    textureStore(sceneOut, p, vec4(planInk(p, dims, h, n, textureLoad(colour, p, 0).rgb, others), 1.0));
 }
 
 @group(0) @binding(6) var sceneIn: texture_2d<f32>;
@@ -197,6 +230,12 @@ fn downsample(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(haloOut, gid.xy, vec4(sum * 0.25, 1.0));
 }
 
+// The scanlines' share of row `y` of a picture `height` rows tall.
+fn planScan(y: i32, height: u32) -> f32 {
+    let scan = 0.5 + 0.5 * cos(6.2831853 * (f32(y) + 0.5) / max(2.0, 3.0 * f32(height) / 1080.0));
+    return 1.0 - look.style.w * scan;
+}
+
 @compute @workgroup_size(8, 8)
 fn finish(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = textureDimensions(sceneIn);
@@ -209,9 +248,8 @@ fn finish(@builtin(global_invocation_id) gid: vec3<u32>) {
         let delta = array(vec2(1.,0.), vec2(-1.,0.), vec2(0.,1.), vec2(0.,-1.))[i];
         halo += 0.1875 * textureSampleLevel(haloIn, linearSampler, uv + spread * delta, 0.0).rgb;
     }
-    let scan = 0.5 + 0.5 * cos(6.2831853 * (f32(p.y) + 0.5) / max(2.0, 3.0 * f32(dims.y) / 1080.0));
     var rgb = (textureLoad(sceneIn, p, 0).rgb + max(halo - look.dark.rgb, vec3(0.0)) * mix(look.style.z, look.volShade.z, look.volShade.x))
-        * (1.0 - look.style.w * scan);
+        * planScan(p.y, dims.y);
     if (look.mode.z < 1.0) { rgb = mix(textureLoad(normalIn, p, 0).rgb, rgb, look.mode.z); }
     textureStore(shownOut, p, vec4(rgb, 1.0));
 }

@@ -480,10 +480,19 @@ fn churn(t: u64, world: &mut World, floras: &mut [&mut Flora], worlds: &mut [&mu
         // Seed packages worth three germinations each, on the cleared face and four others.
         let mut seeds = vec![(cx, cz)];
         seeds.extend((0..4).map(|_| col(rng)));
-        let seed_sp: Vec<Species> = seeds.iter().map(|_| Species::ALL[rng.below(Species::ALL.len() as u64) as usize]).collect();
+        // Stand species only: a glowcap is a mycelium since MYC-SWITCH, and its spores never come up.
+        let stands: Vec<Species> = Species::ALL.into_iter().filter(|&s| s != Species::Glowcap).collect();
+        let seed_sp: Vec<Species> = seeds.iter().map(|_| stands[rng.below(stands.len() as u64) as usize]).collect();
         for (i, f) in floras.iter_mut().enumerate() {
             let w: &World = if i == 0 { &*world } else { &*worlds[i - 1] };
-            f.apply(w, Command::Clear { x: cx, z: cz });
+            // A 3 by 3 clearing, so the seeds on its centre face have room to come up under the
+            // light rule (a seedling asks whether it can grow up; one cleared column in this
+            // crowded plain stays shaded).
+            for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                let x = (cx + dx).rem_euclid(i64::from(c.width));
+                let z = (i64::from(cz) + dz).rem_euclid(i64::from(c.depth)) as u32;
+                f.apply(w, Command::Clear { x, z });
+            }
             f.apply(w, Command::Seed { x: sx, z: sz, species, wood });
             f.deposit(Site { x: lx as u32, y: SURFACE, z: lz }, litter);
             for (&(x, z), &sp) in seeds.iter().zip(&seed_sp) {
