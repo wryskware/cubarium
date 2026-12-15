@@ -3,16 +3,22 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
 
 ## Planned
 - Reach 60 pictures/s at 1440p on the 3070 (Wrysk 2026-12-07). Keep assets on the GPU and update what changes.
-  Status 2026-12-14, mature forest at the app's opening view, Smooth (FSR), mapped shadows, world at 1x, the real
-  app: 44 pictures/s at 67 % scale (31.5 at 100 %) and 12.7 ticks/s. The card takes 21 ms a picture at 67 %: about
-  13 ms that does not shrink with render scale and 8 that does. The picture thread took 19 ms; its command-buffer
-  finishes now run on two helper threads (1f1aacfe5: 13.3 to 10.9 ms on the desktop; the 3070 timing is owed).
-  Left off by Wrysk for now (2026-12-14): plants changing with the world's ticks (`[light] life_step`, built, off:
-  about 1 ms of card and 1 ms of picture thread). The film they were shown had no plant growing in it, so the look
-  is still unjudged; a new ask needs a film of plants visibly growing and fading. Left to build, each under 1 ms of card: a second cull of hidden models against the
-  plants' depth, and the sky pass moved before the upscale (a look risk). At 67 % all of it reaches about 50; 60 on
-  that view needs the pixel work cut too (FSR at 50 %: Wrysk's call, not asked yet).
-  [Measurements of 12-13](../handoffs/renderer-performance-2026-12-13.md).
+  Status: not reached; paused 2026-12-14 on Wrysk's word (each cut left is under 1 ms of card), open list at the
+  end of this entry. Day-12 forest at the app's opening view, Smooth (FSR), mapped shadows, 1x, the real app on
+  the afternoon's main of 12-14: 44 pictures/s at 67 % scale (31.5 at 100 %), 12.7 ticks/s. The card takes 21 ms
+  a picture at 67 % (about 13 that does not shrink with render scale, 8 that does); at 50 % the picture thread is
+  the limit, so render scale alone does not reach 60.
+  - That evening main read 36.9 pictures/s and 11.7 ticks/s where the afternoon's main read 44.2 and 13.2, back
+    to back on the 3070 (same card time; picture thread and sim step both longer). Merged between: the vine
+    slope rule (c8c759366) and root-water tracking (c2f26ace6). Whether it fades once dropped vines settle is
+    not measured.
+  - First to measure on pickup: the app on the 3070 after the plant-spacing light rule merges (fewer uprights;
+    plants are the largest card pass), and whether that slowdown is still there.
+  - Built, off: plants changing with the world's ticks (`[light] life_step = "tick"`, about 1 ms of card and 1 ms
+    of picture thread). Wrysk left it off 2026-12-14; a new ask needs a film of plants visibly growing.
+  - Sized, not built: a second cull of hidden models against the plants' depth; the sky pass before the upscale
+    (a look risk); incremental sun-shadow bookkeeping for fading plants. Each under 1 ms.
+  Detail: [handoff, "State at 15 December"](../handoffs/renderer-performance-2026-12-13.md).
 - Run the world at 3x (<= 16.67 ms a tick). Wrysk 2026-12-02 (a leaning; first calls on the study). Status: not
   reached; paused 2026-12-14, open list at the end of this entry. 2026-12-13, day-12 forest, GPU water on the 5090, sim alone, after five cuts (a9657a2de, c0ed9a338,
   68590026c, 01869620e, 8a42c5718): 24.1 ms a tick on the 1x/2x plant clock on a busy desktop (2x needs 25; the
@@ -48,9 +54,11 @@ How fast the game draws and simulates. Format and rules: design/tasks/README.md.
 - The game runs on Macs, eventually. Wrysk 2026-12-03. Status: first MacBook (M3) build ran 28-33 ms a tick on
   World 5 with the water on the CPU; the GPU crate needs naga's SPIR-V writer switched on to compile on macOS,
   and the GPU water asks for a Vulkan device only. Detail: this entry.
-- Avoid unnecessary vine mesh builds. In one live 1440p forest run, 2,817 of 11,792 builds matched an earlier
-  mesh. Only 3,111 had a previous mesh at the same level to compare. Measure worker time before changing the
-  rebuild rules. See design/render-followups-plan-2026-12-08.md.
+- Avoid unnecessary vine mesh builds. Measured 2026-12-14 on the 3070 machine, where the vine bakers hold about
+  one core: a larger store of spare meshes (256 MB, merged b3eff7b50) removed every asked-again bake, a quarter of
+  baker time; skipping bakes whose input did not change saves only 4 % more (branch `vine-bake`, unmerged). What
+  is left is real leaf and flowering revisions; reading leafiness in steps would cut them (a small look change).
+  See design/render-followups-plan-2026-12-08.md and the renderer handoff's "State at 15 December".
 
 ## Parked
 - The sim-3x branches (water-facts, sim3x-physio, gc-convert, field-probe, decide-spread, decide-cost) are kept
