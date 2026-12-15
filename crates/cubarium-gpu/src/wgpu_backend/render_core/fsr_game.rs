@@ -5,11 +5,17 @@
 //! The SDK owns an Rc context. Keep it on one thread so the hosted renderer
 //! remains movable, and return its command encoder before recording overlays.
 //! This handoff neither submits commands nor waits on the GPU.
-use super::{CS, Gpu, Image, compute, entry, float2d, group, image, layout, sampled, storage, uniform};
+use super::{CS, Gpu, Image, compute, entry, float2d, group, image, layout, sampled, storage, storage_buffer, uniform};
 use super::fsr::{Frame, Upscaler};
 use super::temporal::FsrSettings;
 use anyhow::{Context, Result, ensure};
 use std::sync::mpsc::{self, Sender};
+
+/// The FSR inputs' WGSL: SENSOR's read of the sensor view's marks (`rcore_sensor_mark.wgsl`),
+/// then `fsr_game.wgsl`.
+fn source() -> String {
+    format!("{}\n{}", super::sensor::MARK, include_str!("fsr_game.wgsl"))
+}
 
 type Encoder = wgpu::CommandEncoder;
 /// `fsr_game.wgsl`'s `Params`: the temporal resolve's 16 rows, then the two bends (PLANT-MV).
@@ -118,7 +124,7 @@ impl GameResolve {
         let prep_layout = layout(gpu, "FSR inputs", &[
             entry(0,sampled(wgpu::TextureSampleType::Uint,D2),CS), entry(1,storage(F::R32Float,D2),CS),
             entry(2,storage(F::Rg16Float,D2),CS), entry(3,storage(F::R32Float,D2),CS),
-            entry(4,uniform(false),CS),
+            entry(4,uniform(false),CS), entry(10,storage_buffer(true),CS),
         ]);
         let cover_layout = layout(gpu, "FSR coverage", &[
             entry(4,uniform(false),CS), entry(5,storage(F::Rgba16Float,D2),CS),
@@ -126,7 +132,7 @@ impl GameResolve {
             entry(8,wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),CS),
         ]);
         let shader = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FSR frame inputs and coverage"), source: wgpu::ShaderSource::Wgsl(include_str!("fsr_game.wgsl").into()),
+            label: Some("FSR frame inputs and coverage"), source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let prepare = compute(gpu, "FSR inputs", &shader, "prepare", &[Some(&prep_layout)], &[]);
         let coverage = compute(gpu, "FSR coverage", &shader, "coverage", &[Some(&cover_layout)], &[]);
@@ -136,6 +142,7 @@ impl GameResolve {
                 entry(0,sampled(wgpu::TextureSampleType::Uint,D2),CS), entry(1,storage(F::R32Float,D2),CS),
                 entry(2,storage(F::Rg16Float,D2),CS), entry(3,storage(F::R32Float,D2),CS),
                 entry(4,uniform(false),CS), entry(9,sampled(wgpu::TextureSampleType::Uint,D2),CS),
+                entry(10,storage_buffer(true),CS),
             ]);
             Objects {
                 velocity: image(gpu, "FSR plant velocity", (scene.0, scene.1, 1), wgpu::TextureDimension::D2, F::R32Uint,
@@ -192,7 +199,10 @@ impl GameResolve {
     /// `lens`: the far distance and the vertical field of view; `bends`: this frame's bend and
     /// the previous one's (read with object motion only).
     #[allow(clippy::too_many_arguments)]
-    pub fn record(&mut self, gpu: &Gpu, enc: &mut Encoder, src: &Image, surface: &Image,
+    /// SENSOR: `sensor` the sensor view's record (or the resolve's placeholder), whose marked
+    /// pixels take the reactive mask.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(&mut self, gpu: &Gpu, enc: &mut Encoder, src: &Image, surface: &Image, sensor: &wgpu::Buffer,
         rows: &[[f32;4];16], lens: [f32; 2], bends: [[f32; 4]; 2], counting: bool) -> Result<()> {
         // The game's resolve keeps other facts in these slots; FSR's shader reads the near
         // plane, the output size and the far distance there (as the trial's rows had them).
@@ -214,7 +224,8 @@ impl GameResolve {
         let params = &self.params;
         let tv = wgpu::BindingResource::TextureView;
         let common = [(0,tv(&surface.view)), (1,tv(&self.depth.view)),
-            (2,tv(&self.motion.view)), (3,tv(&self.reactive.view)), (4,params.as_entire_binding())];
+            (2,tv(&self.motion.view)), (3,tv(&self.reactive.view)), (4,params.as_entire_binding()),
+            (10,sensor.as_entire_binding())];
         let (inputs, prepare) = match &self.objects {
             None => (group(gpu, "FSR inputs", &self.prep_layout, &common), &self.prepare),
             Some(o) => {

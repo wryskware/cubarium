@@ -781,11 +781,12 @@ pub fn step(world: &mut World, threads: usize) {
 
 /// The phases after the substeps, on a water step: the dry season's soil evaporation
 /// ([`dry_soil`]), drainage and the water table, the Core's draw on the dry season's sky
-/// ([`core_draw`]), the spring, then the outlet. The draw, the spring and the outlet run every
-/// water step; the soil evaporation, drainage and the table and lake floor seepage only on the
-/// slow water clock, each run covering [`World::slow_water_steps`] steps' time. With
+/// ([`core_draw`]) and its return to the sky when the season is over ([`core_return`]), the
+/// spring, then the outlet. The draw, the return, the spring and the outlet run every water
+/// step; the soil evaporation, drainage and the table and lake floor seepage only on the slow
+/// water clock, each run covering [`World::slow_water_steps`] steps' time. With
 /// `slow_water_every` 1 this is exactly `dry_soil`, `drain`, `water_table`, `core_draw`,
-/// `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
+/// `core_return`, `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
 /// too, so the two keep one order.
 pub fn slow_phases(world: &mut World, threads: usize) {
     let slow = world.slow_water_due().then(|| world.slow_water_steps());
@@ -795,6 +796,7 @@ pub fn slow_phases(world: &mut World, threads: usize) {
         water_table_over(world, threads, n);
     }
     core_draw(world);
+    core_return(world);
     spring(world);
     // The sill can be re-fed between water steps. Batching its withdrawals would cap
     // export at one cell per slow period, regardless of the configured weir rate.
@@ -3346,10 +3348,10 @@ pub fn dry_soil(w: &mut World, threads: usize, steps: u32) {
 /// what the air holds at the season's mean temperature ([`World::moisture`]'s basis, so the draw
 /// follows the store, not the hour's warmth: a draw on the hour's capacity would take vapour
 /// every night and give none back by day). So no cloud forms and no shower falls in the heart
-/// of a dry season however much the drying land gives the air, and the wet season's pump returns
-/// the water through the spring and the streams ([`core_pump`]'s surge over the set point and
-/// the drawdown's return). The cloud store is not drawn: in air this dry it burns off into
-/// vapour ([`crate::weather::Climate::cloud_evaporate_min`]) and this takes that.
+/// of a dry season however much the drying land gives the air. When the season ends the Core
+/// breathes the vapour back into the sky ([`core_return`]), so the wet season opens with rain
+/// or storms. The cloud store is not drawn: in air this dry it burns off into vapour
+/// ([`crate::weather::Climate::cloud_evaporate_min`]) and this takes that.
 ///
 /// Only under the closed budget and with a Core that pumps the reservoir out (the Core on, the
 /// stream fed from the aquifer, a spring cell): otherwise the water would have no way back.
@@ -3385,6 +3387,51 @@ pub fn core_draw(w: &mut World) {
     w.reservoir_m3 += drawn;
     w.ledger.atmosphere_out += drawn;
     w.ledger.core_drawn += drawn;
+}
+
+/// **The wet season opens with the rain the dry air lost** (ECO-REBALANCE WET-BREAK, Wrysk
+/// 2026-12-14, card 20261214-s5d48): once the dry season is over (its level
+/// [`crate::weather::Climate::dry_season_level`] 0, so [`core_draw`] is idle), the Core breathes
+/// back into the sky the vapour it drew and has not yet returned
+/// ([`crate::Ledger::core_owed`]): over one water step `1 − e^(−dt / wet_break_s)` of what it
+/// owes goes out of its reservoir ([`World::reservoir_m3`]) into the atmosphere store, never more
+/// than the reservoir holds. A sky past what the air holds condenses into cloud and rains it
+/// out (the cloud stage, and over `rh_max` the forced downpour), a fuller sky runs the fair
+/// stretch out sooner, and a spell waiting on the sky's water can start
+/// ([`crate::weather::Climate::spells`]).
+///
+/// Under the conditions [`core_draw`] runs under (the closed budget, the Core on, the stream fed
+/// from the aquifer, a spring cell, `dry_season_rh` under 1): a world that never draws owes
+/// nothing. Booked as [`crate::Ledger::core_returned`] and `atmosphere_in`, so the sky's and the
+/// in-world books close term for term. Scalars only: the same under either water backend.
+pub fn core_return(w: &mut World) {
+    let c = &w.config;
+    if !(c.closed_water_budget && c.core.enabled && c.reentry_from_aquifer && w.spring_cell.is_some()) {
+        return;
+    }
+    let cl = &c.climate;
+    if !(cl.dry_season_rh < 1.0) {
+        return;
+    }
+    // Paid: a balance of rounding (under 1e-12 of all it ever drew) is nothing owed.
+    let owed = w.ledger.core_owed();
+    if !(owed > 1e-12 * w.ledger.core_drawn) {
+        return;
+    }
+    if cl.dry_season_level(&c.day, c.seed, w.tick) > 0.0 {
+        return;
+    }
+    let share = if cl.wet_break_s > 0.0 { 1.0 - (-w.water_dt() / cl.wet_break_s).exp() } else { 1.0 };
+    // The relaxation's tail: once what would be left is rounding, the rest goes now.
+    let want = if owed * (1.0 - share) <= 1e-12 * w.ledger.core_drawn { owed } else { owed * share };
+    let back = want.min(w.reservoir_m3);
+    if !(back > 0.0) {
+        return;
+    }
+    w.reservoir_m3 -= back;
+    w.atmosphere_m3 += back;
+    w.ledger.atmosphere_in += back;
+    w.ledger.core_returned += back;
 }
 
 /// [`drain`] of one run (local slot `r` of chunk column `j`, world column `col`): what the
@@ -8126,6 +8173,10 @@ mod dry_air_tests;
 #[cfg(test)]
 #[path = "dry_air_indep_tests.rs"]
 mod dry_air_indep_tests;
+
+#[cfg(test)]
+#[path = "wet_break_tests.rs"]
+mod wet_break_tests;
 
 #[cfg(test)]
 #[path = "lake_drawdown_indep_tests.rs"]

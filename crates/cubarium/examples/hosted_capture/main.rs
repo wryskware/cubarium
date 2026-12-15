@@ -64,6 +64,7 @@ mod clouds_cost;
 mod view_cost;
 mod cloud_sheet;
 mod light;
+mod sensor;
 use serde_json::json;
 
 #[derive(Parser)]
@@ -309,6 +310,23 @@ struct Args {
     /// REAL-LIGHT: lean, real and lean again timed at the first `--cost-sizes` ([`light::cost`]).
     #[arg(long)]
     light_cost: bool,
+    /// SENSOR: stills of the drone's sensor view round these animals (fauna ids; [`sensor`]).
+    #[arg(long, value_delimiter = ',')]
+    sensor_animals: Vec<u64>,
+    /// SENSOR stage 2: try only these yaws (degrees) for the sensor stills (the earlier stills'
+    /// kept yaw, for the same camera).
+    #[arg(long, value_delimiter = ',')]
+    sensor_yaws: Vec<f32>,
+    /// SENSOR stage 2: for these animals, a 3-second real-time clip of the camera sliding
+    /// sideways past each with the sensor on, under Smooth (`<name>-<id>-stage2-pan.mp4`).
+    #[arg(long, value_delimiter = ',')]
+    sensor_pan: Vec<u64>,
+    /// SENSOR stage 2's timing: of these animals' kept cameras, the one where the sensor's
+    /// interim rule (the animal, then the others within 20 m, nearest first, 16 in all) finds the
+    /// most hidden, timed sensor off, on, off (`--cost-warm`, `--cost-frames`), under the run's
+    /// antialiasing, at the run's size (`sensor/sensor-cost.json`).
+    #[arg(long, value_delimiter = ',')]
+    sensor_cost: Vec<u64>,
     /// CLOUDS-COST: the cloud looks' GPU cost per view ([`clouds_cost`]; needs `--start`).
     #[arg(long)]
     clouds_cost: bool,
@@ -1381,6 +1399,12 @@ fn main() -> Result<()> {
     }
     if args.light_cost {
         light::cost(&args, &mut live, out, opening, &world_config)?;
+    }
+    if !args.sensor_animals.is_empty() || !args.sensor_pan.is_empty() {
+        sensor::sheet(&args, &mut live, out, &world_config)?;
+    }
+    if !args.sensor_cost.is_empty() {
+        sensor::cost(&args, &mut live, out, &world_config)?;
     }
     if !args.clouds.is_empty() {
         clouds(&args, &mut live, out, opening, night_sky, &mut shown, &mut clips)?;

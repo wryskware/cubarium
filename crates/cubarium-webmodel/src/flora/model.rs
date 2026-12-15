@@ -8,6 +8,7 @@ use cubarium_voxel_flora::{FloraConfig, Species, Stand, StandLayer, Trophic};
 
 use super::census::Face;
 use super::climate::{Clock, DayModel};
+use super::fungus::{self, Fungus};
 use super::kernel::{Kernel, Rng, RunnerBox};
 use super::stand::{self, Death, StandState, light_response, monod, package_of};
 use super::zones::{Reading, Zones};
@@ -70,8 +71,10 @@ pub const COHORT_LIST_MAX: usize = 4096;
 /// One zone's state.
 #[derive(Clone, Debug)]
 pub struct ZoneState {
-    /// Per species ([`Species::ALL`] order); the glowcap's are the fungal place's.
+    /// Per species ([`Species::ALL`] order); the glowcap's stay empty (it is [`ZoneState::fungus`]).
     pub cohorts: Vec<Vec<Cohort>>,
+    /// The glowcap: the zone's mycelium pool, its store and its caps ([`super::fungus`]).
+    pub fungus: Fungus,
     /// Whole seeds banked, per species.
     pub bank: [f64; NS],
     /// Site mineral on the faces each plant occupant holds (`VACANT` last), totals.
@@ -289,14 +292,18 @@ pub struct Counters {
     pub built: [f64; NS],
     pub shed: [f64; NS],
     pub fixed: f64,
-    /// Organic matter respired (stands, propagule construction, a fungus's unkept
-    /// substrate) and the seep that came in: the half's boundary flows with `fixed`,
-    /// `decomposed` and the animals' take and returns.
+    /// Organic matter respired (stands, propagule construction, the mycelium's food not built
+    /// and its starved upkeep) and the seep that came in: the half's boundary flows with
+    /// `fixed`, `decomposed` and the animals' take and returns.
     pub respired: f64,
     pub seep: f64,
+    /// The mineral the seep brought in (`n_tissue` per unit): the mineral ledger's one
+    /// source besides the `hold_mineral` lever.
+    pub seep_mineral: f64,
     pub returned: f64,
     /// The mineral the animals' bites carried out of the stands (`n_tissue` per unit).
     pub taken_mineral: f64,
+    /// Food the mycelium took from the litter and the dead wood.
     pub substrate: f64,
     pub decomposed: f64,
     /// Of `decomposed`, the carrion pool's share.
@@ -306,9 +313,17 @@ pub struct Counters {
     pub mycelium_taken: f64,
     /// Mineral the animals' returns brought back to the site pools (closed loop).
     pub returned_mineral: f64,
-    /// Mineral in the glowcap caps the animals ate: the fungal place keeps no mineral
-    /// inventory in this half, so it enters the plant ledger only when it comes back.
-    pub cap_mineral_taken: f64,
+    /// The glowcap's lines (MYC-WEBMODEL), organic: mycelium grown, fruiting paid into the
+    /// stores, mycelium respired (starved upkeep) and died to the litter, caps built and died
+    /// to the litter, stores spilled to the litter. Caps built and to the litter are also
+    /// `built` and `shed` at the glowcap's index.
+    pub myc_grown: f64,
+    pub myc_fruited: f64,
+    pub myc_respired: f64,
+    pub myc_to_litter: f64,
+    pub caps_built: f64,
+    pub caps_to_litter: f64,
+    pub store_to_litter: f64,
     /// Organic matter of seedlings a browser took ([`Take::seedlings`]): out of the half.
     pub browsed_organic: f64,
     /// Per zone, what the last exchange took: `[organic, mineral]`. The returns go back where
@@ -419,15 +434,6 @@ pub struct Model {
 
 fn is_photo(config: &FloraConfig, s: usize) -> bool {
     config.species(Species::ALL[s]).trophic == Trophic::Photo
-}
-
-fn substrate_request(sc: &cubarium_voxel_flora::SpeciesConfig, st: &StandState, mu: f64, upkeep: f64, dt: f64) -> f64 {
-    let raw = (sc.substrate_uptake_per_s * st.wood * mu * dt).max(0.0);
-    if !sc.substrate_budgeted { return raw; }
-    let dp = (sc.alpha*st.wood-st.foliage).max(0.0).min(sc.foliage_rate*st.wood*dt);
-    let dw = (sc.wood_max-st.wood).max(0.0).min(sc.wood_rate*st.wood*dt);
-    let spend = sc.maintenance*upkeep*st.wood*dt+(1.0+sc.build)*(dp+dw)+(sc.reserve_cap*st.wood-st.reserve).max(0.0);
-    if sc.substrate_yield > 0.0 { raw.min(spend/sc.substrate_yield) } else { 0.0 }
 }
 
 /// The newborn's break-even cover (`step::break_even_cover`, `step.rs:3760`).
@@ -600,6 +606,7 @@ impl Model {
         let mut z: Vec<ZoneState> = (0..nz)
             .map(|_| ZoneState {
                 cohorts: vec![Vec::new(); NS],
+                fungus: Fungus::default(),
                 bank: [0.0; NS],
                 pool: [0.0; NS + 1],
                 litter: 0.0,
@@ -668,9 +675,37 @@ impl Model {
                 let site = Site { l_base: (l_raw / sky * tau.exp()).min(1.0 / sky), tau_fixed: 0.0, tau_ref, f_ref: fol0[zi], n_rel: if nm > 0.0 { f.mineral / nm } else { 1.0 }, w_rel: if wm > 0.0 { w / wm } else { 1.0 } };
                 zs.cohorts[k].push(Cohort { n: 1.0, st, covered: f.canopy < 0.9, opened_s: t0, site });
             }
-            if let Some(r) = f.fungus {
-                let st = StandState { wood: r.wood, foliage: r.foliage, reserve: r.reserve, ..StandState::default() };
-                zs.cohorts[GLOW].push(Cohort { n: 1.0, st, covered: false, opened_s: t0, site: Site::default() });
+        }
+        // The glowcap: each zone's mycelium, its networks (counted once a zone), stores and
+        // caps, at the tissue's own mineral and energy.
+        {
+            let gsc = config.species(Species::Glowcap);
+            let (n_t, e_t) = (gsc.n_tissue, gsc.energy_density);
+            let tissue = |o: f64| cubarium_voxel_flora::Taken { organic: o, mineral: n_t * o, energy: e_t * o };
+            let mut nets: Vec<std::collections::BTreeSet<u32>> = vec![Default::default(); nz];
+            let mut acc = vec![[0.0f64; 4]; nz];
+            for f in start {
+                let zi = zones.of_face[&(f.x, f.y, f.z)];
+                if f.myc > 0.0 && f.net != 0 {
+                    nets[zi].insert(f.net);
+                }
+                acc[zi][0] += f.myc.max(0.0);
+                acc[zi][1] += f.store.max(0.0);
+                acc[zi][2] += f.caps.max(0.0);
+                acc[zi][3] += f64::from(f.troops);
+            }
+            let rise = config.mycelium.troop_rise_s;
+            for (zi, zs) in z.iter_mut().enumerate() {
+                let [myc, store, caps, troops] = acc[zi];
+                zs.fungus = Fungus {
+                    myc: tissue(myc),
+                    store: tissue(store),
+                    caps: tissue(caps),
+                    nets: nets[zi].len() as f64,
+                    // A census does not carry the troops' age: standing troops start risen.
+                    troop: (caps > 0.0 || troops > 0.0).then_some(fungus::Troop { peak: caps, age_s: rise }),
+                    ..Fungus::default()
+                };
             }
         }
         let frozen = zones.zones.iter().map(|zn| zn.frozen()).collect();
@@ -1306,7 +1341,6 @@ impl Model {
         let trans = self.canopy_transmit(zi, s);
         let cnt_s = self.z[zi].count(s);
         let mineral = if cnt_s > 0.0 { self.z[zi].pool[s] / cnt_s } else { config.initial_mineral };
-        let darkness = self.zones.zones[zi].darkness;
         let lights: Vec<f64> = self.z[zi].under[s].iter().map(|c| self.light_of(zi, t, c) * trans).collect();
         let available = if r.mu_held < 1.0 { tsc.wilt_water + r.mu_held * (tsc.full_water - tsc.wilt_water) } else { r.available_held.max(tsc.full_water) };
         let saturated = tsc.establish_saturated_max + r.stress_held * (1.0 - tsc.establish_saturated_max);
@@ -1322,15 +1356,11 @@ impl Model {
                 available,
                 saturated,
                 mineral,
-                darkness,
-                substrate_taken: 0.0,
-                substrate_gross: 0.0,
             };
             let before = c.st.material();
             let (fl, death) = stand::grow(tsc, &mut c.st, site, clock);
             let (sent, resp) = if death.is_none() { stand::fund(tsc, &mut c.st, self.p.dt) } else { (0, 0.0) };
             self.c.respired += c.n * (fl.respired + resp);
-            self.c.seep += c.n * fl.seep;
             packages += c.n * f64::from(sent);
             d_material += c.n * (c.st.material() - before + f64::from(sent) * pk);
             add_litter += c.n * fl.litter;
@@ -1427,7 +1457,6 @@ impl Model {
         let shade = self.contest_shade(zi);
         let tm = self.turf_mineral(zi);
         let escape_w = self.escape_wood(sc);
-        let darkness = self.zones.zones[zi].darkness;
         let lights: Vec<f64> = self.z[zi].contest[s].iter().map(|c| self.light_of(zi, s, c) * shade).collect();
         let nt = sc.n_tissue;
         let (mut d_material, mut add_litter, mut add_wood) = (0.0, 0.0, 0.0);
@@ -1439,9 +1468,6 @@ impl Model {
                 available: r.available_held * c.site.w_rel * draw,
                 saturated: sc.establish_saturated_max + r.stress_held * (1.0 - sc.establish_saturated_max),
                 mineral: tm * c.site.n_rel,
-                darkness,
-                substrate_taken: 0.0,
-                substrate_gross: 0.0,
             };
             let before = c.st.material();
             let (fl, death) = stand::grow(sc, &mut c.st, site, clock);
@@ -1562,19 +1588,6 @@ impl Model {
         for zi in 0..nz {
             let zone = self.zones.zones[zi].clone();
             let readings: Vec<Reading> = (0..NS).map(|s| self.reading(zi, s)).collect();
-            // ---- the fungi's feed (step.rs:2183): one bounded draw on the zone's pools.
-            let gsc = config.species(Species::Glowcap);
-            let mu_g = readings[GLOW].mu_held;
-            let demand: f64 = self.z[zi].cohorts[GLOW].iter().map(|c| c.n * substrate_request(gsc, &c.st, mu_g, clock.upkeep, dt)).sum();
-            let held = self.z[zi].litter + self.z[zi].dead_wood;
-            let taken = demand.min(held).max(0.0);
-            if held > 0.0 && taken > 0.0 {
-                let f = taken / held;
-                self.z[zi].litter -= self.z[zi].litter * f;
-                self.z[zi].dead_wood -= self.z[zi].dead_wood * f;
-            }
-            self.c.substrate += taken;
-            let per_demand = if demand > 0.0 { taken / demand } else { 0.0 };
             // ---- growth of every cohort.
             let counts: Vec<f64> = (0..NS).map(|s| self.z[zi].count(s)).collect();
             let vacant_n = (zone.area - (0..NS).filter(|&s| s != GLOW).map(|s| counts[s]).sum::<f64>()).max(0.0);
@@ -1623,9 +1636,6 @@ impl Model {
                         available,
                         saturated,
                         mineral: if photo { mineral * c.site.n_rel / nbar } else { mineral },
-                        darkness: zone.darkness,
-                        substrate_taken: if photo { 0.0 } else { per_demand * substrate_request(sc, &c.st, mu_g, clock.upkeep, dt) },
-                        substrate_gross: if photo { 0.0 } else { per_demand * substrate_request(sc, &c.st, mu_g, clock.upkeep, dt) * sc.substrate_yield },
                     };
                     let before = c.st.material();
                     let was_cured = c.st.cured;
@@ -1639,7 +1649,6 @@ impl Model {
                     }
                     let (sent, resp) = if death.is_none() { stand::fund(sc, &mut c.st, dt) } else { (0, 0.0) };
                     self.c.respired += c.n * (fl.respired + resp);
-                    self.c.seep += c.n * fl.seep;
                     let pk = package_of(sc);
                     packages[s] += c.n * f64::from(sent);
                     d_material += c.n * (c.st.material() - before + f64::from(sent) * pk);
@@ -1678,7 +1687,7 @@ impl Model {
                 for &(ci, d) in dead.iter().rev() {
                     let c = self.z[zi].cohorts[s].remove(ci);
                     match d {
-                        Death::Starved | Death::Desiccated => {
+                        Death::Starved => {
                             self.c.starved[s] += c.n;
                             self.c.zdiag[zi].starved[s] += c.n;
                         }
@@ -1688,7 +1697,7 @@ impl Model {
                         }
                     }
                     self.c.by_zone[zi][1][s] += c.n;
-                    let wood = if !photo && sc.substrate_required { 0.0 } else { c.st.wood };
+                    let wood = c.st.wood;
                     self.z[zi].dead_wood += c.n * wood;
                     self.z[zi].litter += c.n * (c.st.material() - wood);
                     self.c.prod_z[zi][0] += c.n * (c.st.material() - wood);
@@ -1853,8 +1862,8 @@ impl Model {
             }
             // ---- the plant place's lottery and overtopping (seeds.rs:466).
             self.germinate(zi, &readings, clock.daylight > 0.0);
-            // ---- the fungus place.
-            self.germinate_fungus(zi, &readings);
+            // ---- the glowcap's mycelium and troops.
+            self.step_fungus(zi, readings[GLOW], clock);
             // ---- the bank's attrition and age (seeds.rs:745), as one rate: the sim's mean seed
             // life, attrition `a` with the cut-off at `T`, is `(1 − e^(−aT)) / a` (`T` with no
             // attrition).
@@ -2109,30 +2118,79 @@ impl Model {
         }
     }
 
-    fn germinate_fungus(&mut self, zi: usize, readings: &[Reading]) {
-        let sc = self.config.species(Species::Glowcap);
-        let a = self.zones.zones[zi].area.max(1.0);
-        // Mean substrate in a horizontal mycelium neighbourhood; local patches
-        // remain a spatial limitation of this model.
-        let reach = f64::from(2 * sc.rooting_radius + 1).powi(2);
-        if sc.substrate_required && (self.z[zi].litter+self.z[zi].dead_wood)*reach/a < sc.establish_substrate_min { return; }
-        let space = self.zones.zones[zi].fungal_space * a;
-        let free = (space - self.z[zi].count(GLOW)).max(0.0);
-        let bank = self.z[zi].bank[GLOW];
-        if free <= 0.0 || bank <= 0.0 {
+    /// **The glowcap's step in zone `zi`** ([`super::fungus::step`]): its reads (the wetness
+    /// on the faces holding mycelium, the zone's darkness, its sky under the mean crown cover
+    /// in daylight, its litter, dead wood and site mineral), then the flows booked: the food
+    /// off the dead pools, the seep and respiration on the half's boundary, deaths and spills
+    /// to the litter, the tissue's mineral from the site pools and back.
+    fn step_fungus(&mut self, zi: usize, r: Reading, clock: Clock) {
+        let zs = &self.z[zi];
+        if !(zs.fungus.organic() > 0.0) {
             return;
         }
-        let check = self.config.seed_check_s.max(cubarium_voxel::DT);
-        let b = self.p.psi[GLOW] * bank / a;
-        // The gate's share among the faces a fungus may hold.
-        let g = (readings[GLOW].gate / self.zones.zones[zi].fungal_space.max(1e-9)).min(1.0);
-        let lam = g * (1.0 - (-b).exp()) / (2.0 * check);
-        let k = (free * (1.0 - (-lam * self.p.dt).exp())).min(bank);
-        if k > 0.0 {
-            self.z[zi].bank[GLOW] -= k;
-            self.add_newborns(zi, GLOW, k, package_of(sc), 0.0, 0.0, Site::default(), 0.0);
-            self.c.births_seed[GLOW] += k;
+        let zone = &self.zones.zones[zi];
+        let cell = self.config.voxel_m * self.config.voxel_m;
+        let cover = zs.cover.clamp(0.0, 1.0);
+        let read = fungus::Read {
+            wet: r.mu_held,
+            dark: zone.darkness,
+            sun: zone.sky * ((1.0 - cover) + cover * zs.transmit) * clock.daylight,
+            litter: zs.litter,
+            dead_wood: zs.dead_wood,
+            area_m2: zone.area * cell,
+            face_m2: cell,
+            mineral: zs.pool.iter().map(|v| v.max(0.0)).sum(),
+            dt: self.p.dt,
+        };
+        let gsc = self.config.species(Species::Glowcap);
+        let (n_t, e_t) = (gsc.n_tissue, gsc.energy_density);
+        let fl = fungus::step(&self.config.mycelium, n_t, e_t, &mut self.z[zi].fungus, read);
+        let zs = &mut self.z[zi];
+        zs.litter -= fl.take_litter;
+        zs.dead_wood -= fl.take_wood;
+        zs.litter += fl.to_litter;
+        let c = &mut self.c;
+        c.substrate += fl.take_litter + fl.take_wood;
+        c.seep += fl.seep;
+        c.seep_mineral += n_t * fl.seep;
+        c.respired += fl.respired;
+        c.myc_grown += fl.grown;
+        c.myc_fruited += fl.fruited;
+        c.myc_respired += fl.myc_respired;
+        c.myc_to_litter += fl.myc_to_litter;
+        c.caps_built += fl.caps_built;
+        c.caps_to_litter += fl.caps_to_litter;
+        c.store_to_litter += fl.store_to_litter;
+        c.built[GLOW] += fl.caps_built;
+        c.shed[GLOW] += fl.caps_to_litter;
+        c.prod_z[zi][0] += fl.to_litter;
+        c.prod_z[zi][2] += fl.caps_built;
+        let net = fl.mineral_to_pools - fl.mineral_from_pools;
+        if net > 0.0 {
+            self.spread_mineral(zi, net);
+        } else if net < 0.0 {
+            self.draw_mineral(zi, -net);
         }
+    }
+
+    /// Mineral drawn off zone `zi`'s site pools, each by its share of their total (the
+    /// mycelium's tissue, which the fungus's step capped at what the pools hold).
+    fn draw_mineral(&mut self, zi: usize, m: f64) {
+        let pool = &mut self.z[zi].pool;
+        let total: f64 = pool.iter().map(|v| v.max(0.0)).sum();
+        if !(total > 0.0) {
+            return;
+        }
+        let f = (m / total).min(1.0);
+        for v in pool.iter_mut() {
+            *v -= v.max(0.0) * f;
+        }
+    }
+
+    /// The glowcap now, per zone: `[mycelium, networks, troops, caps]` (kg, counts, kg): the
+    /// model's side of the census's `myc`, `net`, troop count and caps.
+    pub fn fungus_census(&self) -> Vec<[f64; 4]> {
+        self.z.iter().map(|zs| [zs.fungus.myc.organic, zs.fungus.networks(), zs.fungus.troops(), zs.fungus.caps.organic]).collect()
     }
 
     /// The animals' clamped take this step: foliage from each species' cohorts by edible
@@ -2175,10 +2233,14 @@ impl Model {
         let ft = self.draw_film(take.film);
         self.c.taken.film += ft;
         self.c.taken_mineral += ft*self.config.film_n_tissue;
-        // Foliage and caps, by edible share; nectar and fruit from their stocks.
+        // The glowcap's caps and mycelium; foliage by edible share; nectar and fruit from
+        // their stocks.
+        let (tissue, mineral) = self.take_fungus(take.foliage[GLOW], None);
+        self.c.taken.foliage[GLOW] += tissue;
+        self.c.taken_mineral += mineral;
         for s in 0..NS {
             let want = take.foliage[s];
-            if want <= 0.0 {
+            if want <= 0.0 || s == GLOW {
                 continue;
             }
             let sc = self.config.species(Species::ALL[s]);
@@ -2191,23 +2253,14 @@ impl Model {
             for (zi, zs) in self.z.iter_mut().enumerate() {
                 for c in zs.cohorts[s].iter_mut() {
                     let e = Self::takeable(sc, &c.st);
-                    let caps = (c.st.foliage-sc.graze_refuge*sc.alpha*c.st.wood).max(0.0).min(e*f);
-                    c.st.foliage -= caps;
-                    let mycelium = e*f-caps;
-                    if s == GLOW { c.st.wood -= mycelium; self.c.mycelium_taken += c.n*mycelium; }
+                    c.st.foliage -= e * f;
                     if sward {
                         self.graze_z[zi] += c.n * e * f / dt;
                     }
                 }
             }
             self.c.taken.foliage[s] += want.min(ed);
-            // The glowcap's place keeps no mineral inventory here ([`Model::mineral`]): its
-            // caps' mineral is its own line, off the plant ledger.
-            if s == GLOW {
-                self.c.cap_mineral_taken += sc.n_tissue * want.min(ed);
-            } else {
-                self.c.taken_mineral += sc.n_tissue * want.min(ed);
-            }
+            self.c.taken_mineral += sc.n_tissue * want.min(ed);
         }
         for (want, nectar) in [(take.nectar, true), (take.fruit, false)] {
             if want <= 0.0 {
@@ -2252,10 +2305,38 @@ impl Model {
     /// (`graze_refuge · α · W`, the sum of the layers' floors). The same bound [`Model::offer`]
     /// reports and [`Model::take_from`] draws on, so the take never exceeds the offer.
     pub fn takeable(sc: &cubarium_voxel_flora::SpeciesConfig, st: &StandState) -> f64 {
-        let cap = (st.foliage - sc.graze_refuge * sc.alpha * st.wood).max(0.0);
-        cap + if sc.trophic == Trophic::Saprotroph {
-            sc.mycelium_graze_fraction.clamp(0.0,1.0) * st.wood.max(0.0)
-        } else { 0.0 }
+        (st.foliage - sc.graze_refuge * sc.alpha * st.wood).max(0.0)
+    }
+
+    /// **The glowcap's food taken**: up to `want` over the zones, every zone the same share of
+    /// its takeable ([`Fungus::takeable`]: every cap and `graze_fraction` of the mycelium), the
+    /// caps first within a zone (the game's bite takes a troop's caps where it stands and the
+    /// mycelium under the mouth). Books `mycelium_taken`; adds each zone's take to `tz` when
+    /// given. Returns the organic and the mineral taken.
+    fn take_fungus(&mut self, want: f64, mut tz: Option<&mut [[f64; 2]]>) -> (f64, f64) {
+        if !(want > 0.0) {
+            return (0.0, 0.0);
+        }
+        let c = self.config.mycelium.clone();
+        let ed: f64 = self.z.iter().map(|z| z.fungus.takeable(&c)).sum();
+        if !(ed > 0.0) {
+            return (0.0, 0.0);
+        }
+        let f = (want / ed).min(1.0);
+        let (mut organic, mut mineral) = (0.0, 0.0);
+        for (zi, zs) in self.z.iter_mut().enumerate() {
+            let w = zs.fungus.takeable(&c) * f;
+            let (caps, myc) = zs.fungus.take(&c, w);
+            self.c.mycelium_taken += myc.organic;
+            let (o, m) = (caps.organic + myc.organic, caps.mineral + myc.mineral);
+            organic += o;
+            mineral += m;
+            if let Some(tz) = tz.as_deref_mut() {
+                tz[zi][0] += o;
+                tz[zi][1] += m;
+            }
+        }
+        (organic, mineral)
     }
 
     /// **The offer to the animals** (closed loop): world totals of what the animals can take
@@ -2272,8 +2353,9 @@ impl Model {
         s.area.litter = world;
         s.area.carrion = world;
         s.area.film = self.film_beds.iter().filter(|b| b.capacity > 0.0).map(|b| b.faces * cell).sum();
-        for zs in &self.z {
+        for (zi, zs) in self.z.iter().enumerate() {
             s.litter += zs.litter;
+            self.offer_fungus(zi, &mut s);
             for k in 0..NS {
                 let sc = self.config.species(Species::ALL[k]);
                 for c in &zs.cohorts[k] {
@@ -2306,6 +2388,22 @@ impl Model {
         s
     }
 
+    /// A zone's glowcap in an offer: its takeable caps and mycelium, over the faces the
+    /// mycelium holds at its capacity's density (`area · min(1, m/K)`).
+    fn offer_fungus(&self, zi: usize, s: &mut Supply) {
+        let c = &self.config.mycelium;
+        let zs = &self.z[zi];
+        let f = &zs.fungus;
+        s.foliage[GLOW] += f.takeable(c);
+        if f.myc.organic > 0.0 {
+            let zone = &self.zones.zones[zi];
+            let cell = self.config.voxel_m * self.config.voxel_m;
+            let k = c.capacity(zs.litter, zs.dead_wood, zone.darkness, zone.area * cell);
+            let share = if k > 0.0 { (f.myc.organic / k).min(1.0) } else { 1.0 };
+            s.area.foliage[GLOW] += zone.area * cell * share;
+        }
+    }
+
     /// **The animals' take, applied** (closed loop), spread over the zones pro rata to each
     /// zone's takeable stock of the class (mass-action foraging, the parent's decision 2):
     /// every cohort gives up the same share of its takeable foliage, every zone the same share
@@ -2313,8 +2411,8 @@ impl Model {
     /// carrion are one pool each. Seedlings come off the juveniles (`W < donor_min`) in the
     /// same way, whole stands, their tissue to the browser and their mineral to the faces
     /// they free (the `browse=` lever's rule). Returns what was removed (never more than
-    /// offered) and the mineral that left in living tissue (foliage, nectar, fruit; the caps'
-    /// is booked apart, [`Counters::cap_mineral_taken`]).
+    /// offered) and the mineral that left in living tissue (foliage, the glowcap's caps and
+    /// mycelium, nectar, fruit).
     pub fn take_from(&mut self, take: &Take) -> (Take, f64) {
         let nz = self.z.len();
         let mut got = Take::default();
@@ -2336,10 +2434,14 @@ impl Model {
         self.carrion -= got.carrion;
         got.film = self.draw_film(take.film);
         mineral += got.film * self.config.film_n_tissue;
-        // Foliage and caps per species, every cohort the same share of its takeable foliage.
+        // The glowcap's caps and mycelium; foliage per species, every cohort the same share of
+        // its takeable foliage.
+        let (t, m) = self.take_fungus(take.foliage[GLOW], Some(&mut tz));
+        got.foliage[GLOW] = t;
+        mineral += m;
         for s in 0..NS {
             let want = take.foliage[s];
-            if !(want > 0.0) {
+            if !(want > 0.0) || s == GLOW {
                 continue;
             }
             let sc = self.config.species(Species::ALL[s]).clone();
@@ -2353,26 +2455,17 @@ impl Model {
             for (zi, zs) in self.z.iter_mut().enumerate() {
                 for c in zs.cohorts[s].iter_mut() {
                     let d = Self::takeable(&sc, &c.st) * f;
-                    let caps = (c.st.foliage-sc.graze_refuge*sc.alpha*c.st.wood).max(0.0).min(d);
-                    c.st.foliage -= caps;
-                    let mycelium = d-caps;
-                    if s == GLOW { c.st.wood -= mycelium; self.c.mycelium_taken += c.n*mycelium; }
+                    c.st.foliage -= d;
                     if sward {
                         self.graze_z[zi] += c.n * d / dt;
                     }
                     tz[zi][0] += c.n * d;
-                    if s != GLOW {
-                        tz[zi][1] += sc.n_tissue * c.n * d;
-                    }
+                    tz[zi][1] += sc.n_tissue * c.n * d;
                 }
             }
             let t = want.min(ed);
             got.foliage[s] = t;
-            if s == GLOW {
-                self.c.cap_mineral_taken += sc.n_tissue * t;
-            } else {
-                mineral += sc.n_tissue * t;
-            }
+            mineral += sc.n_tissue * t;
         }
         // Nectar and fruit, every stand the same share, each at its own `n_tissue`.
         let nts: [f64; NS] = std::array::from_fn(|s| if s == GLOW { 0.0 } else { self.config.species(Species::ALL[s]).n_tissue });
@@ -2505,6 +2598,7 @@ impl Model {
         s.film = self.edible_film();
         for zs in &self.z {
             s.litter += zs.litter;
+            s.foliage[GLOW] += zs.fungus.takeable(&self.config.mycelium);
             for k in 0..NS {
                 let sp = Species::ALL[k];
                 for c in &zs.cohorts[k] {
@@ -2555,13 +2649,15 @@ impl Model {
         self.t_s / 60.0
     }
 
-    /// Total site mineral, stand inventories (`n_tissue · material`) and bank mineral.
+    /// Total site mineral, inventories (stands' `n_tissue · material`, the glowcap's mycelium,
+    /// stores and caps, the film) and bank mineral.
     pub fn mineral(&self) -> (f64, f64, f64) {
         let mut pool = 0.0;
         let mut inv = 0.0;
         let mut bank = 0.0;
         for zs in &self.z {
             pool += zs.pool.iter().sum::<f64>();
+            inv += zs.fungus.mineral();
             for k in 0..NS {
                 let sc = self.config.species(Species::ALL[k]);
                 if k == GLOW {
@@ -2575,11 +2671,11 @@ impl Model {
     }
 
     /// Every unit of organic matter the half holds: stands (all of their material), the
-    /// banks, litter and dead wood.
+    /// glowcap's mycelium, stores and caps, the banks, litter and dead wood.
     pub fn organic(&self) -> f64 {
         let mut o = 0.0;
         for zs in &self.z {
-            o += zs.litter + zs.dead_wood;
+            o += zs.litter + zs.dead_wood + zs.fungus.organic();
             for k in 0..NS {
                 let sc = self.config.species(Species::ALL[k]);
                 o += zs.cohorts[k].iter().chain(zs.contest[k].iter()).chain(zs.under[k].iter()).map(|c| c.n * c.st.material()).sum::<f64>();

@@ -1333,6 +1333,8 @@ struct FreeState {
     /// The cursor, picture pixels, and the pick radius round it, pixels.
     pointer: Option<(u32, u32, f32)>,
     follow: Option<u64>,
+    /// SENSOR: the animal picked on the drone's screen ([`Hosted::free_sensor_pick`]).
+    sensor_pick: Option<u64>,
     last: Option<Instant>,
     /// How the drawn camera keeps its eye above the terrain (a study choice,
     /// [`free_cam::COLLIDE`]).
@@ -1370,6 +1372,7 @@ impl FreeState {
             perspective: true,
             pointer: None,
             follow: None,
+            sensor_pick: None,
             last: None,
             collide: free_cam::COLLIDE,
             sync: false,
@@ -2944,6 +2947,9 @@ impl Shared {
         let elevation = today_elevation(&st.overview);
         let params = st.sink.renderer.params();
         let generation = st.generation;
+        // SENSOR: the animals where they stand, for the drone sensor view's choice.
+        let animals = self.figures.lock().ok().and_then(|f| f.clone());
+        let voxel_m = self.voxel_m(&self.cfg) as f32;
         let mut fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(pace::Try::Idle) };
             let Controls { free, plan, vine_fine, opening, .. } = &mut *c;
@@ -3004,6 +3010,11 @@ impl Shared {
             let mut frame = *fs;
             frame.look.vine_limits = (*vine_fine && !fs.locked).then_some((self.cfg.light.vine_fine_quads, self.cfg.light.vine_fine_bytes));
             frame.look.plan = plan.advance(dt, &self.cfg.plan);
+            // SENSOR: the drone's sensor view, on exactly while the free camera is the drone's.
+            let drone = fs.rig.filter(|r| r.drone).map(|r| r.current.eye());
+            let at: Vec<(u64, [f32; 3])> = animals.as_deref().map_or_else(Vec::new, |a| a.figures.iter().map(|f| (f.id, f.pos)).collect());
+            let style = self.cfg.plan.style(cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment::Solid);
+            frame.look.sensor = sensor_look(drone, fs.sensor_pick, &at, &self.cfg.sensor, style, voxel_m, wraps, dt);
             frame
         };
         // Keep the requested look in the controls. The draw and the paused
@@ -4894,6 +4905,12 @@ impl Hosted {
         self.with_free(|fs| fs.follow = id);
     }
 
+    /// SENSOR: the animal picked on the drone's screen (`None`: none), which the drone's sensor
+    /// view looks for at any range.
+    pub fn free_sensor_pick(&self, id: Option<u64>) {
+        self.with_free(|fs| fs.sensor_pick = id);
+    }
+
     /// The cursor, picture pixels (`None`: off the view), and the pick radius round it.
     pub fn free_set_pointer(&self, at: Option<(u32, u32)>, radius: f32) {
         self.with_free(|fs| fs.pointer = at.map(|(x, y)| (x, y, radius.max(0.0))));
@@ -5470,6 +5487,44 @@ impl Hosted {
     }
 }
 
+/// SENSOR stage 2: the drone sensor view's look for a frame. On (Wrysk's B, its edge the
+/// default until Wrysk picks one) exactly while the free camera is the drone's, first or third
+/// person (`drone`: the drone's eye, world voxels); off in the orbit and plan views. Its look is
+/// the plan view's solid one as configured (`style`) with `[sensor]`'s numbers, eased on the
+/// frame clock's step `dt`, and its animals [`sensor_choice`]'s.
+#[allow(clippy::too_many_arguments)]
+fn sensor_look(drone: Option<[f32; 3]>, picked: Option<u64>, animals: &[(u64, [f32; 3])], cfg: &crate::voxel::sensor_view::SensorConfig,
+    style: cubarium_gpu::wgpu_backend::render_core::plan::PlanStyle, voxel_m: f32, wraps: free_cam::Wraps, dt: f32)
+    -> cubarium_gpu::wgpu_backend::render_core::sensor::SensorLook {
+    use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorLook, SensorShow};
+    let Some(eye) = drone else { return SensorLook { style, patch: cfg.style(), ..SensorLook::OFF } };
+    let range = cfg.range_m / voxel_m.max(1e-6);
+    SensorLook {
+        show: SensorShow::Patch,
+        animals: SensorAnimals::of(&sensor_choice(picked, eye, animals, range, cfg.most, wraps)),
+        style,
+        patch: cfg.style(),
+        dt,
+        ..SensorLook::OFF
+    }
+}
+
+/// SENSOR stage 2, the interim rule for which animals the drone's sensor looks for (Wrysk has
+/// not chosen; it is the next look question, so it is this one function): the animal `picked`
+/// on the drone's screen at any range, then every other animal within `range` voxels of the
+/// drone's `eye` (on the nearest lap), nearest first, `most` in all. `animals`: each animal's
+/// sim id and where it stands (world voxels). The drone's own model is not an animal.
+pub fn sensor_choice(picked: Option<u64>, eye: [f32; 3], animals: &[(u64, [f32; 3])], range: f32, most: usize,
+    wraps: free_cam::Wraps) -> Vec<u64> {
+    let mut near: Vec<(f32, u64)> = animals.iter().filter(|a| Some(a.0) != picked).filter_map(|&(id, pos)| {
+        let p = wraps.nearest(eye, pos);
+        let d2: f32 = (0..3).map(|k| (p[k] - eye[k]).powi(2)).sum();
+        (d2 <= range * range).then_some((d2, id))
+    }).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    picked.into_iter().chain(near.into_iter().map(|(_, id)| id)).take(most).collect()
+}
+
 impl Drop for Hosted {
     fn drop(&mut self) {
         self.shared.shutdown();
@@ -5835,6 +5890,43 @@ impl LoopHook for LiveHook {
 
 #[cfg(test)]
 mod tests {
+    /// SENSOR stage 2: the sensor view is on exactly while the free camera is the drone's;
+    /// off (no animals, nothing drawn) in the orbit and plan views, whatever is picked.
+    #[test]
+    fn the_sensor_view_is_on_only_in_the_drone_view() {
+        use cubarium_gpu::wgpu_backend::render_core::{plan::PlanTreatment, sensor::SensorShow};
+        let cfg = crate::voxel::sensor_view::SensorConfig::default();
+        let style = PlanTreatment::Solid.style();
+        let wraps = super::free_cam::Wraps { x: 1024, z: 0 };
+        let animals = [(7, [10.0, 0.0, 10.0])];
+        let orbit = super::sensor_look(None, Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
+        assert_eq!(orbit.show, SensorShow::Off);
+        assert!(!orbit.on() && orbit.animals.ids().is_empty());
+        let drone = super::sensor_look(Some([12.0, 4.0, 10.0]), Some(7), &animals, &cfg, style, 0.125, wraps, 0.016);
+        assert_eq!(drone.show, SensorShow::Patch);
+        assert_eq!(drone.animals.ids(), &[7]);
+        assert_eq!(drone.dt, 0.016);
+    }
+
+    /// SENSOR stage 2's interim rule: the picked animal first at any range, then those within
+    /// the range (20 m at 0.125 m a voxel: 160 voxels) nearest first, across the world's wrap,
+    /// at most `most` in all.
+    #[test]
+    fn the_sensor_looks_for_the_picked_animal_then_the_nearest_in_range() {
+        let wraps = super::free_cam::Wraps { x: 1000, z: 0 };
+        let eye = [5.0, 10.0, 50.0];
+        let animals = [
+            (1, [100.0, 10.0, 50.0]), // 95 voxels
+            (2, [990.0, 10.0, 50.0]), // 15 voxels across the seam
+            (3, [5.0, 10.0, 220.0]),  // 170 voxels: out of range
+            (4, [500.0, 10.0, 50.0]), // far: picked
+            (5, [45.0, 10.0, 50.0]),  // 40 voxels
+        ];
+        assert_eq!(super::sensor_choice(Some(4), eye, &animals, 160.0, 16, wraps), vec![4, 2, 5, 1]);
+        assert_eq!(super::sensor_choice(None, eye, &animals, 160.0, 16, wraps), vec![2, 5, 1]);
+        assert_eq!(super::sensor_choice(Some(4), eye, &animals, 160.0, 2, wraps), vec![4, 2]);
+    }
+
     #[test]
     fn detail_crop_covers_the_fitted_screen_when_aspects_differ() {
         let c = cubarium_voxel::Config { width: 128, height: 64, depth: 1, ..Default::default() };

@@ -14,8 +14,8 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-/// Faces that exercise every field: awkward floats, `None`s, a plant, a fungus, seeds and
-/// sparse optical depths.
+/// Faces that exercise every field: awkward floats, `None`s, a plant, the glowcap's mycelium,
+/// network, troop, caps and store, seeds and sparse optical depths.
 fn awkward() -> Vec<Face> {
     let mut a = Face::bare(3, 17, 9, 0.1 + 0.2, 1.0 / 3.0);
     a.soil = false;
@@ -31,7 +31,11 @@ fn awkward() -> Vec<Face> {
     a.glow_ok = false;
     a.canopy = (-0.731_f64).exp();
     a.plant = Some((Species::Lanternberry, StandRec { wood: 0.123_456_789_012_345_67, foliage: 2.0 / 7.0, reserve: 1e-9, light: 0.61, moisture: 0.3, aeration_stress: 0.01, cured: true, edible: 0.05, mineral: 0.002, ..Default::default() }));
-    a.fungus = Some(StandRec { wood: 0.4, foliage: 0.0, reserve: 0.25, ..Default::default() });
+    a.myc = 0.004_123_456_789;
+    a.net = 4_000_000_007;
+    a.troops = 2;
+    a.caps = 1.0 / 9.0;
+    a.store = 3e-5;
     a.litter = 12.5;
     a.dead_wood = 1e300;
     a.mineral = 0.92;
@@ -62,6 +66,38 @@ fn a_census_file_reads_back_field_for_field() {
     let r = census::read_census(&dir).unwrap();
     assert_eq!((r.width, r.depth, r.minute), (256, 128, 370.0));
     assert_eq!(r.faces, faces);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A format-1 census still reads** (before the glowcap became a mycelium): its glowcap
+/// stand's flag, record, nectar and fruit are read and dropped, and the face starts with no
+/// mycelium; every other field reads as format 2's.
+#[test]
+fn a_format_1_census_reads_without_its_glowcap_stand() {
+    let mut f = awkward()[0].clone();
+    let (myc, net) = (f.myc, f.net);
+    assert!(myc > 0.0 && net != 0, "fixture");
+    f.myc = 0.0;
+    f.net = 0;
+    f.troops = 0;
+    f.caps = 0.0;
+    f.store = 0.0;
+    let v2: Vec<String> = census::face_row(&f).split('\t').map(String::from).collect();
+    // Format 1: after the plant's name (16) and record (17..26), a stand flag and a
+    // nine-field record where format 2 has five glowcap fields; four more at the end.
+    let mut v1: Vec<String> = v2[..26].to_vec();
+    v1.push("1".into());
+    v1.extend(["0.4", "0.1", "0.25", "1", "0.5", "0", "0", "0.1", "0.002"].map(String::from));
+    v1.extend(v2[31..].iter().cloned());
+    v1.extend(["0.5", "0", "0", "0"].map(String::from));
+    let back = census::face_of_row_v(&v1.join("\t"), 1).expect("the format-1 row reads");
+    assert_eq!(back, f);
+    // And through a file with format 1's first line.
+    let dir = scratch("v1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("faces.tsv"), format!("{}\nheader\n{}\n", census::CENSUS_MAGIC_V1, v1.join("\t"))).unwrap();
+    std::fs::write(dir.join("meta"), "width=4\ndepth=4\nminute=1\n").unwrap();
+    assert_eq!(census::read_census(&dir).unwrap().faces, vec![f]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

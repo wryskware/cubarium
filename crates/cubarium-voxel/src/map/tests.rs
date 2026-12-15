@@ -613,20 +613,21 @@ fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_
     assert!(x > 0.0, "fixture: the soil dried before the save");
     save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
     let (meta, dry) = load_map(f.map()).unwrap();
-    // Schema 3 carries the soil term.
-    let three = load_water(f.map(), &meta, &dry).unwrap().expect("schema 3 loads");
-    assert_eq!(three.ledger, w.ledger, "schema 3 round trip");
+    // The current schema carries the soil term.
+    let now = load_water(f.map(), &meta, &dry).unwrap().expect("the current schema loads");
+    assert_eq!(now.ledger, w.ledger, "current schema round trip");
 
-    // Schema 2: the same content without the ledger's last two fields (DRY-SOIL's soil term and
-    // DRY-AIR's draw, both new in schema 3).
+    // Schema 2: the same content without the ledger's last three fields (DRY-SOIL's soil term
+    // and DRY-AIR's draw, new in schema 3, and WET-BREAK's return, new in schema 4).
     let path = f.map().join("water.bin");
     let mut raw = zstd::decode_all(fs::read(&path).unwrap().as_slice()).unwrap();
-    assert_eq!(raw[0], 3, "fixture: a schema-3 file");
+    assert_eq!(raw[0], 4, "fixture: a schema-4 file");
     let tail = varint_len(w.tick());
-    let at = raw.len() - tail - 16;
+    let at = raw.len() - tail - 24;
     assert_eq!(raw[at..at + 8], x.to_le_bytes(), "fixture: the soil term sits just before the draw");
-    assert_eq!(raw[at + 8..at + 16], w.ledger.core_drawn.to_le_bytes(), "fixture: the draw sits just before the tick");
-    raw.drain(at..at + 16);
+    assert_eq!(raw[at + 8..at + 16], w.ledger.core_drawn.to_le_bytes(), "fixture: the draw sits just before the return");
+    assert_eq!(raw[at + 16..at + 24], w.ledger.core_returned.to_le_bytes(), "fixture: the return sits just before the tick");
+    raw.drain(at..at + 24);
     raw[0] = 2;
     let bytes = crate::savefile::compress(&raw);
     fs::write(&path, &bytes).unwrap();
@@ -636,6 +637,7 @@ fn dry_soil_a_schema_2_water_bin_loads_without_the_soil_term_and_dries_like_the_
     let mut want = w.ledger.clone();
     want.soil_evaporation_out = 0.0;
     want.core_drawn = 0.0;
+    want.core_returned = 0.0;
     assert_eq!(back.ledger, want, "schema 2's ledger reads field for field, the soil term and the draw at 0");
     assert_eq!(back.view().free, w.view().free);
     assert_eq!(back.tick(), w.tick());
@@ -727,8 +729,8 @@ fn dry_air_a_schema_3_water_bin_round_trips_the_cores_draw() {
     save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
     let (meta, dry) = load_map(f.map()).unwrap();
     let raw = zstd::decode_all(fs::read(f.map().join("water.bin")).unwrap().as_slice()).unwrap();
-    assert_eq!(raw[0], 3, "a schema-3 file");
-    let back = load_water(f.map(), &meta, &dry).unwrap().expect("schema 3 loads");
+    assert_eq!(raw[0], 4, "a schema-4 file (WET-BREAK's bump; it still carries the draw)");
+    let back = load_water(f.map(), &meta, &dry).unwrap().expect("the current schema loads");
     assert_eq!(back.ledger.core_drawn, d, "the draw is kept");
     assert_eq!(back.ledger, w.ledger);
     assert_eq!(back.reservoir_m3, w.reservoir_m3);
@@ -741,4 +743,67 @@ fn dry_air_a_schema_3_water_bin_round_trips_the_cores_draw() {
     ] {
         assert!(r.abs() < 1e-12, "the loaded {name} books are off by {r:e}");
     }
+}
+
+/// The world of [`dry_season_wet`] after its Core drew `d` of its sky and gave `r` of it back
+/// (moved and booked by hand as [`crate::water::core_draw`] and [`crate::water::core_return`]
+/// book them), every book closed.
+fn drawn_and_partly_returned() -> World {
+    let mut w = dry_season_wet();
+    crate::water::dry_soil(&mut w, 1, 20);
+    assert!(w.atmosphere_m3 > 0.0, "fixture: a sky to draw on");
+    let d = 0.5 * w.atmosphere_m3;
+    w.atmosphere_m3 -= d;
+    w.reservoir_m3 += d;
+    w.ledger.atmosphere_out += d;
+    w.ledger.core_drawn += d;
+    let r = 0.375 * d;
+    w.reservoir_m3 -= r;
+    w.atmosphere_m3 += r;
+    w.ledger.atmosphere_in += r;
+    w.ledger.core_returned += r;
+    for (name, res) in [
+        ("in-world", w.view().water_residual()),
+        ("sky", w.view().atmosphere_residual()),
+        ("reservoir", w.view().reservoir_residual()),
+    ] {
+        assert!(res.abs() < 1e-12, "fixture: the {name} books are off by {res:e}");
+    }
+    w
+}
+
+/// **WET-BREAK: a schema-4 `water.bin` carries the Core's return**, and a schema-3 one (written
+/// before the return) loads it as 0 with every other ledger term field for field.
+#[test]
+fn wet_break_water_bin_carries_the_return_and_schema_3_reads_it_as_0() {
+    let f = Fixture::new();
+    let w = drawn_and_partly_returned();
+    save_map(f.map(), &w, &with_intent(&w), None, Some(&w)).unwrap();
+    let (meta, dry) = load_map(f.map()).unwrap();
+    let back = load_water(f.map(), &meta, &dry).unwrap().expect("schema 4 loads");
+    assert!(back.ledger.core_returned > 0.0);
+    assert_eq!(back.ledger, w.ledger, "schema 4 round trip");
+    assert_eq!(back.reservoir_m3, w.reservoir_m3);
+    assert_eq!(back.atmosphere_m3, w.atmosphere_m3);
+    assert!(back.view().reservoir_residual().abs() < 1e-12);
+
+    // Schema 3: the same bytes without the return, the ledger's last field.
+    let path = f.map().join("water.bin");
+    let mut raw = zstd::decode_all(fs::read(&path).unwrap().as_slice()).unwrap();
+    assert_eq!(raw[0], 4, "fixture: a schema-4 file");
+    let at = raw.len() - varint_len(w.tick()) - 8;
+    assert_eq!(raw[at..at + 8], w.ledger.core_returned.to_le_bytes(), "fixture: the return sits just before the tick");
+    raw.drain(at..at + 8);
+    raw[0] = 3;
+    let bytes = crate::savefile::compress(&raw);
+    fs::write(&path, &bytes).unwrap();
+    edit_meta(&f, |v| v["water_bin"]["digest"] = format!("{:x}", Sha256::digest(&bytes)).into());
+    let (meta, dry) = load_map(f.map()).unwrap();
+    let old = load_water_why(f.map(), &meta, &dry).expect("a schema-3 water.bin loads").expect("and is used");
+    let mut want = w.ledger.clone();
+    want.core_returned = 0.0;
+    assert_eq!(old.ledger, want, "schema 3's ledger reads field for field, the return at 0");
+    assert_eq!(old.ledger.core_owed(), w.ledger.core_drawn, "an old save owes all it drew");
+    assert_eq!(old.tick(), w.tick());
+    assert_eq!(old.view().free, w.view().free);
 }

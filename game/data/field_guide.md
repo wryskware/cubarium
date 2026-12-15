@@ -72,7 +72,7 @@ kicker: Fungus eater
 role: Fungivore
 habit: Glowcaps on fallen wood, after dark
 
-A small, rounded rose-mauve animal under a two-lobed mantle, its bark-like back flecked with pale spots. Six pale mandibles frame a narrow mouth, flanked by light pink sensor patches. In the dark it climbs over fallen logs, finding glowcaps by scent and by their faint cyan light, and gnaws the caps and the threads beneath them. Where the fungus runs out it makes do on litter. It lays its eggs beside a fruiting glowcap.
+A small, rounded rose-mauve animal under a two-lobed mantle, its bark-like back flecked with pale spots. Six pale mandibles frame a narrow mouth, flanked by light pink sensor patches. In the dark it climbs over fallen logs, finding glowcaps by scent and by their faint cyan light, and gnaws the caps and the threads beneath them. Where the fungus runs out it makes do on litter. It lays its eggs where glowcap threads run in the ground.
 
 ## Ripple-snail
 id: ripple-snail
@@ -150,9 +150,9 @@ swatch: #37F6F9
 kind: Fungus
 kicker: Decomposer
 role: Wood fungus
-habit: On fallen wood and litter, in shade and caves
+habit: Hidden in litter and dead wood; caps after rain
 
-A broad, tilted purple cap with dark spots and a vivid cyan brim, rising on a violet stalk from fallen wood. Cyan threads of mycelium glow through the log it lives in. Glowcaps are not plants: they live on dead wood and litter, in caves, shade and damp corners, and open sun dries them out. Capgnawers seek out their caps. When a glowcap dies, its body returns to the litter.
+A troop of broad, tilted purple caps with dark spots and vivid cyan brims, the biggest in the middle, about knee-high. Glowcaps are not plants. The fungus itself is a mycelium hidden in litter and dead wood, spreading through the ground until it meets its neighbour. After rain each one puts up a single troop of caps, which glows for about a day and then falls back to the litter. It lives in caves, shade and damp corners; open sun dries it out. Capgnawers seek out its caps and graze the threads in the ground. When a mycelium dies, its body returns to the litter.
 
 ## Vaulttree
 id: vaulttree

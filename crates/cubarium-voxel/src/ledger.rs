@@ -89,11 +89,21 @@ pub struct Ledger {
     /// [`Ledger::expected_reservoir`]. A save without it reads 0.
     #[serde(default)]
     pub core_drawn: f64,
+    /// **The wet season's break** (ECO-REBALANCE WET-BREAK, Wrysk 2026-12-14, card
+    /// 20261214-s5d48, [`crate::water::core_return`]): of [`Ledger::core_drawn`], what the Core
+    /// breathed back out of its reservoir into the atmosphere store once the dry season ended,
+    /// cubic metres. `core_drawn - core_returned` is what it still owes the sky. Into the sky, so
+    /// counted again in `atmosphere_in` (as `core_drawn` is in `atmosphere_out`); out of the
+    /// in-world stores, so an outflow in [`Ledger::net_in`] and out of the reservoir in
+    /// [`Ledger::expected_reservoir`]. A save without it reads 0 (and returns all it owes).
+    #[serde(default)]
+    pub core_returned: f64,
 }
 
 impl Ledger {
     pub fn net_in(&self) -> f64 {
         self.rain_in + self.user_in + self.reentry_in + self.core_drawn
+            - self.core_returned
             - self.evaporation_out
             - self.outlet_out
             - self.transpiration_out
@@ -133,8 +143,14 @@ impl Ledger {
     }
 
     /// What the Core's reservoir should hold: what seeped in and what it drew from the dry
-    /// season's sky, less what the pump lifted.
+    /// season's sky, less what the pump lifted and what it gave the sky back.
     pub fn expected_reservoir(&self) -> f64 {
-        self.core_seep + self.core_drawn - self.core_pumped
+        self.core_seep + self.core_drawn - self.core_returned - self.core_pumped
+    }
+
+    /// What the Core still owes the sky of its dry-season draw ([`crate::water::core_return`]):
+    /// `core_drawn - core_returned`, never under 0.
+    pub fn core_owed(&self) -> f64 {
+        (self.core_drawn - self.core_returned).max(0.0)
     }
 }
