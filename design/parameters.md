@@ -11115,6 +11115,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.meadow.strength_calm` | 0.4000000059604645 | x gust | [0, inf) | grass wind strength in calm weather (idle sway) |
 | `render.meadow.strength_lively` | 2.0 | x gust | [0, inf) | grass wind strength in the liveliest weather; eased with water.weather.wind_ease_s |
 | `render.meadow.cover_looks` | true | bool | [0, 1] | draw springturf, velvetpad and stonecushion with the accepted grass and moss looks from the live field instead of today's tufts |
+| `render.meadow.cover_drape` | "hang" | mode (off, hang, fold) | (-inf, inf) | draw a tread's ground cover down over the riser below its edge where soil holds there (off: bare risers; hang: blades hanging over the lip; fold: the cover folded onto the riser) |
 
 **`render.clouds*`** (CLOUDS: the clouds' look trial, free camera; `[render]` in the desktop config)
 

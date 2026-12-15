@@ -3953,6 +3953,7 @@ impl Hosted {
         // COVER-WIRE: `[render.meadow] cover_looks` has the copier read the cover looks' faces.
         let mut copier = SnapshotCopier::new(self.shared.cfg.pack.pore_sweep);
         copier.set_cover_looks(self.shared.cfg.render.meadow.cover_looks);
+        copier.set_cover_drape(self.shared.cfg.render.meadow.cover_drape);
         Box::new(LiveHook {
             shared: self.shared.clone(),
             proj: None,
