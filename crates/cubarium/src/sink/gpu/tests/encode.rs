@@ -187,6 +187,11 @@ impl Rig {
         &self.cfg
     }
 
+    /// FEED-STEP: the rig's frame clock (its encoder's), seconds.
+    pub(crate) fn now(&self) -> f64 {
+        self.now
+    }
+
     fn check(&self, what: &str) {
         assert_live(&self.image, &self.cfg, &self.lib, &self.world, &self.flora, &self.fauna, self.now, what);
     }

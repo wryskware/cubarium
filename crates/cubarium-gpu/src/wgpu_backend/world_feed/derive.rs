@@ -153,6 +153,11 @@ impl ColumnLog {
         }
     }
 
+    /// Anything noted since the last take.
+    pub(super) fn pending(&self) -> bool {
+        self.water_all || self.material_all || !self.water.is_empty() || !self.material.is_empty() || !self.sky.is_empty()
+    }
+
     pub(super) fn all(&mut self, material: bool, water: bool) {
         if material {
             self.material_all = true;
@@ -525,6 +530,15 @@ impl WorldFeed {
         drop(mapped);
         buffer.unmap();
         Ok(out)
+    }
+
+    /// FEED-STEP: any texture read back in texture order, its format's bytes a texel (tests
+    /// and tools; it waits on the GPU). It needs `COPY_SRC`.
+    #[doc(hidden)]
+    pub fn read_texels(&self, gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
+        let texel = texture.format().block_copy_size(None)
+            .ok_or_else(|| anyhow::anyhow!("{:?} has no single copy size", texture.format()))?;
+        self.read_texture(gpu, texture, texel)
     }
 
     /// An `R8Uint` roof read back in texture order (tests and tools; it waits on the GPU).
