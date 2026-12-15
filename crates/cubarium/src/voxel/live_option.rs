@@ -31,6 +31,8 @@ pub enum Reach {
     /// HDR-OUTPUT (`light.hdr_output`, `light.hdr_paper_white_nits`, `light.hdr_peak_nits`):
     /// the free camera's output format and HDR tone step, from the next picture.
     Hdr,
+    /// The drone's sensor view (`sensor.*`): from the next picture.
+    Sensor,
     /// Anything else: read when a renderer starts (the next world loaded, or the app
     /// started again).
     Restart,
@@ -49,6 +51,8 @@ pub fn reach(key: &str) -> Reach {
         Reach::Haze
     } else if key == "light.hdr_output" || key == "light.hdr_paper_white_nits" || key == "light.hdr_peak_nits" {
         Reach::Hdr
+    } else if under("sensor") {
+        Reach::Sensor
     } else {
         Reach::Restart
     }
@@ -109,6 +113,7 @@ pub fn set(cfg: &VoxelConfig, key: &str, value: toml::Value) -> Result<VoxelConf
     match reach(key) {
         Reach::Rock => { out.render.rock_draw()?; }
         Reach::Meadow => out.render.apply_meadow(&mut Default::default())?,
+        Reach::Sensor => out.sensor.validate()?,
         _ => {}
     }
     out.sim = cfg.sim.clone();
@@ -217,6 +222,18 @@ mod tests {
         assert_eq!(rest, VoxelConfig::default(), "nothing else moved");
     }
 
+    /// SENSOR: the dev panel's switch for the drone sensor's nearby animals is a live option,
+    /// and `[sensor]`'s own checks hold for a value set this way.
+    #[test]
+    fn the_sensor_switch_is_a_live_option() {
+        let cfg = VoxelConfig::default();
+        assert!(!cfg.sensor.nearby, "off by default: only the picked animal");
+        let on = set(&cfg, "sensor.nearby", toml::Value::Boolean(true)).unwrap();
+        assert!(on.sensor.nearby);
+        assert_eq!(get(&on, "sensor.nearby"), Some(toml::Value::Boolean(true)));
+        assert!(set(&cfg, "sensor.most", toml::Value::Integer(0)).is_err(), "[sensor] most is 1 to 16");
+    }
+
     #[test]
     fn reach_by_key() {
         assert_eq!(reach("render.rock_look"), Reach::Rock);
@@ -230,6 +247,8 @@ mod tests {
         assert_eq!(reach("light.hdr_output"), Reach::Hdr);
         assert_eq!(reach("light.hdr_paper_white_nits"), Reach::Hdr);
         assert_eq!(reach("light.hdr_peak_nits"), Reach::Hdr);
+        assert_eq!(reach("sensor.nearby"), Reach::Sensor);
+        assert_eq!(reach("sensorium"), Reach::Restart);
         assert_eq!(reach("vine_tiles"), Reach::Restart);
         assert_eq!(reach("render.rockery"), Reach::Restart);
     }

@@ -450,7 +450,7 @@ pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Conf
         let focus = [a.1[0], a.1[1] + MIDDLE_VOXELS, a.1[2]];
         for &yaw in &yaws {
             let (cam, _) = camera(&world, focus, yaw, OUT_VOXELS[0]);
-            let chosen = sensor_choice(Some(id), cam.eye(), &animals, sensor.range_m / vm as f32, sensor.most, wraps);
+            let chosen = sensor_choice(Some(id), cam.eye(), &animals, Some(sensor.range_m / vm as f32), sensor.most, wraps);
             aim(live, cam, &format!("cost {id} yaw {yaw}"))?;
             let n = live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
                 look.sensor.show = SensorShow::Patch;
@@ -596,7 +596,7 @@ pub fn which(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
                 (dx.hypot(pos[1] - eye[1]).hypot(dz)) * vm as f32
             };
             let dist: std::collections::BTreeMap<u64, f32> = animals.iter().map(|&(a, pos)| (a, metres(pos))).collect();
-            let b = sensor_choice(Some(id), eye, &animals, range, sensor.most, wraps);
+            let b = sensor_choice(Some(id), eye, &animals, Some(range), sensor.most, wraps);
             // The others whose middle lands in the picture (a tenth's margin), nearest first.
             let mut in_view: Vec<(f32, u64)> = animals.iter().filter(|a| a.0 != id).filter_map(|&(a, pos)| {
                 let (dx, dz) = wraps.short(eye, pos);

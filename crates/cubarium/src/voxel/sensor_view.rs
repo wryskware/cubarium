@@ -22,9 +22,10 @@ pub struct SensorConfig {
     pub animal_fill: f32,
     /// Seconds a patch takes to ease in when its animal is hidden, and out when it is seen.
     pub ease_seconds: f32,
-    /// Which animals, an interim rule until Wrysk chooses: the animal picked on the drone
-    /// screen at any range, then the others within this many metres of the drone, nearest
-    /// first, `most` in all.
+    /// Which animals (Wrysk 2026-12-15): the animal picked on the drone's screen, at any range.
+    /// `nearby` (a dev switch, off; Wrysk: "B could be like a tech tree upgrade") adds the
+    /// others within `range_m` metres of the drone, nearest first, `most` in all.
+    pub nearby: bool,
     pub range_m: f32,
     pub most: usize,
 }
@@ -34,12 +35,12 @@ impl Default for SensorConfig {
         let s = SensorStyle::DEFAULT;
         Self {
             reach: s.reach, reach_least_px: s.reach_least_px, band: s.band, plant_outline: s.plant_outline,
-            animal_fill: s.animal_fill, ease_seconds: s.ease_s, range_m: RANGE_M, most: SLOTS,
+            animal_fill: s.animal_fill, ease_seconds: s.ease_s, nearby: false, range_m: RANGE_M, most: SLOTS,
         }
     }
 }
 
-/// The interim rule's range, metres from the drone.
+/// The `nearby` switch's range, metres from the drone.
 pub const RANGE_M: f32 = 20.0;
 
 impl SensorConfig {

@@ -37,6 +37,9 @@ replace this.
 - The patch's edge (look question 4, from pictures of a fade, a rim and scanlines): **Scan**, the edge breaks
   into the cyber look's own horizontal scanlines, like a sensor feed at its border, "if it's done well and
   isn't expensive". The patch also eases in and out by the same rows.
+- Which animals (look question 2, 2026-12-15, from pictures of three options): **A**, only the animal picked on
+  the drone's screen. Every hidden animal within 20 m of the drone (B) is a dev panel switch for now; Wrysk sees
+  B as a possible tech-tree upgrade later, and A itself might become an unlock.
 
 ## What exists to build on
 
