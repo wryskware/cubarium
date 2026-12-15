@@ -7,7 +7,7 @@ use cubarium_voxel_flora::{Face, FaceDir, SpurPhase, VineSeed};
 
 #[test]
 fn vanish_encoder_vine_tile_changes_at_once_while_another_is_still_fading() {
-    let c = Config { depth: 12, ..config(Topology::Ring) };
+    let c = Config { depth: 12, soil_hold_deg: 0.0, ..config(Topology::Ring) };
     let mut w = world(&c);
     let mut f = Flora::new(FloraConfig::default());
     let fauna = Fauna::new(FaunaConfig::default());

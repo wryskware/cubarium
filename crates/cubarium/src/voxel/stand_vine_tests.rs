@@ -4,7 +4,7 @@ use cubarium_voxel::{Config, Material, World};
 use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, SpurPhase, VineSeed};
 
 fn plot() -> (World, Flora) {
-    let mut world = World::empty(Config { width: 16, height: 10, depth: 6, ..Config::default() });
+    let mut world = World::empty(Config { width: 16, height: 10, depth: 6, soil_hold_deg: 0.0, ..Config::default() });
     for x in 0..16 {
         for z in 0..6 {
             world.apply(cubarium_voxel::Command::SetMaterial { x, y: 1, z, material: Material::Soil });
