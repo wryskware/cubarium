@@ -232,6 +232,8 @@ def builds_in_tree(task):
 # target of a host held by labd's running tasks, the next one goes to another host or waits here,
 # pending and holding nothing, rather than inside snaprun on threads it was charged for.
 SHARED_TARGETS = 2
+MIRROR_SWEEP = "/build/cubarium-tools/slot-mirror.sh"   # [build] mirror_sweep (sweep_mirrors)
+MIRROR_HOSTS = ("eidolon", "vesper", "wardian")          # [build] mirror_hosts: hosts cargo-slot mirrors to
 
 
 def holds_shared_target(task):
@@ -3371,10 +3373,87 @@ class Daemon:
 
     def janitor(self):
         self.collect_remote_prunes()
+        self.collect_mirror_sweeps()
         if self._due("janitor", 600):
             self.prune_trees(paced=True)
             self.prune_artifacts()
             self.prune_remotes()
+            self.sweep_mirrors()
+
+    # ------------------------------------------------------------------ cargo-slot mirrors
+    # cargo-slot.sh keeps a mirror of each desktop worktree, with its own btrfs target, on eidolon, vesper and
+    # wardian (/build/cubarium-tools/slot-mirror.sh: /build/cubarium-worktrees/<label>,
+    # /build/targets/cubarium/<label>), outside labd's root. Before 2026-12-14 only slot-mirror's own sync
+    # swept mirrors of removed trees, under cargo-slot's 60 s timeout, so they piled up: eidolon held 336 dead
+    # mirrors, /build 97 % full, and labd refused every tree-building job there. Each janitor tick runs
+    # `slot-mirror.sh sweep --max [build] mirror_sweep_max (40) HOST` once per up host of
+    # [build] mirror_hosts, detached at the lowest priority (the tool removes at idle IO priority, skips a
+    # mirror a slot call holds or a process there works in). Never on a host that runs a timing task, and no
+    # timing task starts on a host while its sweep runs (disk_refusal). A sweep still running after
+    # mirror_sweep_timeout_s (900) is killed. [build] mirror_sweep names the tool; a missing file = off.
+    def sweep_mirrors(self):
+        build = self.inv.build
+        tool = Path(str(build.get("mirror_sweep", MIRROR_SWEEP))).expanduser()
+        if not tool.is_file():
+            return
+        self._mirror_sweeps = sweeps = getattr(self, "_mirror_sweeps", {})
+        running = {}
+        for row in self.store.q("SELECT host, spec FROM tasks WHERE state='running' AND host IS NOT NULL"):
+            running.setdefault(row["host"], []).append(Task.from_dict(json.loads(row["spec"] or "{}")))
+        names = build.get("mirror_hosts", MIRROR_HOSTS)
+        for name in names.split() if isinstance(names, str) else names:
+            host = self.inv.hosts.get(name)
+            if host is None or host.kind in ("local", "ec2") or not host.enabled or not host.up:
+                continue
+            if name in sweeps or self.backing_off(name):
+                continue
+            if any(quiet_task(task) for task in running.get(name, ())):
+                self.log(f"mirror sweep {name}: deferred (a timing task runs there)")
+                continue
+            log = tempfile.TemporaryFile(mode="w+")
+            argv = ["nice", "-n", "19", str(tool), "sweep", "--max", str(int(build.get("mirror_sweep_max", 40))), name]
+            try:
+                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+            except OSError as error:
+                log.close()
+                self.log(f"mirror sweep {name}: {error}")
+                continue
+            sweeps[name] = (proc, log, self.clock())
+
+    def mirror_sweep_running(self, name):
+        entry = getattr(self, "_mirror_sweeps", {}).get(name)
+        return entry is not None and entry[0].poll() is None
+
+    def collect_mirror_sweeps(self):
+        sweeps = getattr(self, "_mirror_sweeps", {})
+        limit = float(self.inv.build.get("mirror_sweep_timeout_s", 900))
+        for name, (proc, log, started) in list(sweeps.items()):
+            if proc.poll() is None:
+                if self.clock() - started < limit:
+                    continue
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    continue   # gone at the next check
+                self.log(f"mirror sweep {name}: killed after {limit:.0f}s")
+            del sweeps[name]
+            log.seek(0)
+            lines = [line.strip() for line in log.read().splitlines() if line.strip()]
+            log.close()
+            summary = next((line for line in reversed(lines) if line.startswith(f"sweep: {name}: removed ")), None)
+            if summary is None:
+                self.log(f"mirror sweep {name}: rc {proc.returncode}: {(lines or ['no output'])[-1][-300:]}")
+                continue
+            match = re.search(r"removed (\d+), (\d+) dead left, (\d+) in use", summary)
+            if match and int(match.group(1)):
+                self.log(summary)
+                self.events.emit("mirrors-swept", host=name, removed=int(match.group(1)),
+                                 left=int(match.group(2)), in_use=int(match.group(3)))
 
     # ------------------------------------------------------------------ remote disk
     # Remote hosts keep per-commit trees (<root>/trees/<commit16>: a cargo-test or tree command's source
@@ -3481,6 +3560,8 @@ class Daemon:
         pending = getattr(self, "_remote_prunes", {}).get(host.name)
         if pending and not pending[0].done() and pending[1].get("allow_target"):
             return f"{host.name}: labd is pruning its cargo target there"
+        if quiet_task(task) and self.mirror_sweep_running(host.name):
+            return f"{host.name}: labd is sweeping dead cargo-slot mirrors there (a timing waits for a quiet disk)"
         if host.disk_free_gb is None:
             return None
         free, need = host.disk_free_gb - claimed, self.disk_need_gb(task, host)
