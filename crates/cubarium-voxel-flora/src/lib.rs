@@ -102,6 +102,7 @@ mod film;
 mod mycelium;
 #[cfg(test)]
 mod mycelium_tests;
+#[cfg(test)] mod mycelium_indep_tests;
 pub use mycelium::{CapDraw, Mycelium, MyceliumConfig, NetSums, Network, Troop, cap_sizes, face_wetness};
 /// Flora biophysical rate derivation from [`cubarium_voxel::weather::EcologyClocks`] (ECO-C4a).
 pub mod derive;
