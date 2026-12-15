@@ -2438,7 +2438,14 @@ fn a_half_saturated_root_box_settles_at_an_interior_stress() {
         (Species::Umbrellafrond, 0.0),
     ] {
         let mut world = box_world(9);
-        let mut flora = Flora::new(FloraConfig::default());
+        // The subject is the species' 18-cell box half saturated: the box stays the
+        // species' at every size (root water's `roots_grow` would size it by a crown
+        // measured at the default 0.25 m cell, not this world's 1 m).
+        let config = FloraConfig {
+            roots_grow: false,
+            ..FloraConfig::default()
+        };
+        let mut flora = Flora::new(config);
         assert!(flora.apply(
             &world,
             Command::Seed {

@@ -400,6 +400,9 @@ fn one_voxel_shared_by_two_species_splits_exactly_by_demand() {
     let wp = cubarium_voxel::Materials::DEFAULT.wilting_point(Material::Soil);
     let pore = wp + a * (cubarium_voxel::Materials::DEFAULT.field_capacity(Material::Soil) - wp);
     let mut world = one_shared_voxel(pore);
+    // The soil's moisture and the split by demand are root water before 2026-12-14, kept as
+    // the knobs' off values.
+    (config.income_follows_drink, config.roots_grow, config.bigger_drinks_first) = (false, false, false);
     let mut flora = Flora::new(config);
     assert!(flora.apply(
         &world,

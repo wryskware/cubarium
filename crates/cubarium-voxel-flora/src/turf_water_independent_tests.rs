@@ -310,6 +310,9 @@ fn scarce_root_water_is_split_in_the_ratio_of_demand() {
         sc.full_water = 1e-6;
         sc.transpiration_m_per_s = 1.0;
     }
+    // The split in the ratio of demand is the rule before 2026-12-14, kept as the knobs' off
+    // value; the bigger plant drinking first is `root_water_tests`'.
+    (fc.roots_grow, fc.bigger_drinks_first) = (false, false);
     let mut flora = Flora::new(fc);
     plant(&mut flora, &world, 1, 0, TREE, 0.25);
     plant(&mut flora, &world, 2, 0, OTHER, 0.75);

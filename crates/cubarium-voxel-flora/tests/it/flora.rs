@@ -530,6 +530,8 @@ fn a_starved_shared_root_box_is_emptied_once_and_split_by_demand() {
         cubarium_voxel::Materials::DEFAULT.wilting_point(Material::Soil),
     ));
     let mut config = FloraConfig::default();
+    // The split by demand is root water before 2026-12-14, kept as the knobs' off values.
+    (config.income_follows_drink, config.roots_grow, config.bigger_drinks_first) = (false, false, false);
     config.bloomcrown.transpiration_m_per_s = 500.0;
     config.bloomcrown.specific_leaf_area_m2_per_kg = 2.0;
     config.bloomcrown.foliage_kg_per_unit = 0.1;
