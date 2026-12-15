@@ -892,6 +892,10 @@ mod frame_tails;
 #[path = "feed_step.rs"]
 mod feed_step;
 
+/// FEED-STEP-TESTS: the independent pass over `[light] life_step` (`feed_step_indep_tests.rs`).
+#[path = "feed_step_indep_tests.rs"]
+mod feed_step_indep;
+
 /// FEED-PACE-TESTS: the independent pass over the paced GPU world (`feed_pace_indep.rs`).
 #[path = "feed_pace_indep.rs"]
 mod pace_indep;
