@@ -33,6 +33,13 @@
 //   the patch whose animal has a pixel in it); `sensorRows`, `sensorColumns` (cells): the
 //   separable exact distance transform within R cells of each rect's cells; `sensor` (pixels):
 //   the composite, eased per animal, marking its pixels for the temporal resolves.
+//
+// SENSOR-TRIM: the tiled passes (snapshot, mask, rows, columns, composite) take the head's
+// words they read (the CPU's rects and plan, the boxes pass's eases, reaches and patches, none
+// of which changes during them) into workgroup memory once a workgroup, so a pixel's or a
+// cell's many reads of them are not each a trip to the record (an atomic load); and the
+// composite's counts are added up in workgroup memory, one atomic each a workgroup into the
+// record, not one a pixel into one word.
 
 @group(0) @binding(13) var<storage, read_write> sensorRec: array<atomic<u32>>;
 // mode: x unused (0; it chose among the edges shown to Wrysk), y the cell (pixels), z the distance's
@@ -52,10 +59,33 @@ const SENSOR_FAR = 1e4;
 const SENSOR_NO_FIGURE = 0xffffffffu;
 
 fn sensorWord(i: u32) -> u32 { return atomicLoad(&sensorRec[i]); }
-fn sensorCapPx() -> u32 { return sensorWord(SENSOR_CAP_PX); }
+
+// SENSOR-TRIM: the head's words up to the patches' end, as the tiled passes read them
+// ([`sensorLoadHead`] first); and the composite's counts a workgroup (the patch's, hidden and
+// visible pixels, then each slot's hidden pixels).
+const SENSOR_HEAD_READ = 489u;
+const SENSOR_TALLIES = 19u;
+const_assert SENSOR_HEAD_READ == SENSOR_PATCHES + 1u + 8u * SENSOR_SLOTS;
+const_assert SENSOR_TALLIES == 3u + SENSOR_SLOTS;
+var<workgroup> sensorHeadWords: array<u32, 489>;
+var<workgroup> sensorTally: array<atomic<u32>, 19>;
+
+// A tiled pass's first step, by each of its 64 threads (`lane`), in uniform control flow.
+fn sensorLoadHead(lane: u32) {
+    for (var i = lane; i < SENSOR_HEAD_READ; i += 64u) {
+        sensorHeadWords[i] = atomicLoad(&sensorRec[i]);
+    }
+    if (lane < SENSOR_TALLIES) { atomicStore(&sensorTally[lane], 0u); }
+    workgroupBarrier();
+}
+
+// A head word, as the workgroup loaded it (tiled passes only).
+fn sensorHead(i: u32) -> u32 { return sensorHeadWords[i]; }
+
+fn sensorCapPx() -> u32 { return sensorHead(SENSOR_CAP_PX); }
 fn sensorCell() -> i32 { return max(1, i32(sensorU.mode.y)); }
-fn sensorEaseOf(slot: u32) -> f32 { return bitcast<f32>(sensorWord(SENSOR_EASE + slot)); }
-fn sensorReachOf(slot: u32) -> f32 { return bitcast<f32>(sensorWord(SENSOR_REACH + slot)); }
+fn sensorEaseOf(slot: u32) -> f32 { return bitcast<f32>(sensorHead(SENSOR_EASE + slot)); }
+fn sensorReachOf(slot: u32) -> f32 { return bitcast<f32>(sensorHead(SENSOR_REACH + slot)); }
 
 // One rect: its screen origin and size (pixels, whole cells), its bases in the planes (pixels
 // and cells) and its first pixel and cell tiles.
@@ -63,8 +93,8 @@ struct SensorRect { origin: vec2<i32>, size: vec2<i32>, px: u32, cells: u32, pxT
 
 fn sensorRectAt(k: u32) -> SensorRect {
     let r = SENSOR_RECT + SENSOR_RECT_WORDS * k;
-    return SensorRect(vec2<i32>(i32(sensorWord(r)), i32(sensorWord(r + 1u))), vec2<i32>(i32(sensorWord(r + 2u)), i32(sensorWord(r + 3u))),
-        sensorWord(r + 4u), sensorWord(r + 5u), sensorWord(r + 6u), sensorWord(r + 7u));
+    return SensorRect(vec2<i32>(i32(sensorHead(r)), i32(sensorHead(r + 1u))), vec2<i32>(i32(sensorHead(r + 2u)), i32(sensorHead(r + 3u))),
+        sensorHead(r + 4u), sensorHead(r + 5u), sensorHead(r + 6u), sensorHead(r + 7u));
 }
 
 // A tiled dispatch's workgroup: whether it holds a pixel (or with `cells` a cell) of a rect,
@@ -74,11 +104,11 @@ struct SensorTile { ok: bool, rect: SensorRect, local: vec2<i32> }
 fn sensorTile(wid: vec3<u32>, lid: vec3<u32>, cells: bool) -> SensorTile {
     let tile = wid.x + wid.y * SENSOR_TILE_ROW;
     var out = SensorTile(false, sensorRectAt(0u), vec2(0));
-    if (tile < sensorWord(select(SENSOR_PX_TILES, SENSOR_CELL_TILES, cells))) {
-        let n = min(sensorWord(SENSOR_RECTS), SENSOR_MOST_RECTS);
+    if (tile < sensorHead(select(SENSOR_PX_TILES, SENSOR_CELL_TILES, cells))) {
+        let n = min(sensorHead(SENSOR_RECTS), SENSOR_MOST_RECTS);
         var k = 0u;
         for (var j = 1u; j < n; j++) {
-            if (tile >= sensorWord(SENSOR_RECT + SENSOR_RECT_WORDS * j + select(6u, 7u, cells))) { k = j; }
+            if (tile >= sensorHead(SENSOR_RECT + SENSOR_RECT_WORDS * j + select(6u, 7u, cells))) { k = j; }
         }
         let r = sensorRectAt(k);
         let dims = r.size / select(1, sensorCell(), cells);
@@ -103,7 +133,7 @@ fn sensorCellIndex(r: SensorRect, q: vec2<i32>) -> u32 {
     return r.cells + u32(l.y) * u32(dims.x) + u32(l.x);
 }
 
-fn sensorPlane(k: u32) -> u32 { return 5u * sensorCapPx() + 2u * sensorWord(SENSOR_CAP_CELLS) * k; }
+fn sensorPlane(k: u32) -> u32 { return 5u * sensorCapPx() + 2u * sensorHead(SENSOR_CAP_CELLS) * k; }
 
 fn sensorCellAt(k: u32, i: u32) -> vec2<f32> {
     let b = sensorPlane(k) + 2u * i;
@@ -216,13 +246,13 @@ fn sensorPlantEdge(p: vec2<i32>, dims: vec2<i32>, h: Hit) -> f32 {
 
 struct SensorPatch { lo: vec2<i32>, hi: vec2<i32>, slot: u32 }
 
-fn sensorPatchCount() -> u32 { return min(sensorWord(SENSOR_PATCHES), SENSOR_SLOTS); }
+fn sensorPatchCount() -> u32 { return min(sensorHead(SENSOR_PATCHES), SENSOR_SLOTS); }
 
 fn sensorPatchAt(k: u32) -> SensorPatch {
     let b = SENSOR_PATCHES + 1u + 8u * k;
-    let lo = vec2(bitcast<i32>(sensorWord(b)), bitcast<i32>(sensorWord(b + 1u)));
-    let hi = vec2(bitcast<i32>(sensorWord(b + 2u)), bitcast<i32>(sensorWord(b + 3u)));
-    return SensorPatch(lo, hi, sensorWord(b + 4u));
+    let lo = vec2(bitcast<i32>(sensorHead(b)), bitcast<i32>(sensorHead(b + 1u)));
+    let hi = vec2(bitcast<i32>(sensorHead(b + 2u)), bitcast<i32>(sensorHead(b + 3u)));
+    return SensorPatch(lo, hi, sensorHead(b + 4u));
 }
 
 // Whether the pixels `lo` to `hi` (inclusive) meet a patch's grown box.
@@ -258,7 +288,9 @@ fn sensorArm() {
 // A rect pixel's planes cleared, and the surface's words the model look reads kept as the
 // terrain alone left them (before the life passes).
 @compute @workgroup_size(8, 8)
-fn sensorSnapshot(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn sensorSnapshot(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    sensorLoadHead(lane);
     let t = sensorTile(wid, lid, false);
     if (!t.ok) { return; }
     let dims = vec2<i32>(textureDimensions(surface));
@@ -292,7 +324,7 @@ fn sensorBoxes(@builtin(local_invocation_index) s: u32) {
         let wanted = ((sensorWord(SENSOR_WANTED) >> s) & 1u) != 0u;
         let hidden = wanted && sensorWord(SENSOR_HIDDEN_FRAGMENTS + s) != 0u;
         let step = bitcast<f32>(sensorWord(SENSOR_STEP));
-        let ease = clamp(sensorEaseOf(s) + select(-step, step, hidden), 0.0, 1.0);
+        let ease = clamp(bitcast<f32>(sensorWord(SENSOR_EASE + s)) + select(-step, step, hidden), 0.0, 1.0);
         atomicStore(&sensorRec[SENSOR_EASE + s], bitcast<u32>(ease));
         if (hidden || ease > 0.0) { atomicStore(&sensorAny, 1u); }
         var reach = 0.0;
@@ -332,7 +364,9 @@ fn sensorBoxes(@builtin(local_invocation_index) s: u32) {
 // neighbours', while it writes the frame), and its seed: the reach and slot (plus one) of the
 // patch whose animal has a pixel in it (the most reach of them), else none.
 @compute @workgroup_size(8, 8)
-fn sensorMask(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn sensorMask(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    sensorLoadHead(lane);
     let t = sensorTile(wid, lid, true);
     if (!t.ok) { return; }
     let dims = vec2<i32>(textureDimensions(surface));
@@ -364,7 +398,9 @@ fn sensorMask(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
 // Along a cell's row (in its rect), the seeded cell within R cells whose patch edge is
 // nearest: its distance (cells) and its slot plus one (0: none).
 @compute @workgroup_size(8, 8)
-fn sensorRows(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn sensorRows(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    sensorLoadHead(lane);
     let t = sensorTile(wid, lid, true);
     if (!t.ok) { return; }
     let c = sensorCell();
@@ -390,7 +426,9 @@ fn sensorRows(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
 // to a patch's edge (pixels, from cell centres; less than 0 inside) and that patch's slot plus
 // one. Exact for one reach (one animal, or animals alike in height); with several, near enough.
 @compute @workgroup_size(8, 8)
-fn sensorColumns(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn sensorColumns(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    sensorLoadHead(lane);
     let t = sensorTile(wid, lid, true);
     if (!t.ok) { return; }
     let c = sensorCell();
@@ -473,7 +511,21 @@ fn sensorCover(p: vec2<i32>, dims: vec2<i32>, r: SensorRect, l: vec2<i32>) -> ve
 }
 
 @compute @workgroup_size(8, 8)
-fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    sensorLoadHead(lane);
+    sensorCompositeAt(wid, lid);
+    workgroupBarrier();
+    // The workgroup's counts into the record: the patch's, hidden and visible pixels at
+    // SENSOR_COUNT_PATCH.., each slot's hidden pixels at SENSOR_HIDDEN_PIXELS.
+    if (lane < SENSOR_TALLIES) {
+        let n = atomicLoad(&sensorTally[lane]);
+        if (n != 0u) { atomicAdd(&sensorRec[select(SENSOR_HIDDEN_PIXELS + lane - 3u, SENSOR_COUNT_PATCH + lane, lane < 3u)], n); }
+    }
+}
+
+// The composite at one pixel (its counts into the workgroup's tallies).
+fn sensorCompositeAt(wid: vec3<u32>, lid: vec3<u32>) {
     let t = sensorTile(wid, lid, false);
     let dims = vec2<i32>(textureDimensions(surface));
     let p = t.rect.origin + t.local;
@@ -482,10 +534,10 @@ fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let a = sensorAt(i);
     if (a.hit.kind == 3u) {
         if (a.hidden) {
-            atomicAdd(&sensorRec[SENSOR_COUNT_HIDDEN], 1u);
-            if (a.slot < SENSOR_SLOTS) { atomicAdd(&sensorRec[SENSOR_HIDDEN_PIXELS + a.slot], 1u); }
+            atomicAdd(&sensorTally[1], 1u);
+            if (a.slot < SENSOR_SLOTS) { atomicAdd(&sensorTally[3u + a.slot], 1u); }
         } else {
-            atomicAdd(&sensorRec[SENSOR_COUNT_VISIBLE], 1u);
+            atomicAdd(&sensorTally[2], 1u);
         }
     }
     if (!sensorNearPatch(p, p)) { return; }
@@ -495,7 +547,7 @@ fn sensor(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         cover = vec2(1.0, sensorRowEase(sensorRowKeep(p, dims), sensorEaseOf(a.slot)));
     }
     if (cover.x > 0.0 && cover.y > 0.0) {
-        atomicAdd(&sensorRec[SENSOR_COUNT_PATCH], 1u);
+        atomicAdd(&sensorTally[0], 1u);
         atomicOr(&sensorRec[SENSOR_HEAD + sensorCapPx() + i], SENSOR_MARK_BIT);
         let normal = sensorBefore(i);
         var cyber = sensorGroundInk(p, dims, t.rect, i);

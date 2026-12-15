@@ -2160,6 +2160,13 @@ impl Life {
             }
             known &= !shapes.is_empty() && !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
             for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
+                // SENSOR-TRIM: each shape's screen box, for a rect far wider than its animal
+                // (the first shape is the cubes' while they draw, the rest a fine model's levels).
+                if std::env::var_os("CUBARIUM_SENSOR_BOXES").is_some() {
+                    let boxes: Vec<_> = shapes.iter().map(|s| s.screen(view, size, base)).collect();
+                    eprintln!("sensor boxes: slot {slot} animal {} tile {tile} b {is_b} base {base:?} known {known} cubes {} shapes {boxes:?}",
+                        f.id, !hidden.is_some_and(|h| h.hides(index)));
+                }
                 if known {
                     for s in &shapes {
                         needs[slot] = needs[slot].union(s.screen(view, size, base));
