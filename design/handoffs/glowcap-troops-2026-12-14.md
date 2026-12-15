@@ -72,6 +72,18 @@ save: caps regrow full in 120 s at moisture 0.7 or more, a cap lives 2.3 days, a
    mycelium in the 2.3 days between the saves, against 13 to 16 kg of caps and 49 to 63 kg of mycelium
    standing.
 
+**Cave glowcaps** (roofed, 5 to 6 %) have no litter or wood in reach and no reserve, yet keep their mycelium.
+They live on a flow, with mass conserved: their shed caps fall to their own face as litter and are eaten back
+next step (enough to pay upkeep), and spores from the rest of the map die in their box as litter (most of the
+cap rebuild). So caves are fed by the fields' spore rain; with the fields gone they need their own food, the
+dark seep (`dark_uptake_per_s`, off today under `substrate_required`). Probe:
+`crates/cubarium/examples/glowcap_feed_probe.rs` (branch `glowcap-troops`).
+
+Two cautions. The save carries a soil regression of 12-11 (the ecology rebalance topic is fixing it): upland
+soil sits at wilting point through the wet seasons too, so moisture here reads drier than intended, and a
+wetter meadow will feed its glowcaps more, not less. And the litter by an open-meadow glowcap is about 70 % of
+what lies under trees (box medians 24 and 34 g), so food alone does not tell meadow from forest.
+
 ## Wrysk's direction (2026-12-14)
 
 - Mushrooms stand in troops, not across fields.

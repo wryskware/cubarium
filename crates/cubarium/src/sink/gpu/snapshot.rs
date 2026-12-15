@@ -430,6 +430,8 @@ impl PackSnapshot {
             crowns: CrownCache::none(),
             burrs: self.scene_shares.as_ref().map_or(&f.burrs[..], |s| s.burrs.as_slice()),
             field: cubarium_voxel_flora::GroundCover::none(),
+            // MYC-FIELD: the troops are not mirrored yet (package 3 draws them).
+            mycelium: cubarium_voxel_flora::Mycelium::none(),
         }
     }
 
@@ -1540,6 +1542,10 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
         film,
         film_mineral,
         film_energy,
+        myc,
+        myc_mineral,
+        myc_energy,
+        net,
         vine_seeds,
     } = s;
     d.site = *site;
@@ -1560,6 +1566,10 @@ fn copy_ground(d: &mut Ground, s: &Ground) {
     d.sprouting = *sprouting;
     d.sprouting_fungus = *sprouting_fungus;
     d.film = *film;
+    d.myc = *myc;
+    d.myc_mineral = *myc_mineral;
+    d.myc_energy = *myc_energy;
+    d.net = *net;
     d.film_mineral = *film_mineral;
     d.film_energy = *film_energy;
     d.vine_seeds = *vine_seeds;

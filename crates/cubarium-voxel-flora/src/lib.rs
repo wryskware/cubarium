@@ -99,6 +99,11 @@ mod canopy_establish_tests;
 #[cfg(test)]
 mod built_landing_tests;
 mod film;
+mod mycelium;
+#[cfg(test)]
+mod mycelium_tests;
+#[cfg(test)] mod mycelium_indep_tests;
+pub use mycelium::{CapDraw, Mycelium, MyceliumConfig, NetSums, Network, Troop, cap_sizes, face_wetness};
 /// Flora biophysical rate derivation from [`cubarium_voxel::weather::EcologyClocks`] (ECO-C4a).
 pub mod derive;
 /// The ground-cover field (GROUNDCOVER-1): see [`groundcover`].
@@ -822,6 +827,18 @@ pub struct Ground {
     pub film_mineral: f64,
     /// The energy held in the film, respired as heat at the stock's current density.
     pub film_energy: f64,
+    /// **Mycelium** (MYC-FIELD, [`mycelium`]): the glowcap's living mycelium on this face, kg
+    /// dry, with its mineral and energy as the film keeps its own, and the network that owns
+    /// it (`0` for none; `myc > 0` exactly where `net != 0`). Not in the compact ground record:
+    /// saved beside it by [`snapshot`] (so this package changes no save layout).
+    #[serde(skip)]
+    pub myc: f64,
+    #[serde(skip)]
+    pub myc_mineral: f64,
+    #[serde(skip)]
+    pub myc_energy: f64,
+    #[serde(skip)]
+    pub net: u32,
     /// **Latticevine seeds** voided here by an animal (roster mechanics fix 3): the vine's
     /// seed bank on this face, beside the stands' [`Ground::seeds`]. Tested at the site's
     /// bank check by the lanternberry's rule — one whole seed and a site it can establish
@@ -863,6 +880,10 @@ impl Ground {
             film: 0.0,
             film_mineral: 0.0,
             film_energy: 0.0,
+            myc: 0.0,
+            myc_mineral: 0.0,
+            myc_energy: 0.0,
+            net: 0,
             vine_seeds: None,
         }
     }
@@ -4167,6 +4188,9 @@ pub struct FloraConfig {
     /// growth linearly. Leaves canopy LAI, shading, and plant transpiration untouched.
     #[serde(default = "default_productivity_scale")]
     pub productivity_scale: f64,
+    /// **The glowcap's mycelium and troops** (MYC-FIELD, [`mycelium`]).
+    #[serde(default)]
+    pub mycelium: MyceliumConfig,
 }
 
 fn default_productivity_scale() -> f64 {
@@ -4301,6 +4325,7 @@ impl FloraConfig {
             groundcover_root_side_weight: default_groundcover_root_side_weight(),
             groundcover_founder_cover: default_groundcover_founder_cover(),
             productivity_scale: default_productivity_scale(),
+            mycelium: MyceliumConfig::derived(clocks),
         };
         for sp in Species::ALL {
             if let Some(spec) = derive::photo_spec(sp) {
@@ -5049,6 +5074,37 @@ pub struct FloraLedger {
     pub film_respired: f64,
     pub film_to_litter: f64,
     pub film_consumed: f64,
+    /// **Mycelium and troops** (MYC-FIELD, [`mycelium`]), organic matter, cumulative
+    /// diagnostics in no `expected_*` total: founded (also in `seeded_organic_in`); grown on
+    /// the faces; food taken `[litter, dead wood, seep]` (the seep also in `seep_organic_in`);
+    /// respired (also in `respired_out`); died to litter; grazed (also in
+    /// `consumed_organic_out`); paid into the networks' stores; stores died to litter; caps
+    /// built from a store; caps died to litter; caps eaten (also in `consumed_organic_out`);
+    /// caps cast as spores onto new faces.
+    #[serde(default)]
+    pub myc_seeded: f64,
+    #[serde(default)]
+    pub myc_grown: f64,
+    #[serde(default)]
+    pub myc_uptake_by_pool: [f64; 3],
+    #[serde(default)]
+    pub myc_respired: f64,
+    #[serde(default)]
+    pub myc_to_litter: f64,
+    #[serde(default)]
+    pub myc_taken: f64,
+    #[serde(default)]
+    pub myc_fruited: f64,
+    #[serde(default)]
+    pub store_to_litter: f64,
+    #[serde(default)]
+    pub caps_built: f64,
+    #[serde(default)]
+    pub caps_to_litter: f64,
+    #[serde(default)]
+    pub caps_taken: f64,
+    #[serde(default)]
+    pub caps_spored: f64,
     /// **The ground-cover field** ([`groundcover`]), diagnostics in no `expected_*` total:
     /// cover founded, in faces (`cover · faces`), per species; cover lost by cause
     /// (`[cause][species]`, faces: a retreat to what the base holds, drowning, a remnant
@@ -5417,6 +5473,9 @@ pub struct FloraView<'a> {
     pub burrs: &'a [Burr],
     /// The ground-cover field ([`groundcover`]): empty with the switch off.
     pub field: &'a GroundCover,
+    /// The glowcap's networks and troops ([`mycelium`]); [`Mycelium::none`] for a view built
+    /// by hand.
+    pub mycelium: &'a Mycelium,
 }
 
 impl<'a> FloraView<'a> {
@@ -6154,7 +6213,8 @@ impl<'a> FloraView<'a> {
     /// Organic matter in every living and dead stock, the seed banks and the latticevines
     /// included. The site's mineral pool is not organic matter and is not in here.
     pub fn organic(&self) -> f64 {
-        self.burrs.iter().map(|b| b.organic).sum::<f64>()
+        self.mycelium.stock().organic
+            + self.burrs.iter().map(|b| b.organic).sum::<f64>()
             + self.field.stocks(self.config).0
             + self.cover.organic(&self.config.latticevine)
             + self.stands.iter().map(|s| s.material()).sum::<f64>()
@@ -6166,6 +6226,7 @@ impl<'a> FloraView<'a> {
                         + g.dead_wood
                         + g.carrion
                         + g.film
+                        + g.myc
                         + g.vine_seed_organic()
                         + g.seeds.iter().map(|c| c.organic).sum::<f64>()
                 })
@@ -6175,7 +6236,8 @@ impl<'a> FloraView<'a> {
     /// Mineral in every stock: the sites' pools, the mineral held in litter, dead wood
     /// and the seed banks, and the mineral standing in living tissue.
     pub fn mineral(&self) -> f64 {
-        self.burrs.iter().map(|b| b.mineral).sum::<f64>()
+        self.mycelium.stock().mineral
+            + self.burrs.iter().map(|b| b.mineral).sum::<f64>()
             + self.field.stocks(self.config).1
             + self.stands.iter().map(|s| s.mineral).sum::<f64>()
             + self.cover.vines().iter().map(|v| v.mineral).sum::<f64>()
@@ -6188,6 +6250,7 @@ impl<'a> FloraView<'a> {
                         + g.dead_wood_mineral
                         + g.carrion_mineral
                         + g.film_mineral
+                        + g.myc_mineral
                         + g.vine_seeds.map_or(0.0, |l| l.mineral)
                         + g.seeds.iter().map(|c| c.mineral).sum::<f64>()
                 })
@@ -6367,7 +6430,8 @@ impl<'a> FloraView<'a> {
 
     /// Energy in every living and dead stock, the latticevines included.
     pub fn energy(&self) -> f64 {
-        self.burrs
+        self.mycelium.stock().energy
+            + self.burrs
             .iter()
             .map(|b| self.config.species(b.species).energy_density * b.organic)
             .sum::<f64>()
@@ -6386,6 +6450,7 @@ impl<'a> FloraView<'a> {
                         + g.dead_wood_energy
                         + g.carrion_energy
                         + g.film_energy
+                        + g.myc_energy
                         + self.config.latticevine.energy_density * g.vine_seed_organic()
                         + g.seeds
                             .iter()
@@ -6758,6 +6823,9 @@ pub struct Flora {
     /// [`FloraConfig::groundcover_field`] is on.
     #[serde(default)]
     pub(crate) field: GroundCover,
+    /// **The glowcap's networks** and what derives from them ([`mycelium`]).
+    #[serde(default)]
+    pub(crate) mycelium: Mycelium,
 }
 
 impl Flora {
@@ -6869,6 +6937,7 @@ impl Flora {
             ground_moves: Vec::new(),
             column_scratch: None,
             field: GroundCover::default(),
+            mycelium: Mycelium::default(),
         }
     }
 
@@ -7064,6 +7133,7 @@ impl Flora {
             crowns: &self.crowns,
             burrs: &self.burrs,
             field: &self.field,
+            mycelium: &self.mycelium,
         }
     }
 

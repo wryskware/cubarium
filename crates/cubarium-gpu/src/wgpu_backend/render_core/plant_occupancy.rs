@@ -121,6 +121,12 @@ impl PlantOccupancy {
         }
     }
 
+    /// FEED-STEP: **nothing to publish or resolve** beyond the life's last update: no page
+    /// held back for a later [`Self::record`] and the light mode the last resolve had.
+    pub fn quiet(&self, lit: bool) -> bool {
+        self.changed.is_empty() && self.last_lit == Some(lit)
+    }
+
     /// Keep this frame's dirty pages for a later [`Self::record`]: a frame that cannot
     /// publish yet (a load's lanes still going up) would otherwise lose them to the next
     /// expansion, which starts a new update.

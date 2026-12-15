@@ -2749,6 +2749,37 @@ impl std::str::FromStr for FsrMotion {
     }
 }
 
+/// FEED-STEP (`[light] life_step`): which clock a changing plant record's look (its cells'
+/// growth, fades, colours and glow) follows in the GPU world. A trial, not in the settings
+/// menu; the default is today's look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifeStep {
+    /// Every picture's clock (today's).
+    #[default]
+    Picture,
+    /// The picture's clock held from the first picture that shows each new world tick, so a
+    /// picture between two ticks redoes none of the plants' light.
+    Tick,
+}
+
+impl LifeStep {
+    pub fn name(self) -> &'static str {
+        match self { Self::Picture => "picture", Self::Tick => "tick" }
+    }
+}
+
+impl std::str::FromStr for LifeStep {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "picture" => Ok(Self::Picture),
+            "tick" => Ok(Self::Tick),
+            _ => Err(format!("life_step must be picture or tick, got {value:?}")),
+        }
+    }
+}
+
 impl std::str::FromStr for SmoothResolve {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
@@ -2870,6 +2901,8 @@ pub struct ShadeCapConfig {
     pub fsr_reactive: f32,
     /// PLANT-MV: what FSR's motion vectors hold (the plants' own by default).
     pub fsr_motion: FsrMotion,
+    /// FEED-STEP: the clock a changing plant's look follows in the GPU world.
+    pub life_step: LifeStep,
     pub shadow_growth_steps: u32,
     pub shadow_index_pages_per_frame: u32,
     pub shadow_tile_texels: u32,
@@ -2931,6 +2964,7 @@ impl Default for ShadeCapConfig {
             fsr_sharpness: 0.0,
             fsr_reactive: 0.5,
             fsr_motion: FsrMotion::Objects,
+            life_step: LifeStep::Picture,
             shadow_growth_steps: 4,
             shadow_index_pages_per_frame: 512,
             shadow_tile_texels: 128,
@@ -2987,6 +3021,8 @@ pub fn shade_cap() -> &'static Registry {
             "free camera, Smooth through FSR: the reactive mask on figures, water and plants without motion vectors while life moves (1 trusts this frame alone)"),
         Row::new("light.fsr_motion", "mode (camera, objects)", Range::any(),
             "free camera, Smooth through FSR: motion vectors from the camera alone, or the swaying plants' own too (a trial; not in the settings menu)"),
+        Row::new("light.life_step", "mode (picture, tick)", Range::any(),
+            "GPU world: a changing plant's growth, fades, colours and glow follow every picture's clock, or the clock of the picture that first showed the newest world tick (pictures between ticks redo none of the plants' light; a trial, not in the settings menu)"),
         Row::new("light.sun_shadows", "mode (map, traced)", Range::any(),
             "direct sun: filtered cached shadow map or traced shadows (software march without ray queries)"),
         Row::new("light.shadow_growth_steps", "steps", Range::nonneg(),
@@ -3120,8 +3156,10 @@ mod shade_cap_tests {
         let dump = table.dump(&copy).unwrap();
         // The shade cap's knobs, the shadow map's, the sun choice, the antialiasing choice, the
         // fine latticevine's four, the fine-pass sun mode, the Smooth resolve's two (FSR-PORT),
-        // FSR's motion (PLANT-MV) and its reactive mask (FSR-ON).
-        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1 + 1);
+        // FSR's motion (PLANT-MV), its reactive mask (FSR-ON) and the life clock's step
+        // (FEED-STEP).
+        assert_eq!(dump.len(), 14 + 12 + 1 + 1 + 4 + 1 + 2 + 1 + 1 + 1);
+        assert!(dump.iter().any(|d| d.path == "light.life_step" && d.value == "\"picture\""));
         assert!(dump.iter().any(|d| d.path == "light.shadow_hold_tiles" && d.value == "false"));
         assert!(dump.iter().any(|d| d.path == "light.sun_shadows" && d.value == "\"traced\""));
         assert!(dump.iter().any(|d| d.path == "light.fine_sun" && d.value == "\"hardware\""));

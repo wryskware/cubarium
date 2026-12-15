@@ -888,12 +888,24 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
 #[path = "feed_world_frame_tails.rs"]
 mod frame_tails;
 
+/// FEED-STEP: `[light] life_step = "tick"` beside `"picture"` (`feed_step.rs`).
+#[path = "feed_step.rs"]
+mod feed_step;
+
+/// FEED-STEP-TESTS: the independent pass over `[light] life_step` (`feed_step_indep_tests.rs`).
+#[path = "feed_step_indep_tests.rs"]
+mod feed_step_indep;
+
 /// FEED-PACE-TESTS: the independent pass over the paced GPU world (`feed_pace_indep.rs`).
 #[path = "feed_pace_indep.rs"]
 mod pace_indep;
 
 #[path = "presenter_cpu_independent.rs"]
 mod presenter_cpu;
+
+/// FINISH-ASIDE: the GPU world's frame with its finishes on helpers.
+#[path = "finish_aside_feed.rs"]
+mod finish_aside_feed;
 
 #[path = "present_plant_independent.rs"]
 pub(in crate::sink::gpu::voxel) mod present_plant_independent;

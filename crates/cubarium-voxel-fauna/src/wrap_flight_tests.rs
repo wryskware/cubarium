@@ -12,7 +12,8 @@ use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, Site};
 const G: u32 = 2;
 
 fn flat(w: u32, h: u32, d: u32, topology: Topology) -> World {
-    let mut world = fixture::flat(fixture::config(w, h, d, topology), G);
+    let config = cubarium_voxel::Config { soil_hold_deg: 0.0, ..fixture::config(w, h, d, topology) };
+    let mut world = fixture::flat(config, G);
     world.step_with(1);
     world
 }

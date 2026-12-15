@@ -5462,3 +5462,7 @@ mod fruit_rain_vine_tests;
 #[cfg(test)]
 #[path = "vine_litter_tests.rs"]
 mod vine_litter_tests;
+
+#[cfg(test)]
+#[path = "vine_slope_indep_tests.rs"]
+mod vine_slope_indep_tests;

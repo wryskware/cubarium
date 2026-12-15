@@ -10,7 +10,7 @@ type Pos = (u32, u32, u32);
 
 fn plot(topology: Topology) -> (World, Flora) {
     let (width, height, depth) = DIMS;
-    let world = World::empty(Config { width, height, depth, topology, seed: 71, ..Config::default() });
+    let world = World::empty(Config { width, height, depth, topology, seed: 71, soil_hold_deg: 0.0, ..Config::default() });
     let flora = Flora::new(FloraConfig { voxel_m: world.config().voxel_m, ..Default::default() });
     (world, flora)
 }

@@ -112,7 +112,7 @@ impl VoxelView<'_> {
     /// **Whether soil holds on the ground at a face**: its real slope
     /// ([`VoxelView::ground_slope_deg`]) is gentler than the soil's holding angle
     /// ([`crate::Config::soil_hold_deg`]). Ground with no slope to read (a vanishing
-    /// gradient) holds none. A holding angle of 0 or less holds soil nowhere and reads
+    /// gradient) holds none. A holding angle of 0 holds soil nowhere and reads
     /// nothing.
     pub fn soil_holds(&self, x: u32, y: u32, z: u32, normal: (i64, i64, i64)) -> bool {
         let hold = self.config.soil_hold_deg;

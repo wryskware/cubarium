@@ -35,7 +35,7 @@ const WALL: u32 = 20;
 /// fixture: a 40 × 16 floor of soil (rows 1–2), a rock wall at x 20 (rows 3–9), and a rock
 /// pillar at x 16–17, z 0–3 (rows 3–12) hiding the wall's low-z faces from the open floor.
 fn world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 40, height: 16, depth: 16, voxel_m: V, seed: 5, day: DayClock { start_hour: 10.0, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 40, height: 16, depth: 16, voxel_m: V, seed: 5, day: DayClock { start_hour: 10.0, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     for z in 0..16 {
         for x in 0..40_i64 {
             for y in 1..=2 {
