@@ -8628,6 +8628,10 @@ mod light_rule_tests;
 mod root_water_tests;
 
 #[cfg(test)]
+#[path = "root_water_indep_tests.rs"]
+mod root_water_indep_tests;
+
+#[cfg(test)]
 #[path = "step_sky_record_tests.rs"]
 mod sky_record_tests;
 
