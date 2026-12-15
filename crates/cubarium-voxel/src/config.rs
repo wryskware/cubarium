@@ -242,6 +242,16 @@ pub struct Config {
     /// [`crate::VoxelView::standing_depth_m`]'s one threshold, a fraction of a cell. Half a
     /// cell: a pool's cells sit 0.87–0.96 full, a shower's falling column a third or less.
     pub standing_support_fill: f64,
+    /// **The soil's holding angle**, degrees from level (VINE-SLOPE, Wrysk 2026-12-14): soil
+    /// and litter hold on ground whose real slope ([`crate::VoxelView::ground_slope_deg`],
+    /// the voxel ground blurred over a few voxels) is gentler than this, and slide off
+    /// steeper ground ([`crate::VoxelView::soil_holds`]). A gentle slope's one-voxel risers
+    /// are soil ground, a wall is not: the latticevine takes only faces where soil cannot
+    /// hold. 45: a working value near the angle of repose of loose soil and gravel
+    /// (about 30 to 45), set where a one-to-one stair of one-voxel steps still reads as too
+    /// steep for soil. 0 or less: soil holds nowhere (every face is the vine's, the rule
+    /// before it).
+    pub soil_hold_deg: f64,
     /// The weir at an open outlet's sill: the fraction of a brim-full sill cell it passes
     /// in one tick, falling off as the head over the crest to the power of one and a half.
     /// A full cell empties in about twenty ticks at the default; a cell a tenth full passes
@@ -616,6 +626,7 @@ impl Default for Config {
             water_sleep: WaterSleep::default(),
             pipes: Pipes::default(),
             standing_support_fill: 0.5,
+            soil_hold_deg: 45.0,
             outlet_weir_per_tick: 0.05,
             slow_water_every: 20,
             water_backend: WaterBackend::Gpu,
