@@ -692,7 +692,8 @@ pub fn which(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
 }
 
 /// SENSOR-LOOKS (`--sensor-ground ID,...`, look question 3): for each animal, the stills'
-/// camera (7 m out, 2.5 m up, then 5 to 9 m) at the yaw the stills' rule lets the eye stand at
+/// camera (7 m out, 2.5 m up, then 5 to 9 m) at the yaw (of all eight, whatever
+/// `--sensor-yaws` says) the stills' rule lets the eye stand at
 /// where terrain hides the most of it (its hidden pixels with `through_ground` on less those
 /// with it off), drawn with the switch off and on (`<name>-<id>-ground-{off,on}.png`); whether
 /// terrain stands over its head (`roofed`, from the world's terrain, as the app decides it:
@@ -717,7 +718,8 @@ pub fn ground(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Co
     let solid = |lo: [i32; 3], hi: [i32; 3]| (lo[2]..=hi[2]).any(|z| (lo[1]..=hi[1]).any(|y| (lo[0]..=hi[0]).any(|x|
         y >= 0 && (y as u32) < h && z >= 0 && (z as u32) < d && view.material_at(i64::from(x).rem_euclid(w), y as u32, z as u32).is_solid())));
     let size = live.size;
-    let yaws: Vec<f32> = if args.sensor_yaws.is_empty() { YAWS.to_vec() } else { args.sensor_yaws.clone() };
+    // Every yaw (`--sensor-yaws` is the other stills' kept yaw, run alongside).
+    let yaws = YAWS;
     let mut record = Vec::new();
     for &id in &args.sensor_ground {
         let a = fauna.view().animals.iter().find(|a| a.id == id).with_context(|| format!("no animal {id} in the save"))?;

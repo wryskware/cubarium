@@ -57,8 +57,8 @@ struct Behind {
 }
 
 /// SENSOR-LOOKS: the best place behind terrain with no plant near (`plants` false), or with
-/// the most plants round it on the camera's side (`plants` true), at least 48 voxels from each
-/// of `away`.
+/// the most plants round it on the camera's side (`plants` true), at least 160 voxels (20 m)
+/// from each of `away` (out of the other stills' pictures).
 fn behind_terrain(sim: &Sim, plants: bool, away: &[(f64, f64)]) -> Option<Behind> {
     let view = sim.world().view();
     let (w, h, d) = (i64::from(view.config.width), view.config.height, view.config.depth);
@@ -81,7 +81,7 @@ fn behind_terrain(sim: &Sim, plants: bool, away: &[(f64, f64)]) -> Option<Behind
                 continue;
             }
             let (fx, fz) = (x as f32 + 0.5, z as f32 + 0.5);
-            if away.iter().any(|&(ax, az)| (ax as f32 - fx).hypot(az as f32 - fz) < 48.0) {
+            if away.iter().any(|&(ax, az)| (ax as f32 - fx).hypot(az as f32 - fz) < 160.0) {
                 continue;
             }
             let feet = ground as f32 + 1.0;
