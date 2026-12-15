@@ -14,6 +14,12 @@
 // and colour are written only on an armed frame (one after a frame that found a chosen animal
 // hidden or easing), so while every chosen animal is in plain sight the record is a few atomic
 // counts. With the sensor off a 16-byte placeholder is bound and nothing is written.
+//
+// SENSOR-TRIM: every chosen fragment widens its slot's box, four words all its animal's
+// fragments share: an atomic max there from each would queue them all on those words, so a
+// fragment reads each first and writes only where it widens it (the box comes out the same).
+// The rect and map walks stop at the first match (the rects do not overlap; a figure has one
+// pair).
 
 @group(3) @binding(31) var sensorTerrain: texture_2d<f32>;
 @group(3) @binding(32) var<storage, read_write> sensorRec: array<atomic<u32>>;
@@ -28,16 +34,22 @@ fn lifeSensorAxis(n: vec3<f32>) -> u32 {
 }
 
 // The slot of figure `fig` if its animal is chosen (the CPU's map), else SENSOR_NONE: a walk
-// of at most 32 pairs.
+// of at most 32 pairs, to the first that names it.
 fn lifeSensorSlot(fig: u32) -> u32 {
     let count = min(atomicLoad(&sensorRec[SENSOR_MAP]), SENSOR_MAP_PAIRS);
     var slot = SENSOR_NONE;
     for (var k = 0u; k < count; k++) {
-        if (slot == SENSOR_NONE && atomicLoad(&sensorRec[SENSOR_MAP + 1u + 2u * k]) == fig) {
+        if (atomicLoad(&sensorRec[SENSOR_MAP + 1u + 2u * k]) == fig) {
             slot = min(atomicLoad(&sensorRec[SENSOR_MAP + 2u + 2u * k]), SENSOR_NONE);
+            break;
         }
     }
     return slot;
+}
+
+// Raise word `i` to `v` if it is below (an atomic max only where it widens the word).
+fn lifeSensorWiden(i: u32, v: u32) {
+    if (atomicLoad(&sensorRec[i]) < v) { atomicMax(&sensorRec[i], v); }
 }
 
 // Picture pixel `px`'s place in the rects' planes, or 0xffffffff outside every rect.
@@ -53,6 +65,7 @@ fn lifeSensorPlace(px: vec2<i32>) -> u32 {
             let size = vec2<i32>(i32(atomicLoad(&sensorRec[r + 2u])), i32(atomicLoad(&sensorRec[r + 3u])));
             if (all(q >= vec2(0)) && all(q < size)) {
                 at = atomicLoad(&sensorRec[r + 4u]) + u32(q.y) * u32(size.x) + u32(q.x);
+                break;
             }
         }
     }
@@ -75,10 +88,10 @@ fn lifeSensorRecord(px: vec2<i32>, z: f32, fig: u32, base: vec3<f32>, n: vec3<f3
                 if (hidden) { atomicAdd(&sensorRec[SENSOR_COUNT_UNCHOSEN], 1u); }
             } else {
                 let b = SENSOR_BOXES + 4u * slot;
-                atomicMax(&sensorRec[b], 65535u - u32(px.x));
-                atomicMax(&sensorRec[b + 1u], 65535u - u32(px.y));
-                atomicMax(&sensorRec[b + 2u], u32(px.x) + 1u);
-                atomicMax(&sensorRec[b + 3u], u32(px.y) + 1u);
+                lifeSensorWiden(b, 65535u - u32(px.x));
+                lifeSensorWiden(b + 1u, 65535u - u32(px.y));
+                lifeSensorWiden(b + 2u, u32(px.x) + 1u);
+                lifeSensorWiden(b + 3u, u32(px.y) + 1u);
                 if (hidden) { atomicAdd(&sensorRec[SENSOR_HIDDEN_FRAGMENTS + slot], 1u); }
                 let cap = atomicLoad(&sensorRec[SENSOR_CAP_PX]);
                 if (atomicLoad(&sensorRec[SENSOR_ARMED]) != 0u && at < cap) {

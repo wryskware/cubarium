@@ -34,6 +34,11 @@
 //!   animal is hidden and toward 0 while it is not, over [`SensorStyle::ease_s`] of the frame
 //!   clock ([`SensorLook::dt`]); the patch is drawn at that share. An animal keeps its slot
 //!   while it stays chosen; a slot taking another animal, or coming back on screen, starts at 0.
+//! - **SENSOR-TRIM.** The tiled passes read the head's words from workgroup memory (loaded once
+//!   a workgroup, not an atomic load each read) and add the composite's counts up a workgroup
+//!   at a time; the animal passes widen a slot's box only where a fragment widens it (all of an
+//!   animal's fragments otherwise queue on its four words). The core stamps round the
+//!   sensor's passes (laps `sensor_arm`, `sensor_field`, `sensor_composite`).
 //! - **The temporal resolves.** The composite marks its pixels in the record; FSR takes them as
 //!   reactive and the game's own resolve takes their sample alone while the camera or the life
 //!   clock moves (`rcore_sensor_mark.wgsl`), so the patch, which is drawn over the plants'
