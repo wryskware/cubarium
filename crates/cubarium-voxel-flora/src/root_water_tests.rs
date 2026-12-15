@@ -71,44 +71,82 @@ fn the_decided_rule_is_the_default() {
     assert!(c.income_follows_drink && c.roots_grow && c.bigger_drinks_first);
 }
 
-/// **Roots grow with the plant.** At this cell size a lanternberry's box is 2 columns either
-/// side and 6 rows deep. A seedling's crown is capped at 0.125 m of its grown 0.4375 m,
-/// `f = 2/7`: radius `2 · 2/7 = 0.57`, depth `6 · 2/7 = 1.71`, to the nearest voxel `(2, 1)`.
-/// Grown, `f = 1`: the whole box. A grown vaulttree has its whole box too. Off, the seedling
-/// has the whole box. On the field (soil rows 1 to 4 under the support) the seedling's box is
-/// 3 x 3 x 2 cells, the grown one's 5 x 5 x 4.
+/// **Roots grow with the plant and reach the ground under its crown.** At this cell size a
+/// lanternberry's box is 2 columns either side and 6 rows deep. A seedling's crown is capped
+/// at 0.125 m of its grown 0.4375 m, `f = 2/7`: the box scaled is radius `2 · 2/7 = 0.57`,
+/// depth `6 · 2/7 = 1.71`, to the nearest voxel `(2, 1)`; its crown is 1 voxel, so the radius
+/// stays 1. Grown, `f = 1`: depth 6, and the radius is the larger of the box's 2 and the
+/// crown's 0.4375 / 0.125 = 3.5 voxels, to the nearest 4: `(6, 4)`. A grown vaulttree reaches
+/// its crown, 1.85 m = 14.8 voxels, to the nearest 15. Off, the seedling has the whole box.
+/// On the field (soil rows 1 to 4 under the support) the seedling's box is 3 x 3 x 2 cells,
+/// the grown one's 9 x 9 x 4.
 #[test]
 fn a_seedlings_root_box_is_smaller_than_its_grown_selfs() {
-    let world = field(12, 12);
+    let world = field(16, 16);
     let mut c = quiet();
     let sp = Species::Lanternberry;
     assert_eq!((c.species(sp).rooting_depth, c.species(sp).rooting_radius), (6, 2), "fixture: the box at 0.125 m");
     assert_eq!(c.species(sp).crown_radius_m_at(0.1 * c.species(sp).wood_max), 0.125, "fixture: the seedling's cap");
     assert_eq!(c.species(sp).crown_radius_m_at(c.species(sp).wood_max), 0.4375, "fixture: the grown crown");
+    let vt = c.species(Species::Vaulttree).clone();
+    near(vt.crown_radius_m_at(vt.wood_max), 1.85, "fixture: the grown vaulttree's crown");
     let wood_max = c.species(sp).wood_max;
     let mut flora = Flora::new(c.clone());
     plant(&mut flora, &world, 3, 3, sp, 0.1 * wood_max);
-    plant(&mut flora, &world, 8, 8, sp, wood_max);
-    plant(&mut flora, &world, 3, 9, Species::Vaulttree, c.species(Species::Vaulttree).wood_max);
+    plant(&mut flora, &world, 10, 10, sp, wood_max);
+    plant(&mut flora, &world, 3, 12, Species::Vaulttree, vt.wood_max);
     let at = |x: u32, z: u32| *flora.stands.iter().find(|s| s.site.x == x && s.site.z == z).unwrap();
-    let (seedling, grown, tree) = (at(3, 3), at(8, 8), at(3, 9));
+    let (seedling, grown, tree) = (at(3, 3), at(10, 10), at(3, 12));
     assert_eq!(root_dims(&c, &seedling), (2, 1));
-    assert_eq!(root_dims(&c, &grown), (6, 2));
-    let vt = c.species(Species::Vaulttree);
-    assert_eq!(root_dims(&c, &tree), (vt.rooting_depth, vt.rooting_radius));
+    assert_eq!(root_dims(&c, &grown), (6, 4));
+    assert_eq!(root_dims(&c, &tree), (vt.rooting_depth, 15));
     let view = world.view();
     let mut roots = RootGeometry::default();
     let stands = StandStore::from(vec![seedling, grown]);
     roots.sync(&view, &c, &stands, &[0, 1]);
     assert_eq!(roots.boxes[0].cells.len(), 18);
-    assert_eq!(roots.boxes[1].cells.len(), 100);
+    assert_eq!(roots.boxes[1].cells.len(), 324);
     old(&mut c);
     assert_eq!(root_dims(&c, &seedling), (6, 2));
 }
 
+/// **A grown plant drinks from the ground under its crown edge.** A grown lanternberry at
+/// (8, 8): its species box reaches 2 columns either side, its crown 3.5 voxels, to the nearest
+/// 4. A long step asks more than the soil holds, so every voxel it reaches gives down to the
+/// wilting point. The voxel 4 columns east under the support face is under the crown edge,
+/// outside the old box: the rule drains it, the old box leaves it full. The voxel 5 columns
+/// east, past the crown, stays full either way.
+#[test]
+fn a_grown_plant_drinks_under_its_crown_edge_outside_the_old_box() {
+    let world = field(17, 17);
+    let sp = Species::Lanternberry;
+    let at = |dx: i64| world.config().index(8 + dx, FACE_Y, 8);
+    let full = world.view().pore(at(4));
+    let wp = cubarium_voxel::Materials::DEFAULT.wilting_point(Material::Soil);
+    assert!(full > wp, "fixture: the soil holds water above wilting");
+    let run = |roots_grow: bool| -> World {
+        let mut c = quiet();
+        c.roots_grow = roots_grow;
+        let wood = c.species(sp).wood_max;
+        let mut flora = Flora::new(c);
+        plant(&mut flora, &world, 8, 8, sp, wood);
+        let mut w = world.clone();
+        drink(&mut flora, &mut Target::Now(&mut w), 1, 1e7);
+        w
+    };
+    let new = run(true);
+    near(new.view().pore(at(4)), wp, "under the crown edge, drained to wilting");
+    assert_eq!(new.view().pore(at(5)).to_bits(), full.to_bits(), "past the crown, untouched");
+    let before = run(false);
+    assert_eq!(before.view().pore(at(4)).to_bits(), full.to_bits(), "off: outside the box, untouched");
+    near(before.view().pore(at(2)), wp, "off: the box's edge drained");
+}
+
 /// **A plant alone on wet soil drinks and earns as before.** Every voxel of its box gives all
 /// it asked, so what it got is what it asked and `μ` is the soil's: the decided rule and the
-/// rule before it give the same drink to the bit.
+/// rule before it give the same `μ` to the bit. The grown plant's box is wider than before
+/// (it reaches under its crown), so the same water is summed over more voxels: the water
+/// taken agrees to rounding.
 #[test]
 fn a_lone_plant_on_wet_soil_drinks_and_earns_as_before() {
     let world = field(12, 12);
@@ -126,7 +164,10 @@ fn a_lone_plant_on_wet_soil_drinks_and_earns_as_before() {
         out.push(drink(&mut flora, &mut Target::Now(&mut w), 1, DT));
     }
     assert!(out[0][0].moisture > 0.0 && out[0][0].taken_m3 > 0.0, "fixture: it drank");
-    assert_eq!(bits(&out[0]), bits(&out[1]));
+    near(out[0][0].taken_m3, out[1][0].taken_m3, "the water taken");
+    let (mut a, mut b) = (out[0].clone(), out[1].clone());
+    (a[0].taken_m3, b[0].taken_m3) = (0.0, 0.0);
+    assert_eq!(bits(&a), bits(&b));
 }
 
 /// **Income follows the water got.** A lone grown plant asked far more than its box holds

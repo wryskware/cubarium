@@ -4228,11 +4228,12 @@ pub struct FloraConfig {
     pub income_follows_drink: bool,
     /// **Roots grow with the plant** (root water, Wrysk 2026-12-14): an upright plant's root
     /// box (`step::root_dims`) is the species' box scaled by its crown now against its
-    /// grown crown, `f = R(wood) / R(wood_max)`: radius `rooting_radius · f` and depth
-    /// `rooting_depth · f`, each to the nearest voxel, the depth at least the support row. A
-    /// seedling drinks from the soil near its stem, a grown plant from the species' whole
-    /// box. Ground cover and fungi keep the species' box. Off: every stand's box is the
-    /// species'.
+    /// grown crown, `f = R(wood) / R(wood_max)`, widened to reach the ground under its crown:
+    /// depth `rooting_depth · f`, at least the support row; radius the larger of
+    /// `rooting_radius · f` and the crown radius now in voxels; each to the nearest voxel. A
+    /// seedling drinks from the soil near its stem, a grown plant from its species' box or
+    /// the ground under its crown, whichever is wider (a grown vaulttree 1.85 m, not 0.5 m).
+    /// Ground cover and fungi keep the species' box. Off: every stand's box is the species'.
     #[serde(default = "default_true")]
     pub roots_grow: bool,
     /// **The bigger plant drinks first** (root water, Wrysk 2026-12-14): in a soil voxel two

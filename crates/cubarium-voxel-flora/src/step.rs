@@ -2594,11 +2594,14 @@ struct RootCoords {
 
 /// **A stand's root box now**, `(depth, radius)` in voxels ([`FloraConfig::roots_grow`]):
 /// for an upright plant, the species' box scaled by its crown, `f = R(wood) / R(wood_max)`
-/// ([`SpeciesConfig::crown_radius_m_at`]): radius `rooting_radius · f` and depth
-/// `rooting_depth · f`, each to the nearest voxel, the depth at least the support row. A
-/// grown plant has the species' whole box; a lanternberry seedling, whose crown is capped at
-/// 0.125 m of its grown 0.4375 m, under a third of it each way. Ground cover, fungi, a
-/// species with no crown, and every stand with the knob off: the species' box.
+/// ([`SpeciesConfig::crown_radius_m_at`]): depth `rooting_depth · f` to the nearest voxel,
+/// at least the support row; radius the larger of `rooting_radius · f` and the crown radius
+/// now in voxels, each to the nearest voxel, so the roots reach at least the ground under
+/// the crown (Wrysk 2026-12-14). A grown vaulttree reaches its 1.85 m crown edge, not the
+/// species' 0.5 m box; a siphonreed, whose crown is narrower than its box, keeps its box; a
+/// lanternberry seedling, whose crown is capped at 0.125 m of its grown 0.4375 m, reaches
+/// under a third of its box each way. Ground cover, fungi, a species with no crown, and
+/// every stand with the knob off: the species' box.
 pub(crate) fn root_dims(config: &FloraConfig, stand: &Stand) -> (u32, u32) {
     let sc = config.species(stand.species);
     let full = (sc.rooting_depth, sc.rooting_radius);
@@ -2612,7 +2615,9 @@ pub(crate) fn root_dims(config: &FloraConfig, stand: &Stand) -> (u32, u32) {
     }
     let f = f.clamp(0.0, 1.0);
     let nearest = |n: u32| ((f64::from(n) * f + 0.5).floor() as u32).min(n);
-    (nearest(sc.rooting_depth).max(sc.rooting_depth.min(1)), nearest(sc.rooting_radius))
+    let crown = sc.crown_radius(stand.wood, config.voxel_m);
+    let under_crown = if crown.is_finite() { (crown + 0.5).floor().max(0.0) as u32 } else { 0 };
+    (nearest(sc.rooting_depth).max(sc.rooting_depth.min(1)), nearest(sc.rooting_radius).max(under_crown))
 }
 
 impl RootCoords {
