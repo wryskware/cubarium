@@ -2085,3 +2085,159 @@ fn a_chosen_animal_seen_close_gets_a_rect_hugging_its_box() {
 /// SENSOR-TESTS: the independent pass on the drone sensor view (GPU).
 #[path = "sensor_indep.rs"]
 mod sensor_indep;
+
+// --- SENSOR-LOOKS: the patch's palette and seeing through terrain (look questions 5 and 3) -------
+
+/// The sensor on for animal 1 with its patch style changed by `edit`.
+fn sensor_styled(chosen: super::super::sensor::SensorAnimals, edit: impl FnOnce(&mut super::super::sensor::SensorStyle)) -> CoreLook {
+    use super::super::sensor::SensorShow;
+    let mut look = sensor_for(SensorShow::Patch, &[]);
+    look.sensor.animals = chosen;
+    edit(&mut look.sensor.patch);
+    look
+}
+
+/// An 8-bit pixel's hue (degrees) and chroma (its largest channel less its least).
+fn hue_chroma(p: &[u8]) -> (f32, f32) {
+    let [r, g, b] = [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0);
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    let c = hi - lo;
+    let h = if c <= 0.0 { 0.0 } else if hi == r { 60.0 * ((g - b) / c).rem_euclid(6.0) } else if hi == g { 60.0 * ((b - r) / c + 2.0) } else { 60.0 * ((r - g) / c + 4.0) };
+    (h, c)
+}
+
+/// **SENSOR-LOOKS (question 5): the player's palette leaves no cyber colour in the patch and
+/// no pixel outside it changed.** The plant bed of
+/// [`the_tight_patch_covers_beside_the_animal_and_not_far_inside_the_old_box`] over the red
+/// animal, drawn with the sensor off, in the cyber palette and in the player's (#42C5F8, hue
+/// 197 degrees). Every pixel the cyber patch leaves as today's is today's in the player's too;
+/// inside the animal's recorded box (all of it within the patch's full cover), every pixel of
+/// any colour (chroma over 0.06) is within 20 degrees of the player's hue, where the cyber
+/// palette has pixels of the animal's red (the check is not idle).
+#[test]
+fn the_player_palette_is_one_colour_inside_the_patch_and_nothing_outside() {
+    use super::super::sensor::{SensorAnimals, SensorPalette};
+    let Some(mut rig) = life_rig(true) else { return };
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    let mut cells = Vec::new();
+    for z in 10..16 {
+        for x in 16..26 {
+            scene.part(x, 6, z, PART_TRUNK);
+            cells.push(pack_cell([x, 6, z], 0, 0.0, false, SETTLED, 0));
+        }
+    }
+    let view = CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 4.0).view(PIC);
+    load_plants(&mut rig, &scene, cells);
+    let mut fresh = rig.core();
+    let never = rig.shot(&mut fresh, &view, life());
+    let mut core = rig.core();
+    let chosen = SensorAnimals::of(&[1]);
+    let cyber = sensor_shot(&rig, &mut core, &view, sensor_styled(chosen, |_| {}));
+    let b = core.sensor_counts(&rig.gpu).expect("counts").slots[0];
+    let player = sensor_shot(&rig, &mut core, &view, sensor_styled(chosen, |s| s.palette = SensorPalette::Player));
+    assert!(cyber.surface.iter().all(|s| kind(*s) != 3), "fixture: the plants hide the animal");
+    assert!(cyber.rgba != never.rgba && player.rgba != cyber.rgba, "fixture: the patches are drawn and differ");
+    let mut outside = 0;
+    for i in 0..(PIC.0 * PIC.1) as usize {
+        let px = 4 * i..4 * i + 4;
+        if cyber.rgba[px.clone()] == never.rgba[px.clone()] {
+            outside += 1;
+            assert_eq!(player.rgba[px.clone()], never.rgba[px], "pixel {i} outside the patch changed");
+        }
+    }
+    assert!(outside > (PIC.0 * PIC.1 / 4) as usize, "fixture: the patch is most of the picture ({outside} outside)");
+    let ink = hue_chroma(&[0x42, 0xC5, 0xF8]).0;
+    let (mut coloured, mut red) = (0, 0);
+    for y in b.first[1]..=b.last[1] {
+        for x in b.first[0]..=b.last[0] {
+            let i = 4 * (y * PIC.0 + x) as usize;
+            let (h, c) = hue_chroma(&player.rgba[i..i + 4]);
+            if c > 0.06 {
+                coloured += 1;
+                let off = (h - ink).abs().min(360.0 - (h - ink).abs());
+                assert!(off < 20.0, "pixel ({x}, {y}) {:?} has hue {h:.0}, the player's is {ink:.0}", &player.rgba[i..i + 4]);
+            }
+            let (h, c) = hue_chroma(&cyber.rgba[i..i + 4]);
+            if c > 0.06 && !(30.0..330.0).contains(&h) { red += 1; }
+        }
+    }
+    assert!(coloured > 0 && red > 0, "fixture: the box has coloured pixels ({coloured}) and the cyber patch red ones ({red})");
+    rig.no_errors();
+}
+
+/// The red animal on the floor at (20.5, 2, 12.5) and, with `wall`, a wall of rock (x 16..25,
+/// y 2..6, z 15) between it and a camera low to its +z side, which hides it wholly; else a
+/// roof of rock over it (y 8), seen from above.
+fn terrain_scene(rig: &mut Rig, wall: bool) -> CoreView {
+    one_cell_model(rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 12.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    let mut scene = Scene::empty().floor();
+    if wall {
+        for y in 2..7 {
+            for x in 16..26 {
+                scene.solid(x, y, 15, 2);
+            }
+        }
+    } else {
+        for z in 10..16 {
+            for x in 17..24 {
+                scene.solid(x, 8, z, 2);
+            }
+        }
+    }
+    load_plants(rig, &scene, vec![]);
+    if wall {
+        CoreCamera::orthographic([20.5, 3.0, 12.5], 180.0, 20.0, 10.0).view(PIC)
+    } else {
+        CoreCamera::orthographic([20.5, 3.0, 12.5], 0.0, 90.0, 8.0).view(PIC)
+    }
+}
+
+/// **SENSOR-LOOKS (question 3): through_ground records a chosen animal behind a terrain wall,
+/// and not one under a terrain roof.** Behind the wall: with the switch off (the default)
+/// nothing is recorded and the picture is the sensor off's; with it on the animal's hidden
+/// pixels are recorded and its patch drawn. Under the roof with the switch on: marked roofed
+/// (as the app marks an animal terrain stands over) nothing is recorded; unmarked, its
+/// fragments would be (the mark is what keeps them out).
+#[test]
+fn through_ground_sees_behind_a_wall_and_not_under_a_roof() {
+    use super::super::sensor::SensorAnimals;
+    let Some(mut rig) = life_rig(true) else { return };
+    let view = terrain_scene(&mut rig, true);
+    let mut fresh = rig.core();
+    let never = rig.shot(&mut fresh, &view, life());
+    assert!(never.surface.iter().all(|s| kind(*s) != 3), "fixture: the wall hides the animal");
+    let chosen = SensorAnimals::of(&[1]);
+    let mut core = rig.core();
+    let off = sensor_shot(&rig, &mut core, &view, sensor_styled(chosen, |_| {}));
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert_eq!((n.hidden_pixels, n.visible_pixels, n.drawn), (0, 0, false), "the switch off records the animal behind the wall: {n:?}");
+    assert!(off.rgba == never.rgba && off.surface == never.surface, "the switch off changes the picture");
+    let on = sensor_shot(&rig, &mut core, &view, sensor_styled(chosen, |s| s.through_ground = true));
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert!(n.hidden_pixels >= 4 && n.drawn && n.patch_pixels > 0, "behind the wall, nothing recorded or drawn: {n:?}");
+    assert_eq!(n.slots.len(), 1, "{n:?}");
+    assert_eq!(n.unchosen_hidden_fragments, 0);
+    assert!(on.rgba != never.rgba && on.surface == never.surface, "the patch is drawn over the wall, the surface kept");
+
+    let view = terrain_scene(&mut rig, false);
+    let mut core = rig.core();
+    let shot = sensor_shot(&rig, &mut core, &view, sensor_styled(chosen.roofed_where(|_| true), |s| s.through_ground = true));
+    assert!(shot.surface.iter().all(|s| kind(*s) != 3), "fixture: the roof hides the animal");
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert_eq!((n.hidden_pixels, n.visible_pixels, n.drawn), (0, 0, false), "an animal under a roof is recorded: {n:?}");
+    sensor_shot(&rig, &mut core, &view, sensor_styled(chosen, |s| s.through_ground = true));
+    let n = core.sensor_counts(&rig.gpu).expect("counts");
+    assert!(n.hidden_pixels >= 4, "fixture: unmarked, the roofed animal's fragments are recorded: {n:?}");
+    rig.no_errors();
+}

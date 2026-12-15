@@ -232,6 +232,12 @@ mod tests {
         assert!(on.sensor.nearby);
         assert_eq!(get(&on, "sensor.nearby"), Some(toml::Value::Boolean(true)));
         assert!(set(&cfg, "sensor.most", toml::Value::Integer(0)).is_err(), "[sensor] most is 1 to 16");
+        // SENSOR-LOOKS: the two looks to choose are live options too.
+        let player = set(&cfg, "sensor.palette", toml::Value::String("player".into())).unwrap();
+        assert_eq!(player.sensor.palette, crate::voxel::sensor_view::Palette::Player);
+        let ground = set(&cfg, "sensor.through_ground", toml::Value::Boolean(true)).unwrap();
+        assert!(ground.sensor.through_ground);
+        assert!(set(&cfg, "sensor.player_colour", toml::Value::String("blue".into())).is_err());
     }
 
     #[test]

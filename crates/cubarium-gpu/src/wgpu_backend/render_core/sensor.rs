@@ -47,6 +47,17 @@
 //!   clock moves (`rcore_sensor_mark.wgsl`), so the patch, which is drawn over the plants'
 //!   depth, leaves no trail.
 //!
+//! **SENSOR-LOOKS: two looks for Wrysk to choose, each a switch at today's look.**
+//! [`SensorStyle::palette`] (look question 5): the composite's last step maps the patch's
+//! colour to a tone of the player's one colour by its luminance (`rcore_sensor.wgsl`'s
+//! `sensorPalette`; the cyber palette leaves it as it is). [`SensorStyle::through_ground`]
+//! (look question 3): what an ordinary game does with a second, depth-reversed draw of the
+//! target, the animal passes already have, since they rasterise every fragment of an animal
+//! and drop the hidden ones themselves; so the record keeps a chosen animal's fragments the
+//! terrain hides as it keeps those the plants hide, for the slots the head's `GROUND` word
+//! names (each chosen animal not under terrain: the CPU's [`SensorAnimals::roofed_where`]).
+//! With the switch off that word is 0 and the terrain-hidden fragments are dropped as before.
+//!
 //! Off (the default) allocates nothing, records nothing and adds no pass; the animal passes
 //! and the resolves then bind a 16-byte placeholder in the record's place and the frames are
 //! today's.
@@ -85,13 +96,42 @@ pub struct SensorStyle {
     /// How long a patch takes to ease in when its animal is hidden, and out when it is seen
     /// again, seconds of the frame clock (the handoff: nothing pops).
     pub ease_s: f32,
+    /// SENSOR-LOOKS (look question 5, Wrysk's to choose): the patch's colours.
+    pub palette: SensorPalette,
+    /// The player's one colour, linear RGB (the drone screen's ink, #42C5F8 by default), for
+    /// [`SensorPalette::Player`].
+    pub player: [f32; 3],
+    /// SENSOR-LOOKS (look question 3, Wrysk's to choose): a chosen animal's fragments that
+    /// terrain (rock, ground) hides are recorded as the plants' are, so the patch shows it
+    /// behind a rise or a boulder too; never while terrain stands over its head
+    /// ([`SensorAnimals::roofed`]: caves are their own item). Off by default (plants only).
+    pub through_ground: bool,
 }
 
 /// [`SensorStyle::ease_s`]'s default, seconds.
 pub const EASE_S: f32 = 0.25;
 
+/// The drone screen's ink, #42C5F8 (`game/ui/drone_screen.gd`), linear.
+pub const PLAYER_INK: [f32; 3] = [0.054480, 0.558340, 0.938686];
+
 impl SensorStyle {
-    pub const DEFAULT: Self = Self { reach: 0.25, reach_least_px: 6.0, band: 0.3, plant_outline: 0.4, animal_fill: 3.0, ease_s: EASE_S };
+    pub const DEFAULT: Self = Self {
+        reach: 0.25, reach_least_px: 6.0, band: 0.3, plant_outline: 0.4, animal_fill: 3.0, ease_s: EASE_S,
+        palette: SensorPalette::Cyber, player: PLAYER_INK, through_ground: false,
+    };
+}
+
+/// The patch's colours (look question 5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SensorPalette {
+    /// The cyber look's own (the plan view's solid treatment; organisms in their own
+    /// material colours): today's (the default).
+    #[default]
+    Cyber,
+    /// The player's one colour ([`SensorStyle::player`]): everything in the patch (ground,
+    /// plant outlines, animals) a tone of it, by the cyber look's luminance, from black up to
+    /// the colour itself, as a monochrome sensor feed.
+    Player,
 }
 
 impl Default for SensorStyle {
@@ -106,10 +146,12 @@ impl Default for SensorStyle {
 pub struct SensorAnimals {
     ids: [u64; SLOTS],
     len: u8,
+    /// Bit `k`: terrain stands over the head of `ids[k]` ([`Self::roofed_where`]).
+    roofed: u32,
 }
 
 impl SensorAnimals {
-    pub const NONE: Self = Self { ids: [0; SLOTS], len: 0 };
+    pub const NONE: Self = Self { ids: [0; SLOTS], len: 0, roofed: 0 };
 
     /// The animals `ids`, the first [`SLOTS`] of them (a repeat keeps its first place).
     pub fn of(ids: &[u64]) -> Self {
@@ -125,6 +167,18 @@ impl SensorAnimals {
 
     pub fn ids(&self) -> &[u64] {
         &self.ids[..usize::from(self.len)]
+    }
+
+    /// These animals, those for which `roofed` says terrain stands over their head marked so
+    /// (underground or under an overhang: [`SensorStyle::through_ground`] leaves them out).
+    pub fn roofed_where(mut self, roofed: impl Fn(u64) -> bool) -> Self {
+        self.roofed = self.ids().iter().enumerate().filter(|(_, id)| roofed(**id)).fold(0, |m, (k, _)| m | 1 << k);
+        self
+    }
+
+    /// Whether terrain stands over animal `id`'s head (as [`Self::roofed_where`] marked it).
+    pub fn roofed(&self, id: u64) -> bool {
+        self.ids().iter().position(|&a| a == id).is_some_and(|k| self.roofed >> k & 1 != 0)
     }
 }
 
@@ -193,6 +247,7 @@ const UNION: usize = 8;
 const CAP_PX: usize = 12;
 const CAP_CELLS: usize = 13;
 const WANTED: usize = 14;
+const GROUND: usize = 15;
 const EASE: usize = 16;
 const REACH: usize = 32;
 const BOXES: usize = 48;
@@ -211,7 +266,7 @@ const PATCHES: usize = 360;
 pub const HEAD_WORDS: u64 = 512;
 #[cfg(test)]
 const TILE_ROW: u32 = 32768;
-const _: () = assert!(EASE + SLOTS <= REACH && REACH + SLOTS <= BOXES && BOXES + 4 * SLOTS <= HIDDEN_FRAGMENTS);
+const _: () = assert!(WANTED < GROUND && GROUND < EASE && EASE + SLOTS <= REACH && REACH + SLOTS <= BOXES && BOXES + 4 * SLOTS <= HIDDEN_FRAGMENTS);
 const _: () = assert!(HIDDEN_PIXELS + SLOTS <= COUNT_PATCH && COUNT_UNCHOSEN < MAP);
 const _: () = assert!(MAP + 1 + 2 * MAP_PAIRS <= RECT && MAP_PAIRS == 2 * SLOTS);
 const _: () = assert!(RECT + RECT_WORDS * MOST_RECTS <= PATCHES && PATCHES + 1 + 8 * SLOTS <= HEAD_WORDS as usize);
@@ -536,9 +591,9 @@ impl SensorPass {
         gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&super::plan_pass::style_block(plan)));
         let p = look.patch;
         let words: [u32; 12] = [
-            0, cell_px(t.size.1), REACH_CELLS, 0,
+            u32::from(p.palette == SensorPalette::Player), cell_px(t.size.1), REACH_CELLS, 0,
             p.reach.to_bits(), p.reach_least_px.to_bits(), p.band.to_bits(), p.plant_outline.to_bits(),
-            p.animal_fill.to_bits(), 0, 0, 0,
+            p.animal_fill.to_bits(), p.player[0].to_bits(), p.player[1].to_bits(), p.player[2].to_bits(),
         ];
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&words));
         self.slots
@@ -615,7 +670,7 @@ impl SensorPass {
         for (k, _) in self.fresh.iter().enumerate().filter(|(_, f)| **f) {
             encoder.clear_buffer(&s.record, 4 * (EASE + k) as u64, Some(4));
         }
-        let mut words = [0u32; WANTED + 1 - RECTS];
+        let mut words = [0u32; GROUND + 1 - RECTS];
         words[RECTS - RECTS] = plan.rects.len() as u32;
         words[PX_TILES - RECTS] = plan.px_tiles;
         words[CELL_TILES - RECTS] = plan.cell_tiles;
@@ -625,6 +680,12 @@ impl SensorPass {
         words[CAP_PX - RECTS] = s.cap_px as u32;
         words[CAP_CELLS - RECTS] = s.cap_cells as u32;
         words[WANTED - RECTS] = (0..SLOTS).filter(|&k| self.slots[k].is_some() && self.leaving[k].is_none()).fold(0, |m, k| m | 1 << k);
+        // SENSOR-LOOKS: the slots whose terrain-hidden fragments the animal passes record
+        // (none while `through_ground` is off: today's record, fragment for fragment).
+        words[GROUND - RECTS] = if self.look.patch.through_ground {
+            (0..SLOTS).filter(|&k| self.slots[k].is_some_and(|id| !self.look.animals.roofed(id)) && self.leaving[k].is_none())
+                .fold(0, |m, k| m | 1 << k)
+        } else { 0 };
         gpu.queue.write_buffer(&s.record, 4 * RECTS as u64, bytemuck::cast_slice(&words));
         gpu.queue.write_buffer(&s.record, 4 * MAP as u64, bytemuck::cast_slice(&table));
         if plan.rects.is_empty() {
@@ -794,7 +855,7 @@ mod tests {
         let want: &[(&str, usize)] = &[
             ("SENSOR_SLOTS", SLOTS), ("SENSOR_ARMED", ARMED), ("SENSOR_ACTIVE", ACTIVE), ("SENSOR_DRAWN", DRAWN),
             ("SENSOR_RECTS", RECTS), ("SENSOR_PX_TILES", PX_TILES), ("SENSOR_CELL_TILES", CELL_TILES), ("SENSOR_CELL", CELL),
-            ("SENSOR_STEP", STEP), ("SENSOR_UNION", UNION), ("SENSOR_CAP_PX", CAP_PX), ("SENSOR_CAP_CELLS", CAP_CELLS), ("SENSOR_WANTED", WANTED),
+            ("SENSOR_STEP", STEP), ("SENSOR_UNION", UNION), ("SENSOR_CAP_PX", CAP_PX), ("SENSOR_CAP_CELLS", CAP_CELLS), ("SENSOR_WANTED", WANTED), ("SENSOR_GROUND", GROUND),
             ("SENSOR_EASE", EASE), ("SENSOR_REACH", REACH), ("SENSOR_BOXES", BOXES), ("SENSOR_HIDDEN_FRAGMENTS", HIDDEN_FRAGMENTS),
             ("SENSOR_HIDDEN_PIXELS", HIDDEN_PIXELS), ("SENSOR_COUNT_PATCH", COUNT_PATCH), ("SENSOR_COUNT_HIDDEN", COUNT_HIDDEN),
             ("SENSOR_COUNT_VISIBLE", COUNT_VISIBLE), ("SENSOR_COUNT_UNCHOSEN", COUNT_UNCHOSEN), ("SENSOR_MAP", MAP),
