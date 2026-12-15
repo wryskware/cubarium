@@ -585,12 +585,15 @@ fn a_reused_network_id_neither_feeds_nor_lights_from_the_old_troop() {
         for _ in 0..200 {
             world.step();
             flora.step_clocked(&mut world, 1);
+            // Read every tick, as the animals' light is: the cache follows the death itself.
+            lights.refresh(&world.view(), &flora.view(), full);
             if flora.view().network(old).is_none() {
                 died = true;
                 break;
             }
         }
         assert!(died, "{slices} slices: the faceless network died within 200 plant ticks");
+        assert!(glowcap_lights(&lights).is_empty(), "{slices} slices: the dead troop's light is out");
         let new = flora.seed_troop(&world, b, 1e-3, kg).unwrap();
         assert_eq!(new, old, "{slices} slices: the freed id is reused");
         assert_eq!(flora.view().troop_at(a), None);
