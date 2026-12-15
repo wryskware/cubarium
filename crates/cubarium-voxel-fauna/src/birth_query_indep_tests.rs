@@ -155,6 +155,10 @@ fn wall_world() -> World {
         seed: 29,
         day: DayClock { mode: DayMode::Off, length_min: 1.0, ..DayClock::default() },
         climate,
+        // Soil holds nowhere, so the vine stands on this hand-built wall (a vine lives only
+        // where soil cannot hold; the wall alone read as gentle ground and the vine never
+        // founded). As main's other hand-built vine worlds set it (VINE-FIXTURES).
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..SD {
