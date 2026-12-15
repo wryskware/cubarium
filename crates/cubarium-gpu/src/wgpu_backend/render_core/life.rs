@@ -161,6 +161,21 @@ pub fn laps(view: &CoreView, _size: (u32, u32), (w, h, d): (u32, u32, u32), marg
     super::super::mesh_core::laps(view, [w as f32, h as f32, d as f32], margin)
 }
 
+/// SENSOR-TRIM-2: of the drawn `laps` (x, z), the one on which a point at `pos` lies nearest
+/// `eye`, in a world `(wf, df)` (width, depth) wide that wraps in x (and in z when `wrap_z`), as
+/// [`Life::tile_laps`] places it; `None` with no lap.
+pub(super) fn nearest_lap(laps: &[(i32, i32)], pos: [f32; 3], eye: [f32; 3], (wf, df): (f32, f32), wrap_z: bool) -> Option<(i32, i32)> {
+    let x0 = pos[0] - wf * (pos[0] / wf).floor();
+    let z0 = if wrap_z { pos[2] - df * (pos[2] / df).floor() } else { pos[2] };
+    laps.iter().copied().min_by(|a, b| {
+        let far = |&(lap, lap_z): &(i32, i32)| {
+            let (dx, dz) = (x0 + lap as f32 * wf - eye[0], z0 + lap_z as f32 * df - eye[2]);
+            dx * dx + dz * dz
+        };
+        far(a).total_cmp(&far(b))
+    })
+}
+
 /// The lap pairs `(x lap, z lap)` the life passes draw ([`super::super::mesh_core::Laps::for_life`]):
 /// on a ring [`laps`]' with z lap 0; on a torus (WRAP-RENDER) both ways, under the ≥ 1 px rule.
 pub fn life_laps(view: &CoreView, (w, h, d): (u32, u32, u32), wrap_z: bool, margin: f32) -> Vec<(i32, i32)> {
@@ -2130,13 +2145,14 @@ impl Life {
     /// that do not sum, a box past the eye, nothing found), the figure tiles' spheres grown by
     /// [`super::sensor::SPHERE_GROW`] stand in, as before.
     pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
-        slots: &[Option<u64>], mut fine: Option<&mut super::fine::FinePass>) -> Vec<super::layer_b::Need> {
+        slots: &[Option<u64>], mut fine: Option<&mut super::fine::FinePass>) -> super::sensor::SlotBoxes {
         use super::layer_b::{Cover, Need};
         use super::vine_bounds::{ModelBounds, ProjectedBox};
         let (frame, models, _) = renderer.life_inputs();
         let cells = models.model_cells();
         let packed = &layers.packed;
         let mut needs = vec![Need::None; slots.len()];
+        let mut far = Vec::new();
         let (grow, add) = super::sensor::SPHERE_GROW;
         let mut coarse = std::collections::HashMap::new();
         // As `sensor_drawn_by`: a figure a fine model draws this frame has no cubes drawn.
@@ -2159,26 +2175,41 @@ impl Life {
                 known = fp.figure_bounds(f.id, rows, |b, rows| shapes.push(b.project(view, t.axes, rows, 0.0))) != Some(false);
             }
             known &= !shapes.is_empty() && !shapes.iter().any(|s| matches!(s, ProjectedBox::Full));
-            for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
+            // SENSOR-TRIM-2: the animal is its copy on the lap nearest the eye; its copies on
+            // the wrapped world's other laps are far off, and go to `far`, not into its box.
+            let reach = packed.reach.get(tile as usize).copied();
+            let nearest = reach.and_then(|(pos, _)| self.nearest_lap(view, &layers.laps, pos));
+            for (lap, lap_z, base) in self.tile_laps(view, &layers.laps, reach) {
+                let near = nearest.is_none_or(|n| n == (lap, lap_z));
                 // SENSOR-TRIM: each shape's screen box, for a rect far wider than its animal
                 // (the first shape is the cubes' while they draw, the rest a fine model's levels).
                 if std::env::var_os("CUBARIUM_SENSOR_BOXES").is_some() {
                     let boxes: Vec<_> = shapes.iter().map(|s| s.screen(view, size, base)).collect();
-                    eprintln!("sensor boxes: slot {slot} animal {} tile {tile} b {is_b} base {base:?} known {known} cubes {} shapes {boxes:?}",
+                    eprintln!("sensor boxes: slot {slot} animal {} tile {tile} b {is_b} base {base:?} near {near} known {known} cubes {} shapes {boxes:?}",
                         f.id, !hidden.is_some_and(|h| h.hides(index)));
                 }
-                if known {
-                    for s in &shapes {
-                        needs[slot] = needs[slot].union(s.screen(view, size, base));
-                    }
+                let need = if known {
+                    shapes.iter().fold(Need::None, |n, s| n.union(s.screen(view, size, base)))
                 } else {
                     let mut cover = Cover::new(size);
                     super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| cover.sphere(view, c, r * grow + add));
-                    needs[slot] = needs[slot].union(cover.need());
+                    cover.need()
+                };
+                match need {
+                    Need::Rect(b) if !near => far.push((slot, b)),
+                    // A far copy's box is never the whole picture; if it were, it is kept.
+                    n => needs[slot] = needs[slot].union(n),
                 }
             }
         }
-        needs
+        super::sensor::SlotBoxes { near: needs, far }
+    }
+
+    /// SENSOR-TRIM-2: the lap of `laps` on which a tile anchored at `pos` is nearest the eye
+    /// (in view or not: a tile whose nearest copy is out of view has only far copies on screen).
+    fn nearest_lap(&self, view: &CoreView, laps: &[(i32, i32)], pos: [f32; 3]) -> Option<(i32, i32)> {
+        let (w, _, d) = self.world_size;
+        nearest_lap(laps, pos, view.eye, (w as f32, d as f32), self.wrap_z)
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including
