@@ -30,6 +30,7 @@ fn wall(col: u32) -> (World, Flora, VineId, VineId) {
         voxel_m: 0.25,
         seed: 5,
         day: DayClock { start_hour: 12.0, ..DayClock::default() },
+        soil_hold_deg: 0.0,
         ..VoxelConfig::default()
     });
     for z in 0..DEPTH {

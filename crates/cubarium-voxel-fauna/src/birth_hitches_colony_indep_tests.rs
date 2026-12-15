@@ -24,7 +24,7 @@ const BW: Founder = Founder::Bellwing;
 /// fixture: 48 × 64 × 16 at 0.25 m, soil rows 1–2 at field capacity, a rock wall at x 6 (z 2–13,
 /// rows 1–10), the day off.
 fn world() -> World {
-    let mut w = World::empty(VoxelConfig { width: 48, height: 64, depth: 16, voxel_m: V, seed: 7, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, ..VoxelConfig::default() });
+    let mut w = World::empty(VoxelConfig { width: 48, height: 64, depth: 16, voxel_m: V, seed: 7, day: DayClock { mode: DayMode::Off, ..DayClock::default() }, soil_hold_deg: 0.0, ..VoxelConfig::default() });
     let c = w.config().clone();
     let m = cubarium_voxel::Materials::DEFAULT;
     let water = m.field_capacity(Material::Soil) * m.pore_capacity(Material::Soil) * c.voxel_volume();
