@@ -56,10 +56,12 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   shifted far to the red, which probably changes how much light fungi can tolerate, so they may need dampness more
   than shade, or some kinds of fungi may not need shade. The test that started this: `runs/rot-eco-2026-10-26/why/report.md`.
 - **Troops, not fields** (Wrysk 2026-12-14). In Wrysk's grown world mushrooms covered an open field in their
-  thousands and lasted the dry season there; they should stand in troops. Ideas for how, none chosen: more
-  mushroom sizes; a troop as a single stand; the fungus as a kind of ground cover; or another form that keeps
-  how far the mycelium reaches, with one troop for each network, growing and spreading in its area according to
-  the network's health. Why the fields fill today, and a proposal: `design/handoffs/glowcap-troops-2026-12-14.md`.
+  thousands and lasted the dry season there; they should stand in troops.
+  **The form** (Wrysk 2026-12-14): the mycelium is a hidden amount kept on each patch of ground, as the glassfilm
+  is. A network spreads through litter and dead wood until it meets its neighbour, and puts up one troop, sized
+  by its health. Troops stand along logs and under trees, come up after rain, last about a day, and shrink back
+  to the shade when it is dry; the open meadow has none. Not chosen: one stand per network with a round reach.
+  Measurements and the plan: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps
   should be edible by colonists too, Wrysk thinks.
