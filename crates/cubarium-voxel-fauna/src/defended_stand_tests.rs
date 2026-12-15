@@ -1,13 +1,13 @@
 //! **CAPGNAWER-STAGE: the giving-up offer counts the stand's induced defence**
 //! (`teachers.give_up_defence_weight`, `step::act::founder_feed`). A stand that has raised its
 //! grazing defence `d` gives each bite `(1 − d)` of the ask, so a forager weighing the patch by
-//! its stock alone sat at a defended cap for life. Hand-built inputs, every number read from
+//! its stock alone sat at a defended stand for life. Hand-built inputs, every number read from
 //! the config the case sets: no default, ratio or population is asserted.
 //!
-//! - A hungry capgnawer holding still at a cap whose defence takes all but a sliver of each
+//! - A hungry capgnawer holding still at a stand whose defence takes all but a sliver of each
 //!   bite gives the patch up after its least stay.
-//! - At the same cap undefended it is not pushed off.
-//! - With the weight 0 (the stock-only offer) it is not pushed off the defended cap either:
+//! - At the same stand undefended it is not pushed off.
+//! - With the weight 0 (the stock-only offer) it is not pushed off the defended stand either:
 //!   the defence in the offer is what moves it.
 
 use super::predation_fixture::*;
@@ -20,7 +20,13 @@ const GNAWER: Founder = Founder::Capgnawer;
 fn config(weight: f64) -> FaunaConfig {
     let mut c = FaunaConfig::default();
     c.founders[GNAWER.index()].senses.live = false;
+    // Troops have no defence. Exercise the same mouth and giving-up
+    // controller on a stand that can actually defend its tissue.
+    c.founders[GNAWER.index()].diet = crate::Diet::only(Food::Foliage);
     let t = &mut c.teachers;
+    // The giving-up test needs a stay even on the sliver of defended
+    // foliage. Keep the separate walk-while-feeding reflex out of all arms.
+    t.capgnawer_stay_worth = t.feed_gate;
     t.give_up_fraction = 0.5;
     t.give_up_min_s = 1.0;
     t.give_up_window_s = 0.25;
@@ -33,62 +39,61 @@ fn ticks(s: f64) -> u64 {
     cubarium_voxel::ticks_at_least_one(s)
 }
 
-/// A hungry adult capgnawer on its heuristic beside a full-grown glowcap, its mouth over the
-/// cap from the next column (not the fungus's own face, where a bite tops up from the
-/// mycelium), and the glowcap's site.
-fn beside_a_cap(cfg: FaunaConfig) -> (Fauna, World, Flora, u64, Site) {
+/// A hungry adult capgnawer on its heuristic beside a full-grown turf, its mouth over the
+/// stand from the next column, and the turf's site.
+fn beside_a_stand(cfg: FaunaConfig) -> (Fauna, World, Flora, u64, Site) {
     let world = clock_off(53);
     let mut flora = Flora::new(FloraConfig::default());
-    let wood = flora.config().species(Species::Glowcap).wood_max;
+    let wood = flora.config().species(Species::Springturf).wood_max;
     let (gx, gz) = (8i64, 6u32);
-    assert!(flora.apply(&world, FloraCommand::Seed { x: gx, z: gz, species: Species::Glowcap, wood }));
-    let cap = Site { x: gx as u32, y: SURFACE_Y, z: gz };
-    assert!(flora.view().fungus_at(cap).expect("a glowcap").foliage > 0.0, "fixture: caps");
+    assert!(flora.apply(&world, FloraCommand::Seed { x: gx, z: gz, species: Species::Springturf, wood }));
+    let stand = Site { x: gx as u32, y: SURFACE_Y, z: gz };
+    assert!(flora.view().stand_at(stand).expect("a turf").foliage > 0.0, "fixture: leaves");
     let mut fauna = Fauna::new(cfg);
     let s = introduce(&mut fauna, &world, GNAWER, StartingStores { body: 1.0, reserve: 0.3 });
-    // Facing east from the column west of the glowcap: step the body east until its mouth
-    // reaches the cap while it still stands on the next column.
+    // Facing east from the column west of the turf: step the body east until its mouth
+    // reaches the stand while it still stands on the next column.
     let mut placed = false;
     for k in 0..40 {
         let x_m = (gx as f64 - 1.0) * VOXEL_M + 0.02 * f64::from(k);
         place(&mut fauna, s, x_m, (f64::from(gz) + 0.5) * VOXEL_M, EAST);
         let a = animal(&fauna, s);
-        if a.site == cap {
+        if a.site == stand {
             break;
         }
         let shape = crate::body_of(fauna.config(), &a).expect("a body");
         let cols = crate::body::mouth_columns(&world.view(), &a.pose, &shape);
-        let meal = crate::body::mouth_meal(&flora.view(), &world.view(), &cols, a.site.y, &shape, crate::Diet::only(Food::CapTissue));
-        if matches!(meal, Some((crate::body::Meal::Stand { root, .. }, _, _)) if root == cap) {
+        let meal = crate::body::mouth_meal(&flora.view(), &world.view(), &cols, a.site.y, &shape, crate::Diet::only(Food::Foliage));
+        if matches!(meal, Some((crate::body::Meal::Stand { root, .. }, _, _)) if root == stand) {
             placed = true;
             break;
         }
     }
-    assert!(placed, "fixture: no placement beside the glowcap reaches its cap");
+    assert!(placed, "fixture: no placement beside the turf reaches its stand");
     animal_mut(&mut fauna, s).eating = true;
     let teachers = fauna.config.teachers;
     fauna.controllers.set(s, crate::controller::heuristic(GNAWER, teachers));
-    (fauna, world, flora, s, cap)
+    (fauna, world, flora, s, stand)
 }
 
-/// Raise the cap's induced defence through the plant layer's own bites (each that takes
+/// Raise the stand's induced defence through the plant layer's own bites (each that takes
 /// anything moves it `defence_per_bite` of the way to 1) until a bite there yields under a
 /// quarter of the give-up line: `(1 − d) · offer < give_up_fraction / 4`, the offer the
 /// body's own gut makes of the undefended stock.
-fn defend(fauna: &Fauna, flora: &mut Flora, s: u64, cap: Site) -> f64 {
+fn defend(fauna: &Fauna, flora: &mut Flora, s: u64, stand: Site) -> f64 {
     let a = animal(fauna, s);
     let phys = fauna.config.founder(GNAWER);
     let period = GNAWER.manifest().controller_period_s;
-    let stock = flora.view().edible_foliage(flora.view().fungus_at(cap).unwrap());
-    let full = super::forage::offer(&a, phys, Food::CapTissue, period, 1.0, stock);
+    let stock = flora.view().edible_foliage(flora.view().stand_at(stand).unwrap());
+    let full = super::forage::offer(&a, phys, Food::Foliage, period, 1.0, stock);
     let line = 0.25 * fauna.config.teachers.give_up_fraction;
-    assert!(full > 2.0 * fauna.config.teachers.give_up_fraction, "fixture: the undefended cap is rich ({full})");
+    assert!(full > 2.0 * fauna.config.teachers.give_up_fraction, "fixture: the undefended stand is rich ({full})");
     let tiny = 1e-6 * stock;
-    let mut d = flora.view().fungus_at(cap).unwrap().defence;
+    let mut d = flora.view().stand_at(stand).unwrap().defence;
     let mut n = 0;
     while (1.0 - d) * full >= line {
-        flora.take_foliage_of(cap, FaceLayer::Fungus, tiny, &(i64::MIN..=i64::MAX)).expect("a bite of the cap");
-        d = flora.view().fungus_at(cap).unwrap().defence;
+        flora.take_foliage_of(stand, FaceLayer::Plant, tiny, &(i64::MIN..=i64::MAX)).expect("a bite of the stand");
+        d = flora.view().stand_at(stand).unwrap().defence;
         n += 1;
         assert!(n < 1_000_000, "the defence does not rise");
     }
@@ -108,20 +113,20 @@ fn first_leave(fauna: &mut Fauna, world: &World, flora: &mut Flora, s: u64, span
 }
 
 #[test]
-fn a_forager_leaves_a_cap_that_defends_itself_and_keeps_one_that_does_not() {
+fn a_forager_leaves_a_stand_that_defends_itself_and_keeps_one_that_does_not() {
     let probe = |weight: f64, defended: bool| -> (Option<u64>, u64, FaunaConfig) {
         let cfg = config(weight);
-        let (mut fauna, world, mut flora, s, cap) = beside_a_cap(cfg.clone());
+        let (mut fauna, world, mut flora, s, stand) = beside_a_stand(cfg.clone());
         if defended {
-            defend(&fauna, &mut flora, s, cap);
+            defend(&fauna, &mut flora, s, stand);
         }
         let period = GNAWER.manifest().cadence_ticks();
         for _ in 0..(3 * period) {
             fauna.step_with(&world, &mut flora, 1);
         }
-        // The precondition: it tastes the cap as food worth stopping for, and holds still.
+        // The precondition: it tastes the stand as food worth stopping for, and holds still.
         let held = animal(&fauna, s).founder_state.held;
-        assert_eq!(held.feed, 1.0, "weight {weight} defended {defended}: it feeds at the cap: {held:?}");
+        assert_eq!(held.feed, 1.0, "weight {weight} defended {defended}: it feeds at the stand: {held:?}");
         assert_eq!(held.forward, cfg.teachers.forage_stay_forward, "and holds still on it");
         let tc = cfg.teachers;
         let span = ticks(tc.give_up_min_s) + ticks(8.0 * tc.give_up_window_s) + 4 * period;
@@ -131,16 +136,16 @@ fn a_forager_leaves_a_cap_that_defends_itself_and_keeps_one_that_does_not() {
     };
 
     let (left, give_ups, cfg) = probe(1.0, true);
-    let left = left.expect("it gave the defended cap up");
+    let left = left.expect("it gave the defended stand up");
     assert!(left >= ticks(cfg.teachers.give_up_min_s), "not before its least stay: tick {left}");
     assert!(give_ups >= 1);
 
     let (left, give_ups, _) = probe(1.0, false);
-    assert_eq!(left, None, "the undefended cap is kept");
+    assert_eq!(left, None, "the undefended stand is kept");
     assert_eq!(give_ups, 0);
 
     let (left, give_ups, _) = probe(0.0, true);
-    assert_eq!(left, None, "weight 0: the stock-only offer keeps the defended cap");
+    assert_eq!(left, None, "weight 0: the stock-only offer keeps the defended stand");
     assert_eq!(give_ups, 0);
 }
 
@@ -310,7 +315,11 @@ mod offer_scaling {
         let world = world();
         let mut flora = flora();
         seed(&mut flora, &world, species, sx, 8);
-        let mut fauna = Fauna::new(config(weight));
+        let mut cfg = config(weight);
+        if founder == GNAWER {
+            cfg.founders[GNAWER.index()].diet = crate::Diet::only(Food::Foliage);
+        }
+        let mut fauna = Fauna::new(cfg);
         let id = body(&mut fauna, &world, founder, bx, 8);
         let (crate::body::Meal::Stand { root, place, food: Food::Foliage }, _) = meal(&fauna, &world, &flora, id)? else {
             return None;
@@ -321,34 +330,22 @@ mod offer_scaling {
         Some(Arm { defence, stock, offer, mycelium: 0.0 })
     }
 
-    /// A capgnawer on a full glowcap's own site (the cap at its mouth), the cap's defence
-    /// raised to `level`; with `remnant`, the edible caps then cropped to that share of a
-    /// bite's worth so the bite finishes them and tops up from the mycelium.
-    fn cap_arm(level: f64, weight: f64, remnant: Option<f64>) -> Arm {
+    /// A capgnawer at a defended plant with a troop on the same face.
+    /// A tiny cap remnant makes the bite continue into ground mycelium.
+    fn cap_arm(level: f64, weight: f64, remnant: f64) -> Arm {
         let world = world();
         let mut flora = flora();
         let mut fauna = Fauna::new(config(weight));
         let id = body(&mut fauna, &world, GNAWER, 8, 6);
         let at = animal(&fauna, id).site;
-        seed(&mut flora, &world, Species::Glowcap, i64::from(at.x), at.z);
-        let cap = Site { y: at.y, ..at };
-        let (m, _) = meal(&fauna, &world, &flora, id).expect("fixture: a meal at the cap");
-        assert!(
-            matches!(m, crate::body::Meal::Stand { root, food: Food::CapTissue, .. } if root == cap),
-            "fixture: the cap on the body's own site is at its mouth: {m:?}"
-        );
-        let defence = defend(&mut flora, cap, FaceLayer::Fungus, level);
-        if let Some(share) = remnant {
-            let d = stand(&flora, cap, FaceLayer::Fungus).defence;
-            let e = flora.view().edible_foliage(&stand(&flora, cap, FaceLayer::Fungus));
-            let left = share * e;
-            flora.take_foliage_of(cap, FaceLayer::Fungus, (e - left) / (1.0 - d), &ALL).expect("fixture: crop the caps");
-            let s = stand(&flora, cap, FaceLayer::Fungus);
-            assert!(flora.view().edible_foliage(&s) > 0.0, "fixture: a remnant of caps is left");
-        }
-        let defence = if remnant.is_some() { stand(&flora, cap, FaceLayer::Fungus).defence } else { defence };
+        seed(&mut flora, &world, Species::Springturf, i64::from(at.x), at.z);
+        let defence = defend(&mut flora, at, FaceLayer::Plant, level);
+        let mass = flora.config().mycelium.troop_min_kg;
+        let net = flora.seed_troop(&world, at, mass, mass).unwrap();
+        flora.take_caps(net, mass * (1.0 - remnant)).unwrap();
+        assert!(flora.view().edible_caps(net) > 0.0, "fixture: a remnant of caps is left");
         let (m, stock) = meal(&fauna, &world, &flora, id).expect("fixture: still a meal");
-        assert!(matches!(m, crate::body::Meal::Stand { .. }), "fixture: still the cap stand: {m:?}");
+        assert!(matches!(m, crate::body::Meal::Troop { net: n } if n == net));
         let before = fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()];
         let offer = one_bite(&mut fauna, &world, &mut flora, id);
         let mycelium = fauna.ledger.eaten_mycelium_by_founder[GNAWER.index()] - before;
@@ -379,30 +376,25 @@ mod offer_scaling {
         arms[2].offer / base.offer
     }
 
-    /// **The offer at a defended cap is `(1 − w·d)` of the stock-only offer, and weight 0 is
-    /// the stock-only offer itself.** A capgnawer at a glowcap whose caps outlast the bite
-    /// (no mycelium top-up), at defences 0 to ~0.9 and weights 0, 0.25, 1. Higher defence
-    /// never reads better.
-    /// Catches: the weight inverted (`1 − (1−w)·d`) or ignored, the factor put on the gut's
-    /// bite instead of the offer, the defence counted at weight 0, the cap exception taken on
-    /// the fungus's own face whether or not the bite reaches the mycelium.
+    /// A capgnawer given a foliage diet reads the same defence law
+    /// at each level and weight, including the stock-only control.
     #[test]
-    fn a_defended_cap_offers_one_minus_weight_times_defence_of_its_stock_offer() {
+    fn a_defended_plant_offers_one_minus_weight_times_defence_of_its_stock_offer() {
         let mut shares = Vec::new();
         for level in LEVELS {
-            let arms: Vec<Arm> = WEIGHTS.iter().map(|&w| cap_arm(level, w, None)).collect();
+            let arms: Vec<Arm> = WEIGHTS.iter().map(|&w| plant_arm(GNAWER, Species::Springturf, 8, 8, level, w).unwrap()).collect();
             assert!(arms.iter().all(|a| a.mycelium == 0.0), "fixture: no top-up while caps remain: {arms:?}");
-            let share = law(&format!("cap level {level}"), &arms);
+            let share = law(&format!("plant level {level}"), &arms);
             // Weight 0 is the old rule: the stock-only offer of this mouth at this stock.
             let cfg = config(0.0);
             let mut fauna = Fauna::new(cfg.clone());
             let id = body(&mut fauna, &world(), GNAWER, 8, 6);
             let a = animal(&fauna, id);
-            let stock_only = crate::step::forage::offer(&a, cfg.founder(GNAWER), Food::CapTissue, GNAWER.manifest().controller_period_s, 1.0, arms[0].stock);
+            let stock_only = crate::step::forage::offer(&a, cfg.founder(GNAWER), Food::Foliage, GNAWER.manifest().controller_period_s, 1.0, arms[0].stock);
             assert!(close(arms[0].offer, stock_only), "level {level}: weight 0 offer {} != stock-only {stock_only}", arms[0].offer);
             shares.push((arms[0].defence, share));
         }
-        assert_eq!(shares[0], (0.0, 1.0), "an undefended cap reads at its stock");
+        assert_eq!(shares[0], (0.0, 1.0), "an undefended plant reads at its stock");
         assert!(shares.last().unwrap().0 > 0.85, "fixture: the top level is high: {shares:?}");
         for p in shares.windows(2) {
             assert!(p[1].0 > p[0].0 && p[1].1 < p[0].1, "higher defence must read poorer: {shares:?}");
@@ -410,15 +402,15 @@ mod offer_scaling {
     }
 
     /// **A cap bite that finishes the caps and tops up from the undefended mycelium does not
-    /// count the defence** (the spec's exception): a capgnawer at a cap defended to ~0.9 whose
+    /// count the defence** (the spec's exception): a capgnawer at a plant defended to ~0.9 where
     /// edible caps are a sliver of one bite. The bite is checked to reach the mycelium; its
     /// offer is then the same at every weight.
     /// Catches: the exception missing, so the forager reads a place that feeds it fully as
     /// defended.
     #[test]
     fn a_cap_bite_topped_up_from_mycelium_does_not_count_the_defence() {
-        let arms: Vec<Arm> = WEIGHTS.iter().map(|&w| cap_arm(0.9, w, Some(1e-6))).collect();
-        assert!(arms[0].defence > 0.85, "fixture: a defended cap: {arms:?}");
+        let arms: Vec<Arm> = WEIGHTS.iter().map(|&w| cap_arm(0.9, w, 1e-6)).collect();
+        assert!(arms[0].defence > 0.85, "fixture: a defended plant: {arms:?}");
         assert!(arms.iter().all(|a| a.mycelium > 0.0), "fixture: the bite reaches the mycelium: {arms:?}");
         for (w, a) in WEIGHTS.iter().zip(&arms) {
             assert_eq!((a.defence, a.stock), (arms[0].defence, arms[0].stock));

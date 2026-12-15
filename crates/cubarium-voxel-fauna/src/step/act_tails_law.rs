@@ -111,6 +111,11 @@ fn vine(world: &World, flora: &mut Flora, z0: u32, z1: u32, nectar: f64) {
 }
 
 fn seed(world: &World, flora: &mut Flora, species: Species, x: i64, z: u32, of_max: f64) {
+    if species == Species::Glowcap {
+        let caps = flora.config().mycelium.troop_min_kg * of_max;
+        flora.seed_troop(world, Site { x: x as u32, y: S, z }, caps, caps).unwrap();
+        return;
+    }
     let wood = flora.config().species(species).wood_max * of_max;
     assert!(flora.apply(world, FloraCommand::Seed { x, z, species, wood }), "fixture: {species:?} at ({x}, {z})");
 }

@@ -71,6 +71,11 @@ fn site(x: u32, z: u32) -> Site {
 
 /// A full-grown stand of `species` at `(x, z)`.
 fn seed(flora: &mut Flora, world: &World, x: u32, z: u32, species: Plant) -> Site {
+    if species == Plant::Glowcap {
+        let caps = flora.config().mycelium.troop_min_kg;
+        flora.seed_troop(world, site(x, z), caps, caps).unwrap();
+        return site(x, z);
+    }
     let wood = flora.config().species(species).wood_max;
     assert!(
         flora.apply(
@@ -148,6 +153,9 @@ fn steps(fauna: &mut Fauna, world: &World, flora: &mut Flora, n: usize) {
 }
 
 fn foliage(flora: &Flora, s: Site) -> f64 {
+    if let Some(g) = flora.view().ground_at(s).filter(|g| g.net != 0) {
+        return flora.view().edible_caps(g.net);
+    }
     flora.view().stands_on(s).first().expect("the stand").foliage
 }
 

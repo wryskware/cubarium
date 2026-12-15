@@ -384,49 +384,19 @@ fn held_sources_follow_their_cells_through_edits_between_reads() {
 
 // ------------------------------------------------------------------ the fungal field
 
-/// **Two saprotroph stands on one face hold their summed emission between reads.** A glowcap
-/// and a turf made saprotroph share one face (the turf seeded as a plant, then the plant
-/// config turned saprotroph, so both are the fungal field's sources there), both cropped
-/// below the emission reference. Read once, then one stand cropped further before an update
-/// of the same period: the face's held emission is `min((a + b) / reference, 1) × 0.5 s` of
-/// the two edible stocks as read, worked by hand, both before and after the crop; the field
-/// equals the old update on the plants as read; the next period's read holds the new sum.
-/// Catches a held emission of one stand only (the last one scanned), a sum clipped per
-/// stand, and a crop between reads leaking into the held emission.
+/// A troop and its face's edible mycelium sum once. A bite between scans
+/// changes only the next period's held emission.
 #[test]
-fn two_fungal_stands_on_one_face_hold_their_summed_emission() {
-    use cubarium_voxel_flora::{Command as FloraCommand, FaceLayer, Species, Trophic};
+fn caps_and_mycelium_on_one_face_hold_their_summed_emission() {
     let world = fixture::clock_off(11);
-    let mut flora = Flora::new(FloraConfig::default());
+    let mut config = FloraConfig::default();
+    config.mycelium.graze_fraction = 0.5;
+    let mut flora = Flora::new(config);
     let (x, z) = (20i64, 6u32);
-    let wood = flora.config().species(Species::Glowcap).wood_max;
-    assert!(flora.apply(&world, FloraCommand::Seed { x, z, species: Species::Glowcap, wood }), "a glowcap");
-    let turf_wood = flora.config().species(Species::Springturf).wood_max;
-    assert!(flora.apply(&world, FloraCommand::Seed { x, z, species: Species::Springturf, wood: turf_wood }), "a turf");
     let site = Site { x: x as u32, y: fixture::SURFACE_Y, z };
-    let mut c = flora.config().clone();
-    c.species_mut(Species::Springturf).trophic = Trophic::Saprotroph;
-    c.glowcap.mycelium_graze_fraction = 0.0;
-    flora.set_config_rebinned(c);
-    let mut cue = crate::CueConfig::default();
-    let all = i64::MIN..=i64::MAX;
-    let edible = |flora: &Flora, place: FaceLayer| {
-        let fv = flora.view();
-        let st = fv.stands.iter().find(|st| st.site == site && st.place == place).expect("the stand");
-        fv.edible_foliage(st) + fv.edible_mycelium(st)
-    };
-    // Size the reference from the smaller stand's edible stock so both crop to 0.25× and sum
-    // under 1× regardless of unit scale (ECO-C1 kg-dry glowcap caps are ~0.0008 kg).
-    let min_edible = edible(&flora, FaceLayer::Fungus).min(edible(&flora, FaceLayer::Plant));
-    assert!(min_edible > 0.0, "setup: both stands hold edible food");
-    cue.emit_reference = (2.0 * min_edible).min(cue.emit_reference);
-    // Crop each to a quarter of the emission reference, so the sum does not saturate.
-    for place in [FaceLayer::Fungus, FaceLayer::Plant] {
-        let have = edible(&flora, place);
-        assert!(have > 0.25 * cue.emit_reference, "setup: {place:?} holds food ({have})");
-        flora.take_foliage_of(site, place, have - 0.25 * cue.emit_reference, &all).expect("cropped");
-    }
-    let (a, b) = (edible(&flora, FaceLayer::Fungus), edible(&flora, FaceLayer::Plant));
+    let cue = crate::CueConfig::default();
+    let net = flora.seed_troop(&world, site, 0.5 * cue.emit_reference, 0.25 * cue.emit_reference).unwrap();
+    let (a, b) = (flora.view().edible_caps(net), flora.view().edible_mycelium_at(site));
     assert!(a > 0.0 && b > 0.0 && a + b < cue.emit_reference, "setup: two stocks under the reference ({a}, {b})");
     let by_hand = |a: f64, b: f64| ((a + b) / cue.emit_reference).min(1.0) * 0.5;
 
@@ -441,8 +411,8 @@ fn two_fungal_stands_on_one_face_hold_their_summed_emission() {
     assert_eq!(field.held.len(), 1, "one source face");
     assert!((held_at(&field).unwrap() - by_hand(a, b)).abs() <= 1e-15, "held {:?}, by hand {}", held_at(&field), by_hand(a, b));
 
-    flora.take_foliage_of(site, FaceLayer::Plant, 0.5 * b, &all).expect("cropped again");
-    let b2 = edible(&flora, FaceLayer::Plant);
+    flora.take_ground_mycelium(site, 0.5 * b).expect("cropped again");
+    let b2 = flora.view().edible_mycelium_at(site);
     assert!(b2 < b, "the second crop took food");
     for _ in 0..3 {
         field.update_in(&view, &flora.view(), 1, Some(1));

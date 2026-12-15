@@ -2223,8 +2223,8 @@ pub struct Reproduction {
     #[serde(default)]
     pub clutch_hold_max_s: f64,
     /// **Fungal egg sites** ([`crate::EggSite::Fungus`]): an egg goes on a face within this
-    /// many metres (around the ring and across, one row up or down) of a fungus holding
-    /// cap tissue, so recruitment sits where the food is. 0: the fungus's own face only.
+    /// many metres (around the ring and across, one row up or down) of a face with
+    /// edible mycelium, so recruitment sits where the food is. 0: the fungus's own face only.
     #[serde(default)]
     pub egg_fungus_radius_m: f64,
     /// **The brood** (package D1b, the κ-rule of dynamic energy budgets): the share of a
@@ -3772,9 +3772,7 @@ pub enum Food {
     /// The ground litter pool at the standing face — the shredder's original and only
     /// food ([`cubarium_voxel_flora::Flora::take_litter`]).
     Litter,
-    /// A glowcap cap: the foliage of a [`cubarium_voxel_flora::Trophic::Saprotroph`]
-    /// stand whose layer intersects the mouth band, taken as an ordinary foliage
-    /// withdrawal. Fungal tissue, which is why it is not the browser's.
+    /// A glowcap troop's caps and the edible share of ground mycelium.
     CapTissue,
     /// The ground carrion pool at the standing face
     /// ([`cubarium_voxel_flora::Flora::take_carrion`]). Carrion had decomposition and no
@@ -3835,27 +3833,17 @@ impl Food {
     }
 
     /// Whether a mouth takes this food from a **ground pool** at its standing face
-    /// (litter, carrion, film) rather than from a stand's tissue (cap tissue, foliage).
+    /// (litter, carrion, film) rather than from a plant or fungus.
     pub const fn is_pool(self) -> bool {
         matches!(self, Food::Litter | Food::Carrion | Food::Film)
     }
 
-    /// The food class of a stand's tissue, by its species' income rule: a saprotroph's is
-    /// cap tissue, a plant's foliage. The stand decides, not whose mouth took it.
+    /// Tissue class by species for founding, the guide and production reports.
+    /// A live mouth finds cap tissue through the troop footprint.
     pub const fn of_stand(trophic: cubarium_voxel_flora::Trophic) -> Food {
         match trophic {
             cubarium_voxel_flora::Trophic::Photo => Food::Foliage,
             cubarium_voxel_flora::Trophic::Saprotroph => Food::CapTissue,
-        }
-    }
-
-    /// The place on a face whose stand this food comes off ([`cubarium_voxel_flora::FaceLayer`]):
-    /// cap tissue is the face's fungus, every other stand food its plant. A face may hold
-    /// both, so a stand bite names its place by its food.
-    pub const fn face_layer(self) -> cubarium_voxel_flora::FaceLayer {
-        match self {
-            Food::CapTissue => cubarium_voxel_flora::FaceLayer::Fungus,
-            _ => cubarium_voxel_flora::FaceLayer::Plant,
         }
     }
 
@@ -3927,9 +3915,8 @@ impl Diet {
         Food::ALL.into_iter().filter(move |f| self.eats(*f))
     }
 
-    /// Whether this diet accepts a stand of a species with that income rule: a
-    /// photosynthetic stand's tissue is [`Food::Foliage`], a saprotroph's
-    /// [`Food::CapTissue`] ([`Food::of_stand`]).
+    /// Whether the diet includes this trophic class. The founding and
+    /// production queries classify species even before food is present.
     pub fn accepts(self, trophic: cubarium_voxel_flora::Trophic) -> bool {
         self.eats(Food::of_stand(trophic))
     }

@@ -356,7 +356,10 @@ pub struct Mycelium {
     layouts: Vec<Vec<CapSlot>>,
     /// Every face a troop covers, and its network.
     #[serde(skip)]
-    cover: FxHashMap<Site, u32>,
+    cover: FxHashMap<Site, Vec<u32>>,
+    /// An emitter may have appeared or gone out since the last beacon read.
+    #[serde(skip)]
+    lights: u64,
     /// The layouts need the terrain to be rebuilt (a load without a world, an edit).
     #[serde(skip)]
     stale: bool,
@@ -427,11 +430,10 @@ impl Mycelium {
     fn rebuild_cover(&mut self) {
         self.cover.clear();
         for (i, n) in self.networks.iter().enumerate() {
-            let Some(tr) = n.as_ref().and_then(|n| n.troop.as_ref()) else { continue };
-            let id = i as u32 + 1;
-            self.cover.insert(tr.site, id);
-            for s in self.layouts.get(i).into_iter().flatten() {
-                self.cover.insert(s.site, id);
+            if n.as_ref().is_some_and(|n| n.troop.is_some()) {
+                for slot in &self.layouts[i] {
+                    self.cover.entry(slot.site).or_default().push(i as u32 + 1);
+                }
             }
         }
     }
@@ -956,6 +958,7 @@ fn pass(flora: &mut Flora, world: &World, dt: f64) {
     let sc = config.species(Species::Glowcap).clone();
     mycelium.ensure(mycelium.networks.len());
     std::mem::swap(&mut mycelium.sums, &mut mycelium.acc);
+    mycelium.lights = mycelium.lights.wrapping_add(1);
     let mut relayout = false;
     let mut spores: Vec<(u32, Site, u32, u32)> = Vec::new();
     for i in 0..mycelium.networks.len() {
@@ -1261,6 +1264,7 @@ pub(crate) fn removed_face(m: &mut Mycelium, ledger: &mut FloraLedger, g: &Groun
     ledger.removed_energy_out += g.myc_energy;
     for n in m.networks.iter_mut().flatten() {
         if n.troop.as_ref().is_some_and(|t| t.site == g.site) {
+            m.lights = m.lights.wrapping_add(1);
             let tr = n.troop.take().expect("checked");
             ledger.removed_organic_out += tr.caps.organic;
             ledger.removed_mineral_out += tr.caps.mineral;
@@ -1275,6 +1279,7 @@ pub(crate) fn dug_face(m: &mut Mycelium, g: &Ground) -> Taken {
     let mut t = Taken { organic: g.myc, mineral: g.myc_mineral, energy: g.myc_energy };
     for n in m.networks.iter_mut().flatten() {
         if n.troop.as_ref().is_some_and(|tr| tr.site == g.site) {
+            m.lights = m.lights.wrapping_add(1);
             t.add(n.troop.take().expect("checked").caps);
         }
     }
@@ -1440,12 +1445,64 @@ impl Flora {
         rebuild_layouts(self, world);
     }
 
+    /// Found a single-face network already in fruit for a frozen arena or a fixture.
+    /// Both starting stocks are kg dry and enter through the same seed books as rule 9.
+    /// Ordinary founding starts with a store and waits for rain instead.
+    pub fn seed_troop(&mut self, world: &World, site: Site, myc: f64, caps: f64) -> Option<u32> {
+        let view = world.view();
+        if !(myc.is_finite() && myc > 0.0 && caps.is_finite() && caps > 0.0)
+            || !view.is_support(i64::from(site.x), site.y, site.z)
+            || self.view().ground_at(site).is_some_and(|g| g.net != 0 || g.myc > 0.0)
+        {
+            return None;
+        }
+        let sc = self.config.species(Species::Glowcap);
+        let (n, e) = (sc.n_tissue, sc.energy_density);
+        let c = &self.config.mycelium;
+        let troop = Troop {
+            site, peak: caps, age_s: c.troop_rise_s,
+            caps: Taken { organic: caps, mineral: n * caps, energy: e * caps },
+        };
+        let id = self.mycelium.alloc(Network {
+            home: site, store: Taken::default(), wet_s: 0.0, flushes: 1, troop: Some(troop),
+        });
+        self.crowns.touched.restart();
+        let i = crate::step::provisioned_slot(&self.config, &mut self.ground, site, &mut self.ledger);
+        let g = &mut self.ground[i];
+        g.net = id;
+        g.myc = myc;
+        g.myc_mineral = n * myc;
+        g.myc_energy = e * myc;
+        self.ledger.seeded_organic_in += myc + caps;
+        self.ledger.seeded_mineral_in += n * (myc + caps);
+        self.ledger.seeded_energy_in += e * (myc + caps);
+        self.ledger.myc_seeded += myc + caps;
+        let (wet, _, k) = face_read(c, sc, &view, &self.sky, g, view.config.voxel_m.powi(2));
+        let j = id as usize - 1;
+        self.mycelium.sums[j].add_face(site, myc, k, wet, c.dry_below);
+        let slots = layout(c, &view, id, 1, caps, site);
+        for slot in &slots {
+            self.mycelium.cover.entry(slot.site).or_default().push(id);
+        }
+        self.mycelium.layouts[j] = slots;
+        self.mycelium.lights = self.mycelium.lights.wrapping_add(1);
+        Some(id)
+    }
+
     /// **Caps eaten** from network `net`'s troop: up to `want`, pro rata, booked consumed and
     /// `caps_taken`. `None` when there is no troop or nothing to take.
     pub fn take_caps(&mut self, net: u32, want: f64) -> Option<Taken> {
         let tr = self.mycelium.networks.get_mut((net as usize).checked_sub(1)?)?.as_mut()?.troop.as_mut()?;
         let caps = &mut tr.caps;
         let taken = take_pool(&mut caps.organic, &mut caps.mineral, &mut caps.energy, want)?;
+        if caps.organic <= 0.0 {
+            self.mycelium.lights = self.mycelium.lights.wrapping_add(1);
+        }
+        // A bite anywhere changes the offer everywhere in the troop. Invalidate
+        // all those mouth plans before the next body's serial claim.
+        for s in &self.mycelium.layouts[net as usize - 1] {
+            self.crowns.touched.ground(s.site);
+        }
         self.ledger.caps_taken += taken.organic;
         Some(self.book_consumed(taken))
     }
@@ -1481,9 +1538,29 @@ impl<'a> FloraView<'a> {
             .filter_map(|(i, n)| n.as_ref().and_then(|n| n.troop.as_ref()).map(|t| (i as u32 + 1, t)))
     }
 
-    /// The network whose troop covers `site` (its site or one of its caps' faces).
+    /// Revision of the troops that can emit light. Derived, never saved.
+    pub fn troop_lights_revision(&self) -> u64 {
+        self.mycelium.lights
+    }
+
+    /// A troop with a cap still standing here. Overlapping layouts can uncover
+    /// an earlier troop as the later one is eaten.
     pub fn troop_at(&self, site: Site) -> Option<u32> {
-        self.mycelium.cover.get(&site).copied()
+        self.mycelium.cover.get(&site)?.iter().rev().copied().find(|&net| {
+            self.filled_slots(net).any(|(s, _)| s.site == site)
+        })
+    }
+
+    fn filled_slots(&self, net: u32) -> impl Iterator<Item = (&CapSlot, f64)> {
+        let mut left = self.edible_caps(net);
+        self.mycelium.layouts.get(net as usize - 1).into_iter().flatten().map_while(move |s| {
+            if !(left > 0.0 && s.mass > 0.0) {
+                return None;
+            }
+            let fill = (left / s.mass).min(1.0);
+            left -= s.mass;
+            Some((s, fill))
+        })
     }
 
     /// The caps network `net`'s troop holds, kg: all of a cap is edible.
@@ -1493,7 +1570,12 @@ impl<'a> FloraView<'a> {
 
     /// The mycelium a grazer can reach on `site`: `graze_fraction` of the face's.
     pub fn edible_mycelium_at(&self, site: Site) -> f64 {
-        self.ground_at(site).map_or(0.0, |g| self.config.mycelium.graze_fraction.clamp(0.0, 1.0) * g.myc.max(0.0))
+        self.ground_at(site).map_or(0.0, |g| self.edible_ground_mycelium(g))
+    }
+
+    /// As [`Self::edible_mycelium_at`] during a ground scan, without a second lookup.
+    pub fn edible_ground_mycelium(&self, g: &Ground) -> f64 {
+        self.config.mycelium.graze_fraction.clamp(0.0, 1.0) * g.myc.max(0.0)
     }
 
     /// Network `net`, if it lives.
@@ -1517,15 +1599,8 @@ impl<'a> FloraView<'a> {
     /// filled from the middle out to what it holds now, so eaten and faded caps go from the
     /// edge inward. Nothing for a network without a troop.
     pub fn troop_caps(&self, out: &mut Vec<CapDraw>) {
-        for (net, tr) in self.troops() {
-            let Some(slots) = self.mycelium.layouts.get(net as usize - 1) else { continue };
-            let mut left = tr.caps.organic.max(0.0);
-            for (slot, s) in slots.iter().enumerate() {
-                if !(left > 0.0) || !(s.mass > 0.0) {
-                    break;
-                }
-                let fill = (left / s.mass).min(1.0);
-                left -= s.mass;
+        for (net, _) in self.troops() {
+            for (slot, (s, fill)) in self.filled_slots(net).enumerate() {
                 out.push(CapDraw {
                     id: (1u64 << 63) | (u64::from(net) << 8) | (slot as u64 & 0xff),
                     site: s.site,

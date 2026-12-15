@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum BeaconOrder {
     Stand(Site, FaceLayer),
+    Troop(u32),
     Bloom(u32), // first slot in flower, including drained members
 }
 
@@ -23,7 +24,8 @@ impl BeaconOrder {
     fn slab(self, width: u32) -> u32 {
         match self {
             Self::Stand(site, _) => site.x.min(width - 1),
-            Self::Bloom(slot) => width + slot / 128,
+            Self::Troop(_) => width,
+            Self::Bloom(slot) => width + 1 + slot / 128,
         }
     }
 }
@@ -40,6 +42,8 @@ pub(super) struct SpreadBeacons {
     width: u32,
     slots: FxHashMap<BeaconOrder, u32>,
     stands: BTreeSet<BeaconOrder>,
+    troops: Vec<(u32, Site)>,
+    lights: u64,
     live: Rows<(BeaconOrder, u32)>,
     flowers: FxHashMap<u32, Flower>,
     groups: FxHashMap<Face, BTreeSet<u32>>,
@@ -53,9 +57,11 @@ impl SpreadBeacons {
         let width = b.grid_dims.unwrap().0.max(1);
         let mut s = Self {
             width,
-            live: Rows::new(width as usize + fv.cover.face_count() / 128 + 1),
+            live: Rows::new(width as usize + fv.cover.face_count() / 128 + 2),
             slots: Default::default(),
             stands: Default::default(),
+            troops: Self::lit_troops(fv),
+            lights: fv.troop_lights_revision(),
             flowers: Default::default(),
             groups: Default::default(),
             bloom_keys: Default::default(),
@@ -73,6 +79,7 @@ impl SpreadBeacons {
                     s.stands.insert(key);
                     key
                 }
+                Source::Troop { net } => BeaconOrder::Troop(net),
                 Source::Bloom { first, .. } => {
                     let (slot, face) = b.members[first as usize];
                     let key = BeaconOrder::Bloom(slot);
@@ -309,6 +316,37 @@ impl SpreadBeacons {
         }
     }
 
+    fn lit_troops(fv: &FloraView<'_>) -> Vec<(u32, Site)> {
+        fv.troops().filter(|(_, tr)| tr.caps.organic > 0.0).map(|(net, tr)| (net, tr.site)).collect()
+    }
+
+    /// Networks can reuse an id at a different site. Merge the two id-ordered
+    /// lists, updating just the cells that lost or gained a light.
+    fn patch_troops(&mut self, b: &mut Beacons, view: &VoxelView<'_>, fv: &FloraView<'_>, dirty: &mut Vec<usize>) {
+        if self.lights == fv.troop_lights_revision() {
+            return;
+        }
+        let now = Self::lit_troops(fv);
+        let old = std::mem::replace(&mut self.troops, now);
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() || j < self.troops.len() {
+            let was = old.get(i).copied();
+            let next = self.troops.get(j).copied();
+            if was == next {
+                i += 1;
+                j += 1;
+            } else if let Some((net, _)) = was && next.is_none_or(|(n, _)| net <= n) {
+                self.remove(b, BeaconOrder::Troop(net), dirty);
+                i += 1;
+            } else {
+                let (net, site) = next.expect("a new troop");
+                self.insert(b, BeaconOrder::Troop(net), Beacons::troop_beacon(view, net, site), dirty);
+                j += 1;
+            }
+        }
+        self.lights = fv.troop_lights_revision();
+    }
+
     pub fn patch(
         &mut self,
         b: &mut Beacons,
@@ -333,7 +371,7 @@ impl SpreadBeacons {
                 cubarium_voxel::profile::add(cubarium_voxel::profile::Count::BeaconStandReads, r.len() as u64);
                 for i in r {
                     let st = &fv.stands[i];
-                    if st.nectar <= 0.0 && !(st.species == cubarium_voxel_flora::Species::Glowcap && st.foliage > 0.0) {
+                    if st.nectar <= 0.0 {
                         continue;
                     }
                     let key = BeaconOrder::stand(st);
@@ -359,6 +397,7 @@ impl SpreadBeacons {
                 return false;
             }
         }
+        self.patch_troops(b, view, fv, &mut dirty);
         self.patch_flowers(b, view, fv, full, listed.faces, &mut dirty);
         let _cells = b.grid.as_mut().unwrap().refresh_ordered(&b.built, &b.built_scent, &b.live, dirty);
         #[cfg(test)]
@@ -370,6 +409,7 @@ impl SpreadBeacons {
 impl cubarium_voxel::memory::HeapBytes for SpreadBeacons {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         self.live.heap_bytes(r, p);
+        self.troops.heap_bytes(r, p);
         crate::memory::map(r, p, &self.slots);
         crate::memory::map(r, p, &self.flowers);
         crate::memory::map(r, p, &self.bloom_keys);

@@ -18,7 +18,7 @@
 use super::*;
 use cubarium_voxel::weather::DayClock;
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
-use cubarium_voxel_flora::{Command as FloraCommand, Face, FaceDir, FaceLayer, Flora, FloraConfig, Site, SpurPhase, VineSeed};
+use cubarium_voxel_flora::{Command as FloraCommand, Face, FaceDir, Flora, FloraConfig, Site, SpurPhase, VineSeed};
 
 const V: f64 = 0.25;
 const W: u32 = 32;
@@ -103,6 +103,11 @@ fn scene_at(seed: u64, step_every: u32, slices: u32, v: f64) -> Scene {
     let (mut flowering, mut glowcaps, mut cluster) = (Vec::new(), Vec::new(), Vec::new());
     let seed_at = |flora: &mut Flora, x: u32, z: u32, species: Species, rng: &mut Rng| -> Option<Site> {
         let wood = flora.config().species(species).wood_max * (0.3 + 0.5 * rng.unit());
+        if species == Species::Glowcap {
+            let caps = flora.config().mycelium.troop_min_kg;
+            let site = Site { x, y: SY, z };
+            return flora.seed_troop(&world, site, caps, caps).map(|_| site);
+        }
         flora.apply(&world, FloraCommand::Seed { x: i64::from(x), z, species, wood }).then_some(Site { x, y: SY, z })
     };
     // One cell crowded with flowers (drops in one cell, a cell left with only drops).
@@ -188,10 +193,10 @@ fn withdraw(rng: &mut Rng, s: &mut Scene) {
         let g = s.glowcaps[rng.below(s.glowcaps.len() as u64) as usize];
         if rng.below(2) == 0 {
             let want = if rng.below(3) == 0 { 1e9 } else { 1e-3 * rng.unit() };
-            let _ = s.flora.take_foliage_of(g, FaceLayer::Fungus, want, &(i64::MIN..=i64::MAX));
+            if let Some(net) = s.flora.view().troop_at(g) { let _ = s.flora.take_caps(net, want); }
         } else {
-            let wood = s.flora.view().stands.iter().find(|st| st.site == g && st.species == Species::Glowcap).map_or(0.0, |st| st.wood);
-            let _ = s.flora.take_mycelium(g, wood * 0.4 * rng.unit());
+            let wood = s.flora.view().ground_at(g).map_or(0.0, |g| g.myc);
+            let _ = s.flora.take_ground_mycelium(g, wood * 0.4 * rng.unit());
         }
     }
 }
@@ -421,15 +426,11 @@ fn each_cause_of_a_reread_alone_and_mixed_gives_a_full_build() {
         let mut took = 0.0;
         for g in glowcaps {
             for _ in 0..20 {
-                let _ = run.s.flora.take_foliage_of(g, FaceLayer::Fungus, 1e9, &(i64::MIN..=i64::MAX));
+                if let Some(net) = run.s.flora.view().troop_at(g) { let _ = run.s.flora.take_caps(net, 1e9); }
             }
-            took += run.s.flora.take_mycelium(g, 1e9).map_or(0.0, |t| t.organic);
+            took += run.s.flora.take_ground_mycelium(g, 1e9).map_or(0.0, |t| t.organic);
             let fv = run.s.flora.view();
-            if let Some(st) = fv.stands.iter().find(|st| st.site == g && st.species == Species::Glowcap) {
-                eprintln!("round {round} glowcap {g:?}: wood {} foliage {} edible caps {} edible mycelium {}", st.wood, st.foliage, fv.edible_foliage(st), fv.edible_mycelium(st));
-            } else {
-                eprintln!("round {round} glowcap {g:?}: gone");
-            }
+            eprintln!("round {round} glowcap {g:?}: edible mycelium {}", fv.edible_mycelium_at(g));
         }
         eprintln!("round {round}: mycelium taken {took}");
         run.tick();
@@ -461,7 +462,7 @@ fn each_cause_of_a_reread_alone_and_mixed_gives_a_full_build() {
     }
     // A glowcap grazed bare (no longer a beacon), then capped again by its own growth.
     let g = run.s.glowcaps[0];
-    let _ = run.s.flora.take_foliage_of(g, FaceLayer::Fungus, 1e9, &(i64::MIN..=i64::MAX));
+    if let Some(net) = run.s.flora.view().troop_at(g) { let _ = run.s.flora.take_caps(net, 1e9); }
     for k in 0..30 {
         run.tick();
         run.read(&format!("glowcap regrowing {k}"));
@@ -554,7 +555,7 @@ fn dropped_entries_bound_nothing_and_every_live_one_is_found() {
     }
     let wrap_caps: Vec<Site> = run.s.glowcaps.iter().copied().filter(|g| g.x <= 1 || g.x >= W - 2).collect();
     for &g in &wrap_caps {
-        let _ = run.s.flora.take_foliage_of(g, FaceLayer::Fungus, 1e9, &(i64::MIN..=i64::MAX));
+        if let Some(net) = run.s.flora.view().troop_at(g) { let _ = run.s.flora.take_caps(net, 1e9); }
     }
     let mark = run.plant_mark();
     run.tick();
@@ -595,8 +596,8 @@ fn invalidations_between_ticks_give_a_full_build() {
     let st = *run.s.flora.view().stands.iter().find(|s| s.nectar > 0.0).expect("fixture: a flower");
     run.s.world.apply(WorldCommand::SetMaterial { x: i64::from(st.site.x), y: (st.site.y + 6).min(H - 2), z: st.site.z, material: Material::Rock });
     step(&mut run, "rock", &mut rng);
-    let st = *run.s.flora.view().stands.iter().find(|s| s.species == Species::Glowcap).expect("fixture: a glowcap");
-    run.s.world.apply(WorldCommand::SetMaterial { x: i64::from((st.site.x + 1) % W), y: SY, z: st.site.z, material: Material::Air });
+    let site = run.s.glowcaps[0];
+    run.s.world.apply(WorldCommand::SetMaterial { x: i64::from((site.x + 1) % W), y: SY, z: site.z, material: Material::Air });
     step(&mut run, "dig", &mut rng);
     let wood = run.s.flora.config().species(Species::Lanternberry).wood_max * 0.5;
     let seeded = run.s.flora.apply(&run.s.world, FloraCommand::Seed { x: 5, z: 15, species: Species::Lanternberry, wood });

@@ -222,7 +222,7 @@ pub const CHORISTER_VOLUME_RATIO: f64 = (1.4 * 0.35 * 0.6) / (1.0 * 0.25 * 0.45)
 pub const BELLWING_MASS_RATIO: f64 = 0.001 / 0.0125;
 
 /// The capgnawer's shipped [`crate::Reproduction::egg_fungus_radius_m`], metres: eggs within
-/// half a metre of a glowcap with caps (about its own two body lengths). Plausible, untuned.
+/// half a metre of edible mycelium (about its own two body lengths). Plausible, untuned.
 const CAPGNAWER_EGG_FUNGUS_RADIUS_M: f64 = 0.5;
 
 /// The capgnawer's body volume over the littershredder's (roster R1): 0.25 × 0.21 ×
@@ -1990,7 +1990,7 @@ pub enum EggSite {
     /// On a face holding glassfilm (the ripple-snail).
     Film,
     /// **At the fungus** (the capgnawer, 2026-10-05; proposal §3.1E): on a face within
-    /// [`crate::Reproduction::egg_fungus_radius_m`] of a fungus holding cap tissue, so the
+    /// [`crate::Reproduction::egg_fungus_radius_m`] of edible mycelium, so the
     /// young hatch at their food and recruitment follows the fungus.
     Fungus,
     /// **On land by the water** (SNAIL-LAND, the ripple-snail; Wrysk 2026-10-06: "snails
@@ -3006,7 +3006,7 @@ impl FounderPhysiology {
                 core.maintenance_per_s = derive::maintenance_per_s(spec, clocks);
                 core.growth_reserve_floor = SMALL_YOUNG_GROWTH_RESERVE_FLOOR;
                 // Its eggs go at the fungus (the capgnawer package, 2026-10-05): within
-                // half a metre of a glowcap holding caps, so the young hatch at their food.
+                // half a metre of edible mycelium, so the young hatch at their food.
                 core.reproduction.egg_fungus_radius_m = CAPGNAWER_EGG_FUNGUS_RADIUS_M;
                 FounderPhysiology {
                     core,
@@ -3035,7 +3035,7 @@ impl FounderPhysiology {
                     // Caps: k 0.02, τ 120 s; the shredder's daily need (its own row). The young's
                     // gut runs faster per unit of body (YOUNG-GROWTH-2).
                     gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.02, 120.0) },
-                    // Near glowcap stands: a face from which its mouth reaches a stocked cap
+                    // Near glowcap troops: a face holding a stocked cap
                     // (the diet-driven food filter).
                     founding: Founding::Bodies,
                     founding_site: FoundingSite::AtFood,
@@ -5138,14 +5138,13 @@ pub(crate) enum Meal {
     /// pool.
     Pool { site: Site, food: crate::Food },
     /// A foliage withdrawal from the stand rooted at `root` in `place` on its face, bounded
-    /// to the mouth's own layer range. Its food class is the stand's own, by its species'
-    /// income rule ([`crate::Food::of_stand`]): a saprotroph's cap tissue, a plant's
-    /// foliage — not whose mouth took it. The place is the stand's own: a face may hold a
-    /// plant, a fungus and a plant beneath the first (a woody recruit in its sward,
-    /// `FaceLayer::Under`), and the bite takes the one the mouth chose.
+    /// to the mouth's own layer range. The place distinguishes a plant from
+    /// a woody recruit in its sward.
     Stand { root: Site, place: cubarium_voxel_flora::FaceLayer, food: crate::Food },
-    /// Exposed living mycelium on a mouth column, after its edible caps are cropped.
-    Mycelium { root: Site },
+    /// The whole troop is one shared stock, reachable on any drawn cap face.
+    Troop { net: u32 },
+    /// The edible share of the living mycelium underfoot.
+    Mycelium { site: Site },
     /// A foliage withdrawal from `species`' cover on the ground-cover field cell `cell`
     /// (GROUNDCOVER-3, Wrysk's D4): the sward under a mouth column, from its layers inside
     /// the mouth's band, above its grazing floor and after its induced defence
@@ -5161,7 +5160,7 @@ impl Meal {
     pub(crate) fn food(self) -> crate::Food {
         match self {
             Meal::Pool { food, .. } | Meal::Stand { food, .. } => food,
-            Meal::Mycelium { .. } => crate::Food::CapTissue,
+            Meal::Troop { .. } | Meal::Mycelium { .. } => crate::Food::CapTissue,
             Meal::Field { .. } => crate::Food::Foliage,
             Meal::Remains { .. } => crate::Food::Carrion,
         }
@@ -5170,7 +5169,7 @@ impl Meal {
 
 /// **A lineage's foods at one mouth, and which of them it would take** (decisions §3,
 /// generalised over the diet list): for each food in `diet`, litter and carrion from the
-/// ground pool at the standing face, cap tissue from a saprotroph stand and foliage from a
+/// ground pool at the standing face, fungal tissue underfoot and foliage from a
 /// photosynthetic one whose layers the mouth band reaches.
 ///
 /// There is no new action: `bite` still means "take what is at the mouth", so when more
@@ -5245,41 +5244,31 @@ pub(crate) fn mouth_meal_worth(
         let found = if food.is_pool() {
             mouth_pool_site(fv, cols, standing_y, food)
                 .map(|(site, stock)| (Meal::Pool { site, food }, stock, stock))
+        } else if food == crate::Food::CapTissue {
+            // The centre is the first mouth probe. Never reach across a ledge
+            // or graze a neighbouring face with the forward probes.
+            cols.first().and_then(|&(x, z)| {
+                if !mouth_crown_layers(standing_y, body, view.config.voxel_m).contains(&(i64::from(standing_y) + 1)) {
+                    return None;
+                }
+                let site = Site { x: x as u32, y: standing_y, z };
+                let myc = fv.edible_mycelium_at(site);
+                if let Some(net) = fv.troop_at(site) {
+                    // A bite finishes caps first, then uses its remaining room
+                    // on this face. Both count toward the diminishing stock.
+                    let stock = fv.edible_caps(net) + myc;
+                    Some((Meal::Troop { net }, stock, stock))
+                } else {
+                    (myc > 0.0).then_some((Meal::Mycelium { site }, myc, myc))
+                }
+            })
         } else {
             mouth_foliage_offer(fv, view, cols, standing_y, body, crate::Diet::only(food))
-                .map(|(root, place, stock, offer)| {
-                    // A bite may finish the caps and continue into the exposed root
-                    // tissue. Include that food in its diminishing-stock budget, or
-                    // tiny regrown caps can prevent it ever reaching the mycelium.
-                    let mycelium = if food == crate::Food::CapTissue
-                        && root.y == standing_y
-                        && mouth_crown_layers(standing_y, body, view.config.voxel_m).contains(&(i64::from(standing_y)+1)) {
-                        fv.stand_in(root, place).filter(|s| fv.edible_foliage(s) <= stock).map_or(0.0, |s|
-                            fv.config.species(s.species).mycelium_graze_fraction.clamp(0.0,1.0)*s.wood.max(0.0))
-                    } else { 0.0 };
-                    (Meal::Stand { root, place, food }, stock+mycelium, offer+mycelium)
-                })
-                .or_else(|| {
-                    if food != crate::Food::CapTissue
-                        || !mouth_crown_layers(standing_y, body, view.config.voxel_m).contains(&(i64::from(standing_y) + 1)) {
-                        return None;
-                    }
-                    // Mycelium is at its root face, rather than in a crown. A mouth
-                    // cannot eat the stand on another ledge just because it smells it.
-                    cols.iter().filter_map(|&(x,z)| {
-                        let root = Site { x: x.rem_euclid(i64::from(view.config.width)) as u32, y: standing_y, z };
-                        let s = fv.fungus_at(root)?;
-                        let stock = fv.edible_mycelium(s);
-                        (stock > 0.0).then_some((Meal::Mycelium { root }, stock, stock))
-                    }).max_by(|a,b| a.2.total_cmp(&b.2).then_with(|| {
-                        let root = |m: Meal| match m { Meal::Mycelium { root } => root, _ => unreachable!() };
-                        root(b.0).cmp(&root(a.0))
-                    }))
-                })
+                .map(|(root, place, stock, offer)| (Meal::Stand { root, place, food }, stock, offer))
         };
         // The ground-cover field's sward under the mouth columns (GROUNDCOVER-3): a stand
         // the mouth reaches is weighed first, so a field cell must offer strictly more.
-        let field = if food.is_pool() {
+        let field = if food != crate::Food::Foliage {
             None
         } else {
             mouth_field_offer(fv, view, cols, standing_y, body, crate::Diet::only(food))
@@ -5545,9 +5534,8 @@ pub(crate) fn mouth_crown_layers(
 ///
 /// Reach and permission are separate tests (audit §2), and the permission is applied
 /// here rather than at the withdrawal so that a stand a mouth may not eat is not
-/// offered to it as taste either: since decisions §3 a glowcap cap standing in a
-/// browser's band is reachable fungal tissue and not food, and a shredder's mouth sees
-/// the cap and no leaf ([`crate::Diet`]).
+/// offered to it as taste either. Only plants offer foliage here. A capgnawer
+/// takes its meal from a troop or the ground in [`mouth_meal_worth`].
 pub(crate) fn mouth_foliage_stand(
     fv: &FloraView<'_>,
     view: &VoxelView<'_>,
@@ -5575,7 +5563,8 @@ pub(crate) fn mouth_foliage_offer(
     let layers = mouth_crown_layers(standing_y, body, view.config.voxel_m);
     let mut best: Option<(Site, cubarium_voxel_flora::FaceLayer, f64, f64)> = None;
     let mut consider = |stand: &cubarium_voxel_flora::Stand| {
-        if !(stand.foliage > 0.0 && diet.accepts(fv.config.species(stand.species).trophic)) {
+        let trophic = fv.config.species(stand.species).trophic;
+        if !(stand.foliage > 0.0 && trophic == cubarium_voxel_flora::Trophic::Photo && diet.accepts(trophic)) {
             return;
         }
         let reachable = reachable_layer_stock(fv, view, stand, cols, &layers);
