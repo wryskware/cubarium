@@ -78,6 +78,10 @@ what the vines cost, `design/groundcover-field-plan-2026-10-18.md`; the latticev
   biggest in the middle and the smallest at the edges, each mushroom reading on its own; a healthier network
   spreads wider. Not chosen: a clump from one spot, an arc at the network's edge. Mock-up:
   `art/gen/runs/glowcap-troops-2026-12-14/troop-shapes-sheet.png`.
+  **The sizes** (Wrysk 2026-12-14): a healthy troop has a centrepiece about 45 cm tall, knee-high to a
+  colonist, standing out at a distance; around it today's 23 cm and 16 cm caps and small buttons at the edges.
+  A healthy troop of 11 caps spans about 1.2 m. Not chosen: 23 cm as the largest, or a 90 cm landmark (closer
+  to the idea of large fungal stands below). Mock-up: `art/gen/runs/glowcap-troops-2026-12-14/troop-sizes-sheet.png`.
   The build plan: `design/glowcap-troops-plan-2026-12-14.md`; measurements: `design/handoffs/glowcap-troops-2026-12-14.md`.
 - **Idea, to come back to: more fungi.** Less UV should let fungi grow far more abundantly on this planet: large
   fungal stands like primitive Earth's, partly edible or even dangerous, depending on the route taken. Glowcaps

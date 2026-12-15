@@ -16,7 +16,7 @@ Wrysk's decisions (2026-12-14) are in `design/flora.md`, "Glowcap and other fung
 
 **Chosen by Wrysk since (2026-12-14):** the troop's shape is the scattered troop (see "Drawing").
 **Open with Wrysk; each has a slot below and nothing here decides it:** the mushroom sizes and the biggest
-allowed (S2), what happens to "World 6 kept" (S3).
+allowed (S2, now chosen: see "Drawing"), what happens to "World 6 kept" (S3).
 
 ## The state
 
@@ -114,14 +114,14 @@ holds and others read too: `n_tissue`, `energy_density`, the darkness ramp and `
 | `store_cap_share` | 0.75 | With `fruit_per_s`: a store fills in 3 wet days, so a troop stands one day in three |
 | `flush_wet`, `flush_wet_s` | 0.6, 90 s | Three game hours of wet ground: a wet spell, not a shower's edge |
 | `troop_min_kg` | 0.012 | One small cap and its buttons (S2); needs a network of about 16 g, 0.85 m² of forest floor |
-| `troop_max_kg` | 0.09 | **S2**, Wrysk's: the biggest troop |
+| `troop_max_kg` | 0.10 | The healthiest troop (S2, chosen): one 45 cm cap, two 23 cm, four 16 cm, four buttons, about 98 g |
 | `troop_rise_s`, `troop_life_s`, `troop_fade_s` | 120, 720, 90 s | Up within a night (today's caps regrow in 120 s); one world day; gone in minutes |
 | `cap_dry_factor` | 6 | Caps on drying ground wither six times as fast as the mycelium under them |
 | `spore_tries`, `spore_reach_m` | 4, 8 m | A troop reaches the next grove; most spores land on owned ground and do nothing |
 | `inoculum_kg`, `found_wet_min` | 1.5e-5, 0.3 | Twice the floor; damp enough to grow |
 | `found_spacing_m`, `found_radius_m` | 2.0, 0.5 m | The first networks are a couple of metres apart, as leaf-litter fungi are |
 | `troop_radius_m` | 0.125 to 0.375 m | Wrysk's shape: about half a metre across for a middling troop, wider with health (from `troop_min_kg` to `troop_max_kg`) |
-| `cap_mass_kg` | [0.003, 0.009] | **S2**, Wrysk's; see "Drawing" |
+| `cap_mass_kg` | [0.0004, 0.003, 0.009, 0.067] | S2, chosen: button about 8 cm, 16 cm, 23 cm, 45 cm, by height cubed against the 3 g of the 16 cm cap |
 
 **Predicted on Wrysk's 64 m map** (276,000 faces; today 55,665 stands, 49 to 63 kg of mycelium, 13 to 16 kg of
 caps), assuming a quarter of the map is shaded, littered floor, 100 to 150 m² is dark, and a network holds about
@@ -238,11 +238,11 @@ curves, `flora_changes.rs`): the caps get a range of their own there.
   low to the high `troop_radius_m` with `peak` (what a wet, well-fed network's store had to give). A cap whose
   face holds a plant stands one face over, as a fungus does today (`stand.rs`, `drawn_site`). Eaten or faded
   caps go from the edge inward. One layout, no shape switch.
-- **S2, the sizes:** `cap_mass_kg` has one entry for each model size step (today's two, 16 cm and 23 cm; the
-  suggested 3 g and 9 g are their heights cubed against a real mushroom's dry mass). A button is one more entry
-  and one more baked model. `troop_max_kg` is the biggest troop.
-
-Until Wrysk answers S2, the caps draw with today's two models, and this is said when it ships.
+- **S2, the sizes (Wrysk 2026-12-14):** a healthy troop's centrepiece is about 45 cm tall, with today's 23 cm and
+  16 cm caps around it and buttons at the edges; a healthy troop of 11 caps spans about 1.2 m (wider than the
+  0.5 m first guessed: 11 caps of these sizes do not fit closer without touching). `cap_mass_kg` has one entry per
+  size; the 45 cm cap and the button each need a fine model baked at that size (package 3), not today's
+  scaled. Mock-up: `art/gen/runs/glowcap-troops-2026-12-14/troop-sizes-sheet.png`.
 
 ## Build packages
 
