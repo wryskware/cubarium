@@ -88,7 +88,7 @@ class RendererDouble:
 		"render.meadow.strength_lively": 2.0, "render.meadow.sheen": 0.8, "render.meadow.cover_looks": true,
 		"light.torus_haze_enabled": true, "light.torus_haze_start_worlds": 1.25, "light.horizon": "curve",
 		"light.horizon_distance_m": 96.0, "drape.cords": false,
-		"render.fine.colonist_bodies": true}
+		"render.fine.colonist_bodies": true, "sensor.nearby": false}
 	var cap := 60.0
 	var buildings := true
 	var hdr := {"enabled": false, "paper_white_nits": 200.0, "peak_nits": 1000.0}
@@ -364,6 +364,91 @@ func all_controls(node: Node, out: Array) -> Array:
 	return out
 
 
+func visible_rows(panel) -> Array:
+	return panel.rows.filter(func(r): return panel.control_of(r.name).is_visible_in_tree()).map(func(r): return r.name)
+
+
+func rebuild_panel(main):
+	main.dev_panel.free()
+	main.settings = ConfigFile.new()
+	check(main.settings.load(main.settings_path) == OK, "the shell can reload the scratch settings")
+	main.dev_panel = main.DevPanel.new()
+	main.dev_panel.shell = main
+	main.ui.add_child(main.dev_panel)
+	main.dev_panel.open()
+	return main.dev_panel
+
+
+func check_layout(main) -> void:
+	var panel = main.dev_panel
+	var defaults := ["Dot font", "Full weather", "Sensor: nearby animals"]
+	var lines := defaults.map(func(n): return panel.control_of(n).get_parent())
+	check(visible_rows(panel) == defaults and panel._pinned.get_children() == lines,
+		"only the three default pins show at first, in declaration order")
+	var missing := []
+	for row in panel.rows:
+		var control: Control = panel.control_of(row.name)
+		if control == null or not control.is_inside_tree() or not panel._controls[row.name].pin is Button:
+			missing.append(row.name)
+	check(missing.is_empty() and panel._controls.size() == panel.rows.size(),
+		"every row has a control and a pin, including folded rows (missing %s)" % [missing])
+	var settings: Dictionary = panel._groups.Settings
+	var movement: Control = panel.control_of("Movement")
+	var line := movement.get_parent()
+	var pin: Button = panel._controls.Movement.pin
+	var folded_height: float = panel.size.y
+	check(settings.count.text == "(12)" and not movement.is_visible_in_tree(), "Settings starts folded with its count")
+	click(settings.header.get_global_rect().get_center())
+	await frames(3)
+	check(movement.is_visible_in_tree() and settings.count.text == "" and panel.size.y > folded_height,
+		"clicking the header unfolds Settings and grows the strip")
+	click(pin.get_global_rect().get_center())
+	await frames(3)
+	check(panel._pinned.get_child(0) == line and panel.control_of("Movement") == movement
+		and settings.body.get_child_count() == 11, "pinning moves the same control ahead of later pins")
+	click(settings.header.get_global_rect().get_center())
+	await frames(3)
+	check(movement.is_visible_in_tree() and settings.count.text == "(11)",
+		"a pinned row stays visible and is excluded from the folded count")
+	click(settings.header.get_global_rect().get_center())
+	await frames(3)
+	click(pin.get_global_rect().get_center())
+	await frames(3)
+	check(settings.body.get_child(0) == line and panel._pinned.get_child_count() == defaults.size(),
+		"unpinning returns the row to its declared place")
+	click(settings.header.get_global_rect().get_center())
+	await frames(3)
+	check(visible_rows(panel) == defaults and panel.size.y == folded_height, "folding hides the rows and shrinks the strip")
+	check(root.gui_get_focus_owner() == null, "pin and disclosure clicks leave the keyboard free")
+
+	var water: Dictionary = panel._groups["Water and edges"]
+	click(water.header.get_global_rect().get_center())
+	await frames(3)
+	click(panel._controls.Edges.pin.get_global_rect().get_center())
+	await frames(3)
+	panel = rebuild_panel(main)
+	await frames(3)
+	check(panel._pinned.get_child(2) == panel.control_of("Edges").get_parent()
+		and panel.control_of("Water look").is_visible_in_tree() and not panel.control_of("Movement").is_visible_in_tree(),
+		"the file restores pins in declaration order and only the unfolded groups")
+	for n in defaults + ["Edges"]:
+		click(panel._controls[n].pin.get_global_rect().get_center())
+		await frames(2)
+	panel = rebuild_panel(main)
+	await frames(3)
+	check(panel._pin_hint.is_visible_in_tree() and panel._pinned.get_child_count() == 0
+		and visible_rows(panel) == ["Falling water", "Water look", "Edges"],
+		"an explicitly empty pin list survives a rebuild and shows the hint")
+	main.settings.set_value("dev_panel", "pins", ["Removed", "Movement"])
+	main.settings.set_value("dev_panel", "unfolded", ["Old group", "Rock"])
+	main.settings.save(main.settings_path)
+	panel = rebuild_panel(main)
+	await frames(3)
+	check(panel._pinned.get_child_count() == 1 and panel.control_of("Movement").is_visible_in_tree()
+		and panel.control_of("Rock look").is_visible_in_tree() and not panel.control_of("Edges").is_visible_in_tree(),
+		"unknown rows and groups are ignored alongside known ones")
+
+
 func run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty():
@@ -433,6 +518,10 @@ func run() -> void:
 	check(rect.end.x > screen.size.x - 40.0, "docked on the right edge (%s)" % rect)
 	var focusable := all_controls(panel, []).filter(func(c: Control): return c.focus_mode != Control.FOCUS_NONE)
 	check(focusable.is_empty(), "nothing in it takes the keyboard focus (%s)" % [focusable])
+
+	await check_layout(main)
+	panel = main.dev_panel
+	rect = panel.get_global_rect()
 
 	# The pointer reaches the world round the panel, and not through it.
 	var world_events := [0]
