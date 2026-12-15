@@ -73,7 +73,7 @@ const ALLOWED: &[(&str, usize)] = &[
     // validation; slices are dealt per canonical column), and its test's own neighbour walk,
     // which wraps when the world does and skips off-world rows when it does not.
     ("crates/cubarium-voxel-flora/src/spread.rs", 3),
-    ("crates/cubarium-voxel-flora/src/step.rs", 6),
+    ("crates/cubarium-voxel-flora/src/step.rs", 4),
     // Ring only: the BRAIN-NEXT arena's closed edges (its own config; always a ring).
     ("crates/cubarium-voxel-sim/src/mode_scenes.rs", 1),
     // Input validation only: `SkyCone::contains` refuses a row off the world.
