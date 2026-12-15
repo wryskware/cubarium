@@ -120,7 +120,7 @@ holds and others read too: `n_tissue`, `energy_density`, the darkness ramp and `
 | `spore_tries`, `spore_reach_m` | 4, 8 m | A troop reaches the next grove; most spores land on owned ground and do nothing |
 | `inoculum_kg`, `found_wet_min` | 1.5e-5, 0.3 | Twice the floor; damp enough to grow |
 | `found_spacing_m`, `found_radius_m` | 2.0, 0.5 m | The first networks are a couple of metres apart, as leaf-litter fungi are |
-| `troop_radius_m` | 0.125 to 0.375 m | Wrysk's shape: about half a metre across for a middling troop, wider with health (from `troop_min_kg` to `troop_max_kg`) |
+| `troop_radius_m` | 0.125 to 0.6 m | Wrysk's shape and sizes: a small troop a quarter metre across, the healthiest (11 caps) about 1.2 m, wider with health (from `troop_min_kg` to `troop_max_kg`) |
 | `cap_mass_kg` | [0.0004, 0.003, 0.009, 0.067] | S2, chosen: button about 8 cm, 16 cm, 23 cm, 45 cm, by height cubed against the 3 g of the 16 cm cap |
 
 **Predicted on Wrysk's 64 m map** (276,000 faces; today 55,665 stands, 49 to 63 kg of mycelium, 13 to 16 kg of
