@@ -7493,7 +7493,9 @@ mod tests {
                 }
             }
         }
-        let mut flora = Flora::new(FloraConfig::for_voxel_size(voxel_m));
+        // The full sweep below reads each layer's own optical depth, porosity in: the law
+        // before the light rule (2026-12-14), which this fixture keeps to test the buckets.
+        let mut flora = Flora::new(FloraConfig { porous_crowns: true, ..FloraConfig::for_voxel_size(voxel_m) });
         for z in 0..depth {
             for x in 0..width as i64 {
                 if rng.unit() >= fill {
