@@ -24,10 +24,11 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
   Findings so far: design/handoffs/rimling-skewgaze-founding-2026-12-08.md. Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md.
 - Plants that stand apart, from one general rule: fewer plants, spaced wider, with open ground between; the
   spacing to emerge from light, water and room, not from a number for each species. Wrysk 2026-12-14. Status:
-  the light rule at its natural values is chosen and being built (upkeep at the world's productivity, full crown
-  shade, crown room); root water really shared comes next. It changes what the plants make, so it goes hand in
-  hand with the rebalance. Detail: design/handoffs/plant-spacing-2026-12-14.md; design/flora.md "How close
-  plants stand".
+  on main: the light rule (0f68dff30: upkeep at the world's productivity, full crown shade, crown room) and root
+  water really shared (94632cb21: income follows the water got, roots reach under the crown, the bigger drinks
+  first; drink 2.2x and the plant step +25 % in time, the whole tick +1.6 %). Waits on: Wrysk playing it;
+  root water's effect shows only through a dry season (the rebalance's next 40-day controls). Detail:
+  design/handoffs/plant-spacing-2026-12-14.md; design/flora.md "How close plants stand".
 - Glowcaps as troops on a hidden mycelium, out of the open fields (55,665 glowcap stands in Wrysk's save, and
   they outlast the dry season). Wrysk 2026-12-14. Status: on main 2026-12-14 (0eef70450, flora schema 50; a
   converted copy of "World 6 kept" waits in /build/scratch/GLOWCAP-TROOPS/converted/ for Wrysk to move). Left:
@@ -37,8 +38,9 @@ Flora, fauna and the balance of the living world. Format and rules: design/tasks
 - Vines off the steps of grassy slopes, without a hard rule: the riser between two grass levels is the grid's
   way of drawing a slope, not a wall. Wrysk 2026-12-14. Status: chosen (the ground knows its real slope; soil
   holds below 45°; vines only where it cannot), merged c8c759366 (`world.soil_hold_deg`); a vine face that loses
-  its ground falls as litter. Grass draped over gentle steps is a look to show Wrysk before it ships (pictures
-  being made).
+  its ground falls as litter. Grass hangs over gentle steps (Wrysk chose "hang", merged 72240797f). Open: the
+  renderer session measured the 3070 machine 16 % fewer pictures across the vine merge (animal sensing phases
+  grew); being diagnosed.
   Detail: design/handoffs/vines-on-slope-steps-2026-12-14.md; design/flora.md "Latticevine".
 - Re-budget the bellwing's pigment gain for the 12-minute day. Status: not done (ledger note, unverified).
   Detail: design/bird-art-and-eco-balance-plan-2026-12-08.md "Bellwing pigment".
