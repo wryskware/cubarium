@@ -85,6 +85,19 @@ ONLY = set(filter(None, (arg("--only") or "").split(",")))
 # nothing smaller. Never for a library the presenter grows stands through.
 ADULT_ONLY = "--adult-only" in ARGS
 
+# MYC-DRAW (2026-12-14): **a troop's cap sizes** (Wrysk, S2: a button about 8 cm tall, today's
+# 16 and 23 cm caps, a 45 cm centrepiece; `MyceliumConfig::cap_mass_kg` in the flora crate). The
+# sizes the growth curve has no step for are baked as extra steps after the growth steps, from the
+# same builder at their own height (the height the builder is given; the cap rises about 4 % over
+# it) and radius (wide enough that the cap keeps the design's own proportion, 0.63 x the height, as
+# today's two steps do), so today's steps and their numbers are unchanged. `sizes` gives each cap
+# size's step, smallest first, as ("grown", i), the i-th growth step (the last at a voxel size
+# with fewer), or ("extra", j), the j-th extra step; the manifest's `cap_steps` carries each size's
+# step number and the count of growth steps (what the presenter picks a stand's step among) to the
+# game.
+TROOP_STEPS = {"glowcap": {"extra": [(0.077, 0.0625), (0.43, 0.125)],
+                           "sizes": [("extra", 0), ("grown", 0), ("grown", 1), ("extra", 1)]}}
+
 # Placeholders (design/backlog.md §1).
 VARIANTS = 3
 BINS = 5
@@ -239,6 +252,36 @@ def size_steps(sp, vox):
         else:
             spans.append([key, t, t])
     return [(key, (a + b) / 2) for key, a, b in spans]
+
+
+def plant_steps(sp, vox):
+    """[((height_m, radius_m), t, (h, r))]: every step a plant is baked at, as the file records
+    it (its step height and radius), the growth curve's t it is built at and the height and
+    radius it is built with: the size steps along the growth curve (`size_steps`, each built at
+    its span's middle), then the species' troop steps (`TROOP_STEPS`), each built at its own
+    height and radius in the adult stage (t = 1) and recorded at them."""
+    prof = sp["profile"]
+    out = []
+    for (kh, kr), t in size_steps(sp, vox)[-1 if ADULT_ONLY else 0:]:
+        h = dimension(prof, sp["crown_height_m"], t)
+        r = dimension(prof, sp["crown_radius_m"], t)
+        out.append(((kh * vox, kr * vox / 2), t, (h, r)))
+    if not ADULT_ONLY:
+        for h, r in TROOP_STEPS.get(sp["name"], {}).get("extra", []):
+            out.append(((h, r), 1.0, (h, r)))
+    return out
+
+
+def cap_steps(sp, vox):
+    """The manifest's `cap_steps` entry for a species with troop steps: how many growth steps
+    lead its file, and each cap size's step; `None` for any other."""
+    troop = TROOP_STEPS.get(sp["name"])
+    if troop is None or ADULT_ONLY:
+        return None
+    grown = len(size_steps(sp, vox))
+    steps = [min(i, grown - 1) if kind == "grown" else grown + i for kind, i in troop["sizes"]]
+    assert all(0 <= s < grown + len(troop["extra"]) for s in steps)
+    return {"grown": grown, "sizes": steps}
 
 
 # --- building -----------------------------------------------------------------------
@@ -547,12 +590,10 @@ def bake_plant(sp, vox, out_dir):
             dx, dz = dz, -dx
         return (float(lean["tilt"]), (dx, dz))
     steps, meta = [], []
-    for (kh, kr), t in size_steps(sp, vox)[-1 if ADULT_ONLY else 0:]:
+    for (step_h, step_r), t, (h, r) in plant_steps(sp, vox):
         prof = sp["profile"]
         si = stage_index(prof, t)
         stage = prof[si]
-        h = dimension(prof, sp["crown_height_m"], t)
-        r = dimension(prof, sp["crown_radius_m"], t)
         variants = []
         for v in range(VARIANTS * copies):
             per_state = []
@@ -582,8 +623,8 @@ def bake_plant(sp, vox, out_dir):
 
                 per_state.append(fallen_cells(cells_of(cells, tag_of), spec if si else None, h, stage, vox))
             variants.append(per_state)
-        steps.append((kh * vox, kr * vox / 2, variants))
-        meta.append({"height_m": kh * vox, "radius_m": kr * vox / 2, "stage": si,
+        steps.append((step_h, step_r, variants))
+        meta.append({"height_m": step_h, "radius_m": step_r, "stage": si,
                      "built_at": {"t": round(t, 4), "height_m": round(h, 4), "radius_m": round(r, 4)},
                      "cells": [len(per[0]) for per in variants]}
                     | ({"state_cells": [[len(c) for c in per] for per in variants]}
@@ -1302,6 +1343,9 @@ def main():
                 continue  # no builder yet: no model, and the presenter falls back
             file, size, meta, states = bake_plant(sp, vox, out_dir)
             manifest["species"][sp["name"]] = file
+            caps = cap_steps(sp, vox)
+            if caps is not None:
+                manifest.setdefault("cap_steps", {})[sp["name"]] = caps
             manifest["detail"][sp["name"]] = {"bytes": size, "steps": meta} | (
                 {"states": states} if len(states) > 1 else {})
             print(f"{vox} m {sp['name']}: {len(meta)} steps, {size} bytes", flush=True)
