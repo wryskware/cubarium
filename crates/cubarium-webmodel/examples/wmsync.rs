@@ -124,7 +124,6 @@ fn print(w: &Web) {
             f.name(),c.n,l.born+l.hatched,l.swallowed.iter().sum::<f64>()/hours.max(f64::MIN_POSITIVE),l.flows.assimilated/hours.max(f64::MIN_POSITIVE),l.swallowed[Food::Nectar.index()]/(l.awake_s/3600.0).max(f64::MIN_POSITIVE),l.hunker_s/l.awake_s.max(f64::MIN_POSITIVE),l.flight_s/l.awake_s.max(f64::MIN_POSITIVE),l.kills_juvenile,l.kills_adult,l.lure_visits,l.lure_kills,l.killed_by[Founder::Lanternjaw.index()],l.killed_by[Founder::Chorister.index()],l.eggs_drowned,l.eggs_dried,refuge,l.refuge_s/l.awake_s.max(f64::MIN_POSITIVE));
     }
     let s = w.flora.supply();
-    let stands = w.flora.stands();
     let land: f64 = w
         .flora
         .film_beds
@@ -132,14 +131,9 @@ fn print(w: &Web) {
         .filter(|b| b.land)
         .map(|b| b.stock)
         .sum();
-    let caps: f64 = w
-        .flora
-        .z
-        .iter()
-        .flat_map(|z| z.cohorts[Species::Glowcap.index()].iter())
-        .map(|c| c.n * c.st.foliage)
-        .sum();
-    println!("producer,{minute:.0},litter={},film={},land_film={land},cap_tissue={caps},glowcap_stands={},nectar={},fruit={}",s.litter,w.flora.film,stands[Species::Glowcap.index()].0,s.nectar,s.fruit);
+    let fc = w.flora.fungus_census();
+    let sum = |k: usize| fc.iter().map(|z| z[k]).sum::<f64>();
+    println!("producer,{minute:.0},litter={},film={},land_film={land},cap_tissue={},myc={},net={},troops={},nectar={},fruit={}",s.litter,w.flora.film,sum(3),sum(0),sum(1),sum(2),s.nectar,s.fruit);
     let c = w.closure();
     println!(
         "closure,{minute:.0},organic={},mineral={}",

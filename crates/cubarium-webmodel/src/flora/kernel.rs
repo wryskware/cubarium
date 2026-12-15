@@ -6,10 +6,10 @@
 //! columns within `hop`; Wind (`wind_offset`) a Lomax distance at scale
 //! `wind_scale_hops · hop`, shape `wind_shape`; Wald (`wald_offset`) the inverse
 //! Gaussian; Spores (`spore_target`) up to `spore_tries` columns within `hop`,
-//! landing where the face's ground gates pass, else lost as litter; the glowcap's dark
-//! spores (`dark_spore_target`) weigh a face `1 + bias · darkness` and a roofed face
-//! `bias · darkness`; Water (siphonreed) is sampled as a Drop. Landings use a column's
-//! highest support face except for dark spores, which also sample roofed faces. `x` wraps;
+//! landing where the face's ground gates pass, else lost as litter (the glowcap's dark
+//! spores are gone with its stands: its spores are the troops', which the zone model does
+//! not cast); Water (siphonreed) is sampled as a Drop. Landings use a column's highest
+//! support face. `x` wraps;
 //! Wind and Wald reflect `z`, while Drop, Water and Spores reject out-of-range `z` draws.
 //!
 //! **Aggregation.** Donors are drawn uniformly over a zone's faces, so the matrix knows
@@ -202,9 +202,6 @@ pub fn build(config: &FloraConfig, width: u32, depth: u32, zones: &Zones, snapsh
                         t
                     }
                     Dispersal::Spores => {
-                        let dark = sc.dark_spore_bias > 0.0 && sc.dark_sky_max > 0.0;
-                        let mut cands: Vec<(usize, f64)> = Vec::new();
-                        let mut last = None;
                         let mut t = None;
                         for _ in 0..sc.spore_tries.max(1) {
                             let dx = rng.below((2 * hop + 1) as usize) as i64 - hop;
@@ -213,45 +210,14 @@ pub fn build(config: &FloraConfig, width: u32, depth: u32, zones: &Zones, snapsh
                             if (dx, dz) == (0, 0) || zz < 0 || zz >= geo.depth {
                                 continue;
                             }
-                            let col = geo.columns.get(&((hx + dx).rem_euclid(geo.width), zz));
-                            let Some(col) = col else { continue };
-                            for (k, &i) in col.iter().enumerate() {
-                                if i == d || (k > 0 && !dark) {
-                                    continue;
-                                }
-                                last = Some(i);
-                                if rng.unit() < geo.ground_pass[i][sp.index()] {
-                                    if dark {
-                                        let dk = faces[i].darkness;
-                                        let w = if k == 0 { 1.0 + sc.dark_spore_bias * dk } else { sc.dark_spore_bias * dk };
-                                        if w > 0.0 {
-                                            cands.push((i, w));
-                                        }
-                                    } else {
-                                        t = Some(i);
-                                        break;
-                                    }
-                                }
-                            }
-                            if t.is_some() {
+                            let Some(&i) = geo.columns.get(&((hx + dx).rem_euclid(geo.width), zz)).and_then(|c| c.first()) else { continue };
+                            if i != d && rng.unit() < geo.ground_pass[i][sp.index()] {
+                                t = Some(i);
                                 break;
                             }
                         }
-                        if dark && !cands.is_empty() {
-                            let tot: f64 = cands.iter().map(|c| c.1).sum();
-                            let mut u = rng.unit() * tot;
-                            for (i, w) in &cands {
-                                u -= w;
-                                if u <= 0.0 {
-                                    t = Some(*i);
-                                    break;
-                                }
-                            }
-                            t = t.or(Some(cands.last().unwrap().0));
-                        }
                         if t.is_none() {
                             lost_n += 1.0;
-                            let _ = last;
                             continue;
                         }
                         t

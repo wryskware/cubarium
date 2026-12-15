@@ -249,10 +249,8 @@ pub fn snapshot_from_layers(
         *snap.living_stands.entry(name.clone()).or_insert(0) += 1;
         *snap.standing_foliage.entry(name.clone()).or_insert(0.0) += st.foliage;
 
-        if sc.trophic == Trophic::Saprotroph {
-            let cap_npp = sc.foliage_rate * st.wood * day_s;
-            snap.cap_npp_per_day += cap_npp;
-            *snap.max_leaf_npp_per_day.entry(name).or_insert(0.0) += cap_npp;
+        if sc.trophic != Trophic::Photo {
+            // No glowcap stands since the mycelium (the caps are its networks', below).
         } else if !st.cured {
             let gpp = sc.assimilation * prod * st.foliage * sun_up_s;
             let resp = sc.maintenance * st.wood * eff_day_s;
@@ -283,6 +281,16 @@ pub fn snapshot_from_layers(
                     snap.nectar_per_day += sc.nectar_per_s * prod * sun_up_s * flower_share;
                 }
             }
+        }
+    }
+
+    // The glowcap's caps: what its networks' mycelium fruits a day at their mean wetness
+    // (`flora.mycelium.fruit_per_s`, rule 2), the store cap not in it.
+    for net in fv.network_ids() {
+        if let Some(s) = fv.network_sums(net) {
+            let cap_npp = fcfg.mycelium.fruit_per_s * s.mean_wet() * s.mass * day_s;
+            snap.cap_npp_per_day += cap_npp;
+            *snap.max_leaf_npp_per_day.entry(Species::Glowcap.name().to_string()).or_insert(0.0) += cap_npp;
         }
     }
 

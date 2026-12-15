@@ -22,7 +22,6 @@ pub mod sheet;
 pub mod start;
 
 use cubarium_voxel_fauna::Founder;
-use cubarium_voxel_flora::Species;
 
 use crate::exchange::{Returns, Supply, Take};
 use crate::fauna::{FaunaModel, LineageLedger};
@@ -202,10 +201,8 @@ impl Web {
             }
         }
         // 3. Returns.
-        let cap0 = self.flora.c.cap_mineral_taken;
         let (got, mineral) = self.flora.take_from(&take);
-        let eaten = mineral + (self.flora.c.cap_mineral_taken - cap0);
-        ret.mineral = self.fauna.settle_mineral(eaten);
+        ret.mineral = self.fauna.settle_mineral(mineral);
         self.flora.give(&ret);
         let l = &mut self.ledger;
         l.unmet += (take.organic() - got.organic()).max(0.0);
@@ -228,8 +225,8 @@ impl Web {
     /// **The ledger across both halves**: organic held against
     /// `start + fixed + seep − plants' respiration − decomposition − animals' respiration −
     /// the fresh kills' decay − browsed seedlings + unmet`, and mineral held against
-    /// `start + the caps' mineral eaten (the fungal place keeps none here) + the hold lever's
-    /// top-up`. The take and the returns are internal and cancel.
+    /// `start + the seep's mineral (the glowcap's drip water) + the hold lever's top-up`. The
+    /// take and the returns are internal and cancel.
     pub fn closure(&self) -> Closure {
         let (h, f) = (self.held(), self.flows());
         let expected: [f64; 5] = std::array::from_fn(|k| self.held0[k] + f[k] - self.flows0[k]);
@@ -257,8 +254,8 @@ impl Web {
         let l = &self.ledger;
         [
             c.fixed + c.seep - c.respired - c.decomposed - animals - self.fauna.carcass_decayed - c.browsed_organic + l.unmet,
-            c.cap_mineral_taken + c.held_in,
-            -c.taken_mineral + c.returned_mineral + c.held_in,
+            c.seep_mineral + c.held_in,
+            -c.taken_mineral + c.returned_mineral + c.held_in + c.seep_mineral,
             c.fixed + c.seep + c.returned - c.respired - c.decomposed - c.taken.organic(),
             l.booked.organic() - l.returned.litter - l.returned.carrion - animals - self.fauna.carcass_decayed,
         ]
@@ -289,7 +286,7 @@ impl Web {
             litter: self.flora.z.iter().map(|z| z.litter + z.dead_wood).sum(),
             carrion: self.flora.carrion,
             film: self.flora.film,
-            caps_total: self.flora.z.iter().flat_map(|z| z.cohorts[Species::Glowcap.index()].iter()).map(|c| c.n * c.st.foliage).sum(),
+            caps_total: self.flora.z.iter().map(|z| z.fungus.caps.organic).sum(),
             carcass: (self.fauna.carcass_laid, self.fauna.carcass_decayed, self.fauna.carcass_left, self.fauna.carcass_out),
             web: self.ledger.clone(),
             closure: self.closure(),

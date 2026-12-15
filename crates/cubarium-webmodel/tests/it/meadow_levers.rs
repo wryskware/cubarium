@@ -5,7 +5,7 @@
 //! lever's own value.
 
 
-use cubarium_voxel_flora::{FloraConfig, Species, Trophic};
+use cubarium_voxel_flora::{FloraConfig, Species};
 use cubarium_webmodel::flora::census::{Face, StandRec};
 use cubarium_webmodel::flora::climate::DayModel;
 use cubarium_webmodel::flora::config;
@@ -39,11 +39,7 @@ fn faces(fc: &FloraConfig, x0: u32, n: u32, sky: f64, n0: f64, occupants: &[(Spe
         for _ in 0..count {
             let w = sc.wood_max * frac;
             let rec = StandRec { wood: w, foliage: sc.alpha * w * 0.6, reserve: sc.reserve_cap * w * 0.5, light: 1.0, moisture: 1.0, ..Default::default() };
-            if sc.trophic == Trophic::Saprotroph {
-                out[i].fungus = Some(rec);
-            } else {
-                out[i].plant = Some((sp, rec));
-            }
+            out[i].plant = Some((sp, rec));
             i += 1;
         }
     }
@@ -59,7 +55,6 @@ fn zones_of(fc: &FloraConfig, faces: &[Face], water: f64) -> Zones {
     });
     for zone in &mut z.zones {
         zone.weather = vec![r];
-        zone.fungal_space = 1.0;
     }
     z
 }

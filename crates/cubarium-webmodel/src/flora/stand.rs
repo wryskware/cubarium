@@ -7,8 +7,8 @@
 //! which tissue a bite or senescence takes, not how much), the stand's mineral inventory
 //! (income reads the site's pool), induced defence (the animal half's bite
 //! factor), and the seed-bank lottery (the occupancy model's). The site mineral is a held
-//! number. The GLOWCAP-3 moisture gates on cap flushing and sun loss, and the
-//! substrate-dependent mycelium capacity, are not carried here. Law anchors
+//! number. The glowcap is not a stand here: its mycelium and troops are each zone's
+//! [`super::fungus::Fungus`]. Law anchors
 //! (`tests/it/flora_laws.rs`) step this against `study::probe`, which runs
 //! the sim's own `grow_stand` on a one-stand fixture.
 
@@ -91,17 +91,12 @@ pub struct Site {
     pub saturated: f64,
     /// The site's mineral pool `N`.
     pub mineral: f64,
-    /// The glowcap's darkness (its seep).
-    pub darkness: f64,
-    /// A fungus's substrate income this step: organic matter taken and its yield (`feed`).
-    pub substrate_taken: f64,
-    pub substrate_gross: f64,
 }
 
 /// What one step moved, organic units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Flows {
-    /// Gross fixation (a plant) or substrate income kept plus seep (a fungus).
+    /// Gross fixation.
     pub income: f64,
     pub respired: f64,
     /// Foliage built (`FloraLedger::foliage_built`).
@@ -110,8 +105,6 @@ pub struct Flows {
     pub litter: f64,
     /// To the dead wood: dieback.
     pub dead_wood: f64,
-    /// Seep organic matter in (a fungus in the dark).
-    pub seep: f64,
     /// Fruit hung (`FloraLedger::fruit_made`, BLOOMCROWN-FRUIT).
     pub fruit_made: f64,
     /// Fruit fallen uneaten, all of it (`FloraLedger::fruit_fell`); its litter share is in
@@ -130,12 +123,10 @@ pub struct Flows {
 pub enum Death {
     Starved,
     Drought,
-    Desiccated,
 }
 
 /// `L_eff = L (1 + h) / (L + h)` (`step::light_response`, `step.rs:1206`).
 pub fn light_response(sc: &SpeciesConfig, l: f64) -> f64 {
-    if sc.trophic == Trophic::Saprotroph { return l; }
     let half = sc.light_half.max(0.0);
     if l <= 0.0 {
         return 0.0;
@@ -199,8 +190,6 @@ pub fn grow(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (F
         return (f, d);
     }
     let h = c.dt / n as f64;
-    // A fungus's substrate is an amount for the whole step: each sub-step takes its share.
-    let site = Site { substrate_taken: site.substrate_taken / n as f64, substrate_gross: site.substrate_gross / n as f64, ..site };
     let mut out = Flows::default();
     for k in 0..n {
         let ck = Clock { dt: h, to_dawn_s: c.to_dawn_s.map(|t| (t - k as f64 * h).max(h)), ..c };
@@ -212,16 +201,12 @@ pub fn grow(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (F
         out.built += f.built;
         out.litter += f.litter;
         out.dead_wood += f.dead_wood;
-        out.seep += f.seep;
         out.fruit_made += f.fruit_made;
         out.fruit_fell += f.fruit_fell;
         out.sown += f.sown;
         out.crops_set += f.crops_set;
         out.set_visits += f.set_visits;
         if d.is_some() {
-            // The substrate the step drew for the sub-steps it did not live through is still
-            // gone from the pools: respired, as the step's unkept substrate is.
-            out.respired += site.substrate_taken * (n - k - 1) as f64;
             return (out, d);
         }
     }
@@ -274,42 +259,27 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
     let n0 = site.mineral;
     let p_cap = sc.alpha * w0;
     let q_max = sc.reserve_cap * w0;
-    let night = match sc.trophic {
-        Trophic::Photo => c.night,
-        Trophic::Saprotroph => 1.0,
-    };
+    let photo = sc.trophic == Trophic::Photo;
+    let night = if photo { c.night } else { 1.0 };
     let m = sc.maintenance * c.upkeep * night * w0 * dt;
-    let growing = !(sc.trophic == Trophic::Saprotroph && sc.sun_mycelium_loss_per_s > 0.0
-        && site.light_eff > sc.sun_shade_max && c.daylight > 0.0);
-    let d_p = if growing { (p_cap - p0).max(0.0).min(sc.foliage_rate * w0 * dt) } else { 0.0 };
-    let d_w = if growing { (sc.wood_max - w0).max(0.0).min(sc.wood_rate * w0 * dt) } else { 0.0 };
+    let d_p = (p_cap - p0).max(0.0).min(sc.foliage_rate * w0 * dt);
+    let d_w = (sc.wood_max - w0).max(0.0).min(sc.wood_rate * w0 * dt);
     let d_q = (q_max - q0).max(0.0);
-    let (a, arrived_mineral) = match sc.trophic {
-        Trophic::Photo => {
-            // In the sim's own order (`step.rs` `photosynthesis`: assimilation · (L·P) · daylight
-            // · μ · ((1 − stress)·monod) · dt), so the two agree to the bit: a stand hugging its
-            // caps carries a last-bit difference through every cap and threshold it meets,
-            // and a growing newborn ends a day 1.7e-4 apart (the light rule, 2026-12-14).
-            let a = (sc.assimilation * (site.light_eff * p0) * c.daylight * mu * ((1.0 - stress) * monod(sc, n0)) * dt)
-                .max(0.0)
-                .min(sc.nutrient_draw_max * n0 * dt)
-                .min(tissue_funded(n0, sc.n_tissue))
-                .max(0.0)
-                .min(m + (1.0 + sc.build) * (d_p + d_w) + d_q);
-            (a, 0.0)
-        }
-        Trophic::Saprotroph => {
-            // saprotrophy (step.rs:2898): the yield is income, the rest respired at once.
-            let gross = site.substrate_gross.max(0.0).min(site.substrate_taken);
-            out.respired += (site.substrate_taken - gross).max(0.0);
-            let spend = m + (1.0 + sc.build) * (d_p + d_w) + d_q;
-            let seep = (if sc.substrate_required { 0.0 } else { sc.dark_uptake_per_s * w0 * site.darkness * mu * dt }).max(0.0).min((spend - gross).max(0.0));
-            out.seep = seep;
-            // Approximate substrate mineral at the fungus's n_tissue per unit of income;
-            // the seep also brings n_tissue per unit.
-            (gross + seep, sc.n_tissue * (gross + seep))
-        }
+    // In the sim's own order (`step.rs` `photosynthesis`: assimilation · (L·P) · daylight
+    // · μ · ((1 − stress)·monod) · dt), so the two agree to the bit: a stand hugging its
+    // caps carries a last-bit difference through every cap and threshold it meets,
+    // and a growing newborn ends a day 1.7e-4 apart (the light rule, 2026-12-14).
+    let a = if photo {
+        (sc.assimilation * (site.light_eff * p0) * c.daylight * mu * ((1.0 - stress) * monod(sc, n0)) * dt)
+            .max(0.0)
+            .min(sc.nutrient_draw_max * n0 * dt)
+            .min(tissue_funded(n0, sc.n_tissue))
+            .max(0.0)
+            .min(m + (1.0 + sc.build) * (d_p + d_w) + d_q)
+    } else {
+        0.0
     };
+    let arrived_mineral = 0.0;
     out.income = a;
     // 4.3 maintenance, 4.4a mineral budget (step.rs:3069)
     let mut budget = Budget::new(a, tissue_funded(arrived_mineral + n0.max(0.0), sc.n_tissue));
@@ -440,24 +410,8 @@ fn grow_once(sc: &SpeciesConfig, st: &mut StandState, site: Site, c: Clock) -> (
     // 4.6 dieback (step.rs:3242)
     let die_back = st.wood.min(sc.dieback * unpaid);
     st.wood -= die_back;
-    if sc.trophic == Trophic::Saprotroph && sc.substrate_required { out.litter += die_back; }
-    else { out.dead_wood += die_back; }
-    // Surface desiccation uses raw cap exposure, daylight and terrain shelter;
-    // GLOWCAP-3's wet cap shelter is omitted. The exposed footprint persists as the mycelium retreats.
-    let mut desiccated = false;
-    if sc.trophic == Trophic::Saprotroph && site.light_eff > sc.sun_shade_max && sc.sun_shade_max < 1.0 {
-        let exposure = ((site.light_eff - sc.sun_shade_max) / (1.0 - sc.sun_shade_max)).clamp(0.0, 1.0);
-        let shelter = (1.0 - sc.sun_dark_shelter.clamp(0.0, 1.0) * site.darkness.clamp(0.0, 1.0)).max(0.0);
-        let sun = exposure * c.daylight.max(0.0) * shelter;
-        let cap = (sc.sun_cap_loss_per_s * sun * dt).clamp(0.0, 1.0) * st.foliage.max(0.0);
-        let myc = (sc.sun_mycelium_loss_per_s * sun * dt * sc.wood_max).max(0.0).min(st.wood.max(0.0));
-        let was = st.wood;
-        st.foliage -= cap;
-        st.wood -= myc;
-        out.litter += cap + myc;
-        desiccated = was >= sc.alive_min && st.wood < sc.alive_min;
-    }
-    let death = (st.wood < sc.alive_min).then_some(if desiccated { Death::Desiccated } else { Death::Starved });
+    out.dead_wood += die_back;
+    let death = (st.wood < sc.alive_min).then_some(Death::Starved);
     (out, death)
 }
 
