@@ -617,6 +617,22 @@ pub struct CoreTimes {
     pub span_ms: [f64; 2],
 }
 
+/// FINISH-ASIDE: the stamps a picture recorded in parts is cut at ([`RenderCore::begin_cut`]),
+/// three parts of the mesh primary's frame: the sun maps (stamp 26, before the mesh raster);
+/// the mesh raster and shade, the plants and figures (stamp 5, before the water); the water
+/// and everything after it, finished by the picture thread. Both are pass boundaries (a
+/// stamp takes the encoder) and lie before the water raster, whose depth is stored
+/// `Discard`: wgpu clears a discarded surface read later only within one command buffer, so
+/// no cut may fall between that pass and the end.
+pub const CUT_AT: [u32; 2] = [26, 5];
+
+/// FINISH-ASIDE: a picture being recorded in parts.
+struct Cut {
+    aside: super::finish_aside::FinishAside,
+    label: &'static str,
+    parts: std::sync::Mutex<Vec<super::finish_aside::Finishing>>,
+}
+
 /// GPU-PROF: [`RenderCore::record`]'s stamps in the order the GPU reaches them.
 pub const STAMP_ORDER: [usize; STAMPS as usize] =
     [29, 0, 23, 24, 25, 26, 11, 12, 16, 17, 15, 1, 2, 3, 20, 14, 21, 22, 4, 27, 5, 19, 6, 13, 7, 28, 8, 18, 9, 10];
@@ -1056,6 +1072,9 @@ pub struct RenderCore {
     /// VINE-PREP: the last record's CPU clock at each of its [`STAMPS`] stamps, microseconds
     /// from its start (0: not reached), whether or not the GPU stamps.
     record_cpu_us: [u32; STAMPS as usize],
+    /// FINISH-ASIDE: while a picture is recorded in parts ([`Self::begin_cut`]), the helpers
+    /// and the parts handed to them.
+    cut: Option<std::sync::Arc<Cut>>,
     /// PRES-PROF: the last record's CPU microseconds planning the animal layers
     /// ([`life::Life::plan_figures`]: their screen rects, fine models' spheres included).
     figure_plan_us: u32,
@@ -2180,6 +2199,7 @@ impl RenderCore {
             head_read,
             timing: super::timing::Timing::default(),
             record_cpu_us: [0; STAMPS as usize],
+            cut: None,
             figure_plan_us: 0,
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
@@ -3335,6 +3355,20 @@ impl RenderCore {
         self.record_cpu_us
     }
 
+    /// FINISH-ASIDE: **record the next picture in parts.** From now until [`Self::end_cut`],
+    /// at each of [`CUT_AT`]'s stamps the encoder recorded so far is handed to `aside` to
+    /// finish and recording goes on in a fresh one labelled `label` (the caller's encoder is
+    /// that fresh one afterwards: the picture's last part).
+    pub fn begin_cut(&mut self, aside: &super::finish_aside::FinishAside, label: &'static str) {
+        self.cut = Some(std::sync::Arc::new(Cut { aside: aside.clone(), label, parts: std::sync::Mutex::new(Vec::new()) }));
+    }
+
+    /// FINISH-ASIDE: the parts handed aside since [`Self::begin_cut`], in recording order (to
+    /// be submitted, in that order, ahead of the last part); recording whole again.
+    pub fn end_cut(&mut self) -> Vec<super::finish_aside::Finishing> {
+        self.cut.take().map(|c| std::mem::take(&mut *c.parts.lock().unwrap_or_else(std::sync::PoisonError::into_inner))).unwrap_or_default()
+    }
+
     /// PRES-PROF: the last record's CPU microseconds planning the animal layers.
     pub fn figure_plan_us(&self) -> u32 {
         self.figure_plan_us
@@ -4126,10 +4160,19 @@ impl RenderCore {
         // VINE-PREP: the CPU's clock at each stamp too ([`Self::record_cpu_us`]).
         let cpu_at = std::time::Instant::now();
         let cpu_us: [std::cell::Cell<u32>; STAMPS as usize] = Default::default();
+        let cut = self.cut.clone();
         let stamp = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             cpu_us[i as usize].set(cpu_at.elapsed().as_micros().max(1) as u32);
             if let Some(f) = timing {
                 f.stamp(encoder, i);
+            }
+            // FINISH-ASIDE: the part recorded so far to a helper, as soon as its last pass is.
+            if let Some(c) = &cut
+                && CUT_AT.contains(&i)
+            {
+                let done = std::mem::replace(encoder, gpu.encoder(c.label));
+                let part = c.aside.finish(done);
+                c.parts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(part);
             }
         };
         stamp(encoder, 0);

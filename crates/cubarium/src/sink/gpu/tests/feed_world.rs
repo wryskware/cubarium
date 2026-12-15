@@ -895,6 +895,10 @@ mod pace_indep;
 #[path = "presenter_cpu_independent.rs"]
 mod presenter_cpu;
 
+/// FINISH-ASIDE: the GPU world's frame with its finishes on helpers.
+#[path = "finish_aside_feed.rs"]
+mod finish_aside_feed;
+
 #[path = "present_plant_independent.rs"]
 pub(in crate::sink::gpu::voxel) mod present_plant_independent;
 

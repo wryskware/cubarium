@@ -42,6 +42,8 @@ use cubarium_gpu::wgpu_backend::life_feed::{
     GlowParams, GpuInstance, LifeDraw, PlantOccupancy, KeyLayout as GpuKeys, LifeFeed, PLANT_ROLE_BASE, PLANT_ROLES, RevisionWork, ShapeCell as GpuCell,
     ShapeLib as GpuShapes,
 };
+use cubarium_gpu::wgpu_backend::finish_aside::{Finishing, PictureFinish};
+use cubarium_gpu::wgpu_backend::memory::FaultScope;
 use cubarium_gpu::wgpu_backend::render_core::{RenderCore, TerrainChange};
 use cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables;
 use cubarium_gpu::wgpu_backend::upload::{Upload, UploadRing};
@@ -271,6 +273,12 @@ struct StageWork {
 pub(crate) const FEED_PASS_NAMES: [&str; FEED_STAMPS as usize - 1] =
     ["feed_scatter", "feed_expand", "feed_canopy", "feed_compose", "feed_derive", "feed_sky", "feed_glow", "feed_emit", "feed_draw"];
 const FEED_STAMPS: u32 = 10;
+
+/// FINISH-ASIDE: the feed's stamp its recording is cut at when its picture finishes aside:
+/// the scatter, expansion, canopy, plant bytes, scrub and compose go to a helper to finish
+/// while the hierarchy, roof, sky, glow, emitter table and plant draw list are recorded (about
+/// two thirds and one third of the feed's recording, `feed_cpu` laps).
+const FEED_CUT: u32 = 4;
 
 /// RF-SWITCH 4b: one timed GPU-world frame: each stage's GPU ms ([`FEED_PASS_NAMES`]), the
 /// scrub's running count of stale texels fixed, and the plant cells expanded.
@@ -747,7 +755,7 @@ impl FeedWorld {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn frame(
         &mut self, gpu: &Arc<Gpu>, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>,
-        carried: bool, now: f64, uploads: &mut Option<wgpu::CommandBuffer>,
+        carried: bool, now: f64, uploads: &mut Option<Finishing>, finish: &mut PictureFinish,
         plants_ready: impl FnOnce(&Arc<Vec<super::PlantSlot>>),
     ) -> Result<FeedFrame> {
         let mut out = FeedFrame::default();
@@ -804,6 +812,9 @@ impl FeedWorld {
             FeedTimes { ms, span_ms, scrub_fixed_texels: aux[0], plant_cells: aux[1] }
         }));
         let stamps = self.timing.begin(gpu, FEED_STAMPS);
+        // FINISH-ASIDE: with helpers, the part recorded by [`FEED_CUT`] goes to one to finish.
+        let aside = finish.aside.clone();
+        let mut parts: Vec<Finishing> = Vec::new();
         let mut k = 0u32;
         // The CPU clock at each GPU stamp (ms from `began`): the stages between them.
         let mut laps: Vec<f64> = Vec::new();
@@ -815,6 +826,10 @@ impl FeedWorld {
                 && k < FEED_STAMPS
             {
                 f.stamp(encoder, k);
+            }
+            if k == FEED_CUT && let Some(a) = &aside {
+                let done = std::mem::replace(encoder, gpu.encoder("render feed"));
+                parts.push(a.finish(done));
             }
             k += 1;
         };
@@ -1075,9 +1090,29 @@ impl FeedWorld {
             if r { self.stage_runs[i] += 1 } else { self.stage_skips[i] += 1 }
         }
         self.last = sw;
-        let commands = encoder.finish();
-        let finish_ms = began.elapsed().as_secs_f64() * 1e3 - recorded_ms;
-        gpu.queue.submit(uploads.take().into_iter().chain([commands]));
+        let finish_ms;
+        if finish.aside.is_none() {
+            let commands = encoder.finish();
+            finish_ms = began.elapsed().as_secs_f64() * 1e3 - recorded_ms;
+            finish.meter.finished_here();
+            let uploads = uploads.take().map(|u| finish.join(u));
+            gpu.queue.submit(uploads.into_iter().chain([commands]));
+        } else {
+            // FINISH-ASIDE: the last part finished here while the helpers finish the upload and
+            // the first part; then all submitted as one, as today (an invalid part has wgpu
+            // refuse the submission whole, as it refused today's one buffer). The last finish
+            // and the submit in scopes of their own: their faults come after the helpers'.
+            let scope = FaultScope::open(&gpu.device);
+            let commands = encoder.finish();
+            let last = scope.end();
+            finish.meter.finished_here();
+            let earlier: Vec<_> = uploads.take().into_iter().chain(parts).map(|p| finish.join(p)).collect();
+            finish.note(last);
+            finish_ms = began.elapsed().as_secs_f64() * 1e3 - recorded_ms;
+            let scope = FaultScope::open(&gpu.device);
+            gpu.queue.submit(earlier.into_iter().chain([commands]));
+            finish.note(scope.end());
+        }
         self.other_ms = (began.elapsed().as_secs_f64() * 1e3 - expand_ms).max(0.0);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
