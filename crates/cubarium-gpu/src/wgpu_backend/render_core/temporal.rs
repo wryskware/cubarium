@@ -209,6 +209,7 @@ struct FrameBindings {
     colour: wgpu::TextureView,
     surface: wgpu::TextureView,
     occluder: wgpu::TextureView,
+    sensor: wgpu::Buffer,
     groups: [Option<wgpu::BindGroup>; 2],
 }
 
@@ -216,6 +217,8 @@ pub(super) struct Resolve {
     /// The picture size its history is.
     pub(super) size: (u32, u32),
     pub(super) coverage: Image,
+    /// SENSOR: the sensor view's record's placeholder while it is off (16 bytes, never written).
+    sensor_none: wgpu::Buffer,
     /// The game's own resolve, or FSR's.
     mode: Mode,
     /// GLOW-EDGE: the glow's resolve and history (the game's own, under either mode).
@@ -257,6 +260,12 @@ struct Own {
 /// `temporal.wgsl`'s `Params`, in rows of four floats.
 const PARAM_ROWS: usize = 16;
 
+/// The resolve's WGSL: SENSOR's read of the sensor view's marks (`rcore_sensor_mark.wgsl`),
+/// then `temporal.wgsl`.
+pub(crate) fn source() -> String {
+    format!("{}\n{}", super::sensor::MARK, include_str!("temporal.wgsl"))
+}
+
 impl Pipelines {
     pub(super) fn build(gpu: &Gpu) -> Self {
         use wgpu::{TextureFormat as F, TextureViewDimension::D2};
@@ -268,13 +277,14 @@ impl Pipelines {
             entry(6, uniform(false), CS), super::super::work_count::layout_entry(7, CS),
             entry(8, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), CS),
             entry(9, sampled(wgpu::TextureSampleType::Float { filterable: true }, D2), CS), entry(10, float2d(), CS),
+            entry(11, super::storage_buffer(true), CS),
         ]);
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("temporal history"), mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear, ..Default::default()
         });
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(include_str!("temporal.wgsl").into()),
+            label: Some("temporal resolve"), source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let pipe = compute(gpu, "temporal resolve", &module, "resolve", &[Some(&layout)], &[]);
         let glow_pipe = compute(gpu, "temporal glow resolve", &module, "resolve", &[Some(&layout)], &[("GLOW_PASS", 1.0)]);
@@ -299,7 +309,10 @@ impl Resolve {
         let coverage = image(gpu, "temporal figure coverage", (scene.0, scene.1, 1),
             wgpu::TextureDimension::D2, F::R8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let glow = Own::new(gpu, size, display, pipes);
-        Ok(Self { size, coverage, mode, glow, params, phase: 0,
+        let sensor_none = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("temporal sensor record (none)"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
+        });
+        Ok(Self { size, coverage, sensor_none, mode, glow, params, phase: 0,
             scene_changed: false, jitter: [0.; 2], still: 0, previous: None,
             previous_sun: None, rows: [[0.; 4]; PARAM_ROWS], lens: [0.; 2], bends: [[0.; 4]; 2] })
     }
@@ -416,8 +429,12 @@ impl Resolve {
     }
 
     /// Resolve `src` (the world's jittered colour) with `surface` into the other history.
+    /// SENSOR: `sensor` the sensor view's record this frame (`None`: off), whose marked pixels
+    /// (the patch's) FSR takes as reactive and the game's resolve takes alone while the camera
+    /// or the life clock moves.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, src: &Image, surface: &Image,
-        plant_occluder: Option<&wgpu::TextureView>, sun: (SunPath, bool), counting: bool) -> anyhow::Result<()> {
+        plant_occluder: Option<&wgpu::TextureView>, sensor: Option<&wgpu::Buffer>, sun: (SunPath, bool), counting: bool) -> anyhow::Result<()> {
         if self.previous_sun.replace(sun) != Some(sun) {
             // A failed map allocation or newly ready hardware rays can change the sun after begin.
             // Use the sample already drawn and start the history again from it.
@@ -428,10 +445,11 @@ impl Resolve {
         self.rows[15][3] = f32::from(plant_occluder.is_some());
         gpu.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&self.rows));
         let occluder = plant_occluder.unwrap_or(&self.coverage.view);
-        let frame = Frame { src, surface, occluder, params: &self.params, coverage: &self.coverage.view, size: self.size };
+        let sensor = sensor.unwrap_or(&self.sensor_none);
+        let frame = Frame { src, surface, occluder, sensor, params: &self.params, coverage: &self.coverage.view, size: self.size };
         match &mut self.mode {
             Mode::Own(r) => r.record(gpu, encoder, &frame, false, counting),
-            Mode::Fsr(r) => r.record(gpu, encoder, src, surface, &self.rows, self.lens, self.bends, counting)?,
+            Mode::Fsr(r) => r.record(gpu, encoder, src, surface, sensor, &self.rows, self.lens, self.bends, counting)?,
         }
         self.glow.record(gpu, encoder, &frame, true, false);
         Ok(())
@@ -443,6 +461,7 @@ struct Frame<'a> {
     src: &'a Image,
     surface: &'a Image,
     occluder: &'a wgpu::TextureView,
+    sensor: &'a wgpu::Buffer,
     params: &'a wgpu::Buffer,
     coverage: &'a wgpu::TextureView,
     size: (u32, u32),
@@ -458,11 +477,11 @@ impl Own {
         // The targets are owned by the scene, not this resolve. Replace both directions
         // together when any target changes so old images don't stay alive across a resize.
         if r.frames.as_ref().is_none_or(|b|
-            b.colour != f.src.view || b.surface != f.surface.view || b.occluder != *f.occluder
+            b.colour != f.src.view || b.surface != f.surface.view || b.occluder != *f.occluder || b.sensor != *f.sensor
         ) {
             r.frames = Some(FrameBindings {
                 colour: f.src.view.clone(), surface: f.surface.view.clone(), occluder: f.occluder.clone(),
-                groups: [None, None],
+                sensor: f.sensor.clone(), groups: [None, None],
             });
         }
         let groups = &mut r.frames.as_mut().unwrap().groups;
@@ -473,7 +492,7 @@ impl Own {
                 (3, tv(&r.meta[r.read].view)), (4, tv(&r.colour[write].view)), (5, tv(&r.meta[write].view)),
                 (6, f.params.as_entire_binding()), (7, r.counts.binding()),
                 (8, wgpu::BindingResource::Sampler(&r.pipes.sampler)), (9, tv(f.coverage)),
-                (10, tv(f.occluder)),
+                (10, tv(f.occluder)), (11, f.sensor.as_entire_binding()),
             ])
         });
         let label = if glow { "temporal glow resolve" } else { "temporal resolve" };
@@ -522,7 +541,7 @@ mod tests {
             let before = gpu.creation_counts();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             resolve.record(&gpu, &mut encoder, &colours[c], &surfaces[s],
-                plants.then_some(&occluder.view), (SunPath::March, false), count).unwrap();
+                plants.then_some(&occluder.view), None, (SunPath::March, false), count).unwrap();
             let _ = encoder.finish();
             gpu.creation_counts().bind_groups - before.bind_groups
         };

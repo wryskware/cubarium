@@ -13,6 +13,13 @@
 //! The light is held at the save's day at noon through the capture switches (as `--light-sheet`
 //! does), so the world is not run forward to daylight and the animals stay where the save put
 //! them.
+//!
+//! SENSOR stage 2: the stills are today's picture and the Fade edge (`<name>-<id>-stage2-fade.png`;
+//! the edge is Wrysk's to pick, the look is otherwise unchanged); `--sensor-yaws` tries only those
+//! yaws (the earlier stills' kept one, for the same camera). `--sensor-pan ID,...`: for each, a
+//! 3-second real-time clip under Smooth (the app's default antialiasing) of the camera sliding
+//! sideways past the animal at 2 m/s with the sensor on, from its kept camera
+//! (`<name>-<id>-stage2-pan.mp4`), to show the patch leaves no trail.
 
 use super::*;
 use cubarium_gpu::wgpu_backend::render_core::sensor::{SensorAnimals, SensorCounts, SensorEdge, SensorShow};
@@ -30,10 +37,14 @@ const TALL: [Species; 3] = [Species::Vaulttree, Species::Umbrellafrond, Species:
 const TALL_CLEAR_VOXELS: f32 = 12.0;
 const TRUNK_VOXELS: f32 = 3.0;
 
-fn options() -> [(SensorShow, SensorEdge, &'static str); 4] {
-    [(SensorShow::Off, SensorEdge::Fade, "tight-normal"), (SensorShow::Patch, SensorEdge::Fade, "tight-fade"),
-     (SensorShow::Patch, SensorEdge::Rim, "tight-rim"), (SensorShow::Patch, SensorEdge::Scan, "tight-scan")]
+fn options() -> [(SensorShow, SensorEdge, &'static str); 2] {
+    [(SensorShow::Off, SensorEdge::Fade, "stage2-normal"), (SensorShow::Patch, SensorEdge::Fade, "stage2-fade")]
 }
+
+/// The pan: seconds, frames a second, and the camera's sideways speed (voxels a second: 2 m/s).
+const PAN_S: f32 = 3.0;
+const PAN_FPS: u32 = 60;
+const PAN_VOXELS_S: f32 = 16.0;
 
 /// The chosen animal's hidden pixels in the record.
 fn chosen_hidden(n: &SensorCounts, id: u64) -> u32 {
@@ -109,6 +120,7 @@ fn draw(live: &Live, cam: CoreCamera, size: (u32, u32), show: SensorShow, edge: 
         look.sensor.show = show;
         look.sensor.edge = edge;
         look.sensor.animals = SensorAnimals::of(&[id]);
+        look.sensor.dt = f32::INFINITY;
         let mut rgba = Vec::new();
         for _ in 0..3 {
             rgba = core.render(gpu, r, &cam.view(size), look, size)?.0;
@@ -131,8 +143,12 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
         look.capture_year = Some(year);
     });
     let size = live.size;
+    let yaws_tried: Vec<f32> = if args.sensor_yaws.is_empty() { YAWS.to_vec() } else { args.sensor_yaws.clone() };
     let mut record = Vec::new();
-    for &id in &args.sensor_animals {
+    let mut kept = std::collections::BTreeMap::new();
+    let mut ids = args.sensor_animals.clone();
+    ids.extend(args.sensor_pan.iter().filter(|id| !args.sensor_animals.contains(id)));
+    for &id in &ids {
         let a = fauna.view().animals.iter().find(|a| a.id == id).with_context(|| format!("no animal {id} in the save"))?;
         let name = a.founder.map_or("animal".to_owned(), |f| match f {
             cubarium_voxel_fauna::Founder::Chorister => "veilhound".to_owned(),
@@ -142,7 +158,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
         let mut yaws = Vec::new();
         let mut verdicts = Vec::new();
         for out in OUT_VOXELS {
-            for yaw in YAWS {
+            for &yaw in &yaws_tried {
                 let (cam, eye) = camera(&world, focus, yaw, out);
                 if let Some(why) = rejected(&world, &flora, eye, focus) {
                     eprintln!("hosted_capture: sensor {name} {id} {:.1} m yaw {yaw}: rejected: {why}", out * 0.125);
@@ -164,7 +180,7 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
         }
         if yaws.is_empty() {
             eprintln!("hosted_capture: sensor {name} {id}: no yaw passes at 5 to 9 m; the 7 m yaw with the most hidden pixels is kept");
-            for yaw in YAWS {
+            for &yaw in &yaws_tried {
                 let (cam, _) = camera(&world, focus, yaw, OUT_VOXELS[0]);
                 aim(live, cam, &format!("{name} {id} yaw {yaw} (none passed)"))?;
                 let (_, n) = draw(live, cam, size, SensorShow::Patch, SensorEdge::Fade, id)?;
@@ -173,6 +189,10 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             }
         }
         let (yaw, cam, hidden, _) = yaws.iter().max_by_key(|y| y.2).cloned().context("no yaw")?;
+        kept.insert(id, (name.clone(), cam));
+        if !args.sensor_animals.contains(&id) {
+            continue;
+        }
         aim(live, cam, &format!("{name} {id} kept yaw {yaw}"))?;
         let mut drawn = serde_json::Map::new();
         for (show, edge, label) in options() {
@@ -187,8 +207,168 @@ pub fn sheet(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Con
             "drawn": drawn,
         }));
     }
+    let mut pans = Vec::new();
+    for &id in &args.sensor_pan {
+        let (name, cam) = kept.get(&id).cloned().context("no kept camera for the pan")?;
+        pans.push(pan(live, &dir, &name, id, cam, size)?);
+    }
     std::fs::write(dir.join("sensor.json"), serde_json::to_vec_pretty(&json!({
-        "size": [size.0, size.1], "tick": world.tick(), "animals": record,
+        "size": [size.0, size.1], "tick": world.tick(), "animals": record, "pans": pans,
+    }))?)?;
+    Ok(())
+}
+
+/// The camera `cam` slid sideways (across its view, level) past animal `id` at
+/// [`PAN_VOXELS_S`], from as far to one side to as far to the other over [`PAN_S`], drawn each
+/// 1/60 s under Smooth with the sensor on (eased on that clock), as a real-time MP4; and each
+/// frame's sensor counts (the patch's pixels, the passes).
+fn pan(live: &mut Live, dir: &Path, name: &str, id: u64, cam: CoreCamera, size: (u32, u32)) -> Result<serde_json::Value> {
+    live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::Smooth);
+    aim(live, cam, &format!("{name} {id} pan"))?;
+    let (s, c) = cam.yaw_deg.to_radians().sin_cos();
+    let right = [c, 0.0, -s];
+    let frames = (PAN_S * PAN_FPS as f32) as u32;
+    let half = 0.5 * PAN_S * PAN_VOXELS_S;
+    let path = dir.join(format!("{name}-{id}-stage2-pan.mp4"));
+    let counts = live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
+        anyhow::ensure!(look.temporal.is_some(), "the pan wants Smooth");
+        look.sensor.show = SensorShow::Patch;
+        look.sensor.edge = SensorEdge::Fade;
+        look.sensor.animals = SensorAnimals::of(&[id]);
+        look.sensor.dt = 1.0 / PAN_FPS as f32;
+        let mut counts = Vec::new();
+        movie(&path, size, frames, |i| {
+            let along = -half + 2.0 * half * i as f32 / (frames - 1) as f32;
+            let focus: [f32; 3] = std::array::from_fn(|k| cam.focus[k] + right[k] * along);
+            let c = CoreCamera { focus, ..cam };
+            let rgba = core.render(gpu, r, &c.view(size), look, size)?.0;
+            counts.push(core.sensor_counts(gpu)?);
+            Ok(rgba)
+        })?;
+        Ok(counts)
+    })?;
+    live.host.set_antialiasing(cubarium_voxel::registry::Antialiasing::FourSamples);
+    eprintln!("hosted_capture: sensor {name} {id} pan: {} frames to {}", counts.len(), path.display());
+    Ok(json!({"id": id, "name": name, "file": path.file_name().map(|f| f.to_string_lossy().into_owned()),
+        "frames": counts.len(), "patch_pixels": counts.iter().map(|n| n.patch_pixels).collect::<Vec<_>>(),
+        "drawn": counts.iter().filter(|n| n.drawn).count(), "last": counts.last()}))
+}
+
+/// `frames` pictures of `size` from `get`, piped to x264 at 60 a second (as WORKING_REFERENCE's
+/// films: yuv444p, crf 12).
+fn movie(path: &Path, size: (u32, u32), frames: u32, mut get: impl FnMut(u32) -> Result<Vec<u8>>) -> Result<()> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1),
+            "-r", &PAN_FPS.to_string(), "-i", "-", "-c:v", "libx264", "-threads", "4", "-preset", "slow", "-crf", "12",
+            "-pix_fmt", "yuv444p", "-movflags", "+faststart"])
+        .arg(path).stdin(std::process::Stdio::piped()).spawn().context("ffmpeg")?;
+    let mut pipe = child.stdin.take().context("encoder stdin")?;
+    let sent: Result<()> = (0..frames).try_for_each(|i| { pipe.write_all(&get(i)?)?; Ok(()) });
+    drop(pipe);
+    let status = child.wait()?;
+    sent?;
+    anyhow::ensure!(status.success(), "encoding {} failed", path.display());
+    Ok(())
+}
+
+fn spread(v: &mut [f64]) -> serde_json::Value {
+    v.sort_by(f64::total_cmp);
+    let at = |q: f64| v.get(((v.len() as f64 - 1.0) * q).round() as usize).copied();
+    json!({"median": at(0.5), "p10": at(0.1), "p90": at(0.9)})
+}
+
+/// SENSOR stage 2's timing (`--sensor-cost ID,...`): each animal's camera as the stills take it
+/// (`--sensor-yaws` to fix the yaw), the sensor choosing by the app's interim rule from that
+/// camera's eye; the camera with the most chosen animals hidden is kept and timed under the
+/// run's antialiasing at the run's size: sensor off, on, off, each `--cost-warm` frames then
+/// `--cost-frames` timed. Reports each arm's whole frame (the core's GPU timestamps) and the two
+/// laps the sensor's passes fall in (the arm and snapshot in `plant_cull`, the boxes, distance
+/// and composite in `temporal`), so on less off is the sensor's share; and the on arm's counts.
+pub fn cost(args: &Args, live: &mut Live, out: &Path, cfg: &cubarium_voxel::Config) -> Result<()> {
+    use cubarium::sink::gpu::voxel::hosted::{free_cam::Wraps, sensor_choice};
+    use cubarium_gpu::wgpu_backend::render_core::STAMP_LAPS;
+    let dir = out.join("sensor");
+    std::fs::create_dir_all(&dir)?;
+    let (world, _flora, fauna) = live.copy_world(Duration::from_secs(30))?;
+    let vm = cfg.voxel_m;
+    let years = world.year().map_or(0.25, |y| y.number as f64 + y.phase);
+    let (day, year) = year::switches(&cfg.day, &cfg.year.season_at(&cfg.day, years), 0.5);
+    live.host.free_edit_look(|look| {
+        look.capture_day = Some(day);
+        look.capture_year = Some(year);
+    });
+    let view = world.view();
+    let wraps = Wraps::of(view.config.width, view.config.depth, view.config.topology.wraps_z());
+    let sensor = cubarium::voxel::sensor_view::SensorConfig::default();
+    let animals: Vec<(u64, [f32; 3])> = fauna.view().animals.iter()
+        .map(|a| (a.id, [(a.pose.x / vm) as f32, (a.pose.y_m / vm) as f32, (a.pose.z / vm) as f32])).collect();
+    let size = live.size;
+    let yaws: Vec<f32> = if args.sensor_yaws.is_empty() { YAWS.to_vec() } else { args.sensor_yaws.clone() };
+    let mut best: Option<(usize, CoreCamera, Vec<u64>, u64)> = None;
+    let mut tried = Vec::new();
+    for &id in &args.sensor_cost {
+        let a = animals.iter().find(|a| a.0 == id).with_context(|| format!("no animal {id} in the save"))?;
+        let focus = [a.1[0], a.1[1] + MIDDLE_VOXELS, a.1[2]];
+        for &yaw in &yaws {
+            let (cam, _) = camera(&world, focus, yaw, OUT_VOXELS[0]);
+            let chosen = sensor_choice(Some(id), cam.eye(), &animals, sensor.range_m / vm as f32, sensor.most, wraps);
+            aim(live, cam, &format!("cost {id} yaw {yaw}"))?;
+            let n = live.host.with_frozen_free_view(cam, size, |gpu, r, core, mut look| {
+                look.sensor.show = SensorShow::Patch;
+                look.sensor.animals = SensorAnimals::of(&chosen);
+                look.sensor.dt = f32::INFINITY;
+                for _ in 0..3 {
+                    core.render(gpu, r, &cam.view(size), look, size)?;
+                }
+                core.sensor_counts(gpu)
+            })?;
+            let hidden = n.slots.iter().filter(|s| s.hidden_pixels > 0).count();
+            eprintln!("hosted_capture: sensor cost {id} yaw {yaw}: {} chosen, {hidden} hidden, {} rect pixels", chosen.len(), n.rect_pixels);
+            tried.push(json!({"animal": id, "yaw": yaw, "chosen": chosen.len(), "hidden": hidden, "counts": n}));
+            if best.as_ref().is_none_or(|b| hidden > b.0) {
+                best = Some((hidden, cam, chosen, id));
+            }
+        }
+    }
+    let (hidden, cam, chosen, id) = best.context("no camera")?;
+    if hidden < 3 {
+        eprintln!("hosted_capture: sensor cost: the best camera has only {hidden} chosen animals hidden (asked for 3)");
+    }
+    aim(live, cam, &format!("cost {id} kept"))?;
+    let (warm, frames) = (args.cost_warm, args.cost_frames.max(1));
+    let lap = |name: &str| STAMP_LAPS.iter().position(|l| *l == name);
+    let arms = live.host.with_frozen_free_view(cam, size, |gpu, r, core, look| {
+        anyhow::ensure!(core.render(gpu, r, &cam.view(size), look, size)?.1.is_some(), "no GPU timestamps on this device");
+        let mut arms = Vec::new();
+        for (name, on) in [("off", false), ("on", true), ("off-again", false)] {
+            let mut look = look;
+            if on {
+                look.sensor.show = SensorShow::Patch;
+                look.sensor.animals = SensorAnimals::of(&chosen);
+                look.sensor.dt = 1.0 / 60.0;
+            }
+            for _ in 0..warm {
+                core.render(gpu, r, &cam.view(size), look, size)?;
+            }
+            let mut pass: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+            for _ in 0..frames {
+                if let Some(t) = core.render(gpu, r, &cam.view(size), look, size)?.1 {
+                    pass.entry("frame").or_default().push(t.frame());
+                    for l in ["plant_cull", "temporal"] {
+                        if let Some(k) = lap(l) { pass.entry(l).or_default().push(t.laps[k]); }
+                    }
+                }
+            }
+            let counts = if on { Some(core.sensor_counts(gpu)?) } else { None };
+            let passes: std::collections::BTreeMap<&str, serde_json::Value> = pass.iter_mut().map(|(k, v)| (*k, spread(v))).collect();
+            arms.push(json!({"arm": name, "frames": pass.get("frame").map_or(0, Vec::len), "passes": passes, "counts": counts}));
+        }
+        Ok(json!({"adapter": gpu.name, "temporal": look.temporal.map(|t| t.render_ratio), "fsr": look.fsr.is_some(), "arms": arms}))
+    })?;
+    std::fs::write(dir.join("sensor-cost.json"), serde_json::to_vec_pretty(&json!({
+        "size": [size.0, size.1], "tick": world.tick(), "kept": {"animal": id, "camera": {"yaw": cam.yaw_deg, "pitch": cam.pitch_deg,
+        "distance": cam.zoom, "focus": cam.focus}, "chosen": chosen, "hidden": hidden}, "tried": tried, "timed": arms,
     }))?)?;
     Ok(())
 }

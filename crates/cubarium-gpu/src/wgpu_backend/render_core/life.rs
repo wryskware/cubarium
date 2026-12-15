@@ -56,9 +56,10 @@ const _: () = assert!(plants::MAX_PX_PER_VOXEL <= 64);
 
 pub(super) const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
-/// SENSOR: the animal passes' record for the sensor view, composed after [`LIFE`] into the
-/// figure and fine modules.
-pub(super) const SENSOR_RECORD: &str = include_str!("../../../shaders/rcore_sensor_record.wgsl");
+/// SENSOR: the animal passes' record for the sensor view (its layout, then the record),
+/// composed after [`LIFE`] into the figure and fine modules.
+pub(super) const SENSOR_RECORD: &str = concat!(include_str!("../../../shaders/rcore_sensor_layout.wgsl"), "\n",
+    include_str!("../../../shaders/rcore_sensor_record.wgsl"));
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
 /// RF-W5-COLOUR: the visibility sample's words (also in `life_feed::probe_shown_cells`).
 const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
@@ -2069,13 +2070,13 @@ impl Life {
         FigureLayers { packed, sun_uploaded, laps, needs }
     }
 
-    /// SENSOR: the figures of the chosen `animals` (sim ids, slot by place) in this frame's
+    /// SENSOR: the figures of the chosen animals (`slots`: each slot's sim id) in this frame's
     /// animal passes, as (figure number, slot): a body-cube figure `fig` is `fig + 1`
     /// (`rcore_figure.wgsl`'s `vFig + 1`), a fine figure row `r` is the cube figures' count plus
     /// `r + 1` (`rcore_fine.wgsl`'s `vInfo.w`, its `before` [`figures::Packed::figs`]' count).
-    pub(super) fn sensor_figures(&self, renderer: &VoxelRenderer, layers: &FigureLayers, animals: &[u64]) -> Vec<[u32; 2]> {
+    pub(super) fn sensor_figures(&self, renderer: &VoxelRenderer, layers: &FigureLayers, slots: &[Option<u64>]) -> Vec<[u32; 2]> {
         let (frame, _, _) = renderer.life_inputs();
-        let slot = |index: usize| frame.figures.get(index).and_then(|f| animals.iter().position(|&a| a == f.id));
+        let slot = |index: usize| frame.figures.get(index).and_then(|f| slots.iter().position(|&a| a == Some(f.id)));
         let packed = &layers.packed;
         let mut out: Vec<[u32; 2]> = (0..packed.figs.len() as u32)
             .filter_map(|fig| slot(packed.core_frame_index(fig)).map(|s| [fig + 1, s as u32]))
@@ -2086,6 +2087,27 @@ impl Life {
                 .filter_map(|(row, index)| slot(index as usize).map(|s| [before + row + 1, s as u32])));
         }
         out
+    }
+
+    /// SENSOR stage 2: each slot's animal (`slots`, sim ids) on screen this frame, as the
+    /// screen box of its bounding spheres (its figure tiles' own, on the laps it is drawn on,
+    /// each grown by [`super::sensor::SPHERE_GROW`] for a fine model drawn in its place), or
+    /// `None` off screen. Projected as the animal layers' rects are ([`super::layer_b::Cover`]).
+    pub(super) fn sensor_boxes(&self, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), layers: &FigureLayers,
+        slots: &[Option<u64>]) -> Vec<super::layer_b::Need> {
+        let (frame, _, _) = renderer.life_inputs();
+        let packed = &layers.packed;
+        let mut covers: Vec<super::layer_b::Cover> = slots.iter().map(|_| super::layer_b::Cover::new(size)).collect();
+        let (grow, add) = super::sensor::SPHERE_GROW;
+        for (tile, _, _, fig, is_b) in packed.core_draws() {
+            let Some(f) = frame.figures.get(packed.core_frame_index(fig)) else { continue };
+            let Some(slot) = slots.iter().position(|s| *s == Some(f.id)) else { continue };
+            let Some(t) = (if is_b { f.b } else { Some(f.a) }) else { continue };
+            for (_, _, base) in self.tile_laps(view, &layers.laps, packed.reach.get(tile as usize).copied()) {
+                super::layer_b::tile_spheres(&t, &frame.bones, base, |c, r| covers[slot].sphere(view, c, r * grow + add));
+            }
+        }
+        covers.iter().map(|c| c.need()).collect()
     }
 
     /// Each layer covers its drawn tiles' spheres on the draw loop's own laps, including

@@ -836,6 +836,15 @@ impl WorldRenderer {
         }
     }
 
+    /// SENSOR: the animal picked on the drone's screen (−1: none), which the drone's sensor
+    /// view looks for at any range.
+    #[func]
+    fn free_sensor_pick(&self, id: i64) {
+        if let Some(h) = &self.hosted {
+            h.free_sensor_pick(u64::try_from(id).ok());
+        }
+    }
+
     /// The cursor in picture pixels (negative: off the view) and the pick radius round it.
     #[func]
     fn free_set_pointer(&self, at: Vector2, radius: f64) {

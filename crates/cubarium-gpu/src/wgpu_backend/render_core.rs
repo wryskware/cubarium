@@ -4219,23 +4219,25 @@ impl RenderCore {
         stamp(encoder, 25);
         if window.is_some() { self.fine_sun.record_copy(encoder); }
         stamp(encoder, 26);
-        // SENSOR: the sensor view's record cleared before the animal passes write it (not in
-        // the plan view); off, its targets go.
+        // SENSOR: the sensor view's slots and look (not in the plan view); off, its targets go.
         let sensor_on = look.sensor.on() && look.life && !plan_on;
-        if sensor_on {
+        let sensor_slots = if sensor_on {
             let t = self.targets.as_ref().unwrap();
             let pass = self.sensor_pass.get_or_insert_with(|| sensor::SensorPass::new(gpu));
-            pass.prepare(gpu, t, &self.cam_buffer, look.sensor);
-            pass.begin(encoder);
-        } else if let Some(s) = &mut self.sensor_pass {
-            s.release();
-        }
+            Some(pass.prepare(gpu, t, look.sensor))
+        } else {
+            if let Some(s) = &mut self.sensor_pass { s.release(); }
+            None
+        };
         let t = self.targets.as_ref().unwrap();
         let plan_at = std::time::Instant::now();
         let figure_layers = look.life.then(|| self.life.plan_figures(renderer, view, size, tiles.as_mut(), sun_pose));
-        // SENSOR: which of this frame's figures are the chosen animals', for the record.
-        if let (Some(pass), Some(layers)) = (self.sensor_pass.as_ref().filter(|_| sensor_on), figure_layers.as_ref()) {
-            pass.write_map(gpu, &self.life.sensor_figures(renderer, layers, look.sensor.animals.ids()));
+        // SENSOR stage 2: the chosen animals' rects on screen this frame, and which of this
+        // frame's figures are theirs, for the record.
+        if let (Some(pass), Some(layers), Some(slots)) = (self.sensor_pass.as_mut(), figure_layers.as_ref(), sensor_slots.as_ref()) {
+            let boxes = self.life.sensor_boxes(renderer, view, size, layers, slots);
+            let pairs = self.life.sensor_figures(renderer, layers, slots);
+            pass.place(gpu, encoder, t, &self.cam_buffer, &boxes, &pairs);
         }
         self.figure_plan_us = plan_at.elapsed().as_micros() as u32;
         let eff_cap = self.effective_shade_cap(size.1);
@@ -4314,9 +4316,10 @@ impl RenderCore {
             pass.dispatch_workgroups_indirect(&t.ray.as_ref().unwrap().list, 0);
         }
         stamp(encoder, 3);
-        // SENSOR: the ground behind the plants, as the terrain alone left the surface.
+        // SENSOR: armed or not; on an armed frame the record's planes cleared and the ground
+        // behind the plants kept, as the terrain alone left the surface.
         if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
-            s.snapshot(encoder, t);
+            s.begin(encoder, look.water);
         }
         // WATER-RASTER's order: the life passes, then the water over them and the dry picture,
         // then the sky. With the water on, the life passes draw into a layer of their own (it
@@ -4518,8 +4521,10 @@ impl RenderCore {
         let t = self.targets.as_ref().unwrap();
         // SENSOR: the sensor view over the frame's colour, before the resolve and the bloom.
         if let Some(s) = self.sensor_pass.as_ref().filter(|_| sensor_on) {
-            s.composite(encoder, t, look.water);
+            s.composite(encoder, look.water);
         }
+        // SENSOR: the patch's pixels, marked by its composite, for the temporal resolves.
+        let sensor_marks = self.sensor_pass.as_ref().filter(|_| sensor_on).and_then(|s| s.record());
         // TAA-2: the world's colour resolved with its history before the atmosphere; from here
         // on the camera is the centred one (the block copied over the camera's), so the sky,
         // weather, particles and bloom are drawn unjittered and never enter history.
@@ -4531,7 +4536,7 @@ impl RenderCore {
                     Bring::Temporal(taa) => {
                         let occluder = if look.life { self.life.plant_occluder() } else { None };
                         taa.record(gpu, encoder, t.final_colour(look.water), t.final_surface(look.water),
-                            occluder, (look.sun, self.hardware_sun_drawn()), self.counting)?;
+                            occluder, sensor_marks, (look.sun, self.hardware_sun_drawn()), self.counting)?;
                     }
                     Bring::Upscale(up) => up.record(gpu, encoder, t.final_colour(look.water)),
                 }

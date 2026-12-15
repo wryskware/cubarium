@@ -172,6 +172,9 @@ func enter() -> void:
 func pick(id: int) -> void:
 	opened = id >= 0 and id == selected and not opened
 	selected = id
+	# SENSOR: the drone's sensor view looks for the picked animal at any range.
+	if shell != null and shell.world_view != null and shell.world_view.renderer != null:
+		shell.world_view.renderer.free_sensor_pick(id)
 	_last_frame = -1
 	_read_in = 0
 	if id < 0:
